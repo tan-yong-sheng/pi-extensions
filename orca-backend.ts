@@ -1,9 +1,9 @@
 import { isAbsolute, join, resolve } from "node:path";
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolveExecutable } from "../lib/resolve-bin.ts";
+import { runChildProcess } from "./process-runner.ts";
 import { isSessionScopedTool, type BrowserToolName } from "./catalog.ts";
 import type {
   BrowserBackend,
@@ -386,60 +386,40 @@ export function runOrca(
 ): Promise<OrcaProcessResult> {
   const binary = resolveOrca();
   if (!binary) return Promise.resolve({ code: null, stdout: "", stderr: "", error: ORCA_INSTALL_HINT });
-  return new Promise((resolveResult) => {
-    const child = spawn(binary, argv, {
-      cwd,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let outputTruncated = false;
-    let settled = false;
-    const finish = (result: OrcaProcessResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      resolveResult(result);
+  return runChildProcess(binary, argv, {
+    cwd,
+    env: process.env,
+    signal,
+    timeoutMs: TIMEOUT_MS,
+    maxStdoutChars: MAX_OUTPUT_CHARS * 2,
+    maxStderrChars: 32_000,
+  }).then((result) => {
+    if (result.timedOut) {
+      return {
+        code: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        error: `timeout ${TIMEOUT_MS}ms`,
+        errorCode: "timeout",
+        errorDetails: { backend: "orca" },
+      };
+    }
+    if (result.outputTruncated) {
+      return {
+        code: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        error: `output exceeded ${MAX_OUTPUT_CHARS} characters`,
+        errorCode: "output_limit",
+        errorDetails: { backend: "orca", limit: MAX_OUTPUT_CHARS },
+      };
+    }
+    return {
+      code: result.code,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      ...(result.error ? { error: result.error } : {}),
     };
-    const stop = () => {
-      try { if (!child.killed) child.kill("SIGTERM"); } catch { /* exited */ }
-    };
-    const onAbort = () => { stop(); finish({ code: null, stdout, stderr, error: "cancelled" }); };
-    const timer = setTimeout(() => { timedOut = true; stop(); }, TIMEOUT_MS);
-    if (signal?.aborted) { onAbort(); return; }
-    signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout.on("data", (data: Buffer) => {
-      const chunk = data.toString();
-      const remaining = MAX_OUTPUT_CHARS * 2 - stdout.length;
-      stdout += chunk.slice(0, Math.max(0, remaining));
-      if (chunk.length > remaining) {
-        outputTruncated = true;
-        stop();
-      }
-    });
-    child.stderr.on("data", (data: Buffer) => { stderr = `${stderr}${data.toString()}`.slice(0, 32_000); });
-    child.on("error", (error: Error) => finish({ code: null, stdout, stderr, error: error.message }));
-    child.on("close", (code) => {
-      if (timedOut) {
-        finish({ code, stdout, stderr, error: `timeout ${TIMEOUT_MS}ms`, errorCode: "timeout", errorDetails: { backend: "orca" } });
-        return;
-      }
-      if (outputTruncated) {
-        finish({
-          code,
-          stdout,
-          stderr,
-          error: `output exceeded ${MAX_OUTPUT_CHARS} characters`,
-          errorCode: "output_limit",
-          errorDetails: { backend: "orca", limit: MAX_OUTPUT_CHARS },
-        });
-        return;
-      }
-      finish({ code, stdout, stderr });
-    });
   });
 }
 

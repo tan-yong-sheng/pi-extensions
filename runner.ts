@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
 import { resolveExecutable } from "../lib/resolve-bin.ts";
+import { runChildProcess } from "./process-runner.ts";
 import {
   TOOL_NAMES,
   isSessionScopedTool,
@@ -1151,77 +1152,25 @@ export function runCommand(
       error: INSTALL_HINT,
     });
 
-  return new Promise((resolveResult) => {
-    const child = spawn(binary, argv, {
-      cwd,
-      env: browserEnvironment(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    let timedOut = false;
-    let outputTruncated = false;
-
-    const finish = (result: CommandResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      resolveResult(result);
+  return runChildProcess(binary, argv, {
+    cwd,
+    env: browserEnvironment(),
+    signal,
+    timeoutMs: TIMEOUT_MS,
+    maxStdoutChars: MAX_OUTPUT_CHARS * 2,
+    maxStderrChars: 32_000,
+  }).then((result) => {
+    const error = result.timedOut
+      ? `timeout ${TIMEOUT_MS}ms`
+      : result.outputTruncated
+        ? `output exceeded ${MAX_OUTPUT_CHARS} characters`
+        : result.error;
+    return {
+      code: result.code,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      ...(error ? { error } : {}),
     };
-    const stop = () => {
-      try {
-        if (!child.killed) child.kill("SIGTERM");
-      } catch {
-        // The process may have exited between the check and kill.
-      }
-    };
-    const onAbort = () => {
-      stop();
-      finish({ code: null, stdout, stderr, error: "cancelled" });
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      stop();
-    }, TIMEOUT_MS);
-
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout.on("data", (data: Buffer) => {
-      if (stdout.length >= MAX_OUTPUT_CHARS * 2) {
-        outputTruncated = true;
-        stop();
-        return;
-      }
-      stdout += data.toString().slice(0, MAX_OUTPUT_CHARS * 2 - stdout.length);
-    });
-    child.stderr.on("data", (data: Buffer) => {
-      if (stderr.length < 32_000)
-        stderr += data.toString().slice(0, 32_000 - stderr.length);
-    });
-    child.on("error", (error: Error) =>
-      finish({ code: null, stdout, stderr, error: error.message }),
-    );
-    child.on("close", (code) => {
-      if (timedOut) {
-        finish({ code, stdout, stderr, error: `timeout ${TIMEOUT_MS}ms` });
-        return;
-      }
-      if (outputTruncated) {
-        finish({
-          code,
-          stdout,
-          stderr,
-          error: `output exceeded ${MAX_OUTPUT_CHARS} characters`,
-        });
-        return;
-      }
-      finish({ code, stdout, stderr });
-    });
   });
 }
 
