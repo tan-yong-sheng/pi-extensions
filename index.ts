@@ -54,6 +54,18 @@ const LIGHT_BLUE_BG = "\x1b[48;2;183;223;255m";
 const LIGHT_BLUE_FG = "\x1b[38;2;11;70;110m";
 const ANSI_RESET = "\x1b[0m";
 
+function reportLifecycleFailures(
+  failures: string[],
+  logMessage: string,
+  notification: string,
+  hasUI: boolean,
+  notify: (message: string) => void,
+): void {
+  if (failures.length === 0) return;
+  console.error(`[web-browser] ${logMessage}: ${failures.join("; ")}`);
+  if (hasUI) notify(notification);
+}
+
 function lightBlue(value: string): string {
   return `${LIGHT_BLUE_BG}${LIGHT_BLUE_FG}${value}${ANSI_RESET}`;
 }
@@ -439,15 +451,13 @@ export default function webBrowserExtension(pi: ExtensionAPI) {
       ...(await cleanupBrowserSessions()),
       ...(await cleanupOrcaTabs()),
     ];
-    if (failures.length > 0) {
-      console.error(`[web-browser] session cleanup failed: ${failures.join("; ")}`);
-      if (ctx.hasUI) {
-        ctx.ui.notify(
-          `web-browser: could not clean up ${failures.length} browser session${failures.length === 1 ? "" : "s"}.`,
-          "warning",
-        );
-      }
-    }
+    reportLifecycleFailures(
+      failures,
+      "session cleanup failed",
+      `web-browser: could not clean up ${failures.length} browser session${failures.length === 1 ? "" : "s"}.`,
+      ctx.hasUI,
+      (message) => ctx.ui.notify(message, "warning"),
+    );
   });
 
   pi.on("session_start", async (_event, ctx) => {
@@ -462,15 +472,13 @@ export default function webBrowserExtension(pi: ExtensionAPI) {
       ...(await reconcileBrowserSessions(ctx.sessionManager.getSessionId())),
       ...(await reconcileOrcaTabs(ctx.sessionManager.getSessionId())),
     ];
-    if (failures.length > 0) {
-      console.error(`[web-browser] stale session reconciliation failed: ${failures.join("; ")}`);
-      if (ctx.hasUI) {
-        ctx.ui.notify(
-          `web-browser: could not reconcile ${failures.length} stale browser session${failures.length === 1 ? "" : "s"}.`,
-          "warning",
-        );
-      }
-    }
+    reportLifecycleFailures(
+      failures,
+      "stale session reconciliation failed",
+      `web-browser: could not reconcile ${failures.length} stale browser session${failures.length === 1 ? "" : "s"}.`,
+      ctx.hasUI,
+      (message) => ctx.ui.notify(message, "warning"),
+    );
     enabledTools = new Set(restoreActiveTools(ctx));
     const active = pi
       .getActiveTools()
