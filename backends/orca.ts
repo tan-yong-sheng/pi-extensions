@@ -153,10 +153,12 @@ type OrcaResponse = {
 const ORCA_INSTALL_HINT =
   "Install Orca IDE or set WEB_BROWSER_TOOL_ORCA_BIN to the orca-ide CLI executable";
 let orcaPath: string | null | undefined;
+let orcaPathOverride: string | undefined;
 
 export function resolveOrca(): string | null {
-  if (orcaPath !== undefined) return orcaPath;
   const override = process.env.WEB_BROWSER_TOOL_ORCA_BIN?.trim();
+  if (orcaPath !== undefined && orcaPathOverride === override) return orcaPath;
+  orcaPathOverride = override;
   if (override) {
     orcaPath = resolveExecutable({
       envVar: "WEB_BROWSER_TOOL_ORCA_BIN",
