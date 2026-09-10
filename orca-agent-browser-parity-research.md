@@ -190,11 +190,11 @@ Classification key:
 | `count` (scoped) | `get --what count --element <ref>` | Implementable |
 | `box` (scoped) | `get --what box --element <ref>` | Implementable |
 | `styles` | No Orca equivalent | **Impossible without Orca support** |
-| `cdp-url` | No Orca equivalent | **Runtime-only** (requires CDP endpoint exposure) |
+| `cdp-url` | `get --what cdp-url` | Implementable (verified live) |
 
 **Current status**: The adapter now passes through Orca-supported `html`, `value`, `title`, and `url` operations, while requiring selectors for scoped `html` and `value` extraction.
 
-**Verdict**: `attr`, `styles`, and `cdp-url` remain unsupported because the stable Orca CLI does not expose equivalent operations.
+**Verdict**: `attr` and `styles` remain unsupported. Live testing confirms that the stable Orca CLI exposes `cdp-url`; the adapter now passes it through.
 
 ---
 
@@ -322,7 +322,7 @@ Each fallback needs a capability probe at session start: try `orca exec --comman
 7. **`screenshot --annotate`** — Requires Orca to add annotation overlay support.
 8. **`screenshot --screenshot-quality` / `--screenshot-dir`** — Requires Orca to add quality and directory options.
 9. **`get attr` / `get styles`** — Requires Orca to add `attr` and `styles` to `get --what` enum.
-10. **`get cdp-url`** — Requires Orca to expose the CDP WebSocket URL (possibly via `tab show --json`).
+10. **`get cdp-url`** — Resolved by live testing: Orca exposes `get --what cdp-url`; the adapter passes it through.
 11. **`wait --state detached`** — Requires Orca to add `detached` as a valid `--state` value.
 12. **`wait --download`** — Requires Orca to add download-wait capability.
 13. **`scroll` left/right** — Requires Orca to add horizontal scroll direction.
@@ -336,7 +336,7 @@ Each fallback needs a capability probe at session start: try `orca exec --comman
 
 ## Test plan
 
-### Unit tests (add to `orca-backend.test.ts`)
+### Unit tests (add to `backends/orca.test.ts`)
 
 ```typescript
 describe("Orca get parity fixes", () => {
@@ -429,7 +429,7 @@ describe("Orca screenshot options", () => {
 });
 ```
 
-### Integration tests (add to `runner.test.ts` or new `orca-integration.test.ts`)
+### Integration tests (add to `backends/agent-browser.test.ts` or new `backends/orca-integration.test.ts`)
 
 ```typescript
 describe("Orca exec fallback probe", () => {
@@ -500,13 +500,13 @@ describe("Orca get text unscoped fallback via snapshot", () => {
 
 ## Sources
 
-1. `~/.pi/agent/extensions/web-browser/orca-backend.ts` — current Orca adapter implementation
-2. `~/.pi/agent/extensions/web-browser/runner.ts` — agent-browser adapter and command builder
-3. `~/.pi/agent/extensions/web-browser/protocol.ts` — shared command protocol types
-4. `~/.pi/agent/extensions/web-browser/catalog.ts` — public tool definitions and parameters
+1. `~/.pi/agent/extensions/web-browser/backends/orca.ts` — current Orca adapter implementation
+2. `~/.pi/agent/extensions/web-browser/backends/agent-browser.ts` — agent-browser adapter and command builder
+3. `~/.pi/agent/extensions/web-browser/core/protocol.ts` — shared command protocol types
+4. `~/.pi/agent/extensions/web-browser/tools/catalog.ts` — public tool definitions and parameters
 5. `~/.pi/agent/extensions/web-browser/compatibility.md` — existing compatibility notes
-6. `~/.pi/agent/extensions/web-browser/orca-backend.test.ts` — existing Orca adapter tests
-7. `~/.pi/agent/extensions/web-browser/runner.test.ts` — existing runner tests
+6. `~/.pi/agent/extensions/web-browser/backends/orca.test.ts` — existing Orca adapter tests
+7. `~/.pi/agent/extensions/web-browser/backends/agent-browser.test.ts` — existing runner tests
 8. `orca-ide --help` (installed CLI) — Browser Automation section command reference
 9. `orca {snapshot,wait,get,click,fill,screenshot,tab,exec} --help` — sub-command option details
 10. `agent-browser skills get core --full` (v0.36.0) — installed skill reference

@@ -10,8 +10,8 @@ import {
   TOOL_DEFINITIONS,
   isSessionScopedTool,
   type BrowserToolName,
-} from "./catalog.ts";
-import { deriveBrowserSession } from "./session.ts";
+} from "./tools/catalog.ts";
+import { deriveBrowserSession } from "./tools/session.ts";
 import {
   selectBrowserBackend,
   configuredBrowserBackend,
@@ -24,7 +24,7 @@ import {
   orcaRuntimeAvailable,
   reconcileOrcaTabs,
   resolveOrca,
-} from "./orca-backend.ts";
+} from "./backends/orca.ts";
 import {
   INSTALL_HINT,
   MAX_OUTPUT_CHARS,
@@ -37,8 +37,8 @@ import {
   isRecord,
   resolvedBrowser,
   stringArg,
-} from "./runner.ts";
-import { imageContent, resultText, screenshotPath } from "./results.ts";
+} from "./backends/agent-browser.ts";
+import { imageContent, resultText, screenshotPath } from "./tools/results.ts";
 
 const LOADER_TOOL_NAME = "web_browser";
 const TOOL_PREFIX = "web_browser_";

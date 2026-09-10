@@ -22,7 +22,7 @@ Orca uses `orca-ide` and its worktree/page target model rather than standalone C
 | `reload` | `reload` | None | Implemented |
 | `read` | `read [url]` | `raw`, `requireMd`, `llms`, `outline`, `filter`, `timeout` | Implemented |
 | `screenshot` | `screenshot [selector] [path]` | `full`, `annotate`, `screenshotDir`, `screenshotQuality`, `screenshotFormat` | Implemented |
-| `get` | `get <what> [selector] [name]` | `text`, `html`, `value`, `attr`, `title`, `url`, `count`, `box`, `styles`, `cdp-url` | Implemented |
+| `get` | `get <what> [selector] [name]` | `text`, `html`, `value`, `attr`, `title`, `url`, `count`, `box`, `styles`, `cdp-url` | Implemented; unscoped `text` uses an accessibility snapshot fallback |
 | `eval` | `eval <script>` | `expression` | Implemented |
 | `hover` | `hover <selector>` | None beyond common session options | Implemented |
 | `select` | `select <selector> <value...>` | `values` (multiple options) | Implemented |
@@ -48,7 +48,7 @@ It supports the common navigation and interaction operations, with these deliber
   Filtering, depth, compact output, URL output, and disabling interactive refs return structured `unsupported` errors.
 - Scoped `get text`, `html`, `value`, `count`, and `box` are supported.
   Unscoped `get text` is normalized from the accessibility snapshot.
-  Unscoped `html`, `value`, `count`, and `box`, plus `attr`, `styles`, and `cdp-url`, are unsupported by the stable Orca CLI contract.
+  Unscoped `html`, `value`, `count`, and `box`, plus `attr` and `styles`, are unsupported by the stable Orca CLI contract. Live testing confirms `cdp-url` is available through Orca and is passed through by this adapter.
 - `doctor` maps to Orca runtime status rather than Chrome or WebGPU diagnostics.
   Agent-browser diagnostic flags return structured `unsupported` errors.
 - Selector-based `type` is composed from Orca `get` and `fill` operations because the installed Orca `type --input` command reports success without updating standard text inputs.
@@ -60,6 +60,7 @@ It supports the common navigation and interaction operations, with these deliber
 - Scrolling is viewport-scoped and supports only `up` and `down`.
   Horizontal and selector-scoped scrolling return structured `unsupported` errors.
 - Download waiting and detached-state waiting return structured `unsupported` errors.
+- Selector waits with `visible` or `hidden` are passed to Orca, whose stable CLI waits for a state transition rather than treating an already-satisfied state as success. Callers should use a snapshot or element query when they need an immediate current-state check.
 - `headed` is runtime-managed because Orca's embedded browser is headed from the user's perspective.
   Explicit headless requests are unsupported.
 - `hover`, `dblclick`, `check`, and `uncheck` map to their respective Orca CLI commands with `--element <ref>`.
@@ -114,6 +115,7 @@ A unified `web_browser_pdf` tool is not yet implemented. When it is added, the c
 ## Isolated fixed-CDP mode
 
 When the current process is inside nono, as detected by nono's official `NONO_CAP_FILE` marker, the extension adds `--no-sandbox` only to agent-browser child environments.
+A live nono check confirmed that fixed-CDP `open` works while the agent-browser `doctor` launch probe can still report `No usable sandbox`; treat that probe as diagnostic-only in this mode.
 The extension starts or reuses one shared Chrome process per worktree browser session by default, for Pi processes that share the same process and network namespace.
 Set `WEB_BROWSER_TOOL_CDP_MODE=daemon` only to explicitly opt out.
 Nono and `AGENT_BROWSER_ARGS=--no-sandbox` always force fixed-CDP mode.

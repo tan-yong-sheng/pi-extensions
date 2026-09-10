@@ -1,9 +1,9 @@
-import type { BrowserBackend } from "./protocol.ts";
-import { agentBrowserBackend } from "./runner.ts";
+import type { BrowserBackend } from "./core/protocol.ts";
+import { agentBrowserBackend } from "./backends/agent-browser.ts";
 import {
   orcaBrowserBackend,
   orcaRuntimeAvailable,
-} from "./orca-backend.ts";
+} from "./backends/orca.ts";
 
 export type BrowserBackendName = "agent-browser" | "orca";
 
