@@ -433,8 +433,16 @@ esac
     expect(result.errorCode).toBe("unsafe_absolute_path");
   });
 
-  test("reports Orca select capability as partial due to multi-value rejection", () => {
+  test("reports partial capabilities for restricted Orca file tools", () => {
     expect(orcaCapabilities.tools.select).toBe("partial");
+    expect(orcaCapabilities.tools.upload).toBe("partial");
+    expect(orcaCapabilities.tools.download).toBe("partial");
+  });
+
+  test("keeps direct Orca builders from silently dropping invalid values", () => {
+    const target = { worktree: "path:/worktrees/project", page: "page-1" };
+    expect(buildOrcaArgs("select", { selector: "#country", values: ["US", "CA"] }, target)[0]).toBe("unsupported");
+    expect(buildOrcaArgs("upload", { selector: "#file", files: ["./a,b.txt"] }, target)[0]).toBe("unsupported");
   });
 
   test("select with a single value has full capability coverage", () => {

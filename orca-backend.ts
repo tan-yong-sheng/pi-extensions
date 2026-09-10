@@ -19,13 +19,15 @@ import {
   booleanArg,
   isRecord,
   stringArg,
-  stringArrayArg,
+  strictStringArrayArg,
   browserStateDirectory,
-  validateUploadFiles,
-  validateDownloadPath,
-  pathValidationResult,
   type BrowserFooterStatus,
 } from "./runner.ts";
+import {
+  pathValidationResult,
+  validateDownloadPath,
+  validateUploadFiles,
+} from "./browser-paths.ts";
 
 export type OrcaTarget = {
   worktree: string;
@@ -287,40 +289,47 @@ export function buildOrcaArgs(
     case "close":
       argv.push("tab", "close");
       break;
-    case "eval":
-      argv.push("eval", "--expression", stringArg(args.expression) ?? "");
+    case "eval": {
+      const expression = stringArg(args.expression);
+      if (!expression) return unsupportedOrcaTool(tool, "a JavaScript expression").command;
+      argv.push("eval", "--expression", expression);
       break;
+    }
     case "hover":
-      argv.push("hover", "--element", stringArg(args.selector) ?? "");
-      break;
     case "dblclick":
-      argv.push("dblclick", "--element", stringArg(args.selector) ?? "");
-      break;
     case "check":
-      argv.push("check", "--element", stringArg(args.selector) ?? "");
+    case "uncheck": {
+      const selector = stringArg(args.selector);
+      if (!selector) return unsupportedOrcaTool(tool, "an element selector").command;
+      argv.push(tool, "--element", selector);
       break;
-    case "uncheck":
-      argv.push("uncheck", "--element", stringArg(args.selector) ?? "");
-      break;
+    }
     case "select": {
-      argv.push("select", "--element", stringArg(args.selector) ?? "");
-      const selectValues = Array.isArray(args.values)
-        ? args.values.filter((v): v is string => typeof v === "string" && v.length > 0)
-        : [];
-      if (selectValues.length > 0) argv.push("--value", selectValues[0]);
+      const selector = stringArg(args.selector);
+      const selectValues = strictStringArrayArg(args.values);
+      if (!selector) return unsupportedOrcaTool(tool, "an element selector").command;
+      if (!selectValues || selectValues.length !== 1)
+        return unsupportedOrcaTool(tool, "exactly one select value").command;
+      argv.push("select", "--element", selector, "--value", selectValues[0]);
       break;
     }
     case "upload": {
-      const selector = stringArg(args.selector) ?? "";
-      argv.push("upload", "--element", selector);
-      const files = stringArrayArg(args.files);
-      if (files.length > 0) argv.push("--files", files.join(","));
+      const selector = stringArg(args.selector);
+      const files = strictStringArrayArg(args.files);
+      if (!selector) return unsupportedOrcaTool(tool, "an element selector").command;
+      if (!files || files.some((file) => file.includes(",")))
+        return unsupportedOrcaTool(tool, "valid upload file paths").command;
+      argv.push("upload", "--element", selector, "--files", files.join(","));
       break;
     }
-    case "download":
-      argv.push("download", "--selector", stringArg(args.selector) ?? "");
-      argv.push("--path", stringArg(args.path) ?? "");
+    case "download": {
+      const selector = stringArg(args.selector);
+      const path = stringArg(args.path);
+      if (!selector) return unsupportedOrcaTool(tool, "an element selector").command;
+      if (!path) return unsupportedOrcaTool(tool, "a destination path").command;
+      argv.push("download", "--selector", selector, "--path", path);
       break;
+    }
     case "read":
       return unsupportedOrcaTool(tool, "rendered text extraction").command;
     case "state":
@@ -683,8 +692,8 @@ export const orcaCapabilities: BrowserCapabilities = {
     check: "full",
     uncheck: "full",
     dblclick: "full",
-    upload: "full",
-    download: "full",
+    upload: "partial",
+    download: "partial",
     state: "unsupported",
     close: "partial",
     doctor: "partial",
@@ -765,20 +774,16 @@ const orcaBrowserBackendImplementation: BrowserBackend = {
         return unsupportedOrcaTool(request.tool, "horizontal scrolling");
     }
     if (request.tool === "select") {
-      const values = Array.isArray(request.args.values)
-        ? request.args.values.filter(
-            (v): v is string => typeof v === "string" && v.length > 0,
-          )
-        : [];
-      if (values.length === 0)
-        return unsupportedOrcaTool(request.tool, "at least one select value");
+      const values = strictStringArrayArg(request.args.values);
+      if (!values)
+        return unsupportedOrcaTool(request.tool, "valid select values");
       if (values.length > 1)
         return unsupportedOrcaTool(request.tool, "multiple select values");
     }
     if (request.tool === "upload") {
-      const files = stringArrayArg(request.args.files);
-      if (files.length === 0)
-        return unsupportedOrcaTool(request.tool, "at least one upload file");
+      const files = strictStringArrayArg(request.args.files);
+      if (!files)
+        return unsupportedOrcaTool(request.tool, "valid upload file paths");
       for (const file of files) {
         if (file.includes(","))
           return {
@@ -792,9 +797,10 @@ const orcaBrowserBackendImplementation: BrowserBackend = {
             errorDetails: { backend: "orca", path: file, reason: "comma_in_path" },
           };
       }
-      const validationError = await validateUploadFiles(files, context.cwd);
-      if (validationError)
-        return pathValidationResult("orca", ["upload", "--files", files.join(",")], validationError);
+      const validatedFiles = await validateUploadFiles(files, context.cwd);
+      if (!Array.isArray(validatedFiles))
+        return pathValidationResult("orca", ["upload", "--files", files.join(",")], validatedFiles);
+      request = { ...request, args: { ...request.args, files: validatedFiles } };
     }
     if (request.tool === "download") {
       if (!stringArg(request.args.path))
@@ -807,6 +813,7 @@ const orcaBrowserBackendImplementation: BrowserBackend = {
           ["download", "--selector", stringArg(request.args.selector) ?? "", "--path", downloadPath],
           validated,
         );
+      request = { ...request, args: { ...request.args, path: validated } };
     }
 
     if (request.tool === "get" && stringArg(request.args.what) === "text" && !stringArg(request.args.selector)) {

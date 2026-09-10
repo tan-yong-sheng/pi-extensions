@@ -1,8 +1,8 @@
 import { randomUUID, createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { access, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
 import { resolveExecutable } from "../lib/resolve-bin.ts";
 import { runChildProcess } from "./process-runner.ts";
@@ -17,6 +17,18 @@ import type {
   BrowserCommandContext,
   BrowserCapabilities,
 } from "./protocol.ts";
+import {
+  validateDownloadPath,
+  validateUploadFiles,
+  validateUploadPath,
+} from "./browser-paths.ts";
+import type { PathValidationError } from "./browser-paths.ts";
+export {
+  pathValidationResult,
+  validateDownloadPath,
+  validateUploadFiles,
+  validateUploadPath,
+} from "./browser-paths.ts";
 
 export const MAX_OUTPUT_CHARS = positiveLimit(
   process.env.WEB_BROWSER_TOOL_MAX_OUTPUT_CHARS ??
@@ -915,17 +927,11 @@ export function stringArg(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-export function stringArrayArg(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string" && item.length > 0)
-    : [];
+export function strictStringArrayArg(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const normalized = value.map((item) => typeof item === "string" ? item.trim() : "");
+  return normalized.every((item) => item.length > 0) ? normalized : undefined;
 }
-
-type PathValidationError = {
-  code: "path_traversal" | "unsafe_absolute_path";
-  message: string;
-  details: Record<string, unknown>;
-};
 
 function pathValidationFailure(error: PathValidationError): BrowserFailure {
   return {
@@ -933,102 +939,6 @@ function pathValidationFailure(error: PathValidationError): BrowserFailure {
     message: error.message,
     details: error.details,
   };
-}
-
-export function pathValidationResult(
-  backend: string,
-  command: string[],
-  error: PathValidationError,
-): BrowserCommandResult {
-  return {
-    backend,
-    command,
-    code: 1,
-    stdout: "",
-    stderr: "",
-    error: error.message,
-    errorCode: error.code,
-    errorDetails: error.details,
-  };
-}
-
-async function canonicalPath(path: string): Promise<string | undefined> {
-  let current = resolve(path);
-  const suffix: string[] = [];
-  while (true) {
-    try {
-      const canonical = await realpath(current);
-      return resolve(canonical, ...suffix.reverse());
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
-      const parent = dirname(current);
-      if (parent === current) return resolve(path);
-      suffix.push(basename(current));
-      current = parent;
-    }
-  }
-}
-
-async function validateBrowserPath(
-  kind: "upload" | "download",
-  file: string,
-  cwd: string,
-): Promise<PathValidationError | string> {
-  const normalizedCwd = resolve(cwd);
-  const canonicalCwd = await canonicalPath(normalizedCwd) ?? normalizedCwd;
-  const wasAbsolute = isAbsolute(file);
-  const absolute = wasAbsolute ? resolve(file) : resolve(normalizedCwd, file);
-  const canonical = await canonicalPath(absolute);
-  const safelyContained = canonical !== undefined &&
-    (canonical === canonicalCwd || canonical.startsWith(`${canonicalCwd}${sep}`));
-  if (safelyContained) return canonical;
-  const code = wasAbsolute ? "unsafe_absolute_path" : "path_traversal";
-  const message = code === "unsafe_absolute_path"
-    ? kind === "upload"
-      ? `upload file path is outside the session working directory: ${file}`
-      : `download path is outside the session working directory: ${file}`
-    : kind === "upload"
-      ? `upload file path escapes the session working directory: ${file}`
-      : `download path escapes the session working directory: ${file}`;
-  return {
-    code,
-    message,
-    details: {
-      file,
-      cwd: normalizedCwd,
-      resolved: absolute,
-      ...(canonical === undefined ? { reason: "path_could_not_be_resolved" } : {}),
-      suggested_action: code === "unsafe_absolute_path"
-        ? "Use a path relative to the session working directory or a reviewed absolute path within it."
-        : "Provide a path relative to the session working directory.",
-    },
-  };
-}
-
-export function validateUploadPath(
-  file: string,
-  cwd: string,
-): Promise<PathValidationError | string> {
-  return validateBrowserPath("upload", file, cwd);
-}
-
-export function validateDownloadPath(
-  file: string,
-  cwd: string,
-): Promise<PathValidationError | string> {
-  return validateBrowserPath("download", file, cwd);
-}
-
-export async function validateUploadFiles(
-  files: string[],
-  cwd: string,
-): Promise<PathValidationError | undefined> {
-  for (const file of files) {
-    const validated = await validateUploadPath(file, cwd);
-    if (typeof validated !== "string") return validated;
-  }
-  return undefined;
 }
 
 export function booleanArg(value: unknown): boolean {
@@ -1455,23 +1365,59 @@ export const agentBrowserBackend: BrowserBackend = {
         );
       }
 
+      let commandArgs = request.args;
       if (request.tool === "upload") {
-        const files = stringArrayArg(request.args.files);
-        const validationError = await validateUploadFiles(files, context.cwd);
-        if (validationError)
-          throw new BrowserCommandFailure(pathValidationFailure(validationError));
+        const files = strictStringArrayArg(request.args.files);
+        if (!files)
+          throw new BrowserCommandFailure({
+            code: "invalid_args",
+            message: "upload requires at least one file",
+            details: { tool: request.tool, argument: "files" },
+          });
+        const validatedFiles = await validateUploadFiles(files, context.cwd);
+        if (!Array.isArray(validatedFiles))
+          throw new BrowserCommandFailure(pathValidationFailure(validatedFiles));
+        commandArgs = { ...request.args, files: validatedFiles };
+      }
+
+      if (request.tool === "select") {
+        const values = strictStringArrayArg(request.args.values);
+        if (!values)
+          throw new BrowserCommandFailure({
+            code: "invalid_args",
+            message: "select requires non-empty string values",
+            details: { tool: request.tool, argument: "values" },
+          });
+        commandArgs = { ...request.args, values };
       }
 
       if (request.tool === "download") {
         const path = stringArg(request.args.path);
-        if (path) {
-          const validated = await validateDownloadPath(path, context.cwd);
-          if (typeof validated !== "string")
-            throw new BrowserCommandFailure(pathValidationFailure(validated));
+        if (!path)
+          throw new BrowserCommandFailure({
+            code: "invalid_args",
+            message: "download requires a destination path",
+            details: { tool: request.tool, argument: "path" },
+          });
+        const validated = await validateDownloadPath(path, context.cwd);
+        if (typeof validated !== "string")
+          throw new BrowserCommandFailure(pathValidationFailure(validated));
+        commandArgs = { ...request.args, path: validated };
+      }
+
+      for (const tool of ["eval", "hover", "dblclick", "check", "uncheck", "upload", "download"] as const) {
+        if (request.tool === tool) {
+          const argument = tool === "eval" ? "expression" : "selector";
+          if (!stringArg(request.args[argument]))
+            throw new BrowserCommandFailure({
+              code: "invalid_args",
+              message: `${tool} requires ${argument}`,
+              details: { tool, argument },
+            });
         }
       }
 
-      const command = buildArgs(request.tool, request.args, managed?.port);
+      const command = buildArgs(request.tool, commandArgs, managed?.port);
       const result = await runCommand(command, context.cwd, context.signal);
       if (!managed && request.tool === "open" && session && result.code === 0) {
         await rememberBrowserSession(

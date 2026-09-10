@@ -750,6 +750,45 @@ describe("agent-browser command translation", () => {
     }
   });
 
+  test("preserves symlink traversal semantics before resolving parent segments", async () => {
+    const root = await mkdtemp(join(tmpdir(), "browser-paths-parent-"));
+    const cwd = join(root, "cwd");
+    const outside = join(root, "outside");
+    await mkdir(cwd);
+    await mkdir(outside);
+    await writeFile(join(root, "secret.txt"), "secret");
+    await symlink(outside, join(cwd, "link"));
+    try {
+      const result = await validateUploadPath("link/../secret.txt", cwd);
+      expect(result).toMatchObject({ code: "path_traversal" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("agent-browser backend rejects missing required interaction arguments", async () => {
+    const originalBin = process.env.WEB_BROWSER_TOOL_BIN;
+    try {
+      process.env.WEB_BROWSER_TOOL_BIN = "/bin/true";
+      for (const request of [
+        { tool: "eval", args: {} },
+        { tool: "hover", args: {} },
+        { tool: "select", args: { selector: "#country", values: ["US", 123] } },
+        { tool: "upload", args: { selector: "#file", files: [] } },
+        { tool: "download", args: { selector: "#link" } },
+      ] as const) {
+        const result = await agentBrowserBackend.execute(request, {
+          cwd: "/worktrees/project",
+          sessionId: "test",
+        });
+        expect(result.errorCode).toBe("invalid_args");
+      }
+    } finally {
+      if (originalBin === undefined) delete process.env.WEB_BROWSER_TOOL_BIN;
+      else process.env.WEB_BROWSER_TOOL_BIN = originalBin;
+    }
+  });
+
   test("agent-browser backend rejects upload path traversal", async () => {
     const fakeBrowser = join(tmpdir(), `agent-browser-fake-${randomUUID()}.sh`);
     await writeFile(fakeBrowser, "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true}'\n");

@@ -72,6 +72,7 @@ It supports the common navigation and interaction operations, with these deliber
   Both Orca and agent-browser resolve file paths relative to the session working directory; paths must stay within the session's working directory or a reviewed explicit absolute path.
   Existing symlinks are resolved before containment checks, so symlink paths escaping the working directory are rejected.
   File paths containing a comma are rejected by the Orca backend because they would be ambiguous in the comma-delimited `--files` argument.
+  Orca advertises upload and download as `partial` capabilities because these backend-specific restrictions are enforced.
   Path traversal and unsafe absolute paths return structured `path_traversal` or `unsafe_absolute_path` errors with details.
 - `download` maps to Orca `download --selector <ref> --path <path>`.
   The path must be provided; relative paths resolve against the session working directory.
