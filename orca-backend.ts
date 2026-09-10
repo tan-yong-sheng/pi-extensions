@@ -19,7 +19,11 @@ import {
   booleanArg,
   isRecord,
   stringArg,
+  stringArrayArg,
   browserStateDirectory,
+  validateUploadFiles,
+  validateDownloadPath,
+  pathValidationResult,
   type BrowserFooterStatus,
 } from "./runner.ts";
 
@@ -282,6 +286,40 @@ export function buildOrcaArgs(
     }
     case "close":
       argv.push("tab", "close");
+      break;
+    case "eval":
+      argv.push("eval", "--expression", stringArg(args.expression) ?? "");
+      break;
+    case "hover":
+      argv.push("hover", "--element", stringArg(args.selector) ?? "");
+      break;
+    case "dblclick":
+      argv.push("dblclick", "--element", stringArg(args.selector) ?? "");
+      break;
+    case "check":
+      argv.push("check", "--element", stringArg(args.selector) ?? "");
+      break;
+    case "uncheck":
+      argv.push("uncheck", "--element", stringArg(args.selector) ?? "");
+      break;
+    case "select": {
+      argv.push("select", "--element", stringArg(args.selector) ?? "");
+      const selectValues = Array.isArray(args.values)
+        ? args.values.filter((v): v is string => typeof v === "string" && v.length > 0)
+        : [];
+      if (selectValues.length > 0) argv.push("--value", selectValues[0]);
+      break;
+    }
+    case "upload": {
+      const selector = stringArg(args.selector) ?? "";
+      argv.push("upload", "--element", selector);
+      const files = stringArrayArg(args.files);
+      if (files.length > 0) argv.push("--files", files.join(","));
+      break;
+    }
+    case "download":
+      argv.push("download", "--selector", stringArg(args.selector) ?? "");
+      argv.push("--path", stringArg(args.path) ?? "");
       break;
     case "read":
       return unsupportedOrcaTool(tool, "rendered text extraction").command;
@@ -639,6 +677,14 @@ export const orcaCapabilities: BrowserCapabilities = {
     read: "unsupported",
     screenshot: "partial",
     get: "partial",
+    eval: "full",
+    hover: "full",
+    select: "partial",
+    check: "full",
+    uncheck: "full",
+    dblclick: "full",
+    upload: "full",
+    download: "full",
     state: "unsupported",
     close: "partial",
     doctor: "partial",
@@ -717,6 +763,50 @@ const orcaBrowserBackendImplementation: BrowserBackend = {
       const direction = stringArg(request.args.direction);
       if (direction && direction !== "up" && direction !== "down")
         return unsupportedOrcaTool(request.tool, "horizontal scrolling");
+    }
+    if (request.tool === "select") {
+      const values = Array.isArray(request.args.values)
+        ? request.args.values.filter(
+            (v): v is string => typeof v === "string" && v.length > 0,
+          )
+        : [];
+      if (values.length === 0)
+        return unsupportedOrcaTool(request.tool, "at least one select value");
+      if (values.length > 1)
+        return unsupportedOrcaTool(request.tool, "multiple select values");
+    }
+    if (request.tool === "upload") {
+      const files = stringArrayArg(request.args.files);
+      if (files.length === 0)
+        return unsupportedOrcaTool(request.tool, "at least one upload file");
+      for (const file of files) {
+        if (file.includes(","))
+          return {
+            backend: "orca",
+            command: ["upload", "--files", file],
+            code: 1,
+            stdout: "",
+            stderr: "",
+            error: `upload file path contains a comma and would be ambiguous in Orca's comma-joined --files argument: ${file}`,
+            errorCode: "invalid_path",
+            errorDetails: { backend: "orca", path: file, reason: "comma_in_path" },
+          };
+      }
+      const validationError = await validateUploadFiles(files, context.cwd);
+      if (validationError)
+        return pathValidationResult("orca", ["upload", "--files", files.join(",")], validationError);
+    }
+    if (request.tool === "download") {
+      if (!stringArg(request.args.path))
+        return unsupportedOrcaTool(request.tool, "a destination path");
+      const downloadPath = stringArg(request.args.path)!;
+      const validated = await validateDownloadPath(downloadPath, context.cwd);
+      if (typeof validated !== "string")
+        return pathValidationResult(
+          "orca",
+          ["download", "--selector", stringArg(request.args.selector) ?? "", "--path", downloadPath],
+          validated,
+        );
     }
 
     if (request.tool === "get" && stringArg(request.args.what) === "text" && !stringArg(request.args.selector)) {

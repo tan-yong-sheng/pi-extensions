@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { access, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -13,6 +13,8 @@ import {
   isNonoSandboxed,
   reconcileBrowserSessions,
   usesFixedCdpMode,
+  validateUploadPath,
+  validateDownloadPath,
 } from "./runner.ts";
 import { TOOL_DEFINITIONS } from "./catalog.ts";
 
@@ -377,6 +379,12 @@ describe("agent-browser command translation", () => {
     ]);
   });
 
+  test("builds eval with an expression and session", () => {
+    expect(
+      buildArgs("eval", { expression: "document.title", session: "session-a" }),
+    ).toEqual(["eval", "--session", "session-a", "document.title"]);
+  });
+
   test("builds press and navigation commands", () => {
     expect(buildArgs("press", { key: "Control+a", session: "session-a" })).toEqual([
       "press",
@@ -603,5 +611,182 @@ describe("agent-browser command translation", () => {
       "--screenshot-format",
       "jpeg",
     ]);
+  });
+
+  test("builds hover, dblclick, check, uncheck, select, upload, and download commands", () => {
+    expect(buildArgs("hover", { selector: "@e3", session: "session-a" })).toEqual([
+      "hover",
+      "--session",
+      "session-a",
+      "@e3",
+    ]);
+    expect(buildArgs("dblclick", { selector: "#row-1", session: "session-a" })).toEqual([
+      "dblclick",
+      "--session",
+      "session-a",
+      "#row-1",
+    ]);
+    expect(buildArgs("check", { selector: "#terms", session: "session-a" })).toEqual([
+      "check",
+      "--session",
+      "session-a",
+      "#terms",
+    ]);
+    expect(buildArgs("uncheck", { selector: "#promo", session: "session-a" })).toEqual([
+      "uncheck",
+      "--session",
+      "session-a",
+      "#promo",
+    ]);
+    expect(
+      buildArgs("select", {
+        selector: "#country",
+        values: ["US", "CA"],
+        session: "session-a",
+      }),
+    ).toEqual([
+      "select",
+      "--session",
+      "session-a",
+      "#country",
+      "US",
+      "CA",
+    ]);
+    expect(
+      buildArgs("upload", {
+        selector: "#file-input",
+        files: ["./doc.pdf", "./image.png"],
+        session: "session-a",
+      }),
+    ).toEqual([
+      "upload",
+      "--session",
+      "session-a",
+      "#file-input",
+      "./doc.pdf",
+      "./image.png",
+    ]);
+    expect(
+      buildArgs("download", {
+        selector: "#download-btn",
+        path: "./report.pdf",
+        session: "session-a",
+      }),
+    ).toEqual([
+      "download",
+      "--session",
+      "session-a",
+      "#download-btn",
+      "./report.pdf",
+    ]);
+  });
+
+  test("omits session and allowedDomains for non-session-scoped tools", () => {
+    expect(buildArgs("hover", { selector: "@e3" })).toEqual(["hover", "@e3"]);
+    expect(buildArgs("download", { selector: "#link", path: "./out.zip" })).toEqual([
+      "download",
+      "#link",
+      "./out.zip",
+    ]);
+  });
+
+  test("validates upload paths against the session working directory", async () => {
+    const cwd = "/worktrees/project";
+    expect(await validateUploadPath("./doc.pdf", cwd)).toBe(
+      "/worktrees/project/doc.pdf",
+    );
+    expect(await validateUploadPath("sub dir/file name.txt", cwd)).toBe(
+      "/worktrees/project/sub dir/file name.txt",
+    );
+    const traversal = await validateUploadPath("../../etc/passwd", cwd);
+    expect(typeof traversal).toBe("object");
+    expect(traversal).toMatchObject({
+      code: "path_traversal",
+      details: { cwd: "/worktrees/project" },
+    });
+    const unsafe = await validateUploadPath("/etc/passwd", cwd);
+    expect(typeof unsafe).toBe("object");
+    expect(unsafe).toMatchObject({
+      code: "unsafe_absolute_path",
+      details: { cwd: "/worktrees/project" },
+    });
+    expect(await validateUploadPath("./file,with,commas.txt", cwd)).toBe(
+      "/worktrees/project/file,with,commas.txt",
+    );
+  });
+
+  test("validates download paths against the session working directory", async () => {
+    const cwd = "/worktrees/project";
+    expect(await validateDownloadPath("./report.pdf", cwd)).toBe(
+      "/worktrees/project/report.pdf",
+    );
+    const traversal = await validateDownloadPath("../../../tmp/evil", cwd);
+    expect(typeof traversal).toBe("object");
+    expect(traversal).toMatchObject({
+      code: "path_traversal",
+    });
+    const unsafe = await validateDownloadPath("/tmp/evil.pdf", cwd);
+    expect(typeof unsafe).toBe("object");
+    expect(unsafe).toMatchObject({
+      code: "unsafe_absolute_path",
+    });
+  });
+
+  test("rejects symlink paths that escape the session working directory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "browser-paths-"));
+    const cwd = join(root, "cwd");
+    const outside = join(root, "outside");
+    await mkdir(cwd);
+    await mkdir(outside);
+    await writeFile(join(outside, "secret.txt"), "secret");
+    await symlink(outside, join(cwd, "link"));
+    try {
+      const upload = await validateUploadPath("link/secret.txt", cwd);
+      const download = await validateDownloadPath("link/new.txt", cwd);
+      expect(upload).toMatchObject({ code: "path_traversal" });
+      expect(download).toMatchObject({ code: "path_traversal" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("agent-browser backend rejects upload path traversal", async () => {
+    const fakeBrowser = join(tmpdir(), `agent-browser-fake-${randomUUID()}.sh`);
+    await writeFile(fakeBrowser, "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true}'\n");
+    await chmod(fakeBrowser, 0o755);
+    const originalBin = process.env.WEB_BROWSER_TOOL_BIN;
+    try {
+      process.env.WEB_BROWSER_TOOL_BIN = fakeBrowser;
+      const result = await agentBrowserBackend.execute(
+        { tool: "upload", args: { selector: "#file", files: ["../../etc/passwd"] } },
+        { cwd: "/worktrees/project", sessionId: "test" },
+      );
+      expect(result.errorCode).toBe("path_traversal");
+      expect(result.error).toContain("escape");
+    } finally {
+      if (originalBin === undefined) delete process.env.WEB_BROWSER_TOOL_BIN;
+      else process.env.WEB_BROWSER_TOOL_BIN = originalBin;
+      await rm(fakeBrowser, { force: true });
+    }
+  });
+
+  test("agent-browser backend rejects download absolute paths outside the cwd", async () => {
+    const fakeBrowser = join(tmpdir(), `agent-browser-fake-${randomUUID()}.sh`);
+    await writeFile(fakeBrowser, "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true}'\n");
+    await chmod(fakeBrowser, 0o755);
+    const originalBin = process.env.WEB_BROWSER_TOOL_BIN;
+    try {
+      process.env.WEB_BROWSER_TOOL_BIN = fakeBrowser;
+      const result = await agentBrowserBackend.execute(
+        { tool: "download", args: { selector: "#link", path: "/etc/passwd" } },
+        { cwd: "/worktrees/project", sessionId: "test" },
+      );
+      expect(result.errorCode).toBe("unsafe_absolute_path");
+      expect(result.error).toContain("outside the session working directory");
+    } finally {
+      if (originalBin === undefined) delete process.env.WEB_BROWSER_TOOL_BIN;
+      else process.env.WEB_BROWSER_TOOL_BIN = originalBin;
+      await rm(fakeBrowser, { force: true });
+    }
   });
 });

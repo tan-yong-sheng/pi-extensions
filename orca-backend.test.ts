@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import type { BrowserCommand } from "./protocol.ts";
 import {
   buildOrcaArgs,
+  orcaCapabilities,
   parseOrcaResponse,
   resolveOrcaTarget,
   orcaBrowserBackend,
@@ -142,6 +143,22 @@ describe("Orca browser adapter", () => {
     ]);
   });
 
+  test("maps eval to an expression evaluation", () => {
+    const target = { worktree: "path:/worktrees/project", page: "page-1" };
+    expect(
+      buildOrcaArgs("eval", { expression: "document.title" }, target),
+    ).toEqual([
+      "eval",
+      "--expression",
+      "document.title",
+      "--worktree",
+      "path:/worktrees/project",
+      "--page",
+      "page-1",
+      "--json",
+    ]);
+  });
+
   test("rejects Orca-incompatible options instead of dropping them", async () => {
     const context = { cwd: "/worktrees/project", sessionId: "test-session" };
     const requests: BrowserCommand[] = [
@@ -173,6 +190,82 @@ describe("Orca browser adapter", () => {
       error: "offline",
       errorCode: "NO_RUNTIME",
     });
+  });
+
+  test("maps hover, dblclick, check, uncheck, select, upload, and download to Orca arguments", () => {
+    const target = { worktree: "path:/worktrees/project", page: "page-1" };
+    expect(buildOrcaArgs("hover", { selector: "@e3" }, target)).toEqual([
+      "hover", "--element", "@e3",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+    expect(buildOrcaArgs("dblclick", { selector: "#row-1" }, target)).toEqual([
+      "dblclick", "--element", "#row-1",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+    expect(buildOrcaArgs("check", { selector: "#terms" }, target)).toEqual([
+      "check", "--element", "#terms",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+    expect(buildOrcaArgs("uncheck", { selector: "#promo" }, target)).toEqual([
+      "uncheck", "--element", "#promo",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+    expect(buildOrcaArgs("select", { selector: "#country", values: ["US"] }, target)).toEqual([
+      "select", "--element", "#country", "--value", "US",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+    expect(
+      buildOrcaArgs("upload", { selector: "#file-input", files: ["./doc.pdf", "./image.png"] }, target),
+    ).toEqual([
+      "upload", "--element", "#file-input", "--files", "./doc.pdf,./image.png",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+    expect(
+      buildOrcaArgs("download", { selector: "#download-btn", path: "./report.pdf" }, target),
+    ).toEqual([
+      "download", "--selector", "#download-btn", "--path", "./report.pdf",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+  });
+
+  test("rejects Orca select without values and with multiple values", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    for (const args of [{ selector: "#country" }, { selector: "#country", values: [] }, { selector: "#country", values: ["US", "CA"] }]) {
+      const result = await orcaBrowserBackend.execute(
+        { tool: "select", args },
+        context,
+      );
+      expect(result.errorCode).toBe("unsupported");
+    }
+  });
+
+  test("rejects Orca upload without files and download without path", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    const uploadResult = await orcaBrowserBackend.execute(
+      { tool: "upload", args: { selector: "#file-input", files: [] } },
+      context,
+    );
+    expect(uploadResult.errorCode).toBe("unsupported");
+
+    const downloadResult = await orcaBrowserBackend.execute(
+      { tool: "download", args: { selector: "#download-btn" } },
+      context,
+    );
+    expect(downloadResult.errorCode).toBe("unsupported");
   });
 
   test("reports unsupported semantics instead of silently dropping them", () => {
@@ -288,4 +381,69 @@ esac
     }
   });
 
+  test("rejects upload paths containing a comma for Orca", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    const result = await orcaBrowserBackend.execute(
+      { tool: "upload", args: { selector: "#file", files: ["./doc,comma.pdf"] } },
+      context,
+    );
+    expect(result.errorCode).toBe("invalid_path");
+    expect(result.error).toContain("comma");
+    expect(result.errorDetails).toMatchObject({
+      backend: "orca",
+      path: "./doc,comma.pdf",
+      reason: "comma_in_path",
+    });
+  });
+
+  test("rejects upload paths escaping the session working directory", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    const result = await orcaBrowserBackend.execute(
+      { tool: "upload", args: { selector: "#file", files: ["../../etc/passwd"] } },
+      context,
+    );
+    expect(result.errorCode).toBe("path_traversal");
+    expect(result.error).toContain("escape");
+  });
+
+  test("rejects upload absolute paths outside the session working directory", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    const result = await orcaBrowserBackend.execute(
+      { tool: "upload", args: { selector: "#file", files: ["/etc/passwd"] } },
+      context,
+    );
+    expect(result.errorCode).toBe("unsafe_absolute_path");
+  });
+
+  test("rejects download paths escaping the session working directory", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    const result = await orcaBrowserBackend.execute(
+      { tool: "download", args: { selector: "#link", path: "../../../tmp/evil" } },
+      context,
+    );
+    expect(result.errorCode).toBe("path_traversal");
+  });
+
+  test("rejects download absolute paths outside the session working directory", async () => {
+    const context = { cwd: "/worktrees/project", sessionId: "test-session" };
+    const result = await orcaBrowserBackend.execute(
+      { tool: "download", args: { selector: "#link", path: "/etc/passwd" } },
+      context,
+    );
+    expect(result.errorCode).toBe("unsafe_absolute_path");
+  });
+
+  test("reports Orca select capability as partial due to multi-value rejection", () => {
+    expect(orcaCapabilities.tools.select).toBe("partial");
+  });
+
+  test("select with a single value has full capability coverage", () => {
+    const target = { worktree: "path:/worktrees/project", page: "page-1" };
+    expect(buildOrcaArgs("select", { selector: "#country", values: ["US"] }, target)).toEqual([
+      "select", "--element", "#country", "--value", "US",
+      "--worktree", "path:/worktrees/project",
+      "--page", "page-1",
+      "--json",
+    ]);
+  });
 });

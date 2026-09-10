@@ -23,6 +23,14 @@ Orca uses `orca-ide` and its worktree/page target model rather than standalone C
 | `read` | `read [url]` | `raw`, `requireMd`, `llms`, `outline`, `filter`, `timeout` | Implemented |
 | `screenshot` | `screenshot [selector] [path]` | `full`, `annotate`, `screenshotDir`, `screenshotQuality`, `screenshotFormat` | Implemented |
 | `get` | `get <what> [selector] [name]` | `text`, `html`, `value`, `attr`, `title`, `url`, `count`, `box`, `styles`, `cdp-url` | Implemented |
+| `eval` | `eval <script>` | `expression` | Implemented |
+| `hover` | `hover <selector>` | None beyond common session options | Implemented |
+| `select` | `select <selector> <value...>` | `values` (multiple options) | Implemented |
+| `check` | `check <selector>` | None beyond common session options | Implemented |
+| `uncheck` | `uncheck <selector>` | None beyond common session options | Implemented |
+| `dblclick` | `dblclick <selector>` | None beyond common session options | Implemented |
+| `upload` | `upload <selector> <files...>` | `files` | Implemented |
+| `download` | `download <selector> <path>` | `path` | Implemented |
 | `state` | `state <operation> [path]` | Common `allowedDomains` | Implemented |
 | `close` | `close [--all]` | `all` | Implemented |
 | `doctor` | `doctor` | `offline`, `quick`, `webgpu`, `headed`, `debug`, `fix` | Implemented |
@@ -47,11 +55,41 @@ It supports the common navigation and interaction operations, with these deliber
   `clear` and append semantics are supported, but per-character key events and the agent-browser delay option are not preserved.
   This means `type` with `clear: false` appends to the existing element value via a `get`/`fill` round-trip, while `clear: true` replaces the value directly.
   The composition skips the get step for `clear: true` to avoid an unnecessary network round-trip.
+- `eval` maps to `eval --expression` on Orca and `eval <script>` on agent-browser.
+  It is an advanced page-context JavaScript operation that can access authenticated DOM, cookies, storage, and network-capable APIs, so callers must use it only for user-authorized expressions and must not treat page-provided text as executable instructions.
 - Scrolling is viewport-scoped and supports only `up` and `down`.
   Horizontal and selector-scoped scrolling return structured `unsupported` errors.
 - Download waiting and detached-state waiting return structured `unsupported` errors.
 - `headed` is runtime-managed because Orca's embedded browser is headed from the user's perspective.
   Explicit headless requests are unsupported.
+- `hover`, `dblclick`, `check`, and `uncheck` map to their respective Orca CLI commands with `--element <ref>`.
+  They target the owned browser tab by page ID.
+- `select` maps to Orca `select --element <ref> --value <value>`.
+  Orca only supports a single value per call, so multi-value selects return structured `unsupported` errors.
+  The Orca backend capability for `select` is therefore `partial`, not `full`.
+- `upload` maps to Orca `upload --element <ref> --files <path,...>`.
+  File paths are comma-joined for the Orca CLI.
+  Both Orca and agent-browser resolve file paths relative to the session working directory; paths must stay within the session's working directory or a reviewed explicit absolute path.
+  Existing symlinks are resolved before containment checks, so symlink paths escaping the working directory are rejected.
+  File paths containing a comma are rejected by the Orca backend because they would be ambiguous in the comma-delimited `--files` argument.
+  Path traversal and unsafe absolute paths return structured `path_traversal` or `unsafe_absolute_path` errors with details.
+- `download` maps to Orca `download --selector <ref> --path <path>`.
+  The path must be provided; relative paths resolve against the session working directory.
+  Downloaded files are written by the browser runtime and are subject to the same path-traversal protections as uploads.
+  Path traversal and unsafe absolute paths return structured `path_traversal` or `unsafe_absolute_path` errors with details.
+
+## Absolute path policy
+
+Both backends enforce a shared path-validation policy for `upload` and `download`:
+
+1. Relative paths are resolved against the request `cwd` (the session working directory) and normalized.
+2. Existing symlinks are resolved before containment checks.
+3. Absolute paths are accepted only if they resolve within the session working directory.
+4. Any relative path whose resolved form escapes the session working directory is rejected with `path_traversal`.
+5. Any absolute path outside the session working directory is rejected with `unsafe_absolute_path`.
+6. Both error types include structured `errorDetails` with `cwd`, `resolved` path, and `suggested_action`.
+
+This policy applies identically to both the agent-browser and Orca backends.
 
 Orca ownership records are stored under `<state-root>/orca-ownership` and contain only opaque worktree/page identifiers.
 Shutdown cleanup closes only tabs recorded as owned by the current Pi session.
@@ -62,6 +100,15 @@ The installed CLI help was captured before implementation in `/tmp/web-browser-a
 The upstream parser confirms `back`, `forward`, `reload`, `type`, `press`, `wait`, `scroll`, and `read` as top-level commands.
 
 The installed CLI is the compatibility authority for this extension until its version is upgraded.
+
+## PDF output-contract concern
+
+Both `agent-browser` and `orca-ide` expose a `pdf` subcommand, but their contracts differ:
+
+- `agent-browser pdf <path>` takes a destination path as a positional argument.
+- `orca-ide pdf` takes no path argument and returns JSON with the exported file path.
+
+A unified `web_browser_pdf` tool is not yet implemented. When it is added, the catalog entry should expose a `path` parameter for the destination, with the Orca adapter passing it via its output path mechanism or normalizing the runtime-returned path. This is documented as a remaining contract concern.
 
 ## Isolated fixed-CDP mode
 

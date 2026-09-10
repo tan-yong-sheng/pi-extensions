@@ -15,6 +15,14 @@ export const TOOL_NAMES = [
   "read",
   "screenshot",
   "get",
+  "eval",
+  "hover",
+  "select",
+  "check",
+  "uncheck",
+  "dblclick",
+  "upload",
+  "download",
   "state",
   "close",
   "doctor",
@@ -276,6 +284,145 @@ export const TOOL_DEFINITIONS: Record<BrowserToolName, ToolDefinition> = {
         allowedDomains: { type: "array", items: { type: "string" } },
       },
       required: ["what"],
+    },
+  },
+  eval: {
+    title: "Eval",
+    description:
+      "Evaluate JavaScript in the page context and return the result.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        expression: {
+          type: "string",
+          description: "JavaScript expression to evaluate in the page.",
+        },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["expression"],
+    },
+  },
+  hover: {
+    title: "Hover",
+    description:
+      "Hover over an element identified by an accessibility ref or CSS selector.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector"],
+    },
+  },
+  select: {
+    title: "Select",
+    description:
+      "Select one or more options in a <select> dropdown by value.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        values: {
+          type: "array",
+          items: { type: "string" },
+          description: "One or more option values to select.",
+        },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector", "values"],
+    },
+  },
+  check: {
+    title: "Check",
+    description:
+      "Check a checkbox or radio button identified by an accessibility ref or CSS selector.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector"],
+    },
+  },
+  uncheck: {
+    title: "Uncheck",
+    description:
+      "Uncheck a checkbox or radio button identified by an accessibility ref or CSS selector.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector"],
+    },
+  },
+  dblclick: {
+    title: "Dblclick",
+    description:
+      "Double-click an element identified by an accessibility ref or CSS selector.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector"],
+    },
+  },
+  upload: {
+    title: "Upload",
+    description:
+      "Upload one or more local files to a file input element identified by an accessibility ref or CSS selector.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Local file paths to upload. Each path is resolved relative to the session cwd and must stay within an allowed root.",
+        },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector", "files"],
+    },
+  },
+  download: {
+    title: "Download",
+    description:
+      "Download a file by clicking an element that triggers a download, saving to a local path.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        selector: { type: "string" },
+        path: {
+          type: "string",
+          description:
+            "Destination file path for the downloaded file. Resolved relative to the session cwd and must stay within an allowed root.",
+        },
+        session: { type: "string" },
+        allowedDomains: { type: "array", items: { type: "string" } },
+      },
+      required: ["selector", "path"],
     },
   },
   state: {

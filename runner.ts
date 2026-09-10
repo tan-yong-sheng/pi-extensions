@@ -1,8 +1,8 @@
 import { randomUUID, createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { access, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
 import { resolveExecutable } from "../lib/resolve-bin.ts";
 import { runChildProcess } from "./process-runner.ts";
@@ -915,6 +915,122 @@ export function stringArg(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+export function stringArrayArg(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : [];
+}
+
+type PathValidationError = {
+  code: "path_traversal" | "unsafe_absolute_path";
+  message: string;
+  details: Record<string, unknown>;
+};
+
+function pathValidationFailure(error: PathValidationError): BrowserFailure {
+  return {
+    code: error.code,
+    message: error.message,
+    details: error.details,
+  };
+}
+
+export function pathValidationResult(
+  backend: string,
+  command: string[],
+  error: PathValidationError,
+): BrowserCommandResult {
+  return {
+    backend,
+    command,
+    code: 1,
+    stdout: "",
+    stderr: "",
+    error: error.message,
+    errorCode: error.code,
+    errorDetails: error.details,
+  };
+}
+
+async function canonicalPath(path: string): Promise<string | undefined> {
+  let current = resolve(path);
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      const canonical = await realpath(current);
+      return resolve(canonical, ...suffix.reverse());
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+      const parent = dirname(current);
+      if (parent === current) return resolve(path);
+      suffix.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function validateBrowserPath(
+  kind: "upload" | "download",
+  file: string,
+  cwd: string,
+): Promise<PathValidationError | string> {
+  const normalizedCwd = resolve(cwd);
+  const canonicalCwd = await canonicalPath(normalizedCwd) ?? normalizedCwd;
+  const wasAbsolute = isAbsolute(file);
+  const absolute = wasAbsolute ? resolve(file) : resolve(normalizedCwd, file);
+  const canonical = await canonicalPath(absolute);
+  const safelyContained = canonical !== undefined &&
+    (canonical === canonicalCwd || canonical.startsWith(`${canonicalCwd}${sep}`));
+  if (safelyContained) return canonical;
+  const code = wasAbsolute ? "unsafe_absolute_path" : "path_traversal";
+  const message = code === "unsafe_absolute_path"
+    ? kind === "upload"
+      ? `upload file path is outside the session working directory: ${file}`
+      : `download path is outside the session working directory: ${file}`
+    : kind === "upload"
+      ? `upload file path escapes the session working directory: ${file}`
+      : `download path escapes the session working directory: ${file}`;
+  return {
+    code,
+    message,
+    details: {
+      file,
+      cwd: normalizedCwd,
+      resolved: absolute,
+      ...(canonical === undefined ? { reason: "path_could_not_be_resolved" } : {}),
+      suggested_action: code === "unsafe_absolute_path"
+        ? "Use a path relative to the session working directory or a reviewed absolute path within it."
+        : "Provide a path relative to the session working directory.",
+    },
+  };
+}
+
+export function validateUploadPath(
+  file: string,
+  cwd: string,
+): Promise<PathValidationError | string> {
+  return validateBrowserPath("upload", file, cwd);
+}
+
+export function validateDownloadPath(
+  file: string,
+  cwd: string,
+): Promise<PathValidationError | string> {
+  return validateBrowserPath("download", file, cwd);
+}
+
+export async function validateUploadFiles(
+  files: string[],
+  cwd: string,
+): Promise<PathValidationError | undefined> {
+  for (const file of files) {
+    const validated = await validateUploadPath(file, cwd);
+    if (typeof validated !== "string") return validated;
+  }
+  return undefined;
+}
+
 export function booleanArg(value: unknown): boolean {
   return value === true;
 }
@@ -1112,6 +1228,58 @@ export function buildArgs(
         argv.push(path);
       break;
     }
+    case "eval": {
+      const expression = stringArg(args.expression);
+      if (expression) argv.push(expression);
+      break;
+    }
+    case "hover": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      break;
+    }
+    case "dblclick": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      break;
+    }
+    case "check": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      break;
+    }
+    case "uncheck": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      break;
+    }
+    case "select": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      if (Array.isArray(args.values)) {
+        for (const value of args.values) {
+          if (typeof value === "string" && value.length > 0) argv.push(value);
+        }
+      }
+      break;
+    }
+    case "upload": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      if (Array.isArray(args.files)) {
+        for (const file of args.files) {
+          if (typeof file === "string" && file.length > 0) argv.push(file);
+        }
+      }
+      break;
+    }
+    case "download": {
+      const selector = stringArg(args.selector);
+      if (selector) argv.push(selector);
+      const path = stringArg(args.path);
+      if (path) argv.push(path);
+      break;
+    }
     case "close":
       if (booleanArg(args.all)) argv.push("--all");
       break;
@@ -1286,6 +1454,23 @@ export const agentBrowserBackend: BrowserBackend = {
           context.sessionId,
         );
       }
+
+      if (request.tool === "upload") {
+        const files = stringArrayArg(request.args.files);
+        const validationError = await validateUploadFiles(files, context.cwd);
+        if (validationError)
+          throw new BrowserCommandFailure(pathValidationFailure(validationError));
+      }
+
+      if (request.tool === "download") {
+        const path = stringArg(request.args.path);
+        if (path) {
+          const validated = await validateDownloadPath(path, context.cwd);
+          if (typeof validated !== "string")
+            throw new BrowserCommandFailure(pathValidationFailure(validated));
+        }
+      }
+
       const command = buildArgs(request.tool, request.args, managed?.port);
       const result = await runCommand(command, context.cwd, context.signal);
       if (!managed && request.tool === "open" && session && result.code === 0) {
