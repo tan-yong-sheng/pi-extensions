@@ -30,7 +30,7 @@ Orca uses `orca-ide` and its worktree/page target model rather than standalone C
 | `uncheck` | `uncheck <selector>` | None beyond common session options | Implemented |
 | `dblclick` | `dblclick <selector>` | None beyond common session options | Implemented |
 | `upload` | `upload <selector> <files...>` | `files` | Implemented |
-| `download` | `download <selector> <path>` | `path` | Implemented |
+| `download` | `download <selector> <path>` | `path` | Agent-browser implemented; Orca runtime 1.4.198 fails destination post-processing |
 | `state` | `state <operation> [path]` | Common `allowedDomains` | Implemented |
 | `close` | `close [--all]` | `all` | Implemented |
 | `doctor` | `doctor` | `offline`, `quick`, `webgpu`, `headed`, `debug`, `fix` | Implemented |
@@ -79,6 +79,7 @@ It supports the common navigation and interaction operations, with these deliber
   The path must be provided; relative paths resolve against the session working directory.
   Downloaded files are written by the browser runtime and are subject to the same path-traversal protections as uploads.
   Path traversal and unsafe absolute paths return structured `path_traversal` or `unsafe_absolute_path` errors with details.
+  The installed Orca runtime 1.4.198 currently fails after the browser fetches the file, reporting `Downloaded file not found at expected path (GUID: …)` for relative and absolute destinations. Direct Orca CLI testing reproduces the failure outside nono, so this is an Orca runtime limitation rather than an adapter path-validation defect. Agent-browser successfully writes the requested destination.
 
 ## Absolute path policy
 

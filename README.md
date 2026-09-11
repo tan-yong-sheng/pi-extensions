@@ -41,6 +41,7 @@ File paths containing a comma are rejected because Orca joins multiple file path
 If a path legitimately contains a comma, use the agent-browser backend instead.
 
 `download` clicks an element that triggers a browser download and saves the file to a local path.
+The agent-browser backend writes the requested destination successfully. The installed Orca runtime (1.4.198) currently fails during its download post-processing with `Downloaded file not found at expected path (GUID: …)` for both relative and absolute destinations, even outside nono. Use the agent-browser backend when downloads are required with Orca 1.4.198.
 The destination path is resolved relative to the session working directory (the request `cwd`) and normalized.
 Relative paths that resolve outside that directory are rejected with structured `path_traversal` errors.
 Existing symlinks are resolved before containment is checked, so symlink paths that escape the directory are rejected as traversal.
