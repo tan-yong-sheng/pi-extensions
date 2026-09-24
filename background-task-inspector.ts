@@ -1,0 +1,667 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { boundedText } from "../lib/prompt-cache.ts";
+import {
+	formatAge,
+	formatDuration,
+	isActiveTask,
+	isFailedTask,
+	isStoppedResult,
+	taskState,
+	taskTiming,
+	type PueueTask,
+} from "./task-state.ts";
+import { taskMetadata } from "./task-label.ts";
+import { POLL_MS } from "./pueue-process.ts";
+
+// U5-removed: hold park gone. Legacy `hold` labels (decode-only, U6)
+// ride the silent path — no predicate, no Hold rows. This alias stays
+// only so old imports don't break; new code must not use it.
+/** @deprecated Hold was removed (chain-first U5). Always false — do not use. */
+export type IsHeldPredicate = (task: PueueTask) => boolean;
+
+export type TaskOverlayLoader = () => Promise<PueueTask[]>;
+export type TaskOverlayLogLoader = (task: PueueTask) => Promise<string>;
+export type TaskOverlayKiller = (task: PueueTask, silent: boolean) => Promise<void>;
+export type TaskOverlayCleaner = (successfulOnly: boolean) => Promise<number>;
+type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
+type StatusPresentation = { icon: string; label: string; color: StatusColor };
+
+const LONG_SHELL_COMMAND_THRESHOLD = 120;
+function agentThinkingSuffix(meta: { subagentThinking?: string }): string {
+	return meta.subagentThinking ? ` (${meta.subagentThinking})` : "";
+}
+function chainSuffix(meta: { chainAfter?: number[] }): string {
+	return meta.chainAfter && meta.chainAfter.length > 0 ? ` ↩ pueue:${meta.chainAfter.join(",pueue:")}` : "";
+}
+function commandFor(task: PueueTask): string {
+	const meta = taskMetadata(task);
+	if (meta.subagentAgent) {
+		const modelSuffix = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
+		return `subagent ${meta.subagentAgent}${modelSuffix}${agentThinkingSuffix(meta)}${chainSuffix(meta)}`;
+	}
+	const raw = String(task.original_command ?? task.command ?? "");
+	const display = raw.length > LONG_SHELL_COMMAND_THRESHOLD
+		? (() => {
+			const firstLine = raw.split("\n")[0]!.trim();
+			return firstLine.length > 80 ? `${firstLine.slice(0, 80)}...` : firstLine;
+		})()
+		: raw;
+	return `${display}${chainSuffix(meta)}`;
+}
+function subagentLabel(task: PueueTask): string | undefined {
+	const meta = taskMetadata(task);
+	if (!meta.subagentAgent) return undefined;
+	const model = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
+	return `${meta.subagentAgent}${model}${agentThinkingSuffix(meta)}`;
+}
+
+function shortPath(value: unknown, availableWidth: number): string {
+	if (typeof value !== "string" || !value) return "Unknown directory";
+	const home = process.env.HOME || process.env.USERPROFILE;
+	const display = home && (value === home || value.startsWith(`${home}/`) || value.startsWith(`${home}\\`))
+		? `~${value.slice(home.length)}`
+		: value;
+	if (visibleWidth(display) <= availableWidth) return display;
+	const parts = display.split(/[\\/]/).filter(Boolean);
+	const tail = parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : `…${display.slice(-Math.max(0, availableWidth - 1))}`;
+	return truncateToWidth(tail || display, availableWidth, "…");
+}
+
+function statusPresentation(task: PueueTask): StatusPresentation {
+	const status = taskState(task);
+	if (status.state === "running") return { icon: "●", label: "Running", color: "accent" };
+	if (status.state === "paused") return { icon: "Ⅱ", label: "Paused", color: "warning" };
+	if (status.state === "queued" || status.state === "stashed") return { icon: "◷", label: "Queued", color: "warning" };
+	if (status.state === "done") {
+		if (isStoppedResult(status.result)) {
+			return { icon: "■", label: "Stopped", color: "muted" };
+		}
+		if (status.result === "success") return { icon: "✓", label: "Completed", color: "success" };
+		return { icon: "✗", label: "Failed", color: "error" };
+	}
+	return { icon: "?", label: "Unknown", color: "muted" };
+}
+
+function statusText(task: PueueTask): string {
+	const presentation = statusPresentation(task);
+	return `${presentation.icon} ${presentation.label}`;
+}
+
+function timeText(task: PueueTask): string {
+	const status = taskState(task);
+	const timing = taskTiming(task);
+	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
+		const duration = formatDuration(timing.startedAt, timing.finishedAt);
+		if (duration) return duration;
+	}
+	const age = formatAge(timing.createdAt);
+	return age ? `${age} ago` : "";
+}
+
+function completionText(task: PueueTask): string {
+	const completion = taskMetadata(task).onCompletion;
+	// Legacy `hold` (decode-only, U6) displays as silent: it behaves silent.
+	if (completion === "silent" || completion === "hold") return "No notification";
+	if (completion === "notify") return "Notify me";
+	return "Continue automatically";
+}
+
+function sortTasks(tasks: PueueTask[]): PueueTask[] {
+	return [...tasks].sort((left, right) => {
+		const leftActive = isActiveTask(left);
+		const rightActive = isActiveTask(right);
+		if (leftActive !== rightActive) return leftActive ? -1 : 1;
+		const leftStatus = taskState(left);
+		const rightStatus = taskState(right);
+		const leftFailed = isFailedTask(left);
+		const rightFailed = isFailedTask(right);
+		if (leftFailed !== rightFailed) return leftFailed ? -1 : 1;
+		const leftCreated = typeof left.created_at === "string" ? Date.parse(left.created_at) : 0;
+		const rightCreated = typeof right.created_at === "string" ? Date.parse(right.created_at) : 0;
+		if (leftCreated !== rightCreated) return rightCreated - leftCreated;
+		return right.id - left.id;
+	});
+}
+
+export class TaskInspector implements Component {
+	private tasks: PueueTask[] = [];
+	private selected = 0;
+	private expanded = false;
+	private output = "";
+	private loading = true;
+	private busy = false;
+	private error: string | undefined;
+	private refreshing = false;
+	private detailsScroll = 0;
+	// Inline stop confirm armed by `s`: task id being confirmed, or null.
+	private confirmStopId: number | null = null;
+	// Inline clear confirm armed by `c`: 'all' | 'successful' | null.
+	private confirmClear: 'all' | 'successful' | null = null;
+	private readonly timer: ReturnType<typeof setInterval>;
+
+	constructor(
+		private readonly theme: Theme,
+		private readonly done: () => void,
+		private readonly loadTasks: TaskOverlayLoader,
+		private readonly loadLog: TaskOverlayLogLoader,
+		private readonly killTask: TaskOverlayKiller,
+		private readonly requestRender: () => void,
+		private readonly cleanTasks?: TaskOverlayCleaner,
+	) {
+		this.timer = setInterval(() => void this.refresh(), POLL_MS);
+		void this.refresh();
+	}
+
+	finishedCount(successfulOnly: boolean): number {
+		return this.tasks.filter((t) => {
+			const s = taskState(t);
+			if (s.state !== 'done') return false;
+			if (successfulOnly) return s.result === 'success' && !isStoppedResult(s.result);
+			return true;
+		}).length;
+	}
+
+	private async clearConfirmed(successfulOnly: boolean): Promise<void> {
+		if (this.busy || !this.cleanTasks) return;
+		this.busy = true;
+		this.confirmClear = null;
+		this.requestRender();
+		try {
+			await this.cleanTasks(successfulOnly);
+			this.expanded = false;
+			this.output = '';
+			this.detailsScroll = 0;
+			this.selected = 0;
+			await this.refresh();
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+			this.requestRender();
+		} finally {
+			this.busy = false;
+			this.requestRender();
+		}
+	}
+
+	handleInput(data: string): void {
+		// Inline clear confirm takes precedence over all other keys.
+		if (this.confirmClear !== null) {
+			if (matchesKey(data, 'escape')) {
+				this.confirmClear = null;
+				this.requestRender();
+				return;
+			}
+			// `c` = clear all finished, `f` = successful only (keep failed/stopped).
+			if (data === 'c' || data === 'C') {
+				this.confirmClear = null;
+				void this.clearConfirmed(false);
+				return;
+			}
+			if (data === 'f' || data === 'F') {
+				this.confirmClear = null;
+				void this.clearConfirmed(true);
+				return;
+			}
+			return;
+		}
+		// Inline stop confirm takes precedence over all other keys.
+		if (this.confirmStopId !== null) {
+			if (matchesKey(data, "escape")) {
+				this.confirmStopId = null;
+			this.requestRender();
+			return;
+			}
+			// `s`/`y` = stop with reply, `x` = silent kill (no reply to agent).
+			if (data === "s" || data === "S" || data === "y" || data === "Y") {
+				const id = this.confirmStopId;
+				this.confirmStopId = null;
+				void this.killConfirmed(id, false);
+				return;
+			}
+			if (data === "x" || data === "X") {
+				const id = this.confirmStopId;
+				this.confirmStopId = null;
+				void this.killConfirmed(id, true);
+				return;
+			}
+			return;
+		}
+		if (matchesKey(data, "escape")) {
+			if (this.expanded) {
+				this.expanded = false;
+				this.output = "";
+				this.detailsScroll = 0;
+				this.requestRender();
+				return;
+			}
+			this.done();
+			return;
+		}
+		if (this.expanded) {
+			if (matchesKey(data, "up")) {
+				this.detailsScroll = Math.max(0, this.detailsScroll - 1);
+				this.requestRender();
+				return;
+			}
+			if (matchesKey(data, "down")) {
+				this.detailsScroll++;
+				this.requestRender();
+				return;
+			}
+			if (matchesKey(data, "pageup")) {
+				this.detailsScroll = Math.max(0, this.detailsScroll - 8);
+				this.requestRender();
+				return;
+			}
+			if (matchesKey(data, "pagedown")) {
+				this.detailsScroll += 8;
+				this.requestRender();
+				return;
+			}
+			if (matchesKey(data, "home")) {
+				this.detailsScroll = 0;
+				this.requestRender();
+				return;
+			}
+			if (matchesKey(data, "end")) {
+				this.detailsScroll = Number.MAX_SAFE_INTEGER;
+				this.requestRender();
+				return;
+			}
+			if (matchesKey(data, "left")) {
+				this.stepExpanded(-1);
+				return;
+			}
+			if (matchesKey(data, "right")) {
+				this.stepExpanded(1);
+				return;
+			}
+		} else {
+			if (matchesKey(data, "up")) {
+				this.moveSelection(-1);
+				return;
+			}
+			if (matchesKey(data, "down")) {
+				this.moveSelection(1);
+				return;
+			}
+		}
+		if (matchesKey(data, "tab")) {
+			this.cycleGroup(1);
+			return;
+		}
+		if (data === "[" || data === "]") {
+			this.cycleGroup(data === "]" ? 1 : -1);
+			return;
+		}
+		if (matchesKey(data, "return")) {
+			void this.toggleDetails();
+			return;
+		}
+		// `s` arms inline confirm; `k` keeps legacy direct-stop behavior.
+		if (data === "s" || data === "S") {
+			this.confirmClear = null;
+			this.armStopConfirm();
+			return;
+		}
+		if (data === "c" || data === "C") {
+			if (!this.busy && this.cleanTasks && this.finishedCount(false) > 0) {
+				this.confirmStopId = null;
+				this.confirmClear = 'all';
+				this.requestRender();
+			}
+			return;
+		}
+	}
+
+	private async loadLogForSelected(): Promise<void> {
+		const task = this.selectedTask();
+		if (!task) return;
+		try {
+			this.output = await this.loadLog(task);
+			this.error = undefined;
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			this.loading = false;
+			this.detailsScroll = 0;
+			this.requestRender();
+		}
+	}
+
+	// Visual order: Agents group first, then Background tasks (matches render).
+	// Selection is an index into this order, not into the sorted flat list,
+	// so up/down never jumps between groups unexpectedly.
+	private orderedTasks(): PueueTask[] {
+		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+		return [...localAgents, ...shellTasks];
+	}
+
+	private selectedTask(): PueueTask | undefined {
+		return this.orderedTasks()[this.selected];
+	}
+
+	private moveSelection(delta: number): void {
+		const ordered = this.orderedTasks();
+		if (ordered.length === 0) return;
+		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
+		this.confirmStopId = null;
+		this.expanded = false;
+		this.output = "";
+		this.detailsScroll = 0;
+		this.requestRender();
+	}
+
+	private stepExpanded(delta: number): void {
+		const ordered = this.orderedTasks();
+		if (ordered.length === 0) return;
+		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
+		this.confirmStopId = null;
+		this.detailsScroll = 0;
+		this.output = "";
+		this.loading = true;
+		this.requestRender();
+		void this.loadLogForSelected();
+	}
+
+	private jumpToGroup(group: 0 | 1): void {
+		const ordered = this.orderedTasks();
+		const idx = ordered.findIndex((t) => (group === 0) === !!taskMetadata(t).subagentAgent);
+		if (idx < 0) return;
+		this.selected = idx;
+		this.confirmStopId = null;
+		this.expanded = false;
+		this.output = "";
+		this.detailsScroll = 0;
+		this.requestRender();
+	}
+
+	private cycleGroup(dir: 1 | -1): void {
+		const ordered = this.orderedTasks();
+		if (ordered.length === 0) return;
+		const current = this.selectedTask();
+		const currentGroup = current && taskMetadata(current).subagentAgent ? 0 : 1;
+		const hasAgents = ordered.some((t) => !!taskMetadata(t).subagentAgent);
+		const hasShell = ordered.some((t) => !taskMetadata(t).subagentAgent);
+		const order = hasAgents && hasShell ? [0, 1] : hasAgents ? [0] : [1];
+		const pos = order.indexOf(currentGroup as 0 | 1);
+		const next = order[(pos + dir + order.length) % order.length]!;
+		this.jumpToGroup(next);
+	}
+
+	private async refresh(): Promise<void> {
+		if (this.refreshing) return;
+		this.refreshing = true;
+		const selectedId = this.selectedTask()?.id;
+		try {
+			const tasks = sortTasks(await this.loadTasks());
+			this.tasks = tasks;
+			const ordered = this.orderedTasks();
+			if (selectedId !== undefined) {
+				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
+				this.selected = nextIndex >= 0 ? nextIndex : Math.min(this.selected, Math.max(0, ordered.length - 1));
+			} else {
+				this.selected = Math.min(this.selected, Math.max(0, ordered.length - 1));
+			}
+			this.error = undefined;
+			// Clear stale inline confirm if the task finished or vanished.
+			if (this.confirmStopId !== null) {
+				const pending = tasks.find((t) => t.id === this.confirmStopId);
+				if (!pending || !isActiveTask(pending)) this.confirmStopId = null;
+			}
+			if (this.expanded && this.selectedTask()) {
+				this.output = await this.loadLog(this.selectedTask()!);
+			}
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			this.loading = false;
+			this.refreshing = false;
+			this.requestRender();
+		}
+	}
+
+	private async toggleDetails(): Promise<void> {
+		const task = this.selectedTask();
+		if (!task || this.busy) return;
+		this.expanded = !this.expanded;
+		this.output = "";
+		this.detailsScroll = 0;
+		if (!this.expanded) {
+			this.requestRender();
+			return;
+		}
+		this.loading = true;
+		this.requestRender();
+		try {
+			this.output = await this.loadLog(task);
+			this.error = undefined;
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			this.loading = false;
+			this.requestRender();
+		}
+	}
+
+	private armStopConfirm(): void {
+		const task = this.selectedTask();
+		if (!task || this.busy || !isActiveTask(task)) return;
+		this.confirmStopId = task.id;
+		this.requestRender();
+	}
+
+	private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
+		const task = this.tasks.find((t) => t.id === taskId);
+		if (!task || this.busy || !isActiveTask(task)) return;
+		this.busy = true;
+		this.requestRender();
+		try {
+			await this.killTask(task, silent);
+			this.expanded = false;
+			this.output = "";
+			this.detailsScroll = 0;
+			this.confirmStopId = null;
+			await this.refresh();
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+			this.requestRender();
+		} finally {
+			this.busy = false;
+			this.requestRender();
+		}
+	}
+
+	render(width: number): string[] {
+		const theme = this.theme;
+		const outerWidth = Math.max(50, Math.min(width, 120));
+		const innerWidth = outerWidth - 2;
+		const pad = (value: string): string => {
+			const clipped = truncateToWidth(value, innerWidth, "", false);
+			return clipped + " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
+		};
+		const row = (value: string): string =>
+			theme.fg("border", "│") + pad(value) + theme.fg("border", "│");
+		const count = this.tasks.length;
+		const hasAgents = this.tasks.some((t) => !!taskMetadata(t).subagentAgent);
+		const hasShell = this.tasks.some((t) => !taskMetadata(t).subagentAgent);
+		const groupHint = hasAgents && hasShell ? " · tab switch group" : "";
+		const lines: string[] = [
+			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
+			row(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
+			row(` ${theme.fg("dim", this.expanded ? "↑↓ scroll details · ←→ switch task · Enter collapse · Esc collapse · s stop" : `↑↓ select · Enter details · s stop · c clear${groupHint} · Esc close`)}`),
+			row(""),
+		];
+
+		if (this.loading && this.tasks.length === 0) {
+			lines.push(row(` ${theme.fg("dim", "Loading tasks...")}`));
+		} else if (this.tasks.length === 0) {
+			lines.push(row(` ${theme.fg("dim", "No tasks in the current session.")}`));
+		} else {
+			const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+			const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+			const activeCount = this.tasks.filter(isActiveTask).length;
+			const activeAgents = localAgents.filter(isActiveTask).length;
+			const activeShell = shellTasks.filter(isActiveTask).length;
+			// Summary header like claude-code: Background + active counts
+			// (group-switch hint lives in the top header so it shows when idle too).
+			if (activeCount > 0) {
+				lines.push(row(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`));
+				lines.push(row(""));
+			}
+			const orderedSelection = this.orderedTasks();
+			const selectedTask = orderedSelection[this.selected];
+			// Visual-order index range of this group (Agents = head, shell = tail).
+			const groupStartIndex = (groupTasks: PueueTask[]): number => {
+				if (groupTasks.length === 0) return 0;
+				const firstId = groupTasks[0]!.id;
+				return Math.max(0, orderedSelection.findIndex((t) => t.id === firstId));
+			};
+			const renderGroup = (title: string, tasks: PueueTask[]) => {
+				if (tasks.length === 0) return;
+				lines.push(row(` ${theme.fg("accent", theme.bold(`${title} (${tasks.length})`))}`));
+				const maxRows = 10;
+				// Window follows the visual-order selection so the highlight
+				// never hides when a group exceeds maxRows.
+				const base = groupStartIndex(tasks);
+				const rel = selectedTask ? this.selected - base : -1;
+				const inGroup = rel >= 0 && rel < tasks.length;
+				const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, tasks.length - maxRows)) : 0;
+				const visibleTasks = tasks.slice(start, start + maxRows);
+				for (const task of visibleTasks) {
+					const presentation = statusPresentation(task);
+					const isSelected = selectedTask?.id === task.id;
+					const pointer = isSelected ? theme.fg("accent", "❯") : " ";
+					const id = `#${task.id}`.padEnd(5);
+					const state = theme.fg(presentation.color, statusText(task).padEnd(13));
+					const time = timeText(task).padEnd(9);
+					const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
+					const avail = Math.max(8, innerWidth - prefixVisible - 1);
+					const rawCmd = commandFor(task);
+					const cmd = visibleWidth(rawCmd) > avail ? truncateToWidth(rawCmd, avail, "…") : rawCmd;
+					lines.push(row(` ${pointer} ${id} ${state} ${time} ${cmd}`));
+				}
+				if (tasks.length > maxRows) {
+					lines.push(row(`   ${theme.fg("dim", `${start + 1}-${Math.min(start + maxRows, tasks.length)} of ${tasks.length}`)}`));
+				}
+				lines.push(row(""));
+			};
+			renderGroup("Agents", localAgents);
+			renderGroup("Background tasks", shellTasks);
+			// Trim trailing blank row if present
+			if (lines.length > 0 && lines[lines.length - 1] === row("")) lines.pop();
+		}
+
+		if (this.expanded && this.selectedTask()) {
+			const task = this.selectedTask()!;
+			const status = taskState(task);
+			const presentation = statusPresentation(task);
+			const timing = taskTiming(task);
+			const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
+				? formatDuration(timing.startedAt, timing.finishedAt)
+				: undefined;
+			const allLogLines = this.output ? this.output.split("\n").filter((line, index, lines) => index < lines.length - 1 || line.length > 0) : [];
+			// Whole-Details scroll (f9): the `Details · #id` header row stays
+			// pinned; everything below it (fields + Recent output) is one
+			// windowed block so ↑↓ pages Status→logs together.
+			const detailLines: string[] = [];
+			const drow = (value: string): string => row(value);
+			lines.push(row(""));
+			lines.push(row(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`));
+			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
+			const addWrappedField = (label: string, value: string) => {
+				const prefix = ` ${label}`;
+				const avail = Math.max(10, innerWidth - visibleWidth(prefix) - 1);
+				const wrapped = wrapTextWithAnsi(value || "", avail);
+				for (let i = 0; i < wrapped.length; i++) {
+					if (i === 0) detailLines.push(drow(`${prefix} ${wrapped[i]}`));
+					else detailLines.push(drow(`${" ".repeat(visibleWidth(prefix) + 1)}${wrapped[i]}`));
+				}
+			};
+			const meta = taskMetadata(task);
+			if (meta.chainAfter && meta.chainAfter.length > 0) {
+				const parts = meta.chainAfter.map((depId) => {
+					const dep = this.tasks.find((t) => t.id === depId);
+					if (!dep) return `pueue:${depId} (unknown)`;
+					const st = taskState(dep);
+					const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
+					return `pueue:${depId} (${icon})`;
+				});
+				addWrappedField("Waits on     ", parts.join(", "));
+			}
+			if (meta.subagentAgent) {
+				addWrappedField("Agent       ", `${meta.subagentAgent}${meta.subagentModel ? ` · ${meta.subagentModel}` : ""}${agentThinkingSuffix(meta)}`);
+				if (meta.subagentTaskPreview) addWrappedField("Task        ", meta.subagentTaskPreview);
+			}
+			// Subagent display-command is identical to the Agent line above;
+			// show the raw pueue command instead (truthful + copy-pasteable).
+			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
+			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, innerWidth - 14)));
+			addWrappedField("Completion  ", completionText(task));
+			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
+			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : "No output yet"}`));
+			detailLines.push(drow(""));
+			detailLines.push(drow(` ${theme.fg("accent", "Recent output")}`));
+			if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
+			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
+			else {
+				const logLines = boundedText(this.output, 4_000, "overlay log").split("\n");
+				const contentWidth = Math.max(10, innerWidth - 2);
+				for (const raw of logLines) {
+					if (raw === "") detailLines.push(drow(" "));
+					else for (const w of wrapTextWithAnsi(raw, contentWidth)) detailLines.push(row(` ${w}`));
+				}
+			}
+			// Single window over fields + logs (header stays pinned above).
+			{
+				const MAX_VISIBLE_DETAILS = 24;
+				const maxScroll = Math.max(0, detailLines.length - MAX_VISIBLE_DETAILS);
+				this.detailsScroll = Math.max(0, Math.min(this.detailsScroll, maxScroll));
+				const visible = detailLines.slice(this.detailsScroll, this.detailsScroll + MAX_VISIBLE_DETAILS);
+				for (const detailLine of visible) lines.push(detailLine);
+				if (detailLines.length > MAX_VISIBLE_DETAILS) {
+					const moreBelow = detailLines.length - (this.detailsScroll + visible.length);
+					const moreAbove = this.detailsScroll;
+					const pos = `${this.detailsScroll + 1}-${this.detailsScroll + visible.length} of ${detailLines.length}`;
+					const hint = moreBelow > 0 && moreAbove > 0 ? `↕ ${pos} · ${moreAbove} above · ${moreBelow} below`
+						: moreBelow > 0 ? `↕ ${pos} · ${moreBelow} more below`
+						: `↕ ${pos} · ${moreAbove} more above`;
+					lines.push(row(` ${theme.fg("dim", hint)}`));
+				}
+			}
+		}
+		if (this.error) {
+			const avail = Math.max(10, innerWidth - 2);
+			for (const w of wrapTextWithAnsi(this.error, avail)) lines.push(row(` ${theme.fg("error", w)}`));
+		}
+		if (this.confirmClear !== null) {
+			const n = this.finishedCount(this.confirmClear === 'successful');
+			lines.push(row(''));
+			lines.push(
+				row(
+					` ${theme.fg('warning', theme.bold(`Clear ${n} finished? `))}` +
+						theme.fg('dim', 'c = all finished · f = successful only · esc = cancel'),
+				),
+			);
+		} else if (this.confirmStopId !== null) {
+			lines.push(row(""));
+			lines.push(
+				row(
+					` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
+						theme.fg("dim", "s/y = stop · x = silent kill · esc = cancel"),
+				),
+			);
+		} else if (this.busy) lines.push(row(` ${theme.fg("warning", "Stopping task...")}`));
+		// Bottom padding (f6): breathing room between content and border.
+		lines.push(row(""));
+		lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
+		return lines;
+	}
+
+	invalidate(): void {}
+
+	dispose(): void {
+		clearInterval(this.timer);
+	}
+}

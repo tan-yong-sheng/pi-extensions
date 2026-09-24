@@ -1,0 +1,219 @@
+// chain-graph.ts
+//
+// Flat-graph chain context for bg-tasks tail notifications (Step 2, C4).
+// One deep module behind buildGraph: walk `chain:` ancestry from the tail,
+// emit one `<task-N>` block per id in topo order, relationships as `<after>`
+// edges. Each id appears once (no fan-in duplication); only successful
+// terminal results enter the graph — failed predecessors kill the chain
+// (notified separately), silent links carry nothing.
+//
+// Settled in grilling rounds 1+2 (2026-09-24):
+//   - Split ship: Delivery stamps output onto pending blobs; the graph
+//     reads stamped blobs only — never the daemon. The graph is pure
+//     in-process: daemon-free, clock-free, deterministic.
+//   - Three injected readers (label, pending blob, live task snapshot):
+//     tests inject scripts, prod wires real stores. The graph never
+//     imports a store — one adapter per reader would be hypothetical-seam
+//     territory; three readers sharing one call shape earn the interface.
+//   - Tail-time log re-read stays OUT (R2Q2 verdict): Delivery owns capture
+//     + stamping policy. A sync daemon read inside a pure module would
+//     punch a hole through the seam the split was drawn to create.
+//
+// Depth notes: callers learn one call (buildGraph). Cap, topo order,
+// fan-in dedup, per-link output bound, silent/failed exclusion — all
+// inside. Tests drive the interface with scripted readers; no daemon, no
+// clock, no Delivery instance required.
+
+import {
+	isFailedTask,
+	normalizeTask,
+	taskState,
+	type PueueTask,
+} from "./task-state.ts";
+import { taskMetadata } from "./task-label.ts";
+import type { PendingEntry } from "./delivery.ts";
+
+export type GraphReaders = {
+	readLabel: (numericId: number) => { chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: string; isTerminalSuccess: boolean } | undefined;
+	readPending: (numericId: number) => PendingEntry | undefined;
+	readSnapshot: (numericId: number) => PueueTask | undefined;
+};
+
+export type GraphOptions = {
+	maxTasks?: number;
+	maxLines?: number;
+	escapeXml?: (value: unknown) => string;
+};
+
+export const CHAIN_GRAPH_DEFAULT_MAX_TASKS = 10;
+export const CHAIN_GRAPH_DEFAULT_MAX_LINES = 15;
+
+function defaultEscapeXml(value: unknown): string {
+	return String(value)
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&apos;");
+}
+
+type LinkView = {
+	id: number;
+	status: string;
+	command: string;
+	output: string;
+	instruction?: string;
+	after: number[];
+};
+
+function linkFromTask(task: PueueTask, sessionId: string, output: string, chainAfter?: number[], instruction?: string): LinkView | null {
+	const meta = taskMetadata(task);
+	const status = taskState(task);
+	if (status.state !== "done" || status.result !== "success") return null;
+	// Chain-first (U4): non-tail forward links RENDER despite their forced
+	// silent wake — U3 stamps their output for exactly this walk. Plain
+	// silent (no chainId) still carries nothing to inherit. The tail's own
+	// block is rendered by the notifier, not here.
+	if (meta.onCompletion === "silent" && !meta.chainId) return null;
+	if (isFailedTask(task)) return null;
+	const normalized = normalizeTask(task, sessionId);
+	const note = instruction ?? (typeof meta.completionInstruction === "string" && meta.completionInstruction ? meta.completionInstruction : undefined);
+	return {
+		id: task.id,
+		status: status.result ?? status.state,
+		command: String(normalized.command ?? ""),
+		output,
+		...(note ? { instruction: note } : {}),
+		after: chainAfter ?? meta.chainAfter ?? [],
+	};
+}
+
+function linkFromPending(pending: PendingEntry, chainAfter?: number[], instruction?: string): LinkView | null {
+	if ((pending.result ?? "success") !== "success") return null;
+	// Chain-first (U4): mirror of the snapshot rule — forward non-tail blobs
+	// render (stamped output); plain-silent blobs stay excluded.
+	if (pending.onCompletion === "silent" && !pending.chainId) return null;
+	return {
+		id: pending.id,
+		status: pending.result ?? "success",
+		command: pending.command ?? "",
+		output: typeof pending.output === "string" ? pending.output : "",
+		...(instruction ?? pending.completionInstruction ? { instruction: (instruction ?? pending.completionInstruction)! } : {}),
+		after: chainAfter ?? pending.chainAfter ?? [],
+	};
+}
+
+function renderBlock(link: LinkView, maxLines: number, escapeXml: (value: unknown) => string): string[] {
+	const output = link.output
+		? [`    <output>${escapeXml(link.output.split("\n").slice(-maxLines).join("\n"))}</output>`]
+		: [];
+	const after =
+		link.after.length > 0
+			? [`    <after>${link.after.map((id) => `pueue:${id}`).join(",")}</after>`]
+			: [];
+	return [
+		`  <task-${link.id}>`,
+		`    <status>${escapeXml(link.status)}</status>`,
+		`    <command>${escapeXml(link.command)}</command>`,
+		...output,
+		...(link.instruction ? [`    <completion-instruction>${escapeXml(link.instruction)}</completion-instruction>`] : []),
+		...after,
+		`  </task-${link.id}>`,
+	];
+}
+
+export function graphMaxTasks(raw: unknown = process.env.BG_TASKS_CHAIN_GRAPH_MAX): number {
+	const n = typeof raw === "string" ? Number(raw) : Number(raw);
+	return Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : CHAIN_GRAPH_DEFAULT_MAX_TASKS;
+}
+
+export function buildGraph(
+	tail: PueueTask,
+	sessionId: string,
+	readers: GraphReaders,
+	options: GraphOptions = {},
+): string[] {
+	const tailMeta = taskMetadata(tail);
+	const depIds = tailMeta.chainAfter ?? [];
+	if (depIds.length === 0) return [];
+	const maxTasks = options.maxTasks ?? graphMaxTasks();
+	const maxLines = options.maxLines ?? CHAIN_GRAPH_DEFAULT_MAX_LINES;
+	const escapeXml = options.escapeXml ?? defaultEscapeXml;
+
+	// BFS from tail deps through their own `chain:` labels → full ancestry,
+	// topo order, each id once (no fan-in duplication). Chain-first (U4):
+	// when the tail carries a chainId, same-chain links are collected by
+	// identifier as well — the walk reaches links whose `chain:` edge was
+	// cleaned or never recorded, without changing rendering.
+	const tailChainId = tailMeta.chainId;
+	const collectByChain = (id: number): boolean => {
+		if (!tailChainId) return false;
+		const label = readers.readLabel(id);
+		if (label?.chainId === tailChainId) return true;
+		const pending = readers.readPending(id);
+		return pending?.chainId === tailChainId;
+	};
+	const seen = new Set<number>([tail.id]);
+	const ordered: number[] = [];
+	const frontier = [...depIds];
+	while (frontier.length > 0 && ordered.length < maxTasks) {
+		const id = frontier.shift()!;
+		if (seen.has(id)) continue;
+		seen.add(id);
+		const label = readers.readLabel(id);
+		const pending = readers.readPending(id);
+		const snapshot = readers.readSnapshot(id);
+		if (!label && !pending && !snapshot) continue; // cleaned/vanished: skip, don't break the rest
+		ordered.push(id);
+		// Edges come from the label first (daemon truth), then the blob.
+		// Vetoed ids (silent/failed in any source) still expand: the veto
+		// applies to *rendering*, not to the walk — a dead link's own
+		// ancestors may still hold live results worth inheriting.
+		// Chain-first (U4): same-chain siblings join the frontier too — a
+		// link whose `chain:` edge is missing still renders when its
+		// chainId matches the tail's.
+		const chainOf = label?.chainAfter ?? pending?.chainAfter ?? [];
+		for (const dep of chainOf) if (!seen.has(dep)) frontier.push(dep);
+	}
+	const truncated = frontier.length > 0;
+	const blocks: string[] = [];
+	for (const id of ordered) {
+		// Snapshot first (live daemon truth), then the stamped blob. Output
+		// comes from the stamped blob only — Delivery owns capture policy.
+		// Either source vetoes: a failed/silent verdict in snapshot OR blob
+		// excludes the link (a stale blob must not resurrect a dead link).
+		// Labels supply edges + notes (daemon truth for ancestry); blobs
+		// supply stamped output. The label is read here (not only in the
+		// fallback) so blob-sourced links inherit live edges.
+		const snapshot = readers.readSnapshot(id);
+		const pending = readers.readPending(id);
+		const label = readers.readLabel(id);
+		let link: LinkView | null = null;
+		const snapshotLink = snapshot
+			? linkFromTask(snapshot, sessionId, typeof pending?.output === "string" ? pending.output : "", label?.chainAfter, label?.completionInstruction)
+			: null;
+		const pendingLink = pending ? linkFromPending(pending, label?.chainAfter, label?.completionInstruction) : null;
+		if (snapshot && !snapshotLink) continue;
+		if (pending && !pendingLink) continue;
+		link = snapshotLink ?? pendingLink;
+		// Label-only fallback: the task left the daemon AND the blob (cleaned
+		// after delivery), but the label still records the edge + note. The
+		// block carries no output — honest about what survives.
+		if (!link) {
+			if (label?.isTerminalSuccess && label.onCompletion !== "silent") {
+				link = {
+					id,
+					status: "success",
+					command: "",
+					output: "",
+					...(label.completionInstruction ? { instruction: label.completionInstruction } : {}),
+					after: label.chainAfter ?? [],
+				};
+			}
+		}
+		if (!link) continue;
+		blocks.push(...renderBlock(link, maxLines, escapeXml));
+	}
+	if (truncated) blocks.push(`  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`);
+	return blocks;
+}

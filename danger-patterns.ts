@@ -1,0 +1,56 @@
+// danger-patterns.ts
+//
+// Destructive-command and orphan-escape detection for the bg_task tool.
+//
+// Keep this guard close to the extension so the background command policy is
+// easy to audit and cannot silently drift from the tool that uses it.
+
+// Destructive / sensitive patterns. These intentionally err on the side of
+// rejecting ambiguous shell text: a background task is durable and may run
+// without a human watching it.
+const DANGER = [
+  // Match recursive flags in any order (`-rf`, `-Rf`, `-f -r`, or
+  // `--recursive`) and across shell substitutions/operators.
+  /\brm\b[^\n;&|()]*--recursive\b/,
+  /\brm\b[^\n;&|()]*\s-[^\s;&|()]*[rR][^\s;&|()]*(?:\s|$)/,
+  /\b(?:sudo|chmod|mkfs(?:\.[^\s;&|()]+)?|dd)\b/,
+  // Allow git options and arguments before the destructive subcommand.
+  /\bgit\b[^\n;&|()]*\s+push\b/,
+  /\bgit\b[^\n;&|()]*\s+reset\s+--hard\b/,
+  /\bgit\b[^\n;&|()]*\s+clean\s+-[^\s;&|()]*f[^\s;&|()]*(?:\s|$)/,
+  // Catch `.env` and `.git/` when they are path components, including paths
+  // such as `/workspace/.env` and command substitutions.
+  /(?:^|[\s;&|()$'"`\/])\.env(?:[./\s;&|()$'"`]|$)/,
+  /(?:^|[\s;&|()$'"`\/])\.git\//,
+];
+
+// Orphan-escape patterns: these create processes outside pueue's process group,
+// so pueue's kill signal cannot reach them. The orphaned process survives
+// session shutdown and runs indefinitely with no way to stop it from Pi.
+// Verified by live testing (see the review findings):
+//   - setsid: creates a new kernel session + process group, escaping pueue's
+//     process-group kill. Both `setsid cmd` and `setsid cmd &` escape.
+//   - os.setsid() / start_new_session=True: Python equivalents of setsid.
+//   - tmux new-session / tmux new: spawns a persistent daemon server that was
+//     never in pueue's process group. The tmux server survives task kill.
+//   - screen -dmS / -d / -D: detaches a screen session to a persistent server.
+//     The screen server survives task kill.
+// Patterns that do NOT escape (confirmed by testing) and are NOT blocked:
+//   - disown: child stays in the process group; pueue's group kill catches it.
+//   - nohup: same as disown - stays in the process group.
+//   - subprocess.Popen() without start_new_session: stays in the process group.
+//   - docker run -d / kubectl: complex tools where detached mode may be
+//     intentional; not blocked but the orphan risk should be documented.
+const ESCAPE = [
+  /\bsetsid\b/,
+  /os\.setsid\s*\(/,
+  /\bstart_new_session\s*[=:]\s*True\b/,
+  /\btmux\s+new(?:-session)?\b/,
+  // Accept options before `-d`/`-m`, e.g. `screen -S name -dm`.
+  /\bscreen\b[^\n;&|()]*\s-[^\s;&|()]*[dDmM]/,
+];
+
+/** True if the command contains a destructive or orphan-escape pattern. */
+export function isDangerousCommand(command: string): boolean {
+  return DANGER.some((pattern) => pattern.test(command)) || ESCAPE.some((pattern) => pattern.test(command));
+}

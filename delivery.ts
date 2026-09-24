@@ -1,0 +1,877 @@
+// delivery.ts
+//
+// Terminal-state delivery for bg-tasks: one owning module behind a small
+// interface, placed at the seam where waiter, poll, catch-up, and reload
+// reconcile converge.
+//
+// Settled in grilling rounds 1+2 (2026-09-24):
+//   - Split ship: chain-graph builders live in chain-graph.ts (Step 2),
+//     consumed here through stamped pending blobs — never the reverse.
+//   - The pending file store lives inside as an internal seam.
+//   - Dormant HOLD_*/STALL_* knobs and stall-era blob fields are deleted
+//     outright (no reader survived the stall excision; old blobs degrade
+//     to inert extra keys, stripped on next write).
+//   - The waiter stays behind an injected WaitRunner: blocking `pueue wait`
+//     in prod, a script in tests. Two adapters justify the seam.
+//   - observe() returns effects, the host performs them: Delivery never
+//     touches the extension host, the footer, or the daemon CLI directly.
+//     The interface is the test surface.
+//
+// Depth notes: callers learn four calls (noteDispatch, observe, reconcile,
+// flushable + confirm). Everything else — five registries, the settled
+// queue, the pending file, hold claims, vanish detection — stays inside.
+// Tests drive the interface with scripted snapshots plus a scripted waiter;
+// no live daemon required.
+
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	GROUP,
+	isActiveState,
+	isActiveTask,
+	isFailedTask,
+	taskState,
+	type PueueTask,
+} from "./task-state.ts";
+import { taskMetadata, type CompletionMode } from "./task-label.ts";
+
+// Pending blob: dispatched-but-undelivered tasks, persisted across /reload
+// so a reload between dispatch and completion can't orphan the notify (the
+// in-memory waiter dies with the old process; the new process respawns from
+// here). Stall-era fields (heldSince/holdReminders/holdNextAt/stall*) were
+// deleted with the stall excision — only dispatch-time fields, the claim
+// flag, the id-reuse guard, and the output snapshot remain.
+export type PendingEntry = {
+	id: number;
+	sessionId?: string;
+	group?: string;
+	onCompletion?: CompletionMode;
+	command?: string;
+	queuedAt: number;
+	chainAfter?: number[];
+	// Chain-first (U2): forward identifier + tail marker ride the blob
+	// alongside chainAfter so the tail walk + reload need no daemon reads.
+	chainId?: string;
+	isTail?: boolean;
+	completionInstruction?: string;
+	output?: string;
+	result?: string;
+	claimedAt?: number;
+	daemonCreatedAt?: string;
+	// Vanish grace (deterministic-delivery fix, 2026-09-25): the daemon
+	// snapshot can miss a freshly-dispatched task (group/scope race,
+	// clean between add and first poll). A blob that was never observed
+	// present must never vanish-note on first absence.
+	seenAt?: number;
+	vanishMisses?: number;
+	// Persistent delivery truth for blobs confirmImmediate RETAINS (chain
+	// ancestors kept for the tail walk). The in-memory notified set dies
+	// with /reload; without this the retained blob re-delivers on every
+	// reload (duplicate 170/171 notes). Set when a retained blob's send
+	// succeeds; vanish removes delivered blobs once the daemon drops them.
+	deliveredAt?: number;
+};
+
+// Vanish grace policy: min age past dispatch + consecutive absences.
+export const VANISH_MIN_AGE_MS = 30_000;
+export const VANISH_MISSES = 2;
+
+const DORMANT_BLOB_KEYS = [
+	"heldSince",
+	"holdReminders",
+	"holdNextAt",
+	"stallHash",
+	"stallAt",
+	"stallSampledAt",
+	"stallNotified",
+];
+
+function stripDormant(entry: Record<string, unknown>): void {
+	for (const key of DORMANT_BLOB_KEYS) delete entry[key];
+}
+
+export interface PendingStore {
+	load(): PendingEntry[];
+	save(entries: PendingEntry[]): void;
+}
+
+function pendingFilePath(): string {
+	return join(
+		tmpdir(),
+		`pi-bg-tasks-pending-${createHash("sha256")
+			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
+			.digest("hex")
+			.slice(0, 16)}.json`,
+	);
+}
+
+export function filePendingStore(path: string = pendingFilePath()): PendingStore {
+	return {
+		load(): PendingEntry[] {
+			try {
+				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+				if (!Array.isArray(parsed)) return [];
+				return parsed.filter(
+					(e): e is PendingEntry =>
+						!!e && typeof e === "object" && Number.isSafeInteger((e as PendingEntry).id),
+				);
+			} catch {
+				return [];
+			}
+		},
+		save(entries: PendingEntry[]): void {
+			try {
+				for (const entry of entries) stripDormant(entry as Record<string, unknown>);
+				writeFileSync(path, JSON.stringify(entries), "utf8");
+			} catch {
+				// Pending is best-effort; the poll fallback still covers delivery.
+			}
+		},
+	};
+}
+
+export function memoryPendingStore(seed: PendingEntry[] = []): PendingStore {
+	let entries = seed.map((e) => ({ ...e }));
+	return {
+		load(): PendingEntry[] {
+			return entries.map((e) => ({ ...e }));
+		},
+		save(next: PendingEntry[]): void {
+			for (const entry of next) stripDormant(entry as Record<string, unknown>);
+			entries = next.map((e) => ({ ...e }));
+		},
+	};
+}
+
+// Blocking wait primitive: resolves true when the task may be terminal
+// (prod: `pueue wait -q <id>` exit 0), false when the waiter itself failed
+// and the poll fallback owns the task.
+// Durable outbox file: mirrors the in-memory settled follow-up queue so
+// queued-but-unflushed notifies survive /reload. Keyed like PendingEntry
+// ids; entries carry the output captured at enqueue time (the daemon log
+// may be cleaned by flush time). Best-effort like the pending file.
+export type SettledOutboxEntry = {
+	numericId: number;
+	sessionId: string;
+	task?: PueueTask;
+	output?: string;
+	result?: string;
+	live?: PueueTask[];
+	settledAt: number;
+	outputReady?: boolean;
+};
+function settledOutboxPath(): string {
+	// Explicit construction next to pendingFilePath (not a string-replace
+	// derivation): if the pending name ever changes, a replace-based path
+	// could silently collide and overwrite pending blobs on outbox save.
+	return join(
+		tmpdir(),
+		`pi-bg-tasks-settled-${createHash("sha256")
+			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
+			.digest("hex")
+			.slice(0, 16)}.json`,
+	);
+}
+export function fileSettledOutbox(path: string = settledOutboxPath()): {
+	load(): SettledOutboxEntry[];
+	save(entries: SettledOutboxEntry[]): void;
+} {
+	return {
+		load(): SettledOutboxEntry[] {
+			try {
+				const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+				if (!Array.isArray(parsed)) return [];
+				return parsed.filter(
+					(e): e is SettledOutboxEntry =>
+						!!e && typeof e === 'object' && Number.isSafeInteger((e as SettledOutboxEntry).numericId),
+				);
+			} catch {
+				return [];
+			}
+		},
+		save(entries: SettledOutboxEntry[]): void {
+			try {
+				writeFileSync(path, JSON.stringify(entries), 'utf8');
+			} catch {
+				// Outbox is best-effort; the poll fallback still covers delivery.
+			}
+		},
+	};
+}
+export function memorySettledOutbox(seed: SettledOutboxEntry[] = []): {
+	load(): SettledOutboxEntry[];
+	save(entries: SettledOutboxEntry[]): void;
+} {
+	let entries = seed.map((e) => ({ ...e }));
+	return {
+		load(): SettledOutboxEntry[] {
+			return entries.map((e) => ({ ...e }));
+		},
+		save(next: SettledOutboxEntry[]): void {
+			entries = next.map((e) => ({ ...e }));
+		},
+	};
+}
+export type WaitRunner = (numericId: number) => Promise<boolean>;
+// Bounded output tail reader (prod: `pueue log --json --lines <LOG_LINES>`).
+export type LogReader = (numericId: number) => Promise<string | undefined>;
+export type DeliverySource = "waiter" | "poll" | "catchup" | "reconcile";
+
+export type FollowUpTarget = { task: PueueTask; sessionId: string; live?: PueueTask[] };
+export type ImmediateTarget = { task: PueueTask; sessionId: string; silenced: boolean };
+
+// Effects returned by observe()/reconcile(). The host performs them:
+// followUp via the settled queue path, immediate via a synchronous send,
+// vanish via a vanish note, spawnWaiters via fresh waiter loops, parked via
+// the footer `held` count. Confirmation flows back through confirm* so the
+// notified set is only marked on successful sends — a send failure stays
+// un-notified and the next pass retries instead of stranding the task.
+export type ObserveResult = {
+	followUp: FollowUpTarget[];
+	immediate: ImmediateTarget[];
+	silent: FollowUpTarget[];
+	parked: FollowUpTarget[];
+	vanish: PendingEntry[];
+	spawnWaiters: Array<{ sessionId: string; numericId: number }>;
+};
+
+export function emptyObserveResult(): ObserveResult {
+	return { followUp: [], immediate: [], silent: [], parked: [], vanish: [], spawnWaiters: [] };
+}
+
+export type SettledEntry = {
+	task: PueueTask;
+	sessionId: string;
+	numericId: number;
+	output?: string;
+	result?: string;
+	// Durable outbox (deterministic-delivery fix, 2026-09-25): when this
+	// entry was enqueued. Persisted to the tmpfile so a reload keeps the
+	// placeholder + captured output; the old in-memory-only queue lost
+	// queued-but-unflushed notifies across reloads.
+	settledAt?: number;
+	/** Subagent entries stay parked until their final child log read resolves. */
+	outputReady?: boolean;
+	/** Daemon snapshot at classify time — lets ChainGraph read live labels
+	 * for links (e.g. held) that never enter the settled queue. */
+	live?: PueueTask[];
+};
+
+export interface DeliveryOptions {
+	store?: PendingStore;
+	outbox?: { load(): SettledOutboxEntry[]; save(entries: SettledOutboxEntry[]): void };
+	waitFor?: WaitRunner;
+	readLog?: LogReader;
+	onFollowUpReady?: () => void;
+	debug?: (...args: unknown[]) => void;
+	/** Test-only: pre-bind real adapters without touching privates. */
+	bindHostAdapters?: boolean;
+}
+
+function finishedKey(sessionId: string, numericId: number): string {
+	return `${sessionId}:${numericId}`;
+}
+
+export class Delivery {
+	private readonly store: PendingStore;
+	private readonly outbox: { load(): SettledOutboxEntry[]; save(entries: SettledOutboxEntry[]): void };
+	private waitFor: WaitRunner | undefined;
+	private readLog: LogReader | undefined;
+	private onFollowUpReady: (() => void) | undefined;
+	private readonly debug: (...args: unknown[]) => void;
+	// Registries. All keyed `${sessionId}:${numericId}`; all internal.
+	private readonly observed = new Map<string, string>();
+	private readonly notified = new Set<string>();
+	private readonly silenced = new Set<string>();
+	// U5-removed: hold-claim registry deleted with the park. claimedAt blobs
+	// from before the change degrade to inert extra keys (never read).
+	private readonly settled = new Map<string, SettledEntry>();
+	private closed = false;
+
+	constructor(options: DeliveryOptions = {}) {
+		this.store = options.store ?? filePendingStore();
+		// Test default: an explicitly-provided store without an outbox gets
+		// a memory outbox (prod passes neither and gets both files). Stops
+		// future tests leaking queued placeholders via the shared tmpfile.
+		this.outbox = options.outbox ?? (options.store ? memorySettledOutbox() : fileSettledOutbox());
+		// Rehydrate: queued-but-unflushed notifies from before a reload
+		// come back as placeholders (task may be re-attached by observe).
+		try {
+			for (const e of this.outbox.load()) {
+				if (!e.sessionId) continue;
+				const key = finishedKey(e.sessionId, e.numericId);
+				if (!this.settled.has(key)) {
+					this.settled.set(key, {
+						task: e.task ?? ({ id: e.numericId } as PueueTask),
+						sessionId: e.sessionId,
+						numericId: e.numericId,
+						...(e.output !== undefined ? { output: e.output } : {}),
+						...(e.result !== undefined ? { result: e.result } : {}),
+						...(e.live ? { live: e.live } : {}),
+						...(e.settledAt !== undefined ? { settledAt: e.settledAt } : {}),
+						...(e.outputReady !== undefined ? { outputReady: e.outputReady } : {}),
+					});
+				}
+			}
+		} catch {
+			// Outbox rehydrate is best-effort; poll fallback still covers.
+		}
+		this.waitFor = options.waitFor;
+		this.readLog = options.readLog;
+		this.onFollowUpReady = options.onFollowUpReady;
+		this.debug = options.debug ?? (() => {});
+	}
+
+	/** Bind the process adapters (daemon CLI). Called once by the host. */
+	bindHostAdapters(waitFor: WaitRunner, readLog: LogReader, onFollowUpReady?: () => void): void {
+		this.waitFor = waitFor;
+		this.readLog = readLog;
+		this.onFollowUpReady = onFollowUpReady;
+	}
+
+	// -- lifecycle -------------------------------------------------------
+
+	shutdown(): void {
+		this.closed = true;
+		this.observed.clear();
+		this.notified.clear();
+	}
+
+	beginSession(): void {
+		this.closed = false;
+		this.observed.clear();
+		this.notified.clear();
+	}
+
+	// -- dispatch ----------------------------------------------------------
+
+	noteDispatch(
+		sessionId: string | undefined,
+		numericId: number,
+		entry: Omit<PendingEntry, "id" | "sessionId"> & { sessionId?: string },
+	): void {
+		if (this.closed) return;
+		if (sessionId) this.observed.set(finishedKey(sessionId, numericId), "queued");
+		const list = this.store.load().filter((e) => e.id !== numericId);
+		list.push({ ...entry, id: numericId, sessionId });
+		this.store.save(list);
+	}
+
+	markQueued(sessionId: string, numericId: number, state = "queued"): void {
+		if (sessionId) this.observed.set(finishedKey(sessionId, numericId), state);
+	}
+
+	// -- silent kill ---------------------------------------------------------
+
+	markSilent(sessionId: string, numericId: number): void {
+		if (!sessionId) return;
+		this.silenced.add(finishedKey(sessionId, numericId));
+		// Pre-seed the observed state so the kill transition still fires the
+		// notifier path (which then sends the manual-stop note instead of
+		// suppressing entirely).
+		if (!this.observed.has(finishedKey(sessionId, numericId))) {
+			this.observed.set(finishedKey(sessionId, numericId), "running");
+		}
+	}
+
+	isSilent(sessionId: string | undefined, numericId: number): boolean {
+		return !!sessionId && this.silenced.has(finishedKey(sessionId, numericId));
+	}
+
+	// -- hold claims (U5-removed: chain-first replaces the hold park) ----
+	// Pre-change hold labels still decode (codec compat), but no new hold
+	// can be dispatched (schemas reject it) and nothing parks anymore: old
+	// hold links behave as silent links with kept output (U6 migration).
+	// claimHolds/isHeld/parked remain as no-op shims until U6 migration
+	// proves no live hold chain references them, then they delete.
+	claimHolds(_sessionId: string | undefined, _depIds: number[]): void {
+		return;
+	}
+
+	isClaimed(_sessionId: string | undefined, _numericId: number): boolean {
+		return false;
+	}
+
+	// Presentation predicate (U5-removed): always false — nothing parks.
+	// Kept as a shim for footer + overlay wiring until U5 deletes them.
+	isHeld(_task: PueueTask): boolean {
+		return false;
+	}
+
+	// -- observation ---------------------------------------------------------
+
+	observe(tasks: PueueTask[], sessionId: string, _source: DeliverySource, notify: boolean): ObserveResult {
+		const result = emptyObserveResult();
+		if (this.closed) return result;
+		if (!notify) {
+			// Reconcile/startup: record without notifying. Terminal tasks
+			// are treated as already-delivered EXCEPT adopted pending
+			// (dispatched pre-reload, waiter dead) — those stay un-notified
+			// so the reconcile adoption path can deliver them once.
+			const pending = new Set(
+				this.store.load().filter((e) => e.sessionId === sessionId).map((e) => e.id),
+			);
+			for (const task of tasks) {
+				this.observed.set(finishedKey(sessionId, task.id), taskState(task).state);
+				if (!isActiveTask(task) && !pending.has(task.id)) this.markDelivered(sessionId, task.id);
+			}
+			return result;
+		}
+		for (const task of tasks) this.observeOne(task, sessionId, tasks, result);
+		return result;
+	}
+
+	private observeOne(task: PueueTask, sessionId: string, live: PueueTask[], result: ObserveResult): void {
+		const key = finishedKey(sessionId, task.id);
+		const previous = this.observed.get(key);
+		this.observed.set(key, taskState(task).state);
+		// Never notify active tasks (running/queued/paused/stashed) — the f9
+		// `status:running` ghost came from delivering on every poll while the
+		// previous state was still active. Only active→terminal edges deliver.
+		if (isActiveTask(task)) return;
+		if (previous !== undefined && !isActiveState(previous)) {
+			// Previous was already terminal: retry only if no send ever
+			// succeeded (pre-reload history is pre-marked delivered).
+			if (!this.isDelivered(sessionId, task.id)) this.classify(task, sessionId, live, result);
+			return;
+		}
+		// Previous undefined (first sight) or active → active→terminal edge.
+		// First-sight terminal still delivers unless already delivered: this
+		// is what makes reload-adopted pending tasks notify from the
+		// reconcile snapshot (their waiter died with the old process).
+		this.classify(task, sessionId, live, result);
+	}
+
+	// A successor chain link referencing this id as an ancestor. Direct
+	// edges suffice: each link names its own deps, so every hop of a
+	// longer chain is a direct reference from its successor.
+	private isChainAncestor(sessionId: string, numericId: number): boolean {
+		for (const pending of this.store.load()) {
+			if (pending.sessionId !== sessionId) continue;
+			if (pending.chainAfter?.includes(numericId)) return true;
+		}
+		return false;
+	}
+
+	private classify(task: PueueTask, sessionId: string, live: PueueTask[], result: ObserveResult): void {
+		if (this.isDelivered(sessionId, task.id)) return;
+		// U5-removed: the hold park is gone (isHeld always false). Legacy
+		// hold links fall through to the silent-with-output migration path
+		// below; forward non-tail links take the U3 path after that.
+		const meta = taskMetadata(task);
+		const silenced = this.isSilent(sessionId, task.id);
+		// Chain-first (U3): a forward link without the tail marker is
+		// wake-suppressed by construction (dispatch already forced silent,
+		// but the label is truth here — a forged label can't wake). Stamp
+		// output for the tail walk, then take the silent path: no wake,
+		// persistent delivery truth via confirmSilent, blob retained while
+		// a successor references it (same retention as hold ancestors).
+		if (meta.chainId && !meta.isTail) {
+			const status = taskState(task);
+			if (status.state === "done" && status.result === "success" && !isFailedTask(task)) {
+				if (this.readLog) {
+					const numericId = task.id;
+					const resultName = status.result;
+					void this.readLog(numericId).then((output) => {
+						if (this.closed) return;
+						this.stampBlob(numericId, output, resultName);
+					});
+				}
+			}
+			if (!silenced) {
+				result.silent.push({ task, sessionId });
+				return;
+			}
+			result.immediate.push({ task, sessionId, silenced });
+			return;
+		}
+		// Silent path also covers legacy `hold` (decode preserves it, but
+		// nothing can dispatch it anymore): no park, no claim — just
+		// silent-with-output like any other silent link. Stamping stays
+		// unconditional here so a migrated hold never loses its output
+		// by riding the plain-silent branch.
+		if ((meta.onCompletion === "silent" || meta.onCompletion === "hold") && !silenced) {
+			const status = taskState(task);
+			if (status.state === "done" && status.result === "success" && !isFailedTask(task)) {
+				if (this.readLog) {
+					const numericId = task.id;
+					const resultName = status.result;
+					void this.readLog(numericId).then((output) => {
+						if (this.closed) return;
+						this.stampBlob(numericId, output, resultName);
+					});
+				}
+			}
+			result.silent.push({ task, sessionId });
+			return;
+		}
+		if (meta.onCompletion === "follow-up" && !silenced) {
+			result.followUp.push({ task, sessionId, live });
+			return;
+		}
+		result.immediate.push({ task, sessionId, silenced });
+		return;
+	}
+
+	// -- reload reconcile ------------------------------------------------------
+
+	reconcile(tasks: PueueTask[], sessionId: string): ObserveResult {
+		const result = emptyObserveResult();
+		if (this.closed) return result;
+		const byId = new Map(tasks.map((t) => [t.id, t]));
+		// Reload adoption: pending entries from the pre-reload process that
+		// are still active get fresh waiters in this process (their old
+		// waiter died with the reload). Terminal-but-undelivered pending
+		// entries deliver from this snapshot — no waiting on history that
+		// already finished. Entries for a *different* session are left
+		// alone: the owning session delivers them (or vanish-notes them).
+		for (const pending of this.store.load()) {
+			if (pending.sessionId !== sessionId) continue;
+			const task = byId.get(pending.id);
+			if (!task) continue; // vanish path decides, once, in checkVanish
+			if (isActiveTask(task)) {
+				this.observed.set(finishedKey(sessionId, task.id), taskState(task).state);
+				result.spawnWaiters.push({ sessionId, numericId: task.id });
+			} else if (!this.isDelivered(sessionId, task.id)) {
+				// Adopted pending: waiter died with the old process, but the
+				// task is already terminal — seed observed as ACTIVE so the
+				// edge below fires exactly once. (Seeding terminal would
+				// look like "already seen", delivering nothing; seeding
+				// active reconstructs the missed edge.) Delivered blobs
+				// (retained chain ancestors) are delivery truth: seed the
+				// edge terminal so the record-only pass below can never
+				// wake them.
+				this.observed.set(finishedKey(sessionId, task.id), "running");
+				this.observeOne(task, sessionId, tasks, result);
+			} else {
+				this.observed.set(finishedKey(sessionId, task.id), taskState(task).state);
+			}
+		}
+		// Record the rest of the snapshot without notifying (pre-marks
+		// pre-reload terminal history as delivered, except adopted pending
+		// handled above).
+		const recordOnly = this.observe(tasks, sessionId, "reconcile", false);
+		result.followUp.push(...recordOnly.followUp);
+		result.immediate.push(...recordOnly.immediate);
+		result.silent.push(...recordOnly.silent);
+		result.parked.push(...recordOnly.parked);
+		result.vanish.push(...recordOnly.vanish);
+		result.spawnWaiters.push(...recordOnly.spawnWaiters);
+		return result;
+	}
+
+	// -- vanish-loud -------------------------------------------------------------
+
+	// A dispatched-but-undelivered task absent from the daemon snapshot
+	// (cleaned/removed/reset) gets ONE note instead of silence. Host sends
+	// the note, then calls confirmVanish — until then the blob stays and the
+	// next pass re-emits (retry, never strand).
+	checkVanish(tasks: PueueTask[], sessionId: string): PendingEntry[] {
+		const out: PendingEntry[] = [];
+		if (this.closed) return out;
+		const live = new Map(tasks.map((t) => [t.id, t]));
+		for (const pending of this.store.load()) {
+			if (pending.sessionId !== sessionId) continue;
+			const task = live.get(pending.id);
+			if (task) {
+				// Delivered chain-ancestor blobs are kept for the tail
+				// graph walk (see confirmImmediate) — daemon truth still
+				// refreshes them, but they never re-deliver: the
+				// non-notify observe in reconcile marks the observed edge
+				// terminal, so observeOne takes the already-terminal path,
+				// which classify drops via isDelivered.
+				if (this.isDelivered(sessionId, pending.id)) {
+					this.observed.set(finishedKey(sessionId, pending.id), taskState(task).state);
+				} else {
+				// Daemon wins: id-reuse guard + write-through refresh. If the
+				// daemon recycled this id (pueue reset), created_at won't
+				// match the dispatch snapshot — treat as vanished, not ours.
+				// Old blobs without the field skip the guard (no false notes).
+				const createdAt =
+					typeof task.created_at === "string" ? task.created_at : undefined;
+				if (
+					pending.daemonCreatedAt !== undefined &&
+					createdAt !== undefined &&
+					createdAt !== pending.daemonCreatedAt
+				) {
+					this.debug(`id-reuse pueue:${pending.id} (reset?) — dropping stale blob`);
+					this.removeBlob(pending.id);
+					continue;
+				}
+				// Write-through cache: daemon truth refreshes the blob
+				// whenever the task exists. Transitional fields (output
+				// snapshot) are ours and never overwritten here.
+				// chainAfter ATTACHES (does not overwrite): hold
+				// predecessors are claimed at dispatch time — before they
+				// complete — so lastLowest-wins over the predecessor's
+				// own dispatch blob keeps the earliest edge. Without
+				// this, the successor's chainAfter (= the predecessor's
+				// chain only) erases the predecessor's own edge.
+				const meta = taskMetadata(task);
+				const status = taskState(task);
+				const mergedChain = Array.from(
+					new Set([...(pending.chainAfter ?? []), ...(meta.chainAfter ?? [])]),
+				).sort((a, b) => a - b);
+				this.updateBlob(pending.id, {
+					result: status.result ?? pending.result,
+					command: pending.command,
+					chainAfter: mergedChain,
+					// Chain-first (U2): identifier + tail marker attach like
+					// chainAfter — dispatch blobs carry them, daemon truth
+					// refreshes them, never strips them.
+					chainId: meta.chainId ?? pending.chainId,
+					isTail: meta.isTail ?? pending.isTail,
+					completionInstruction: meta.completionInstruction ?? pending.completionInstruction,
+					onCompletion: meta.onCompletion ?? pending.onCompletion,
+				});
+				}
+				// First sighting: stamp seenAt + reset misses.
+				if (pending.seenAt === undefined || (pending.vanishMisses ?? 0) !== 0) {
+					this.updateBlob(pending.id, { seenAt: pending.seenAt ?? Date.now(), vanishMisses: 0 });
+				}
+				continue;
+			}
+			if (this.isDelivered(sessionId, pending.id)) {
+				this.removeBlob(pending.id);
+				continue;
+			}
+			// Vanish grace: never note a blob never seen present, younger
+				// than VANISH_MIN_AGE_MS, or missing fewer than VANISH_MISSES
+				// consecutive polls. A false vanish used to markDelivered
+				// and permanently suppress the real Success reply.
+			// H2 backfill: a blob absent since before this code landed has
+				// no seenAt and would otherwise leak forever (never noted,
+				// never removed). Treat queuedAt as the sighting proxy so
+				// the normal age/miss gates apply instead of skipping.
+				const seenAt = pending.seenAt ?? pending.queuedAt;
+				if (Date.now() - pending.queuedAt < VANISH_MIN_AGE_MS) continue;
+				if (Date.now() - seenAt < VANISH_MIN_AGE_MS) continue;
+				const misses = (pending.vanishMisses ?? 0) + 1;
+			this.updateBlob(pending.id, { vanishMisses: misses });
+			if (misses < VANISH_MISSES) continue;
+			out.push({ ...pending });
+		}
+		return out;
+	}
+
+	// -- settled follow-up queue ---------------------------------------------------
+
+	// Follow-up notifies queue here (async flush owns the delivered mark);
+	// everything else confirms synchronously in the host. Capture the
+	// bounded output tail NOW: by flush time the task may be cleaned and the
+	// log gone. Stored on the queue entry AND the blob — the blob is what
+	// late graph walks read (successor tails delivering after cleanup).
+	enqueueFollowUp(task: PueueTask, sessionId: string, live: PueueTask[] = []): void {
+		if (this.closed) return;
+		const key = finishedKey(sessionId, task.id);
+		const readLog = this.readLog;
+		const waitsForOutput = !!readLog && !!taskMetadata(task).subagentAgent;
+		if (readLog) {
+			void Promise.resolve()
+				.then(() => readLog(task.id))
+				.then(
+					(output) => {
+						if (this.closed) return;
+						const result = taskState(task).result;
+						const existing = this.settled.get(key);
+						this.settled.set(key, {
+							task: existing?.task ?? task,
+							sessionId,
+							numericId: task.id,
+							output: output ?? existing?.output,
+							result: result ?? existing?.result,
+							live: existing?.live ?? live,
+							outputReady: true,
+						});
+						this.stampBlob(task.id, output, result);
+						this.persistOutbox();
+						this.onFollowUpReady?.();
+					},
+					() => {
+						if (this.closed) return;
+						const existing = this.settled.get(key);
+						if (existing) existing.outputReady = true;
+						this.persistOutbox();
+						this.debug(`child output read failed pueue:${task.id} — delivering completion without result`);
+						this.onFollowUpReady?.();
+					},
+				);
+		}
+		// Placeholder so a racing flush still delivers (without output)
+		// rather than dropping the notify. Persisted: a reload between
+		// enqueue and flush must not lose the queued notify.
+		if (!this.settled.has(key)) {
+			this.settled.set(key, {
+				task,
+				sessionId,
+				numericId: task.id,
+				live,
+				settledAt: Date.now(),
+				...(waitsForOutput ? { outputReady: false } : {}),
+			});
+		}
+		this.persistOutbox();
+	}
+	/** Test seam: current outbox rows (mirrors the settled queue). */
+	outboxEntries(): SettledOutboxEntry[] {
+		try {
+			return this.outbox.load();
+		} catch {
+			return [];
+		}
+	}
+
+	// Entries due for flush (skips already-delivered so a racing confirm
+	// can't double-send). Host builds bodies, sends, then confirms.
+	flushable(): SettledEntry[] {
+		return [...this.settled.values()].filter(
+			(e) => !this.isDelivered(e.sessionId, e.numericId) && e.outputReady !== false,
+		);
+	}
+
+	dropSettled(sessionId: string, numericId: number): void {
+		this.settled.delete(finishedKey(sessionId, numericId));
+		this.persistOutbox();
+	}
+	// Mirror the in-memory settled queue to the outbox file. Runs on every
+	// enqueue/drop/confirm so a reload between enqueue and flush keeps the
+	// placeholder + captured output (previously lost: in-memory only).
+	// M3: live snapshots are NOT persisted (chain tails would embed the
+	// whole ancestry per row on every write). Memory keeps them for the
+	// graph walk; the file keeps task+output. Reload-during-capture gap:
+	// if the old process dies between enqueue and the async readLog
+	// resolving, the notify survives but the output doesn't (stampBlob
+	// never ran) — accepted, documented, covered by the M4 test's inverse.
+	private persistOutbox(): void {
+		try {
+			this.outbox.save(
+				[...this.settled.values()].map((e) => ({
+					numericId: e.numericId,
+					sessionId: e.sessionId,
+					task: e.task,
+					...(e.output !== undefined ? { output: e.output } : {}),
+					...(e.result !== undefined ? { result: e.result } : {}),
+					...(e.outputReady === true ? { outputReady: true } : {}),
+					settledAt: e.settledAt ?? Date.now(),
+				})),
+			);
+		} catch {
+			// Best-effort (see filePendingStore.save).
+		}
+	}
+
+	// -- delivery truth ----------------------------------------------------------
+
+	isDelivered(sessionId: string | undefined, numericId: number): boolean {
+		if (!sessionId) return false;
+		if (this.notified.has(finishedKey(sessionId, numericId))) return true;
+		// Retained chain-ancestor blobs survive /reload (memory truth dies).
+		// The blob's own marker is delivery truth — never re-notify it.
+		const pending = this.blob(numericId);
+		return pending?.sessionId === sessionId && pending.deliveredAt !== undefined;
+	}
+
+	private markDelivered(sessionId: string | undefined, numericId: number): void {
+		if (sessionId) this.notified.add(finishedKey(sessionId, numericId));
+	}
+
+	// Follow-up flush success: mark, stamp, remove. Failure: host does
+	// nothing — the entry stays queued and the next flush retries.
+	confirmFollowUp(
+		sessionId: string,
+		numericId: number,
+		output: string | undefined,
+		result: string | undefined,
+	): void {
+		this.markDelivered(sessionId, numericId);
+		this.stampBlob(numericId, output, result);
+		this.removeBlob(numericId);
+		this.dropSettled(sessionId, numericId);
+	}
+
+	// Immediate (notify/manual-stop/held-fail) success: mark + remove —
+	// EXCEPT successful hold links still referenced as a chain ancestor:
+	// the successor tail walks the stamped blob for <output>, so the blob
+	// must outlive the individual immediate note. Delivered-chain-ancestor
+	// blobs ARE delivery truth: reconcile + observe treat them as delivered
+	// (no re-notify), and vanish cleans them once the daemon drops the task
+	// (delivered blobs are removed, never noted).
+	confirmImmediate(sessionId: string, numericId: number): void {
+		this.markDelivered(sessionId, numericId);
+		const pending = this.blob(numericId);
+		if (pending?.onCompletion === "hold" && this.isChainAncestor(sessionId, numericId)) {
+			// Retain for the tail walk AND persist delivery truth — the
+			// notified set dies with /reload, the blob does not.
+			this.updateBlob(numericId, { deliveredAt: Date.now() });
+			return;
+		}
+		this.removeBlob(numericId);
+	}
+
+	// Silent links never notify — but record delivery so later passes don't
+	// retry them. The blob stays until the vanish pass cleans it (it is
+	// already marked delivered, so it is removed, never noted).
+	confirmSilent(sessionId: string, numericId: number): void {
+		this.markDelivered(sessionId, numericId);
+		// Blob stays until vanish cleans it; persist truth so a /reload
+		// between confirm and vanish can't re-observe it as pending.
+		this.updateBlob(numericId, { deliveredAt: Date.now() });
+	}
+
+	// Vanish-note success: remove the blob but do NOT markDelivered. The id
+	// stays re-notifiable so a later real terminal Success supersedes the
+	// vanish note instead of being suppressed by it (the old markDelivered
+	// here is what made one false vanish permanently lose the reply).
+	// Single-process guarantee only: after a /reload, reconcile's record-only
+	// pass pre-marks blob-less terminal history as delivered, so a
+	// vanish→reload→Success sequence still suppresses. Closing that needs a
+	// persisted tombstone — deliberately deferred (see H3 review note).
+	confirmVanish(sessionId: string, numericId: number): void {
+		this.removeBlob(numericId);
+		this.dropSettled(sessionId, numericId);
+	}
+
+	// -- pending blob --------------------------------------------------------------
+
+	blob(numericId: number): PendingEntry | undefined {
+		return this.store.load().find((e) => e.id === numericId);
+	}
+
+	blobsFor(sessionId: string): PendingEntry[] {
+		return this.store.load().filter((e) => e.sessionId === sessionId);
+	}
+
+	updateBlob(numericId: number, patch: Partial<PendingEntry>): void {
+		const list = this.store.load();
+		const entry = list.find((e) => e.id === numericId);
+		if (!entry) return;
+		Object.assign(entry, patch);
+		this.store.save(list);
+	}
+
+	stampBlob(numericId: number, output: string | undefined, result: string | undefined): void {
+		const list = this.store.load();
+		const entry = list.find((e) => e.id === numericId);
+		if (!entry) return;
+		if (output !== undefined) entry.output = output;
+		if (result !== undefined) entry.result = result;
+		this.store.save(list);
+	}
+
+	removeBlob(numericId: number): void {
+		this.store.save(this.store.load().filter((e) => e.id !== numericId));
+	}
+
+	// -- waiter ----------------------------------------------------------------------
+
+	async waitForId(numericId: number): Promise<boolean> {
+		if (!this.waitFor) return false;
+		try {
+			return await this.waitFor(numericId);
+		} catch {
+			return false;
+		}
+	}
+}

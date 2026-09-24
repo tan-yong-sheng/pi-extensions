@@ -1,0 +1,388 @@
+import { describe, expect, test } from "bun:test";
+import {
+	Delivery,
+	memoryPendingStore,
+	memorySettledOutbox,
+	type PendingEntry,
+} from "./delivery.ts";
+import {
+	GROUP,
+	type PueueTask,
+} from "./task-state.ts";
+
+const SID = "test-session";
+
+function shellTask(id: number, state: string, result?: string, label = `pi-session:${SID};completion:follow-up`, createdAt = "2026-09-24T00:00:00Z"): PueueTask {
+	const status = result === undefined ? { [state]: {} } : { [state]: { result } };
+	return { id, group: GROUP, status, label, command: `echo T${id}`, created_at: createdAt } as unknown as PueueTask;
+}
+
+function blob(id: number, extra: Partial<PendingEntry> = {}): PendingEntry {
+	return { id, sessionId: SID, group: GROUP, onCompletion: "follow-up", command: `echo T${id}`, queuedAt: 1, ...extra };
+}
+
+function settled(ids: number[]): Delivery {
+	// Explicit store ⇒ memory outbox by ctor default (no tmpfile leak).
+	const d = new Delivery({ store: memoryPendingStore(ids.map((id) => blob(id))) });
+	return d;
+}
+
+describe("waiter-wins", () => {
+	test("active→terminal edge classifies follow-up; host confirm silences repeats", () => {
+		const d = settled([]);
+		const running = shellTask(1, "Running");
+		expect(d.observe([running], SID, "poll", true).followUp).toEqual([]);
+		const done = shellTask(1, "Done", "success");
+		const first = d.observe([done], SID, "waiter", true);
+		expect(first.followUp.map((t) => t.task.id)).toEqual([1]);
+		// No confirm yet (send unacked): the next pass retries instead of
+		// stranding the task as observed-done.
+		const retry = d.observe([done], SID, "poll", true);
+		expect(retry.followUp.map((t) => t.task.id)).toEqual([1]);
+		d.confirmFollowUp(SID, 1, "OUT", "success");
+		const after = d.observe([done], SID, "poll", true);
+		expect(after.followUp).toEqual([]);
+		expect(after.immediate).toEqual([]);
+	});
+});
+
+describe("poll-fallback", () => {
+	test("a failing waiter still delivers through the poll edge", async () => {
+		const d = settled([2]);
+		expect(await d.waitForId(2)).toBe(false); // no runner: poll owns it
+		const out = d.observe([shellTask(2, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([2]);
+	});
+});
+
+describe("settled-flush-once", () => {
+	test("subagent follow-up waits for its captured child output before becoming flushable", async () => {
+		const task = shellTask(13, "Done", "success", `pi-session:${SID};completion:follow-up;subagent:scout`);
+		let resolveLog!: (output: string | undefined) => void;
+		let outputReadyCalls = 0;
+		const d = new Delivery({
+			store: memoryPendingStore([blob(13)]),
+			readLog: () => new Promise((resolve) => { resolveLog = resolve; }),
+			onFollowUpReady: () => { outputReadyCalls++; },
+		});
+		d.enqueueFollowUp(task, SID);
+		expect(d.flushable()).toEqual([]);
+		await Promise.resolve();
+
+		const log = `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "EXPECTED_CHILD_RESULT" }] } })}\n`;
+		resolveLog(log);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(d.flushable().map((entry) => entry.output)).toEqual([log]);
+		expect(outputReadyCalls).toBe(1);
+	});
+
+	test("flushable skips confirmed entries so a racing confirm can't double-send", () => {
+		const d = settled([3]);
+		const task = shellTask(3, "Done", "success");
+		d.enqueueFollowUp(task, SID);
+		expect(d.flushable().map((e) => e.numericId)).toEqual([3]);
+		d.confirmFollowUp(SID, 3, "OUT", "success");
+		expect(d.flushable()).toEqual([]);
+		expect(d.blob(3)).toBeUndefined();
+	});
+
+	test("classify-time snapshot rides the settled entry for the graph", () => {
+		const d = settled([12]);
+		const held = shellTask(11, "Done", "success", `pi-session:${SID};completion:hold;chain:10`);
+		const live = [held, shellTask(12, "Done", "success")];
+		const out = d.observe(live, SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([12]);
+		expect(out.followUp[0]?.live?.map((t: { id: number }) => t.id).sort()).toEqual([11, 12]);
+		d.enqueueFollowUp(live[1]!, SID, live as never[]);
+		const entry = d.flushable().find((e) => e.numericId === 12);
+		expect(entry?.live?.map((t) => t.id).sort()).toEqual([11, 12]);
+	});
+});
+
+describe("reload-adopt-once", () => {
+	test("active pending respawns a waiter; terminal-undelivered pending delivers once", () => {
+		const d = settled([4, 5]);
+		const active = shellTask(4, "Running");
+		const terminal = shellTask(5, "Done", "success");
+		const out = d.reconcile([active, terminal], SID);
+		expect(out.spawnWaiters).toEqual([{ sessionId: SID, numericId: 4 }]);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([5]);
+		// Host confirms the adopted delivery: the next reconcile is quiet.
+		d.confirmFollowUp(SID, 5, "OUT", "success");
+		const again = d.reconcile([active, terminal], SID);
+		expect(again.followUp).toEqual([]);
+		// The active adoption re-spawns every reconcile (waiter is
+		// idempotent fire-and-forget in the host); the terminal is once.
+		expect(again.spawnWaiters).toEqual([{ sessionId: SID, numericId: 4 }]);
+	});
+
+	test("pre-reload terminal history without a blob stays silent", () => {
+		const d = settled([]);
+		const out = d.reconcile([shellTask(9, "Done", "success")], SID);
+		expect(out.followUp).toEqual([]);
+		expect(out.immediate).toEqual([]);
+	});
+});
+
+describe("chain-first", () => {
+	test("non-tail chain link classifies silent and stamps output, never follow-up", async () => {
+		// U3: a forward link without the tail marker can never wake — the
+		// fast-task race (after: arriving after A delivered) is gone by
+		// construction. Output still stamps for the tail walk.
+		const CID = "abc123";
+		const store = memoryPendingStore([
+			blob(20, { onCompletion: "silent", chainAfter: [], chainId: CID }),
+			blob(22, { onCompletion: "follow-up", chainAfter: [21, 20], chainId: CID, isTail: true }),
+		]);
+		const d = new Delivery({ store, readLog: async () => "CHAIN_OUT" });
+		const link = shellTask(20, "Done", "success", `pi-session:${SID};completion:silent;chainid:${CID}`);
+		const out = d.observe([link], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(out.immediate).toEqual([]);
+		expect(out.silent.map((t) => t.task.id)).toEqual([20]);
+		await Promise.resolve();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(d.blob(20)?.output).toBe("CHAIN_OUT");
+		d.confirmSilent(SID, 20);
+		// Reload: retained blob is delivery truth, never re-delivers.
+		const reloaded = new Delivery({ store });
+		expect(reloaded.observe([link], SID, "poll", true).silent).toEqual([]);
+		expect(reloaded.observe([link], SID, "poll", true).followUp).toEqual([]);
+		// Successor tail blob (undelivered) is still pending work — vanish
+		// reports it only after grace (seen + aged + 2 misses). Seed the
+		// grace as satisfied: the blob was seen present long ago.
+		reloaded.updateBlob(22, { seenAt: 1, queuedAt: 1, vanishMisses: 1 });
+		expect(reloaded.checkVanish([link], SID).map((p) => p.id)).toEqual([22]);
+	});
+
+	test("tail chain link classifies follow-up exactly once", () => {
+		const CID = "abc123";
+		const store = memoryPendingStore([
+			blob(20, { onCompletion: "silent", chainAfter: [], chainId: CID, output: "CHAIN_OUT", result: "success" }),
+			blob(22, { onCompletion: "follow-up", chainAfter: [21, 20], chainId: CID, isTail: true }),
+		]);
+		const d = new Delivery({ store });
+		const tail = shellTask(22, "Done", "success", `pi-session:${SID};completion:follow-up;chain:21,20;chainid:${CID};tail:1`);
+		const out = d.observe([tail], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([22]);
+		expect(out.silent).toEqual([]);
+		expect(out.immediate).toEqual([]);
+		d.confirmFollowUp(SID, 22, "TAIL_OUT", "success");
+		expect(d.observe([tail], SID, "poll", true).followUp).toEqual([]);
+	});
+
+	test("after-only task without chainid keeps legacy per-link wake", () => {
+		// U3/KTD5 backstop: no chainid means today's semantics — a
+		// follow-up link still classifies follow-up.
+		const d = settled([30]);
+		const link = shellTask(30, "Done", "success", `pi-session:${SID};completion:follow-up;chain:29`);
+		expect(d.observe([link], SID, "poll", true).followUp.map((t) => t.task.id)).toEqual([30]);
+	});
+});
+
+describe("hold-migration", () => {
+	// U5-removed, U6 migration: pre-change hold labels behave as silent links
+	// with kept output — no park, no claim, no footer count. These tests lock
+	// the migration semantics; the hold-park tests they replace are deleted.
+	test("legacy hold link classifies silent with stamped output, never parks", async () => {
+		const store = memoryPendingStore([blob(6, { onCompletion: "hold", chainAfter: [] })]);
+		const d = new Delivery({ store, readLog: async () => "MIGRATED_OUT" });
+		const held = shellTask(6, "Done", "success", `pi-session:${SID};completion:hold`);
+		const out = d.observe([held], SID, "poll", true);
+		expect(out.parked).toEqual([]);
+		expect(out.followUp).toEqual([]);
+		expect(out.immediate).toEqual([]);
+		expect(out.silent.map((t) => t.task.id)).toEqual([6]);
+		await Promise.resolve();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(d.blob(6)?.output).toBe("MIGRATED_OUT");
+		expect(d.isHeld(held)).toBe(false);
+		d.confirmSilent(SID, 6);
+		// Reload: delivered blob is truth, never re-delivers.
+		const reloaded = new Delivery({ store });
+		expect(reloaded.observe([held], SID, "poll", true).silent).toEqual([]);
+		expect(reloaded.checkVanish([held], SID)).toEqual([]);
+	});
+
+	test("retained legacy ancestor blob keeps stamped output for the tail walk", async () => {
+		// Post-C3 ancestor retention (164→166, 167→169) still applies to
+		// pre-change blobs: the tail walk reads stamped output.
+		const store = memoryPendingStore([
+			blob(6, { onCompletion: "hold", chainAfter: [], output: "HELD_OUT", result: "success" }),
+			blob(7, { onCompletion: "hold", chainAfter: [6] }),
+		]);
+		const d = new Delivery({ store });
+		expect(d.blob(6)?.output).toBe("HELD_OUT");
+		// Successor 7 still references 6 → blob survives confirm so the
+		// tail graph walk finds stamped output; vanish cleans it once the
+		// daemon drops the task.
+		d.confirmSilent(SID, 6);
+		expect(d.blob(6)?.output).toBe("HELD_OUT");
+		await d.checkVanish([], SID);
+		expect(d.blob(7)).toBeDefined();
+	});
+
+	test("write-through refresh attaches chainAfter instead of overwriting", () => {
+		const store = memoryPendingStore([blob(6, { onCompletion: "silent", chainAfter: [] })]);
+		const held = shellTask(6, "Done", "success", `pi-session:${SID};completion:silent;chain:5`);
+		const d = new Delivery({ store });
+		d.observe([held], SID, "poll", true);
+		d.checkVanish([held], SID);
+		expect(d.blob(6)?.chainAfter).toEqual([5]);
+	});
+});
+
+describe("vanish-once", () => {
+	test("absent-undelivered blobs surface once; delivered blobs are removed", () => {
+		const d = settled([7, 8]);
+		// Grace satisfied: both blobs were seen present long ago (2nd miss fires).
+		d.updateBlob(7, { seenAt: 1, queuedAt: 1, vanishMisses: 1 });
+		d.updateBlob(8, { seenAt: 1, queuedAt: 1, vanishMisses: 1 });
+		d.confirmImmediate(SID, 8);
+		const notes = d.checkVanish([], SID);
+		expect(notes.map((p) => p.id)).toEqual([7]);
+		d.confirmVanish(SID, 7);
+		expect(d.checkVanish([], SID)).toEqual([]);
+		expect(d.blob(7)).toBeUndefined();
+	});
+
+	test("daemon id-reuse drops the stale blob instead of noting", () => {
+		const store = memoryPendingStore([blob(10, { daemonCreatedAt: "OLD" })]);
+		const d = new Delivery({ store });
+		const recycled = shellTask(10, "Running", undefined, `pi-session:${SID};completion:follow-up`, "NEW");
+		expect(d.checkVanish([recycled], SID)).toEqual([]);
+		expect(d.blob(10)).toBeUndefined();
+	});
+});
+
+describe("dormant fields", () => {
+	test("stall-era keys are stripped on next write", () => {
+		const store = memoryPendingStore([]);
+		const d = new Delivery({ store });
+		d.noteDispatch(SID, 11, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+		store.save([
+			{ ...blob(11), heldSince: 1, holdReminders: 2, holdNextAt: 3, stallHash: "h", stallAt: 4, stallSampledAt: 5, stallNotified: true } as PendingEntry,
+		]);
+		d.updateBlob(11, { result: "success" });
+		const entry = d.blob(11) as Record<string, unknown>;
+		for (const key of ["heldSince", "holdReminders", "holdNextAt", "stallHash", "stallAt", "stallSampledAt", "stallNotified"]) {
+			expect(entry[key]).toBeUndefined();
+		}
+		expect(entry.result).toBe("success");
+	});
+});
+
+describe("vanish-grace", () => {
+	test("never-seen blob never vanish-notes (dispatch→snapshot race)", () => {
+		// Fresh dispatch (queuedAt=now): the H2 queuedAt-proxy keeps it
+		// young, so both absences grace regardless of seenAt.
+		const store = memoryPendingStore([blob(30, { queuedAt: Date.now() })]);
+		const d = new Delivery({ store });
+		// Fresh dispatch, never observed present: first absence must not note.
+		expect(d.checkVanish([], SID)).toEqual([]);
+		expect(d.blob(30)).toBeDefined();
+		// Still absent but young: still no note (min-age gate).
+		expect(d.checkVanish([], SID)).toEqual([]);
+	});
+
+	test("pre-upgrade absent blob backfills via queuedAt instead of leaking (H2)", () => {
+		// No seenAt (predates the grace fields), long absent: the queuedAt
+		// proxy puts it through the normal age/miss gates — miss 1 graces.
+		const store = memoryPendingStore([blob(34, { queuedAt: 1 })]);
+		const d = new Delivery({ store });
+		expect(d.checkVanish([], SID)).toEqual([]);
+		expect(d.blob(34)?.vanishMisses).toBe(1);
+		// Miss 2 notes: no permanent leak, no silent loss.
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([34]);
+	});
+
+	test("seen-but-young blob holds the min-age gate even after misses (M4)", () => {
+		const store = memoryPendingStore([blob(35, { seenAt: Date.now(), queuedAt: Date.now(), vanishMisses: 1 })]);
+		const d = new Delivery({ store });
+		// Second consecutive absence, but dispatched seconds ago: still
+		// no note. Only the never-seen and miss-count legs were locked
+		// before; this locks the age leg.
+		expect(d.checkVanish([], SID)).toEqual([]);
+		expect(d.blob(35)).toBeDefined();
+	});
+
+	test("first absence after sighting counts, second absence notes", () => {
+		const store = memoryPendingStore([blob(31, { seenAt: 1, queuedAt: 1, vanishMisses: 0 })]);
+		const d = new Delivery({ store });
+		expect(d.checkVanish([], SID)).toEqual([]); // miss 1: grace
+		expect(d.blob(31)?.vanishMisses).toBe(1);
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([31]); // miss 2: note
+	});
+
+	test("sighting resets the miss counter", () => {
+		const store = memoryPendingStore([blob(32, { seenAt: 1, queuedAt: 1, vanishMisses: 1 })]);
+		const d = new Delivery({ store });
+		const live = shellTask(32, "Running");
+		expect(d.checkVanish([live], SID)).toEqual([]);
+		expect(d.blob(32)?.vanishMisses).toBe(0);
+		expect(d.checkVanish([], SID)).toEqual([]); // miss 1 again
+	});
+
+	test("vanish note does not poison a later real Success (supersede)", () => {
+		const store = memoryPendingStore([blob(33, { seenAt: 1, queuedAt: 1, vanishMisses: 1 })]);
+		const d = new Delivery({ store });
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([33]);
+		d.confirmVanish(SID, 33);
+		// The id stays re-notifiable: the real terminal delivery follows.
+		const done = shellTask(33, "Done", "success");
+		const out = d.observe([done], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([33]);
+	});
+});
+
+describe("durable-outbox", () => {
+	test("enqueue persists; reload rehydrates the queued placeholder", async () => {
+		const store = memoryPendingStore([blob(40)]);
+		const outbox = memorySettledOutbox();
+		const d = new Delivery({ store, outbox, readLog: async () => "OUT40" });
+		const task = shellTask(40, "Done", "success");
+		d.enqueueFollowUp(task, SID);
+		expect(outbox.load().map((e) => e.numericId)).toEqual([40]);
+		// Reload: new Delivery on the same outbox file rehydrates.
+		const reloaded = new Delivery({ store, outbox });
+		expect(reloaded.flushable().map((e) => e.numericId)).toEqual([40]);
+		// Confirm drains both memory and outbox.
+		reloaded.confirmFollowUp(SID, 40, "OUT40", "success");
+		expect(reloaded.flushable()).toEqual([]);
+		expect(outbox.load()).toEqual([]);
+		await Promise.resolve();
+	});
+
+	test("async output capture persists without losing the placeholder", async () => {
+		const store = memoryPendingStore([blob(41)]);
+		const outbox = memorySettledOutbox();
+		let resolveLog!: (v: string) => void;
+		const gate = new Promise<string>((r) => { resolveLog = r; });
+		const d = new Delivery({ store, outbox, readLog: () => gate });
+		d.enqueueFollowUp(shellTask(41, "Done", "success"), SID);
+		expect(d.flushable().map((e) => e.numericId)).toEqual([41]);
+		resolveLog("LATE_OUT");
+		await gate;
+		await Promise.resolve();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(d.blob(41)?.output).toBe("LATE_OUT");
+		expect(d.flushable().find((e) => e.numericId === 41)?.output).toBe("LATE_OUT");
+	});
+
+	test("reload after capture rehydrates output, not just the placeholder (M4)", async () => {
+		const store = memoryPendingStore([blob(42)]);
+		const outbox = memorySettledOutbox();
+		const d = new Delivery({ store, outbox, readLog: async () => "CAPTURED_OUT" });
+		d.enqueueFollowUp(shellTask(42, "Done", "success"), SID);
+		await Promise.resolve();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(d.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
+		// Reload after the async capture resolved: the new process sees
+		// the output, not an empty placeholder. (Reload *during* capture
+		// still loses output — old process dead, stampBlob never ran —
+		// the notify survives, the output doesn't. Known gap, see M3.)
+		const reloaded = new Delivery({ store, outbox });
+		expect(reloaded.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
+	});
+});
