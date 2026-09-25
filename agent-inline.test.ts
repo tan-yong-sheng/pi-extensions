@@ -45,6 +45,24 @@ describe("agent-inline Phase 1 gate", () => {
 		expect(validateInlineAgent(null)).toContain("must be an object");
 	});
 
+	test("rejects whitespace-only values (would run without instructions)", () => {
+		expect(createAgentFromJson({ name: "  ", description: "d", prompt: "p" })).toEqual({
+			error: expect.stringContaining("agentInline.name"),
+		});
+		expect(createAgentFromJson({ name: "x", description: "  ", prompt: "p" })).toEqual({
+			error: expect.stringContaining("agentInline.description"),
+		});
+		expect(createAgentFromJson({ name: "x", description: "d", prompt: "  \n " })).toEqual({
+			error: expect.stringContaining("agentInline.prompt"),
+		});
+		expect(createAgentFromJson({ name: "x", description: "d", prompt: "p", tools: ["read", "  "] })).toEqual({
+			error: expect.stringContaining("agentInline.tools"),
+		});
+		expect(createAgentFromJson({ name: "x", description: "d", prompt: "p", model: "  " })).toEqual({
+			error: expect.stringContaining("agentInline.model"),
+		});
+	});
+
 	test("inlineAgentToConfig stamps the inline filePath marker", () => {
 		expect(inlineAgentToConfig({ name: "z", description: "d", prompt: "p" }).filePath).toBe("<inline:z>");
 	});

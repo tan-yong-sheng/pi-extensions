@@ -38,21 +38,21 @@ export function validateInlineAgent(obj: unknown): string | null {
 		return "agentInline must be an object with name, description, prompt.";
 	}
 	const o = obj as Record<string, unknown>;
-	if (typeof o.name !== "string" || o.name.length < 1) {
+	if (typeof o.name !== "string" || !o.name.trim()) {
 		return 'agentInline.name must be a non-empty string (agent id, unique within source).';
 	}
-	if (typeof o.description !== "string" || o.description.length < 1) {
+	if (typeof o.description !== "string" || !o.description.trim()) {
 		return "agentInline.description must be a non-empty string (whenToUse — shown for LLM discovery).";
 	}
-	if (typeof o.prompt !== "string" || o.prompt.length < 1) {
+	if (typeof o.prompt !== "string" || !o.prompt.trim()) {
 		return "agentInline.prompt must be a non-empty string (system prompt = .md body).";
 	}
 	if (o.tools !== undefined) {
-		if (!Array.isArray(o.tools) || o.tools.some((t) => typeof t !== "string" || (t as string).length < 1)) {
+		if (!Array.isArray(o.tools) || o.tools.some((t) => typeof t !== "string" || !(t as string).trim())) {
 			return "agentInline.tools must be an array of non-empty strings, or omitted.";
 		}
 	}
-	if (o.model !== undefined && (typeof o.model !== "string" || o.model.length < 1)) {
+	if (o.model !== undefined && (typeof o.model !== "string" || !o.model.trim())) {
 		return "agentInline.model must be a non-empty provider/model string, or omitted to inherit.";
 	}
 	return null;

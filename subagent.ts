@@ -873,9 +873,14 @@ export function registerSubagent(pi: any) {
 					source: "inline",
 					filePath: created.filePath,
 				});
-				if (typeof params.agent !== "string" || !params.agent) {
-					(params as { agent?: string }).agent = created.name;
+				// Ambiguous combination: a non-empty `agent` naming someone
+				// else while `agentInline` defines an ephemeral agent. Reject
+				// loudly (isError) rather than silently dispatching the
+				// named agent and dropping the inline definition + model.
+				if (typeof params.agent === "string" && params.agent && params.agent !== created.name) {
+					return { content: [{ type: "text", text: `agent "${params.agent}" does not match agentInline.name "${created.name}" — pass one or the other, or make them agree.` }], details: makeDetails([]), isError: true };
 				}
+				(params as { agent?: string }).agent = created.name;
 			}
 			if (!params.agent || !params.task) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
@@ -948,7 +953,7 @@ export function registerSubagent(pi: any) {
 		},
 		renderCall(args: any, theme: any, _context: any) {
 			const scope: AgentScope = args.agentScope ?? "user";
-			const agentName = args.agent || "...";
+			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
 			const bg = args.background === false ? theme.fg("muted", " [fg]") : theme.fg("muted", " [bg]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;
