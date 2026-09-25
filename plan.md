@@ -225,7 +225,7 @@
    queue drains only via settle flushes. This is about whether Pi resumes the
    agent to reply to a delivered follow-up, not whether the notification/content
    arrives. Chain-graph content verified; wake path still needs interactive
-   verification after reload. LIVE-VERIFIED 2026-09-25 (pi runtime, no reload): `bg_task start "sleep 5; echo WAKE_SEAM_OK"` follow-up → content arrived intact (`WAKE_SEAM_OK` in `pueue log`, `bg_task status` Done/Success, blob cleaned via `pueue clean`); the follow-up itself surfaced as a terminal notification, not a resumed turn — the wake half (notification vs turn) still needs an interactive reload-in-window probe. Chain-graph content verified; wake path half-open.
+   verification after reload. LIVE-VERIFIED 2026-09-25 (pi runtime, no reload): `bg_task start "sleep 5; echo WAKE_SEAM_OK"` follow-up → content arrived intact (`WAKE_SEAM_OK` in `pueue log`, `bg_task status` Done/Success, blob cleaned via `pueue clean`); the follow-up itself surfaced as a terminal notification, not a resumed turn — the wake half (notification vs turn) stays OPEN (see `Open live verifications` below for the human-eyes protocol; herdr sibling delegation rejected 2026-09-25 — different sessionId/group, lifecycle states don't distinguish notification vs turn, /reload kills the observed agent). Chain-graph content verified; wake path half-open.
 3. **Lavish HTML refresh** (optional): §1–§4 diagrams + §8 table predate
    waiter/settled/pending/hold/vanish; either redraw or mark superseded.
 
@@ -261,10 +261,17 @@
    - Running predecessor: `⟳ Running · output pending`; silent-vs-chainId rule mirrors `chain-graph.ts:linkFrom*` (plain `silent` excluded, `chainId` non-tail included).
    - Reuse `PendingEntry` stamped output (Delivery-owned); overlay never re-reads daemon log.
    - Cost: ~30 LoC: new `loadChainInputs: (id)=>PendingEntry|PueueTask` injected into `TaskInspector` (like `loadLog`), `chainAfter`/`chainId` check → skip render if absent, `boundedText`-truncate per-link. Zero new persistence.
-   - SHIPPED 2026-09-25: `TaskInspector` takes `loadChainInputs?: TaskOverlayChainLoader` (`background-task-inspector.ts:154`, blob-only summary lines), `/tasks` overlay passes `(task) => chainInputSummaries(task, sessionId)` (`index.ts`). Unit tests cover `collectAncestors` walk only — loader wiring needs a live `/tasks` eyeball check (OPEN 2026-09-25 — needs a live overlay, not verifiable under plain `bun`).
+   - SHIPPED 2026-09-25: `TaskInspector` takes `loadChainInputs?: TaskOverlayChainLoader` (`background-task-inspector.ts:154`, blob-only summary lines), `/tasks` overlay passes `(task) => chainInputSummaries(task, sessionId)` (`index.ts`). Unit tests cover `collectAncestors` walk only — loader wiring OPEN (see `Open live verifications` below for the human-eyes `/tasks` protocol; TUI-driven, flaky via herdr pane reads — the walk underneath is already unit-tested).
    - CODERABBIT FIXES 2026-09-25: same shaping as Next §1 (trim-safe
      first-line, `pending` default, non-terminal honest) — the overlay
      row shares the contract, not the code path.
+
+## Open live verifications — human-eyes only (0 LoC, opportunistic, no delegation)
+
+- Status 2026-09-25: two items stay OPEN, both verifiable only by a human driving a live interactive session. No code to write, no herdr sibling delegation (rejected 2026-09-25: a sibling agent gets a different sessionId/group so it replicates the mechanism elsewhere instead of verifying this session; herdr `unknown`/`idle`/`done` states don't distinguish notification vs turn; the `/reload` step kills the observed agent; TUI overlay reads via `pane read` are flaky and prove the tool path, not the render).
+- V1 wake-seam turn half (§3): protocol — `bg_task start "sleep 30; echo RELOAD_TURN_OK"` (follow-up) → `/reload` mid-sleep → observe whether the follow-up resumes as a turn or lands as a terminal notification; then `bg_task status` + `pueue log` for content intactness, `pueue clean --successful-only` for hygiene. Pass = turn resumes with output intact; note the outcome here, keep the content-path verdict unchanged on failure.
+- V2 Chain-inputs overlay (§5): protocol — dispatch a short chain (`after:` + `chain:"new"` tail), open `/tasks` Details on a middle and the tail link: members show the `Chain inputs` row (topo-order upstream summaries + instruction, still-running shows `output pending`); non-chain tasks show no row. Pass = row present/absent exactly so; failure reorders Phase 2 work, never scheduling.
+- Hygiene: one probe at a time, same-session group only, `pueue clean` after; record pass/fail inline in §3/§5 and close this section when both pass.
 
 ## Deferred: stall management (hold reminders + running-quiet) — REMOVED 2026-09-24
 
