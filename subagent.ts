@@ -867,7 +867,11 @@ export function registerSubagent(pi: any) {
 					return { content: [{ type: "text", text: created.error }], details: makeDetails([]), isError: true };
 				}
 				// Inline wins on name collision: the ephemeral config is
-				// resolved first by both run paths below.
+				// resolved first by both run paths below. If the name shadows
+				// a project agent, the existing project-agent gate still applies
+				// before running: we keep the shadowed entry visible for 
+				// approval by not discarding it yet — checked below.
+				const shadowedProject = agents.find((a) => a.name === created.name && a.source === "project");
 				agents.unshift({
 					name: created.name,
 					description: created.description,
@@ -877,6 +881,9 @@ export function registerSubagent(pi: any) {
 					source: "inline",
 					filePath: created.filePath,
 				});
+				// Attach shadow marker for the project gate: inline reusing a
+				// project name must not silently bypass confirmProjectAgents.
+				if (shadowedProject) (agents[0] as unknown as Record<string, unknown>).__shadowedProject = shadowedProject;
 				// Ambiguous combination: a non-empty `agent` naming someone
 				// else while `agentInline` defines an ephemeral agent. Reject
 				// loudly (isError) rather than silently dispatching the
@@ -896,9 +903,12 @@ export function registerSubagent(pi: any) {
 			// Untrusted project agents always need approval: params
 			// confirmProjectAgents:false is ignored unless the project is trusted
 			// (an LLM must not silently opt out of the repo-content confirm).
+			// Also covers inline shadowing a project name — the caller's
+			// confirmProjectAgents consent for project content still applies.
 			if ((agentScope === "project" || agentScope === "both") && ctx.hasUI && !ctx.isProjectTrusted()) {
 				const agent = agents.find((a) => a.name === params.agent);
-				if (agent?.source === "project") {
+				const isProject = agent?.source === "project" || (agent as unknown as Record<string, unknown> | undefined)?.__shadowedProject !== undefined;
+				if (isProject) {
 					const dir = discovery.projectAgentsDir ?? "(unknown)";
 					const ok = await ctx.ui.confirm("Run project-local agents?", `Agents: ${params.agent}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`);
 					if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };
