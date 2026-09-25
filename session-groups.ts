@@ -21,7 +21,6 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
-	bgTasksTmpDir,
 	ensureReady,
 	parseJson,
 	runPueue,

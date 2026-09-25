@@ -12,7 +12,7 @@
 // (taskSessionIdOf, needed by session scoping — the one upward edge, kept
 // narrow and documented).
 
-import { mkdirSync, realpathSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
@@ -31,13 +31,36 @@ const SESSION_GROUP_PREFIX = "pi-";
 /** Shared tmp root: `<tmp>/pi-bg-tasks/` — one folder for every file this
  * extension owns (pending blobs, settled outbox, group lock, prompt dirs),
  * instead of scattering `pi-bg-tasks-*` / `pi-subagent-*` entries across
- * /tmp. Created on demand; concurrent creators race on mkdirSync(EEXIST). */
+ * /tmp. Created on demand, owner-only (0700); concurrent creators race on
+ * mkdirSync(EEXIST). Pre-created symlinks and foreign-owned directories
+ * are rejected (fail closed) so blobs and prompt files never land in
+ * attacker-controlled paths. */
 export function bgTasksTmpDir(): string {
 	const dir = join(tmpdir(), "pi-bg-tasks");
 	try {
-		mkdirSync(dir, { recursive: true });
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
 	} catch {
-		// Best-effort: callers fall back or fail on their own write.
+		// Best-effort creation (read-only tmp, etc.): callers fail on write.
+		return dir;
+	}
+	const stat = (() => {
+		try {
+			return lstatSync(dir);
+		} catch {
+			// Raced deletion between mkdir and lstat: let callers fail on write.
+			return undefined;
+		}
+	})();
+	if (stat === undefined) return dir;
+	if (!stat.isDirectory()) throw new Error(`unsafe bg-tasks temp directory (not a directory): ${dir}`);
+	const uid = process.getuid?.();
+	if (typeof uid === "number" && stat.uid !== uid) {
+		throw new Error(`unsafe bg-tasks temp directory (not owned by uid ${uid}): ${dir}`);
+	}
+	try {
+		chmodSync(dir, 0o700);
+	} catch {
+		// Non-fatal: ownership already verified; mode tighten is best-effort.
 	}
 	return dir;
 }
