@@ -25,10 +25,10 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	GROUP,
+	bgTasksTmpDir,
 	isActiveState,
 	isActiveTask,
 	isFailedTask,
@@ -61,6 +61,11 @@ export type PendingEntry = {
 	chainId?: string;
 	isTail?: boolean;
 	completionInstruction?: string;
+	// One-shot --delay (Next §6, Approach B): the daemon expression so
+	// reconcile can skip the waiter for still-Stashed tasks (`wait -q`
+	// hangs on them, rc=124). Absent = dispatched without delay (or old
+	// blob, degrades to waiter path like any pre-delay dispatch).
+	delay?: string;
 	output?: string;
 	result?: string;
 	claimedAt?: number;
@@ -104,8 +109,8 @@ export interface PendingStore {
 
 function pendingFilePath(): string {
 	return join(
-		tmpdir(),
-		`pi-bg-tasks-pending-${createHash("sha256")
+		bgTasksTmpDir(),
+		`pending-${createHash("sha256")
 			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
 			.digest("hex")
 			.slice(0, 16)}.json`,
@@ -172,8 +177,8 @@ function settledOutboxPath(): string {
 	// derivation): if the pending name ever changes, a replace-based path
 	// could silently collide and overwrite pending blobs on outbox save.
 	return join(
-		tmpdir(),
-		`pi-bg-tasks-settled-${createHash("sha256")
+		bgTasksTmpDir(),
+		`settled-${createHash("sha256")
 			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
 			.digest("hex")
 			.slice(0, 16)}.json`,
@@ -538,7 +543,12 @@ export class Delivery {
 			if (!task) continue; // vanish path decides, once, in checkVanish
 			if (isActiveTask(task)) {
 				this.observed.set(finishedKey(sessionId, task.id), taskState(task).state);
-				result.spawnWaiters.push({ sessionId, numericId: task.id });
+				// Delayed tasks sit Stashed — a waiter would hang (rc=124).
+				// The poll/settle flush delivers them at terminal (same as
+				// the dispatch path skipping spawnCompletionWaiter). Old
+				// blobs without `delay` keep the old waiter behavior.
+				const stillDelayed = taskState(task).state === "stashed" && typeof pending.delay === "string";
+				if (!stillDelayed) result.spawnWaiters.push({ sessionId, numericId: task.id });
 			} else if (!this.isDelivered(sessionId, task.id)) {
 				// Adopted pending: waiter died with the old process, but the
 				// task is already terminal — seed observed as ACTIVE so the

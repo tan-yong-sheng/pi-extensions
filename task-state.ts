@@ -12,8 +12,9 @@
 // (taskSessionIdOf, needed by session scoping — the one upward edge, kept
 // narrow and documented).
 
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
 import { decode, LABEL_PREFIX } from "./task-label.ts";
 
@@ -26,6 +27,20 @@ export const GROUP = process.env.BG_TASKS_GROUP?.trim() || "bg-tasks";
 export const PARALLEL = positiveLimit(process.env.BG_TASKS_PARALLEL, 16);
 
 const SESSION_GROUP_PREFIX = "pi-";
+
+/** Shared tmp root: `<tmp>/pi-bg-tasks/` — one folder for every file this
+ * extension owns (pending blobs, settled outbox, group lock, prompt dirs),
+ * instead of scattering `pi-bg-tasks-*` / `pi-subagent-*` entries across
+ * /tmp. Created on demand; concurrent creators race on mkdirSync(EEXIST). */
+export function bgTasksTmpDir(): string {
+	const dir = join(tmpdir(), "pi-bg-tasks");
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch {
+		// Best-effort: callers fall back or fail on their own write.
+	}
+	return dir;
+}
 
 export type Scope = "session" | "directory" | "all";
 export type PueueTask = Record<string, unknown> & { id: number; group?: string };

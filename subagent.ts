@@ -29,8 +29,8 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { getPueueBin, runPueue } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
-import { sessionLabel, parseAfterIds, parseChainParam, mintChainId, type CompletionMode } from "./task-label.ts";
-import { displayId } from "./task-state.ts";
+import { sessionLabel, parseAfterIds, parseChainParam, mintChainId, parsePriority, priorityArgs, parseDelay, delayArgs, type CompletionMode } from "./task-label.ts";
+import { bgTasksTmpDir, displayId } from "./task-state.ts";
 
 // ── Inlined from agents.ts (single-file trim, per pi-token-trimmer) ──
 export type AgentScope = "user" | "project" | "both";
@@ -351,7 +351,7 @@ export function getDisplayItems(messages: Message[]): DisplayItem[] {
 	return items;
 }
 export async function writePromptToTempFile(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
-	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
+	const tmpDir = await fs.promises.mkdtemp(path.join(bgTasksTmpDir(), "prompts-"));
 	const safeName = agentName.replace(/[^\w.-]+/g, "_");
 	const filePath = path.join(tmpDir, `prompt-${safeName}.md`);
 	await withFileMutationQueue(filePath, async () => {
@@ -360,7 +360,7 @@ export async function writePromptToTempFile(agentName: string, prompt: string): 
 	return { dir: tmpDir, filePath };
 }
 export async function writePromptToTempFilePersistent(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
-	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-bg-"));
+	const tmpDir = await fs.promises.mkdtemp(path.join(bgTasksTmpDir(), "prompts-bg-"));
 	const safeName = agentName.replace(/[^\w.-]+/g, "_");
 	const filePath = path.join(tmpDir, `prompt-${safeName}-${Date.now()}.md`);
 	await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
@@ -664,6 +664,12 @@ export const SubagentParams = Type.Object({
 	tail: Type.Optional(
 		Type.Boolean({ description: "Tail marker for a forward chain link: only the tail may wake the agent. Omit or false on non-tail links." }),
 	),
+	priority: Type.Optional(
+		Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." }),
+	),
+	delay: Type.Optional(
+		Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\"). Task sits Stashed until the delay elapses, then runs." }),
+	),
 	agentInline: Type.Optional(
 		Type.Object({
 			name: Type.String({ minLength: 1, description: "agent id, unique within source" }),
@@ -685,7 +691,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean },
+	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean; priority?: number; delay?: string },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; chainId?: string; chainNote?: string }
 	| { background: false; fallbackReason: string }
@@ -760,7 +766,8 @@ export async function runSingleAgentBackground(
 	if (chainId) labelParts.push(`chainid:${chainId}`);
 	if (isTail) labelParts.push("tail:1");
 	const label = labelParts.join(";");
-	const addArgs = ["add", "--print-task-id", "--group", group, "--working-directory", workDir, ...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []), ...(label ? ["--label", label] : []), "--", shellCmd];
+	const priority = parsePriority(options?.priority);
+	const addArgs = ["add", "--print-task-id", "--group", group, "--working-directory", workDir, ...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []), ...priorityArgs(priority), ...delayArgs(parseDelay(options?.delay)), ...(label ? ["--label", label] : []), "--", shellCmd];
 	let add: { code: number | null; stdout: string; stderr: string };
 	try {
 		add = await ensureGroupAndRun(group, () => runPueue(addArgs, signal), signal);
@@ -802,10 +809,13 @@ export async function runSingleAgentBackground(
 			// tail walk + reload need no daemon reads. Non-tail chain links
 			// force silent at dispatch (KTD2) — stated in the queued text.
 			const effectiveOnCompletion = chainId && !isTail ? "silent" as const : (options?.onCompletion ?? "follow-up");
-			noteDispatch(sessionId, Number(numericId), { group, onCompletion: effectiveOnCompletion, command: taskPreview, queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction: options?.completionInstruction, subagentAgent: agentName });
+			const delayExpr = parseDelay(options?.delay);
+			noteDispatch(sessionId, Number(numericId), { group, onCompletion: effectiveOnCompletion, command: taskPreview, queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction: options?.completionInstruction, subagentAgent: agentName, ...(delayExpr !== undefined ? { delay: delayExpr } : {}) });
 			// Id-reuse guard: stamp daemon created_at post-add (async, best-effort).
 			void stampDaemonCreatedAt(group, Number(numericId));
-			spawnCompletionWaiter(sessionId, Number(numericId));
+			// Approach B (Next §6): delayed tasks sit Stashed — skip the
+			// waiter (rc=124 hang); the settle flush delivers at terminal.
+			if (delayExpr === undefined) spawnCompletionWaiter(sessionId, Number(numericId));
 			void catchUpTransitions(sessionId);
 		} catch {}
 	} catch {}
@@ -959,6 +969,8 @@ export function registerSubagent(pi: any) {
 					after: typeof params.after === "string" ? params.after : undefined,
 					chain: typeof params.chain === "string" ? params.chain : undefined,
 					tail: typeof params.tail === "boolean" ? params.tail : undefined,
+					priority: typeof params.priority === "number" ? params.priority : undefined,
+					delay: typeof params.delay === "string" ? params.delay : undefined,
 				});
 				if (bg.background) {
 					const chainSuffix = (bg as { chainNote?: string }).chainNote ?? "";

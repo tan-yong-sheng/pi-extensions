@@ -101,6 +101,22 @@ describe("settled-flush-once", () => {
 });
 
 describe("reload-adopt-once", () => {
+	test("delayed-still-stashed pending skips the waiter; poll owns delivery", () => {
+		const store = memoryPendingStore([blob(7, { delay: "10 seconds" })]);
+		const d = new Delivery({ store });
+		// Post-reload: task still Stashed (delay not elapsed) — no waiter
+		// (it would hang rc=124); the poll/settle flush delivers at terminal.
+		const stashed = shellTask(7, "Stashed");
+		const out = d.reconcile([stashed], SID);
+		expect(out.spawnWaiters).toEqual([]);
+		expect(out.followUp).toEqual([]);
+		// Same task, no delay stamped (old blob): waiter as before.
+		const store2 = memoryPendingStore([blob(8)]);
+		const d2 = new Delivery({ store: store2 });
+		const out2 = d2.reconcile([shellTask(8, "Stashed")], SID);
+		expect(out2.spawnWaiters).toEqual([{ sessionId: SID, numericId: 8 }]);
+	});
+
 	test("active pending respawns a waiter; terminal-undelivered pending delivers once", () => {
 		const d = settled([4, 5]);
 		const active = shellTask(4, "Running");

@@ -54,11 +54,16 @@
    - Verify: 105 (sleep 5) + 106 (scout twin) arrived as real turns
      (SLEEP5_OK / SUBAGENT_TWIN_OK); 108 sleep-60 `s`→`x` → exactly one
      notify-only manual-stop note (`done/killed`, no turn).
-6. **Reload-proof pending + vanish-loud** (`PendingEntry` file in tmpdir)
+6. **Reload-proof pending + vanish-loud** (`PendingEntry` file in `bgTasksTmpDir()`)
    - Written pre-waiter on every dispatch; removed on delivery/vanish/claim.
      Reload adopts same-session pending (active → fresh waiter,
      terminal-undelivered → immediate deliver); other-session untouched.
      Pending id absent + undelivered → one `vanished` note, then forgotten.
+   - `bgTasksTmpDir()` (`<tmp>/pi-bg-tasks/`, SHIPPED 2026-09-26): one folder
+     for pending blobs, settled outbox, group lock, prompt dirs. No migration
+     from the old flat `/tmp/pi-bg-tasks-*` / `/tmp/pi-subagent-*` paths —
+     blobs are delivery hints (poll covers missing blobs), strays rot in tmp
+     and the OS reaps them.
 7. **Footer: running/queued/failed/held only** (no `done` badge)
    - Plain success needs no badge (already notified or silenced). `held`
      exclusive (no double-count). Coalesced refresh, 2-empty-poll quiesce
@@ -87,7 +92,9 @@
 - Q5 convention-only ✓ (shipped as guidelines) · Q6 per-tool thresholds
   (folds into Q2) · Q7 all-must-succeed ✓ · Q8 keep `chain:` ✓
 
-## Next (MVP first: chain context inheritance, then orphan-adoption)
+## Next (chain context inheritance + orphan-adoption — DONE; agent catalog Phase 2 is the current build target)
+
+> Status 2026-09-26: MVP chain items §1, §2, §4 all SHIPPED and LIVE-VERIFIED. §3 (Lavish HTML refresh) is optional and not yet done. §5 (chain inputs overlay) code is shipped; human-eye verification pending (V2 in Open verifications). §6 (--delay passthrough) APPROVED 2026-09-26, Approach B — wired. `--priority` SHIPPED 2026-09-26 (both dispatch paths via `task-label.ts`). Current build target: agent catalog Phase 2 below.
 
 1. **Hold chain context inheritance — PATCHED, needs `/reload` + chain test**
    (`index.ts`, `task-state.ts` + `task-label.ts` readers, `subagent.ts`): tail notification carries
@@ -220,12 +227,6 @@
        `PendingEntry.subagentAgent`, old blobs degrade to raw) +
        `CHAIN_BLOCK_MAX_CHARS` 4k/block bound (total ~40k).
 2. **Reload-orphan adoption test — PROVEN LIVE 2026-09-24 (pueue:173)**: `sleep 30` + `/reload` at ~26s (mid-sleep) → task finished post-reload, no wake until the next `agent_settled` (wake-seam behavior, not a bug in adoption — delivery sat queued with `deliveredAt=false`), then exactly one `ORPHAN_OK` follow-up with no `<output>`-less dupe; pending blob cleaned (173 absent), suite 48/48. Probes 139/141/143 confirmed non-counts (waiter-path deliveries). Reconcile-adopt + settle-flush path CLOSED live.
-3. **Wake-seam known issue** (r3 Step 1, PARTIALLY VERIFIED 2026-09-25 — plain-bun unverifiable, pi-runtime verified for the content path): follow-ups
-   arrive as notifications, never as turns, even with the idle re-arm fix — the
-   queue drains only via settle flushes. This is about whether Pi resumes the
-   agent to reply to a delivered follow-up, not whether the notification/content
-   arrives. Chain-graph content verified; wake path still needs interactive
-   verification after reload. LIVE-VERIFIED 2026-09-25 (pi runtime, no reload): `bg_task start "sleep 5; echo WAKE_SEAM_OK"` follow-up → content arrived intact (`WAKE_SEAM_OK` in `pueue log`, `bg_task status` Done/Success, blob cleaned via `pueue clean`); the follow-up itself surfaced as a terminal notification, not a resumed turn — the wake half (notification vs turn) stays OPEN (see `Open live verifications` below for the human-eyes protocol; herdr sibling delegation rejected 2026-09-25 — different sessionId/group, lifecycle states don't distinguish notification vs turn, /reload kills the observed agent). Chain-graph content verified; wake path half-open.
 3. **Lavish HTML refresh** (optional): §1–§4 diagrams + §8 table predate
    waiter/settled/pending/hold/vanish; either redraw or mark superseded.
 
@@ -261,17 +262,41 @@
    - Running predecessor: `⟳ Running · output pending`; silent-vs-chainId rule mirrors `chain-graph.ts:linkFrom*` (plain `silent` excluded, `chainId` non-tail included).
    - Reuse `PendingEntry` stamped output (Delivery-owned); overlay never re-reads daemon log.
    - Cost: ~30 LoC: new `loadChainInputs: (id)=>PendingEntry|PueueTask` injected into `TaskInspector` (like `loadLog`), `chainAfter`/`chainId` check → skip render if absent, `boundedText`-truncate per-link. Zero new persistence.
-   - SHIPPED 2026-09-25: `TaskInspector` takes `loadChainInputs?: TaskOverlayChainLoader` (`background-task-inspector.ts:154`, blob-only summary lines), `/tasks` overlay passes `(task) => chainInputSummaries(task, sessionId)` (`index.ts`). Unit tests cover `collectAncestors` walk only — loader wiring OPEN (see `Open live verifications` below for the human-eyes `/tasks` protocol; TUI-driven, flaky via herdr pane reads — the walk underneath is already unit-tested).
+   - SHIPPED 2026-09-25: `TaskInspector` takes `loadChainInputs?: TaskOverlayChainLoader` (`background-task-inspector.ts:154`, blob-only summary lines), `/tasks` overlay passes `(task) => chainInputSummaries(task, sessionId)` (`index.ts`). Unit tests cover `collectAncestors` walk only — loader wiring OPEN (see `Open live verifications` below for the human-eyes `/tasks` protocol; TUI-driven, flaky via herdr pane reads — the walk underneath is already unit-tested). **Code shipped; human-eye verification pending (V2).**
    - CODERABBIT FIXES 2026-09-25: same shaping as Next §1 (trim-safe
      first-line, `pending` default, non-terminal honest) — the overlay
      row shares the contract, not the code path.
+6. **One-shot `--delay` passthrough — APPROVED 2026-09-26, Approach B**
+   - Background-management feature, both dispatch paths: optional `delay` param on both schemas (`bg_task start`, `subagent` background dispatch), shared via `task-label.ts` (`parseDelay`/`delayArgs`, same pattern as `parsePriority`/`priorityArgs` — one parser, both `addArgs` builders import it).
+     `addArgs` gets `--delay <expr>` passthrough; non-delayed tasks keep
+     existing unconditional waiter; delayed tasks skip waiter and rely on
+     `agent_settled` flush (same mechanism as reload-orphan adoption, Next §2).
+   - Cost: ~15 LoC. No new persistence, no new daemon state.
+   - `--stashed`/`enqueue` NOT included (deferred separately, see Deferred section).
+   - **State machine / slot accounting** (verified via `pueue status` + `task-state.ts`):
+     - Dispatched → **Stashed** (not counted against 16-parallel slots; `queued` counter in footer includes stashed but running cap does not).
+     - Delay expires → **Queued** (still no slot consumed; waits for a free slot).
+     - Slot frees → **Running** (consumes one of 16).
+     - This means the idle-flush path only needs to detect terminal transitions
+       for delayed tasks — no special slot bookkeeping. The existing stall-detection
+       logic already treats `stashed` as queued, so no changes needed there.
+   - Implementation sketch: on dispatch, if `delay` present → add `--delay` to
+     `pueue add` args, skip `pueue wait -q`; register task in a delayed-set so
+     the idle flush picks it up when it transitions to terminal. Flush path
+     checks for Stashed→non-Stashed transitions and delivers as usual.
+   - Live-verify: `bg_task start --delay 5s "echo DELAY_OK"` → output arrives
+     within ~5s of scheduled enqueue time, no early/late duplicate.
+
+## Known issues
+
+- **Wake-seam turn half** (see Open live verifications V1 below): follow-ups arrive as terminal notifications, never as resumed turns, even with the idle re-arm fix. The queue drains only via settle flushes. Pi does not resume the agent to reply to a delivered follow-up — it sends a notification and waits for the next `agent_settled`. Content path is verified (output intact, blob cleaned); the turn-resume path is unverified. Manual verification protocol: V1 in Open live verifications below. This is a Pi-runtime behavior question, not a bg-tasks bug. No code change in this extension resolves it; it may require a change in Pi's core follow-up delivery.
 
 ## Open live verifications — human-eyes only (0 LoC, opportunistic, no delegation)
 
-- Status 2026-09-25: two items stay OPEN, both verifiable only by a human driving a live interactive session. No code to write, no herdr sibling delegation (rejected 2026-09-25: a sibling agent gets a different sessionId/group so it replicates the mechanism elsewhere instead of verifying this session; herdr `unknown`/`idle`/`done` states don't distinguish notification vs turn; the `/reload` step kills the observed agent; TUI overlay reads via `pane read` are flaky and prove the tool path, not the render).
-- V1 wake-seam turn half (§3): protocol — `bg_task start "sleep 30; echo RELOAD_TURN_OK"` (follow-up) → `/reload` mid-sleep → observe whether the follow-up resumes as a turn or lands as a terminal notification; then `bg_task status` + `pueue log` for content intactness, `pueue clean --successful-only` for hygiene. Pass = turn resumes with output intact; note the outcome here, keep the content-path verdict unchanged on failure.
-- V2 Chain-inputs overlay (§5): protocol — dispatch a short chain (`after:` + `chain:"new"` tail), open `/tasks` Details on a middle and the tail link: members show the `Chain inputs` row (topo-order upstream summaries + instruction, still-running shows `output pending`); non-chain tasks show no row. Pass = row present/absent exactly so; failure reorders Phase 2 work, never scheduling.
-- Hygiene: one probe at a time, same-session group only, `pueue clean` after; record pass/fail inline in §3/§5 and close this section when both pass.
+- Status 2026-09-26: two items stay OPEN, both verifiable only by a human driving a live interactive session. No code to write, no herdr sibling delegation (rejected 2026-09-25: a sibling agent gets a different sessionId/group so it replicates the mechanism elsewhere instead of verifying this session; herdr `unknown`/`idle`/`done` states don't distinguish notification vs turn; the `/reload` step kills the observed agent; TUI overlay reads via `pane read` are flaky and prove the tool path, not the render).
+- V1 wake-seam turn half: protocol — `bg_task start "sleep 30; echo RELOAD_TURN_OK"` (follow-up) → `/reload` mid-sleep → observe whether the follow-up resumes as a turn or lands as a terminal notification; then `bg_task status` + `pueue log` for content intactness, `pueue clean --successful-only` for hygiene. Pass = turn resumes with output intact; note the outcome here, keep the content-path verdict unchanged on failure.
+- V2 Chain-inputs overlay: protocol — dispatch a short chain (`after:` + `chain:"new"` tail), open `/tasks` Details on a middle and the tail link: members show the `Chain inputs` row (topo-order upstream summaries + instruction, still-running shows `output pending`); non-chain tasks show no row. Pass = row present/absent exactly so; failure reorders Phase 2 work, never scheduling.
+- Hygiene: one probe at a time, same-session group only, `pueue clean` after; record pass/fail inline and close this section when both pass.
 
 ## Cancelled: active stall reminders/batcher — SUPERSEDED 2026-09-25 by passive stall (was Deferred/REMOVED 2026-09-24)
 
@@ -327,17 +352,114 @@
 
 - Single pueue group per Pi session (`pi-bg-tasks-s-<hash>`), `PARALLEL` default bumped `4 → 16`, tunable via `BG_TASKS_PARALLEL`. No `8+8` hard split. Rationale recorded in passive stall section above. Applies at group creation; pre-existing daemon groups keep their old slot count until recreated.
 
+## Decided: single tmp root, no migration — SHIPPED 2026-09-26
+
+- `bgTasksTmpDir()` (`task-state.ts`): `<tmp>/pi-bg-tasks/` holds pending blobs (`pending-<hash>.json`), settled outbox (`settled-<hash>.json`), group lock (`group-<hash>.lock/`), prompt dirs (`prompts-*/`, `prompts-bg-*/`). One owner, same pattern as the label codec — every tmp file this extension owns crosses one function instead of scattering `pi-bg-tasks-*` / `pi-subagent-*` entries across `/tmp`.
+- No migration from the old flat paths. Why: (1) blobs are delivery hints, not data — a missing blob still delivers via the 3s poll `observe`; only the wake-mode tailoring degrades, no result is lost (`pueue log` is source of truth); (2) strays are self-cleaning — `/tmp` is OS-reaped, old names are never written again; (3) migration (~30 LoC + tests for read-merge-collision handling) costs more than one-time single-user debris; (4) no cross-version contract — nothing outside this extension reads these files (`sessionId` filtering already isolates). If strays are seen in `/tmp`, they are safe to delete.
+
 ## Explicitly not next
 
 DAG engine, daemon-side output piping, dynamic mid-run enqueue,
 array-command chains, timeout params, `onFailure`/`onManualStop` params.
+Cron / recurring scheduling — stateful by nature, breaks the stateless single-file invariant. One-shot `--delay` moved to Next (Approach B); `--stashed`/`enqueue` deferred (separate feature).
 C5 AgentCatalog + C6 SubagentReport: PARKED until delivery lands (r3 Step 4).
 Worktree management: separate `worktree.ts` track, out of scope here.
 Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep `pueue-*` naming. C3 already isolates swap surface to 4 files (`pueue-process`/`session-groups`/`task-state`/`task-ops` + `delivery` `waitFor` injection). No second backend = wrong abstraction; extract `TaskBackend` only when 2nd impl exists. See r3 C3.
 
-## Next (proposed 2026-09-25): minimal agent catalog — JSON-first, .md as sugar (REPLACES 2026-09-24 lean slice)
+## Pueue feature coverage analysis (v4.0.4 research, 2026-09-26)
 
-Status 2026-09-25: DECIDED — stash/enqueue will NOT be wired (discard confirmed 2026-09-25: no `delay`/`stashed`/`enqueue` params on either schema, no `--stashed`/`--delay` in either `addArgs` (`subagent.ts:750`, `index.ts:1161`), no `enqueue` action, waiter spawns unconditionally at both dispatch sites; params alone (~10 LoC) unshippable — proven `wait -q <stashed>` rc124 hang forces waiter-suppression + release action (~70-100 LoC Tier 1, ~150+ Tier 2 with shutdown-guard/parking-lights/ stuck-tail guard). Keep the 2026-09-25 probe notes below as docs; raw `pueue add --stashed/--delay` + `pueue enqueue` from shell remains the manual path). Hold-seam sweep CLOSED 2026-09-25 (0 LoC). OPEN manual-only: wake-seam interactive verify (§3), `/tasks` Chain-inputs eyeball (§5). Next build: agent catalog Phase 1 below (~40 LoC, fits minimal).
+### Already covered
+
+- `--after` / `--group` / `--working-directory` / `--label` / `--print-task-id` ✓
+- `--priority` ✓ (`parsePriority`/`priorityArgs` in `task-label.ts`, both dispatch paths: `bg_task start` + `subagent` background dispatch)
+- `pueue wait -q <id>` waiter path ✓
+- `pueue clean` (successful-only + full) ✓
+- `pueue kill` ✓
+- Chain-first forward-chains (`chain:"new"` + `tail:true`) ✓
+- Hold-seam, vanish, pending-file persistence, delivery flush ✓
+- Passive stall (queued-only, unified 15m) ✓
+- Unified parallel 16 per session group ✓
+- Chain-inputs overlay row ✓
+- Duplicate-running-command block with explicit `pueue:<id>` naming ✓
+- Agent catalog Phase 1 (JSON inline) ✓
+- `pueue restart --in-place` referenced in failure convention docs (line 77), but NOT exposed as a tool action
+
+### Tier 1 — one-line additions, high signal, minimal cost
+
+| Feature | pueue CLI | Current status | Effort |
+|---|---|---|---|
+| `--priority <n>` on `add` | `-o, --priority <PRIORITY>` — higher number runs sooner when slots free | SHIPPED 2026-09-26 — background-management feature, both dispatch paths via `parsePriority`/`priorityArgs` in `task-label.ts` (same pattern as `parseAfterIds`). | ~5 LoC, shipped |
+| `pueue restart` action | `pueue restart [-i] [-s] <ids>` — re-enqueues failed/successful tasks; `-i` reuses same id (overwrites log), `-s` stashes the restarted copy | NEXT — single-only `-i`, ~35 LoC (stateless, in-place, reload-proof). Only `state:done` (`Done(Success)` + `Done(Failed\|FailedDependency)` via `isFailedTask()`); `stashed`/`queued`/`running`/`paused` (`isActiveTask()`) rejected. `--delay` stashed tasks become restartable only after `Done`. | ~35 LoC new action branch in `index.ts` + `delivery.ts` reset + overlay `r` |
+| `pueue follow` action | `pueue follow [-l <lines>] <id>` — live `tail -f` stream of a running task | DEFERRED — running-only `tail -f` streaming. Current `pueue log --json --lines 15` poll (`POLL_MS 3s` in `background-task-inspector.ts` + `index.ts:status`) covers LLM loop (`fail→inspect→restart→verify`); `follow` is human watch path, only if demanded. | ~20 LoC new streaming action |
+| `pueue send` action | `pueue send <id> <input>` — pipe `'y\n'` into an interactive process (apt install, sudo, etc.) | Not exposed. DEFERRED — stall probe + interactive-stdin use cases under research (see Deferred section below). | ~15 LoC if shipped as standalone action |
+
+**Recommendations:**
+- `--priority` — SHIPPED 2026-09-26. Optional numeric field on both tools (`bg_task start` `priority`, `subagent` `priority`) — background-management feature, not subagent-only. Shared via `task-label.ts` (`parsePriority` validates 0–100 int, drops garbage; `priorityArgs` builds CLI args). Zero new behavior beyond queue ordering; no waiter interaction, no edge cases. Default 0 (pueue default), range cap 100.
+- `pueue restart` action — NEXT single-only `-i`. Failures are the biggest gap today; the agent has no recovery path except manual daemon interaction. `bg_task action=restart id=pueue:N` (`inPlace=true` default, `session` scope like `status`/`kill` via `scopedTasks` + `taskId()` parse; `onCompletion`/`chain` params forbidden — label `chainid`/`tail`/`chain:after`/`group`/`priority` preserved) gives `fail → inspect → restart-in-place → verify` loop. Only `state:done` restartable (`isActiveTask()` guard mirrors `kill`); `stashed`/`queued`/`running`/`paused` rejected with actionable error (`pueue:${id} is ${state} — only done tasks can be restarted`). New-id mode + `-s`/`after:` remap deferred (breaks `after:pueue:old` graph). Closes the execution loop without new persistence or DAG engine.
+- `pueue follow` action — DEFERRED, ship last. `pueue follow -l <lines> <id>` streaming via `spawn` + `AbortSignal` (~20 LoC, no `Delivery`/`PendingEntry`/`waitFor`). Where: overlay Details `f` when `state==running` (human `tail -f` for dev-server/build/`gh pr checks` >15 lines/s); optional `bg_task action=follow id=pueue:N [lines=50]` for LLM streaming. Not for `queued`/`stashed` (`--after`/`--delay` gated — `I/O error`) or `done` (`pueue log` suffices). Distinct from `pueue send` stall probe. Worth only if human asks.
+- `pueue send` action — DEFERRED. Two potential use cases identified, both need research before shipping: (A) stall probe for bash tasks — send `\n` to running task and observe output delta to detect stuck-interactive processes; (B) interactive-stdin — the only original justification, rejected by agent-autonomy principle but may resurface via the stall-probe path. Build only when evidence supports one.
+
+### Tier 2 — single dispatch-flag additions, moderate value
+
+| Feature | pueue CLI | Current status | Effort |
+|---|---|---|---|
+| `--immediate` on `add` | `-i, --immediate` — skip the queue, start right away | Not exposed. Tasks always go through the parallel slot queue. | ~5 LoC (one flag) |
+| `pueue pause` / `start` | `pueue pause <id>` / `pueue start <id>` — freeze a running task, resume it later | Not exposed. Can't throttle a task mid-run. | ~20 LoC two new actions |
+
+**Verdict:** Neither shipped. `--immediate` conflicts with queue semantics the extension is built around; foreground mode (`background:false`) covers instant-execution needs. `pause`/`start` adds a whole new state machine; the parallel-slot queue already throttles compute via `BG_TASKS_PARALLEL`.
+
+### Tier 3 — deferred / rejected
+
+- `--stashed` / `enqueue` — deferred (see Deferred section below). Same waiter-blocker as `--delay` (`pueue wait -q <stashed>` rc=124) but operationally different: `--stashed` tasks never auto-enqueue, requiring a human `pueue enqueue` — a separate lifecycle feature. Approach A/B from Deferred section would apply if shipped. Manual path: `pueue add --stashed` + `pueue enqueue` from shell.
+- Cron / recurring — rejected. Inherently stateful, breaks the stateless single-file invariant. True cron belongs in system cron/systemd or a pueue fork.
+- Group management (`pueue group add/remove/parallel`) — rejected. Each session already gets its own group; cross-session group sharing isn't a pi use case.
+- `pueue send` as stall probe / interactive-stdin — see Deferred section above. Standalone action deferred; needs concrete evidence.
+
+## Next (proposed 2026-09-25): --delay + minimal agent catalog
+
+Status 2026-09-26: DECIDED — `--delay` wired (Approach B, piggyback on idle flush, ~15 LoC); `--stashed`/`enqueue` remain deferred (separate feature, manual path via shell). No `stashed`/`enqueue` params or action. Waiter spawns unconditionally at both dispatch sites for non-delayed tasks; delayed tasks skip waiter and rely on `agent_settled` flush. Hold-seam sweep CLOSED 2026-09-25 (0 LoC). OPEN manual-only: wake-seam interactive verify (see Open live verifications V1), `/tasks` Chain-inputs eyeball (see Open live verifications V2), `pueue send` stall-probe research (see Deferred section), named-pipe child→parent bridge research (see Needs further research). Next build after --delay: agent catalog Phase 2 (.md via JSON) below (~40 LoC delta on Phase 1); then `pueue restart` single-only below.
+
+## Next: pueue restart — single-only, in-place (2026-09-26)
+
+Closes Tier 1 gap (`Not exposed → no agent recovery except manual pueue restart in shell`; `Failure convention docs` `pueue restart --in-place` unactionable). ~35 LoC, stateless, no DAG engine (`Explicitly not next`), no new `PendingEntry` fields, no timers, reload-proof if wired like `start` (one pending blob + `reconcile()` `active→spawnWaiters` path proven `pueue:173` `sleep 30` in Next §2).
+
+### Scope — only `state:done` is restartable
+
+`pueue restart` = `Restart failed or successful task(s)` — only `state:done` (`Done(Success)` + `Done(Failed\|FailedDependency)` via `isFailedTask()`/`taskState()`). `stashed` (`--stashed` / pre-enqueue `--delay`), `queued` (`--after` gated), `running`/`paused` are `isActiveTask()` — daemon rejects restart and the extension must reject early with an actionable error (same guard as `kill`):
+
+```ts
+if (isActiveTask(task)) return errorResult(`pueue:${id} is ${state} — only done tasks can be restarted`);
+if (taskState(task).state !== "done") return errorResult(`pueue:${id} is ${state} — only done tasks can be restarted`);
+if (isStoppedResult(taskState(task).result)) return errorResult(`pueue:${id} was ${result} — not restartable`); // killed/removed/cancelled
+```
+
+Lifecycle: `Stashed (--delay) → Queued (--after) → Running → Done` — only restartable after `Done`. No new state machine, no `stashed`/`queued` restart.
+
+### Tool — `bg_task action=restart`
+
+```
+bg_task action=restart id=pueue:N [inPlace=true]
+```
+
+- Session-scoped like `status`/`kill` (`scopedTasks` `session` + `taskId()` parse; `WorkingDirectory` not used for lookup). Unknown `id` → `Unknown task id: pueue:N. Use action=list to see tasks.`
+- `inPlace=true` default only — `pueue restart -i <id>` reuses same `id`, overwrites `pueue log`, preserves `label` (`chainid`/`tail`/`chain:after` + `group`/`priority`/`working-directory`). New-id mode (`restart` without `-i`, `-s` stashed copy) deferred — it breaks `after:pueue:old` graph (downstream `chain:` edges would need remapping + `mintChainId` churn).
+- Forbidden params on this action: `onCompletion`/`chain`/`after`/`completionInstruction` — label is preserved from the original `pueue add`; mutating it would fork the chain identity.
+- Daemon call: `runPueue(["restart", "-i", String(numericId)])` inside `withGroupMutationLock` if needed; `code !== 0` → `cliError` + `isError` (daemon already validates `done`-only).
+- Delivery reset (same atomic file as `start`): `deliveryHost().isDelivered` → clear `notified`/`observed` for `finishedKey(sessionId,numericId)` + `removeBlob(numericId)` → `noteDispatch(sessionId,numericId,{group,onCompletion,command: original_command.slice(0,200), queuedAt: Date.now(), chainAfter, chainId, isTail, completionInstruction})` → `void stampDaemonCreatedAt(group,numericId)` (else `delivery.ts:checkVanish` `daemonCreatedAt` mismatch → false `vanished`) → `spawnCompletionWaiter(sessionId,numericId)` → `refreshFooter()`. Single `filePendingStore save([...filter(id), newEntry])` — `writeFileSync` JSON, no partial `N`-write hazard.
+- Reload-proof for single: one pending blob survives `session_start → reconcile()` (`Delivery.reconcile` `pending+active → spawnWaiters`, `pending+terminal-undelivered → observeOne("running"→terminal)` edge) and `checkVanish` grace (`VANISH_MIN_AGE_MS 30s` + `VANISH_MISSES 2` + `deliveredAt`/`notified` cleared, so retry does not suppress re-notify; `isDelivered()=notified.has||blob.deliveredAt` must be cleared).
+- Tool result: `Restarted background task pueue:N [queued] (in-place, group: pi-bg-tasks-s-...). Use bg_task action=status id=pueue:N to check on it.` + dependents hint when chain: `Dependents still failed: pueue:43, pueue:44 — restart them downstream in topo order (upstream first, else --after gate fails).` Derived via `chainGraphReaders` forward scan limited to `sessionId` (no new `collectDescendants` needed for hint — single `Waits on` already in `normalizeTask`).
+- Log loss note: `-i` overwrites `pueue log` (previous failure lost). Optional pre-restart `captureTaskOutput(numericId)` for diagnostics, best-effort.
+
+### Overlay — `r` on terminal Details only
+
+- Visible only when `taskState(task).state === "done" && !isStoppedResult(result)` (both `isFailedTask()` failed and `success`). `running`/`queued`/`stashed`/`paused` show no `r` hint.
+- `r` arms `confirmRestartId: number | null` (like `confirmStopId`/`confirmClear` in `background-task-inspector.ts`): `Restart #42? y/n · esc cancel` for `Failed`; `Re-run successful #42? downstream #43 stale until restarted. y/n` for `Success` with downstream (same codepath, different copy). `y`/`r` confirms → `killTask`-style async `restartTask(task)` → `refresh()`; `esc` cancels. No `R` (cascade) in this scope.
+- Help line when chain member (`chainAfter`/`chainId` present): `r restart · esc cancel` (no `R` until cascade lands). Non-chain terminal shows `r restart` only.
+- Failed vs success behavior is identical mechanically; only the confirm copy + hint differ. Do not block `success` restart — re-run is legitimate (retry, re-verify).
+
+### Deferred cascade — not in this scope
+
+`cascade:true` + `collectDescendants(sessionId,numericId)` (forward mirror of `chain-graph.ts:collectAncestors`, same `readLabel`/`readPending`/`readSnapshot` session-scoped readers, `max 10` + `truncated` marker) + `R` (shift+r) bulk `pueue restart -i <closure topo-sorted>` upstream-first (queued `--after` blocks if reversed) + bulk `filePendingStore save(N)` — ~40 LoC extra. Hazards that justify deferral: partial `store.save` on `/reload` leaves `B/C` as `FailedDependency`, `N*daemonCreatedAt` races with `poll` `checkVanish` (window `N`×), `N*log` overwrites. Keep deferred; single `r` plus hint is the correct MVP. `R` must never auto-cascade without explicit user confirm.
 
 Scope: keep `bg-tasks/subagent.ts` minimal, stateless, single-file. No `.claude`/`.codex`/`.opencode` compat.
 Learned from `codeaashu/claude-code` `src/tools/AgentTool/loadAgentsDir.ts` + `src/utils/markdownConfigLoader.ts` but trimmed to `.pi`.
@@ -413,19 +535,35 @@ export type InlineAgent = Static<typeof InlineAgent>;
 - Research results 2026-09-25 — R1 LANDED (ground truth `/tmp/loadAgentsDir.ts` byte-identical to mirror `main`; `anthropics/claude-code` has no `src/` so byte-parity uncheckable there, but official docs at `code.claude.com/docs/en/sub-agents` confirm the full frontmatter set — not mirror-specific; mirror-only artifacts: `bun:bundle` `feature()`, GrowthBook `tengu_*` flags, `USER_TYPE==='ant'` gating, analytics events). R2 LANDED (full invocation table + Claude→pi mapping: `subagent_type→agent`, `prompt→task`, `description→description`, `run_in_background→background` inverted default, `model` enum vs `provider/model`, `name/team_name/mode/isolation/cwd` no pi equivalent; known bugs #54448 silent-inoperative override + #57718 env clamp NOT reproduced by pi). R3 LANDED (agentskills.io constrains zero subagent-catalog fields; SKILL.md body = procedure in same context vs agent `prompt` = isolated child prompt; only `name`/`description` collide with divergent constraints; dir mapping real — `~/.pi/agent/skills/` 53 vs `~/.agents/skills/` 45, mirror incomplete; first skills-track task = complete/document the mirror + validate SKILL.md against skill rules, not agent rules).
 - No open subagent standard 2026-09-25 (researched): subagents have NO `agentskills.io` equivalent — no versioned, semver, conformance-tested spec. What exists: (1) de-facto Claude `.claude/agents` format (frontmatter `name`+`description`, body = prompt; JSON twin `AgentJsonSchema`) — vendor convention, no version/conformance, closest by adoption not charter; (2) adjacent specs at other layers — `prime-vector/open-agent-spec` OA 1.5.0 (task-contract YAML, `spec:`+`task:` delegation with cycle detection), OAP RFC-0004 (runtime delegation: JWT tokens, receipts, cost attribution, depth ≤5), `ctxr-dev/kit` `subagent.dispatch.v1` (cross-harness dispatch envelope `role/prompt/effort/model/response_schema/tools/outputs_path` — WATCH-ONLY, adopting it now adds `role/effort/outputs_path` machinery for zero demand), framework-local SPIs (Spring AI, pydantic-ai). Even skills have two incompatible specs (`agentskills.io` vs `MauricioPerera/agent-skills` SPEC.md with `id/version/title/use_when/command_template`). Implication: Layer 1 aligns to the Claude de-facto definition format (only portable surface); nothing else constrains it; Layer 2 stays pi-native; `dispatch.v1` is watch-only per minimal.
 
-## Need further research: scheduling (delay/stashed/enqueue) + cron — PROBED 2026-09-25
+## Deferred: scheduling (stashed/enqueue) — RE-EVALUATED 2026-09-26
 
-- Pueue 4.0.4 native, verified via `pueue add --help` / `pueue enqueue --help` (web research failed on TLS clock skew, local CLI is ground truth): `add -s/--stashed` + `enqueue [ids]`, one-shot `add -d/--delay <expr>` / `enqueue -d`, `--after` (already used), groups/parallel/pause. No repeat/cron.
-- Thin passthrough only (daemon-owned, reload-safe, already visible via `isActiveTask` stashed/queued) — unlike the rejected client-side create/append/start queue. Feasibility research must cover `delay` + `stashed` params on both dispatch paths, an `enqueue` action, and orphan policy for delayed tasks (they outlive the turn by design).
-- PROBED 2026-09-25 (default group, live daemon):
-  - `add --stashed` → status `Stashed` (enqueue_at null); `add --delay "10 seconds"` → also `Stashed` with enqueue_at set. `taskState` lowercases to `stashed` — already `isActiveTask`, footer counts as queued, `stopTask` removes (no running process). No code change needed for state handling.
-  - `pueue wait -q <stashed>` BLOCKS FOREVER (rc=124 under 5s timeout) — a waiter spawned on a stashed/delayed task never resolves until enqueued. Dispatch of stashed tasks must NOT spawn the completion waiter (or must defer it to enqueue time).
-  - Stashed chains work: `E1(stashed) → E2(stashed, after:E1)`; `enqueue E1` runs E1, E2 stays Stashed; `enqueue E2` runs it after E1 succeeds. Failed-head propagates: F1 `exit 1` → F1 `Failed:1`, F2 `DependencyFailed` (daemon-native, matches the all-must-succeed rule).
-  - Chain-aware edit verdict: NARROW — `remove` on a STASHED MIDDLE link FAILS (`The command failed for tasks: 200`, link stays Stashed, deps `[199]` intact). Safe review = remove TAIL-only (or remove whole chain); replace = remove tail + re-add with same `after:` + same `chainid:`. Pueue `edit` opens `$EDITOR` (not agent-safe) — no plan-editor. Approval enqueues only the reviewed chain via `enqueue <ids...>` (selective, per-id).
-  - Stuck-tail hazard: `enqueue G1 G3` while middle G2 still Stashed → G3 sits `Queued` behind G2 until `enqueue G2` releases it. Review UI must show the full ancestry (the Chain-inputs overlay row, plan Next §5) so the human sees the un-enqueued middle.
-- Also research whether a stashed chain can be reviewed and safely edited: removing/replacing a member can affect downstream `--after` dependencies and chain metadata; Pueue's task-level edit/remove commands do not provide a chain-aware plan editor. Determine safe supported operations and how approval enqueues only the reviewed chain.
-- Cron without patching pueue: only the self-rearming hack (a task re-adds itself with `--delay`, or the extension re-dispatches on completion). Fragile: dies on kill/fail/clean/reset, drifts, sprawls labels; extension-side re-arm needs the host alive plus persisted schedule (expr, next fire, catch-up policy) — recurrence is inherently stateful, so it cannot stay stateless by offloading to the queue; pueue stores one-shot delays, not recurrence. True cron belongs in system cron/systemd or a pueue fork, not this extension.
-- Verdict: one-shot delay/stash stays thin and daemon-owned; do not offer cron. `ce-ideate` scheduling run 2026-09-25 DISCARDED with the feature (artifact `docs/ideation/2026-09-25-bg-tasks-scheduling-ideation.html` deleted, `docs/ideation/` empty; checkpoints survive only in OS tmpdir) — 14 ranked ideas recorded in session history only. Scheduling Tier 1 (~70-100 LoC) + Tier 2 (~150+ LoC) both violate minimal; re-enter only on recurring review-before-run / deferred-execution demand, as one atomic unit (params + suppression + `enqueue` together, never params alone).
+- `add --stashed` is deferred (moved from "Need further research"). `--delay` moved to Next 2026-09-26. Cron stays rejected — inherently stateful, breaks the stateless single-file invariant.
+- The original blocker (`pueue wait -q <stashed>` blocks forever, rc=124) is real but fixable. Two approaches identified, would ship together if re-entered:
+  - **Approach A — defer the waiter**: skip `pueue wait` at dispatch for stashed tasks; attach the waiter only after the daemon transitions the task to `Queued` (detected by a lightweight poll every 30s or by piggybacking on `agent_settled` flush). Cost: ~40-60 LoC new delivery logic.
+  - **Approach B — piggyback on idle flush**: don't spawn a waiter at all for stashed tasks. The existing `agent_settled` flush (same mechanism that already catches reload-orphan tasks, plan Next §2) picks up terminal-state transitions naturally. Stashed tasks wake on next idle flush (~1-5s late). Cost: ~15 LoC, same pattern as reload-orphan adoption.
+- Both approaches are thin passthrough (daemon-owned, reload-safe, already visible via `isActiveTask` stashed/queued). No new persistence, no new daemon state.
+- Verdict deferred: Approach B is minimal-enough to ship when there's concrete demand for manual queue control. `ce-ideate` scheduling run 2026-09-25 DISCARDED with the feature (artifact `docs/ideation/2026-09-25-bg-tasks-scheduling-ideation.html` deleted, `docs/ideation/` empty; checkpoints survive only in OS tmpdir) — 14 ranked ideas recorded in session history only.
+- Note: `--delay` uses Approach B and ships independently; `--stashed`/`enqueue` is a separate feature requiring manual lifecycle management.
+
+## Deferred: `pueue send` action — stall probe + interactive-stdin
+
+- `pueue send <id> <input>` writes bytes into a task's stdin. Verified via `pueue send --help`. Daemon has no notion of "parent agent" — it only knows task ID, group, state. No bidirectional channel exists.
+- **Use case A: stall probe for bash tasks.** Send `\n` to a running bash task and observe whether output changes via `pueue log` before/after. If the task is interactive (apt, sudo, editor), the send may unblock it or change the output signature. If the task is a normal long-running command, the send is absorbed and output continues unchanged. Distinguishing these patterns could surface stuck-interactive tasks that the passive queued-only stall detection misses — passive stall currently only flags queued tasks at dispatch time, not running tasks that get stuck mid-execution.
+  - Open question: does sending `\n` to a non-interactive running bash task cause any observable side effect? If not, the probe only works for genuinely interactive tasks — which is still useful (detects `apt`/`sudo` stuck in background).
+  - Would need to combine with `pueue log` before+after to observe the delta.
+- **Use case B: interactive-stdin.** The original justification — feeding `y\n` to apt/sudo in background. Rejected by agent-autonomy principle (agents should not dispatch commands that stall waiting for input). May resurface if the stall-probe path proves valuable.
+- Verdict: defer. Ship `pueue send` as a thin action (~15 LoC) only when the stall-probe use case has concrete evidence it solves a real problem. Do not build it for its own sake.
+
+## Needs further research: named-pipe child-to-parent message bridge
+
+- `pueue send` is write-only (parent → child stdin). Not useful for child → parent directly.
+- **Feasible path (outside pueue)**: create a named pipe (`mkfifo /tmp/pi-bg-<id>-pipe`) before dispatch, pass the pipe path to the child via env var (`PI_BG_PIPE=/tmp/pi-bg-<id>-pipe`). Child writes `#PI_MSG:\n<decision text>\n` when it needs parent attention. Parent agent reads from the pipe on wake (between turns). Pipes block on write if no reader — the child can choose to write asynchronously (non-blocking flag) or just let it block until the parent reads.
+- Research needed:
+  1. Does a named pipe survive across the child's full lifetime (dispatch → daemon → subagent process)? Verify: `mkfifo` before `pueue add`, child reads path from env, writes to it — does data arrive at the parent's end when the parent later opens it for read?
+  2. Can we make the read non-blocking so the parent doesn't hang if the pipe is empty on wake? (`O_NONBLOCK` in bash, or `select`/`poll` in TypeScript)
+  3. Is the pipe path safe to embed in the label/blob? (no sensitive data, predictable path under `/tmp/pi-bg-<sessionHash>-*`)
+  4. What does the parent agent see — a tool result notification, a follow-up message, or an inline prompt? Need to decide the surface.
+- If feasible, scope is ~60-100 LoC new file (`bg-pipe.ts` or similar), zero pueue changes. If the pipe approach proves fragile (race between child write and parent open), fallback to the simpler file-based signal: child writes to `/tmp/pi-bg-<id>-signal`, parent scans on wake. Lower bandwidth, higher reliability.
 
 ## Deferred: duplicate-running-command warning — DECIDED 2026-09-25 (tool-result only; SHIPPED both halves)
 

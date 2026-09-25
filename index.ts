@@ -79,6 +79,10 @@ import {
 	parseChainParam,
 	mintChainId,
 	parseCompletionMode,
+	parsePriority,
+	priorityArgs,
+	parseDelay,
+	delayArgs,
 	type CompletionMode,
 } from "./task-label.ts";
 import {
@@ -1148,6 +1152,8 @@ async function handleAction(
 	chainParam: string | undefined,
 	tailMarked: boolean | undefined,
 	signal: AbortSignal | undefined,
+	priority: number | undefined,
+	delay: string | undefined,
 ): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
@@ -1183,6 +1189,8 @@ async function handleAction(
 		const addArgs = [
 			"add", "--print-task-id", "--group", groupName, "--working-directory", workingDirectory,
 			...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []),
+			...priorityArgs(parsePriority(priority)),
+			...delayArgs(parseDelay(delay)),
 			...(label ? ["--label", label] : []), "--", cmd,
 		];
 		// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
@@ -1218,9 +1226,13 @@ async function handleAction(
 		// completion must not orphan the notify (waiters are in-memory).
 		// chainAfter + completionInstruction ride along so the tail builder
 		// can render the flat ancestry graph without daemon reads.
-		host.noteDispatch(sessionId, numericId, { group: groupName, onCompletion: effectiveOnCompletion, command: cmd.slice(0, 200), queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction });
+		const delayExpr = parseDelay(delay);
+		host.noteDispatch(sessionId, numericId, { group: groupName, onCompletion: effectiveOnCompletion, command: cmd.slice(0, 200), queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction, ...(delayExpr !== undefined ? { delay: delayExpr } : {}) });
 		void stampDaemonCreatedAt(groupName, numericId);
-		spawnCompletionWaiter(sessionId, numericId);
+		// Approach B (Next §6): delayed tasks sit Stashed — `pueue wait -q`
+		// blocks forever on them (rc=124), so skip the waiter; the poll /
+		// settle flush delivers at terminal, same as reload-orphan adoption.
+		if (delayExpr === undefined) spawnCompletionWaiter(sessionId, numericId);
 		await refreshFooter();
 		// Fire-and-forget catch-up: a fast task may already be terminal.
 		// No await — the tool result must return immediately.
@@ -1258,7 +1270,7 @@ async function handleAction(
 			: { id: displayId(numericId), state: "queued", owner: "current-session", onCompletion };
 		await refreshFooter();
 		return resultText(
-			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${suppressedNote}${chainId ? ` chain=${chainId}${isTail ? " (tail)" : ""}` : ""} (group: ${groupName}).${capacityLine}${stallLine}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
+			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${suppressedNote}${chainId ? ` chain=${chainId}${isTail ? " (tail)" : ""}` : ""}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
 			{ task: normalized },
 		);
 	}
@@ -1563,6 +1575,8 @@ export default function (pi: ExtensionAPI) {
 		executionMode: "sequential",
 		parameters: Type.Object({
 			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup" } as const),
+			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
+			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
 			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill)" })),
 			onCompletion: Type.Optional(Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off). notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Forward chains: chain:\"new\" then chain:\"<id>\" + tail:true; non-tail forced silent." })),
@@ -1602,7 +1616,7 @@ export default function (pi: ExtensionAPI) {
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (!["start", "status", "kill", "list", "cleanup"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
-				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal);
+				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined);
 			} catch (error) {
 				return errorResult(error);
 			}

@@ -19,16 +19,16 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	bgTasksTmpDir,
 	ensureReady,
 	parseJson,
 	runPueue,
 	statusSnapshot,
 	type CliResult,
 } from "./pueue-process.ts";
-import { GROUP, PARALLEL, groupTasks, taskSessionIdOf } from "./task-state.ts";
+import { GROUP, PARALLEL, bgTasksTmpDir, groupTasks, taskSessionIdOf } from "./task-state.ts";
 
 const SESSION_GROUP_PREFIX = "pi-";
 const GROUP_LOCK_TIMEOUT_MS = 15_000;
@@ -36,7 +36,7 @@ const GROUP_LOCK_STALE_MS = 60_000;
 const CLI_TIMEOUT_MS = 15_000;
 
 const GROUP_LOCK_PATH = join(
-	tmpdir(),
+	bgTasksTmpDir(),
 	`pi-bg-tasks-${createHash("sha256")
 		.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
 		.digest("hex")
