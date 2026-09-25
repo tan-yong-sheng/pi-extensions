@@ -1,0 +1,83 @@
+// agent-inline.ts
+//
+// Phase 1 agent catalog: pi-minimal InlineAgent JSON gate (plan.md Next,
+// agent catalog). Zero pi/typebox imports by design — subagent.ts is
+// unimportable under plain `bun` (@earendil-works/pi-ai unresolvable),
+// so the validator lives here and is unit-testable standalone. subagent.ts
+// keeps only the TypeBox tool-schema shape + dispatch wiring; the
+// validator below is the single gate, so `.md` correctness (Phase 2) is
+// verified via this JSON path.
+//
+// Discard (Claude complexity, stays rejected): disallowedTools, skills,
+// mcpServers, hooks, memory, isolation, background, maxTurns, color,
+// effort, isLLMInvoked/llmOnly/userOnly gating.
+
+export type InlineAgentSource = "inline";
+
+export interface InlineAgent {
+	name: string;
+	description: string;
+	prompt: string;
+	tools?: string[];
+	model?: string;
+}
+
+export interface InlineAgentConfig {
+	name: string;
+	description: string;
+	tools?: string[];
+	model?: string;
+	systemPrompt: string;
+	source: InlineAgentSource;
+	filePath: string;
+}
+
+/** Field-specific validation; returns the error message or null when valid. */
+export function validateInlineAgent(obj: unknown): string | null {
+	if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+		return "agentInline must be an object with name, description, prompt.";
+	}
+	const o = obj as Record<string, unknown>;
+	if (typeof o.name !== "string" || o.name.length < 1) {
+		return 'agentInline.name must be a non-empty string (agent id, unique within source).';
+	}
+	if (typeof o.description !== "string" || o.description.length < 1) {
+		return "agentInline.description must be a non-empty string (whenToUse — shown for LLM discovery).";
+	}
+	if (typeof o.prompt !== "string" || o.prompt.length < 1) {
+		return "agentInline.prompt must be a non-empty string (system prompt = .md body).";
+	}
+	if (o.tools !== undefined) {
+		if (!Array.isArray(o.tools) || o.tools.some((t) => typeof t !== "string" || (t as string).length < 1)) {
+			return "agentInline.tools must be an array of non-empty strings, or omitted.";
+		}
+	}
+	if (o.model !== undefined && (typeof o.model !== "string" || o.model.length < 1)) {
+		return "agentInline.model must be a non-empty provider/model string, or omitted to inherit.";
+	}
+	return null;
+}
+
+/** Pure mapping: validated InlineAgent → ephemeral config. No fs, no async. */
+export function inlineAgentToConfig(agent: InlineAgent): InlineAgentConfig {
+	return {
+		name: agent.name,
+		description: agent.description,
+		...(agent.tools !== undefined ? { tools: [...agent.tools] } : {}),
+		...(agent.model !== undefined ? { model: agent.model } : {}),
+		systemPrompt: agent.prompt,
+		source: "inline",
+		filePath: `<inline:${agent.name}>`,
+	};
+}
+
+/**
+ * Combined sync gate: validate + map. Returns `{ error }` on a bad field
+ * (dispatch surfaces it as isError); model canonicalization stays async at
+ * the dispatch site via the existing resolveSubagentModel (fail-open).
+ */
+export function createAgentFromJson(obj: unknown): InlineAgentConfig | { error: string } {
+	const invalid = validateInlineAgent(obj);
+	if (invalid) return { error: invalid };
+	return inlineAgentToConfig(obj as InlineAgent);
+}

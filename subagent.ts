@@ -41,7 +41,7 @@ export interface AgentConfig {
 	tools?: string[];
 	model?: string;
 	systemPrompt: string;
-	source: "user" | "project" | "builtin";
+	source: "user" | "project" | "builtin" | "inline";
 	filePath: string;
 }
 
@@ -299,7 +299,7 @@ export interface UsageStats {
 }
 export interface SingleResult {
 	agent: string;
-	agentSource: "user" | "project" | "builtin" | "unknown";
+	agentSource: "user" | "project" | "builtin" | "inline" | "unknown";
 	task: string;
 	exitCode: number;
 	messages: Message[];
@@ -628,7 +628,7 @@ const ThinkingLevelSchema = StringEnum(["off", "minimal", "low", "medium", "high
 	description: "Thinking level for this subagent invocation. Inherits parent if omitted.",
 });
 export const SubagentParams = Type.Object({
-	agent: Type.String({ description: "Name of the agent to invoke" }),
+	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (omit when agentInline is present)" })),
 	task: Type.String({ description: "Task to delegate" }),
 	agentScope: Type.Optional(AgentScopeSchema),
 	confirmProjectAgents: Type.Optional(
@@ -659,6 +659,15 @@ export const SubagentParams = Type.Object({
 	),
 	tail: Type.Optional(
 		Type.Boolean({ description: "Tail marker for a forward chain link: only the tail may wake the agent. Omit or false on non-tail links." }),
+	),
+	agentInline: Type.Optional(
+		Type.Object({
+			name: Type.String({ minLength: 1, description: "agent id, unique within source" }),
+			description: Type.String({ minLength: 1, description: "whenToUse — shown in prompt() list for LLM discovery" }),
+			prompt: Type.String({ minLength: 1, description: "systemPrompt = .md body" }),
+			tools: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+			model: Type.Optional(Type.String({ minLength: 1, description: "provider/model; validated by resolveSubagentModel()" })),
+		}, { description: "Ephemeral inline agent JSON (Phase 1 catalog): validated by the agent-inline.ts gate, never touches the filesystem; params.model overrides its model." }),
 	),
 });
 
@@ -842,9 +851,35 @@ export function registerSubagent(pi: any) {
 				projectAgentsDir: discovery.projectAgentsDir,
 				results,
 			});
+			// Phase 1 catalog: ephemeral inline agent JSON. Validated by the
+			// agent-inline.ts gate (single validator Phase 2 .md also maps
+			// through); never touches the filesystem. params.model overrides
+			// the inline JSON model; params.agent is optional in that case.
+			const inlineRaw = (params as { agentInline?: unknown }).agentInline;
+			if (inlineRaw !== undefined) {
+				const { createAgentFromJson } = await import("./agent-inline.ts");
+				const created = createAgentFromJson(inlineRaw);
+				if ("error" in created) {
+					return { content: [{ type: "text", text: created.error }], details: makeDetails([]), isError: true };
+				}
+				// Inline wins on name collision: the ephemeral config is
+				// resolved first by both run paths below.
+				agents.unshift({
+					name: created.name,
+					description: created.description,
+					tools: created.tools,
+					model: created.model,
+					systemPrompt: created.systemPrompt,
+					source: "inline",
+					filePath: created.filePath,
+				});
+				if (typeof params.agent !== "string" || !params.agent) {
+					(params as { agent?: string }).agent = created.name;
+				}
+			}
 			if (!params.agent || !params.task) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
-				return { content: [{ type: "text", text: `Missing agent/task. Available agents: ${available}` }], details: makeDetails([]), isError: true };
+				return { content: [{ type: "text", text: `Missing agent/task. Available agents: ${available}. Or pass agentInline JSON to define an ephemeral agent.` }], details: makeDetails([]), isError: true };
 			}
 			// Untrusted project agents always need approval: params
 			// confirmProjectAgents:false is ignored unless the project is trusted
@@ -857,7 +892,14 @@ export function registerSubagent(pi: any) {
 					if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };
 				}
 			}
-			const overrideModelRaw = typeof params.model === "string" ? params.model : undefined;
+			// agentInline's model is just another candidate: params.model wins,
+			// else inline JSON model, else session inheritance. resolveSubagentModel
+			// stays async + fail-open here (never inside the sync gate).
+			const inlineAgent = agents.find((a) => a.name === params.agent);
+			const inlineModelRaw = inlineAgent?.source === "inline" ? inlineAgent.model : undefined;
+			const overrideModelRaw = typeof params.model === "string"
+				? params.model
+				: (typeof inlineModelRaw === "string" ? inlineModelRaw : undefined);
 			const overrideThinkingLevel = typeof params.thinkingLevel === "string" ? (params.thinkingLevel as ThinkingLevel) : undefined;
 			let overrideModel = overrideModelRaw;
 			if (overrideModelRaw) {
