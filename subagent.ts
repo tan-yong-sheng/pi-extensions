@@ -905,11 +905,22 @@ export function registerSubagent(pi: any) {
 					if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };
 				}
 			}
+			// Inline agents are model-supplied JSON, but repo prompt-injection
+			// can still induce the model to define arbitrary prompts/tools, so
+			// untrusted projects need the same approval gate (independent of
+			// agentScope, which only governs filesystem loading).
+			if (ctx.hasUI && !ctx.isProjectTrusted()) {
+				const inlineCheck = agents.find((a) => a.name === params.agent);
+				if (inlineCheck?.source === "inline") {
+					const ok = await ctx.ui.confirm("Run inline agent?", `Agents: ${params.agent}\nSource: inline agent (prompt/tools supplied in this tool call)\n\nInline agents run custom prompts/tools. Only continue for trusted repositories.`);
+					if (!ok) return { content: [{ type: "text", text: "Canceled: inline agent not approved." }], details: makeDetails([]) };
+				}
+			}
 			// agentInline's model is just another candidate: params.model wins,
 			// else inline JSON model, else session inheritance. resolveSubagentModel
 			// stays async + fail-open here (never inside the sync gate).
 			const inlineAgent = agents.find((a) => a.name === params.agent);
-			const inlineModelRaw = inlineAgent?.source === "inline" ? inlineAgent.model : undefined;
+			const inlineModelRaw = inlineAgent?.source === "inline" ? inlineAgent.model?.trim() || undefined : undefined;
 			// Blank params.model counts as absent, not an override: "" is
 			// typeof string but falsy downstream, so without this it would
 			// shadow the inline model while contributing no --model.

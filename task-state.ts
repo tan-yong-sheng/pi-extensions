@@ -148,11 +148,11 @@ export type StallSummary = {
  * read time from taskTiming().startedAt. No timers, no PendingEntry
  * mutation, no batcher (keeps the pueue:119 reminder-spam lesson).
  *
- * Only running/paused tasks with a valid startedAt past their per-tool
- * threshold are listed, longest first. Silent tasks are skipped (same
- * rule as chain-graph linkFrom*: nothing to inherit/notify on). Queued
- * and terminal tasks never stall — queuing is reported via the Tier 1
- * capacity line at the `start` call site, not here.
+ * Only running tasks past threshold are flagged as stalled (paused are
+ * counted toward capacity but never reported as stalled — an intentional
+ * pause that outlives the threshold is not a stall). Queued and terminal
+ * tasks never stall — queuing is reported via the Tier 1 capacity line
+ * at the `start` call site, not here.
  */
 export function stallSummary(
 	tasks: PueueTask[],
@@ -168,7 +168,7 @@ export function stallSummary(
 		if (state === "running" || state === "paused") running++;
 		else if (state === "queued" || state === "stashed") queued++;
 		else continue;
-		if (state !== "running" && state !== "paused") continue;
+		if (state !== "running") continue;
 		if (isSilent(task)) continue;
 		const startedAt = taskTiming(task).startedAt;
 		if (typeof startedAt !== "string") continue;

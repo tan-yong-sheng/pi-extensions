@@ -240,7 +240,21 @@ async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Pro
 	const result = await runPueue(["group", "--json"], signal);
 	if (result.code !== 0) throw cliErrorOf(result, "pueue group");
 	const groups = parseJson<Record<string, unknown>>(result, "pueue group");
-	if (groups[groupName] !== undefined) return;
+	if (groups[groupName] !== undefined) {
+		// Migrate stale parallelism (e.g. 4 → 16 default bump): existing
+		// groups keep their old slot count until recreated, so capacity /
+		// queue behavior would stay on the old limit. Best-effort update.
+		const entry = groups[groupName] as Record<string, unknown>;
+		const current = typeof entry.parallel_tasks === "number" ? entry.parallel_tasks : undefined;
+		if (current !== undefined && current !== PARALLEL) {
+			try {
+				await runPueue(["parallel", String(PARALLEL), "--group", groupName], signal);
+			} catch {
+				// Best-effort migration; group remains usable at old limit.
+			}
+		}
+		return;
+	}
 	const create = await runPueue(["group", "add", groupName, "--parallel", String(PARALLEL)], signal);
 	if (create.code !== 0) {
 		const verify = await runPueue(["group", "--json"], signal);
