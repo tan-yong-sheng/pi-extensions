@@ -501,12 +501,11 @@ export async function runSingleAgent(
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
 	const model = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
-	// Thinking parity with runSingleAgentBackground (effectiveThinking):
-	// explicit override wins; otherwise pinned model inherits parent
-	// thinkingLevel, unpinned falls back to per-agent minimal/low.
-	const isPinned = !!overrideModel || !!agent.model;
+	// Thinking inheritance: explicit override wins, else parent
+	// thinkingLevel when set, else per-agent minimal/low. Matches
+	// runSingleAgentBackground and the tool's inherit contract.
 	const perAgentThinking = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
-	const thinking = overrideThinkingLevel ?? (isPinned ? dispatchDefaults.thinkingLevel : perAgentThinking);
+	const thinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinking;
 	if (thinking) args.push("--thinking", thinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 	let tmpPromptDir: string | null = null;
@@ -704,8 +703,8 @@ export async function runSingleAgentBackground(
 	}
 	const effectiveModel = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
-	const isPinnedOverride = !!overrideModel || !!agent.model;
-	const effectiveThinking = overrideThinkingLevel ?? (isPinnedOverride ? dispatchDefaults.thinkingLevel : (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel);
+	const perAgentThinkingBg = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
+	const effectiveThinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinkingBg;
 	if (effectiveModel) args.push("--model", effectiveModel);
 	if (effectiveThinking) args.push("--thinking", effectiveThinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
@@ -908,10 +907,12 @@ export function registerSubagent(pi: any) {
 			// Inline agents are model-supplied JSON, but repo prompt-injection
 			// can still induce the model to define arbitrary prompts/tools, so
 			// untrusted projects need the same approval gate (independent of
-			// agentScope, which only governs filesystem loading).
-			if (ctx.hasUI && !ctx.isProjectTrusted()) {
+			// agentScope, which only governs filesystem loading). Headless
+			// untrusted runs cannot confirm, so they are rejected outright.
+			if (!ctx.isProjectTrusted()) {
 				const inlineCheck = agents.find((a) => a.name === params.agent);
 				if (inlineCheck?.source === "inline") {
+					if (!ctx.hasUI) return { content: [{ type: "text", text: "Inline agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
 					const ok = await ctx.ui.confirm("Run inline agent?", `Agents: ${params.agent}\nSource: inline agent (prompt/tools supplied in this tool call)\n\nInline agents run custom prompts/tools. Only continue for trusted repositories.`);
 					if (!ok) return { content: [{ type: "text", text: "Canceled: inline agent not approved." }], details: makeDetails([]) };
 				}

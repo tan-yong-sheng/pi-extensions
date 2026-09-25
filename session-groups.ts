@@ -248,7 +248,8 @@ async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Pro
 		const current = typeof entry.parallel_tasks === "number" ? entry.parallel_tasks : undefined;
 		if (current !== undefined && current !== PARALLEL) {
 			try {
-				await runPueue(["parallel", String(PARALLEL), "--group", groupName], signal);
+				const update = await runPueue(["parallel", String(PARALLEL), "--group", groupName], signal);
+				if (update.code !== 0) throw cliErrorOf(update, "pueue parallel");
 			} catch {
 				// Best-effort migration; group remains usable at old limit.
 			}
