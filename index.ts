@@ -1240,6 +1240,8 @@ async function handleAction(
 			const stall = stallSummary(
 				allTasks.filter((candidate) => candidate.group === groupName),
 				Date.now(),
+				// Legacy `hold` (dispatch removed U5/U6) still exists in daemon
+				// metadata; keep it hidden from stall triage alongside silent.
 				(candidate) => taskMetadata(candidate).onCompletion === "silent" || taskMetadata(candidate).onCompletion === "hold",
 				(candidate) => !!taskMetadata(candidate).subagentAgent,
 			);

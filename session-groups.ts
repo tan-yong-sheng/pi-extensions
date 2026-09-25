@@ -246,7 +246,9 @@ async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Pro
 		// overwritten on every dispatch. Best-effort update.
 		const entry = groups[groupName] as Record<string, unknown>;
 		const current = typeof entry.parallel_tasks === "number" ? entry.parallel_tasks : undefined;
-		if (current === 4 && current !== PARALLEL) {
+		// Auto-migrate the legacy 4-slot default to the new 16. Deliberate
+		// `pueue parallel 4` can be preserved with BG_TASKS_MIGRATE_PARALLEL=false.
+		if (current === 4 && current !== PARALLEL && process.env.BG_TASKS_MIGRATE_PARALLEL !== "false") {
 			try {
 				const update = await runPueue(["parallel", String(PARALLEL), "--group", groupName], signal);
 				if (update.code !== 0) throw cliErrorOf(update, "pueue parallel");
