@@ -499,14 +499,14 @@ export async function runSingleAgent(
 		};
 	}
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
-	const inheritsDispatchConfig = !overrideModel && !agent.model;
 	const model = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
-	// Explicit thinking always flows (bg parity: effectiveThinking prefers
-	// overrideThinkingLevel); inherited parent thinking flows only when
-	// unpinned with no model override.
-	const thinking = overrideThinkingLevel
-		?? (inheritsDispatchConfig ? dispatchDefaults.thinkingLevel : undefined);
+	// Thinking parity with runSingleAgentBackground (effectiveThinking):
+	// explicit override wins; otherwise pinned model inherits parent
+	// thinkingLevel, unpinned falls back to per-agent minimal/low.
+	const isPinned = !!overrideModel || !!agent.model;
+	const perAgentThinking = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
+	const thinking = overrideThinkingLevel ?? (isPinned ? dispatchDefaults.thinkingLevel : perAgentThinking);
 	if (thinking) args.push("--thinking", thinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 	let tmpPromptDir: string | null = null;

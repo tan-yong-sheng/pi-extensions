@@ -56,6 +56,8 @@ import {
 	POLL_MS,
 } from "./pueue-process.ts";
 import {
+	STALL_AGENT_MS,
+	STALL_COMMAND_MS,
 	formatStallAge,
 	GROUP,
 	displayId,
@@ -1242,7 +1244,10 @@ async function handleAction(
 				(candidate) => !!taskMetadata(candidate).subagentAgent,
 			);
 			if (stall.stalled.length > 0) {
-				stallLine = `\nstalled (>15m — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).slice(0, 60)}`).join("; ")}`;
+				const threshLabel = STALL_COMMAND_MS === STALL_AGENT_MS
+					? `>${Math.round(STALL_COMMAND_MS / 60000)}m`
+					: `>${Math.round(STALL_COMMAND_MS / 60000)}m shell, >${Math.round(STALL_AGENT_MS / 60000)}m agent`;
+				stallLine = `\nstalled (${threshLabel} — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).slice(0, 60)}`).join("; ")}`;
 			}
 		}
 		const normalized = task
@@ -1287,14 +1292,13 @@ async function handleAction(
 			const state = `${task.state}${task.result ? `/${task.result}` : ""}`;
 			return `  ${task.id} [${state}]${age}${exit} :: ${String(task.command).slice(0, 100)}`;
 		});
-		const stallLine = "";
 		// Pending-ack visibility (deterministic-delivery fix): how many
 		// queued notifies are still unacked. If this stays >0 across
 		// settles, the flush path (not delivery) is stuck — observable
 		// without guessing.
 		const stats = bgTasksDeliveryStats();
 		const ackLine = stats.queued > 0 ? `\npending-ack: ${stats.queued} queued notify(ies) unacked (sent=${stats.sends} confirmed=${stats.confirms} flushes=${stats.flushes})` : "";
-		return resultText(`Background tasks (${tasks.length}, ${scopeLabel}):\n${lines.join("\n")}${stallLine}${ackLine}`, { tasks: normalized, scope: listScope, delivery: stats });
+		return resultText(`Background tasks (${tasks.length}, ${scopeLabel}):\n${lines.join("\n")}${ackLine}`, { tasks: normalized, scope: listScope, delivery: stats });
 	}
 
 	const numericId = taskId(idText);
