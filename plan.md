@@ -388,6 +388,7 @@ export type InlineAgent = Static<typeof InlineAgent>;
 3. **`--list-agents [query]` = `--list-models` clone** — flat table `name | source | description | filePath` from `discoverAgents()+formatAgentList(maxItems)` for LLM discovery.
 4. **Ephemeral `agent="path/to.md"` removed** — superseded by `agentInline`; if kept as compat, implement as `readFile(path) -> Phase-2 mapper -> createAgentFromJson({source:"file"})`, not a separate loader. Do not add `auto-scan skills/*/references/agents/` — file path already covers it via inline.
 5. **Simple last-wins `Map`** — `builtins→user→projects` = active. `prompt()` appends `Available: - name: whenToUse (Tools: …)` like Claude's `formatAgentLine()` for verbal `use planner` resolve.
+- Precedence contract (RECORDED 2026-09-25 — `discoverAgents` is source of truth): same-name collisions resolve last-wins `builtin → user (~/.pi/agent/agents/*.md) → project (.pi/agents/*.md)` as FULL replacement (prompt+tools+model, not merge); `agentScope` gates which layers load at all (`"user"` never sees project files — a `scout.md` that "doesn't work" needs `agentScope:"both"`); ephemeral `agentInline` prepends ahead of all three (inline wins on collision, never `project`, confirm clamp unaffected). Phase 2 + `--list-agents` must preserve this order.
 6. **Deferred gating** — do NOT expose `isLLMInvoked`/`llmOnly`/`userOnly`/`permissionMode`/`background` gating; `whenToUse` description + `tools` is enough for LLM via `prompt()` list.
 
 ### Discard (Claude complexity, stays rejected)
