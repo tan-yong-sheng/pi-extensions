@@ -10,7 +10,7 @@
 //   BG_TASKS_GROUP            base Pueue group name (default: bg-tasks);
 //                             per-session groups use a hash of the full session ID
 //   BG_TASKS_PARALLEL         parallel slots per group when first created (default: 16)
-//   BG_TASKS_STALL_COMMAND_MS shell-task stall threshold in ms (default: 300000 = 5m)
+//   BG_TASKS_STALL_COMMAND_MS shell-task stall threshold in ms (default: 900000 = 15m)
 //   BG_TASKS_STALL_AGENT_MS   subagent-task stall threshold in ms (default: 900000 = 15m)
 //   BG_TASKS_MAX_OUTPUT_CHARS model-visible output cap (default: 100000)
 //   BG_TASKS_LOG_LINES        log lines returned by status (default: 15)
@@ -56,8 +56,6 @@ import {
 	POLL_MS,
 } from "./pueue-process.ts";
 import {
-	STALL_AGENT_MS,
-	STALL_COMMAND_MS,
 	formatStallAge,
 	GROUP,
 	displayId,
@@ -235,17 +233,6 @@ function footerText(tasks: PueueTask[]): string | undefined {
 	const shellTasks = tasks.filter((t) => !taskMetadata(t).subagentAgent);
 	const agentCounts = activeCounts(agentTasks);
 	const shellCounts = activeCounts(shellTasks);
-	// Passive stall badge (stateless read of taskTiming startedAt; no
-	// timers/mutation — see stallSummary in task-state.ts). Silent tasks
-	// are skipped, same rule as the chain-graph walk.
-	const stalled = stallSummary(
-		tasks,
-		Date.now(),
-		(task) => taskMetadata(task).onCompletion === "silent" || taskMetadata(task).onCompletion === "hold",
-		(task) => !!taskMetadata(task).subagentAgent,
-	).stalled;
-	const stalledShell = stalled.filter((s) => !s.isAgent).length;
-	const stalledAgent = stalled.filter((s) => s.isAgent).length;
 	const hasAgent = agentCounts.running + agentCounts.queued + agentCounts.failed > 0;
 	const hasShell = shellCounts.running + shellCounts.queued + shellCounts.failed > 0;
 	if (!hasAgent && !hasShell) return undefined;
@@ -257,8 +244,6 @@ function footerText(tasks: PueueTask[]): string | undefined {
 	if (agentCounts.running) agentParts.push(`${agentCounts.running} running`);
 	if (agentCounts.queued) agentParts.push(`${agentCounts.queued} queued`);
 	if (agentCounts.failed) agentParts.push(`${agentCounts.failed} failed`);
-	if (stalledAgent) agentParts.push(`${stalledAgent} stalled`);
-	if (stalledShell) shellParts.push(`${stalledShell} stalled`);
 	if (hasAgent && hasShell) {
 		return lightBlue(` bg ${shellParts.join(" · ")} · agents ${agentParts.join(" · ")} `);
 	}
@@ -1239,18 +1224,33 @@ async function handleAction(
 		void catchUpTransitions(sessionId);
 		const state = await statusSnapshot(signal, groupName);
 		const task = Object.values(state.tasks || {}).find((item) => item.id === numericId);
-		// Tier 1 capacity (passive stall, stateless): one backpressure
-		// line only when THIS dispatch lands queued. Daemon truth via
-		// the same snapshot; silent-skipped walk shared with the footer.
+		// Tier 1 capacity + Tier 2 stalled (passive, queued-only, no polling):
+		// derived `age=now-startedAt` at read time, sorted longest→shortest.
+		// Only when THIS dispatch lands queued (running>=parallel 16) — the
+		// backpressure signal that triage is needed. Silent skipped, queued
+		// never stalls. No footer, no list, no timer.
+		const allTasks = Object.values(state.tasks || {});
 		const capacityLine = task && taskState(task).state === "queued"
-			? capacityText(Object.values(state.tasks || {}), groupName, state.groups)
+			? capacityText(allTasks, groupName, state.groups)
 			: "";
+		let stallLine = "";
+		if (task && taskState(task).state === "queued") {
+			const stall = stallSummary(
+				allTasks.filter((candidate) => candidate.group === groupName),
+				Date.now(),
+				(candidate) => taskMetadata(candidate).onCompletion === "silent" || taskMetadata(candidate).onCompletion === "hold",
+				(candidate) => !!taskMetadata(candidate).subagentAgent,
+			);
+			if (stall.stalled.length > 0) {
+				stallLine = `\nstalled (>15m — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).slice(0, 60)}`).join("; ")}`;
+			}
+		}
 		const normalized = task
 			? normalizeTask(task, sessionId)
 			: { id: displayId(numericId), state: "queued", owner: "current-session", onCompletion };
 		await refreshFooter();
 		return resultText(
-			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${suppressedNote}${chainId ? ` chain=${chainId}${isTail ? " (tail)" : ""}` : ""} (group: ${groupName}).${capacityLine}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
+			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${suppressedNote}${chainId ? ` chain=${chainId}${isTail ? " (tail)" : ""}` : ""} (group: ${groupName}).${capacityLine}${stallLine}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
 			{ task: normalized },
 		);
 	}
@@ -1281,25 +1281,13 @@ async function handleAction(
 		}
 		const normalized = tasks.map((task) => normalizeTask(task, sessionId));
 		await refreshFooter();
-		// Passive stall view (stateless; same walk as the footer badge,
-		// longest first). Silent skipped, queued never stalls.
-		const stall = stallSummary(
-			tasks,
-			Date.now(),
-			(task) => taskMetadata(task).onCompletion === "silent" || taskMetadata(task).onCompletion === "hold",
-			(task) => !!taskMetadata(task).subagentAgent,
-		);
-		const stalledIds = new Set(stall.stalled.map((entry) => entry.id));
 		const lines = normalized.map((task) => {
 			const age = task.age ? ` age=${task.age}` : "";
 			const exit = task.exitCode === undefined ? "" : ` exit=${task.exitCode}`;
 			const state = `${task.state}${task.result ? `/${task.result}` : ""}`;
-			const stalledMark = typeof task.numericId === "number" && stalledIds.has(task.numericId) ? " [stalled]" : "";
-			return `  ${task.id} [${state}]${stalledMark}${age}${exit} :: ${String(task.command).slice(0, 100)}`;
+			return `  ${task.id} [${state}]${age}${exit} :: ${String(task.command).slice(0, 100)}`;
 		});
-		const stallLine = stall.stalled.length > 0
-			? `\nstalled (>${Math.round(STALL_COMMAND_MS / 60000)}m shell, >${Math.round(STALL_AGENT_MS / 60000)}m agent — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).slice(0, 60)}`).join("; ")}`
-			: "";
+		const stallLine = "";
 		// Pending-ack visibility (deterministic-delivery fix): how many
 		// queued notifies are still unacked. If this stays >0 across
 		// settles, the flush path (not delivery) is stuck — observable

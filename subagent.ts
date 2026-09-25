@@ -482,6 +482,7 @@ export async function runSingleAgent(
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	overrideModel?: string,
+	overrideThinkingLevel?: ThinkingLevel,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) {
@@ -501,9 +502,12 @@ export async function runSingleAgent(
 	const inheritsDispatchConfig = !overrideModel && !agent.model;
 	const model = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
-	if (inheritsDispatchConfig && dispatchDefaults.thinkingLevel) {
-		args.push("--thinking", dispatchDefaults.thinkingLevel);
-	}
+	// Explicit thinking always flows (bg parity: effectiveThinking prefers
+	// overrideThinkingLevel); inherited parent thinking flows only when
+	// unpinned with no model override.
+	const thinking = overrideThinkingLevel
+		?? (inheritsDispatchConfig ? dispatchDefaults.thinkingLevel : undefined);
+	if (thinking) args.push("--thinking", thinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
@@ -748,7 +752,7 @@ export async function runSingleAgentBackground(
 	const modelForLabel = (effectiveModel || "").slice(0, 60).replace(/;/g, ",");
 	const thinkingForLabel = (effectiveThinking || "").replace(/;/g, ",");
 	const baseLabel = sessionLabel(sessionId, options?.onCompletion ?? "follow-up");
-	const labelParts = [baseLabel ? baseLabel : `pi-session:${sessionId};completion:${options?.onCompletion ?? "follow-up"}`, `subagent:${agentName}`, `task:${taskPreview.replace(/;/g, ",")}`];
+	const labelParts = [baseLabel ? baseLabel : `pi-session:${sessionId};completion:${options?.onCompletion ?? "follow-up"}`, `subagent:${agentName.replace(/;/g, ",")}`, `task:${taskPreview.replace(/;/g, ",")}`];
 	if (modelForLabel) labelParts.push(`model:${modelForLabel}`);
 	if (thinkingForLabel) labelParts.push(`thinking:${thinkingForLabel}`);
 	const instructionForLabel = (options?.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
@@ -882,6 +886,9 @@ export function registerSubagent(pi: any) {
 					return { content: [{ type: "text", text: `agent "${params.agent}" does not match agentInline.name "${created.name}" — pass one or the other, or make them agree.` }], details: makeDetails([]), isError: true };
 				}
 				(params as { agent?: string }).agent = created.name;
+				// Inline prompts/tools are model-supplied: confirm in untrusted
+				// projects like project-local agents (the repo cannot inject
+				// this JSON directly, so medium not high).
 			}
 			if (!params.agent || !params.task) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
@@ -903,9 +910,14 @@ export function registerSubagent(pi: any) {
 			// stays async + fail-open here (never inside the sync gate).
 			const inlineAgent = agents.find((a) => a.name === params.agent);
 			const inlineModelRaw = inlineAgent?.source === "inline" ? inlineAgent.model : undefined;
-			const overrideModelRaw = typeof params.model === "string"
-				? params.model
-				: (typeof inlineModelRaw === "string" ? inlineModelRaw : undefined);
+			// Blank params.model counts as absent, not an override: "" is
+			// typeof string but falsy downstream, so without this it would
+			// shadow the inline model while contributing no --model.
+			const paramsModel = typeof params.model === "string" && params.model.trim()
+				? params.model.trim()
+				: undefined;
+			const overrideModelRaw = paramsModel
+				?? (typeof inlineModelRaw === "string" ? inlineModelRaw : undefined);
 			const overrideThinkingLevel = typeof params.thinkingLevel === "string" ? (params.thinkingLevel as ThinkingLevel) : undefined;
 			let overrideModel = overrideModelRaw;
 			if (overrideModelRaw) {
@@ -944,7 +956,7 @@ export function registerSubagent(pi: any) {
 					};
 				}
 			}
-			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails, overrideModel);
+			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails, overrideModel, overrideThinkingLevel);
 			const isError = isFailedResult(result);
 			if (isError) {
 				const errorMsg = getResultOutput(result);
@@ -959,7 +971,8 @@ export function registerSubagent(pi: any) {
 			const bg = args.background === false ? theme.fg("muted", " [fg]") : theme.fg("muted", " [bg]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;
 			text += `\n  ${theme.fg("dim", preview)}`;
-			const modelText = typeof args.model === "string" && args.model ? args.model : "inherit";
+			const inlineModelText = typeof args.agentInline?.model === "string" && args.agentInline.model ? args.agentInline.model : undefined;
+			const modelText = (typeof args.model === "string" && args.model ? args.model : undefined) ?? inlineModelText ?? "inherit";
 			const thinkingText = typeof args.thinkingLevel === "string" && args.thinkingLevel ? args.thinkingLevel : "inherit";
 			const extraParts = [`model: ${modelText}`, `thinking: ${thinkingText}`];
 			if (typeof args.onCompletion === "string" && args.onCompletion !== "follow-up") extraParts.push(`wake: ${args.onCompletion}`);

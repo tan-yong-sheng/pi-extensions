@@ -28,8 +28,8 @@ describe("unified parallel default", () => {
 });
 
 describe("stall thresholds", () => {
-	test("defaults are 5m shell / 15m agent", () => {
-		expect(STALL_COMMAND_MS).toBe(5 * 60 * 1000);
+	test("defaults are unified 15m shell / 15m agent (queued-only passive)", () => {
+		expect(STALL_COMMAND_MS).toBe(15 * 60 * 1000);
 		expect(STALL_AGENT_MS).toBe(15 * 60 * 1000);
 	});
 });
@@ -37,7 +37,7 @@ describe("stall thresholds", () => {
 describe("stallSummary", () => {
 	test("flags only running tasks past threshold, longest first", () => {
 		const tasks = [
-			running(1, 10 * 60 * 1000),
+			running(1, 20 * 60 * 1000),
 			running(2, 2 * 60 * 1000),
 			running(3, 40 * 60 * 1000),
 		];
@@ -71,10 +71,13 @@ describe("stallSummary", () => {
 		expect(summary.running).toBe(2);
 	});
 
-	test("agents use the 15m threshold, shell the 5m one", () => {
+	test("agents and shell share the unified 15m threshold", () => {
 		const tasks = [running(1, 10 * 60 * 1000), running(2, 20 * 60 * 1000)];
-		const summary = stallSummary(tasks, NOW, () => false, (task) => task.id === 1);
-		expect(summary.stalled.map((entry) => entry.id)).toEqual([2]);
+		// Both thresholds are 15m, so isAgent distinction no longer matters
+		const shellStalled = stallSummary(tasks, NOW, () => false, () => false);
+		const agentStalled = stallSummary(tasks, NOW, () => false, (task) => task.id === 1);
+		expect(shellStalled.stalled.map((entry) => entry.id)).toEqual([2]);
+		expect(agentStalled.stalled.map((entry) => entry.id)).toEqual([2]);
 	});
 
 	test("missing/malformed startedAt never stalls", () => {

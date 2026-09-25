@@ -67,3 +67,14 @@ describe("agent-inline Phase 1 gate", () => {
 		expect(inlineAgentToConfig({ name: "z", description: "d", prompt: "p" }).filePath).toBe("<inline:z>");
 	});
 });
+
+describe("agent-inline label-delimiter guard", () => {
+	test("rejects names containing ; or newlines (label delimiter injection)", () => {
+		expect(createAgentFromJson({ name: "x;chain:1", description: "d", prompt: "p" })).toEqual({
+			error: expect.stringContaining("agentInline.name"),
+		});
+		expect(createAgentFromJson({ name: "x\ntail:1", description: "d", prompt: "p" })).toEqual({
+			error: expect.stringContaining("agentInline.name"),
+		});
+	});
+});

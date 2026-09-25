@@ -127,12 +127,12 @@ export function isActiveTask(task: PueueTask): boolean {
 
 const STOPPED_RESULTS = new Set(["killed", "removed", "cancelled", "canceled", "terminated"]);
 
-// Passive stall thresholds (plan: passive stall management, stateless).
-// Per-tool limits so long agents don't trip the shell threshold: shell
-// commands stall after 5m, subagent children after 15m. Env-tunable;
+// Passive stall thresholds (plan: passive stall, queued-only stateless).
+// Unified 15m for both shell and subagent tasks — derived `age=now-startedAt`
+// only when a new dispatch lands queued (running>=parallel). Env-tunable;
 // `dev-server` long-runners should use onCompletion=silent to opt out
 // (silent tasks are skipped by stallSummary, same rule as chain-graph).
-export const STALL_COMMAND_MS = positiveLimit(process.env.BG_TASKS_STALL_COMMAND_MS, 5 * 60 * 1000);
+export const STALL_COMMAND_MS = positiveLimit(process.env.BG_TASKS_STALL_COMMAND_MS, 15 * 60 * 1000);
 export const STALL_AGENT_MS = positiveLimit(process.env.BG_TASKS_STALL_AGENT_MS, 15 * 60 * 1000);
 
 export type StallEntry = { id: number; ageMs: number; command: string; isAgent: boolean };

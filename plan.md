@@ -314,16 +314,14 @@
      events stay solo: held-fail, first completions, vanish notes.
    - Never auto-kill; all knobs env-tunable; `silent` tasks skip tracking.
 
-## Passive stall management (stateless) — SHIPPED 2026-09-25
+## Passive stall (queued-only, stateless) — SHIPPED 2026-09-25, REVISED 2026-09-26 to queued-only 15m unified
 
-- Scope: passive only — derive `age = now - startedAt` at read time from `taskTiming().startedAt`, no timers / `PendingEntry` mutation / `setInterval` / batcher (keeps the pueue:119 spam lesson). No `PendingEntry` fields added.
-- Two-tier feedback (stateless, sorted longest→shortest, computed in `bg_task start | list | status` + `refreshFooter()`):
-  - Tier 1 — capacity (only when queuing, 1 line): `capacity: 4/4 running, 2 queued (group pi-bg-tasks-s-xxx parallel=16, see bg_task list)` — backpressure signal, not a stall dump.
-  - Tier 2 — stalled (only if `age > threshold`): `stalled (>5m shell, >15m agent — 2): pueue:38 23m npm test …` else omit. Intentional `16/16` all `2m` old stays quiet; `4/4 x sleep 30` = capacity only; `1/16` hung `40m` = stalled without full.
-- Thresholds: per-tool `BG_TASKS_STALL_COMMAND_MS` (default 5m shell) / `BG_TASKS_STALL_AGENT_MS` (default 15m agent), skip `silent` (same rule as `chain-graph.ts:linkFrom*`) and non-active states. `dev-server` long-runners should use `onCompletion=silent` to opt out.
+- Scope: passive only — derive `age = now - startedAt` at read time from `taskTiming().startedAt`, no timers / `PendingEntry` mutation / `setInterval` / batcher / `pueue log` polling (keeps the pueue:119 spam lesson). No `PendingEntry` fields added.
+- Unified threshold 15m for both shell and agent (`BG_TASKS_STALL_COMMAND_MS` default 15m, `BG_TASKS_STALL_AGENT_MS` default 15m, env-tunable; previously 5m/15m split was for footer polling — noisy for builds, unified under queued-only). Skip `silent`/`hold` (same rule as `chain-graph.ts:linkFrom*`) and non-active states; queued/terminal never stall. `dev-server` long-runners should use `onCompletion=silent` to opt out. Sorted longest→shortest.
+- No footer, no poll: `footerText()` shows counts only (`running/queued/failed`), no `· N stalled` badge and no `stallSummary` walk on the 3s `refreshFooter()` tick.
+- Queue-gated tool output only: `bg_task start` that lands `queued` (`running>=parallel`, default 16 per `BG_TASKS_PARALLEL`) appends `stalled (>15m — N): pueue:ID age cmd; …` plus the existing `capacity:` backpressure line. `bg_task list` no longer shows stalled markers/lines; `/reload` safe, stateless.
 - Unified parallel approved: single group `pi-bg-tasks-s-<hash>` per `sessionId × PUEUE_PROFILE`, `task-state.ts:PARALLEL` default `4 → 16` (`BG_TASKS_PARALLEL` env remains the override). Hard `8+8` split rejected — fragments throughput worst-case `14+2 → 8 running + 6 idle` for unpredictable LLM burst mix; 2 groups also doubles daemon/group/lock surface and breaks `chain: → after:` + `chainId` single-group invariant. If starvation proves real, prefer soft reserve/borrow (e.g. `16 unified, reserve 4+4`) not hard partition.
-- Re-entry: ship `stallSummary(tasks)` pure helper (~30 LoC) + wire to `index.ts:handleAction start` (queued branch) + `list` + footer badge `· 1 stalled`; add sorting + `stalled` marker to `bg_task list`. No log-growth sampler (needs `pueue log` polling + hashing, deferred).
-- Status: SHIPPED 2026-09-25 (`task-state.ts`: `stallSummary` + `STALL_COMMAND_MS`/`STALL_AGENT_MS` + `formatStallAge`, `stall-summary.test.ts` 9 pass; `index.ts`: Tier 1 capacity line on queued `start`, `list` `[stalled]` marker + summary line, footer `· N stalled` badge). Suite 91/91. Validated against live `taskTiming().startedAt` (probe: `sleep 60` payload carries `enqueued_at` + `start`, no `end`). Log-growth sampler stays deferred (needs `pueue log` polling + hashing, never built).
+- Status: REVISED 2026-09-26 (`task-state.ts` both defaults 15m, `index.ts:footerText` stall badge removed, `index.ts:handleAction start` queued branch appends sorted stall line, `list` stall removed; `stall-summary.test.ts` updated for unified 15m). Log-growth sampler stays deferred (needs `pueue log` polling + hashing, never built).
 
 ## Decided: unified parallel 16 per session group — SHIPPED 2026-09-25 (was APPROVED)
 

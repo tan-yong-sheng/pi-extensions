@@ -38,8 +38,8 @@ export function validateInlineAgent(obj: unknown): string | null {
 		return "agentInline must be an object with name, description, prompt.";
 	}
 	const o = obj as Record<string, unknown>;
-	if (typeof o.name !== "string" || !o.name.trim()) {
-		return 'agentInline.name must be a non-empty string (agent id, unique within source).';
+	if (typeof o.name !== "string" || !o.name.trim() || /[;\r\n]/.test(o.name)) {
+		return 'agentInline.name must be a non-empty string without ";"/newlines (agent id, unique within source; ";" is the label delimiter).';
 	}
 	if (typeof o.description !== "string" || !o.description.trim()) {
 		return "agentInline.description must be a non-empty string (whenToUse — shown for LLM discovery).";
