@@ -1247,7 +1247,7 @@ async function handleAction(
 				const threshLabel = STALL_COMMAND_MS === STALL_AGENT_MS
 					? `>${Math.round(STALL_COMMAND_MS / 60000)}m`
 					: `>${Math.round(STALL_COMMAND_MS / 60000)}m shell, >${Math.round(STALL_AGENT_MS / 60000)}m agent`;
-				stallLine = `\nstalled (${threshLabel} — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).slice(0, 60)}`).join("; ")}`;
+				stallLine = `\nstalled (${threshLabel} — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 60)}`).join("; ")}`;
 			}
 		}
 		const normalized = task

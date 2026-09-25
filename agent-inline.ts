@@ -48,8 +48,8 @@ export function validateInlineAgent(obj: unknown): string | null {
 		return "agentInline.prompt must be a non-empty string (system prompt = .md body).";
 	}
 	if (o.tools !== undefined) {
-		if (!Array.isArray(o.tools) || o.tools.some((t) => typeof t !== "string" || !(t as string).trim())) {
-			return "agentInline.tools must be an array of non-empty strings, or omitted.";
+		if (!Array.isArray(o.tools) || o.tools.some((t) => typeof t !== "string" || !(t as string).trim() || /[\s,;]/.test(t as string))) {
+			return "agentInline.tools must be an array of non-empty tool names (no whitespace/commas/semicolons), or omitted. Unknown names are rejected at dispatch by Pi.";
 		}
 	}
 	if (o.model !== undefined && (typeof o.model !== "string" || !o.model.trim())) {
