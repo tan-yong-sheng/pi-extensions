@@ -12,6 +12,7 @@
 //   BG_TASKS_PARALLEL         parallel slots per group when first created (default: 16)
 //   BG_TASKS_STALL_COMMAND_MS shell-task stall threshold in ms (default: 900000 = 15m)
 //   BG_TASKS_STALL_AGENT_MS   subagent-task stall threshold in ms (default: 900000 = 15m)
+//   BG_TASKS_MIGRATE_PARALLEL auto-migrate legacy 4-slot groups to 16 (default: enabled; set "false" to preserve manual tuning)
 //   BG_TASKS_MAX_OUTPUT_CHARS model-visible output cap (default: 100000)
 //   BG_TASKS_LOG_LINES        log lines returned by status (default: 15)
 //   BG_TASKS_POLL_MS          footer and inspector polling interval (default: 3000)
@@ -1247,8 +1248,8 @@ async function handleAction(
 			);
 			if (stall.stalled.length > 0) {
 				const threshLabel = STALL_COMMAND_MS === STALL_AGENT_MS
-					? `>${Math.round(STALL_COMMAND_MS / 60000)}m`
-					: `>${Math.round(STALL_COMMAND_MS / 60000)}m shell, >${Math.round(STALL_AGENT_MS / 60000)}m agent`;
+					? `>${formatStallAge(STALL_COMMAND_MS)}`
+					: `>${formatStallAge(STALL_COMMAND_MS)} shell, >${formatStallAge(STALL_AGENT_MS)} agent`;
 				stallLine = `\nstalled (${threshLabel} — ${stall.stalled.length}): ${stall.stalled.map((entry) => `pueue:${entry.id} ${formatStallAge(entry.ageMs)} ${String(entry.command).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 60)}`).join("; ")}`;
 			}
 		}
