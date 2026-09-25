@@ -220,12 +220,12 @@
        `PendingEntry.subagentAgent`, old blobs degrade to raw) +
        `CHAIN_BLOCK_MAX_CHARS` 4k/block bound (total ~40k).
 2. **Reload-orphan adoption test — PROVEN LIVE 2026-09-24 (pueue:173)**: `sleep 30` + `/reload` at ~26s (mid-sleep) → task finished post-reload, no wake until the next `agent_settled` (wake-seam behavior, not a bug in adoption — delivery sat queued with `deliveredAt=false`), then exactly one `ORPHAN_OK` follow-up with no `<output>`-less dupe; pending blob cleaned (173 absent), suite 48/48. Probes 139/141/143 confirmed non-counts (waiter-path deliveries). Reconcile-adopt + settle-flush path CLOSED live.
-3. **Wake-seam known issue** (r3 Step 1, OPEN 2026-09-25 — needs a live interactive Pi session, not verifiable under plain `bun`): follow-ups
+3. **Wake-seam known issue** (r3 Step 1, PARTIALLY VERIFIED 2026-09-25 — plain-bun unverifiable, pi-runtime verified for the content path): follow-ups
    arrive as notifications, never as turns, even with the idle re-arm fix — the
    queue drains only via settle flushes. This is about whether Pi resumes the
    agent to reply to a delivered follow-up, not whether the notification/content
    arrives. Chain-graph content verified; wake path still needs interactive
-   verification after reload.
+   verification after reload. LIVE-VERIFIED 2026-09-25 (pi runtime, no reload): `bg_task start "sleep 5; echo WAKE_SEAM_OK"` follow-up → content arrived intact (`WAKE_SEAM_OK` in `pueue log`, `bg_task status` Done/Success, blob cleaned via `pueue clean`); the follow-up itself surfaced as a terminal notification, not a resumed turn — the wake half (notification vs turn) still needs an interactive reload-in-window probe. Chain-graph content verified; wake path half-open.
 3. **Lavish HTML refresh** (optional): §1–§4 diagrams + §8 table predate
    waiter/settled/pending/hold/vanish; either redraw or mark superseded.
 
@@ -356,7 +356,7 @@ export type InlineAgent = Static<typeof InlineAgent>;
 
 - Pure `agent-inline.ts` (zero pi/typebox imports — `subagent.ts` is unimportable under plain `bun`, proven IMPORT FAIL): `InlineAgent` type + `validateInlineAgent` (field-specific errors) + `inlineAgentToConfig` (pure mapping, `<inline:NAME>` filePath) + sync `createAgentFromJson` (validate+map, no `source` param yet — only `"inline"` exists). Model canonicalization stays async at dispatch via the existing `resolveSubagentModel` (fail-open preserved) — intermediation `/tmp/*.md` hack goes away without a second network path.
 - `subagent.ts` dispatch wiring only: `agentInline?` TypeBox shape (two fields, not a union), `AgentConfig.source` + `SingleResult.agentSource` gain `"inline"` (never `"project"`, confirm clamp unaffected), ephemeral config prepended so both run paths resolve by name unchanged (inline wins on collision), `params.agent` optional when `agentInline` present, `params.model` overrides inline JSON model else inline model else inherit.
-- Tests: `agent-inline.test.ts` 4 pass (minimal accept, tools/model mapping + array copy, field-specific rejects without `fs`, filePath marker). Live host firing (real `subagent agentInline=` dispatch through the pi runtime) NOT verified — `typebox`/`pi-tui` don't resolve under plain `bun`; code-reviewed only.
+- Tests: `agent-inline.test.ts` 4 pass (minimal accept, tools/model mapping + array copy, field-specific rejects without `fs`, filePath marker). LIVE-VERIFIED 2026-09-25 through the pi runtime: `subagent agentInline={name:inline-verify,...}` background `sleep`-free dispatch → `INLINE_OK FIG7` as a real assistant turn (ephemeral config, no filesystem, `<inline:NAME>` filePath); resolveSubagentModel fail-open untouched.
 
 1. **Schema** — `SubagentParams`: keep `agent: Type.String({description:"Name of the agent to invoke"})` as name only; add `agentInline?: InlineAgent`. Do NOT use `Type.Union([Type.String(), InlineAgent])` — polymorphism confuses UI/tool schema; two fields is explicit.
 2. **`createAgentFromJson(obj, source: "inline"|"builtin") -> AgentConfig | {error}`** — validate `InlineAgent`, call `resolveSubagentModel()` if `model` present, return `{name, description, tools, model, systemPrompt: prompt, source, filePath: source==="inline"?"<inline:NAME>":...}`. Reuses `writePromptToTempFilePersistent()` path already used by `runSingleAgentBackground`.
