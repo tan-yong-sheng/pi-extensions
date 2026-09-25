@@ -18,7 +18,12 @@ import { positiveLimit } from "../lib/prompt-cache.ts";
 import { decode, LABEL_PREFIX } from "./task-label.ts";
 
 export const GROUP = process.env.BG_TASKS_GROUP?.trim() || "bg-tasks";
-export const PARALLEL = positiveLimit(process.env.BG_TASKS_PARALLEL, 4);
+// Unified parallel slots per per-session group (plan: unified parallel 16,
+// APPROVED 2026-09-25). Single group per session carries both shell and
+// agent tasks; the old 4-slot default starved LLM burst mixes. Override
+// with BG_TASKS_PARALLEL. Applies at group creation (`group add --parallel`);
+// existing daemon groups keep their old slot count until recreated.
+export const PARALLEL = positiveLimit(process.env.BG_TASKS_PARALLEL, 16);
 
 const SESSION_GROUP_PREFIX = "pi-";
 
@@ -121,6 +126,79 @@ export function isActiveTask(task: PueueTask): boolean {
 }
 
 const STOPPED_RESULTS = new Set(["killed", "removed", "cancelled", "canceled", "terminated"]);
+
+// Passive stall thresholds (plan: passive stall management, stateless).
+// Per-tool limits so long agents don't trip the shell threshold: shell
+// commands stall after 5m, subagent children after 15m. Env-tunable;
+// `dev-server` long-runners should use onCompletion=silent to opt out
+// (silent tasks are skipped by stallSummary, same rule as chain-graph).
+export const STALL_COMMAND_MS = positiveLimit(process.env.BG_TASKS_STALL_COMMAND_MS, 5 * 60 * 1000);
+export const STALL_AGENT_MS = positiveLimit(process.env.BG_TASKS_STALL_AGENT_MS, 15 * 60 * 1000);
+
+export type StallEntry = { id: number; ageMs: number; command: string; isAgent: boolean };
+
+export type StallSummary = {
+	stalled: StallEntry[];
+	running: number;
+	queued: number;
+};
+
+/**
+ * Passive stall summary (stateless): derive `age = now - startedAt` at
+ * read time from taskTiming().startedAt. No timers, no PendingEntry
+ * mutation, no batcher (keeps the pueue:119 reminder-spam lesson).
+ *
+ * Only running/paused tasks with a valid startedAt past their per-tool
+ * threshold are listed, longest first. Silent tasks are skipped (same
+ * rule as chain-graph linkFrom*: nothing to inherit/notify on). Queued
+ * and terminal tasks never stall — queuing is reported via the Tier 1
+ * capacity line at the `start` call site, not here.
+ */
+export function stallSummary(
+	tasks: PueueTask[],
+	nowMs: number = Date.now(),
+	isSilent: (task: PueueTask) => boolean = () => false,
+	isAgent: (task: PueueTask) => boolean = () => false,
+): StallSummary {
+	let running = 0;
+	let queued = 0;
+	const stalled: StallEntry[] = [];
+	for (const task of tasks) {
+		const state = taskState(task).state;
+		if (state === "running" || state === "paused") running++;
+		else if (state === "queued" || state === "stashed") queued++;
+		else continue;
+		if (state !== "running" && state !== "paused") continue;
+		if (isSilent(task)) continue;
+		const startedAt = taskTiming(task).startedAt;
+		if (typeof startedAt !== "string") continue;
+		const startedMs = Date.parse(startedAt);
+		if (!Number.isFinite(startedMs)) continue;
+		const ageMs = Math.max(0, nowMs - startedMs);
+		const agent = isAgent(task);
+		const threshold = agent ? STALL_AGENT_MS : STALL_COMMAND_MS;
+		if (ageMs <= threshold) continue;
+		stalled.push({
+			id: task.id,
+			ageMs,
+			command: String(task.original_command ?? task.command ?? ""),
+			isAgent: agent,
+		});
+	}
+	stalled.sort((left, right) => right.ageMs - left.ageMs || left.id - right.id);
+	return { stalled, running, queued };
+}
+
+export function formatStallAge(ageMs: number): string {
+	const minutes = Math.max(0, Math.floor(ageMs / 60_000));
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) {
+		const rest = minutes % 60;
+		return rest ? `${hours}h ${rest}m` : `${hours}h`;
+	}
+	return `${Math.floor(hours / 24)}d`;
+}
 
 export function isStoppedResult(result: string | undefined): boolean {
 	return result !== undefined && STOPPED_RESULTS.has(result);

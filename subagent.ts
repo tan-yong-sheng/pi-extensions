@@ -481,6 +481,7 @@ export async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	overrideModel?: string,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) {
@@ -497,8 +498,8 @@ export async function runSingleAgent(
 		};
 	}
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
-	const inheritsDispatchConfig = !agent.model;
-	const model = agent.model ?? dispatchDefaults.model;
+	const inheritsDispatchConfig = !overrideModel && !agent.model;
+	const model = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
 	if (inheritsDispatchConfig && dispatchDefaults.thinkingLevel) {
 		args.push("--thinking", dispatchDefaults.thinkingLevel);
@@ -667,7 +668,7 @@ export const SubagentParams = Type.Object({
 			prompt: Type.String({ minLength: 1, description: "systemPrompt = .md body" }),
 			tools: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 			model: Type.Optional(Type.String({ minLength: 1, description: "provider/model; validated by resolveSubagentModel()" })),
-		}, { description: "Ephemeral inline agent JSON (Phase 1 catalog): validated by the agent-inline.ts gate, never touches the filesystem; params.model overrides its model." }),
+		}, { description: "Ephemeral inline agent JSON (Phase 1 catalog): validated by the agent-inline.ts gate, no agent definition file needed; params.model overrides its model." }),
 	),
 });
 
@@ -853,7 +854,7 @@ export function registerSubagent(pi: any) {
 			});
 			// Phase 1 catalog: ephemeral inline agent JSON. Validated by the
 			// agent-inline.ts gate (single validator Phase 2 .md also maps
-			// through); never touches the filesystem. params.model overrides
+			// through); no agent definition file needed. params.model overrides
 			// the inline JSON model; params.agent is optional in that case.
 			const inlineRaw = (params as { agentInline?: unknown }).agentInline;
 			if (inlineRaw !== undefined) {
@@ -943,7 +944,7 @@ export function registerSubagent(pi: any) {
 					};
 				}
 			}
-			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails);
+			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails, overrideModel);
 			const isError = isFailedResult(result);
 			if (isError) {
 				const errorMsg = getResultOutput(result);
