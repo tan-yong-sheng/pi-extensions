@@ -166,13 +166,66 @@
      immediately — already the rule); `hold-timeout`/`vanished` notes
      never enter the graph (events, not results); `silent` links carry no
      output (nothing to inherit).
-   - Input side (successor *receives* context) deferred: MVP is tail-push
-     only. Subagent prompt-prefix vs shell env/stdin decided at build.
+   - Input side (successor *receives* context) — SHIPPED 2026-09-25
+     (`collectChainInput` in `index.ts`, wired in `subagent.ts`
+     `runSingleAgentBackground`; `collectAncestors` extracted from
+     `buildGraph` in `chain-graph.ts` so the walk is shared exactly).
+     Subagent successors with `after:` deps receive the ancestors' pueue
+     logs as a prompt prefix — same `<task-N>` blocks the tail push
+     renders, same bounds (`graphMaxLines` 15/link honoring
+     `BG_TASKS_LOG_LINES`, `graphMaxTasks` 10 + truncation marker,
+     failed/plain-silent/vanished excluded, `<after>` edges,
+     XML-escaped, `<chain-context>` wrapper with read-only-data note).
+     Precedence: ancestry first, then `Task:` (successor reads prior
+     results before its own instructions). Bash successors get nothing
+     (no prompt surface to prefix). Matrix for
+     `bash (201) → bash (202) → subagent (203, tail)` — pueue log as context:
+
+     | | 201 bash | 202 bash | 203 subagent |
+     |---|---|---|---|
+     | Input: receives prior pueue log? | No | No | Yes — prompt prefix with `<task-201>` + `<task-202>` (last 15 lines each, same shape as tail) |
+     | Output: generates pueue log? | Yes | Yes | Yes — own result plus tail ancestry to parent |
+
+     Design deltas from the matrix (all verified by probe, see below):
+     - Reads are daemon-side by necessity (dispatch-time, predecessors may
+       still run — stamped blobs don't exist yet; the R2Q2 tail-time
+       verdict covers the push path only). Stamped blobs win when present
+       (already-delivered predecessor).
+     - Multi-id `pueue log` is poisoned: one ACTIVE id in the set makes
+       finished ids return `(Pueue error) Failed to get log file handle:
+       I/O error` — so one daemon call PER id (≤10/dispatch, best-effort;
+       missing log = "no context yet", never a dispatch failure).
+       `captureTaskOutputs` (batch) is kept for known-terminal sets only.
+     - Walk is blob-only at dispatch (pending blobs carry chainAfter —
+       daemon labels unreadable from the extension without a session-group
+       status call); dead `collectByChain` helper deleted (defined, never
+       called — walk follows edges, chainId affects render inclusion only).
+     - `chain:"new"` tail with no `after:` gets no prefix (nothing to walk).
+       Foreground `runSingleAgent` gets no prefix (background-dispatch only).
+     - Tests: `chain-graph.test.ts` +2 `collectAncestors` (topo/fan-in/cap,
+       vetoed-expand); suite 70/70.
+     - LIVE-VERIFIED 2026-09-25: bash 199 (`E2E_FIRST_AAA`) → bash 200
+       (`E2E_SECOND_BBB`, `deps:[199]`) → pi-shape 201 (`after:200`,
+       `E2E_TAIL_OK` final assistant text extracted from the json log) —
+       the prefix material (one log call per id) carries both outputs and
+       the `chain:` edge ancestry the walk needs.
+     - CODERABBIT FIXES 2026-09-25 (suite 77/77): truncation is
+       seen-aware (exact-fit diamonds no longer report truncated;
+       genuine overflow still does); dispatch-time `collectChainInput`
+       skips non-terminal blobs instead of rendering success (tail push
+       covers them at completion); summary first-line is trim-safe —
+       running shows `output pending`, terminal-but-empty shows
+       `(no output)`, status defaults to `pending`; subagent
+       ancestors shaped via `extractSubagentFinalOutput` (marker
+       `PendingEntry.subagentAgent`, old blobs degrade to raw) +
+       `CHAIN_BLOCK_MAX_CHARS` 4k/block bound (total ~40k).
 2. **Reload-orphan adoption test — PROVEN LIVE 2026-09-24 (pueue:173)**: `sleep 30` + `/reload` at ~26s (mid-sleep) → task finished post-reload, no wake until the next `agent_settled` (wake-seam behavior, not a bug in adoption — delivery sat queued with `deliveredAt=false`), then exactly one `ORPHAN_OK` follow-up with no `<output>`-less dupe; pending blob cleaned (173 absent), suite 48/48. Probes 139/141/143 confirmed non-counts (waiter-path deliveries). Reconcile-adopt + settle-flush path CLOSED live.
 3. **Wake-seam known issue** (r3 Step 1, open, content-path separate): follow-ups
    arrive as notifications, never as turns, even with the idle re-arm fix — the
-   queue drains only via settle flushes. Chain-graph content verified; wake path
-   still open.
+   queue drains only via settle flushes. This is about whether Pi resumes the
+   agent to reply to a delivered follow-up, not whether the notification/content
+   arrives. Chain-graph content verified; wake path still needs interactive
+   verification after reload.
 3. **Lavish HTML refresh** (optional): §1–§4 diagrams + §8 table predate
    waiter/settled/pending/hold/vanish; either redraw or mark superseded.
 
@@ -191,7 +244,33 @@
    - HOUSEKEEPING 2026-09-24: `pueue clean --successful-only` on the session group removed finished probes 167–173 (group empty); a `checkVanish([], SID)` pass removed the delivered ancestor blobs (167/168/170/171) as designed — delivered blobs are removed, never noted. Pending holds only other-session 154/163. Suite still 48/48.
    - Backstop for the old `after:`-only path: when B arrives with `after:A` and A is still undelivered (in `settledNotifyQueue`, un-notified), retroactively suppress A's send (drop from queue, mark silent). Covers "A dispatched follow-up 1s ago, B declared now". If A already delivered, B's result text says so + includes A's output inline — honest instead of silent.
 
+5. **Overlay Details: Chain inputs row** (conditional, chain members only) — SHIPPED 2026-09-25, wired
+   - Verdict: Yes — but scoped, not generic `Input`. Call it `Chain inputs` / `Inherited context` and show it only for `chainAfter`/`chainId` members. Generic `Input` for every task duplicates `Command`/`Task` and bloats the 90% non-chain case.
+   - Why scoped-good:
+     - Pros: chain wiring is invisible today (`Waits on` shows ids not context). You'd catch wrong `after:`/`chainId` before the tail fails. Reads already-stamped blobs (`delivery.ts:stampBlob`), same source as tail notification — no new daemon call.
+     - Cons if generic: `bash` successors inject nothing today (plan Next §1 matrix: `bash→bash` Input=No), so `Input` would be empty/misleading. Full predecessor dumps = `15 lines * 10 tasks = 150 lines` in a 24-line Details window.
+   - What it would show (reuse `chain-graph.ts:buildGraph` readers):
+     | Task type                        | Details shows                                               | Source                           |
+     |----------------------------------|-------------------------------------------------------------|----------------------------------|
+     | non-chain #40                    | no Input row                                                | —                                |
+     | middle `chain:d775b98ddc44` #42  | Input ← #41 + output preview (1 line / trunc) + instruction | pending blob stamped by Delivery |
+     | tail fan-in #43 (after: #41,#42) | Input 2 upstream · #41 ✓ + #42 ✓ (30 lines)                 | same blob walk, topo order       |
+     Still-running predecessor → `⟳ Running` + `output: (pending)` (honest, not stale).
+   - Show `Chain` + `Chain inputs` only when `chainAfter`/`chainId` present; otherwise no row (no noise for non-chain tasks).
+   - Content: topo-order upstream summary (`#id status · command preview → output first line` + `instruction`), total lines capped, full blocks remain in tail notification (`LOG_LINES` 15/link, `BG_TASKS_CHAIN_GRAPH_MAX` 10).
+   - Running predecessor: `⟳ Running · output pending`; silent-vs-chainId rule mirrors `chain-graph.ts:linkFrom*` (plain `silent` excluded, `chainId` non-tail included).
+   - Reuse `PendingEntry` stamped output (Delivery-owned); overlay never re-reads daemon log.
+   - Cost: ~30 LoC: new `loadChainInputs: (id)=>PendingEntry|PueueTask` injected into `TaskInspector` (like `loadLog`), `chainAfter`/`chainId` check → skip render if absent, `boundedText`-truncate per-link. Zero new persistence.
+   - SHIPPED 2026-09-25: `TaskInspector` takes `loadChainInputs?: TaskOverlayChainLoader` (`background-task-inspector.ts:154`, blob-only summary lines), `/tasks` overlay passes `(task) => chainInputSummaries(task, sessionId)` (`index.ts`). Unit tests cover `collectAncestors` walk only — loader wiring needs a live `/tasks` eyeball check.
+   - CODERABBIT FIXES 2026-09-25: same shaping as Next §1 (trim-safe
+     first-line, `pending` default, non-terminal honest) — the overlay
+     row shares the contract, not the code path.
+
 ## Deferred: stall management (hold reminders + running-quiet) — REMOVED 2026-09-24
+
+- Deferred as a hard/complex management feature. Do not reimplement reminders
+  or running-quiet monitoring until the persistence, single-flight, and dedupe
+  requirements below can be met and verified.
 
 - Removed from `index.ts`: `sampleRunningQuiet`, `dueHoldLine`,
   `dueQuietLine`, `flushStallBatch`, `collectStallBatch`, `StallLine`,
@@ -239,51 +318,94 @@ C5 AgentCatalog + C6 SubagentReport: PARKED until delivery lands (r3 Step 4).
 Worktree management: separate `worktree.ts` track, out of scope here.
 Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep `pueue-*` naming. C3 already isolates swap surface to 4 files (`pueue-process`/`session-groups`/`task-state`/`task-ops` + `delivery` `waitFor` injection). No second backend = wrong abstraction; extract `TaskBackend` only when 2nd impl exists. See r3 C3.
 
-## Next (proposed 2026-09-24): minimal agent catalog — `.pi` only, lean slice
+## Next (proposed 2026-09-25): minimal agent catalog — JSON-first, .md as sugar (REPLACES 2026-09-24 lean slice)
 
-Scope: keep `bg-tasks/subagent.ts` minimal. No `.claude`/`.codex`/`.opencode` compat.
-Learned from `codeaashu/claude-code` `src/tools/AgentTool/loadAgentsDir.ts` +
-`prompt.ts` + `src/utils/markdownConfigLoader.ts` but trimmed to `.pi`.
+Scope: keep `bg-tasks/subagent.ts` minimal, stateless, single-file. No `.claude`/`.codex`/`.opencode` compat.
+Learned from `codeaashu/claude-code` `src/tools/AgentTool/loadAgentsDir.ts` + `src/utils/markdownConfigLoader.ts` but trimmed to `.pi`.
+Inverted per review: **Phase 1 JSON first, Phase 2 .md via JSON** — single validation gate; `.md` cannot diverge from JSON.
 
-### Retain (high value, ≤20 LoC each)
+### Why JSON first (defer .md scan)
 
-1. **3 sources only** — `builtin` + `user(~/.pi/agent/agents/*.md)` + `project(.pi/agents/*.md)` via existing `loadAgentsFromDir()` + `parseFrontmatter(name+description)`. Covers 90%.
-2. **Walk > nearest** — replace `findNearestProjectAgentsDir()` with `getProjectDirsUpToHome(cwd→gitRoot)` (~15-line `while(dirname)` loop). Monorepo fix, trivial.
-3. **`--list-agents [query]` = `--list-models` clone** — flat table `name | source | description | filePath` from `discoverAgents()+formatAgentList()`. LLM discovery.
-4. **Ephemeral `agent="path/to.md"`** — if `agent` contains `/`+`.md` and `fs.existsSync`, `parseAgentFromMarkdown()->{source:"file"}` without install. Covers `skills/ce-plan/references/agents/*.md` with zero auto-scan.
-5. **Simple last-wins map** — `new Map(); builtins→user→projects` = active. No `overriddenBy` annotation.
-6. **Verbal resolve via prompt injection** — `subagent` `prompt()` appends `Available: - name: whenToUse (Tools: ...)` like Claude's `formatAgentLine()`. Lets LLM `use planner` verbally.
+- Mental model in `plan.md` Next was `*.md -> JSON input for subagent` internally — make it literal: `InlineAgent` JSON is canonical, `.md` frontmatter+body maps into it, then one validator runs (`createAgentFromJson`). Verifies `model`/`description`/`name` once, testable without `fs`.
+- Matches `codeaashu/claude-code`: `parseAgentFromJson(name, obj)` + `parseAgentFromMarkdown(file, fm, body)` both converge to `BaseAgentDefinition{agentType, whenToUse, getSystemPrompt, tools, model}` in `getAgentDefinitionsWithOverrides()` (last-wins `builtIn→plugin→user→project→flag→managed`). Pi has no `policy/flag` JSON store yet — ephemeral `agentInline` covers the same ad-hoc case without a file write (`write /tmp/x.md` + `agent="/tmp/x.md"` hack goes away).
+- Still minimal if JSON is `pi-minimal` (5 fields), not Claude's full `AgentJsonSchema` (`description, tools, disallowedTools, prompt, model, effort, permissionMode, mcpServers, hooks, maxTurns, skills, initialPrompt, memory, background, isolation` — ~400 LoC parity, rejected).
 
-### Discard (Claude complexity, not minimal)
+### InlineAgent — pi-minimal TypeBox (shared by JSON + .md)
+
+```ts
+// bg-tasks/subagent.ts — single source of truth, reused by both paths
+import { Type } from "typebox";
+export const InlineAgent = Type.Object({
+  name:        Type.String({ minLength: 1, description: "agent id, unique within source" }),
+  description: Type.String({ minLength: 1, description: "whenToUse — shown in prompt() list for LLM discovery" }),
+  prompt:      Type.String({ minLength: 1, description: "systemPrompt = .md body" }),
+  tools:       Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  model:       Type.Optional(Type.String({ minLength: 1, description: "provider/model; validated by resolveSubagentModel()" })),
+});
+export type InlineAgent = Static<typeof InlineAgent>;
+// Discard: disallowedTools/skills/mcpServers/hooks/memory/isolation/background/maxTurns/color/effort
+// No isLLMInvoked/llmOnly/userOnly gating — whenToUse + agentScope user/project/both + confirmProjectAgents suffices.
+```
+
+- `prompt` = `.md` body (trimmed). `description` = `whenToUse`. `tools` = `parseToolList(frontmatter.tools)`; `model` = `frontmatter.model`.
+- Validation: `TypeBox` + existing `resolveSubagentModel()` (20s `pi --list-models`, fail-open, candidates on error). `createAgentFromJson()` returns `AgentConfig | {error: string}` with field-specific message.
+
+### Phase 1: InlineAgent JSON (no file scan) — ~40 LoC
+
+1. **Schema** — `SubagentParams`: keep `agent: Type.String({description:"Name of the agent to invoke"})` as name only; add `agentInline?: InlineAgent`. Do NOT use `Type.Union([Type.String(), InlineAgent])` — polymorphism confuses UI/tool schema; two fields is explicit.
+2. **`createAgentFromJson(obj, source: "inline"|"builtin") -> AgentConfig | {error}`** — validate `InlineAgent`, call `resolveSubagentModel()` if `model` present, return `{name, description, tools, model, systemPrompt: prompt, source, filePath: source==="inline"?"<inline:NAME>":...}`. Reuses `writePromptToTempFilePersistent()` path already used by `runSingleAgentBackground`.
+3. **Dispatch** (`subagent.ts` `execute` + `runSingleAgentBackground`): if `params.agentInline` present → ephemeral `AgentConfig` via `createAgentFromJson()` (no filesystem, no discovery), then same `--append-system-prompt` flow; else `discoverAgents(cwd, scope)` lookup by `params.agent` name. `isError` on bad field (`Unknown model "…". Did you mean…?` etc). `agentScope`/`confirmProjectAgents` clamp unchanged.
+4. **No directory scan, no `prompt()` list change yet.** Keeps `bg-tasks/subagent.ts` minimal and independently testable (`createAgentFromJson({name:"x", description:"y", prompt:"z", model:"bad"})` → error without `fs`).
+
+### Phase 2: .md via JSON (file scan + listing) — ~40 LoC delta on Phase 1
+
+1. **`loadAgentsFromDir(dir, source)` now maps through JSON** — `parseFrontmatter<AgentFrontmatter>(content)` → build `InlineAgent {name: fm.name, description: fm.description, prompt: body.trim(), tools: parseToolList(fm.tools), model: fm.model}` → `createAgentFromJson()` — single validator, field errors per-file to `failedFiles` (like Claude's `failedFiles?: {path, error}[]`). No separate `loadAgentsFromDir` validator.
+2. **Walk > nearest** — replace `findNearestProjectAgentsDir()` with `getProjectDirsUpToHome(cwd→gitRoot)` (`while(dirname)` ~15 LoC, monorepo fix), `statSync` existence check suffices (<50 files).
+3. **`--list-agents [query]` = `--list-models` clone** — flat table `name | source | description | filePath` from `discoverAgents()+formatAgentList(maxItems)` for LLM discovery.
+4. **Ephemeral `agent="path/to.md"` removed** — superseded by `agentInline`; if kept as compat, implement as `readFile(path) -> Phase-2 mapper -> createAgentFromJson({source:"file"})`, not a separate loader. Do not add `auto-scan skills/*/references/agents/` — file path already covers it via inline.
+5. **Simple last-wins `Map`** — `builtins→user→projects` = active. `prompt()` appends `Available: - name: whenToUse (Tools: …)` like Claude's `formatAgentLine()` for verbal `use planner` resolve.
+6. **Deferred gating** — do NOT expose `isLLMInvoked`/`llmOnly`/`userOnly`/`permissionMode`/`background` gating; `whenToUse` description + `tools` is enough for LLM via `prompt()` list.
+
+### Discard (Claude complexity, stays rejected)
 
 - `plugin/policy/flag/local/managed` sources, `isSettingSourceEnabled()`, `loadPluginAgents()`.
-- `inode dev:ino` dedup, `realpath` cycle, worktree fallback, `memoize(subdir:cwd)` — `statSync` loop suffices (<50 files).
+- `inode dev:ino` dedup, `realpath` cycle, worktree fallback, `memoize(subdir:cwd)`.
 - `AGENT_SOURCE_GROUPS` grouped UI, `resolveAgentOverrides()->overriddenBy`, `AgentsMenu.tsx` TUI.
-- `agent_listing_delta` attachment cache optimization `shouldInjectAgentListInMessages()`.
-- Rich frontmatter `mcpServers/hooks/memory/isolation/background/skills/maxTurns/color/effort` — keep `tools/model` only.
-- `ripgrep --follow` vs `findMarkdownFilesNative`, `loadMarkdownFiles()` abstraction.
-- Auto-scan `skills/*/references/agents/` as source — `file` path already covers it.
-- Full fuzzy `resolveSubagentModel()` copy — keep exact `name===query` + `includes()` suggest, not ambiguity engine.
+- `agent_listing_delta` cache, `ripgrep --follow` vs `findMarkdownFilesNative`.
+- Rich frontmatter `mcpServers/hooks/memory/isolation/background/skills/maxTurns/color/effort`, `disallowedTools/skills`.
+- Auto-scan `skills/*/references/agents/` as source.
 
 ### Outcome
 
-~60 LoC delta: walk loop + `list-agents` handler + `if(isFile) loadAsFile` branch + `prompt()` list. Saves ~400 LoC of Claude parity. Templates stay in `skills/*/references/agents/*.md` as portable `name/description` + body; no native discovery needed.
+- ~80 LoC total (40 Phase 1 + 40 Phase 2) vs ~60 naive `.md`-first; saves ~400 LoC of Claude parity. Templates stay `skills/*/references/agents/*.md` as portable `name/description` + body; `discoverAgents` + `agentInline` share one `InlineAgent` gate so `.md` correctness is verified via the JSON path. Still stateless single-file `subagent.ts`, `pueue` group `pi-bg-tasks-s-*` shared, no new persistence.
 
-## Deferred: scheduling (delay/stashed/enqueue) + cron — ce-ideate candidate (recorded 2026-09-24)
+## Need further research: scheduling (delay/stashed/enqueue) + cron — PROBED 2026-09-25
 
 - Pueue 4.0.4 native, verified via `pueue add --help` / `pueue enqueue --help` (web research failed on TLS clock skew, local CLI is ground truth): `add -s/--stashed` + `enqueue [ids]`, one-shot `add -d/--delay <expr>` / `enqueue -d`, `--after` (already used), groups/parallel/pause. No repeat/cron.
-- Thin passthrough only (daemon-owned, reload-safe, already visible via `isActiveTask` stashed/queued) — unlike the rejected client-side create/append/start queue. If built: `delay` + `stashed` params on both dispatch paths + an `enqueue` action; orphan policy for delayed tasks (they outlive the turn by design) decided at review, not ad-hoc.
+- Thin passthrough only (daemon-owned, reload-safe, already visible via `isActiveTask` stashed/queued) — unlike the rejected client-side create/append/start queue. Feasibility research must cover `delay` + `stashed` params on both dispatch paths, an `enqueue` action, and orphan policy for delayed tasks (they outlive the turn by design).
+- PROBED 2026-09-25 (default group, live daemon):
+  - `add --stashed` → status `Stashed` (enqueue_at null); `add --delay "10 seconds"` → also `Stashed` with enqueue_at set. `taskState` lowercases to `stashed` — already `isActiveTask`, footer counts as queued, `stopTask` removes (no running process). No code change needed for state handling.
+  - `pueue wait -q <stashed>` BLOCKS FOREVER (rc=124 under 5s timeout) — a waiter spawned on a stashed/delayed task never resolves until enqueued. Dispatch of stashed tasks must NOT spawn the completion waiter (or must defer it to enqueue time).
+  - Stashed chains work: `E1(stashed) → E2(stashed, after:E1)`; `enqueue E1` runs E1, E2 stays Stashed; `enqueue E2` runs it after E1 succeeds. Failed-head propagates: F1 `exit 1` → F1 `Failed:1`, F2 `DependencyFailed` (daemon-native, matches the all-must-succeed rule).
+  - Chain-aware edit verdict: NARROW — `remove` on a STASHED MIDDLE link FAILS (`The command failed for tasks: 200`, link stays Stashed, deps `[199]` intact). Safe review = remove TAIL-only (or remove whole chain); replace = remove tail + re-add with same `after:` + same `chainid:`. Pueue `edit` opens `$EDITOR` (not agent-safe) — no plan-editor. Approval enqueues only the reviewed chain via `enqueue <ids...>` (selective, per-id).
+  - Stuck-tail hazard: `enqueue G1 G3` while middle G2 still Stashed → G3 sits `Queued` behind G2 until `enqueue G2` releases it. Review UI must show the full ancestry (the Chain-inputs overlay row, plan Next §5) so the human sees the un-enqueued middle.
+- Also research whether a stashed chain can be reviewed and safely edited: removing/replacing a member can affect downstream `--after` dependencies and chain metadata; Pueue's task-level edit/remove commands do not provide a chain-aware plan editor. Determine safe supported operations and how approval enqueues only the reviewed chain.
 - Cron without patching pueue: only the self-rearming hack (a task re-adds itself with `--delay`, or the extension re-dispatches on completion). Fragile: dies on kill/fail/clean/reset, drifts, sprawls labels; extension-side re-arm needs the host alive plus persisted schedule (expr, next fire, catch-up policy) — recurrence is inherently stateful, so it cannot stay stateless by offloading to the queue; pueue stores one-shot delays, not recurrence. True cron belongs in system cron/systemd or a pueue fork, not this extension.
 - Verdict: one-shot delay/stash may stay thin and daemon-owned; do not offer cron. Next step when wanted: `ce-ideate` on bg-tasks scheduling (delay/stash/enqueue UX, orphan list/cleanup, waiter/footer for delayed tasks, cron explicitly out or via system scheduler).
 
-## Deferred: duplicate-running-command follow-up (recorded 2026-09-24)
+## Deferred: duplicate-running-command warning — DECIDED 2026-09-25 (tool-result only; SHIPPED both halves)
 
-- Idea: when a `bg_task start` is submitted with exact same-text content as an already-running background command (both running), notify the terminal coding agent as follow-up (mid-session, not deferred to `agent_settled`); if one side has completed and the other is running, do NOT trigger.
+- Decision: the agent gets the warning as the BLOCKED tool call's result, not as a separate async message. The block reason already lands in the agent's current context — no separate UI notification, no extra turn. Terminal-UI warning only if the human independently needs alerting; it never replaces the tool result.
+- SHIPPED 2026-09-25 (`index.ts` `tool_call` bg_task branch): live daemon check before the memory map (`sessionTasks` + `syncBackgroundPolicy`, daemon-down falls back to memory), block reason now names the id (`already running as pueue:<id>. Inspect it with bg_task action=status id=pueue:<id>...` via the existing `ExecutionConflict.taskId`). Proven gap it closes: the daemon happily duplicates same text (199/200 `DUP_BG_PROBE` both ran) — memory-only policy could miss or false-block.
+- SHIPPED 2026-09-25 (`index.ts` `handleAction start`): same live `sessionTasks` + `syncBackgroundPolicy` check now runs inside `ensureGroupAndRun` atomically with `pueue add` — closes the hook→add race. Refuses with the shared `duplicateBackgroundReason` (names `pueue:<id>`). Keep `normalizeExecutionCommand` matching, both-running scope (`isActiveTask` filter in `syncBackgroundPolicy` — finished same-text is a legitimate retry), silent/cross-session/stale exclusions.
+- Original idea (superseded): when a `bg_task start` is submitted with exact same-text content as an already-running background command (both running), notify the terminal coding agent as follow-up; if one side has completed and the other is running, do NOT trigger.
 - Why good: exact-text duplicates in `running` state are almost always an LLM mistake (re-dispatch after losing track, retry without kill) — the second run doubles cost/compute and the two writers can clobber each other's outputs. A prompt follow-up names both ids so the agent can kill one. Completed-vs-running is excluded because re-running a finished command is legitimate (retry, re-verify). Matching reuses `normalizeExecutionCommand` (line-ending/whitespace only, no shell parsing) so `sleep 60` vs `sleep  60` still collide but `make build` vs `make build --release` never do.
-- Why not blocking: today's `tool_call` hook already hard-blocks bg_task-vs-bg_task duplicates (`findBackground` → `block:true`) and foreground-vs-background conflicts — so a same-text second submit never reaches the daemon; this proposal only upgrades that silent block into a visible follow-up with both ids. Cheaper alternative: keep the block and improve its reason text. Decide at review.
-- If built: hook into the existing `tool_call` bg_task branch (both-running check via `executionPolicy.findBackground` + `isActiveTask` on the daemon snapshot, not the policy map alone — the map is only as fresh as the last `syncBackgroundPolicy`); send via the immediate notify path (notify-only, never `agent_settled`-queued, so it lands mid-session); exclude `silent` tasks and cross-session ids; terminal/cleaned ids must not trigger (check daemon state, not just the map — `forgetBackground` is never called today, so stale entries would false-positive).
+- Current implementation already blocks bg_task-vs-bg_task duplicates (`findBackground` → `block:true`) and foreground-vs-background conflicts. The open question is whether that block is visible enough, not whether to permit duplicates. Preserve normalized exact-command matching, both-running checks against daemon state, and exclusion of completed-vs-running, silent, cross-session, and stale/cleaned tasks if improving the warning UX.
+- If built: first verify what the current `tool_call` block displays. Prefer a user-visible UI warning with both task IDs and a recovery hint, without an asynchronous agent message; retain the block even if UI notification is unavailable. Revisit agent-context delivery only with a concrete need and explicit wake/settle semantics.
 
 ## Deferred: worktree management (separate `worktree.ts`, not in `subagent.ts`)
+
+- Deferred as a hard, separate management feature; keep out of the current scheduling/delivery work until scoped independently.
 
 - `subagent` stays stateless / no-worktree default (`pi --no-session` one-shot,
   session `cwd`). No identity, no lifetime beyond the pueue task.

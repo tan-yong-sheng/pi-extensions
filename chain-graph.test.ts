@@ -165,3 +165,48 @@ describe("chainid collection", () => {
 		expect(out).toContain("<task-29>");
 	});
 });
+
+describe("collectAncestors", () => {
+	test("walks edges without rendering: topo order, fan-in dedup, cap", async () => {
+		const { collectAncestors } = await import("./chain-graph.ts");
+		const labels = {
+			2: `pi-session:${SID};completion:follow-up;chain:1`,
+			3: `pi-session:${SID};completion:follow-up;chain:1`,
+			1: `pi-session:${SID};completion:follow-up`,
+		};
+		const blobs = { 1: blob(1), 2: blob(2), 3: blob(3) };
+		const walk = collectAncestors(tail(4, [2, 3]), readers({ labels, blobs }), 10);
+		expect(walk.ordered).toEqual([2, 3, 1]);
+		expect(walk.truncated).toBe(false);
+		const capped = collectAncestors(tail(4, [2, 3]), readers({ labels, blobs }), 2);
+		expect(capped.ordered).toEqual([2, 3]);
+		expect(capped.truncated).toBe(true);
+	});
+
+	test("vetoed links still expand: failed link's ancestors stay reachable", async () => {
+		const { collectAncestors } = await import("./chain-graph.ts");
+		const labels = {
+			8: `pi-session:${SID};completion:follow-up;chain:1`,
+			1: `pi-session:${SID};completion:follow-up`,
+		};
+		const blobs = { 8: blob(8, { result: "failed" }), 1: blob(1) };
+		const walk = collectAncestors(tail(9, [8]), readers({ labels, blobs }), 10);
+		expect(walk.ordered).toEqual([8, 1]);
+	});
+
+	test("exact-fit diamond does not report truncation for already-seen deps", async () => {
+		const { collectAncestors } = await import("./chain-graph.ts");
+		// Diamond 4 -> [2, 3], both -> 1. Cap 3 fits all three, but both
+		// links re-queue dep 1, leaving only already-seen ids in the
+		// frontier: not truncation, just fan-in convergence.
+		const labels = {
+			2: `pi-session:${SID};completion:follow-up;chain:1`,
+			3: `pi-session:${SID};completion:follow-up;chain:1`,
+			1: `pi-session:${SID};completion:follow-up`,
+		};
+		const blobs = { 1: blob(1), 2: blob(2), 3: blob(3) };
+		const walk = collectAncestors(tail(4, [2, 3]), readers({ labels, blobs }), 3);
+		expect(walk.ordered).toEqual([2, 3, 1]);
+		expect(walk.truncated).toBe(false);
+	});
+});

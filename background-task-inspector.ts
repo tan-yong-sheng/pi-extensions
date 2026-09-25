@@ -13,6 +13,7 @@ import {
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
 import { POLL_MS } from "./pueue-process.ts";
+import { fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
 // U5-removed: hold park gone. Legacy `hold` labels (decode-only, U6)
 // ride the silent path — no predicate, no Hold rows. This alias stays
@@ -24,6 +25,11 @@ export type TaskOverlayLoader = () => Promise<PueueTask[]>;
 export type TaskOverlayLogLoader = (task: PueueTask) => Promise<string>;
 export type TaskOverlayKiller = (task: PueueTask, silent: boolean) => Promise<void>;
 export type TaskOverlayCleaner = (successfulOnly: boolean) => Promise<number>;
+// Chain ancestry for the scoped Details "Chain inputs" row (plan Next §5):
+// one summary line per upstream link, topo order. Blob-only (Delivery-owned
+// stamped output); the inspector never re-reads the daemon log.
+export type ChainInputSummary = { id: number; line: string };
+export type TaskOverlayChainLoader = (task: PueueTask) => ChainInputSummary[];
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -31,14 +37,11 @@ const LONG_SHELL_COMMAND_THRESHOLD = 120;
 function agentThinkingSuffix(meta: { subagentThinking?: string }): string {
 	return meta.subagentThinking ? ` (${meta.subagentThinking})` : "";
 }
-function chainSuffix(meta: { chainAfter?: number[] }): string {
-	return meta.chainAfter && meta.chainAfter.length > 0 ? ` ↩ pueue:${meta.chainAfter.join(",pueue:")}` : "";
-}
 function commandFor(task: PueueTask): string {
 	const meta = taskMetadata(task);
 	if (meta.subagentAgent) {
 		const modelSuffix = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
-		return `subagent ${meta.subagentAgent}${modelSuffix}${agentThinkingSuffix(meta)}${chainSuffix(meta)}`;
+		return `subagent ${meta.subagentAgent}${modelSuffix}${agentThinkingSuffix(meta)}`;
 	}
 	const raw = String(task.original_command ?? task.command ?? "");
 	const display = raw.length > LONG_SHELL_COMMAND_THRESHOLD
@@ -47,7 +50,7 @@ function commandFor(task: PueueTask): string {
 			return firstLine.length > 80 ? `${firstLine.slice(0, 80)}...` : firstLine;
 		})()
 		: raw;
-	return `${display}${chainSuffix(meta)}`;
+	return display;
 }
 function subagentLabel(task: PueueTask): string | undefined {
 	const meta = taskMetadata(task);
@@ -148,6 +151,7 @@ export class TaskInspector implements Component {
 		private readonly killTask: TaskOverlayKiller,
 		private readonly requestRender: () => void,
 		private readonly cleanTasks?: TaskOverlayCleaner,
+		private readonly loadChainInputs?: TaskOverlayChainLoader,
 	) {
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -477,10 +481,13 @@ export class TaskInspector implements Component {
 		const theme = this.theme;
 		const outerWidth = Math.max(50, Math.min(width, 120));
 		const innerWidth = outerWidth - 2;
-		const pad = (value: string): string => {
-			const clipped = truncateToWidth(value, innerWidth, "", false);
-			return clipped + " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
+		const rightPadding = 1;
+		const contentWidth = innerWidth - rightPadding;
+		const metrics = {
+			visibleWidth,
+			truncate: (value: string, width: number, ellipsis: string) => truncateToWidth(value, width, ellipsis),
 		};
+		const pad = (value: string): string => padOverlayRow(value, innerWidth, rightPadding, metrics);
 		const row = (value: string): string =>
 			theme.fg("border", "│") + pad(value) + theme.fg("border", "│");
 		const count = this.tasks.length;
@@ -537,9 +544,9 @@ export class TaskInspector implements Component {
 					const state = theme.fg(presentation.color, statusText(task).padEnd(13));
 					const time = timeText(task).padEnd(9);
 					const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
-					const avail = Math.max(8, innerWidth - prefixVisible - 1);
+					const avail = Math.max(0, contentWidth - prefixVisible - 1);
 					const rawCmd = commandFor(task);
-					const cmd = visibleWidth(rawCmd) > avail ? truncateToWidth(rawCmd, avail, "…") : rawCmd;
+					const cmd = fitTaskSummary(rawCmd, taskMetadata(task).chainAfter, avail, metrics);
 					lines.push(row(` ${pointer} ${id} ${state} ${time} ${cmd}`));
 				}
 				if (tasks.length > maxRows) {
@@ -572,7 +579,7 @@ export class TaskInspector implements Component {
 			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
 			const addWrappedField = (label: string, value: string) => {
 				const prefix = ` ${label}`;
-				const avail = Math.max(10, innerWidth - visibleWidth(prefix) - 1);
+				const avail = Math.max(10, contentWidth - visibleWidth(prefix) - 1);
 				const wrapped = wrapTextWithAnsi(value || "", avail);
 				for (let i = 0; i < wrapped.length; i++) {
 					if (i === 0) detailLines.push(drow(`${prefix} ${wrapped[i]}`));
@@ -583,12 +590,23 @@ export class TaskInspector implements Component {
 			if (meta.chainAfter && meta.chainAfter.length > 0) {
 				const parts = meta.chainAfter.map((depId) => {
 					const dep = this.tasks.find((t) => t.id === depId);
-					if (!dep) return `pueue:${depId} (unknown)`;
+					if (!dep) return `#${depId} (unknown)`;
 					const st = taskState(dep);
 					const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
-					return `pueue:${depId} (${icon})`;
+					return `#${depId} (${icon})`;
 				});
 				addWrappedField("Waits on     ", parts.join(", "));
+			}
+			// Scoped "Chain inputs" row (plan Next §5): upstream context, not
+			// ids — only for chain members (chainAfter/chainId present), so
+			// non-chain tasks pay no noise. Blob-only via injected loader.
+			if ((meta.chainAfter && meta.chainAfter.length > 0) || meta.chainId) {
+				try {
+					const inputs = this.loadChainInputs?.(task) ?? [];
+					if (inputs.length > 0) addWrappedField("Chain inputs", inputs.map((entry) => entry.line).join(" · "));
+				} catch {
+					// Best-effort row: loader failures must not break Details.
+			}
 			}
 			if (meta.subagentAgent) {
 				addWrappedField("Agent       ", `${meta.subagentAgent}${meta.subagentModel ? ` · ${meta.subagentModel}` : ""}${agentThinkingSuffix(meta)}`);
@@ -597,7 +615,7 @@ export class TaskInspector implements Component {
 			// Subagent display-command is identical to the Agent line above;
 			// show the raw pueue command instead (truthful + copy-pasteable).
 			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
-			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, innerWidth - 14)));
+			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14)));
 			addWrappedField("Completion  ", completionText(task));
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
 			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : "No output yet"}`));
@@ -607,10 +625,10 @@ export class TaskInspector implements Component {
 			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
 				const logLines = boundedText(this.output, 4_000, "overlay log").split("\n");
-				const contentWidth = Math.max(10, innerWidth - 2);
+				const logWidth = Math.max(10, contentWidth - 1);
 				for (const raw of logLines) {
 					if (raw === "") detailLines.push(drow(" "));
-					else for (const w of wrapTextWithAnsi(raw, contentWidth)) detailLines.push(row(` ${w}`));
+					else for (const w of wrapTextWithAnsi(raw, logWidth)) detailLines.push(row(` ${w}`));
 				}
 			}
 			// Single window over fields + logs (header stays pinned above).

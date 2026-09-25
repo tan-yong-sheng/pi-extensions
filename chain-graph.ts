@@ -1,7 +1,7 @@
 // chain-graph.ts
 //
 // Flat-graph chain context for bg-tasks tail notifications (Step 2, C4).
-// One deep module behind buildGraph: walk `chain:` ancestry from the tail,
+// Shared traversal + rendering behind buildGraph / collectAncestors: walk `chain:` ancestry,
 // emit one `<task-N>` block per id in topo order, relationships as `<after>`
 // edges. Each id appears once (no fan-in duplication); only successful
 // terminal results enter the graph — failed predecessors kill the chain
@@ -19,7 +19,7 @@
 //     + stamping policy. A sync daemon read inside a pure module would
 //     punch a hole through the seam the split was drawn to create.
 //
-// Depth notes: callers learn one call (buildGraph). Cap, topo order,
+// Depth notes: callers learn two calls (buildGraph for tail blocks, collectAncestors for the walk alone). Cap, topo order,
 // fan-in dedup, per-link output bound, silent/failed exclusion — all
 // inside. Tests drive the interface with scripted readers; no daemon, no
 // clock, no Delivery instance required.
@@ -47,6 +47,11 @@ export type GraphOptions = {
 
 export const CHAIN_GRAPH_DEFAULT_MAX_TASKS = 10;
 export const CHAIN_GRAPH_DEFAULT_MAX_LINES = 15;
+
+export function graphMaxLines(raw: unknown = process.env.BG_TASKS_LOG_LINES): number {
+	const n = typeof raw === "string" ? Number(raw) : Number(raw);
+	return Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : CHAIN_GRAPH_DEFAULT_MAX_LINES;
+}
 
 function defaultEscapeXml(value: unknown): string {
 	return String(value)
@@ -127,32 +132,21 @@ export function graphMaxTasks(raw: unknown = process.env.BG_TASKS_CHAIN_GRAPH_MA
 	return Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : CHAIN_GRAPH_DEFAULT_MAX_TASKS;
 }
 
-export function buildGraph(
-	tail: PueueTask,
-	sessionId: string,
-	readers: GraphReaders,
-	options: GraphOptions = {},
-): string[] {
-	const tailMeta = taskMetadata(tail);
-	const depIds = tailMeta.chainAfter ?? [];
-	if (depIds.length === 0) return [];
-	const maxTasks = options.maxTasks ?? graphMaxTasks();
-	const maxLines = options.maxLines ?? CHAIN_GRAPH_DEFAULT_MAX_LINES;
-	const escapeXml = options.escapeXml ?? defaultEscapeXml;
+export type AncestorWalk = { ordered: number[]; truncated: boolean };
 
-	// BFS from tail deps through their own `chain:` labels → full ancestry,
-	// topo order, each id once (no fan-in duplication). Chain-first (U4):
-	// when the tail carries a chainId, same-chain links are collected by
-	// identifier as well — the walk reaches links whose `chain:` edge was
-	// cleaned or never recorded, without changing rendering.
-	const tailChainId = tailMeta.chainId;
-	const collectByChain = (id: number): boolean => {
-		if (!tailChainId) return false;
-		const label = readers.readLabel(id);
-		if (label?.chainId === tailChainId) return true;
-		const pending = readers.readPending(id);
-		return pending?.chainId === tailChainId;
-	};
+// Shared traversal: BFS from the tail's `chain:` deps through their own
+// edges → full ancestry, topo order, each id once (no fan-in duplication).
+// Edges come from the label first (daemon truth), then the pending blob.
+// Vetoed ids (silent/failed in any source) still expand: the veto applies
+// to *rendering*, not to the walk — a dead link's own ancestors may still
+// hold live results worth inheriting. (chainId affects render inclusion in
+// linkFromTask/linkFromPending, not the walk — the walk follows edges.)
+export function collectAncestors(
+	tail: PueueTask,
+	readers: GraphReaders,
+	maxTasks: number = graphMaxTasks(),
+): AncestorWalk {
+	const depIds = taskMetadata(tail).chainAfter ?? [];
 	const seen = new Set<number>([tail.id]);
 	const ordered: number[] = [];
 	const frontier = [...depIds];
@@ -165,17 +159,29 @@ export function buildGraph(
 		const snapshot = readers.readSnapshot(id);
 		if (!label && !pending && !snapshot) continue; // cleaned/vanished: skip, don't break the rest
 		ordered.push(id);
-		// Edges come from the label first (daemon truth), then the blob.
-		// Vetoed ids (silent/failed in any source) still expand: the veto
-		// applies to *rendering*, not to the walk — a dead link's own
-		// ancestors may still hold live results worth inheriting.
-		// Chain-first (U4): same-chain siblings join the frontier too — a
-		// link whose `chain:` edge is missing still renders when its
-		// chainId matches the tail's.
 		const chainOf = label?.chainAfter ?? pending?.chainAfter ?? [];
 		for (const dep of chainOf) if (!seen.has(dep)) frontier.push(dep);
 	}
-	const truncated = frontier.length > 0;
+	return { ordered, truncated: frontier.some(
+		(id) => !seen.has(id) && (readers.readLabel(id) ?? readers.readPending(id) ?? readers.readSnapshot(id)) !== undefined,
+	) };
+}
+
+export function buildGraph(
+	tail: PueueTask,
+	sessionId: string,
+	readers: GraphReaders,
+	options: GraphOptions = {},
+): string[] {
+	const depIds = taskMetadata(tail).chainAfter ?? [];
+	if (depIds.length === 0) return [];
+	const maxTasks = options.maxTasks ?? graphMaxTasks();
+	const maxLines = options.maxLines ?? graphMaxLines();
+	const escapeXml = options.escapeXml ?? defaultEscapeXml;
+
+	// Walk the ancestry (edges only — no rendering) via the shared
+	// traversal so dispatch-time input collection reuses it exactly.
+	const { ordered, truncated } = collectAncestors(tail, readers, maxTasks);
 	const blocks: string[] = [];
 	for (const id of ordered) {
 		// Snapshot first (live daemon truth), then the stamped blob. Output

@@ -39,7 +39,7 @@ import { Type } from "typebox";
 import * as Subagent from "./subagent.ts";
 import { isDangerousCommand } from "./danger-patterns";
 import { TaskInspector } from "./background-task-inspector.ts";
-import { ExecutionPolicy, normalizeExecutionCommand } from "./execution-policy.ts";
+import { ExecutionPolicy, duplicateBackgroundReason, normalizeExecutionCommand } from "./execution-policy.ts";
 import {
 	allStatusSnapshot,
 	cliError,
@@ -157,8 +157,11 @@ import {
 } from "./delivery.ts";
 import {
 	buildGraph,
+	collectAncestors,
+	graphMaxLines,
 	graphMaxTasks,
 } from "./chain-graph.ts";
+import { boundedText } from "../lib/prompt-cache.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
 import { extractSubagentFinalOutput, formatSubagentResultBlock } from "./subagent-output.ts";
 
@@ -675,6 +678,177 @@ function queueSettledNotify(task: PueueTask, sessionId: string, live: PueueTask[
 	deliveryHost().enqueueFollowUp(task, sessionId, live);
 	scheduleFollowUpFlush();
 }
+export type ChainInputOptions = {
+	maxTasks?: number;
+	maxLines?: number;
+	maxCharsPerBlock?: number;
+};
+
+// Per-block byte budget for assembled chain input (coderabbit finding 4):
+// line caps alone cannot bound a JSON log with megabyte lines. Total stays
+// bounded by maxTasks * per-block (default 10 x 4k = 40k).
+export const CHAIN_BLOCK_MAX_CHARS = 4_000;
+
+// Scoped Details "Chain inputs" row (plan Next §5): one summary line per
+// upstream link in topo order — `#id status · command preview → output
+// first line` + instruction. Blob-only (Delivery-owned stamped output);
+// the overlay never re-reads the daemon log. Mirrors the linkFrom*
+// silent-vs-chainId rule (plain `silent` excluded, `chainId` non-tail
+// included); still-running predecessors render honest `output pending`.
+export function chainInputSummaries(
+	task: PueueTask,
+	sessionId: string | undefined,
+	maxTasks: number = graphMaxTasks(),
+): Array<{ id: number; line: string }> {
+	if (!sessionId) return [];
+	const readers = {
+		readLabel: (numericId: number) => {
+			const blob = deliveryHost().blob(numericId);
+			if (blob?.sessionId !== sessionId) return undefined;
+			return {
+				chainAfter: blob.chainAfter,
+				chainId: blob.chainId,
+				isTail: blob.isTail,
+				completionInstruction: blob.completionInstruction,
+				onCompletion: blob.onCompletion,
+				isTerminalSuccess: (blob.result ?? "success") === "success",
+			};
+		},
+		readPending: (numericId: number) => {
+			const blob = deliveryHost().blob(numericId);
+			return blob?.sessionId === sessionId ? blob : undefined;
+		},
+		readSnapshot: (_numericId: number) => undefined,
+	};
+	const { ordered } = collectAncestors(task, readers, maxTasks);
+	const out: Array<{ id: number; line: string }> = [];
+	for (const id of ordered) {
+		const blob = deliveryHost().blob(id);
+		if (blob?.sessionId !== sessionId) continue;
+		// Non-terminal predecessors (no stamped result yet) are still
+		// running: show pending, never a success default.
+		const terminal = blob.result !== undefined;
+		if (terminal && blob.result !== "success") continue;
+		if (blob.onCompletion === "silent" && !blob.chainId) continue;
+		const cmd = (blob.command ?? "").split("\n")[0]!.slice(0, 60);
+		const usable = typeof blob.output === "string" ? blob.output.split("\n").filter((line) => line.trim() !== "") : [];
+		const firstLine = usable[0]?.slice(0, 80) ?? (terminal ? "(no output)" : "output pending");
+		const status = blob.result ?? "pending";
+		const note = blob.completionInstruction ? ` · ${blob.completionInstruction.slice(0, 60)}` : "";
+		out.push({ id, line: `#${id} ${status} · ${cmd} → ${firstLine}${note}` });
+	}
+	return out;
+}
+
+// Subagent chain-input (plan.md Next §1, input side): when a SUBAGENT
+// successor dispatches with `after:` deps, collect the ancestors' pueue
+// logs as a prompt prefix — the same `<task-N>` blocks the tail push
+// renders, bounded the same way (LOG_LINES/link, graphMaxTasks cap +
+// truncation marker, failed/silent/vanished excluded — all inside
+// buildGraph). Bash successors get nothing (no env/stdin mutation).
+//
+// Reads are daemon-side by necessity (input collection happens at
+// dispatch, before the predecessors complete — stamped blobs don't exist
+// yet; the R2Q2 tail-time verdict covers the push path only). The
+// multi-id `pueue log` bug (one active id in the set poisons the finished
+// ones with an I/O error) forces one call PER id — never batch. Cost is
+// bounded: ≤10 daemon calls per subagent dispatch, best-effort (a missing
+// log means "no context yet", never a dispatch failure).
+export async function collectChainInput(
+	sessionId: string | undefined,
+	afterList: readonly number[],
+	chainId: string | undefined,
+	options: ChainInputOptions = {},
+): Promise<string[]> {
+	if (!sessionId || afterList.length === 0 || !afterList.every((id) => Number.isSafeInteger(id) && id >= 0)) return [];
+	const maxTasks = options.maxTasks ?? graphMaxTasks();
+	const maxLines = options.maxLines ?? graphMaxLines();
+	const host = deliveryHost();
+	const pseudoTail = { id: -1, label: `pi-session:${sessionId};completion:follow-up;chain:${afterList.join(",")}${chainId ? `;chainid:${chainId}` : ""}` } as PueueTask;
+	const readers = {
+		readLabel: (numericId: number) => {
+			const blob = host.blob(numericId);
+			if (blob?.sessionId !== sessionId) return undefined;
+			return {
+				chainAfter: blob.chainAfter,
+				chainId: blob.chainId,
+				isTail: blob.isTail,
+				completionInstruction: blob.completionInstruction,
+				onCompletion: blob.onCompletion,
+				isTerminalSuccess: (blob.result ?? "success") === "success",
+			};
+		},
+		readPending: (numericId: number) => {
+			const blob = host.blob(numericId);
+			return blob?.sessionId === sessionId ? blob : undefined;
+		},
+		readSnapshot: (_numericId: number) => undefined,
+	};
+	const { ordered, truncated } = collectAncestors(pseudoTail, readers, maxTasks);
+	if (ordered.length === 0) return [];
+	// One daemon read per id (multi-id batching is poisoned — see above).
+	// Blobs are ALSO consulted: a predecessor that already delivered has a
+	// stamped blob, which wins over the daemon read.
+	const outputs = new Map<number, string>();
+	await Promise.all(ordered.map(async (id) => {
+		const stamped = host.blob(id)?.output;
+		if (typeof stamped === "string" && stamped) { outputs.set(id, stamped); return; }
+		const live = await captureTaskOutput(id);
+		if (live) outputs.set(id, live);
+	}));
+	const blocks: string[] = [];
+	for (const id of ordered) {
+		const blob = host.blob(id);
+		if (blob?.sessionId !== sessionId) continue;
+		// Dispatch-time collection runs before predecessors complete, so a
+		// blob without a stamped result is non-terminal: skip it rather
+		// than reporting success (the tail push covers it at completion).
+		if (blob.result === undefined) continue;
+		if (blob.result !== "success") continue;
+		if (blob.onCompletion === "silent" && !blob.chainId) continue;
+		const raw = outputs.get(id) ?? "";
+		// Subagent ancestors log a Pi --mode json event stream: extract
+		// the final assistant text (bounded) instead of embedding raw JSON.
+		// Old blobs lack the marker and safely take the raw path.
+		const shaped = raw && blob.subagentAgent ? (extractSubagentFinalOutput(raw) ?? raw) : raw;
+		const tail = shaped ? boundedText(shaped.split("\n").slice(-maxLines).join("\n"), options.maxCharsPerBlock ?? CHAIN_BLOCK_MAX_CHARS, `task-${id} output`) : "";
+		const after = (blob.chainAfter ?? []).length > 0
+			? [`    <after>${(blob.chainAfter ?? []).map((dep) => `pueue:${dep}`).join(",")}</after>`]
+			: [];
+		blocks.push(
+			`  <task-${id}>`,
+			`    <status>${escapeXml(blob.result)}</status>`,
+			`    <command>${escapeXml(blob.command ?? "")}</command>`,
+			...(tail ? [`    <output>${escapeXml(tail)}</output>`] : []),
+			...(blob.completionInstruction ? [`    <completion-instruction>${escapeXml(blob.completionInstruction)}</completion-instruction>`] : []),
+			...after,
+			`  </task-${id}>`,
+		);
+	}
+	if (truncated) blocks.push(`  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`);
+	return blocks;
+}
+// Batch log read: ONE `pueue log` call for up to N ids. Safe for the
+// KNOWN-TERMINAL set only: the multi-id bug poisons finished outputs when
+// an ACTIVE id shares the call (active logs aren't flushed to disk yet).
+// Returns outputs keyed by id; ids missing from the map have no log yet.
+async function captureTaskOutputs(numericIds: readonly number[]): Promise<Map<number, string>> {
+	const out = new Map<number, string>();
+	if (numericIds.length === 0) return out;
+	const unique = [...new Set(numericIds)];
+	try {
+		const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), ...unique.map(String)]);
+		if (logResult.code !== 0 || !logResult.stdout.trim()) return out;
+		const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
+		for (const id of unique) {
+			const output = logs[String(id)]?.output;
+			if (typeof output === "string" && output) out.set(id, output);
+		}
+	} catch {
+		// Best-effort only: a missing log means "no context yet", not a dispatch failure.
+	}
+	return out;
+}
 async function captureTaskOutput(numericId: number): Promise<string | undefined> {
 	try {
 		const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(numericId)]);
@@ -989,10 +1163,29 @@ async function handleAction(
 			...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []),
 			...(label ? ["--label", label] : []), "--", cmd,
 		];
-		const add = await ensureGroupAndRun(groupName, () => runPueue(addArgs, signal), signal);
-		if (add.code !== 0) throw cliError(add, "pueue add");
-		const match = add.stdout.match(/\d+/);
-		if (!match) throw new Error(`pueue add returned no task id: ${add.stdout.trim()}`);
+		// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
+		// the same live-daemon check runs atomically with the add inside
+		// the group lock, so two same-text submits cannot both pass. The
+		// memory map alone would miss a duplicate queued by a concurrent
+		// turn (the daemon allows same text — proven 199/200 DUP_BG_PROBE).
+		// Both-running only: syncBackgroundPolicy filters to isActiveTask,
+		// so a finished same-text task stays a legitimate retry.
+		const add = await ensureGroupAndRun(groupName, async () => {
+			try {
+				const live = await sessionTasks(sessionId, groupNames, signal);
+				syncBackgroundPolicy(live);
+			} catch {
+				// Daemon read failed: fall back to the memory map below.
+			}
+			const raced = executionPolicy.findBackground(cmd);
+			if (raced) return { raced } as const;
+			return { added: await runPueue(addArgs, signal) } as const;
+		}, signal);
+		if ("raced" in add) return resultText(duplicateBackgroundReason(add.raced));
+		if (add.added.code !== 0) throw cliError(add.added, "pueue add");
+		const addResult = add.added;
+		const match = addResult.stdout.match(/\d+/);
+		if (!match) throw new Error(`pueue add returned no task id: ${addResult.stdout.trim()}`);
 		const numericId = Number(match[0]);
 		const host = deliveryHost();
 		host.markQueued(sessionId ?? "", numericId, "queued");
@@ -1125,10 +1318,24 @@ export default function (pi: ExtensionAPI) {
 					reason: "Foreground execution has priority. Do not also submit this command as a background task.",
 				};
 			}
-			if (executionPolicy.findBackground(command)) {
+			// Authoritative duplicate check: live daemon state, not the
+			// memory map alone (the map is only as fresh as the last
+			// syncBackgroundPolicy; the daemon happily duplicates same
+			// text — proven pueue:199/200 DUP_BG_PROBE). Both-running only:
+			// a finished task with the same text is a legitimate retry.
+			try {
+				const sessionId = ctx.sessionManager.getSessionId();
+				const groupNames = sessionId ? sessionGroups(sessionId) : [GROUP];
+				const tasks = await sessionTasks(sessionId, groupNames, ctx.signal);
+				syncBackgroundPolicy(tasks);
+			} catch {
+				// Daemon unavailable: fall back to the memory map below.
+			}
+			const duplicate = executionPolicy.findBackground(command);
+			if (duplicate) {
 				return {
 					block: true,
-					reason: "This command is already running as a background task. Inspect it with bg_task status or choose a different command.",
+					reason: duplicateBackgroundReason(duplicate),
 				};
 			}
 			return;
@@ -1275,7 +1482,10 @@ export default function (pi: ExtensionAPI) {
 								const after = await sessionTasks(sessionId, groupNames);
 								return after.filter((t) => taskState(t).state === "done").length;
 							},
-							
+							// Scoped Chain-inputs row (plan Next §5): blob-only
+							// stamped output, no daemon read; non-chain tasks
+							// render no row.
+							(task) => chainInputSummaries(task, sessionId),
 					),
 					{ overlay: true, overlayOptions: { anchor: "center", width: "85%", minWidth: 60, maxHeight: "80%", margin: 1, visible: (termWidth) => termWidth >= 60 } },
 				);

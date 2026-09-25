@@ -12,6 +12,18 @@ export type BackgroundExecution = {
 };
 
 /**
+ * Agent-facing duplicate refusal. Names the conflicting task id when known
+ * so the agent can inspect it directly; shared by the `tool_call` hook
+ * (block reason) and `handleAction start` (in-lock tool result) so both
+ * surfaces stay identical.
+ */
+export function duplicateBackgroundReason(conflict: ExecutionConflict): string {
+	const id = conflict.taskId !== undefined ? `pueue:${conflict.taskId}` : "a background task";
+	const inspect = conflict.taskId !== undefined ? `pueue:${conflict.taskId}` : "<id>";
+	return `This command is already running as ${id}. Inspect it with bg_task action=status id=${inspect} or choose a different command.`;
+}
+
+/**
  * Equality for shell commands is deliberately conservative.
  * We normalize line endings and surrounding whitespace, but do not parse or
  * rewrite shell syntax where two strings that look similar may behave

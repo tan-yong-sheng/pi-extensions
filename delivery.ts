@@ -50,6 +50,11 @@ export type PendingEntry = {
 	onCompletion?: CompletionMode;
 	command?: string;
 	queuedAt: number;
+	// Subagent marker (coderabbit finding 4): subagent dispatches run Pi
+	// --mode json, so their pueue log is a JSON event stream. Stamped at
+	// dispatch (both noteDispatch call sites); absent on old blobs, which
+	// safely degrade to the raw-output path.
+	subagentAgent?: string;
 	chainAfter?: number[];
 	// Chain-first (U2): forward identifier + tail marker ride the blob
 	// alongside chainAfter so the tail walk + reload need no daemon reads.
