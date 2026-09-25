@@ -373,6 +373,21 @@ export class Delivery {
 		if (sessionId) this.observed.set(finishedKey(sessionId, numericId), state);
 	}
 
+	/** Restart reset (plan Next: pueue restart): clear delivery truth for one
+	 * task so its re-run re-notifies exactly once. Mirrors the dispatch path
+	 * (fresh queued observation + fresh blob) without touching other tasks.
+	 * Both the in-memory edge (`observed`, `notified`) and the persisted
+	 * truth (`deliveredAt` on any retained blob) must clear — otherwise the
+	 * retry suppresses as already-delivered (the 170/171 duplicate-note fix
+	 * in reverse). */
+	resetForRestart(sessionId: string, numericId: number): void {
+		if (this.closed) return;
+		const key = finishedKey(sessionId, numericId);
+		this.observed.delete(key);
+		this.notified.delete(key);
+		this.removeBlob(numericId);
+	}
+
 	// -- silent kill ---------------------------------------------------------
 
 	markSilent(sessionId: string, numericId: number): void {

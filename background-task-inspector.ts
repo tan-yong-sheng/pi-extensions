@@ -24,6 +24,7 @@ export type IsHeldPredicate = (task: PueueTask) => boolean;
 export type TaskOverlayLoader = () => Promise<PueueTask[]>;
 export type TaskOverlayLogLoader = (task: PueueTask) => Promise<string>;
 export type TaskOverlayKiller = (task: PueueTask, silent: boolean) => Promise<void>;
+export type TaskOverlayRestarter = (task: PueueTask) => Promise<void>;
 export type TaskOverlayCleaner = (successfulOnly: boolean) => Promise<number>;
 // Chain ancestry for the scoped Details "Chain inputs" row (plan Next §5):
 // one summary line per upstream link, topo order. Blob-only (Delivery-owned
@@ -139,6 +140,8 @@ export class TaskInspector implements Component {
 	private detailsScroll = 0;
 	// Inline stop confirm armed by `s`: task id being confirmed, or null.
 	private confirmStopId: number | null = null;
+	// Inline restart confirm armed by `r` (done tasks only): id or null.
+	private confirmRestartId: number | null = null;
 	// Inline clear confirm armed by `c`: 'all' | 'successful' | null.
 	private confirmClear: 'all' | 'successful' | null = null;
 	private readonly timer: ReturnType<typeof setInterval>;
@@ -149,6 +152,7 @@ export class TaskInspector implements Component {
 		private readonly loadTasks: TaskOverlayLoader,
 		private readonly loadLog: TaskOverlayLogLoader,
 		private readonly killTask: TaskOverlayKiller,
+		private readonly restartTask: TaskOverlayRestarter | undefined,
 		private readonly requestRender: () => void,
 		private readonly cleanTasks?: TaskOverlayCleaner,
 		private readonly loadChainInputs?: TaskOverlayChainLoader,
@@ -204,6 +208,21 @@ export class TaskInspector implements Component {
 			if (data === 'f' || data === 'F') {
 				this.confirmClear = null;
 				void this.clearConfirmed(true);
+				return;
+			}
+			return;
+		}
+		// Inline restart confirm takes precedence over stop/clear.
+		if (this.confirmRestartId !== null) {
+			if (matchesKey(data, "escape")) {
+				this.confirmRestartId = null;
+				this.requestRender();
+				return;
+			}
+			if (data === "r" || data === "R" || data === "y" || data === "Y") {
+				const id = this.confirmRestartId;
+				this.confirmRestartId = null;
+				void this.restartConfirmed(id);
 				return;
 			}
 			return;
@@ -306,6 +325,12 @@ export class TaskInspector implements Component {
 		if (data === "s" || data === "S") {
 			this.confirmClear = null;
 			this.armStopConfirm();
+			return;
+		}
+		if (data === "r" || data === "R") {
+			this.confirmClear = null;
+			this.confirmStopId = null;
+			this.armRestartConfirm();
 			return;
 		}
 		if (data === "c" || data === "C") {
@@ -414,6 +439,14 @@ export class TaskInspector implements Component {
 				const pending = tasks.find((t) => t.id === this.confirmStopId);
 				if (!pending || !isActiveTask(pending)) this.confirmStopId = null;
 			}
+			if (this.confirmRestartId !== null) {
+				const pending = tasks.find((t) => t.id === this.confirmRestartId);
+				if (!pending) { this.confirmRestartId = null; }
+				else {
+					const st = taskState(pending);
+					if (st.state !== 'done' || isStoppedResult(st.result)) this.confirmRestartId = null;
+				}
+			}
 			if (this.expanded && this.selectedTask()) {
 				this.output = await this.loadLog(this.selectedTask()!);
 			}
@@ -454,6 +487,38 @@ export class TaskInspector implements Component {
 		if (!task || this.busy || !isActiveTask(task)) return;
 		this.confirmStopId = task.id;
 		this.requestRender();
+	}
+
+	private armRestartConfirm(): void {
+		const task = this.selectedTask();
+		if (!task || this.busy || !this.restartTask) return;
+		const state = taskState(task);
+		if (state.state !== "done" || isStoppedResult(state.result)) return;
+		this.confirmRestartId = task.id;
+		this.requestRender();
+	}
+
+	private async restartConfirmed(taskId: number): Promise<void> {
+		const task = this.tasks.find((t) => t.id === taskId);
+		if (!task || this.busy || !this.restartTask) return;
+		const state = taskState(task);
+		if (state.state !== "done" || isStoppedResult(state.result)) return;
+		this.busy = true;
+		this.requestRender();
+		try {
+			await this.restartTask(task);
+			this.expanded = false;
+			this.output = "";
+			this.detailsScroll = 0;
+			this.confirmRestartId = null;
+			await this.refresh();
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+			this.requestRender();
+		} finally {
+			this.busy = false;
+			this.requestRender();
+		}
 	}
 
 	private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
@@ -497,7 +562,7 @@ export class TaskInspector implements Component {
 		const lines: string[] = [
 			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
 			row(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
-			row(` ${theme.fg("dim", this.expanded ? "↑↓ scroll details · ←→ switch task · Enter collapse · Esc collapse · s stop" : `↑↓ select · Enter details · s stop · c clear${groupHint} · Esc close`)}`),
+			row(` ${theme.fg("dim", this.expanded ? "↑↓ scroll details · ←→ switch task · Enter collapse · Esc collapse · s stop · r restart" : `↑↓ select · Enter details · s stop · r restart · c clear${groupHint} · Esc close`)}`),
 			row(""),
 		];
 
@@ -668,6 +733,16 @@ export class TaskInspector implements Component {
 				row(
 					` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
 						theme.fg("dim", "s/y = stop · x = silent kill · esc = cancel"),
+				),
+			);
+		} else if (this.confirmRestartId !== null) {
+			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
+			const failed = target ? isFailedTask(target) : true;
+			lines.push(row(""));
+			lines.push(
+				row(
+					` ${theme.fg("warning", theme.bold(failed ? `Restart #${this.confirmRestartId}? ` : `Re-run successful #${this.confirmRestartId}? `))}` +
+						theme.fg("dim", "r/y = restart (log overwritten) · esc = cancel"),
 				),
 			);
 		} else if (this.busy) lines.push(row(` ${theme.fg("warning", "Stopping task...")}`));

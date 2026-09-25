@@ -64,6 +64,7 @@ import {
 	displayId,
 	isActiveTask,
 	isFailedTask,
+	isStoppedResult,
 	normalizeTask,
 	scopedTasks,
 	stallSummary,
@@ -103,7 +104,7 @@ const LIGHT_BLUE_BG = "\x1b[48;2;183;223;255m";
 const LIGHT_BLUE_FG = "\x1b[38;2;11;70;110m";
 const ANSI_RESET = "\x1b[0m";
 
-type Action = "start" | "status" | "kill" | "list" | "cleanup";
+type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart";
 type ToolResult = {
 	content: Array<{ type: "text"; text: string }>;
 	details: unknown;
@@ -1331,6 +1332,39 @@ async function handleAction(
 		await refreshFooter();
 		return resultText(`${operation === "remove" ? "Cancelled" : "Killed"} task ${displayId(numericId)}.`, { task: normalizeTask(killed, sessionId) });
 	}
+	if (action === "restart") {
+		const current = taskState(task);
+		if (current.state !== "done") {
+			return resultText(`pueue:${numericId} is ${current.state} \u2014 only done tasks can be restarted.`, { task: normalizeTask(task, sessionId) });
+		}
+		if (isStoppedResult(current.result)) {
+			return resultText(`pueue:${numericId} was ${current.result} \u2014 not restartable.`, { task: normalizeTask(task, sessionId) });
+		}
+		const restart = await runPueue(["restart", "-i", String(numericId)], signal);
+		if (restart.code !== 0) throw cliError(restart, "pueue restart");
+		const host = deliveryHost();
+		host.resetForRestart(sessionId ?? "", numericId);
+		const meta = taskMetadata(task);
+		host.noteDispatch(sessionId, numericId, {
+			group: task.group || groupName,
+			onCompletion: meta.onCompletion,
+			command: String(task.command || "").slice(0, 200),
+			queuedAt: Date.now(),
+			chainAfter: meta.chainAfter,
+			chainId: meta.chainId,
+			isTail: meta.isTail,
+			completionInstruction: meta.completionInstruction,
+			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
+		});
+		void stampDaemonCreatedAt(task.group || groupName, numericId);
+		spawnCompletionWaiter(sessionId, numericId);
+		await refreshFooter();
+		void catchUpTransitions(sessionId);
+		return resultText(
+			`Restarted background task ${displayId(numericId)} [queued] (in-place, group: ${task.group || groupName}). Previous log overwritten. Use bg_task action=status id=${displayId(numericId)} to check on it.`,
+			{ task: normalizeTask(task, sessionId) },
+		);
+	}
 
 	const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(numericId)], signal);
 	let output = "";
@@ -1357,7 +1391,7 @@ const TOOL_DESCRIPTION =
 	'action="start" submits command only when it is not already being run in the foreground or by another background task; onCompletion defaults to "follow-up" and may be "silent" or "notify". ' +
 	'action="list" shows current-session tasks by default; scope="directory" shows managed tasks in the current directory across sessions, and scope="all" shows all managed tasks. ' +
 	'action="status" with id returns state and recent output. ' +
-	'action="kill" with id terminates a task. action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
+	'action="kill" with id terminates a task. action="restart" with id re-runs a done task in place (same id, log overwritten). action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
 	'Tasks survive /reload but are stopped on deliberate session exit or replacement. ' +
 	"Pueue owns persistence; no Pi task files are created.";
 
@@ -1526,6 +1560,29 @@ export default function (pi: ExtensionAPI) {
 								const result = await stopTask(task.id, state.state, undefined, task.group || groupName);
 								if (result.code !== 0) throw cliError(result, `pueue ${operation}`);
 							},
+							async (task) => {
+								const current = taskState(task);
+								if (current.state !== "done" || isStoppedResult(current.result)) return;
+								const result = await runPueue(["restart", "-i", String(task.id)]);
+								if (result.code !== 0) throw cliError(result, "pueue restart");
+								const host = deliveryHost();
+								host.resetForRestart(sessionId, task.id);
+								const meta = taskMetadata(task);
+								host.noteDispatch(sessionId, task.id, {
+									group: task.group || groupName,
+									onCompletion: meta.onCompletion,
+									command: String(task.command || "").slice(0, 200),
+									queuedAt: Date.now(),
+									chainAfter: meta.chainAfter,
+									chainId: meta.chainId,
+									isTail: meta.isTail,
+									completionInstruction: meta.completionInstruction,
+									...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
+								});
+								void stampDaemonCreatedAt(task.group || groupName, task.id);
+								spawnCompletionWaiter(sessionId, task.id);
+								await refreshFooter();
+							},
 						tui.requestRender.bind(tui),
 						async (successfulOnly: boolean) => {
 								const before = await sessionTasks(sessionId, groupNames);
@@ -1574,7 +1631,7 @@ export default function (pi: ExtensionAPI) {
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
-			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup" } as const),
+			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart" } as const),
 			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
 			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
@@ -1614,7 +1671,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const action = params.action as Action;
 			const sessionId = ctx.sessionManager.getSessionId();
-			if (!["start", "status", "kill", "list", "cleanup"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
+			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
 				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined);
 			} catch (error) {
