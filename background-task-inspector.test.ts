@@ -169,3 +169,25 @@ describe("chain groups", () => {
 		expect(downstreamIds(nodes, 21)).toEqual([]);
 	});
 });
+
+describe("restart modal bulk choice", () => {
+	test("bulk offered only with failed downstream", async () => {
+		// hasFailedDownstream is private; verify via downstreamIds + isFailedTask composition.
+		const { downstreamIds } = await import("./overlay-layout.ts");
+		const { isFailedTask, taskState } = await import("./task-state.ts");
+		const nodes = [
+			{ id: 18, chainAfter: [] },
+			{ id: 19, chainAfter: [18] },
+			{ id: 20, chainAfter: [19] },
+			{ id: 50, chainAfter: [] },
+		];
+		// Red chain: 18 Failed, 19/20 DependencyFailed → all failed per isFailedTask.
+		const failed = (id: number) => ({ status: id === 18 ? { Done: { result: { Failed: 1 } } } : { Done: { result: "DependencyFailed" } } }) as never;
+		expect(isFailedTask(failed(18))).toBe(true);
+		expect(isFailedTask(failed(19))).toBe(true);
+		expect(taskState(failed(18)).result).toBe("failed");
+		expect(taskState(failed(19)).result).toBe("dependencyfailed");
+		expect(downstreamIds(nodes, 18)).toEqual([19]);
+		expect(downstreamIds(nodes, 50)).toEqual([]);
+	});
+});

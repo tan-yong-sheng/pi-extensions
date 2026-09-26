@@ -230,16 +230,28 @@ export class TaskInspector implements Component {
 			return;
 		}
 		// Inline restart confirm takes precedence over stop/clear.
+		// Single `r` entry: the modal offers single vs +downstream when
+		// failed downstream exists. `R` arms bulk directly (unadvertised
+		// shortcut); the modal second key decides: `r` single, `R`/`b`
+		// bulk, `y` keeps the armed mode.
 		if (this.confirmRestartId !== null) {
 			if (matchesKey(data, "escape")) {
 				this.confirmRestartId = null;
 				this.confirmRestartBulk = false;
+				this.bulkOffered = false;
 				this.requestRender();
 				return;
 			}
-			if (data === "r" || data === "R" || data === "y" || data === "Y") {
+			const bulkAvailable = (this.confirmRestartBulk || this.bulkOffered) && !!this.bulkRestartTask;
+			const wantBulkKey = data === "R" || data === "b" || data === "B";
+			if (wantBulkKey && !bulkAvailable) return; // nothing downstream: ignore
+			if (data === "r" || data === "R" || data === "y" || data === "Y" || wantBulkKey) {
 				const id = this.confirmRestartId;
+				const armedBulk = this.confirmRestartBulk;
+				const isY = data === "y" || data === "Y";
 				this.confirmRestartId = null;
+				this.confirmRestartBulk = wantBulkKey ? true : isY ? armedBulk : false;
+				this.bulkOffered = false;
 				void this.restartConfirmed(id);
 				return;
 			}
@@ -521,10 +533,10 @@ export class TaskInspector implements Component {
 			}
 			if (this.confirmRestartId !== null) {
 				const pending = tasks.find((t) => t.id === this.confirmRestartId);
-				if (!pending) { this.confirmRestartId = null; }
+				if (!pending) { this.confirmRestartId = null; this.bulkOffered = false; }
 				else {
 					const st = taskState(pending);
-					if (st.state !== 'done' || isStoppedResult(st.result)) this.confirmRestartId = null;
+					if (st.state !== 'done' || isStoppedResult(st.result)) { this.confirmRestartId = null; this.bulkOffered = false; }
 				}
 			}
 			if (this.expanded && this.selectedTask() && !this.following) {
@@ -627,6 +639,9 @@ export class TaskInspector implements Component {
 	}
 
 	private confirmRestartBulk = false;
+	// True when the armed confirm offers +downstream (failed downstream
+	// exists at arm time). Lets single-`r` entry show the bulk choice.
+	private bulkOffered = false;
 	private armRestartConfirm(bulk = false): void {
 		const task = this.selectedTask();
 		if (!task || this.busy || !this.restartTask) return;
@@ -635,7 +650,27 @@ export class TaskInspector implements Component {
 		if (state.state !== "done" || isStoppedResult(state.result)) return;
 		this.confirmRestartId = task.id;
 		this.confirmRestartBulk = bulk;
+		// Offer bulk only when failed downstream actually exists
+		// (in-memory scan, no daemon call): otherwise the modal stays
+		// single-option, byte-identical to the non-chain case.
+		this.bulkOffered = !bulk && !!this.bulkRestartTask && this.hasFailedDownstream(task.id);
 		this.requestRender();
+	}
+	/** Any done-failed (non-stopped) link downstream of id? */
+	private hasFailedDownstream(id: number): boolean {
+		const nodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
+		const byId = new Map(this.tasks.map((t) => [t.id, t]));
+		const seen = new Set<number>([id]);
+		const queue = downstreamIds(nodes, id);
+		while (queue.length > 0) {
+			const cur = queue.shift()!;
+			if (seen.has(cur)) continue;
+			seen.add(cur);
+			const found = byId.get(cur);
+			if (found && isFailedTask(found)) return true;
+			queue.push(...downstreamIds(nodes, cur));
+		}
+		return false;
 	}
 
 	private async restartConfirmed(taskId: number): Promise<void> {
@@ -656,6 +691,7 @@ export class TaskInspector implements Component {
 			this.detailsScroll = 0;
 			this.confirmRestartId = null;
 			this.confirmRestartBulk = false;
+			this.bulkOffered = false;
 			await this.refresh();
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
@@ -718,7 +754,7 @@ export class TaskInspector implements Component {
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
 		const hintClearable = this.finishedCount(false) > 0;
 		const hintChainWalk = !!hintSel && this.chainPartition().memberIds.has(hintSel.id);
-		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanRestart && hintChainWalk ? " · R bulk" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
 			: `w/s scroll · a/d ${hintChainWalk ? "walk chain" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
@@ -988,12 +1024,13 @@ export class TaskInspector implements Component {
 		} else if (this.confirmRestartId !== null) {
 			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
 			const failed = target ? isFailedTask(target) : true;
-			const bulkCopy = this.confirmRestartBulk ? " + failed downstream (upstream-first)" : "";
+			const offerBulk = (this.confirmRestartBulk || this.bulkOffered) && !!this.bulkRestartTask;
+			const bulkCopy = offerBulk ? " + failed downstream (upstream-first)" : "";
 			lines.push(row(""));
 			lines.push(
 				row(
 					` ${theme.fg("warning", theme.bold(failed ? `Restart #${this.confirmRestartId}${bulkCopy}? ` : `Re-run successful #${this.confirmRestartId}? `))}` +
-						theme.fg("dim", this.confirmRestartBulk ? "r/y = restart + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
+						theme.fg("dim", offerBulk ? "r = single · R/b = + downstream · y = confirm · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
 				),
 			);
 		} else if (this.busy) lines.push(row(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
