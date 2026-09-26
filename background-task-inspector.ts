@@ -533,10 +533,15 @@ export class TaskInspector implements Component {
 			}
 			if (this.confirmRestartId !== null) {
 				const pending = tasks.find((t) => t.id === this.confirmRestartId);
-				if (!pending) { this.confirmRestartId = null; this.bulkOffered = false; }
+				if (!pending) { this.confirmRestartId = null; this.bulkOffered = false; this.confirmRestartBulk = false; }
 				else {
 					const st = taskState(pending);
-					if (st.state !== 'done' || isStoppedResult(st.result)) { this.confirmRestartId = null; this.bulkOffered = false; }
+					if (st.state !== 'done' || isStoppedResult(st.result)) { this.confirmRestartId = null; this.bulkOffered = false; this.confirmRestartBulk = false; }
+					else if (this.bulkOffered) {
+						// Recompute the offer on fresh poll data: downstream
+						// may have healed or failed since arming.
+						this.bulkOffered = this.hasFailedDownstream(pending.id);
+					}
 				}
 			}
 			if (this.expanded && this.selectedTask() && !this.following) {
