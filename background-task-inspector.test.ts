@@ -141,3 +141,31 @@ describe("chain sequence prefix", () => {
 		expect(depths.get(3)).toBe(1);
 	});
 });
+
+describe("chain groups", () => {
+	test("groups cross-type members, root stays with chain", async () => {
+		const { chainDepths, chainGroups, downstreamIds } = await import("./overlay-layout.ts");
+		// Mixed: 18-21 chain (with chainId) + 40 root + 41 subagent tail + 50 solo.
+		const nodes = [
+			{ id: 18, chainAfter: [], chainId: "aaa" },
+			{ id: 19, chainAfter: [18], chainId: "aaa" },
+			{ id: 20, chainAfter: [18], chainId: "aaa" },
+			{ id: 21, chainAfter: [19, 20], chainId: "aaa" },
+			{ id: 40, chainAfter: [] },
+			{ id: 41, chainAfter: [40] },
+			{ id: 50, chainAfter: [] },
+		];
+		const depths = chainDepths(nodes);
+		const { groups, memberIds } = chainGroups(nodes, depths);
+		expect(groups.length).toBe(2);
+		expect(memberIds.has(18)).toBe(true); // root via chainId
+		expect(memberIds.has(40)).toBe(true); // root via ancestor-of-member
+		expect(memberIds.has(50)).toBe(false); // solo stays out
+		const aaa = groups.find((g) => g.shortId === "aaa")!;
+		expect(aaa.memberIds).toEqual([18, 19, 20, 21]); // topo depth-then-id
+		// Downstream scan: 18 → 19,20; 19 → 21.
+		expect(downstreamIds(nodes, 18)).toEqual([19, 20]);
+		expect(downstreamIds(nodes, 19)).toEqual([21]);
+		expect(downstreamIds(nodes, 21)).toEqual([]);
+	});
+});

@@ -112,6 +112,76 @@ export function fitTaskSummary(
 	return `${visibleCommand}${relation}`;
 }
 
+/** Group chain members (plan row 4): `chainId`, else `chainAfter`,
+ * else ancestor-of-member so the root stays with its chain. Returns
+ * groups in first-seen order, members topo (depth-then-id); the depth
+ * map is shared with the row prefix so grouping never disagrees with
+ * the `◦`/`├─`/`└─` render. Pure metadata scan, no daemon call. */
+export type ChainGroup = { key: string; shortId: string; memberIds: number[] };
+export function chainGroups(
+	nodes: Array<ChainNodeInput & { chainId?: string }>,
+	depths: Map<number, number>,
+): { groups: ChainGroup[]; memberIds: Set<number> } {
+	const byId = new Map(nodes.map((n) => [n.id, n]));
+	const memberIds = new Set<number>();
+	const direct = new Set<number>();
+	for (const n of nodes) {
+		if (n.chainId || (n.chainAfter && n.chainAfter.length > 0)) {
+			direct.add(n.id);
+			memberIds.add(n.id);
+		}
+	}
+	// Ancestor roots: any dep of a member that exists locally joins.
+	const queue = [...memberIds];
+	while (queue.length > 0) {
+		const id = queue.shift()!;
+		for (const dep of byId.get(id)?.chainAfter ?? []) {
+			if (!byId.has(dep) || memberIds.has(dep)) continue;
+			memberIds.add(dep);
+			queue.push(dep);
+		}
+	}
+	// Assign: chainId wins, else first-dep root walk, else solo id.
+	const rootOf = (id: string | number, seen = new Set<string | number>()): string => {
+		if (seen.has(id)) return String(id);
+		seen.add(id);
+		const node = byId.get(id as number);
+		if (!node) return String(id);
+		if (node.chainId) return `id:${node.chainId}`;
+		const deps = node.chainAfter ?? [];
+		if (deps.length === 0) return `solo:${id}`;
+		return rootOf(deps[0]!, seen);
+	};
+	const buckets = new Map<string, number[]>();
+	for (const id of memberIds) {
+		const node = byId.get(id)!;
+		const key = node.chainId ? `id:${node.chainId}` : direct.has(id) ? rootOf(id) : rootOf(id);
+		const list = buckets.get(key) ?? [];
+		list.push(id);
+		buckets.set(key, list);
+	}
+	const groups: ChainGroup[] = [...buckets.entries()].map(([key, ids]) => {
+		ids.sort((a, b) => (depths.get(a) ?? 0) - (depths.get(b) ?? 0) || a - b);
+		const first = byId.get(ids[0]!)!;
+		const shortId = (first.chainId ?? buckets.size > 1 ? first.chainId ?? key : key)
+				.replace(/^id:/, "")
+				.replace(/^solo:/, "")
+				.slice(0, 8);
+		return { key, shortId, memberIds: ids };
+	});
+	groups.sort((a, b) => a.memberIds[0]! - b.memberIds[0]!);
+	return { groups, memberIds };
+}
+
+/** Downstream links of one id (reverse `chainAfter` scan, session-local).
+ * Sorted ascending: the smallest is the `→` step target. */
+export function downstreamIds(nodes: ChainNodeInput[], id: number): number[] {
+	return nodes
+		.filter((n) => (n.chainAfter ?? []).includes(id))
+		.map((n) => n.id)
+		.sort((a, b) => a - b);
+}
+
 /** Clip/pad row content while keeping a fixed blank inset before the border. */
 export function padOverlayRow(
 	value: string,

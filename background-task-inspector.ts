@@ -14,7 +14,7 @@ import {
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
 import { POLL_MS } from "./pueue-process.ts";
-import { chainDepths, chainRowPrefix, chainSiblingLast, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
+import { chainDepths, chainGroups, chainRowPrefix, chainSiblingLast, downstreamIds, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
 // U5-removed: hold park gone. Legacy `hold` labels (decode-only, U6)
 // ride the silent path — no predicate, no Hold rows. This alias stays
@@ -252,8 +252,8 @@ export class TaskInspector implements Component {
 			this.requestRender();
 			return;
 			}
-			// `s`/`y` = stop with reply, `x` = silent kill (no reply to agent).
-			if (data === "s" || data === "S" || data === "y" || data === "Y") {
+			// `k`/`y` = stop with reply, `x` = silent kill (no reply to agent).
+			if (data === "k" || data === "K" || data === "y" || data === "Y") {
 				const id = this.confirmStopId;
 				this.confirmStopId = null;
 				void this.killConfirmed(id, false);
@@ -280,12 +280,12 @@ export class TaskInspector implements Component {
 			return;
 		}
 		if (this.expanded) {
-			if (matchesKey(data, "up")) {
+			if (matchesKey(data, "up") || data === "w" || data === "W") {
 				this.detailsScroll = Math.max(0, this.detailsScroll - 1);
 				this.requestRender();
 				return;
 			}
-			if (matchesKey(data, "down")) {
+			if (matchesKey(data, "down") || data === "s" || data === "S") {
 				this.detailsScroll++;
 				this.requestRender();
 				return;
@@ -310,20 +310,22 @@ export class TaskInspector implements Component {
 				this.requestRender();
 				return;
 			}
-			if (matchesKey(data, "left")) {
+			if (matchesKey(data, "left") || data === "a" || data === "A") {
+				if (this.stepChain(-1)) return;
 				this.stepExpanded(-1);
 				return;
 			}
-			if (matchesKey(data, "right")) {
+			if (matchesKey(data, "right") || data === "d" || data === "D") {
+				if (this.stepChain(1)) return;
 				this.stepExpanded(1);
 				return;
 			}
 		} else {
-			if (matchesKey(data, "up")) {
+			if (matchesKey(data, "up") || data === "w" || data === "W") {
 				this.moveSelection(-1);
 				return;
 			}
-			if (matchesKey(data, "down")) {
+			if (matchesKey(data, "down") || data === "s" || data === "S") {
 				this.moveSelection(1);
 				return;
 			}
@@ -340,8 +342,8 @@ export class TaskInspector implements Component {
 			void this.toggleDetails();
 			return;
 		}
-		// `s` arms inline confirm; `k` keeps legacy direct-stop behavior.
-		if (data === "s" || data === "S") {
+		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
+		if (data === "k" || data === "K") {
 			this.confirmClear = null;
 			this.armStopConfirm();
 			return;
@@ -386,13 +388,34 @@ export class TaskInspector implements Component {
 		}
 	}
 
-	// Visual order: Agents group first, then Background tasks (matches render).
-	// Selection is an index into this order, not into the sorted flat list,
-	// so up/down never jumps between groups unexpectedly.
+	// Visual order: Chains first, then Agents, then Background tasks
+	// (matches render). Selection is an index into this order, not into
+	// the sorted flat list, so up/down never jumps unexpectedly.
+	private chainPartition(): { chainIds: number[]; memberIds: Set<number> } {
+		const nodes = this.tasks.map((t) => {
+			const meta = taskMetadata(t);
+			return { id: t.id, chainAfter: meta.chainAfter, chainId: meta.chainId };
+		});
+		const depths = chainDepths(nodes);
+		const { groups, memberIds } = chainGroups(nodes, depths);
+		const chainIds: number[] = [];
+		for (const g of groups) chainIds.push(...g.memberIds);
+		return { chainIds, memberIds };
+	}
 	private orderedTasks(): PueueTask[] {
-		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
-		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
-		return [...localAgents, ...shellTasks];
+		const { chainIds, memberIds } = this.chainPartition();
+		const byId = new Map(this.tasks.map((t) => [t.id, t]));
+		const chained = chainIds.map((id) => byId.get(id)!).filter(Boolean);
+		const rest = this.tasks.filter((t) => !memberIds.has(t.id));
+		const localAgents = rest.filter((t) => !!taskMetadata(t).subagentAgent);
+		const shellTasks = rest.filter((t) => !taskMetadata(t).subagentAgent);
+		return [...chained, ...localAgents, ...shellTasks];
+	}
+	private groupOf(task: PueueTask | undefined): 0 | 1 | 2 {
+		// 0 = chains, 1 = agents, 2 = shell (tab order).
+		if (!task) return 2;
+		if (this.chainPartition().memberIds.has(task.id)) return 0;
+		return taskMetadata(task).subagentAgent ? 1 : 2;
 	}
 
 	private selectedTask(): PueueTask | undefined {
@@ -411,6 +434,34 @@ export class TaskInspector implements Component {
 		this.requestRender();
 	}
 
+	/** Chain walk for expanded Details (`←→`/`a`/`d` on a chain row):
+	 * `→` next downstream (smallest id waiting on me), `←` first upstream
+	 * dep. Returns true when a chain step ran; non-chain rows return false
+	 * so the caller falls back to the visual-order move. */
+	private stepChain(dir: 1 | -1): boolean {
+		const task = this.selectedTask();
+		if (!task) return false;
+		const nodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
+		const { memberIds } = chainGroups(nodes, chainDepths(nodes));
+		if (!memberIds.has(task.id)) return false;
+		let targetId: number | undefined;
+		if (dir === 1) targetId = downstreamIds(nodes, task.id)[0];
+		else targetId = (taskMetadata(task).chainAfter ?? [])[0];
+		if (targetId === undefined) return false;
+		const ordered = this.orderedTasks();
+		const idx = ordered.findIndex((t) => t.id === targetId);
+		if (idx < 0) return false;
+		this.selected = idx;
+		this.confirmStopId = null;
+		this.detailsScroll = 0;
+		this.stopFollow();
+		this.output = "";
+		this.loading = true;
+		this.requestRender();
+		void this.loadLogForSelected();
+		return true;
+	}
+
 	private stepExpanded(delta: number): void {
 		const ordered = this.orderedTasks();
 		if (ordered.length === 0) return;
@@ -424,9 +475,9 @@ export class TaskInspector implements Component {
 		void this.loadLogForSelected();
 	}
 
-	private jumpToGroup(group: 0 | 1): void {
+	private jumpToGroup(group: 0 | 1 | 2): void {
 		const ordered = this.orderedTasks();
-		const idx = ordered.findIndex((t) => (group === 0) === !!taskMetadata(t).subagentAgent);
+		const idx = ordered.findIndex((t) => this.groupOf(t) === group);
 		if (idx < 0) return;
 		this.selected = idx;
 		this.confirmStopId = null;
@@ -440,13 +491,11 @@ export class TaskInspector implements Component {
 	private cycleGroup(dir: 1 | -1): void {
 		const ordered = this.orderedTasks();
 		if (ordered.length === 0) return;
-		const current = this.selectedTask();
-		const currentGroup = current && taskMetadata(current).subagentAgent ? 0 : 1;
-		const hasAgents = ordered.some((t) => !!taskMetadata(t).subagentAgent);
-		const hasShell = ordered.some((t) => !taskMetadata(t).subagentAgent);
-		const order = hasAgents && hasShell ? [0, 1] : hasAgents ? [0] : [1];
-		const pos = order.indexOf(currentGroup as 0 | 1);
-		const next = order[(pos + dir + order.length) % order.length]!;
+		const currentGroup = this.groupOf(this.selectedTask());
+		const groups = [0, 1, 2].filter((g) => ordered.some((t) => this.groupOf(t) === (g as 0 | 1 | 2))) as Array<0 | 1 | 2>;
+		if (groups.length === 0) return;
+		const pos = Math.max(0, groups.indexOf(currentGroup));
+		const next = groups[(pos + dir + groups.length) % groups.length]!;
 		this.jumpToGroup(next);
 	}
 
@@ -668,10 +717,11 @@ export class TaskInspector implements Component {
 		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done" && !isStoppedResult(hintState.result);
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
 		const hintClearable = this.finishedCount(false) > 0;
-		const listHint = `select · Enter details${hintCanStop ? " · s stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const hintChainWalk = !!hintSel && this.chainPartition().memberIds.has(hintSel.id);
+		const listHint = `wasd/↑↓↓←→ select · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
-			? "LIVE watch · Esc stops watch · s stop · f stop watching"
-			: `scroll details · Enter collapse · Esc collapse${hintCanStop ? " · s stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
+			? "LIVE watch · Esc stops watch · k stop · f stop watching"
+			: `w/s scroll · a/d ${hintChainWalk ? "walk chain" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		const lines: string[] = [
 			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
 			row(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
@@ -684,8 +734,18 @@ export class TaskInspector implements Component {
 		} else if (this.tasks.length === 0) {
 			lines.push(row(` ${theme.fg("dim", "No tasks in the current session.")}`));
 		} else {
-			const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
-			const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+			const orderedSelection = this.orderedTasks();
+			const selectedTask = orderedSelection[this.selected];
+			const chainNodesAll = this.tasks.map((t) => {
+				const meta = taskMetadata(t);
+				return { id: t.id, chainAfter: meta.chainAfter, chainId: meta.chainId };
+			});
+			const chainDepthsAll = chainDepths(chainNodesAll);
+			const { groups: chainGroupsAll, memberIds: chainMemberIds } = chainGroups(chainNodesAll, chainDepthsAll);
+			const taskByIdAll = new Map(this.tasks.map((t) => [t.id, t]));
+			const chainLastAll = chainSiblingLast(chainNodesAll);
+			const localAgents = this.tasks.filter((t) => !chainMemberIds.has(t.id) && !!taskMetadata(t).subagentAgent);
+			const shellTasks = this.tasks.filter((t) => !chainMemberIds.has(t.id) && !taskMetadata(t).subagentAgent);
 			const activeCount = this.tasks.filter(isActiveTask).length;
 			const activeAgents = localAgents.filter(isActiveTask).length;
 			const activeShell = shellTasks.filter(isActiveTask).length;
@@ -695,9 +755,8 @@ export class TaskInspector implements Component {
 				lines.push(row(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`));
 				lines.push(row(""));
 			}
-			const orderedSelection = this.orderedTasks();
-			const selectedTask = orderedSelection[this.selected];
-			// Visual-order index range of this group (Agents = head, shell = tail).
+			// Visual-order index range of this group (Chains head, then
+			// agents, then shell).
 			const groupStartIndex = (groupTasks: PueueTask[]): number => {
 				if (groupTasks.length === 0) return 0;
 				const firstId = groupTasks[0]!.id;
@@ -714,12 +773,7 @@ export class TaskInspector implements Component {
 				const inGroup = rel >= 0 && rel < tasks.length;
 				const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, tasks.length - maxRows)) : 0;
 				const visibleTasks = tasks.slice(start, start + maxRows);
-				// Chain-sequence prefix: depth + first-dep glyph over ALL
-				// tasks (stable across windowing, no daemon call).
-				const chainNodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
-				const chainDepthsAll = chainDepths(chainNodes);
-				const chainLastAll = chainSiblingLast(chainNodes);
-				const taskById = new Map(this.tasks.map((t) => [t.id, t]));
+				const taskById = taskByIdAll;
 				for (const task of visibleTasks) {
 					const presentation = statusPresentation(task);
 					const isSelected = selectedTask?.id === task.id;
@@ -750,6 +804,57 @@ export class TaskInspector implements Component {
 			};
 			renderGroup("Agents", localAgents);
 			renderGroup("Background tasks", shellTasks);
+			// Chains section (plan row 4): members moved out of the two
+			// groups above, topo order, subheader only when >1 chain.
+			// Rendered FIRST visually — splice after the fact so the
+			// existing group code stays untouched.
+			if (chainGroupsAll.length > 0) {
+				const chainLines: string[] = [];
+				const maxRows = 10;
+				chainLines.push(row(` ${theme.fg("accent", theme.bold(`Chains (${chainGroupsAll.reduce((n, g) => n + g.memberIds.length, 0)})`))}`));
+				for (const group of chainGroupsAll) {
+					if (chainGroupsAll.length > 1) {
+						chainLines.push(row(`  ${theme.fg("dim", `chain ${group.shortId} · ${group.memberIds.length} links`)}`));
+					}
+					const members = group.memberIds.map((id) => taskByIdAll.get(id)!).filter(Boolean);
+					const base = orderedSelection.findIndex((t) => t.id === members[0]?.id);
+					const rel = selectedTask ? this.selected - Math.max(0, base) : -1;
+					const inGroup = rel >= 0 && rel < members.length;
+					const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, members.length - maxRows)) : 0;
+					const visible = members.slice(start, start + maxRows);
+					for (const task of visible) {
+						const presentation = statusPresentation(task);
+						const isSelected = selectedTask?.id === task.id;
+						const pointer = isSelected ? theme.fg("accent", "❯") : " ";
+						const id = `#${task.id}`.padEnd(5);
+						const state = theme.fg(presentation.color, statusText(task).padEnd(13));
+						const time = timeText(task).padEnd(9);
+						const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
+						const avail = Math.max(0, contentWidth - prefixVisible - 1);
+						const rawCmd = commandFor(task);
+						const deps = taskMetadata(task).chainAfter ?? [];
+						let cmd: string;
+						if (deps.length === 0) {
+							cmd = fitTaskSummary(rawCmd, undefined, avail, metrics);
+						} else {
+							const depTask = taskByIdAll.get(deps[0]!);
+							const depState = depTask ? taskState(depTask) : undefined;
+							const depGlyph = !depState ? "?" : depState.state !== "done" ? (depState.state === "running" ? "\u25cf" : "\u25f7") : depState.result === "success" ? "\u2713" : isStoppedResult(depState.result) ? "\u25a0" : "\u2717";
+							const prefix = chainRowPrefix({ chainAfter: deps, depth: chainDepthsAll.get(task.id) ?? 1, depGlyph, isLast: chainLastAll.get(task.id) ?? true });
+							cmd = fitChainRow(rawCmd, prefix, avail, metrics);
+						}
+						chainLines.push(row(` ${pointer} ${id} ${state} ${time} ${cmd}`));
+					}
+					if (members.length > maxRows) {
+						chainLines.push(row(`   ${theme.fg("dim", `${start + 1}-${Math.min(start + maxRows, members.length)} of ${members.length}`)}`));
+					}
+				}
+				chainLines.push(row(""));
+				// Splice chains before the first group header line.
+				const firstGroupIdx = lines.findIndex((l) => l.includes("Agents (") || l.includes("Background tasks ("));
+				if (firstGroupIdx >= 0) lines.splice(firstGroupIdx, 0, ...chainLines);
+				else lines.push(...chainLines);
+			}
 			// Trim trailing blank row if present
 			if (lines.length > 0 && lines[lines.length - 1] === row("")) lines.pop();
 		}
@@ -790,6 +895,22 @@ export class TaskInspector implements Component {
 					return `#${depId} (${icon})`;
 				});
 				addWrappedField("Waits on     ", parts.join(", "));
+			}
+			// Downstream (plan row 4): who waits on ME — reverse
+			// `chainAfter` scan, session-local, no daemon call.
+			{
+				const downNodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
+				const down = downstreamIds(downNodes, task.id);
+				if (down.length > 0) {
+					const parts = down.map((downId) => {
+						const dep = this.tasks.find((t) => t.id === downId);
+						if (!dep) return `#${downId} (unknown)`;
+						const st = taskState(dep);
+						const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
+						return `#${downId} (${icon})`;
+					});
+					addWrappedField("Needed by    ", parts.join(", "));
+				}
 			}
 			// Scoped "Chain inputs" row (plan Next §5): upstream context, not
 			// ids — only for chain members (chainAfter/chainId present), so
@@ -861,7 +982,7 @@ export class TaskInspector implements Component {
 			lines.push(
 				row(
 					` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
-						theme.fg("dim", "s/y = stop · x = silent kill · esc = cancel"),
+						theme.fg("dim", "k/y = stop · x = silent kill · esc = cancel"),
 				),
 			);
 		} else if (this.confirmRestartId !== null) {
