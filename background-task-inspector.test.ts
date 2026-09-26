@@ -92,3 +92,52 @@ describe("chain inputs summary", () => {
 		expect(silent.onCompletion === "silent" && !silent.chainId).toBe(true);
 	});
 });
+
+describe("chain sequence prefix", () => {
+	test("depth, sibling branch, and row prefix shape", async () => {
+		const { chainDepths, chainSiblingLast, chainRowPrefix, fitChainRow } = await import("./overlay-layout.ts");
+		const metrics = {
+			visibleWidth: (value: string) => value.length,
+			truncate: (value: string, width: number, ellipsis: string) => {
+				if (width <= 0) return "";
+				if (value.length <= width) return value;
+				return ellipsis ? `${value.slice(0, Math.max(0, width - ellipsis.length))}${ellipsis}` : value.slice(0, width);
+			},
+		};
+		// Diamond 18 → 19,20 → 21: depths + sibling branches + fan-in.
+		const nodes = [
+			{ id: 18, chainAfter: [] },
+			{ id: 19, chainAfter: [18] },
+			{ id: 20, chainAfter: [18] },
+			{ id: 21, chainAfter: [19, 20] },
+		];
+		const depths = chainDepths(nodes);
+		expect(depths.get(18)).toBe(0);
+		expect(depths.get(19)).toBe(1);
+		expect(depths.get(20)).toBe(1);
+		expect(depths.get(21)).toBe(2);
+		const last = chainSiblingLast(nodes);
+		expect(last.get(19)).toBe(false);
+		expect(last.get(20)).toBe(true);
+		expect(last.get(21)).toBe(true);
+		const prefix = chainRowPrefix({ chainAfter: [19, 20], depth: 2, depGlyph: "✓", isLast: true });
+		expect(prefix).toBe("  └─✓ #19+1 ");
+		// Root renders ◦; prefix never clips (command truncates first).
+		expect(chainRowPrefix({ chainAfter: [], depth: 0, depGlyph: "?", isLast: true })).toBe("◦ ");
+		const row = fitChainRow("a-very-long-command-that-does-not-fit", "  └─✓ #19+1 ", 24, metrics);
+		expect(row.startsWith("  └─✓ #19+1 ")).toBe(true);
+		expect(row.length).toBeLessThanOrEqual(24);
+	});
+
+	test("cycles break at root level, unknown deps count as root", async () => {
+		const { chainDepths } = await import("./overlay-layout.ts");
+		const depths = chainDepths([
+			{ id: 1, chainAfter: [2] },
+			{ id: 2, chainAfter: [1] },
+			{ id: 3, chainAfter: [99] },
+		]);
+		expect(depths.get(1)).toBeLessThanOrEqual(3);
+		expect(depths.get(2)).toBeLessThanOrEqual(3);
+		expect(depths.get(3)).toBe(1);
+	});
+});

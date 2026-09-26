@@ -14,7 +14,7 @@ import {
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
 import { POLL_MS } from "./pueue-process.ts";
-import { fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
+import { chainDepths, chainRowPrefix, chainSiblingLast, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
 // U5-removed: hold park gone. Legacy `hold` labels (decode-only, U6)
 // ride the silent path — no predicate, no Hold rows. This alias stays
@@ -714,6 +714,12 @@ export class TaskInspector implements Component {
 				const inGroup = rel >= 0 && rel < tasks.length;
 				const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, tasks.length - maxRows)) : 0;
 				const visibleTasks = tasks.slice(start, start + maxRows);
+				// Chain-sequence prefix: depth + first-dep glyph over ALL
+				// tasks (stable across windowing, no daemon call).
+				const chainNodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
+				const chainDepthsAll = chainDepths(chainNodes);
+				const chainLastAll = chainSiblingLast(chainNodes);
+				const taskById = new Map(this.tasks.map((t) => [t.id, t]));
 				for (const task of visibleTasks) {
 					const presentation = statusPresentation(task);
 					const isSelected = selectedTask?.id === task.id;
@@ -724,7 +730,17 @@ export class TaskInspector implements Component {
 					const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
 					const avail = Math.max(0, contentWidth - prefixVisible - 1);
 					const rawCmd = commandFor(task);
-					const cmd = fitTaskSummary(rawCmd, taskMetadata(task).chainAfter, avail, metrics);
+					const deps = taskMetadata(task).chainAfter ?? [];
+					let cmd: string;
+					if (deps.length === 0) {
+						cmd = fitTaskSummary(rawCmd, undefined, avail, metrics);
+					} else {
+						const depTask = taskById.get(deps[0]!);
+						const depState = depTask ? taskState(depTask) : undefined;
+						const depGlyph = !depState ? "?" : depState.state !== "done" ? (depState.state === "running" ? "\u25cf" : "\u25f7") : depState.result === "success" ? "\u2713" : isStoppedResult(depState.result) ? "\u25a0" : "\u2717";
+						const prefix = chainRowPrefix({ chainAfter: deps, depth: chainDepthsAll.get(task.id) ?? 1, depGlyph, isLast: chainLastAll.get(task.id) ?? true });
+						cmd = fitChainRow(rawCmd, prefix, avail, metrics);
+					}
 					lines.push(row(` ${pointer} ${id} ${state} ${time} ${cmd}`));
 				}
 				if (tasks.length > maxRows) {
