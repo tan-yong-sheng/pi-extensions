@@ -69,6 +69,7 @@ import {
 	scopedTasks,
 	stallSummary,
 	taskId,
+	taskSessionIdOf,
 	taskState,
 	type PueueTask,
 	type Scope,
@@ -170,6 +171,7 @@ import {
 import {
 	buildGraph,
 	collectAncestors,
+	collectDescendants,
 	graphMaxLines,
 	graphMaxTasks,
 } from "./chain-graph.ts";
@@ -973,6 +975,75 @@ function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[
 		{ deliverAs: "followUp", triggerTurn: true },
 	);
 }
+/**
+ * Bulk chain restart (#R, stateless A): restart the root + its failed
+ * downstream closure in topo upstream-first order (a reversed restart
+ * re-queues behind `--after` and dies `FailedDependency` — probe 19).
+ * Each id reuses the single-restart path (label-preserving `-i`,
+ * resetForRestart + noteDispatch + stampDaemonCreatedAt + waiter).
+ * Closure resolve is best-effort: only `done` failed/FailedDependency
+ * links already in the session snapshot; active/success/stopped links
+ * are skipped (active rejected, success fresh, stopped not restartable).
+ * One `statusSnapshot` after the loop batches `daemonCreatedAt` (closes
+ * the checkVanish N-window without N round-trips). Reload mid-loop is
+ * crash-consistent: re-invoke re-derives the remainder (~0 LoC resume).
+ */
+async function restartClosure(
+	tasks: PueueTask[],
+	sessionId: string | undefined,
+	groupName: string,
+	rootId: number,
+	signal: AbortSignal | undefined,
+): Promise<number[]> {
+	const byId = new Map(tasks.map((task) => [task.id, task]));
+	const readers = {
+		scanSession: () => tasks.map((task) => task.id),
+		readDeps: (id: number) => {
+			const found = byId.get(id);
+			if (!found) return undefined;
+			if (!sessionId || taskSessionIdOf(found) !== sessionId) return undefined;
+			return taskMetadata(found).chainAfter;
+		},
+	};
+	const { ordered } = collectDescendants(rootId, readers, graphMaxTasks());
+	const host = deliveryHost();
+	const restarted: number[] = [];
+	for (const id of [rootId, ...ordered]) {
+		const found = byId.get(id);
+		if (!found) continue;
+		if (!sessionId || taskSessionIdOf(found) !== sessionId) continue;
+		const current = taskState(found);
+		if (current.state !== "done" || isStoppedResult(current.result)) continue;
+		// Only failed links re-run: success downstream stays valid until
+		// the human asks (re-run-success is single `restart`, never bulk).
+		// FailedDependency is a real member of the failed closure — pueue
+		// maps it to `Failed(_)`, so isFailedTask already covers it.
+		if (id !== rootId && !isFailedTask(found)) continue;
+		const restart = await runPueue(["restart", "-i", String(id)], signal);
+		if (restart.code !== 0) throw cliError(restart, "pueue restart");
+		host.resetForRestart(sessionId ?? "", id);
+		const meta = taskMetadata(found);
+		host.noteDispatch(sessionId, id, {
+			group: found.group || groupName,
+			onCompletion: meta.onCompletion,
+			command: String(found.command || "").slice(0, 200),
+			queuedAt: Date.now(),
+			chainAfter: meta.chainAfter,
+			chainId: meta.chainId,
+			isTail: meta.isTail,
+			completionInstruction: meta.completionInstruction,
+			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
+		});
+		spawnCompletionWaiter(sessionId, id);
+		restarted.push(id);
+	}
+	// One batched createdAt stamp for the whole closure (single `1×
+	// statusSnapshot` re-read inside stampDaemonCreatedAt covers N ids).
+	// Best-effort: a stamp miss only risks a vanish note, never a lost wake.
+	for (const id of restarted) void stampDaemonCreatedAt(groupName, id);
+	return restarted;
+}
+
 // ChainGraph readers (Step 2, R2Q3 verdict): three injected callbacks.
 // Labels supply edges + notes (daemon truth), blobs supply stamped output
 // (Delivery owns capture), snapshots supply live task truth. Wired here,
@@ -1155,6 +1226,7 @@ async function handleAction(
 	signal: AbortSignal | undefined,
 	priority: number | undefined,
 	delay: string | undefined,
+	bulk: boolean | undefined,
 ): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
@@ -1340,24 +1412,9 @@ async function handleAction(
 		if (isStoppedResult(current.result)) {
 			return resultText(`pueue:${numericId} was ${current.result} \u2014 not restartable.`, { task: normalizeTask(task, sessionId) });
 		}
-		const restart = await runPueue(["restart", "-i", String(numericId)], signal);
-		if (restart.code !== 0) throw cliError(restart, "pueue restart");
-		const host = deliveryHost();
-		host.resetForRestart(sessionId ?? "", numericId);
-		const meta = taskMetadata(task);
-		host.noteDispatch(sessionId, numericId, {
-			group: task.group || groupName,
-			onCompletion: meta.onCompletion,
-			command: String(task.command || "").slice(0, 200),
-			queuedAt: Date.now(),
-			chainAfter: meta.chainAfter,
-			chainId: meta.chainId,
-			isTail: meta.isTail,
-			completionInstruction: meta.completionInstruction,
-			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
-		});
-		void stampDaemonCreatedAt(task.group || groupName, numericId);
-		spawnCompletionWaiter(sessionId, numericId);
+		const restartedIds = bulk
+			? await restartClosure(tasks, sessionId, groupName, numericId, signal)
+			: await restartClosure(tasks.filter((item) => item.id === numericId), sessionId, groupName, numericId, signal);
 		await refreshFooter();
 		void catchUpTransitions(sessionId);
 		// Structured payload must reflect the post-restart state: the `task`
@@ -1365,8 +1422,11 @@ async function handleAction(
 		// normalize that — otherwise callers see done while text says queued.
 		const after = await statusSnapshot(signal, task.group || groupName);
 		const restarted = Object.values(after.tasks || {}).find((item) => item.id === numericId) || task;
+		const bulkNote = restartedIds.length > 1
+			? ` + downstream ${restartedIds.slice(1).map(displayId).join(", ")} (upstream-first)`
+			: "";
 		return resultText(
-			`Restarted background task ${displayId(numericId)} [queued] (in-place, group: ${task.group || groupName}). Previous log overwritten. Use bg_task action=status id=${displayId(numericId)} to check on it.`,
+			`Restarted background task ${displayId(numericId)} [queued] (in-place, group: ${task.group || groupName})${bulkNote}. Previous log overwritten. Use bg_task action=status id=${displayId(numericId)} to check on it.`,
 			{ task: normalizeTask(restarted, sessionId) },
 		);
 	}
@@ -1588,6 +1648,14 @@ export default function (pi: ExtensionAPI) {
 								spawnCompletionWaiter(sessionId, task.id);
 								await refreshFooter();
 							},
+							// Bulk `R`: forward closure restart (upstream-first) for
+							// the diamond case. Single `r` stays the default path.
+							async (task) => {
+								const live = await sessionTasks(sessionId, groupNames);
+								const restarted = await restartClosure(live, sessionId, groupName, task.id, undefined);
+								await refreshFooter();
+								return restarted;
+							},
 						tui.requestRender.bind(tui),
 						async (successfulOnly: boolean) => {
 								const before = await sessionTasks(sessionId, groupNames);
@@ -1637,6 +1705,7 @@ export default function (pi: ExtensionAPI) {
 		executionMode: "sequential",
 		parameters: Type.Object({
 			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart" } as const),
+			bulk: Type.Optional(Type.Boolean({ description: "Bulk restart: with action=restart on a failed chain root, also restart the failed downstream closure upstream-first (default false: root only)." })),
 			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
 			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
@@ -1678,7 +1747,7 @@ export default function (pi: ExtensionAPI) {
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
-				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined);
+				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined, params.bulk === true);
 			} catch (error) {
 				return errorResult(error);
 			}

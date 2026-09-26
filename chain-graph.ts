@@ -141,6 +141,42 @@ export type AncestorWalk = { ordered: number[]; truncated: boolean };
 // to *rendering*, not to the walk — a dead link's own ancestors may still
 // hold live results worth inheriting. (chainId affects render inclusion in
 // linkFromTask/linkFromPending, not the walk — the walk follows edges.)
+export function collectDescendants(
+	rootId: number,
+	readers: DescendantReaders,
+	maxTasks: number = graphMaxTasks(),
+): AncestorWalk {
+	// Forward mirror of collectAncestors: scan the session snapshot for
+	// tasks whose chainAfter contains a known member, BFS outward from
+	// the root, topo order (upstream before downstream), each id once.
+	// Daemon labels are truth (scan first); pending blobs cover
+	// daemon-cleaned links the same way ancestors do.
+	const seen = new Set<number>([rootId]);
+	const ordered: number[] = [];
+	const frontier = [rootId];
+	let capped = false;
+	while (frontier.length > 0 && !capped) {
+		const current = frontier.shift()!;
+		for (const id of readers.scanSession()) {
+			if (seen.has(id)) continue;
+			const deps = readers.readDeps(id);
+			if (!deps || !deps.includes(current)) continue;
+			seen.add(id);
+			if (ordered.length >= maxTasks) { capped = true; break; }
+			ordered.push(id);
+			frontier.push(id);
+		}
+	}
+	// Truncated when the cap cut output (not when the walk merely
+	// drained: seen-aware, same contract as collectAncestors).
+	return { ordered, truncated: capped };
+}
+
+export type DescendantReaders = {
+	scanSession: () => number[];
+	readDeps: (numericId: number) => number[] | undefined;
+};
+
 export function collectAncestors(
 	tail: PueueTask,
 	readers: GraphReaders,
