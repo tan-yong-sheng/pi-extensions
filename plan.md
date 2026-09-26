@@ -94,7 +94,7 @@
 
 ## Next (chain context inheritance + orphan-adoption — DONE; agent catalog Phase 2 is the current build target)
 
-> Status 2026-09-26: MVP chain items §1, §2, §4 all SHIPPED and LIVE-VERIFIED. §3 (Lavish HTML refresh) is optional and not yet done. §5 (chain inputs overlay) code is shipped; human-eye verification pending (V2 in Open verifications). §6 (--delay passthrough) APPROVED 2026-09-26, Approach B — wired. `--priority` SHIPPED 2026-09-26 (both dispatch paths via `task-label.ts`). Current build target: agent catalog Phase 2 below.
+> Status 2026-09-26: MVP chain items §1, §2, §4 all SHIPPED and LIVE-VERIFIED. §3 (Lavish HTML refresh) is optional and not yet done. §5 (chain inputs overlay) code is shipped; human-eye verification pending (V2 in Open verifications). §6 (--delay passthrough) SHIPPED 2026-09-26, Approach B — `task-label.ts`/`delivery.ts:PendingEntry.delay`/`index.ts`/`subagent.ts` + tests, live `Stashed{enqueue_at}`. `--priority` SHIPPED 2026-09-26 (both dispatch paths via `task-label.ts`). Current build target: agent catalog Phase 2 below.
 
 1. **Hold chain context inheritance — PATCHED, needs `/reload` + chain test**
    (`index.ts`, `task-state.ts` + `task-label.ts` readers, `subagent.ts`): tail notification carries
@@ -266,12 +266,12 @@
    - CODERABBIT FIXES 2026-09-25: same shaping as Next §1 (trim-safe
      first-line, `pending` default, non-terminal honest) — the overlay
      row shares the contract, not the code path.
-6. **One-shot `--delay` passthrough — APPROVED 2026-09-26, Approach B**
+6. **One-shot `--delay` passthrough — SHIPPED 2026-09-26, Approach B**
    - Background-management feature, both dispatch paths: optional `delay` param on both schemas (`bg_task start`, `subagent` background dispatch), shared via `task-label.ts` (`parseDelay`/`delayArgs`, same pattern as `parsePriority`/`priorityArgs` — one parser, both `addArgs` builders import it).
      `addArgs` gets `--delay <expr>` passthrough; non-delayed tasks keep
      existing unconditional waiter; delayed tasks skip waiter and rely on
-     `agent_settled` flush (same mechanism as reload-orphan adoption, Next §2).
-   - Cost: ~15 LoC. No new persistence, no new daemon state.
+     `agent_settled` flush (same mechanism as reload-orphan adoption, Next §2). Wired `index.ts:parseDelay→delayArgs→addArgs` + `noteDispatch {delay}` + `if (delayExpr===undefined) spawnCompletionWaiter` (skip `wait -q rc=124`); `subagent.ts` same; `delivery.ts:PendingEntry.delay` + `reconcile() stillDelayed = state==stashed && delay` skip waiter — `delayed-still-stashed` test `delivery.test.ts:104`; `task-label.test.ts:121` `parseDelay`/`delayArgs`.
+   - Cost: ~15 LoC. No new persistence, no new daemon state. Live `pueue 4.0.4`: `--delay "10s" → {'Stashed':{enqueue_at:...}}` timed; `--stashed --delay` together `exit 0` same `Stashed{enqueue_at}` — not contradictory, `delay` stamps `enqueue_at` (`2026-09-26` probes `pueue add --stashed --delay`).
    - `--stashed`/`enqueue` NOT included (deferred separately, see Deferred section).
    - **State machine / slot accounting** (verified via `pueue status` + `task-state.ts`):
      - Dispatched → **Stashed** (not counted against 16-parallel slots; `queued` counter in footer includes stashed but running cap does not).
@@ -280,12 +280,9 @@
      - This means the idle-flush path only needs to detect terminal transitions
        for delayed tasks — no special slot bookkeeping. The existing stall-detection
        logic already treats `stashed` as queued, so no changes needed there.
-   - Implementation sketch: on dispatch, if `delay` present → add `--delay` to
-     `pueue add` args, skip `pueue wait -q`; register task in a delayed-set so
-     the idle flush picks it up when it transitions to terminal. Flush path
-     checks for Stashed→non-Stashed transitions and delivers as usual.
-   - Live-verify: `bg_task start --delay 5s "echo DELAY_OK"` → output arrives
-     within ~5s of scheduled enqueue time, no early/late duplicate.
+   - Implementation: on dispatch, if `delay` present → add `--delay` to
+     `pueue add` args, skip `pueue wait -q`; `agent_settled`/`poll` flush delivers at terminal. No `delayed-set` — `PendingEntry.delay` is the marker.
+   - Live-verify: `bg_task start --delay 5s "echo DELAY_OK"` → `Stashed{enqueue_at:+5s}` → `Queued` → `Success` within ~5s + poll, no early/late duplicate (Approach B).
 
 ## Known issues
 
@@ -372,6 +369,7 @@ Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep
 
 - `--after` / `--group` / `--working-directory` / `--label` / `--print-task-id` ✓
 - `--priority` ✓ (`parsePriority`/`priorityArgs` in `task-label.ts`, both dispatch paths: `bg_task start` + `subagent` background dispatch)
+- `--delay` ✓ (`parseDelay`/`delayArgs` in `task-label.ts`, both dispatch paths: `bg_task start` + `subagent` background dispatch; `Stashed{enqueue_at}` timed, Approach B skip `wait -q rc=124` → `agent_settled` flush — SHIPPED 2026-09-26)
 - `pueue wait -q <id>` waiter path ✓
 - `pueue clean` (successful-only + full) ✓
 - `pueue kill` ✓
@@ -418,36 +416,41 @@ Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep
 ### Research backlog — need further research (added 2026-09-26, after Pueue feature coverage v4.0.4)
 
 > Gate: only `Importance >=Med` + `Complexity <=Med` + no new persistence/state machine. Each row is a hypothesis with an evidence bar to promote → `Next` or demote → `Explicitly not next`. Prevents the `pueue:119` spam lesson: research before timers/polling. Promotion rule: one concrete live probe + code sketch in this table before any LoC.
+>
+> Stalled/Queued note (2026-09-26 live `pueue 4.0.4` probes): `--priority`/`edit`/`switch` are `Queued`-only scheduling. With `PARALLEL=16` (`task-state.ts:14`) `Queued` only when `running>=16` or `chain:after:`/`delay` gate (window ~`POLL_MS 3s`). Live: `--stashed` → `{'Stashed':{enqueue_at:None}}` indefinite; `--delay "10s"` → `{'Stashed':{enqueue_at:...}}` timed (`Stashed→Queued→Running→Done`); `--stashed --delay` together `exit 0` → `Stashed{enqueue_at:...}` — not contradictory, `delay` just stamps `enqueue_at`. `edit: Only stashed or queued` + `$EDITOR` temp-file only, no `--command` (`edit --help`); `switch: Only works on queued and stashed` (`switch --help`); `--priority`: `higher number, faster it will be processed` (`add --help`), `Prio` column stored at `add` even if `Stashed`, dequeues only when `Queued` contends. `prio-test --parallel 2` proved `Queued 1 LOW` vs `99 HI`; `prio-sched --parallel 1` proved `HI 99` jumped ahead of earlier `sleep pri 0`. At 16, LLM burst rarely exceeds cap → 0 `Queued` → all three near-noop without `add --stashed` window.
+>
+> Stash-running probe (2026-09-26 `edit-probe --parallel 1` live): `add 'sleep 60' → 18 Running; pueue stash 18 → The command failed for tasks: 18` (stays `Running` — `stash [TASK_IDS]...` only stashes `Queued`, `Running` rejected); `EDITOR=cat pueue edit 18 Running` → `You can only edit a queued/stashed task`; `pueue pause 18 → Paused` then `EDITOR=cat pueue edit 18` → same `You can only edit a queued/stashed task` — `Paused` also rejected. So a running task **cannot** be converted to `Stashed` to edit it; LLM fix for running typo is `kill` + `add` / `restart -i` (`single r` Already covered), not `stash→edit`. This is why `edit`/`switch` need the task to *start* stashed — no retroactive hold.
+>
+> Verdict on `--priority` (already SHIPPED `task-label.ts:parsePriority`/`priorityArgs 0-100` per `Pueue feature coverage Already covered`): **retain — do not remove**. `~5 LoC` wire, zero runtime cost when `Queued==0` (stored `Prio` column, dequeues only on contention), no new persistence/state machine, no `withGroupMutationLock`/`GC` debt. `switch`/`edit` would be the `priority`-free reorder alternative — parked there already. Removing `priority` churns `bg_task` schema for zero gain and would re-add `Queued` reordering later anyway. Keep idle until `Queued` contention proves it (stay `Already covered`, not a `Next` build).
 
 | Candidate (from audit #) | pueue CLI | Why research-worthy | Validation before build |
 |---|---|---|---|
-| `edit` #18 — `skip→research` | `pueue edit <ids>` | High / Low — only gap for fixing typo without losing `after:` graph (`remove+add` forks `chainId`). | Verify `edit` works on `queued`/`stashed` without waiter race + label preserved; wire `bg_task action=edit` thin. |
-| `switch` #19 — `skip→research` | `pueue switch <id1> <id2>` | Med / Low — reorder `queued` without `priority` churn; complements 16-slot queue. | Confirm `Queued`/`Stashed` only; no `running` effect. |
+| `edit` #18 — `skip→research` (parked — gate on `stashed`) | `pueue edit <ids>` | High→Low at `PARALLEL=16` — `Queued` only when `running>=16` or `chain:after:`/`delay` gate (window ~seconds). `edit: Only stashed or queued` + `$EDITOR` temp-file only, no `--command` CLI, `Running`/`Paused` rejected (`edit --help`); `pueue stash <Running>` → `The command failed for tasks: 18` (live `edit-probe`). `remove+add` already preserves `chainId`/`chain:after` stateless, `Running` fix is `kill`/`restart -i`. | Live `edit-probe`: prove `Running`/`Paused` rejected (`You can only edit a queued/stashed task`), no CLI flag (`EDITOR=sed` hack), label preserved — **gate on shipping `add --stashed`/`enqueue` first**; without `Stashed` start-window near-zero ROI at 16 and `Running` cannot be retro-stashed. |
+| `switch` #19 — `skip→research` (parked — gate on `stashed`) | `pueue switch <id1> <id2>` | Med→Low at `PARALLEL=16` — `Only works on queued and stashed commands` (`switch --help`); `Queued` only when `running>=16` or gate (`chain:after:`/`delay`), depth typically 0-2 at 16 so nothing to reorder vs shipped `priority`/`task-label.ts:parsePriority 0-100`. `Running` cannot be stashed either (`pueue stash <Running>` fails). | Live `edit-probe`: prove `Queued`/`Stashed` only, no `Running`/`Paused` effect — **gate on `Stashed`/proven `Queued` backlog**; otherwise churn for zero backlog. |
 | `env` #20 — `skip→research` | `pueue env set/unset` | Med / Low — injects secrets without leaking into `command`/`label`; pairs with `varlock`. | Test env survives `restart -i` + `chain:` walk; no log leak. |
 | `follow` #14 — `defer→research` | `pueue follow -l` | Med / Low — `tail -f` for `dev-server`/`gh pr checks` >15 lines/s (`log --lines 15` poll insufficient). | `spawn` + `AbortSignal`, `running`-only. Distinct from `send`. |
 | `send` stall-probe #15 | `pueue send <id> \n` + `log` delta | Low-Med / Low — passive stall today only flags `queued >15m` at `start` time, misses `running`-stuck `apt`/`sudo`. | Prove `send \n` to non-interactive `bash` is noop; `log` before/after delta distinguishes. |
 | `bulk chain restart` #R — `collectDescendants` | `pueue restart -i` × N (topo) | Med / Low-Med — `single r` + hint exists; `R` bulk saves N round-trips on diamond `A→B,C→D` (`A Failed` → 3× `FailedDependency`). | Prove `100% stateless` loop: `1× status --json` → `collectDescendants` scan `chainAfter∋id` (mirror of `collectAncestors`) → Kahn topo `upstream-first` (else B `Queued(--after)` → instant `FailedDependency`) → `N× restart -i` + `resetForRestart` + `1× stampDaemonCreatedAt` batch; probes: diamond, `B before A` fails, `/reload at k=2/4 → retry`. |
 
-Keep parked: `stash`/`enqueue --delay` (manual `pueue enqueue` suffices), `pause`/`start` (parallel queue throttles), `status` query DSL (client filter suffices), `parallel`/`group` manual, `reset`/`shutdown` (destructive per Boundaries). |`
+Keep parked: `stash`/`enqueue --delay` (manual `pueue enqueue` suffices — live: `Running`/`Paused` cannot be retro-stashed, `Queued 19 → Stashed` ok but `Running 18 → stash` fails), `pause`/`start` (parallel queue throttles), `status` query DSL (client filter suffices), `parallel`/`group` manual, `reset`/`shutdown` (destructive per Boundaries). `priority` stays `Already covered` (retain, idle). No `bg_task --stashed` until a concrete draft-queue (`prepare 5 → review → edit/switch → enqueue`) demand appears — at `PARALLEL=16` LLM wants `Running` now, not hold. |`
 
-## Next (background-management only, 2026-09-26): edit → switch/follow → bulk (subagent Phase 2 parked)
+## Next (background-management only, 2026-09-26): follow → bulk → edit/switch (parked, gate on stashed) (subagent Phase 2 parked)
 
 > Decision 2026-09-26: background-management ROI — ignore subagent. `single r` + hint (`Dependents still failed: pueue:43 — restart downstream topo`) closes 80% of chain UX. Bulk saves N round-trips only on diamond `A→B,C→D` (`A Failed` → 3× `FailedDependency`) — rare, and `Deferred cascade` gate `R must never auto-cascade without explicit user confirm` + hazards `partial store.save / N*daemonCreatedAt N× / N*log` aren’t proven yet (`single r` just shipped, no live diamond data). `100% stateless A` resume is already `R` again (`k` done, `N-k` stays `Failed` → re-invoke `R` re-derives `~0 LoC`).
 
-| Rank | Candidate | Why before bulk | Effort |
+| Rank | Candidate | Why | Effort |
 |---|---|---|---|
-| 1 — do Next | `edit` #18 `pueue edit` | High / Low — only fix for typo without `remove+add` forking `chainId`/`chain:after` graph. Daily LLM retry pain. `queued`/`stashed` only, label preserved, no waiter race. Single `bg_task action=edit` thin. | ~10 LoC |
-| 2 | `switch` #19 `pueue switch` | Med / Low — reorder `queued` without `priority` churn, complements 16-slot queue. Same guard as `edit`. | ~10 LoC |
-| 3 | `follow` #14 `pueue follow -l` | Med / Low — `tail -f` for `dev-server`/`gh pr checks` >15 lines/s (`log --lines 15` poll insufficient). `running`-only `spawn`+`AbortSignal`, distinct from `send`. | ~20 LoC |
-| 4 — after 1-3 + probes | `bulk chain restart` #R `collectDescendants` | Med / Low-Med — `scan status --json where chainAfter∋id → BFS topo max 10 → Kahn upstream-first (else B Queued(--after) → instant FailedDependency) → N× restart -i + resetForRestart → 1× stampDaemonCreatedAt` batch (ship A, `Research backlog` #R). Gate: diamond probe + `B before A → FailedDependency` + `/reload at k=2/4 → retry`. | ~40 LoC |
-| park | `env` #20, `send` stall-probe #15 | `env` pairs with `varlock` but `command` already carries env at `add`; `send` needs `prove \n noop` research. | — |
+| 1 — do Next | `follow` #14 `pueue follow -l` | Med / Low — `tail -f` for `running` `dev-server`/`gh pr checks` >15 lines/s (`log --lines 15` poll insufficient). `running`-only `spawn`+`AbortSignal`, distinct from `send`. Only candidate not gated by `Queued`/`Stashed` — fires at `PARALLEL=16` where queue is 0. | ~20 LoC |
+| 2 | `bulk chain restart` #R `collectDescendants` | Med / Low-Med — `scan status --json where chainAfter∋id → BFS topo max 10 → Kahn upstream-first (else B Queued(--after) → instant FailedDependency) → N× restart -i + resetForRestart → 1× stampDaemonCreatedAt` batch (ship A, `Research backlog` #R). Gate: diamond `A→B,C→D` probe + `B before A → FailedDependency` + `/reload at k=2/4 → retry`. `done` state — no `Queued` gate, fires even at 16. | ~40 LoC |
+| park — gate on `stashed` (Running cannot be retro-stashed) | `edit` #18 `pueue edit` / `switch` #19 `pueue switch` | High→Low / Med→Low at `PARALLEL=16` — `edit: Only stashed or queued` + `$EDITOR` temp-file only, no `--command` (`edit --help`, live `You can only edit a queued/stashed task` for `Running`/`Paused`); `switch: Only works on queued and stashed` (`switch --help`); `pueue stash <Running>` → `The command failed for tasks: 18` (live `edit-probe`). `Queued` only when `running>=16` or `chain:after:`/`delay` gate (window ~`POLL_MS 3s`); no `bg_task --stashed` today (`add --stashed` not exposed). `remove+add` preserves `chainId`/`chain:after` stateless already, `Running` fix is `kill`/`restart -i`. **Gate: ship `add --stashed`/`enqueue` first** or prove `Queued` backlog >2 at 16. | ~10 LoC each |
+| park | `env` #20, `send` stall-probe #15 | `env` pairs with `varlock` but `command` already carries env at `add`; `send` needs `prove \n noop` research (non-interactive `bash` noop, `log` before/after delta). | — |
 | keep parked | `stash`/`enqueue --delay`, `pause`/`start`, `status` DSL, `parallel`/`group`, `reset`/`shutdown` | Manual `pueue enqueue` / `BG_TASKS_PARALLEL` / client filter suffices; destructive per Boundaries. | — |
 
-Verdict: `edit → switch/follow → bulk` — `30 LoC` cheaper than bulk first, no new `cascade-*.json` at `bgTasksTmpDir()` (`Single tmp root, no migration` exception + `0700` + GC + `withGroupMutationLock` debt that `A` avoids). Promote `#R` to `Next` only after `edit` ships + 3 `collectDescendants` probes pass. Agent catalog Phase 2 (`.md via JSON`, `~40 LoC`) is parked for this track — re-enter via subagent track, not here.
+Verdict: `follow → bulk → edit/switch(parked)` — `follow`/`bulk` fire at `Running`/`Done` without `Queued` backlog; `edit`/`switch` are `Queued`/`Stashed`-only and near-zero ROI at 16 until `add --stashed` lands. No new `cascade-*.json` at `bgTasksTmpDir()` (`Single tmp root, no migration` exception + `0700` + GC + `withGroupMutationLock` debt that `A` avoids). Keep `edit`/`switch` in `Research backlog` parked, promote `#R` to `Next` only after 3 `collectDescendants` probes pass. `priority` stays `Already covered` (retain, idle — see backlog verdict). Agent catalog Phase 2 (`.md via JSON`, `~40 LoC`) is parked for this track — re-enter via subagent track, not here.
 
 ## Next (proposed 2026-09-25): --delay + minimal agent catalog
 
-Status 2026-09-26: DECIDED — `--delay` wired (Approach B, piggyback on idle flush, ~15 LoC); `--stashed`/`enqueue` remain deferred (separate feature, manual path via shell). No `stashed`/`enqueue` params or action. Waiter spawns unconditionally at both dispatch sites for non-delayed tasks; delayed tasks skip waiter and rely on `agent_settled` flush. Hold-seam sweep CLOSED 2026-09-25 (0 LoC). OPEN manual-only: wake-seam interactive verify (see Open live verifications V1), `/tasks` Chain-inputs eyeball (see Open live verifications V2), `pueue send` stall-probe research (see Deferred section), named-pipe child→parent bridge research (see Needs further research). Next build after --delay: agent catalog Phase 2 (.md via JSON) below (~40 LoC delta on Phase 1); then `pueue restart` single-only below.
+Status 2026-09-26: SHIPPED — `--delay` wired (Approach B, piggyback on idle flush, ~15 LoC: `task-label.ts` + `delivery.ts:PendingEntry.delay` + `index.ts`/`subagent.ts` dispatch + `delivery.test.ts:104` + `task-label.test.ts:121`); `--stashed`/`enqueue` remain deferred (separate feature, manual path via shell). No `stashed`/`enqueue` params or action. Waiter spawns unconditionally at both dispatch sites for non-delayed tasks; delayed tasks skip waiter and rely on `agent_settled` flush. Hold-seam sweep CLOSED 2026-09-25 (0 LoC). OPEN manual-only: wake-seam interactive verify (see Open live verifications V1), `/tasks` Chain-inputs eyeball (see Open live verifications V2), `pueue send` stall-probe research (see Deferred section), named-pipe child→parent bridge research (see Needs further research). Next build after --delay: agent catalog Phase 2 (.md via JSON) below (~40 LoC delta on Phase 1); then `pueue restart` single-only below.
 
 ## Next: pueue restart — single-only, in-place (2026-09-26)
 
