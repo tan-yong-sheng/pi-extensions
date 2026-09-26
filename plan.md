@@ -443,12 +443,63 @@ Keep parked: `stash`/`enqueue --delay` (manual `pueue enqueue` suffices — live
 | 1 — SHIPPED 2026-09-26 | `follow` #14 `pueue follow -l` | Opt-in `f` watch mode, polling stays default (see Research row). | ~140 LoC |
 | 2 — SHIPPED 2026-09-26 explicit opt-in | `bulk chain restart` #R `collectDescendants` | `chain-graph.ts:collectDescendants` + `index.ts:restartClosure` + `bulk:true` param + overlay `R`: forward BFS topo max 10, upstream-first, failed-only, single path per id, 1× createdAt batch, re-invoke resume. Default stays single `r`. Probes: diamond 18→19,20→21 failed correctly; B-before-A re-dies DependencyFailed (order required); shell upstream-first on red root re-dies too (pueue semantic, not extension bug); `collectDescendants(18)→[19,20,21] DESCENDANTS_OK` in-process. LIVE 2026-09-26: `restart id=pueue:23 bulk:true` → `+ downstream pueue:25 (upstream-first)`, green 22/24 skipped, both re-settled red-correct. Open: green-root diamond + `/reload at k` retry before default-on. | ~170 LoC |
 | 3 — SHIPPED 2026-09-26 | chain-sequence row prefix | `overlay-layout.ts:chainDepths`/`chainSiblingLast`/`chainRowPrefix`/`fitChainRow` + inspector wiring: depth from `chainAfter` walk (cycle-safe, cap 3), sibling `├─`/`└─`, first-dep status glyph (`✓`/`✗`/`●`/`◷`/`■`/`?`), fan-in `+N`, prefix never clips (command truncates first), non-chain rows unchanged. Replaces flat `· after #id` suffix. Tests: depth/fan-in/cycle. | ~150 LoC |
-| 4 — do Next | `Chains` overlay section + downstream nav | Keep `Agents`/`Background tasks` labels (flattening rejected: sort interleaves members anyway). New `Chains (N)` section on top, members MOVE out (chainId, else chainAfter, else ancestor-of-member), topo order, `chain <8hex> · N links` subheader when >1 chain; `orderedTasks` chains→agents→shell, `tab` cycles 3. Cross-type reads inline (`subagent x` vs `echo …`). Downstream: Details `Needed by #ids` line + expanded `←→` walks the chain (`→` next downstream, `←` first upstream; non-chain falls back to visual move). All in-memory `taskMetadata` scans, no daemon/Delivery change. | ~85 LoC |
+| 4 — do Next | `Chains` overlay section + downstream nav + WASD | Keep `Agents`/`Background tasks` labels (flattening rejected: sort interleaves members anyway — detail + ASCII below). New `Chains (N)` section on top, members MOVE out, topo order, subheader when >1 chain; `orderedTasks` chains→agents→shell, `tab` cycles 3. Downstream: Details `Needed by #ids` + expanded `←→`/`a`/`d` chain-walk. Keys: `w`/`a`/`s`/`d` mirror arrows, `s`→`k` rename for stop (clean cut, `k` dead today; confirm `y`/`x`/`esc` unchanged). All in-memory scans, no daemon/Delivery change. | ~110 LoC |
 | park — gate on `stashed` (Running cannot be retro-stashed) | `edit` #18 `pueue edit` / `switch` #19 `pueue switch` | High→Low / Med→Low at `PARALLEL=16` — `edit: Only stashed or queued` + `$EDITOR` temp-file only, no `--command` (`edit --help`, live `You can only edit a queued/stashed task` for `Running`/`Paused`); `switch: Only works on queued and stashed` (`switch --help`); `pueue stash <Running>` → `The command failed for tasks: 18` (live `edit-probe`). `Queued` only when `running>=16` or `chain:after:`/`delay` gate (window ~`POLL_MS 3s`); no `bg_task --stashed` today (`add --stashed` not exposed). `remove+add` preserves `chainId`/`chain:after` stateless already, `Running` fix is `kill`/`restart -i`. **Gate: ship `add --stashed`/`enqueue` first** or prove `Queued` backlog >2 at 16. | ~10 LoC each |
 | park | `env` #20, `send` stall-probe #15 | `env` pairs with `varlock` but `command` already carries env at `add`; `send` needs `prove \n noop` research (non-interactive `bash` noop, `log` before/after delta). | — |
 | keep parked | `stash`/`enqueue --delay`, `pause`/`start`, `status` DSL, `parallel`/`group`, `reset`/`shutdown` | Manual `pueue enqueue` / `BG_TASKS_PARALLEL` / client filter suffices; destructive per Boundaries. | — |
 
 Verdict: `follow SHIPPED → bulk SHIPPED opt-in → prefix SHIPPED → Chains section Next → edit/switch(parked)` — `bulk` fires at `Done` without `Queued` backlog; `edit`/`switch` are `Queued`/`Stashed`-only and near-zero ROI at 16 until `add --stashed` lands. No new `cascade-*.json` at `bgTasksTmpDir()` (`Single tmp root, no migration` exception + `0700` + GC + `withGroupMutationLock` debt that `A` avoids). Keep `edit`/`switch` in `Research backlog` parked, promote `#R` to `Next` only after 3 `collectDescendants` probes pass. `priority` stays `Already covered` (retain, idle — see backlog verdict). Agent catalog Phase 2 (`.md via JSON`, `~40 LoC`) is parked for this track — re-enter via subagent track, not here.
+
+#### Row 4 detail — Chains section layout + WASD keymap (recorded 2026-09-26, unbuilt)
+
+Keep labels, add third section on top. Flattening rejected: `sortTasks`
+(active→failed→recency) interleaves members with burst rows, so labels-off
+still needs chain-aware sorting — same logic, hidden. Cross-type split
+breaks contiguity today (root in Background, tail in Agents); the prefix
+lookup is already global, grouping makes it contiguous.
+
+```
+│ Chains (2)                                                   │
+│  chain 952172f8 · 4 links                                    │
+│  ❯ ◦ #18  ✓ Completed  11m  echo GREEN_ROOT_OK               │
+│    ├─✓ #18  ✓ Completed  11m  echo GREEN_B_OK                │
+│    └─✓ #18  ✓ Completed  11m  echo GREEN_C_OK                │
+│      └─✓ #19+1  ✓ Completed  11m  echo GREEN_D_OK            │
+│  chain 16ab5dc0 · 5 links                                    │
+│    ◦ #40  ✓ Completed  9m  echo FETCH_OK                     │
+│    ├─✓ #40  ● Running  4m  subagent analyst · opus           │
+│    ├─✓ #40  ✓ Completed  6m  echo PARSE_OK                   │
+│      └─✗ #41+1  ◷ Queued  2m  subagent writer                │
+│ Agents (1) / Background tasks (21, paginated maxRows 10)     │
+```
+
+- Membership: `chainId`, else `chainAfter` non-empty, else
+  ancestor-of-member (root stays with its chain). Pure `taskMetadata`
+  scan (`chainGroups()` in `overlay-layout.ts`), no daemon call.
+- Inside chain: topo root-first (depth-then-id). Subheader
+  `chain <8hex> · N links` only when >1 chain; single chain renders
+  rows directly under `Chains (1)`.
+- Members MOVE out of Agents/Background (no duplicates); counts shrink.
+- Windowing `maxRows 10` per section unchanged; chains pinned at top so
+  the actionable rows never scroll away in a 30-burst.
+
+WASD keymap (adopt `w`/`a`/`d`, `s` freed by `s`→`k` rename):
+
+| Key | Today | After | Note |
+|---|---|---|---|
+| `w` | free | ↑ | adopt |
+| `a` | free | ← (`→` chain-walk in Details) | adopt |
+| `s` | stop confirm | ↓ | freed by rename |
+| `d` | free | → (`←` chain-walk in Details) | adopt |
+| `k` | dead (legacy comment, no handler) | arm stop confirm | clean cut, no `s` alias (two keys on destructive = mispress); confirm `y`/`x`/`esc` unchanged |
+| `r`/`R` `f` `c` `tab`/`[`/`]` `Enter` `esc` | — | unchanged | `y` never collides (no nav role) |
+
+Caution: bind raw `w`/`a`/`s`/`d` alongside `matchesKey(arrows)` — one
+keypress yields one `data` string (no double-fire), same pattern as
+`tab` + `[`/`]` today. `←→`/`a`/`d` in expanded Details walk the chain
+(`→` next downstream via in-memory `chainAfter` reverse scan, `←` first
+upstream); non-chain rows fall back to visual move. Details gains
+`Needed by #ids` line under `Waits on` (same scan).
 
 ## Next (proposed 2026-09-25): --delay + minimal agent catalog
 
