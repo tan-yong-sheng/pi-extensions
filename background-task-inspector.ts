@@ -533,9 +533,6 @@ export class TaskInspector implements Component {
 		if (!task || this.busy || !isActiveTask(task)) return;
 		this.busy = true;
 		this.busyOp = "stop";
-		const task = this.tasks.find((t) => t.id === taskId);
-		if (!task || this.busy || !isActiveTask(task)) return;
-		this.busy = true;
 		this.requestRender();
 		try {
 			await this.killTask(task, silent);
