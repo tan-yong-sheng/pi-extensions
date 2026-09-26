@@ -539,7 +539,7 @@ export class TaskInspector implements Component {
 				if (!pending) { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
 				else {
 					const st = taskState(pending);
-					if (st.state !== 'done' || isStoppedResult(st.result)) { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
+					if (st.state !== 'done') { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
 					else if (this.bulkOffer !== null) {
 						// Recompute the offer on fresh poll data: downstream
 						// may have healed or failed since arming.
@@ -656,7 +656,11 @@ export class TaskInspector implements Component {
 		const task = this.selectedTask();
 		if (!task || this.busy || !this.restartTask) return;
 		const state = taskState(task);
-		if (state.state !== "done" || isStoppedResult(state.result)) return;
+		// Stopped (killed/removed/cancelled) is restartable: the daemon
+		// accepts `restart -i` on any done task and the label (chain
+		// edges included) is preserved — killing a root no longer
+		// orphans its chain with no recovery path.
+		if (state.state !== "done") return;
 		this.confirmRestartId = task.id;
 		this.confirmRestartBulk = false;
 		this.confirmBulkMode = null;
@@ -668,8 +672,10 @@ export class TaskInspector implements Component {
 	}
 	/** Bulk offer for id: `failed` when a failed link sits downstream
 	 * (red chain — the must-exist case), else `all` when any
-	 * restartable (done, non-stopped) link sits downstream (green
-	 * re-run). Null when nothing downstream is restartable. */
+	 * restartable (done, incl. stopped) link sits downstream (green
+	 * re-run). Null when nothing downstream is restartable.
+	 * Stopped counts as restartable here (re-runnable), though never
+	 * as failed (failure semantics stay in isFailedTask). */
 	private downstreamOffer(id: number): BulkRestartMode | null {
 		const nodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
 		const byId = new Map(this.tasks.map((t) => [t.id, t]));
@@ -683,7 +689,7 @@ export class TaskInspector implements Component {
 			const found = byId.get(cur);
 			if (found) {
 				const st = taskState(found);
-				if (st.state === "done" && !isStoppedResult(st.result)) {
+				if (st.state === "done") {
 					if (isFailedTask(found)) return "failed";
 					sawRestartable = true;
 				}
@@ -697,7 +703,7 @@ export class TaskInspector implements Component {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy || !this.restartTask) return;
 		const state = taskState(task);
-		if (state.state !== "done" || isStoppedResult(state.result)) return;
+		if (state.state !== "done") return;
 		const bulkMode = this.confirmRestartBulk ? (this.confirmBulkMode ?? undefined) : undefined;
 		const bulk = bulkMode !== undefined && !!this.bulkRestartTask;
 		this.busy = true;
@@ -767,12 +773,13 @@ export class TaskInspector implements Component {
 		const hasShell = this.tasks.some((t) => !taskMetadata(t).subagentAgent);
 		const groupHint = hasAgents && hasShell ? " · tab switch group" : "";
 		// Contextual hints: `r` only names restart when the selection is
-		// actually restartable (done, not stopped) — otherwise the static
+		// actually restartable (any done state, incl. stopped — the daemon
+		// accepts `restart -i` on all of them) — otherwise the static
 		// label lies on running tasks while `armRestartConfirm` no-ops.
 		const hintSel = this.orderedTasks()[this.selected];
 		const hintState = hintSel ? taskState(hintSel) : undefined;
 		const hintCanStop = !!hintSel && isActiveTask(hintSel);
-		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done" && !isStoppedResult(hintState.result);
+		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done";
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
 		const hintClearable = this.finishedCount(false) > 0;
 		const hintChainWalk = !!hintSel && this.chainPartition().memberIds.has(hintSel.id);
@@ -1046,6 +1053,7 @@ export class TaskInspector implements Component {
 		} else if (this.confirmRestartId !== null) {
 			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
 			const failed = target ? isFailedTask(target) : true;
+			const stopped = target ? isStoppedResult(taskState(target).result) : false;
 			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
 			const offerBulk = offer !== null && !!this.bulkRestartTask;
 			const downCount = offerBulk && target
@@ -1056,10 +1064,15 @@ export class TaskInspector implements Component {
 				: offer === "all"
 				? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
 				: "";
+			const title = stopped
+				? `Re-run stopped #${this.confirmRestartId}${bulkCopy}? `
+				: failed
+				? `Restart #${this.confirmRestartId}${bulkCopy}? `
+				: `Re-run successful #${this.confirmRestartId}${bulkCopy}? `;
 			lines.push(row(""));
 			lines.push(
 				row(
-					` ${theme.fg("warning", theme.bold(failed ? `Restart #${this.confirmRestartId}${bulkCopy}? ` : `Re-run successful #${this.confirmRestartId}${bulkCopy}? `))}` +
+					` ${theme.fg("warning", theme.bold(title))}` +
 						theme.fg("dim", offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
 				),
 			);

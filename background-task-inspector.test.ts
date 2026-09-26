@@ -197,15 +197,24 @@ describe("restart modal bulk choice", () => {
 			{ id: 18, chainAfter: [] },
 			{ id: 19, chainAfter: [18] },
 			{ id: 21, chainAfter: [19] },
-		];
+			];
 		const green = () => ({ status: { Done: { result: "Success" } } }) as never;
 		const st = taskState(green());
 		expect(st.state).toBe("done");
 		expect(isFailedTask(green())).toBe(false);
 		expect(isStoppedResult(st.result)).toBe(false);
-		// Restartable (done, non-stopped) but not failed → `all` mode,
-		// never `failed`.
+		// Restartable (done) but not failed → `all` mode, never `failed`.
 		expect(downstreamIds(nodes, 18)).toEqual([19]);
 		expect(downstreamIds(nodes, 19)).toEqual([21]);
+	});
+	test("stopped task is restartable but never failed", async () => {
+		const { isFailedTask, isStoppedResult, taskState } = await import("./task-state.ts");
+		const killed = () => ({ status: { Done: { result: "Killed" } } }) as never;
+		const st = taskState(killed());
+		expect(st.state).toBe("done");
+		expect(isStoppedResult(st.result)).toBe(true);
+		// Stopped is re-runnable (daemon accepts restart -i on any done)
+		// but never counts as failed — failure semantics stay put.
+		expect(isFailedTask(killed())).toBe(false);
 	});
 });

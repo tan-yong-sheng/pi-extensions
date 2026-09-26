@@ -1015,13 +1015,14 @@ async function restartClosure(
 		if (!found) continue;
 		if (!sessionId || taskSessionIdOf(found) !== sessionId) continue;
 		const current = taskState(found);
-		if (current.state !== "done" || isStoppedResult(current.result)) continue;
+		if (current.state !== "done") continue;
 		// `failed` mode: success downstream stays valid until the human
 		// asks (re-run-success is single `restart`, never bulk).
 		// FailedDependency is a real member of the failed closure — pueue
 		// maps it to `Failed(_)`, so isFailedTask already covers it.
-		// `all` mode (green re-run): every done non-stopped link.
-		if (id !== rootId && mode === "failed" && !isFailedTask(found)) continue;
+		// Stopped links re-run in both modes (daemon accepts `restart -i`
+		// on any done task). `all` mode (green re-run): every done link.
+		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
 		const restart = await runPueue(["restart", "-i", String(id)], signal);
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
 		host.resetForRestart(sessionId ?? "", id);
@@ -1412,9 +1413,10 @@ async function handleAction(
 		if (current.state !== "done") {
 			return resultText(`pueue:${numericId} is ${current.state} \u2014 only done tasks can be restarted.`, { task: normalizeTask(task, sessionId) });
 		}
-		if (isStoppedResult(current.result)) {
-			return resultText(`pueue:${numericId} was ${current.result} \u2014 not restartable.`, { task: normalizeTask(task, sessionId) });
-		}
+		// Stopped (killed/removed/cancelled) is restartable: the daemon
+		// accepts `restart -i` on any done task and the label (chain
+		// edges included) is preserved — killing a root no longer
+		// orphans its chain with no recovery path.
 		const restartedIds = bulk
 			? await restartClosure(tasks, sessionId, groupName, numericId, signal)
 			: await restartClosure(tasks.filter((item) => item.id === numericId), sessionId, groupName, numericId, signal);
@@ -1459,7 +1461,7 @@ const TOOL_DESCRIPTION =
 	'action="start" submits command only when it is not already being run in the foreground or by another background task; onCompletion defaults to "follow-up" and may be "silent" or "notify". ' +
 	'action="list" shows current-session tasks by default; scope="directory" shows managed tasks in the current directory across sessions, and scope="all" shows all managed tasks. ' +
 	'action="status" with id returns state and recent output. ' +
-	'action="kill" with id terminates a task. action="restart" with id re-runs a done task in place (same id, log overwritten). action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
+	'action="kill" with id terminates a task. action="restart" with id re-runs a finished task in place (same id, log overwritten; done success/failed plus stopped killed/removed/cancelled). action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
 	'Tasks survive /reload but are stopped on deliberate session exit or replacement. ' +
 	"Pueue owns persistence; no Pi task files are created.";
 
