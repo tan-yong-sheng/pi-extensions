@@ -172,7 +172,7 @@ describe("chain groups", () => {
 
 describe("restart modal bulk choice", () => {
 	test("bulk offered only with failed downstream", async () => {
-		// hasFailedDownstream is private; verify via downstreamIds + isFailedTask composition.
+		// downstreamOffer is private; verify via downstreamIds + isFailedTask composition.
 		const { downstreamIds } = await import("./overlay-layout.ts");
 		const { isFailedTask, taskState } = await import("./task-state.ts");
 		const nodes = [
@@ -189,5 +189,23 @@ describe("restart modal bulk choice", () => {
 		expect(taskState(failed(19)).result).toBe("dependencyfailed");
 		expect(downstreamIds(nodes, 18)).toEqual([19]);
 		expect(downstreamIds(nodes, 50)).toEqual([]);
+	});
+	test("green chain offers re-run: success downstream is restartable but not failed", async () => {
+		const { downstreamIds } = await import("./overlay-layout.ts");
+		const { isFailedTask, isStoppedResult, taskState } = await import("./task-state.ts");
+		const nodes = [
+			{ id: 18, chainAfter: [] },
+			{ id: 19, chainAfter: [18] },
+			{ id: 21, chainAfter: [19] },
+		];
+		const green = () => ({ status: { Done: { result: "Success" } } }) as never;
+		const st = taskState(green());
+		expect(st.state).toBe("done");
+		expect(isFailedTask(green())).toBe(false);
+		expect(isStoppedResult(st.result)).toBe(false);
+		// Restartable (done, non-stopped) but not failed → `all` mode,
+		// never `failed`.
+		expect(downstreamIds(nodes, 18)).toEqual([19]);
+		expect(downstreamIds(nodes, 19)).toEqual([21]);
 	});
 });

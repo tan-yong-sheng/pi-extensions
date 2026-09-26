@@ -976,17 +976,18 @@ function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[
 	);
 }
 /**
- * Bulk chain restart (#R, stateless A): restart the root + its failed
- * downstream closure in topo upstream-first order (a reversed restart
- * re-queues behind `--after` and dies `FailedDependency` — probe 19).
- * Each id reuses the single-restart path (label-preserving `-i`,
+ * Bulk chain restart (stateless A): restart the root + its downstream
+ * closure in topo upstream-first order (a reversed restart re-queues
+ * behind `--after` and dies `FailedDependency` — probe 19). Each id
+ * reuses the single-restart path (label-preserving `-i`,
  * resetForRestart + noteDispatch + stampDaemonCreatedAt + waiter).
- * Closure resolve is best-effort: only `done` failed/FailedDependency
- * links already in the session snapshot; active/success/stopped links
- * are skipped (active rejected, success fresh, stopped not restartable).
- * One `statusSnapshot` after the loop batches `daemonCreatedAt` (closes
- * the checkVanish N-window without N round-trips). Reload mid-loop is
- * crash-consistent: re-invoke re-derives the remainder (~0 LoC resume).
+ * Mode `failed` (red chain): only `done` failed/FailedDependency links
+ * — active/success/stopped skipped. Mode `all` (green re-run): every
+ * `done` non-stopped link, success included (logs overwritten — the
+ * modal names it). One `statusSnapshot` after the loop batches
+ * `daemonCreatedAt` (closes the checkVanish N-window without N
+ * round-trips). Reload mid-loop is crash-consistent: re-invoke
+ * re-derives the remainder (~0 LoC resume).
  */
 async function restartClosure(
 	tasks: PueueTask[],
@@ -994,6 +995,7 @@ async function restartClosure(
 	groupName: string,
 	rootId: number,
 	signal: AbortSignal | undefined,
+	mode: "failed" | "all" = "failed",
 ): Promise<number[]> {
 	const byId = new Map(tasks.map((task) => [task.id, task]));
 	const readers = {
@@ -1014,11 +1016,12 @@ async function restartClosure(
 		if (!sessionId || taskSessionIdOf(found) !== sessionId) continue;
 		const current = taskState(found);
 		if (current.state !== "done" || isStoppedResult(current.result)) continue;
-		// Only failed links re-run: success downstream stays valid until
-		// the human asks (re-run-success is single `restart`, never bulk).
+		// `failed` mode: success downstream stays valid until the human
+		// asks (re-run-success is single `restart`, never bulk).
 		// FailedDependency is a real member of the failed closure — pueue
 		// maps it to `Failed(_)`, so isFailedTask already covers it.
-		if (id !== rootId && !isFailedTask(found)) continue;
+		// `all` mode (green re-run): every done non-stopped link.
+		if (id !== rootId && mode === "failed" && !isFailedTask(found)) continue;
 		const restart = await runPueue(["restart", "-i", String(id)], signal);
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
 		host.resetForRestart(sessionId ?? "", id);
@@ -1648,11 +1651,12 @@ export default function (pi: ExtensionAPI) {
 								spawnCompletionWaiter(sessionId, task.id);
 								await refreshFooter();
 							},
-							// Bulk `R`: forward closure restart (upstream-first) for
-							// the diamond case. Single `r` stays the default path.
-							async (task) => {
+							// Bulk `b`: forward closure restart (upstream-first) for
+							// the diamond case. Mode comes from the offered
+							// modal (`failed` red, `all` green re-run).
+							async (task, mode) => {
 								const live = await sessionTasks(sessionId, groupNames);
-								const restarted = await restartClosure(live, sessionId, groupName, task.id, undefined);
+								const restarted = await restartClosure(live, sessionId, groupName, task.id, undefined, mode);
 								await refreshFooter();
 								return restarted;
 							},

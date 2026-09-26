@@ -26,7 +26,8 @@ export type TaskOverlayLoader = () => Promise<PueueTask[]>;
 export type TaskOverlayLogLoader = (task: PueueTask) => Promise<string>;
 export type TaskOverlayKiller = (task: PueueTask, silent: boolean) => Promise<void>;
 export type TaskOverlayRestarter = (task: PueueTask) => Promise<void>;
-export type TaskOverlayBulkRestarter = (task: PueueTask) => Promise<number[]>;
+export type BulkRestartMode = "failed" | "all";
+export type TaskOverlayBulkRestarter = (task: PueueTask, mode: BulkRestartMode) => Promise<number[]>;
 export type TaskOverlayCleaner = (successfulOnly: boolean) => Promise<number>;
 // Chain ancestry for the scoped Details "Chain inputs" row (plan Next §5):
 // one summary line per upstream link, topo order. Blob-only (Delivery-owned
@@ -231,27 +232,28 @@ export class TaskInspector implements Component {
 		}
 		// Inline restart confirm takes precedence over stop/clear.
 		// Single `r` entry: the modal offers single vs +downstream when
-		// failed downstream exists. The modal second key decides: `r`
-		// single, `R`/`b` bulk, `y` confirms the offered default.
+		// downstream exists. Second key decides: `r`/`R`/`y` = single,
+		// `b`/`B` = bulk (`b` mnemonic bulk/below, no Shift).
 		if (this.confirmRestartId !== null) {
 			if (matchesKey(data, "escape")) {
 				this.confirmRestartId = null;
 				this.confirmRestartBulk = false;
-				this.bulkOffered = false;
+				this.confirmBulkMode = null;
+				this.bulkOffer = null;
 				this.requestRender();
 				return;
 			}
-			const bulkAvailable = (this.confirmRestartBulk || this.bulkOffered) && !!this.bulkRestartTask;
-			const wantBulkKey = data === "R" || data === "b" || data === "B";
+			const bulkAvailable = this.bulkOffer !== null && !!this.bulkRestartTask;
+			const wantBulkKey = data === "b" || data === "B";
 			if (wantBulkKey && !bulkAvailable) return; // nothing downstream: ignore
-			if (data === "r" || data === "y" || data === "Y" || wantBulkKey) {
+			if (data === "r" || data === "R" || data === "y" || data === "Y" || wantBulkKey) {
 				const id = this.confirmRestartId;
-				const isY = data === "y" || data === "Y";
-				// `y` confirms the offered default: bulk when offered,
-				// single otherwise. Explicit `r` forces single.
 				this.confirmRestartId = null;
-				this.confirmRestartBulk = wantBulkKey ? true : isY ? this.bulkOffered : false;
-				this.bulkOffered = false;
+				// Bulk runs in the offered mode (`failed` red chain,
+				// `all` green re-run); anything else is single.
+				this.confirmBulkMode = wantBulkKey ? this.bulkOffer : null;
+				this.confirmRestartBulk = wantBulkKey;
+				this.bulkOffer = null;
 				void this.restartConfirmed(id);
 				return;
 			}
@@ -534,14 +536,14 @@ export class TaskInspector implements Component {
 			}
 			if (this.confirmRestartId !== null) {
 				const pending = tasks.find((t) => t.id === this.confirmRestartId);
-				if (!pending) { this.confirmRestartId = null; this.bulkOffered = false; this.confirmRestartBulk = false; }
+				if (!pending) { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
 				else {
 					const st = taskState(pending);
-					if (st.state !== 'done' || isStoppedResult(st.result)) { this.confirmRestartId = null; this.bulkOffered = false; this.confirmRestartBulk = false; }
-					else if (this.bulkOffered) {
+					if (st.state !== 'done' || isStoppedResult(st.result)) { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
+					else if (this.bulkOffer !== null) {
 						// Recompute the offer on fresh poll data: downstream
 						// may have healed or failed since arming.
-						this.bulkOffered = this.hasFailedDownstream(pending.id);
+						this.bulkOffer = this.bulkRestartTask ? this.downstreamOffer(pending.id) : null;
 					}
 				}
 			}
@@ -645,9 +647,11 @@ export class TaskInspector implements Component {
 	}
 
 	private confirmRestartBulk = false;
-	// True when the armed confirm offers +downstream (failed downstream
-	// exists at arm time). Lets single-`r` entry show the bulk choice.
-	private bulkOffered = false;
+	// Offered bulk mode when the armed confirm shows +downstream:
+	// `failed` = red chain (failed links downstream), `all` = green
+	// re-run (success links downstream). Null = single-only modal.
+	private bulkOffer: BulkRestartMode | null = null;
+	private confirmBulkMode: BulkRestartMode | null = null;
 	private armRestartConfirm(): void {
 		const task = this.selectedTask();
 		if (!task || this.busy || !this.restartTask) return;
@@ -655,27 +659,38 @@ export class TaskInspector implements Component {
 		if (state.state !== "done" || isStoppedResult(state.result)) return;
 		this.confirmRestartId = task.id;
 		this.confirmRestartBulk = false;
-		// Offer bulk only when failed downstream actually exists
-		// (in-memory scan, no daemon call): otherwise the modal stays
-		// single-option, byte-identical to the non-chain case.
-		this.bulkOffered = !!this.bulkRestartTask && this.hasFailedDownstream(task.id);
+		this.confirmBulkMode = null;
+		// Offer bulk when restartable downstream exists (in-memory
+		// scan, no daemon call): otherwise the modal stays single-option,
+		// byte-identical to the non-chain case.
+		this.bulkOffer = this.bulkRestartTask ? this.downstreamOffer(task.id) : null;
 		this.requestRender();
 	}
-	/** Any done-failed (non-stopped) link downstream of id? */
-	private hasFailedDownstream(id: number): boolean {
+	/** Bulk offer for id: `failed` when a failed link sits downstream
+	 * (red chain — the must-exist case), else `all` when any
+	 * restartable (done, non-stopped) link sits downstream (green
+	 * re-run). Null when nothing downstream is restartable. */
+	private downstreamOffer(id: number): BulkRestartMode | null {
 		const nodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
 		const byId = new Map(this.tasks.map((t) => [t.id, t]));
 		const seen = new Set<number>([id]);
 		const queue = downstreamIds(nodes, id);
+		let sawRestartable = false;
 		while (queue.length > 0) {
 			const cur = queue.shift()!;
 			if (seen.has(cur)) continue;
 			seen.add(cur);
 			const found = byId.get(cur);
-			if (found && isFailedTask(found)) return true;
+			if (found) {
+				const st = taskState(found);
+				if (st.state === "done" && !isStoppedResult(st.result)) {
+					if (isFailedTask(found)) return "failed";
+					sawRestartable = true;
+				}
+			}
 			queue.push(...downstreamIds(nodes, cur));
 		}
-		return false;
+		return sawRestartable ? "all" : null;
 	}
 
 	private async restartConfirmed(taskId: number): Promise<void> {
@@ -683,12 +698,13 @@ export class TaskInspector implements Component {
 		if (!task || this.busy || !this.restartTask) return;
 		const state = taskState(task);
 		if (state.state !== "done" || isStoppedResult(state.result)) return;
-		const bulk = this.confirmRestartBulk && !!this.bulkRestartTask;
+		const bulkMode = this.confirmRestartBulk ? (this.confirmBulkMode ?? undefined) : undefined;
+		const bulk = bulkMode !== undefined && !!this.bulkRestartTask;
 		this.busy = true;
 		this.busyOp = "restart";
 		this.requestRender();
 		try {
-			if (bulk) await this.bulkRestartTask!(task);
+			if (bulk) await this.bulkRestartTask!(task, bulkMode!);
 			else await this.restartTask(task);
 			this.stopFollow();
 			this.expanded = false;
@@ -696,7 +712,8 @@ export class TaskInspector implements Component {
 			this.detailsScroll = 0;
 			this.confirmRestartId = null;
 			this.confirmRestartBulk = false;
-			this.bulkOffered = false;
+			this.confirmBulkMode = null;
+			this.bulkOffer = null;
 			await this.refresh();
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
@@ -1029,13 +1046,21 @@ export class TaskInspector implements Component {
 		} else if (this.confirmRestartId !== null) {
 			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
 			const failed = target ? isFailedTask(target) : true;
-			const offerBulk = (this.confirmRestartBulk || this.bulkOffered) && !!this.bulkRestartTask;
-			const bulkCopy = offerBulk ? " + failed downstream (upstream-first)" : "";
+			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
+			const offerBulk = offer !== null && !!this.bulkRestartTask;
+			const downCount = offerBulk && target
+				? downstreamIds(this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter })), target.id).length
+				: 0;
+			const bulkCopy = offer === "failed"
+				? " + failed downstream (upstream-first)"
+				: offer === "all"
+				? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
+				: "";
 			lines.push(row(""));
 			lines.push(
 				row(
-					` ${theme.fg("warning", theme.bold(failed ? `Restart #${this.confirmRestartId}${bulkCopy}? ` : `Re-run successful #${this.confirmRestartId}? `))}` +
-						theme.fg("dim", offerBulk ? "r = single · R/b = + downstream · y = confirm · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
+					` ${theme.fg("warning", theme.bold(failed ? `Restart #${this.confirmRestartId}${bulkCopy}? ` : `Re-run successful #${this.confirmRestartId}${bulkCopy}? `))}` +
+						theme.fg("dim", offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
 				),
 			);
 		} else if (this.busy) lines.push(row(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
