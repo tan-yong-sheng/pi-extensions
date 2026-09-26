@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { boundedText } from "../lib/prompt-cache.ts";
+import { getPueueBin, spawnFollow } from "./pueue-process.ts";
 import {
 	formatAge,
 	formatDuration,
@@ -147,6 +148,14 @@ export class TaskInspector implements Component {
 	private busyOp: "stop" | "restart" | null = null;
 	// Inline clear confirm armed by `c`: 'all' | 'successful' | null.
 	private confirmClear: 'all' | 'successful' | null = null;
+	// Live watch (`f` on expanded running Details): single `pueue follow -l`
+	// stream for the selected id. Opt-in only — polling stays the default
+	// for all states. Killed on selection change, esc-collpase, errors/exit.
+	private followAbort: AbortController | null = null;
+	private followTaskId: number | null = null;
+	private followBuffer = "";
+	private followChunks = 0;
+	private following = false;
 	private readonly timer: ReturnType<typeof setInterval>;
 
 	constructor(
@@ -181,6 +190,7 @@ export class TaskInspector implements Component {
 		this.requestRender();
 		try {
 			await this.cleanTasks(successfulOnly);
+			this.stopFollow();
 			this.expanded = false;
 			this.output = '';
 			this.detailsScroll = 0;
@@ -256,6 +266,7 @@ export class TaskInspector implements Component {
 		}
 		if (matchesKey(data, "escape")) {
 			if (this.expanded) {
+				this.stopFollow();
 				this.expanded = false;
 				this.output = "";
 				this.detailsScroll = 0;
@@ -346,6 +357,15 @@ export class TaskInspector implements Component {
 			}
 			return;
 		}
+		// Live watch: `f` on expanded running Details only. Polling stays
+		// the default; `f` is free here (only the clear modal binds `f`).
+		if (data === "f" || data === "F") {
+			if (this.expanded && !this.busy) {
+				if (this.following) this.stopFollow();
+				else this.startFollow();
+			}
+			return;
+		}
 	}
 
 	private async loadLogForSelected(): Promise<void> {
@@ -381,6 +401,7 @@ export class TaskInspector implements Component {
 		if (ordered.length === 0) return;
 		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
 		this.confirmStopId = null;
+		this.stopFollow();
 		this.expanded = false;
 		this.output = "";
 		this.detailsScroll = 0;
@@ -393,6 +414,7 @@ export class TaskInspector implements Component {
 		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
 		this.confirmStopId = null;
 		this.detailsScroll = 0;
+		this.stopFollow();
 		this.output = "";
 		this.loading = true;
 		this.requestRender();
@@ -405,6 +427,7 @@ export class TaskInspector implements Component {
 		if (idx < 0) return;
 		this.selected = idx;
 		this.confirmStopId = null;
+		this.stopFollow();
 		this.expanded = false;
 		this.output = "";
 		this.detailsScroll = 0;
@@ -452,7 +475,7 @@ export class TaskInspector implements Component {
 					if (st.state !== 'done' || isStoppedResult(st.result)) this.confirmRestartId = null;
 				}
 			}
-			if (this.expanded && this.selectedTask()) {
+			if (this.expanded && this.selectedTask() && !this.following) {
 				this.output = await this.loadLog(this.selectedTask()!);
 			}
 		} catch (error) {
@@ -464,10 +487,67 @@ export class TaskInspector implements Component {
 		}
 	}
 
+	/** Live watch: stream `pueue follow -l` for the expanded running task.
+	 * Opt-in only — polling stays the default. Killed on selection change,
+	 * collapse, overlay close, errors, and non-running states (follow exits
+	 * or errors there; the poll path re-renders with the stale-free tail).
+	 */
+	private startFollow(): void {
+		const task = this.selectedTask();
+		if (!task || !getPueueBin()) {
+			this.error = "pueue executable was not found.";
+			this.requestRender();
+			return;
+		}
+		if (taskState(task).state !== "running") return;
+		this.stopFollow();
+		this.followTaskId = task.id;
+		this.followBuffer = "";
+		this.followChunks = 0;
+		this.following = true;
+		this.detailsScroll = Number.MAX_SAFE_INTEGER;
+		this.requestRender();
+		const abort = new AbortController();
+		this.followAbort = abort;
+		try {
+			const handle = spawnFollow(task.id, 50, (chunk) => {
+				if (abort.signal.aborted) return;
+			if (this.followTaskId !== task.id) return; // stale stream
+				this.followChunks++;
+				this.followBuffer = boundedText(this.followBuffer + chunk, 4_000, "follow stream");
+				this.output = this.followBuffer;
+				this.loading = false;
+				this.detailsScroll = Number.MAX_SAFE_INTEGER;
+				// Throttle: re-render at most every 10th chunk on a burst
+				// (sync render() cannot keep up with 100 lines/s raw).
+				if (this.followChunks % 10 === 1) this.requestRender();
+			}, abort.signal);
+			void handle.done.then(() => {
+				if (abort.signal.aborted) return;
+				if (this.followTaskId !== task.id) return;
+				this.stopFollow(); // error/exit → fall back to poll
+				void this.loadLogForSelected();
+			});
+		} catch (error) {
+			this.stopFollow();
+			this.error = error instanceof Error ? error.message : String(error);
+			this.requestRender();
+		}
+	}
+
+	private stopFollow(): void {
+		this.followAbort?.abort();
+		this.followAbort = null;
+		this.followTaskId = null;
+		this.following = false;
+		this.followChunks = 0;
+	}
+
 	private async toggleDetails(): Promise<void> {
 		const task = this.selectedTask();
 		if (!task || this.busy) return;
 		this.expanded = !this.expanded;
+		this.stopFollow();
 		this.output = "";
 		this.detailsScroll = 0;
 		if (!this.expanded) {
@@ -513,6 +593,7 @@ export class TaskInspector implements Component {
 		this.requestRender();
 		try {
 			await this.restartTask(task);
+			this.stopFollow();
 			this.expanded = false;
 			this.output = "";
 			this.detailsScroll = 0;
@@ -536,6 +617,7 @@ export class TaskInspector implements Component {
 		this.requestRender();
 		try {
 			await this.killTask(task, silent);
+			this.stopFollow();
 			this.expanded = false;
 			this.output = "";
 			this.detailsScroll = 0;
@@ -568,10 +650,23 @@ export class TaskInspector implements Component {
 		const hasAgents = this.tasks.some((t) => !!taskMetadata(t).subagentAgent);
 		const hasShell = this.tasks.some((t) => !taskMetadata(t).subagentAgent);
 		const groupHint = hasAgents && hasShell ? " · tab switch group" : "";
+		// Contextual hints: `r` only names restart when the selection is
+		// actually restartable (done, not stopped) — otherwise the static
+		// label lies on running tasks while `armRestartConfirm` no-ops.
+		const hintSel = this.orderedTasks()[this.selected];
+		const hintState = hintSel ? taskState(hintSel) : undefined;
+		const hintCanStop = !!hintSel && isActiveTask(hintSel);
+		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done" && !isStoppedResult(hintState.result);
+		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
+		const hintClearable = this.finishedCount(false) > 0;
+		const listHint = `select · Enter details${hintCanStop ? " · s stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const detailsHint = this.following
+			? "LIVE watch · Esc stops watch · s stop · f stop watching"
+			: `scroll details · Enter collapse · Esc collapse${hintCanStop ? " · s stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		const lines: string[] = [
 			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
 			row(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
-			row(` ${theme.fg("dim", this.expanded ? "↑↓ scroll details · ←→ switch task · Enter collapse · Esc collapse · s stop · r restart" : `↑↓ select · Enter details · s stop · r restart · c clear${groupHint} · Esc close`)}`),
+			row(` ${theme.fg("dim", this.expanded ? detailsHint : listHint)}`),
 			row(""),
 		];
 
@@ -764,6 +859,7 @@ export class TaskInspector implements Component {
 	invalidate(): void {}
 
 	dispose(): void {
+		this.stopFollow();
 		clearInterval(this.timer);
 	}
 }
