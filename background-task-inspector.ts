@@ -718,7 +718,7 @@ export class TaskInspector implements Component {
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
 		const hintClearable = this.finishedCount(false) > 0;
 		const hintChainWalk = !!hintSel && this.chainPartition().memberIds.has(hintSel.id);
-		const listHint = `wasd/↑↓↓←→ select · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanRestart && hintChainWalk ? " · R bulk" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
 			: `w/s scroll · a/d ${hintChainWalk ? "walk chain" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
