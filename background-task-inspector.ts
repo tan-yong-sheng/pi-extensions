@@ -993,7 +993,7 @@ export class TaskInspector implements Component {
 			lines.push(
 				row(
 					` ${theme.fg("warning", theme.bold(failed ? `Restart #${this.confirmRestartId}${bulkCopy}? ` : `Re-run successful #${this.confirmRestartId}? `))}` +
-						theme.fg("dim", "r/y = restart (log overwritten) · esc = cancel"),
+						theme.fg("dim", this.confirmRestartBulk ? "r/y = restart + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
 				),
 			);
 		} else if (this.busy) lines.push(row(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
