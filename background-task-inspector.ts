@@ -231,9 +231,8 @@ export class TaskInspector implements Component {
 		}
 		// Inline restart confirm takes precedence over stop/clear.
 		// Single `r` entry: the modal offers single vs +downstream when
-		// failed downstream exists. `R` arms bulk directly (unadvertised
-		// shortcut); the modal second key decides: `r` single, `R`/`b`
-		// bulk, `y` keeps the armed mode.
+		// failed downstream exists. The modal second key decides: `r`
+		// single, `R`/`b` bulk, `y` confirms the offered default.
 		if (this.confirmRestartId !== null) {
 			if (matchesKey(data, "escape")) {
 				this.confirmRestartId = null;
@@ -245,12 +244,13 @@ export class TaskInspector implements Component {
 			const bulkAvailable = (this.confirmRestartBulk || this.bulkOffered) && !!this.bulkRestartTask;
 			const wantBulkKey = data === "R" || data === "b" || data === "B";
 			if (wantBulkKey && !bulkAvailable) return; // nothing downstream: ignore
-			if (data === "r" || data === "R" || data === "y" || data === "Y" || wantBulkKey) {
+			if (data === "r" || data === "y" || data === "Y" || wantBulkKey) {
 				const id = this.confirmRestartId;
-				const armedBulk = this.confirmRestartBulk;
 				const isY = data === "y" || data === "Y";
+				// `y` confirms the offered default: bulk when offered,
+				// single otherwise. Explicit `r` forces single.
 				this.confirmRestartId = null;
-				this.confirmRestartBulk = wantBulkKey ? true : isY ? armedBulk : false;
+				this.confirmRestartBulk = wantBulkKey ? true : isY ? this.bulkOffered : false;
 				this.bulkOffered = false;
 				void this.restartConfirmed(id);
 				return;
@@ -363,7 +363,8 @@ export class TaskInspector implements Component {
 		if (data === "r" || data === "R") {
 			this.confirmClear = null;
 			this.confirmStopId = null;
-			this.armRestartConfirm(data === "R");
+			// One entry: `R` lands in the same modal (muscle memory).
+			this.armRestartConfirm();
 			return;
 		}
 		if (data === "c" || data === "C") {
@@ -647,18 +648,17 @@ export class TaskInspector implements Component {
 	// True when the armed confirm offers +downstream (failed downstream
 	// exists at arm time). Lets single-`r` entry show the bulk choice.
 	private bulkOffered = false;
-	private armRestartConfirm(bulk = false): void {
+	private armRestartConfirm(): void {
 		const task = this.selectedTask();
 		if (!task || this.busy || !this.restartTask) return;
-		if (bulk && !this.bulkRestartTask) return;
 		const state = taskState(task);
 		if (state.state !== "done" || isStoppedResult(state.result)) return;
 		this.confirmRestartId = task.id;
-		this.confirmRestartBulk = bulk;
+		this.confirmRestartBulk = false;
 		// Offer bulk only when failed downstream actually exists
 		// (in-memory scan, no daemon call): otherwise the modal stays
 		// single-option, byte-identical to the non-chain case.
-		this.bulkOffered = !bulk && !!this.bulkRestartTask && this.hasFailedDownstream(task.id);
+		this.bulkOffered = !!this.bulkRestartTask && this.hasFailedDownstream(task.id);
 		this.requestRender();
 	}
 	/** Any done-failed (non-stopped) link downstream of id? */
