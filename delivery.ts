@@ -386,6 +386,10 @@ export class Delivery {
 		this.observed.delete(key);
 		this.notified.delete(key);
 		this.removeBlob(numericId);
+		// Queued-but-unflushed settled entry + outbox row for the old run
+		// must go too — otherwise flushable() can send the stale completion
+		// after the reset and race the restarted run (OCR + CR agreed).
+		this.dropSettled(sessionId, numericId);
 	}
 
 	// -- silent kill ---------------------------------------------------------

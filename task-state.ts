@@ -12,7 +12,7 @@
 // (taskSessionIdOf, needed by session scoping — the one upward edge, kept
 // narrow and documented).
 
-import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
@@ -62,6 +62,21 @@ export function bgTasksTmpDir(): string {
 	} catch {
 		// Non-fatal: ownership already verified; mode tighten is best-effort.
 	}
+	// Defense-in-depth (CR-E): verify the mode actually landed — a failed
+	// chmod on a uid-owned dir is not exploitable by others (they cannot
+	// write to it), so log-and-continue rather than throw. The dangerous
+	// cases (symlink, foreign-owned dir) already threw above.
+	try {
+		const after = statSync(dir);
+		if ((after.mode & 0o077) !== 0) {
+			// Best-effort diagnostic; callers still fail on their own write
+			// if the directory is genuinely unusable.
+			try {
+				const proc = (globalThis as { process?: { emitWarning?: (m: string) => void } }).process;
+				proc?.emitWarning?.(`bg-tasks temp directory has loose permissions: ${dir}`);
+			} catch { /* ignore warning plumbing failures */ }
+		}
+	} catch { /* lstat raced deletion; callers fail on write */ }
 	return dir;
 }
 

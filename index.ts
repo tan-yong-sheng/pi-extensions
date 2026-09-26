@@ -1360,9 +1360,14 @@ async function handleAction(
 		spawnCompletionWaiter(sessionId, numericId);
 		await refreshFooter();
 		void catchUpTransitions(sessionId);
+		// Structured payload must reflect the post-restart state: the `task`
+		// snapshot above is pre-restart (done), so re-read the daemon and
+		// normalize that — otherwise callers see done while text says queued.
+		const after = await statusSnapshot(signal, task.group || groupName);
+		const restarted = Object.values(after.tasks || {}).find((item) => item.id === numericId) || task;
 		return resultText(
 			`Restarted background task ${displayId(numericId)} [queued] (in-place, group: ${task.group || groupName}). Previous log overwritten. Use bg_task action=status id=${displayId(numericId)} to check on it.`,
-			{ task: normalizeTask(task, sessionId) },
+			{ task: normalizeTask(restarted, sessionId) },
 		);
 	}
 

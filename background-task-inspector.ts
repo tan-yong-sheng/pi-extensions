@@ -142,6 +142,9 @@ export class TaskInspector implements Component {
 	private confirmStopId: number | null = null;
 	// Inline restart confirm armed by `r` (done tasks only): id or null.
 	private confirmRestartId: number | null = null;
+	// Which operation set `busy`: drives the busy render line so a confirmed
+	// restart shows "Restarting task..." instead of "Stopping task...".
+	private busyOp: "stop" | "restart" | null = null;
 	// Inline clear confirm armed by `c`: 'all' | 'successful' | null.
 	private confirmClear: 'all' | 'successful' | null = null;
 	private readonly timer: ReturnType<typeof setInterval>;
@@ -173,6 +176,7 @@ export class TaskInspector implements Component {
 	private async clearConfirmed(successfulOnly: boolean): Promise<void> {
 		if (this.busy || !this.cleanTasks) return;
 		this.busy = true;
+		this.busyOp = null;
 		this.confirmClear = null;
 		this.requestRender();
 		try {
@@ -187,6 +191,7 @@ export class TaskInspector implements Component {
 			this.requestRender();
 		} finally {
 			this.busy = false;
+			this.busyOp = null;
 			this.requestRender();
 		}
 	}
@@ -504,6 +509,7 @@ export class TaskInspector implements Component {
 		const state = taskState(task);
 		if (state.state !== "done" || isStoppedResult(state.result)) return;
 		this.busy = true;
+		this.busyOp = "restart";
 		this.requestRender();
 		try {
 			await this.restartTask(task);
@@ -517,11 +523,16 @@ export class TaskInspector implements Component {
 			this.requestRender();
 		} finally {
 			this.busy = false;
+			this.busyOp = null;
 			this.requestRender();
 		}
 	}
 
 	private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
+		const task = this.tasks.find((t) => t.id === taskId);
+		if (!task || this.busy || !isActiveTask(task)) return;
+		this.busy = true;
+		this.busyOp = "stop";
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy || !isActiveTask(task)) return;
 		this.busy = true;
@@ -538,6 +549,7 @@ export class TaskInspector implements Component {
 			this.requestRender();
 		} finally {
 			this.busy = false;
+			this.busyOp = null;
 			this.requestRender();
 		}
 	}
@@ -745,7 +757,7 @@ export class TaskInspector implements Component {
 						theme.fg("dim", "r/y = restart (log overwritten) · esc = cancel"),
 				),
 			);
-		} else if (this.busy) lines.push(row(` ${theme.fg("warning", "Stopping task...")}`));
+		} else if (this.busy) lines.push(row(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
 		// Bottom padding (f6): breathing room between content and border.
 		lines.push(row(""));
 		lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
