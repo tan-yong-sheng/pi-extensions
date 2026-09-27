@@ -214,7 +214,7 @@ export async function allStatusSnapshot(signal?: AbortSignal): Promise<PueueStat
 	return parseJson<PueueState>(result, "pueue status");
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) {
 			reject(new Error("cancelled"));

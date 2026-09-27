@@ -27,9 +27,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { getPueueBin, runPueue } from "./pueue-process.ts";
+import { getPueueBin, runPueue, parseJson, LOG_LINES } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
-import { sessionLabel, parseAfterIds, parseChainParam, mintChainId, parsePriority, priorityArgs, parseDelay, delayArgs, type CompletionMode } from "./task-label.ts";
+import { filePendingStore } from "./delivery.ts";
+import type { CompletionMode } from "./task-label.ts";
+import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+import { collectChainInput } from "./chain-inputs.ts";
+import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
 
 // ── Inlined from agents.ts (single-file trim, per pi-token-trimmer) ──
@@ -728,18 +732,44 @@ export async function runSingleAgentBackground(
 	// successor reads prior results before its own instructions. Collected
 	// BEFORE the pueue branch so the bg + foreground-fallback paths share it.
 	// Bash successors get nothing (no prompt surface to prefix).
-	const afterList = parseAfterIds(options?.after);
-	// Chain-first (U2): forward identifier + tail marker ride the label.
-	// `chain:"new"` mints once here; later links pass the minted id.
-	let chainId: string | undefined;
-	const chainParam = parseChainParam(options?.chain);
-	if (chainParam?.kind === "new") chainId = mintChainId();
-	else if (chainParam?.kind === "id") chainId = chainParam.id;
+	// NOTE: afterList/chainId/isTail resolve inside dispatchTask (C3 single
+	// owner); chain-input collection needs them BEFORE the add, so resolve
+	// the light plan here via the shared module — no index.ts import.
+	// Pre-plan with a throwaway group/workdir: label-affecting fields only
+	// (after/chain/tail) are read from this; addArgs are rebuilt at dispatch.
+	// mintChainId is idempotent-safe here: the pre-plan mint is DISCARDED
+	// (only afterList/isTail are read); dispatchTask mints the real chain
+	// id. A `chain:"new"` successor therefore mints twice and uses the
+	// second — harmless (ids are unique), and it keeps this path free of
+	// label-grammar duplication. Only `chain:"new"` mints; explicit ids
+	// and tail flags pass through unchanged.
+	const prePlan = planDispatch(
+		{ sessionId: ctx.sessionManager.getSessionId(), onCompletion: options?.onCompletion ?? "follow-up", after: options?.after, chain: options?.chain, tail: options?.tail },
+		{ command: "", groupName: "", workingDirectory: "" },
+	);
+	const afterList = prePlan.afterList;
+	const chainId = options?.chain === "new" ? undefined : prePlan.chainId;
 	const isTail = options?.tail === true && chainId !== undefined;
 	let chainInputBlocks: string[] = [];
 	try {
-		const { collectChainInput } = await import("./index.ts");
-		chainInputBlocks = await collectChainInput(ctx.sessionManager.getSessionId(), afterList, chainId);
+		// Static backend: daemon reads + stamped blobs without the host.
+		// subagent.ts never imports index.ts (C3 cycle break) — the
+		// Delivery file store is read directly (same tmpfile the host
+		// writes; load-only here, never save).
+		const pendingStore = filePendingStore();
+		chainInputBlocks = await collectChainInput(ctx.sessionManager.getSessionId(), afterList, chainId, {
+			blob: (id: number) => pendingStore.load().find((e) => e.id === id),
+			readLog: async (id: number) => {
+				try {
+					const r = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(id)]);
+					if (r.code !== 0 || !r.stdout.trim()) return undefined;
+					const logs = parseJson<Record<string, { output?: string }>>(r, "pueue log");
+					const out = logs[String(id)]?.output;
+					return typeof out === "string" && out ? out : undefined;
+				} catch { return undefined; }
+			},
+			escapeXml: (v: unknown) => String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;"),
+		});
 	} catch {
 		// Best-effort: no ancestry is "no context yet", never a dispatch failure.
 	}
@@ -756,21 +786,48 @@ export async function runSingleAgentBackground(
 	const taskPreview = task.length > 120 ? `${task.slice(0, 120)}...` : task;
 	const modelForLabel = (effectiveModel || "").slice(0, 60).replace(/;/g, ",");
 	const thinkingForLabel = (effectiveThinking || "").replace(/;/g, ",");
-	const baseLabel = sessionLabel(sessionId, options?.onCompletion ?? "follow-up");
-	const labelParts = [baseLabel ? baseLabel : `pi-session:${sessionId};completion:${options?.onCompletion ?? "follow-up"}`, `subagent:${agentName.replace(/;/g, ",")}`, `task:${taskPreview.replace(/;/g, ",")}`];
-	if (modelForLabel) labelParts.push(`model:${modelForLabel}`);
-	if (thinkingForLabel) labelParts.push(`thinking:${thinkingForLabel}`);
-	const instructionForLabel = (options?.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
-	if (instructionForLabel) labelParts.push(`note:${instructionForLabel}`);
-	if (afterList.length > 0) labelParts.push(`chain:${afterList.join(",")}`);
-	if (chainId) labelParts.push(`chainid:${chainId}`);
-	if (isTail) labelParts.push("tail:1");
-	const label = labelParts.join(";");
-	const priority = parsePriority(options?.priority);
-	const addArgs = ["add", "--print-task-id", "--group", group, "--working-directory", workDir, ...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []), ...priorityArgs(priority), ...delayArgs(parseDelay(options?.delay)), ...(label ? ["--label", label] : []), "--", shellCmd];
-	let add: { code: number | null; stdout: string; stderr: string };
+	// Shared dispatch (C3): subagent path crosses the same dispatchTask
+	// interface as bg_task start. Extra label segments carry the agent
+	// identity; post-add sequence runs through injected runners bound to
+	// the host shims — static import, no index.ts edge, no cycle.
+	const runners: DispatchRunners = {
+		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
+		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
+		listSessionTasks: async () => [],
+		findDuplicate: () => undefined,
+		syncPolicy: () => {},
+		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
+		noteDispatched: () => noteTaskDispatched(),
+		noteDispatch: (sid, id, entry) => noteDispatch(sid, id, entry),
+		stampCreatedAt: (groupName, id) => { void stampDaemonCreatedAt(groupName, id); },
+		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
+		catchUp: (sid) => { void catchUpTransitions(sid); },
+		refreshFooter: () => requestFooterRefresh(),
+	};
+	let outcome: Awaited<ReturnType<typeof dispatchTask>>;
 	try {
-		add = await ensureGroupAndRun(group, () => runPueue(addArgs, signal), signal);
+		outcome = await dispatchTask(shellCmd, sessionId, groupNames, workDir, runners, {
+			sessionId,
+			onCompletion: options?.onCompletion ?? "follow-up",
+			completionInstruction: options?.completionInstruction,
+			after: options?.after,
+			chain: options?.chain,
+			tail: options?.tail,
+			priority: options?.priority,
+			delay: options?.delay,
+			extra: [
+				`subagent:${agentName.replace(/;/g, ",")}`,
+				`task:${taskPreview.replace(/;/g, ",")}`,
+				...(modelForLabel ? [`model:${modelForLabel}`] : []),
+				...(thinkingForLabel ? [`thinking:${thinkingForLabel}`] : []),
+			],
+		}, {
+			priority: options?.priority,
+			duplicateReason: () => "",
+			commandPreview: taskPreview,
+			subagentAgent: agentName,
+			signal,
+		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
 		try {
@@ -778,51 +835,18 @@ export async function runSingleAgentBackground(
 		} catch {}
 		return { background: false, fallbackReason: msg };
 	}
-	if (add.code !== 0) {
-		const detail = (add.stderr || add.stdout).trim() || "unknown Pueue error";
-		const msg = `pueue add failed (exit ${add.code}): ${detail}`;
-		try {
-			ctx.ui.notify(`${msg}. Running foreground instead.`, "warning");
-		} catch {}
-		return { background: false, fallbackReason: msg };
+	if (!outcome.ok) {
+		// Subagent path never races the tool_call hook (no duplicate
+		// close here) — unreachable by construction, degrade to
+		// foreground rather than throwing.
+		return { background: false, fallbackReason: outcome.duplicateReason };
 	}
-	const match = add.stdout.match(/\d+/);
-	if (!match) {
-		const msg = `pueue add returned no task id: ${add.stdout.trim()}`;
-		try {
-			ctx.ui.notify(`${msg}. Running foreground instead.`, "warning");
-		} catch {}
-		return { background: false, fallbackReason: msg };
-	}
-	const numericId = match[0];
-	try {
-		const { markTaskQueued, requestFooterRefresh } = await import("./index.ts");
-		markTaskQueued(sessionId, Number(numericId), "queued");
-		requestFooterRefresh();
-		// Same fire-and-forget catch-up as bg_task start (shared helper in
-		// index.ts): fast agents can go terminal before the first poll.
-		try {
-			const { catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } = await import("./index.ts");
-			noteTaskDispatched();
-			// U5-removed: no hold claims — chain-first needs none.
-			// Chain-first (U2): identifier + tail marker ride the blob so the
-			// tail walk + reload need no daemon reads. Non-tail chain links
-			// force silent at dispatch (KTD2) — stated in the queued text.
-			const effectiveOnCompletion = chainId && !isTail ? "silent" as const : (options?.onCompletion ?? "follow-up");
-			const delayExpr = parseDelay(options?.delay);
-			noteDispatch(sessionId, Number(numericId), { group, onCompletion: effectiveOnCompletion, command: taskPreview, queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction: options?.completionInstruction, subagentAgent: agentName, ...(delayExpr !== undefined ? { delay: delayExpr } : {}) });
-			// Id-reuse guard: stamp daemon created_at post-add (async, best-effort).
-			void stampDaemonCreatedAt(group, Number(numericId));
-			// Approach B (Next §6): delayed tasks sit Stashed — skip the
-			// waiter (rc=124 hang); the settle flush delivers at terminal.
-			if (delayExpr === undefined) spawnCompletionWaiter(sessionId, Number(numericId));
-			void catchUpTransitions(sessionId);
-		} catch {}
-	} catch {}
+	const numericId = outcome.numericId;
+	const plan = outcome.plan;
 	// Chain-first (U2): the minted id + suppression ride the queued text so the
 	// caller can pass the id to the next link without a status call.
-	const chainNote = chainId ? (isTail ? ` chain ${chainId} (tail)` : ` chain ${chainId} (non-tail, wake forced silent)`) : "";
-	return { background: true, taskId: displayId(Number(numericId)), group, command: shellCmd, agentSource: agent.source, ...(chainId ? { chainId, chainNote } : {}) } as { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] };
+	const chainNote = plan.chainId ? (plan.isTail ? ` chain ${plan.chainId} (tail)` : ` chain ${plan.chainId} (non-tail, wake forced silent)`) : "";
+	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source, ...(plan.chainId ? { chainId: plan.chainId, chainNote } : {}) } as { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] };
 }
 
 // ── Registration helper called from bg-tasks/index.ts ──

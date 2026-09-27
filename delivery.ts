@@ -234,21 +234,20 @@ export type ImmediateTarget = { task: PueueTask; sessionId: string; silenced: bo
 
 // Effects returned by observe()/reconcile(). The host performs them:
 // followUp via the settled queue path, immediate via a synchronous send,
-// vanish via a vanish note, spawnWaiters via fresh waiter loops, parked via
-// the footer `held` count. Confirmation flows back through confirm* so the
+// vanish via a vanish note, spawnWaiters via fresh waiter loops.
+// Confirmation flows back through confirm* so the
 // notified set is only marked on successful sends — a send failure stays
 // un-notified and the next pass retries instead of stranding the task.
 export type ObserveResult = {
 	followUp: FollowUpTarget[];
 	immediate: ImmediateTarget[];
 	silent: FollowUpTarget[];
-	parked: FollowUpTarget[];
 	vanish: PendingEntry[];
 	spawnWaiters: Array<{ sessionId: string; numericId: number }>;
 };
 
 export function emptyObserveResult(): ObserveResult {
-	return { followUp: [], immediate: [], silent: [], parked: [], vanish: [], spawnWaiters: [] };
+	return { followUp: [], immediate: [], silent: [], vanish: [], spawnWaiters: [] };
 }
 
 export type SettledEntry = {
@@ -262,7 +261,7 @@ export type SettledEntry = {
 	// placeholder + captured output; the old in-memory-only queue lost
 	// queued-but-unflushed notifies across reloads.
 	settledAt?: number;
-	/** Subagent entries stay parked until their final child log read resolves. */
+	/** Subagent entries stay unflushable until their final child log read resolves. */
 	outputReady?: boolean;
 	/** Daemon snapshot at classify time — lets ChainGraph read live labels
 	 * for links (e.g. held) that never enter the settled queue. */
@@ -407,26 +406,6 @@ export class Delivery {
 
 	isSilent(sessionId: string | undefined, numericId: number): boolean {
 		return !!sessionId && this.silenced.has(finishedKey(sessionId, numericId));
-	}
-
-	// -- hold claims (U5-removed: chain-first replaces the hold park) ----
-	// Pre-change hold labels still decode (codec compat), but no new hold
-	// can be dispatched (schemas reject it) and nothing parks anymore: old
-	// hold links behave as silent links with kept output (U6 migration).
-	// claimHolds/isHeld/parked remain as no-op shims until U6 migration
-	// proves no live hold chain references them, then they delete.
-	claimHolds(_sessionId: string | undefined, _depIds: number[]): void {
-		return;
-	}
-
-	isClaimed(_sessionId: string | undefined, _numericId: number): boolean {
-		return false;
-	}
-
-	// Presentation predicate (U5-removed): always false — nothing parks.
-	// Kept as a shim for footer + overlay wiring until U5 deletes them.
-	isHeld(_task: PueueTask): boolean {
-		return false;
 	}
 
 	// -- observation ---------------------------------------------------------
@@ -590,7 +569,6 @@ export class Delivery {
 		result.followUp.push(...recordOnly.followUp);
 		result.immediate.push(...recordOnly.immediate);
 		result.silent.push(...recordOnly.silent);
-		result.parked.push(...recordOnly.parked);
 		result.vanish.push(...recordOnly.vanish);
 		result.spawnWaiters.push(...recordOnly.spawnWaiters);
 		return result;

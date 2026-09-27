@@ -1,0 +1,154 @@
+import { describe, expect, test } from "bun:test";
+import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+
+const SID = "test-session";
+
+function runners(over: Partial<DispatchRunners> = {}): DispatchRunners & {
+	calls: string[];
+	addArgs: string[][];
+	queued: number[];
+	waiters: number[];
+	blobs: number[];
+} {
+	const calls: string[] = [];
+	const addArgs: string[][] = [];
+	const queued: number[] = [];
+	const waiters: number[] = [];
+	const blobs: number[] = [];
+	let nextId = 41;
+	return {
+		calls, addArgs, queued, waiters, blobs,
+		pueueAdd: async (args) => {
+			addArgs.push(args);
+			calls.push("add");
+			return { code: 0, stdout: `${nextId++}\n`, stderr: "" };
+		},
+		groupRun: async (_group, operation) => operation(),
+		listSessionTasks: async () => [],
+		findDuplicate: () => undefined,
+		syncPolicy: () => { calls.push("sync"); },
+		markQueued: (_sid, id) => { queued.push(id); calls.push("markQueued"); },
+		noteDispatched: () => { calls.push("dispatched"); },
+		noteDispatch: (_sid, id) => { blobs.push(id); calls.push("noteDispatch"); },
+		stampCreatedAt: () => { calls.push("stamp"); },
+		spawnWaiter: (_sid, id) => { waiters.push(id); calls.push("waiter"); },
+		catchUp: () => { calls.push("catchUp"); },
+		refreshFooter: () => { calls.push("footer"); },
+		...over,
+	};
+}
+
+const label = {
+	sessionId: SID,
+	onCompletion: "follow-up" as const,
+};
+
+describe("planDispatch", () => {
+	test("shell plan: label grammar, add args, no chain", () => {
+		const plan = planDispatch(label, { command: "echo hi", groupName: "g", workingDirectory: "/tmp" });
+		expect(plan.afterList).toEqual([]);
+		expect(plan.chainId).toBeUndefined();
+		expect(plan.isTail).toBe(false);
+		expect(plan.effectiveOnCompletion).toBe("follow-up");
+		expect(plan.label).toContain("completion:follow-up");
+		expect(plan.addArgs).toEqual([
+			"add", "--print-task-id", "--group", "g", "--working-directory", "/tmp",
+			"--label", plan.label, "--", "echo hi",
+		]);
+		expect(plan.delayExpr).toBeUndefined();
+	});
+
+	test("chain:new mints and forces silent with suppression note", () => {
+		const plan = planDispatch(
+			{ ...label, chain: "new" },
+			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(plan.chainId).toBeDefined();
+		expect(plan.isTail).toBe(false);
+		expect(plan.effectiveOnCompletion).toBe("silent");
+		expect(plan.suppressedNote).toContain("wake forced silent");
+		expect(plan.label).toContain(`chainid:${plan.chainId}`);
+		expect(plan.label).not.toContain("tail:1");
+	});
+
+	test("chain id + tail keeps wake and marks tail", () => {
+		const first = planDispatch({ ...label, chain: "new" }, { command: "a", groupName: "g", workingDirectory: "/tmp" });
+		const plan = planDispatch(
+			{ ...label, chain: first.chainId!, tail: true, after: "pueue:41" },
+			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(plan.isTail).toBe(true);
+		expect(plan.effectiveOnCompletion).toBe("follow-up");
+		expect(plan.afterList).toEqual([41]);
+		expect(plan.label).toContain("tail:1");
+		expect(plan.addArgs).toContain("--after");
+	});
+
+	test("extra segments ride the label (subagent identity)", () => {
+		const plan = planDispatch(
+			{ ...label, extra: ["subagent:scout", "task:look around"] },
+			{ command: "pi ...", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(plan.label).toContain("subagent:scout");
+		expect(plan.label).toContain("task:look around");
+	});
+
+	test("priority + delay shape add args and plan", () => {
+		const plan = planDispatch(
+			{ ...label, priority: 90, delay: "10 seconds" },
+			{ command: "echo d", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(plan.delayExpr).toBe("10 seconds");
+		expect(plan.addArgs).toContain("--priority");
+		expect(plan.addArgs).toContain("90");
+	});
+});
+
+describe("dispatchTask", () => {
+	test("post-add sequence runs markQueued → dispatched → blob → stamp → waiter → footer → catchUp", async () => {
+		const r = runners();
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.numericId).toBe(41);
+		expect(r.calls).toEqual([
+			"sync", "add",
+			"markQueued", "dispatched", "noteDispatch", "stamp", "waiter", "footer", "catchUp",
+		]);
+		expect(r.queued).toEqual([41]);
+		expect(r.blobs).toEqual([41]);
+		expect(r.waiters).toEqual([41]);
+	});
+
+	test("delayed dispatch skips the waiter (Stashed rc=124 rule)", async () => {
+		const r = runners();
+		const outcome = await dispatchTask("echo d", SID, ["g"], "/tmp", r, { ...label, delay: "10 seconds" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.plan.delayExpr).toBe("10 seconds");
+		expect(r.waiters).toEqual([]);
+		expect(r.calls).toContain("noteDispatch");
+	});
+
+	test("in-lock duplicate returns duplicateReason without add", async () => {
+		const r = runners({ findDuplicate: () => ({ taskId: 7 }) });
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
+			duplicateReason: (c) => `already running as pueue:${c.taskId}`,
+		});
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) return;
+		expect(outcome.duplicateReason).toContain("pueue:7");
+		expect(r.addArgs).toEqual([]);
+	});
+
+	test("failed add throws with daemon detail", async () => {
+		const r = runners({ pueueAdd: async () => ({ code: 1, stdout: "", stderr: "boom" }) });
+		await expect(dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("boom");
+	});
+});

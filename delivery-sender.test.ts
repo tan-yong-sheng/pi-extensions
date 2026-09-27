@@ -1,13 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { ReceiptLedger, type HostGateway } from "./delivery-sender.ts";
+import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery-sender.ts";
 
 function fakeGateway(sent: string[]): HostGateway {
 	return {
 		sendFollowUp: (content) => { sent.push(content); },
-		setFooter: () => {},
-		notifyUI: () => {},
-		getSessionId: () => "s",
-		isIdle: () => true,
+		sendNotify: (content) => { sent.push(content); },
 	};
 }
 
@@ -94,12 +91,77 @@ describe("through-path receipts", () => {
 });
 
 describe("wake mapping contract", () => {
-	test("only followUp turns (mirrors index wakeFor)", () => {
-		// wakeFor lives in index.ts (Pi-bound, unimportable under bun);
-		// pin the contract here so drift breaks loudly: kinds are
-		// followUp | immediate | vanish, and exactly followUp turns.
-		const kinds = ["followUp", "immediate", "vanish"] as const;
-		const turns = (kind: (typeof kinds)[number]) => kind === "followUp";
-		expect(kinds.filter(turns)).toEqual(["followUp"]);
+	test("only followUp turns", () => {
+		// wakeFor lives here now (moved from index.ts in C1); pin the
+		// contract so drift breaks loudly: exactly followUp turns.
+		expect(wakeFor("followUp")).toEqual({ triggerTurn: true });
+		expect(wakeFor("immediate")).toEqual({ triggerTurn: false });
+		expect(wakeFor("vanish")).toEqual({ triggerTurn: false });
+	});
+});
+
+describe("Sender", () => {
+	test("gateway send enqueues → sent; confirm marks confirmed", () => {
+		const sent: string[] = [];
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ gateway: fakeGateway(sent) });
+		const rid = sender.send("followUp", "s", 1, "body", {});
+		expect(sent).toEqual(["body"]);
+		expect(rid).toBeDefined();
+		expect(ledger.list("s")[0]?.state).toBe("sent");
+		sender.confirm(rid);
+		expect(ledger.list("s")[0]?.state).toBe("confirmed");
+	});
+
+	test("immediate kind routes to sendNotify", () => {
+		const calls: Array<{ content: string }> = [];
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({
+			gateway: {
+				sendFollowUp: () => { throw new Error("must not use followUp path"); },
+				sendNotify: (content) => { calls.push({ content }); },
+			},
+		});
+		const rid = sender.send("immediate", "s", 2, "note", {});
+		expect(calls.map((c) => c.content)).toEqual(["note"]);
+		sender.confirm(rid);
+		expect(ledger.list("s")[0]?.state).toBe("confirmed");
+	});
+
+	test("direct fallback carries kind when gateway unbound", () => {
+		const seen: Array<{ kind: string }> = [];
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ direct: (_content, _details, kind) => { seen.push({ kind }); } });
+		const rid = sender.send("vanish", "s", 3, "gone", {});
+		expect(seen).toEqual([{ kind: "vanish" }]);
+		sender.confirm(rid);
+		expect(ledger.list("s")[0]?.state).toBe("confirmed");
+	});
+
+	test("unbound send drops trace-only and returns undefined", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		expect(sender.isBound).toBe(false);
+		const rid = sender.send("immediate", "s", 4, "lost", {});
+		expect(rid).toBeUndefined();
+		expect(ledger.list("s")[0]?.state).toBe("dropped");
+	});
+
+	test("throwing gateway drops with reason and rethrows", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({
+			gateway: {
+				sendFollowUp: () => { throw new Error("boom"); },
+				sendNotify: () => {},
+			},
+		});
+		expect(() => sender.send("followUp", "s", 5, "x", {})).toThrow("boom");
+		const found = ledger.list("s")[0];
+		expect(found?.state).toBe("dropped");
+		expect(found?.reason).toBe("boom");
 	});
 });

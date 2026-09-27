@@ -16,24 +16,14 @@ import { taskMetadata } from "./task-label.ts";
 import { POLL_MS } from "./pueue-process.ts";
 import { chainDepths, chainGroups, chainRowPrefix, chainSiblingLast, downstreamIds, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
-// U5-removed: hold park gone. Legacy `hold` labels (decode-only, U6)
-// ride the silent path — no predicate, no Hold rows. This alias stays
-// only so old imports don't break; new code must not use it.
-/** @deprecated Hold was removed (chain-first U5). Always false — do not use. */
-export type IsHeldPredicate = (task: PueueTask) => boolean;
-
-export type TaskOverlayLoader = () => Promise<PueueTask[]>;
-export type TaskOverlayLogLoader = (task: PueueTask) => Promise<string>;
-export type TaskOverlayKiller = (task: PueueTask, silent: boolean) => Promise<void>;
-export type TaskOverlayRestarter = (task: PueueTask) => Promise<void>;
-export type BulkRestartMode = "failed" | "all";
-export type TaskOverlayBulkRestarter = (task: PueueTask, mode: BulkRestartMode) => Promise<number[]>;
-export type TaskOverlayCleaner = (successfulOnly: boolean) => Promise<number>;
-// Chain ancestry for the scoped Details "Chain inputs" row (plan Next §5):
-// one summary line per upstream link, topo order. Blob-only (Delivery-owned
-// stamped output); the inspector never re-reads the daemon log.
-export type ChainInputSummary = { id: number; line: string };
-export type TaskOverlayChainLoader = (task: PueueTask) => ChainInputSummary[];
+// Overlay backend seam (C2, Q7): the 7 shallow callbacks collapsed into
+// one TaskBackend interface (see task-backend.ts). The inspector takes
+// (theme, done, backend, requestRender) — orchestration (restart/kill/
+// clean semantics) lives in the backend implementation, never in
+// view-layer closures. Legacy callback types + IsHeldPredicate alias
+// deleted (fallow flagged IsHeldPredicate unused-type).
+import type { TaskBackend } from "./task-backend.ts";
+import type { BulkRestartMode, ChainInputSummary } from "./task-backend.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -167,14 +157,8 @@ export class TaskInspector implements Component {
 	constructor(
 		private readonly theme: Theme,
 		private readonly done: () => void,
-		private readonly loadTasks: TaskOverlayLoader,
-		private readonly loadLog: TaskOverlayLogLoader,
-		private readonly killTask: TaskOverlayKiller,
-		private readonly restartTask: TaskOverlayRestarter | undefined,
-		private readonly bulkRestartTask: TaskOverlayBulkRestarter | undefined,
+		private readonly backend: TaskBackend,
 		private readonly requestRender: () => void,
-		private readonly cleanTasks?: TaskOverlayCleaner,
-		private readonly loadChainInputs?: TaskOverlayChainLoader,
 	) {
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -189,19 +173,21 @@ export class TaskInspector implements Component {
 		}).length;
 	}
 
-	private async clearConfirmed(successfulOnly: boolean): Promise<void> {
-		if (this.busy || !this.cleanTasks) return;
+	/** Run an op under the busy guard with the shared settle/reset tail:
+	 * stopFollow + collapse + clear selection state + refresh, error
+	 * into the overlay error line, busy reset + render always. */
+	private async runOp(op: "stop" | "restart" | null, run: () => Promise<void>, after?: () => void): Promise<void> {
+		if (this.busy) return;
 		this.busy = true;
-		this.busyOp = null;
-		this.confirmClear = null;
+		this.busyOp = op;
 		this.requestRender();
 		try {
-			await this.cleanTasks(successfulOnly);
+			await run();
 			this.stopFollow();
 			this.expanded = false;
 			this.output = '';
 			this.detailsScroll = 0;
-			this.selected = 0;
+			after?.();
 			await this.refresh();
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
@@ -211,6 +197,12 @@ export class TaskInspector implements Component {
 			this.busyOp = null;
 			this.requestRender();
 		}
+	}
+
+	private async clearConfirmed(successfulOnly: boolean): Promise<void> {
+		if (this.busy) return;
+		this.confirmClear = null;
+		await this.runOp(null, () => this.backend.clean(successfulOnly), () => { this.selected = 0; });
 	}
 
 	handleInput(data: string): void {
@@ -247,7 +239,7 @@ export class TaskInspector implements Component {
 				this.requestRender();
 				return;
 			}
-			const bulkAvailable = this.bulkOffer !== null && !!this.bulkRestartTask;
+			const bulkAvailable = this.bulkOffer !== null;
 			const wantBulkKey = data === "b" || data === "B";
 			if (wantBulkKey && !bulkAvailable) return; // nothing downstream: ignore
 			if (data === "r" || data === "R" || data === "y" || data === "Y" || wantBulkKey) {
@@ -374,7 +366,7 @@ export class TaskInspector implements Component {
 			return;
 		}
 		if (data === "c" || data === "C") {
-			if (!this.busy && this.cleanTasks && this.finishedCount(false) > 0) {
+			if (!this.busy && this.finishedCount(false) > 0) {
 				this.confirmStopId = null;
 				this.confirmClear = 'all';
 				this.requestRender();
@@ -415,16 +407,7 @@ export class TaskInspector implements Component {
 			return;
 		}
 		this.pendingReason = null;
-		try {
-			this.output = await this.loadLog(task);
-			this.error = undefined;
-		} catch (error) {
-			this.error = error instanceof Error ? error.message : String(error);
-		} finally {
-			this.loading = false;
-			this.detailsScroll = 0;
-			this.requestRender();
-		}
+		await this.loadLogInto(task, true);
 	}
 
 	// Visual order: Chains first, then Agents, then Background tasks
@@ -461,16 +444,22 @@ export class TaskInspector implements Component {
 		return this.orderedTasks()[this.selected];
 	}
 
+	/** Shared selection reset: confirm cleared, follow killed, output
+	 * cleared, scroll home. `collapse` additionally closes Details. */
+	private resetSelection(collapse: boolean): void {
+		this.confirmStopId = null;
+		this.stopFollow();
+		if (collapse) this.expanded = false;
+		this.output = "";
+		this.pendingReason = null;
+		this.detailsScroll = 0;
+	}
+
 	private moveSelection(delta: number): void {
 		const ordered = this.orderedTasks();
 		if (ordered.length === 0) return;
 		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
-		this.confirmStopId = null;
-		this.stopFollow();
-		this.expanded = false;
-		this.output = "";
-		this.pendingReason = null;
-		this.detailsScroll = 0;
+		this.resetSelection(true);
 		this.requestRender();
 	}
 
@@ -491,30 +480,23 @@ export class TaskInspector implements Component {
 		const ordered = this.orderedTasks();
 		const idx = ordered.findIndex((t) => t.id === targetId);
 		if (idx < 0) return false;
+		this.stepTo(idx);
+		return true;
+	}
+
+	/** Step to an already-resolved index (chain walk lands here too). */
+	private stepTo(idx: number): void {
 		this.selected = idx;
-		this.confirmStopId = null;
-		this.detailsScroll = 0;
-		this.stopFollow();
-		this.output = "";
-		this.pendingReason = null;
+		this.resetSelection(false);
 		this.loading = true;
 		this.requestRender();
 		void this.loadLogForSelected();
-		return true;
 	}
 
 	private stepExpanded(delta: number): void {
 		const ordered = this.orderedTasks();
 		if (ordered.length === 0) return;
-		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
-		this.confirmStopId = null;
-		this.detailsScroll = 0;
-		this.stopFollow();
-		this.output = "";
-		this.pendingReason = null;
-		this.loading = true;
-		this.requestRender();
-		void this.loadLogForSelected();
+		this.stepTo(Math.min(Math.max(0, this.selected + delta), ordered.length - 1));
 	}
 
 	private jumpToGroup(group: 0 | 1 | 2): void {
@@ -547,7 +529,7 @@ export class TaskInspector implements Component {
 		this.refreshing = true;
 		const selectedId = this.selectedTask()?.id;
 		try {
-			const tasks = sortTasks(await this.loadTasks());
+			const tasks = sortTasks(await this.backend.list());
 			this.tasks = tasks;
 			const ordered = this.orderedTasks();
 			if (selectedId !== undefined) {
@@ -571,7 +553,7 @@ export class TaskInspector implements Component {
 					else if (this.bulkOffer !== null) {
 						// Recompute the offer on fresh poll data: downstream
 						// may have healed or failed since arming.
-						this.bulkOffer = this.bulkRestartTask ? this.downstreamOffer(pending.id) : null;
+						this.bulkOffer = this.downstreamOffer(pending.id);
 					}
 				}
 			}
@@ -585,7 +567,7 @@ export class TaskInspector implements Component {
 					this.pendingReason = preStart;
 				} else {
 					this.pendingReason = null;
-					this.output = await this.loadLog(current);
+					this.output = await this.backend.log(current);
 				}
 			}
 		} catch (error) {
@@ -673,15 +655,22 @@ export class TaskInspector implements Component {
 			this.requestRender();
 			return;
 		}
+		await this.loadLogInto(task, false);
+	}
+
+	/** Shared log-load tail: fetch via the backend, error into the
+	 * overlay line, settle loading + scroll + render identically. */
+	private async loadLogInto(task: PueueTask, resetScroll: boolean): Promise<void> {
 		this.loading = true;
 		this.requestRender();
 		try {
-			this.output = await this.loadLog(task);
+			this.output = await this.backend.log(task);
 			this.error = undefined;
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
 		} finally {
 			this.loading = false;
+			if (resetScroll) this.detailsScroll = 0;
 			this.requestRender();
 		}
 	}
@@ -701,7 +690,7 @@ export class TaskInspector implements Component {
 	private confirmBulkMode: BulkRestartMode | null = null;
 	private armRestartConfirm(): void {
 		const task = this.selectedTask();
-		if (!task || this.busy || !this.restartTask) return;
+		if (!task || this.busy) return;
 		const state = taskState(task);
 		// Stopped (killed/removed/cancelled) is restartable: the daemon
 		// accepts `restart -i` on any done task and the label (chain
@@ -714,7 +703,7 @@ export class TaskInspector implements Component {
 		// Offer bulk when restartable downstream exists (in-memory
 		// scan, no daemon call): otherwise the modal stays single-option,
 		// byte-identical to the non-chain case.
-		this.bulkOffer = this.bulkRestartTask ? this.downstreamOffer(task.id) : null;
+		this.bulkOffer = this.downstreamOffer(task.id);
 		this.requestRender();
 	}
 	/** Bulk offer for id: `failed` when a failed link sits downstream
@@ -748,58 +737,25 @@ export class TaskInspector implements Component {
 
 	private async restartConfirmed(taskId: number): Promise<void> {
 		const task = this.tasks.find((t) => t.id === taskId);
-		if (!task || this.busy || !this.restartTask) return;
+		if (!task || this.busy) return;
 		const state = taskState(task);
 		if (state.state !== "done") return;
 		const bulkMode = this.confirmRestartBulk ? (this.confirmBulkMode ?? undefined) : undefined;
-		const bulk = bulkMode !== undefined && !!this.bulkRestartTask;
-		this.busy = true;
-		this.busyOp = "restart";
-		this.requestRender();
-		try {
-			if (bulk) await this.bulkRestartTask!(task, bulkMode!);
-			else await this.restartTask(task);
-			this.stopFollow();
-			this.expanded = false;
-			this.output = "";
-			this.detailsScroll = 0;
+		const bulk = bulkMode !== undefined;
+		const clearRestartConfirm = () => {
 			this.confirmRestartId = null;
 			this.confirmRestartBulk = false;
 			this.confirmBulkMode = null;
 			this.bulkOffer = null;
-			await this.refresh();
-		} catch (error) {
-			this.error = error instanceof Error ? error.message : String(error);
-			this.requestRender();
-		} finally {
-			this.busy = false;
-			this.busyOp = null;
-			this.requestRender();
-		}
+		};
+		if (bulk) await this.runOp("restart", () => this.backend.bulkRestart(task, bulkMode!), clearRestartConfirm);
+		else await this.runOp("restart", () => this.backend.restart(task), clearRestartConfirm);
 	}
 
 	private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy || !isActiveTask(task)) return;
-		this.busy = true;
-		this.busyOp = "stop";
-		this.requestRender();
-		try {
-			await this.killTask(task, silent);
-			this.stopFollow();
-			this.expanded = false;
-			this.output = "";
-			this.detailsScroll = 0;
-			this.confirmStopId = null;
-			await this.refresh();
-		} catch (error) {
-			this.error = error instanceof Error ? error.message : String(error);
-			this.requestRender();
-		} finally {
-			this.busy = false;
-			this.busyOp = null;
-			this.requestRender();
-		}
+		await this.runOp("stop", () => this.backend.kill(task, silent), () => { this.confirmStopId = null; });
 	}
 
 	render(width: number): string[] {
@@ -885,34 +841,37 @@ export class TaskInspector implements Component {
 				const inGroup = rel >= 0 && rel < tasks.length;
 				const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, tasks.length - maxRows)) : 0;
 				const visibleTasks = tasks.slice(start, start + maxRows);
-				const taskById = taskByIdAll;
-				for (const task of visibleTasks) {
-					const presentation = statusPresentation(task);
-					const isSelected = selectedTask?.id === task.id;
-					const pointer = isSelected ? theme.fg("accent", "❯") : " ";
-					const id = `#${task.id}`.padEnd(5);
-					const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-					const time = timeText(task).padEnd(9);
-					const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
-					const avail = Math.max(0, contentWidth - prefixVisible - 1);
-					const rawCmd = commandFor(task);
-					const deps = taskMetadata(task).chainAfter ?? [];
-					let cmd: string;
-					if (deps.length === 0) {
-						cmd = fitTaskSummary(rawCmd, undefined, avail, metrics);
-					} else {
-						const depTask = taskById.get(deps[0]!);
-						const depState = depTask ? taskState(depTask) : undefined;
-						const depGlyph = !depState ? "?" : depState.state !== "done" ? (depState.state === "running" ? "\u25cf" : "\u25f7") : depState.result === "success" ? "\u2713" : isStoppedResult(depState.result) ? "\u25a0" : "\u2717";
-						const prefix = chainRowPrefix({ chainAfter: deps, depth: chainDepthsAll.get(task.id) ?? 1, depGlyph, isLast: chainLastAll.get(task.id) ?? true });
-						cmd = fitChainRow(rawCmd, prefix, avail, metrics);
-					}
-					lines.push(row(` ${pointer} ${id} ${state} ${time} ${cmd}`));
-				}
+				for (const task of visibleTasks) lines.push(row(renderRow(task)));
 				if (tasks.length > maxRows) {
 					lines.push(row(`   ${theme.fg("dim", `${start + 1}-${Math.min(start + maxRows, tasks.length)} of ${tasks.length}`)}`));
 				}
 				lines.push(row(""));
+			};
+			// One list-row renderer (fallow dup: the Agents/shell/Chains
+			// bodies were byte-identical 16-line clones). Chain context
+			// comes from the precomputed maps; selection from closure.
+			const renderRow = (task: PueueTask): string => {
+				const presentation = statusPresentation(task);
+				const isSelected = selectedTask?.id === task.id;
+				const pointer = isSelected ? theme.fg("accent", "❯") : " ";
+				const id = `#${task.id}`.padEnd(5);
+				const state = theme.fg(presentation.color, statusText(task).padEnd(13));
+				const time = timeText(task).padEnd(9);
+				const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
+				const avail = Math.max(0, contentWidth - prefixVisible - 1);
+				const rawCmd = commandFor(task);
+				const deps = taskMetadata(task).chainAfter ?? [];
+				let cmd: string;
+				if (deps.length === 0) {
+					cmd = fitTaskSummary(rawCmd, undefined, avail, metrics);
+				} else {
+					const depTask = taskByIdAll.get(deps[0]!);
+					const depState = depTask ? taskState(depTask) : undefined;
+					const depGlyph = !depState ? "?" : depState.state !== "done" ? (depState.state === "running" ? "\u25cf" : "\u25f7") : depState.result === "success" ? "\u2713" : isStoppedResult(depState.result) ? "\u25a0" : "\u2717";
+					const prefix = chainRowPrefix({ chainAfter: deps, depth: chainDepthsAll.get(task.id) ?? 1, depGlyph, isLast: chainLastAll.get(task.id) ?? true });
+					cmd = fitChainRow(rawCmd, prefix, avail, metrics);
+				}
+				return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
 			};
 			renderGroup("Agents", localAgents);
 			renderGroup("Background tasks", shellTasks);
@@ -934,29 +893,7 @@ export class TaskInspector implements Component {
 					const inGroup = rel >= 0 && rel < members.length;
 					const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, members.length - maxRows)) : 0;
 					const visible = members.slice(start, start + maxRows);
-					for (const task of visible) {
-						const presentation = statusPresentation(task);
-						const isSelected = selectedTask?.id === task.id;
-						const pointer = isSelected ? theme.fg("accent", "❯") : " ";
-						const id = `#${task.id}`.padEnd(5);
-						const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-						const time = timeText(task).padEnd(9);
-						const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
-						const avail = Math.max(0, contentWidth - prefixVisible - 1);
-						const rawCmd = commandFor(task);
-						const deps = taskMetadata(task).chainAfter ?? [];
-						let cmd: string;
-						if (deps.length === 0) {
-							cmd = fitTaskSummary(rawCmd, undefined, avail, metrics);
-						} else {
-							const depTask = taskByIdAll.get(deps[0]!);
-							const depState = depTask ? taskState(depTask) : undefined;
-							const depGlyph = !depState ? "?" : depState.state !== "done" ? (depState.state === "running" ? "\u25cf" : "\u25f7") : depState.result === "success" ? "\u2713" : isStoppedResult(depState.result) ? "\u25a0" : "\u2717";
-							const prefix = chainRowPrefix({ chainAfter: deps, depth: chainDepthsAll.get(task.id) ?? 1, depGlyph, isLast: chainLastAll.get(task.id) ?? true });
-							cmd = fitChainRow(rawCmd, prefix, avail, metrics);
-						}
-						chainLines.push(row(` ${pointer} ${id} ${state} ${time} ${cmd}`));
-					}
+					for (const task of visible) chainLines.push(row(renderRow(task)));
 					if (members.length > maxRows) {
 						chainLines.push(row(`   ${theme.fg("dim", `${start + 1}-${Math.min(start + maxRows, members.length)} of ${members.length}`)}`));
 					}
@@ -1029,7 +966,7 @@ export class TaskInspector implements Component {
 			// non-chain tasks pay no noise. Blob-only via injected loader.
 			if ((meta.chainAfter && meta.chainAfter.length > 0) || meta.chainId) {
 				try {
-					const inputs = this.loadChainInputs?.(task) ?? [];
+					const inputs = this.backend.chainInputs(task);
 					if (inputs.length > 0) addWrappedField("Chain inputs", inputs.map((entry) => entry.line).join(" · "));
 				} catch {
 					// Best-effort row: loader failures must not break Details.
@@ -1103,7 +1040,7 @@ export class TaskInspector implements Component {
 			const failed = target ? isFailedTask(target) : true;
 			const stopped = target ? isStoppedResult(taskState(target).result) : false;
 			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
-			const offerBulk = offer !== null && !!this.bulkRestartTask;
+			const offerBulk = offer !== null;
 			const downCount = offerBulk && target
 				? downstreamIds(this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter })), target.id).length
 				: 0;

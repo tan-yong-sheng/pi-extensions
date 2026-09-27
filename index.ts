@@ -39,9 +39,11 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import * as Subagent from "./subagent.ts";
+import { registerSubagent } from "./subagent.ts";
+import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./danger-patterns";
 import { TaskInspector } from "./background-task-inspector.ts";
+import { PiTaskBackend } from "./task-backend.ts";
 import { ExecutionPolicy, duplicateBackgroundReason, normalizeExecutionCommand } from "./execution-policy.ts";
 import {
 	allStatusSnapshot,
@@ -64,29 +66,20 @@ import {
 	displayId,
 	isActiveTask,
 	isFailedTask,
-	isStoppedResult,
 	normalizeTask,
 	scopedTasks,
 	stallSummary,
 	taskId,
-	taskSessionIdOf,
 	taskState,
 	type PueueTask,
 	type Scope,
 } from "./task-state.ts";
 import {
-	sessionLabel,
 	taskMetadata,
-	parseAfterIds,
-	parseChainParam,
-	mintChainId,
 	parseCompletionMode,
-	parsePriority,
-	priorityArgs,
-	parseDelay,
-	delayArgs,
 	type CompletionMode,
 } from "./task-label.ts";
+import { dispatchTask } from "./task-dispatch.ts";
 import {
 	cleanupInactiveGroups,
 	sessionTasks,
@@ -139,10 +132,7 @@ const EMPTY_POLLS_BEFORE_IDLE = 2;
 // Timestamp of the last queue (bg_task start / subagent dispatch). A quiesce
 // snapshot younger than this is suspect — keep polling instead of idling.
 let lastDispatchAt = 0;
-/** Stamp a dispatch; called on every bg_task start / subagent queue. */
-function noteTaskDispatched(): void {
-	lastDispatchAt = Date.now();
-}
+
 function footerDebug(...args: unknown[]): void {
 	if (process.env.BG_TASKS_DEBUG) console.error("[bg-tasks]", ...args);
 }
@@ -152,37 +142,27 @@ function footerDebug(...args: unknown[]): void {
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let completionNotifier: CompletionNotifier | null = null;
 let shuttingDown = false;
-// Extension host for out-of-notifier sends (vanish
-// note). Set alongside completionNotifier; cleared on shutdown so stray
-// waiters can't send after teardown.
-let extensionPi: ExtensionAPI | null = null;
-function piSend(content: string, options: { triggerTurn: boolean; details: unknown }): void {
-	if (!extensionPi) throw new Error("extension host unavailable");
-	extensionPi.sendMessage(
-		{ customType: "bg-tasks-notification", content, display: true, details: options.details },
-		{ deliverAs: "followUp", triggerTurn: options.triggerTurn },
-	);
-}
 import {
 	Delivery,
+	emptyObserveResult,
 	filePendingStore,
 	type ObserveResult,
 } from "./delivery.ts";
 import {
 	buildGraph,
-	collectAncestors,
-	collectDescendants,
-	graphMaxLines,
 	graphMaxTasks,
 } from "./chain-graph.ts";
-import { boundedText } from "../lib/prompt-cache.ts";
+import {
+	chainInputSummaries as sharedChainInputSummaries,
+	collectChainInput as sharedCollectChainInput,
+	type ChainInputOptions,
+	type ChainInputsBackend,
+} from "./chain-inputs.ts";
+export type { ChainInputOptions } from "./chain-inputs.ts";
+export { CHAIN_BLOCK_MAX_CHARS } from "./chain-inputs.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
 import { extractSubagentFinalOutput, formatSubagentResultBlock } from "./subagent-output.ts";
-import { ReceiptLedger, type DeliveryKind, type HostGateway } from "./delivery-sender.ts";
-
-function emptyObserveResult(): ObserveResult {
-	return { followUp: [], immediate: [], silent: [], parked: [], vanish: [], spawnWaiters: [] };
-}
+import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery-sender.ts";
 
 // Delivery owns all terminal-state delivery state: observation registries,
 // the settled follow-up queue, the pending file store, hold claims, and
@@ -367,10 +347,7 @@ async function catchUpTransitions(sessionId: string | undefined): Promise<void> 
 	}
 }
 
-/** @deprecated Use performEffects(delivery.observe(...)). Kept for the transition only. */
-function observeTaskTransitions(tasks: PueueTask[], sessionId: string, notify: boolean): void {
-	performEffects(deliveryHost().observe(tasks, sessionId, "poll", notify));
-}
+
 
 function applyFooter(tasks: PueueTask[]): void {
 	syncBackgroundPolicy(tasks);
@@ -416,40 +393,10 @@ function applyFooter(tasks: PueueTask[]): void {
 	}
 }
 
-export { catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter };
-
-// Footer refresh fan-in: subagent dispatch requests a refresh after queueing
-// (was delivery-shim's callback registry; now a direct call since only one
-// host exists in-process). Never throws — dispatch must not fail on UI.
-/** Request one footer refresh (best-effort; poll loop covers failures). */
-export function requestFooterRefresh(): void {
-	try {
-		void refreshFooter();
-	} catch {
-		// Host wiring is best-effort; the poll loop still covers refreshes.
-	}
-}
-
-// Back-compat shims: subagent.ts dynamic-imports these names (Step 1 keeps
-// the seam, moves the state). Prefer the Delivery interface for new code.
-/** @deprecated Use delivery.markQueued via deliveryHost(). */
-export function markTaskQueued(sessionId: string, numericId: number, state = "queued"): void {
-	deliveryHost().markQueued(sessionId, numericId, state);
-}
-
-/** Dispatch-time blob write, shared by bg_task and subagent dispatch paths. */
-export function noteDispatch(
-	sessionId: string | undefined,
-	numericId: number,
-	entry: { group?: string; onCompletion?: CompletionMode; command?: string; queuedAt: number; chainAfter?: number[]; completionInstruction?: string },
-): void {
-	deliveryHost().noteDispatch(sessionId, numericId, entry);
-}
-
 // Id-reuse guard helper: stamp daemon created_at onto the blob post-add
 // (async, best-effort). A later created_at mismatch means `pueue reset`
 // recycled the id — the blob is treated as vanished, never as ours.
-export async function stampDaemonCreatedAt(groupName: string, numericId: number): Promise<void> {
+async function stampDaemonCreatedAt(groupName: string, numericId: number): Promise<void> {
 	try {
 		const state = await statusSnapshot(undefined, groupName);
 		const task = Object.values(state.tasks || {}).find((item) => item.id === numericId);
@@ -459,6 +406,20 @@ export async function stampDaemonCreatedAt(groupName: string, numericId: number)
 		// Best-effort only: blobs without the field skip the guard.
 	}
 }
+
+// Host shims binding (C3): index.ts owns the process singletons
+// (Delivery, footer, waiter); host-shims.ts carries them to the subagent
+// dispatch path. Bound once at module load — no dynamic import, no cycle:
+// index → host-shims ← subagent, one-directional both ways.
+bindHostShims({
+	markQueued: (sessionId, numericId, state = "queued") => deliveryHost().markQueued(sessionId, numericId, state),
+	requestFooterRefresh: () => { void refreshFooter(); },
+	catchUpTransitions,
+	noteTaskDispatched: () => { lastDispatchAt = Date.now(); },
+	spawnCompletionWaiter,
+	stampDaemonCreatedAt,
+	noteDispatch: (sessionId, numericId, entry) => deliveryHost().noteDispatch(sessionId, numericId, entry),
+});
 
 // Seen-tracking for finished tasks, retained for the `c` clean flow (footer
 // `done` badge bookkeeping lives here, next to the footer it serves).
@@ -474,11 +435,7 @@ function markFinishedSeen(sessionId: string | undefined, numericId: number): voi
 	if (sessionId) seenFinishedTasks.add(finishedKey(sessionId, numericId));
 }
 
-// U5-removed: hold claims are gone. Kept as a no-op export so subagent.ts
-// (updated in the same change) and any external import do not break.
-export function claimHoldPredecessors(_sessionId: string | undefined, _depIds: number[]): void {
-	return;
-}
+
 
 // Event-equivalent waiter (our child.on('close')): `pueue wait -q <id>` is
 // blocking and daemon-side, so a task that goes terminal between polls can't
@@ -525,9 +482,6 @@ function performEffects(result: ObserveResult): void {
 	for (const { task, sessionId } of result.silent) {
 		host.confirmSilent(sessionId, task.id);
 	}
-	for (const { task, sessionId } of result.parked) {
-		footerDebug(`parked pueue:${task.id}`);
-	}
 	for (const { task, sessionId, silenced } of result.immediate) {
 		deliverImmediate(task, sessionId, silenced);
 	}
@@ -539,9 +493,6 @@ function performEffects(result: ObserveResult): void {
 function deliverImmediate(task: PueueTask, sessionId: string, silenced: boolean): void {
 	if (shuttingDown || deliveryHost().isDelivered(sessionId, task.id)) return;
 	footerDebug(`delivering pueue:${task.id}`);
-	// Row-7 through-path: receipt per immediate note (queued → sent →
-	// confirmed/dropped) so immediate + vanish share the settled trace.
-	const receipt = receiptLedger.enqueue("immediate", sessionId, task.id);
 	try {
 		completionNotifier?.(task, sessionId);
 		// Follow-up notifications queue for the fast host flush (which owns
@@ -550,31 +501,11 @@ function deliverImmediate(task: PueueTask, sessionId: string, silenced: boolean)
 		if (meta.onCompletion !== "follow-up" || deliveryHost().isSilent(sessionId, task.id)) {
 			deliveryHost().confirmImmediate(sessionId, task.id);
 		}
-		receiptLedger.mark(receipt.id, "sent");
-		receiptLedger.mark(receipt.id, "confirmed");
-	} catch (error) {
-		receiptLedger.mark(receipt.id, "dropped", error instanceof Error ? error.message : String(error));
-		footerDebug(`notify failed pueue:${task.id}: ${error instanceof Error ? error.message : String(error)}`);
-	}
-}
-/** @deprecated Use performEffects(delivery.observe(...)). Kept for the transition only. */
-function deliverTerminal(task: PueueTask, sessionId: string, meta: { onCompletion: CompletionMode; subagentAgent?: string }, _source: string): void {
-	const host = deliveryHost();
-	if (shuttingDown || host.isDelivered(sessionId, task.id)) return;
-	footerDebug(`delivering pueue:${task.id}`);
-	try {
-		completionNotifier?.(task, sessionId);
-		if (meta.onCompletion !== "follow-up" || host.isSilent(sessionId, task.id)) {
-			host.confirmImmediate(sessionId, task.id);
-		}
 	} catch (error) {
 		footerDebug(`notify failed pueue:${task.id}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
-/** @deprecated Use performEffects(delivery.observe(...)). Kept for the transition only. */
-function notifyTerminal(task: PueueTask, sessionId: string, source: string): void {
-	performEffects(deliveryHost().observe([task], sessionId, source === "waiter" ? "waiter" : "poll", true));
-}
+
 
 async function refreshFooter(): Promise<void> {
 	if (!footerContext) return;
@@ -623,28 +554,22 @@ function checkVanishEffects(tasks: PueueTask[], sessionId: string): ObserveResul
  * is untouched (resetForRestart already moved it); this is trace only.
  * Best-effort: a send throw leaves the receipt superseded (no retry — the
  * new run's own notify carries the outcome). */
-// Notify-path sender (Lavish §2b): no-turn notes go through the gateway
-// so wake intent lives behind one seam. Falls back to piSend only when
-// the gateway is unbound (pre-session_start edge).
-function sendNotifyNote(content: string, details: unknown): void {
-	if (hostGateway) hostGateway.sendNotify(content, details);
-	else piSend(content, { triggerTurn: wakeFor("immediate").triggerTurn, details });
-}
+// Notify-path notes (superseded, vanished) cross the Sender (C1): one
+// send(kind,…) seam, receipt transitions inside, unbound fallback inside.
+// Best-effort: a send throw leaves the receipt superseded (no retry — the
+// new run's own notify carries the outcome).
 function sendSupersededNote(sessionId: string, numericId: number, reason: string, commandPreview: string): void {
-	if (shuttingDown || (!extensionPi && !hostGateway)) return;
-	const receipt = receiptLedger.enqueue("immediate", sessionId, numericId);
+	if (shuttingDown || !sender.isBound) return;
 	try {
-		sendNotifyNote(`<background-task-notification>\n  <task-id>${escapeXml(displayId(numericId))}</task-id>\n  <status>superseded</status>\n  <command>${escapeXml(commandPreview.slice(0, 80))}</command>\n  <note>${escapeXml(`Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } });
-		receiptLedger.mark(receipt.id, "sent");
-		receiptLedger.mark(receipt.id, "confirmed");
+		const rid = sender.send("immediate", sessionId, numericId, `<background-task-notification>\n  <task-id>${escapeXml(displayId(numericId))}</task-id>\n  <status>superseded</status>\n  <command>${escapeXml(commandPreview.slice(0, 80))}</command>\n  <note>${escapeXml(`Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } });
+		sender.confirm(rid);
 	} catch (error) {
-		receiptLedger.mark(receipt.id, "dropped", error instanceof Error ? error.message : String(error));
 		footerDebug(`superseded note failed pueue:${numericId}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
 
 function sendVanishNote(pending: { id: number; command?: string; onCompletion?: CompletionMode; sessionId?: string }): void {
-	if (shuttingDown || (!extensionPi && !hostGateway)) return;
+	if (shuttingDown || !sender.isBound) return;
 	const sessionId = pending.sessionId;
 	if (!sessionId) return;
 	const host = deliveryHost();
@@ -655,22 +580,15 @@ function sendVanishNote(pending: { id: number; command?: string; onCompletion?: 
 	const preview = (pending.command || "").slice(0, 80);
 	const mode = pending.onCompletion ?? "follow-up";
 	footerDebug(`vanish noting pueue:${pending.id}`);
-	// Row-7 through-path: vanish shares the receipt trace (kind vanish).
-	const receipt = receiptLedger.enqueue("vanish", sessionId, pending.id);
 	try {
-		sendNotifyNote(`<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(pending.id), command: preview } });
+		const rid = sender.send("vanish", sessionId, pending.id, `<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(pending.id), command: preview } });
 		host.confirmVanish(sessionId, pending.id);
-		receiptLedger.mark(receipt.id, "sent");
-		receiptLedger.mark(receipt.id, "confirmed");
+		sender.confirm(rid);
 	} catch (error) {
-		receiptLedger.mark(receipt.id, "dropped", error instanceof Error ? error.message : String(error));
 		footerDebug(`vanish note failed pueue:${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
-/** @deprecated Use performEffects(checkVanishEffects(...)). Kept for the transition only. */
-function noteVanishedPending(tasks: PueueTask[], sessionId: string): void {
-	performEffects(checkVanishEffects(tasks, sessionId));
-}
+
 async function reconcileSession(ctx: FooterContext, sessionId: string, notifyActive: boolean): Promise<void> {
 	try {
 		const groupNames = await resolveSessionGroups(sessionId, undefined, { startDaemon: false });
@@ -735,7 +653,7 @@ function scheduleFollowUpFlush(): void {
 	followUpFlushTimer = setTimeout(() => {
 		followUpFlushTimer = null;
 		const host = deliveryHost();
-		if (shuttingDown || host.flushable().length === 0 || !extensionPi) return;
+		if (shuttingDown || host.flushable().length === 0 || !sender.isBound) return;
 		flushSettledNotifies();
 		void refreshFooter();
 	}, FOLLOW_UP_FLUSH_MS);
@@ -745,176 +663,30 @@ function queueSettledNotify(task: PueueTask, sessionId: string, live: PueueTask[
 	deliveryHost().enqueueFollowUp(task, sessionId, live);
 	scheduleFollowUpFlush();
 }
-export type ChainInputOptions = {
-	maxTasks?: number;
-	maxLines?: number;
-	maxCharsPerBlock?: number;
-};
 
-// Per-block byte budget for assembled chain input (coderabbit finding 4):
-// line caps alone cannot bound a JSON log with megabyte lines. Total stays
-// bounded by maxTasks * per-block (default 10 x 4k = 40k).
-export const CHAIN_BLOCK_MAX_CHARS = 4_000;
-
-// Scoped Details "Chain inputs" row (plan Next §5): one summary line per
-// upstream link in topo order — `#id status · command preview → output
-// first line` + instruction. Blob-only (Delivery-owned stamped output);
-// the overlay never re-reads the daemon log. Mirrors the linkFrom*
-// silent-vs-chainId rule (plain `silent` excluded, `chainId` non-tail
-// included); still-running predecessors render honest `output pending`.
+// Chain-input readers (C3): thin host binding over chain-inputs.ts.
+// Walk semantics live there; index.ts binds the Delivery + daemon backend.
+// (subagent.ts crosses chain-inputs.ts directly with its own static
+// backend — the old dynamic `await import("./index.ts")` cycle is gone.)
+function chainInputsBackend(): ChainInputsBackend {
+	const host = deliveryHost();
+	return { blob: (id) => host.blob(id), readLog: (id) => captureTaskOutput(id), escapeXml };
+}
 export function chainInputSummaries(
 	task: PueueTask,
 	sessionId: string | undefined,
-	maxTasks: number = graphMaxTasks(),
+	maxTasks?: number,
 ): Array<{ id: number; line: string }> {
-	if (!sessionId) return [];
-	const readers = {
-		readLabel: (numericId: number) => {
-			const blob = deliveryHost().blob(numericId);
-			if (blob?.sessionId !== sessionId) return undefined;
-			return {
-				chainAfter: blob.chainAfter,
-				chainId: blob.chainId,
-				isTail: blob.isTail,
-				completionInstruction: blob.completionInstruction,
-				onCompletion: blob.onCompletion,
-				isTerminalSuccess: (blob.result ?? "success") === "success",
-			};
-		},
-		readPending: (numericId: number) => {
-			const blob = deliveryHost().blob(numericId);
-			return blob?.sessionId === sessionId ? blob : undefined;
-		},
-		readSnapshot: (_numericId: number) => undefined,
-	};
-	const { ordered } = collectAncestors(task, readers, maxTasks);
-	const out: Array<{ id: number; line: string }> = [];
-	for (const id of ordered) {
-		const blob = deliveryHost().blob(id);
-		if (blob?.sessionId !== sessionId) continue;
-		// Non-terminal predecessors (no stamped result yet) are still
-		// running: show pending, never a success default.
-		const terminal = blob.result !== undefined;
-		if (terminal && blob.result !== "success") continue;
-		if (blob.onCompletion === "silent" && !blob.chainId) continue;
-		const cmd = (blob.command ?? "").split("\n")[0]!.slice(0, 60);
-		const usable = typeof blob.output === "string" ? blob.output.split("\n").filter((line) => line.trim() !== "") : [];
-		const firstLine = usable[0]?.slice(0, 80) ?? (terminal ? "(no output)" : "output pending");
-		const status = blob.result ?? "pending";
-		const note = blob.completionInstruction ? ` · ${blob.completionInstruction.slice(0, 60)}` : "";
-		out.push({ id, line: `#${id} ${status} · ${cmd} → ${firstLine}${note}` });
-	}
-	return out;
+	return sharedChainInputSummaries(task, sessionId, chainInputsBackend(), maxTasks ?? graphMaxTasks());
 }
 
-// Subagent chain-input (plan.md Next §1, input side): when a SUBAGENT
-// successor dispatches with `after:` deps, collect the ancestors' pueue
-// logs as a prompt prefix — the same `<task-N>` blocks the tail push
-// renders, bounded the same way (LOG_LINES/link, graphMaxTasks cap +
-// truncation marker, failed/silent/vanished excluded — all inside
-// buildGraph). Bash successors get nothing (no env/stdin mutation).
-//
-// Reads are daemon-side by necessity (input collection happens at
-// dispatch, before the predecessors complete — stamped blobs don't exist
-// yet; the R2Q2 tail-time verdict covers the push path only). The
-// multi-id `pueue log` bug (one active id in the set poisons the finished
-// ones with an I/O error) forces one call PER id — never batch. Cost is
-// bounded: ≤10 daemon calls per subagent dispatch, best-effort (a missing
-// log means "no context yet", never a dispatch failure).
 export async function collectChainInput(
 	sessionId: string | undefined,
 	afterList: readonly number[],
 	chainId: string | undefined,
 	options: ChainInputOptions = {},
 ): Promise<string[]> {
-	if (!sessionId || afterList.length === 0 || !afterList.every((id) => Number.isSafeInteger(id) && id >= 0)) return [];
-	const maxTasks = options.maxTasks ?? graphMaxTasks();
-	const maxLines = options.maxLines ?? graphMaxLines();
-	const host = deliveryHost();
-	const pseudoTail = { id: -1, label: `pi-session:${sessionId};completion:follow-up;chain:${afterList.join(",")}${chainId ? `;chainid:${chainId}` : ""}` } as PueueTask;
-	const readers = {
-		readLabel: (numericId: number) => {
-			const blob = host.blob(numericId);
-			if (blob?.sessionId !== sessionId) return undefined;
-			return {
-				chainAfter: blob.chainAfter,
-				chainId: blob.chainId,
-				isTail: blob.isTail,
-				completionInstruction: blob.completionInstruction,
-				onCompletion: blob.onCompletion,
-				isTerminalSuccess: (blob.result ?? "success") === "success",
-			};
-		},
-		readPending: (numericId: number) => {
-			const blob = host.blob(numericId);
-			return blob?.sessionId === sessionId ? blob : undefined;
-		},
-		readSnapshot: (_numericId: number) => undefined,
-	};
-	const { ordered, truncated } = collectAncestors(pseudoTail, readers, maxTasks);
-	if (ordered.length === 0) return [];
-	// One daemon read per id (multi-id batching is poisoned — see above).
-	// Blobs are ALSO consulted: a predecessor that already delivered has a
-	// stamped blob, which wins over the daemon read.
-	const outputs = new Map<number, string>();
-	await Promise.all(ordered.map(async (id) => {
-		const stamped = host.blob(id)?.output;
-		if (typeof stamped === "string" && stamped) { outputs.set(id, stamped); return; }
-		const live = await captureTaskOutput(id);
-		if (live) outputs.set(id, live);
-	}));
-	const blocks: string[] = [];
-	for (const id of ordered) {
-		const blob = host.blob(id);
-		if (blob?.sessionId !== sessionId) continue;
-		// Dispatch-time collection runs before predecessors complete, so a
-		// blob without a stamped result is non-terminal: skip it rather
-		// than reporting success (the tail push covers it at completion).
-		if (blob.result === undefined) continue;
-		if (blob.result !== "success") continue;
-		if (blob.onCompletion === "silent" && !blob.chainId) continue;
-		const raw = outputs.get(id) ?? "";
-		// Subagent ancestors log a Pi --mode json event stream: extract
-		// the final assistant text (bounded) instead of embedding raw JSON.
-		// Old blobs lack the marker and safely take the raw path.
-		const shaped = raw && blob.subagentAgent ? (extractSubagentFinalOutput(raw) ?? raw) : raw;
-		const tail = shaped ? boundedText(shaped.split("\n").slice(-maxLines).join("\n"), options.maxCharsPerBlock ?? CHAIN_BLOCK_MAX_CHARS, `task-${id} output`) : "";
-		const after = (blob.chainAfter ?? []).length > 0
-			? [`    <after>${(blob.chainAfter ?? []).map((dep) => `pueue:${dep}`).join(",")}</after>`]
-			: [];
-		blocks.push(
-			`  <task-${id}>`,
-			`    <status>${escapeXml(blob.result)}</status>`,
-			`    <command>${escapeXml(blob.command ?? "")}</command>`,
-			...(tail ? [`    <output>${escapeXml(tail)}</output>`] : []),
-			...(blob.completionInstruction ? [`    <completion-instruction>${escapeXml(blob.completionInstruction)}</completion-instruction>`] : []),
-			...after,
-			`  </task-${id}>`,
-		);
-	}
-	if (truncated) blocks.push(`  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`);
-	return blocks;
-}
-// Batch log read: ONE `pueue log` call for up to N ids. Safe for the
-// KNOWN-TERMINAL set only: the multi-id bug poisons finished outputs when
-// an ACTIVE id shares the call (active logs aren't flushed to disk yet).
-// Returns outputs keyed by id; ids missing from the map have no log yet.
-async function captureTaskOutputs(numericIds: readonly number[]): Promise<Map<number, string>> {
-	const out = new Map<number, string>();
-	if (numericIds.length === 0) return out;
-	const unique = [...new Set(numericIds)];
-	try {
-		const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), ...unique.map(String)]);
-		if (logResult.code !== 0 || !logResult.stdout.trim()) return out;
-		const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
-		for (const id of unique) {
-			const output = logs[String(id)]?.output;
-			if (typeof output === "string" && output) out.set(id, output);
-		}
-	} catch {
-		// Best-effort only: a missing log means "no context yet", not a dispatch failure.
-	}
-	return out;
+	return sharedCollectChainInput(sessionId, afterList, chainId, chainInputsBackend(), options);
 }
 async function captureTaskOutput(numericId: number): Promise<string | undefined> {
 	try {
@@ -936,31 +708,38 @@ let bgTasksSends = 0;
 let bgTasksConfirms = 0;
 let bgTasksFlushes = 0;
 const receiptLedger = new ReceiptLedger(50, footerDebug);
-let hostGateway: HostGateway | null = null;
-/** One wake mapping (Lavish §2b): kind implies turn, no call site
- * decides triggerTurn inline. followUp → turn; notify/vanish/
- * superseded → terminal-visible, no turn; silent → no send. */
-export function wakeFor(kind: DeliveryKind): { triggerTurn: boolean } {
-	return kind === "followUp" ? { triggerTurn: true } : { triggerTurn: false };
-}
-function bindHostGateway(pi: ExtensionAPI, ctx: { sessionManager: { getSessionId(): string }; isIdle(): boolean }): void {
-	const send = (content: string, details: unknown, kind: DeliveryKind) => {
-		pi.sendMessage(
-			{ customType: "bg-tasks-notification", content, display: true, details },
-			{ deliverAs: "followUp", ...wakeFor(kind) },
-		);
+// One Sender behind the host seam (C1, Q5 full move): all Pi sends cross
+// sender.send(kind,…); wakeFor, receipts, and the unbound fallback live
+// in delivery-sender.ts. Reload rule preserved: the Sender holds no
+// delivery truth (ledger is trace-only; truth stays file-backed in
+// delivery.ts); bind on session_start, clear on shutdown.
+const sender = new Sender(receiptLedger, footerDebug);
+function bindHostGateway(pi: ExtensionAPI): void {
+	const gateway: HostGateway = {
+		sendFollowUp: (content, details) =>
+			pi.sendMessage(
+				{ customType: "bg-tasks-notification", content, display: true, details },
+				{ deliverAs: "followUp", ...wakeFor("followUp") },
+			),
+		sendNotify: (content, details) =>
+			pi.sendMessage(
+				{ customType: "bg-tasks-notification", content, display: true, details },
+				{ deliverAs: "followUp", ...wakeFor("immediate") },
+			),
 	};
-	hostGateway = {
-		sendFollowUp: (content, details) => send(content, details, "followUp"),
-		sendNotify: (content, details) => send(content, details, "immediate"),
-		setFooter: (text) => footerContext?.ui.setStatus("bg-tasks", text),
-		notifyUI: (message, level) => footerContext?.ui.notify(message, level),
-		getSessionId: () => ctx.sessionManager.getSessionId(),
-		isIdle: () => ctx.isIdle(),
-	};
+	// Direct-pi fallback for the pre-session_start edge (Q6): same seam,
+	// same wake mapping — the Sender, not call sites, owns the branch.
+	sender.bind({
+		gateway,
+		direct: (content, details, kind) =>
+			pi.sendMessage(
+				{ customType: "bg-tasks-notification", content, display: true, details },
+				{ deliverAs: "followUp", ...wakeFor(kind) },
+			),
+	});
 }
 function clearHostGateway(): void {
-	hostGateway = null;
+	sender.clear();
 }
 export function bgTasksDeliveryStats(): { sends: number; confirms: number; flushes: number; queued: number } {
 	return { sends: bgTasksSends, confirms: bgTasksConfirms, flushes: bgTasksFlushes, queued: deliveryHost().flushable().length };
@@ -972,31 +751,22 @@ export function bgTasksDeliveryStats(): { sends: number; confirms: number; flush
 function flushSettledNotifies(): void {
 	const host = deliveryHost();
 	const entries = host.flushable();
-	if (entries.length === 0 || !extensionPi) return;
+	if (entries.length === 0 || !sender.isBound) return;
 	bgTasksFlushes++;
-	// Receipt per entry (plan row 7 trace): queued at flush start so a
-	// later supersede (restart-before-flush) has something to mark.
-	const receipts = new Map<number, string>();
-	for (const entry of entries) {
-		receipts.set(entry.numericId, receiptLedger.enqueue("followUp", entry.sessionId, entry.numericId).id);
-	}
+	// Receipt lifecycle lives in the Sender (C1): send() enqueues → sent,
+	// the confirm callback marks confirmed + delivery truth; a later
+	// supersede (restart-before-flush) finds the queued/sent receipt.
 	flushFollowUpBatch(
 		entries,
 		(entry) => {
 			sendFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output);
-			const rid = receipts.get(entry.numericId);
-			if (rid) receiptLedger.mark(rid, "sent");
 		},
 		(entry) => {
 			bgTasksSends++;
 			host.confirmFollowUp(entry.sessionId, entry.numericId, entry.output, entry.result);
-			const rid = receipts.get(entry.numericId);
-			if (rid) receiptLedger.mark(rid, "confirmed");
 			bgTasksConfirms++;
 		},
 		(entry, error) => {
-			const rid = receipts.get(entry.numericId);
-			if (rid) receiptLedger.mark(rid, "dropped", error instanceof Error ? error.message : String(error));
 			footerDebug(`settled flush failed pueue:${entry.numericId}: ${error instanceof Error ? error.message : String(error)}`);
 		},
 	);
@@ -1005,23 +775,15 @@ function flushSettledNotifies(): void {
 	if (host.flushable().length > 0) scheduleFollowUpFlush();
 }
 function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): void {
-	// Row-7 through-path: settled flush goes through the bound gateway so
-	// all Pi sends share one seam; direct extensionPi is the fallback only
-	// when the gateway is unbound (pre-session_start edge). Wake via
-	// wakeFor: followUp always requests a turn.
-	const send = hostGateway
-		? (content: string, details: unknown) => hostGateway!.sendFollowUp(content, details)
-		: extensionPi
-			? (content: string, details: unknown) => extensionPi!.sendMessage(
-					{ customType: "bg-tasks-notification", content, display: true, details },
-					{ deliverAs: "followUp", ...wakeFor("followUp") },
-				)
-			: null;
-	if (!send) throw new Error("extension host unavailable");
-	sendFollowUpBody(task, sessionId, live, capturedOutput, send);
+	// Settled flush crosses the Sender (C1): send() owns the receipt
+	// lifecycle (queued → sent); confirm lands via the flush confirm
+	// callback + sender.confirm below after delivery truth confirms.
+	const body = sendFollowUpBody(task, sessionId, live, capturedOutput);
+	const rid = sender.send("followUp", sessionId, task.id, body, normalizeTask(task, sessionId));
+	if (rid === undefined) throw new Error("extension host unavailable");
 }
-function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined, send: (content: string, details: unknown) => void): void {
-	if (!extensionPi && !hostGateway) throw new Error("extension host unavailable");
+function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined): string {
+	if (!sender.isBound) throw new Error("extension host unavailable");
 	const meta = taskMetadata(task);
 	const status = taskState(task);
 	const normalized = normalizeTask(task, sessionId);
@@ -1070,7 +832,7 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 		`  <instruction>Use bg_task action=status id=${escapeXml(normalized.id)} to inspect recent output if needed.</instruction>`, 
 		"</background-task-notification>",
 	].join("\n");
-	send(body, normalized);
+	return body;
 }
 /**
  * Bulk chain restart (stateless A): restart the root + its downstream
@@ -1086,6 +848,10 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
  * round-trips). Reload mid-loop is crash-consistent: re-invoke
  * re-derives the remainder (~0 LoC resume).
  */
+// Tool-path restart (bg_task action=restart): thin wrapper over the
+// shared closure in task-backend.ts. Single source of truth for
+// restart-one + restart-closure semantics (C2 locality) — the overlay
+// path (PiTaskBackend) and the tool path converge here.
 async function restartClosure(
 	tasks: PueueTask[],
 	sessionId: string | undefined,
@@ -1094,63 +860,15 @@ async function restartClosure(
 	signal: AbortSignal | undefined,
 	mode: "failed" | "all" = "failed",
 ): Promise<number[]> {
-	const byId = new Map(tasks.map((task) => [task.id, task]));
-	const readers = {
-		scanSession: () => tasks.map((task) => task.id),
-		readDeps: (id: number) => {
-			const found = byId.get(id);
-			if (!found) return undefined;
-			if (!sessionId || taskSessionIdOf(found) !== sessionId) return undefined;
-			return taskMetadata(found).chainAfter;
-		},
-	};
-	const { ordered } = collectDescendants(rootId, readers, graphMaxTasks());
-	const host = deliveryHost();
-	const restarted: number[] = [];
-	for (const id of [rootId, ...ordered]) {
-		const found = byId.get(id);
-		if (!found) continue;
-		if (!sessionId || taskSessionIdOf(found) !== sessionId) continue;
-		const current = taskState(found);
-		if (current.state !== "done") continue;
-		// `failed` mode: success downstream stays valid until the human
-		// asks (re-run-success is single `restart`, never bulk).
-		// FailedDependency is a real member of the failed closure — pueue
-		// maps it to `Failed(_)`, so isFailedTask already covers it.
-		// Stopped links re-run in both modes (daemon accepts `restart -i`
-		// on any done task). `all` mode (green re-run): every done link.
-		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
-		const restart = await runPueue(["restart", "-i", String(id)], signal);
-		if (restart.code !== 0) throw cliError(restart, "pueue restart");
-		// Supersede-instead-of-drop (plan row 7): a queued-but-unflushed
-		// note for this id (e.g. its kill note) becomes one coalesced
-		// note on the new run instead of vanishing silently. File-backed
-		// truth still moves via resetForRestart; receipts are trace only.
-		const superseded = receiptLedger.supersede(sessionId ?? "", id, "restarted");
-		host.resetForRestart(sessionId ?? "", id);
-		if (superseded > 0 && sessionId) {
-			sendSupersededNote(sessionId, id, "superseded by restart", String(found.command || ""));
-		}
-		const meta = taskMetadata(found);
-		host.noteDispatch(sessionId, id, {
-			group: found.group || groupName,
-			onCompletion: meta.onCompletion,
-			command: String(found.command || "").slice(0, 200),
-			queuedAt: Date.now(),
-			chainAfter: meta.chainAfter,
-			chainId: meta.chainId,
-			isTail: meta.isTail,
-			completionInstruction: meta.completionInstruction,
-			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
-		});
-		spawnCompletionWaiter(sessionId, id);
-		restarted.push(id);
-	}
-	// One batched createdAt stamp for the whole closure (single `1×
-	// statusSnapshot` re-read inside stampDaemonCreatedAt covers N ids).
-	// Best-effort: a stamp miss only risks a vanish note, never a lost wake.
-	for (const id of restarted) void stampDaemonCreatedAt(groupName, id);
-	return restarted;
+	const { restartLinks } = await import("./task-backend.ts");
+	return restartLinks(tasks, sessionId, groupName, rootId, signal, mode, {
+		resetForRestart: (sid, id) => deliveryHost().resetForRestart(sid, id),
+		noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
+		stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },
+		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
+		supersede: (sid, id, reason) => sender.supersede(sid, id, reason),
+		sendSupersededNote: (sid, id, reason, preview) => sendSupersededNote(sid, id, reason, preview),
+	});
 }
 
 // ChainGraph readers (Step 2, R2Q3 verdict): three injected callbacks.
@@ -1201,38 +919,7 @@ function chainGraphReaders(_sessionId: string) {
 		readSnapshot: (numericId: number) => snapshotOf(numericId),
 	};
 }
-// Flat-graph chain context (plan.md item 1): MOVED to chain-graph.ts
-// (Step 2). Legacy builders below are deprecated shims; new code calls
-// buildGraph in chain-graph.ts.
-// Kept as deprecated shims so external imports don't break; new code calls
-// buildGraph with injected readers. Removal candidate once C3 lands.
-/** @deprecated Use buildGraph from chain-graph.ts. */
-const CHAIN_GRAPH_MAX_TASKS = graphMaxTasks();
-/** @deprecated Use graphMaxTasks from chain-graph.ts. */
-function chainGraphMax(): number {
-	return graphMaxTasks();
-}
-/** @deprecated Use buildGraph from chain-graph.ts. */
-function chainGraphBlock(task: PueueTask, sessionId: string): string[] | null {
-	const out = buildGraph(task, sessionId, chainGraphReaders(sessionId), { maxTasks: 1, maxLines: LOG_LINES, escapeXml });
-	return out.length > 0 ? out : null;
-}
-/** @deprecated Tail-time log reads were removed per the R2Q2 verdict (Delivery owns capture). */
-function readTailLogSync(_numericId: number): string | undefined {
-	return undefined;
-}
-/** @deprecated Use buildGraph from chain-graph.ts. */
-function boundedGraphOutput(numericId: number, _sessionId: string): string[] {
-	const pending = deliveryHost().blob(numericId);
-	const output = typeof pending?.output === "string" ? pending.output : "";
-	if (!output) return [];
-	const out = output.split("\n").slice(-LOG_LINES).join("\n");
-	return [`    <output>${escapeXml(out)}</output>`];
-}
-/** @deprecated Use buildGraph from chain-graph.ts. */
-function buildChainGraph(tail: PueueTask, sessionId: string): string[] {
-	return buildGraph(tail, sessionId, chainGraphReaders(sessionId), { maxTasks: graphMaxTasks(), maxLines: LOG_LINES, escapeXml });
-}
+
 
 function manualStopBody(task: PueueTask, meta: { subagentAgent?: string }, normalized: Record<string, unknown>): string {
 	const status = taskState(task);
@@ -1259,8 +946,7 @@ function manualStopNote(task: PueueTask, meta: { subagentAgent?: string }, norma
 	return `${target} was manually stopped by the user${ageSuffix}. It may be incomplete or no longer needed. Inspect partial output via bg_task action=status id=${String(id)} if the result matters for your next step, otherwise move forward. Do not auto-restart unless asked.`;
 }
 
-function configureCompletionNotifier(pi: ExtensionAPI): void {
-	extensionPi = pi;
+function configureCompletionNotifier(): void {
 	completionNotifier = (task, sessionId) => {
 		const host = deliveryHost();
 		const meta = taskMetadata(task);
@@ -1303,16 +989,20 @@ function configureCompletionNotifier(pi: ExtensionAPI): void {
 		const bodyText = silenced
 			? manualStopBody(task, meta, normalized)
 			: lines;
+		// Lavish §2b via the Sender (C1): wake intent lives behind one
+		// seam — no inline triggerTurn decisions at call sites. A send
+		// throw propagates so deliverImmediate() leaves delivery truth
+		// untouched and the next pass retries instead of stranding.
 		try {
-			// Lavish §2b: wake intent via wakeFor — follow-up turns, notify
-			// and silenced manual-stop notes do not. One mapping, no
-			// inline triggerTurn decisions at call sites.
 			const wantsTurn = !silenced && meta.onCompletion === "follow-up";
 			const kind = wantsTurn ? ("followUp" as const) : ("immediate" as const);
-			pi.sendMessage(
-				{ customType: "bg-tasks-notification", content: bodyText, display: true, details: normalized },
-				{ deliverAs: "followUp", ...wakeFor(kind) },
-			);
+			const rid = sender.send(kind, sessionId, task.id, bodyText, normalized);
+			if (kind === "immediate") {
+				host.confirmImmediate(sessionId, task.id);
+				sender.confirm(rid);
+			}
+			// followUp kind never reaches here (queued above); immediate
+			// confirms synchronously — the flush path owns followUp marks.
 		} catch (error) {
 			console.error(
 				`[bg-tasks] completion notification failed for ${normalized.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1352,78 +1042,42 @@ async function handleAction(
 				`bg_task refused: command contains a destructive or orphan-escape pattern (e.g. rm -rf, sudo, setsid, tmux new-session, screen -d). These create processes that pueue cannot stop or that may cause data loss. Use the bash tool interactively if this is intended. Command: ${cmd.slice(0, 120)}`,
 			);
 		}
-		const instructionForLabel = (completionInstruction || "").slice(0, 300).replace(/;/g, ",");
-		const afterList = parseAfterIds(afterIds);
-		// Chain-first (U2): `chain:"new"` mints once here; later links pass
-		// the minted id. Non-tail chain links force silent (KTD2) — the race
-		// disappears because a link never allowed a wake can never notify.
-		let chainId: string | undefined;
-		const chainParsed = parseChainParam(chainParam);
-		if (chainParsed?.kind === "new") chainId = mintChainId();
-		else if (chainParsed?.kind === "id") chainId = chainParsed.id;
-		const isTail = tailMarked === true && chainId !== undefined;
-		const effectiveOnCompletion = chainId && !isTail ? ("silent" as const) : onCompletion;
-		const suppressedNote = chainId && !isTail && onCompletion !== "silent"
-			? ` (chain ${chainId} non-tail: wake forced silent)`
-			: "";
-		const baseLabel = sessionLabel(sessionId, effectiveOnCompletion);
-		const labelParts = [baseLabel ?? `pi-session:${sessionId};completion:${effectiveOnCompletion}`];
-		if (instructionForLabel) labelParts.push(`note:${instructionForLabel}`);
-		if (afterList.length > 0) labelParts.push(`chain:${afterList.join(",")}`);
-		if (chainId) labelParts.push(`chainid:${chainId}`);
-		if (isTail) labelParts.push("tail:1");
-		const label = labelParts.join(";");
-		const addArgs = [
-			"add", "--print-task-id", "--group", groupName, "--working-directory", workingDirectory,
-			...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []),
-			...priorityArgs(parsePriority(priority)),
-			...delayArgs(parseDelay(delay)),
-			...(label ? ["--label", label] : []), "--", cmd,
-		];
-		// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
-		// the same live-daemon check runs atomically with the add inside
-		// the group lock, so two same-text submits cannot both pass. The
-		// memory map alone would miss a duplicate queued by a concurrent
-		// turn (the daemon allows same text — proven 199/200 DUP_BG_PROBE).
-		// Both-running only: syncBackgroundPolicy filters to isActiveTask,
-		// so a finished same-text task stays a legitimate retry.
-		const add = await ensureGroupAndRun(groupName, async () => {
-			try {
-				const live = await sessionTasks(sessionId, groupNames, signal);
-				syncBackgroundPolicy(live);
-			} catch {
-				// Daemon read failed: fall back to the memory map below.
-			}
-			const raced = executionPolicy.findBackground(cmd);
-			if (raced) return { raced } as const;
-			return { added: await runPueue(addArgs, signal) } as const;
-		}, signal);
-		if ("raced" in add) return resultText(duplicateBackgroundReason(add.raced));
-		if (add.added.code !== 0) throw cliError(add.added, "pueue add");
-		const addResult = add.added;
-		const match = addResult.stdout.match(/\d+/);
-		if (!match) throw new Error(`pueue add returned no task id: ${addResult.stdout.trim()}`);
-		const numericId = Number(match[0]);
-		const host = deliveryHost();
-		host.markQueued(sessionId ?? "", numericId, "queued");
-		noteTaskDispatched();
-		// U5-removed: no hold claims. Chain-first links need none — the
-		// label (chainid/tail) is truth at classify time.
-		// Persist before the waiter: a /reload between dispatch and
-		// completion must not orphan the notify (waiters are in-memory).
-		// chainAfter + completionInstruction ride along so the tail builder
-		// can render the flat ancestry graph without daemon reads.
-		const delayExpr = parseDelay(delay);
-		host.noteDispatch(sessionId, numericId, { group: groupName, onCompletion: effectiveOnCompletion, command: cmd.slice(0, 200), queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction, ...(delayExpr !== undefined ? { delay: delayExpr } : {}) });
-		void stampDaemonCreatedAt(groupName, numericId);
-		// Approach B (Next §6): delayed tasks sit Stashed — `pueue wait -q`
-		// blocks forever on them (rc=124), so skip the waiter; the poll /
-		// settle flush delivers at terminal, same as reload-orphan adoption.
-		if (delayExpr === undefined) spawnCompletionWaiter(sessionId, numericId);
+		// Shared dispatch (C3): label grammar, duplicate close, pueue add,
+		// and the delivery post-add sequence live in task-dispatch.ts;
+		// both dispatch paths cross one interface with injected runners.
+		const outcome = await dispatchTask(cmd, sessionId, groupNames, workingDirectory, {
+			pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
+			groupRun: (group, operation, sig) => ensureGroupAndRun(group, operation, sig),
+			listSessionTasks: (sid, groups, sig) => sessionTasks(sid, groups, sig),
+			findDuplicate: (text) => executionPolicy.findBackground(text),
+			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
+			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
+			noteDispatched: () => { lastDispatchAt = Date.now(); },
+			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
+			stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },
+			spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
+			catchUp: (sid) => { void catchUpTransitions(sid); },
+			refreshFooter: () => { void refreshFooter(); },
+		}, {
+			sessionId,
+			onCompletion,
+			completionInstruction,
+			after: afterIds,
+			chain: chainParam,
+			tail: tailMarked,
+			priority,
+			delay,
+		}, {
+			priority,
+			duplicateReason: (conflict) => duplicateBackgroundReason(conflict),
+			commandPreview: cmd.slice(0, 200),
+			signal,
+		});
+		if (!outcome.ok) return resultText(outcome.duplicateReason);
+		const numericId = outcome.numericId;
+		const plan = outcome.plan;
+		const { effectiveOnCompletion, suppressedNote, chainId, delayExpr } = plan;
 		await refreshFooter();
-		// Fire-and-forget catch-up: a fast task may already be terminal.
-		// No await — the tool result must return immediately.
-		void catchUpTransitions(sessionId);
 		const state = await statusSnapshot(signal, groupName);
 		const task = Object.values(state.tasks || {}).find((item) => item.id === numericId);
 		// Tier 1 capacity + Tier 2 stalled (passive, queued-only, no polling):
@@ -1502,7 +1156,7 @@ async function handleAction(
 		const ackLine = stats.queued > 0 ? `\npending-ack: ${stats.queued} queued notify(ies) unacked (sent=${stats.sends} confirmed=${stats.confirms} flushes=${stats.flushes})` : "";
 		// Receipt trace (plan row 7): per-id last state so "where did my
 		// reply go" is a lookup, not a five-file hunt. Session-scoped.
-		const recent = receiptLedger.list(sessionId).slice(-8);
+		const recent = sender.recent(sessionId);
 		const receiptLine = recent.length > 0
 			? `\nreceipts: ${recent.map((r) => `${r.taskId}=${r.state}${r.reason ? `(${r.reason})` : ""}`).join(", ")}`
 			: "";
@@ -1582,7 +1236,7 @@ const TOOL_DESCRIPTION =
 	"Pueue owns persistence; no Pi task files are created.";
 
 export default function (pi: ExtensionAPI) {
-	Subagent.registerSubagent(pi);
+	registerSubagent(pi);
 	configureCompletionNotifier(pi);
 
 	pi.on("tool_call", async (event, ctx) => {
@@ -1699,7 +1353,6 @@ export default function (pi: ExtensionAPI) {
 		const sessionId = ctx.sessionManager.getSessionId();
 		shuttingDown = true;
 		completionNotifier = null;
-		extensionPi = null;
 		clearHostGateway();
 		deliveryHost().shutdown();
 		// seenFinishedTasks intentionally survives: a reload must not resurrect
@@ -1730,78 +1383,32 @@ export default function (pi: ExtensionAPI) {
 			const groupName = groupNames[0]!;
 			try {
 				await ensureReady();
+				// Overlay backend (C2, Q7): one TaskBackend over task-ops
+				// + Delivery, constructed per open. The inspector drives
+				// all 7 ops through it — no view-layer closures.
+				const backend = new PiTaskBackend({
+					sessionId,
+					groupNames,
+					groupName,
+					listSessionTasks: (sid, groups) => sessionTasks(sid, groups),
+					markSilent: (sid, id) => deliveryHost().markSilent(sid, id),
+					resetForRestart: (sid, id) => deliveryHost().resetForRestart(sid, id),
+					noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
+					stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },
+					spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
+					supersede: (sid, id, reason) => sender.supersede(sid, id, reason),
+					sendSupersededNote: (sid, id, reason, preview) => sendSupersededNote(sid, id, reason, preview),
+					markFinishedSeen,
+					refreshFooter: () => { void refreshFooter(); },
+					blob: (id) => deliveryHost().blob(id),
+					escapeXml,
+				});
 				await ctx.ui.custom<void>(
 					(tui, theme, _keybindings, done) => new TaskInspector(
 						theme,
 						done,
-						async () => sessionTasks(sessionId, groupNames),
-						async (task) => {
-								const result = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(task.id)]);
-								if (result.code !== 0) throw cliError(result, "pueue log");
-								if (!result.stdout.trim()) return "";
-								const logs = parseJson<Record<string, { output?: string }>>(result, "pueue log");
-								return logs[String(task.id)]?.output || "";
-						},
-						async (task, silent) => {
-								const state = taskState(task);
-								if (!isActiveTask(task)) return;
-								if (silent) deliveryHost().markSilent(sessionId, task.id);
-								const operation = state.state === "queued" || state.state === "stashed" ? "remove" : "kill";
-								const result = await stopTask(task.id, state.state, undefined, task.group || groupName);
-								if (result.code !== 0) throw cliError(result, `pueue ${operation}`);
-							},
-							async (task) => {
-								const current = taskState(task);
-								if (current.state !== "done" || isStoppedResult(current.result)) return;
-								const result = await runPueue(["restart", "-i", String(task.id)]);
-								if (result.code !== 0) throw cliError(result, "pueue restart");
-								const host = deliveryHost();
-								host.resetForRestart(sessionId, task.id);
-								const meta = taskMetadata(task);
-								host.noteDispatch(sessionId, task.id, {
-									group: task.group || groupName,
-									onCompletion: meta.onCompletion,
-									command: String(task.command || "").slice(0, 200),
-									queuedAt: Date.now(),
-									chainAfter: meta.chainAfter,
-									chainId: meta.chainId,
-									isTail: meta.isTail,
-									completionInstruction: meta.completionInstruction,
-									...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
-								});
-								void stampDaemonCreatedAt(task.group || groupName, task.id);
-								spawnCompletionWaiter(sessionId, task.id);
-								await refreshFooter();
-							},
-							// Bulk `b`: forward closure restart (upstream-first) for
-							// the diamond case. Mode comes from the offered
-							// modal (`failed` red, `all` green re-run).
-							async (task, mode) => {
-								const live = await sessionTasks(sessionId, groupNames);
-								const restarted = await restartClosure(live, sessionId, groupName, task.id, undefined, mode);
-								await refreshFooter();
-								return restarted;
-							},
+						backend,
 						tui.requestRender.bind(tui),
-						async (successfulOnly: boolean) => {
-								const before = await sessionTasks(sessionId, groupNames);
-								const beforeDone = before.filter((t) => taskState(t).state === "done").map((t) => t.id);
-								const args = successfulOnly
-									? ["clean", "--successful-only", "--group", groupName]
-									: ["clean", "--group", groupName];
-								const result = await runPueue(args);
-								if (result.code !== 0) throw cliError(result, "pueue clean");
-								// Pueue removes finished tasks, so mark them seen: the footer
-									// `done` badge clears on next poll.
-								for (const id of beforeDone) markFinishedSeen(sessionId, id);
-								// Count remaining finished tasks to report cleared total.
-								const after = await sessionTasks(sessionId, groupNames);
-								return after.filter((t) => taskState(t).state === "done").length;
-							},
-							// Scoped Chain-inputs row (plan Next §5): blob-only
-							// stamped output, no daemon read; non-chain tasks
-							// render no row.
-							(task) => chainInputSummaries(task, sessionId),
 					),
 					{ overlay: true, overlayOptions: { anchor: "center", width: "85%", minWidth: 60, maxHeight: "80%", margin: 1, visible: (termWidth) => termWidth >= 60 } },
 				);

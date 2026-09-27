@@ -820,3 +820,48 @@ Do not redraw: `plan.md` is the source of truth. What `.lavish/bg-queue-review.h
 - Post-C3 tail-output fix (this session): claimed-successful hold stamp at
   delivery + ancestor-blob retention + chainAfter attach; delivery.test.ts
   +2 hold-park cases; suite 37/37.
+
+## C1/C2/C3 deepening — SHIPPED 2026-09-27 (suite 140/140)
+
+Architecture review 2026-09-27 (delivery + overlay sweeps, `pueue:3` /
+`pueue:4`; report `/tmp/architecture-review-1790476385.html`; grill
+`.lavish/architecture-grill-20260927.html` Q1–Q9 all settled;
+`fallow` + `fallow-review` pre-checks). Verdict: no broad pi-SDK
+abstraction — formalize the narrow seams (recorded as
+`docs/adr/ADR-0001-no-broad-pi-sdk-abstraction.md`; extends the
+2026-09-24 "Generic `BackgroundManager` — REJECTED" note).
+
+- **C1 Sender** (`delivery-sender.ts` 96→179): one `Sender.send(kind,…)`
+  behind the host seam — bodies, `wakeFor`, receipts, unbound fallback
+  (`DirectSender`) inside; `HostGateway` cut to
+  `{sendFollowUp, sendNotify}` (Q2 narrow cut). `index.ts` deleted
+  `piSend`/`extensionPi`/`hostGateway`/local `wakeFor`/local
+  `emptyObserveResult` (now imported)/`sendNotifyNote`/inline receipt
+  blocks + shims (`observeTaskTransitions`, `deliverTerminal`,
+  `notifyTerminal`, `noteVanishedPending`, `claimHoldPredecessors`,
+  chain-graph shims, `result.parked` loop). `delivery.ts` deleted
+  `claimHolds`/`isClaimed`/`isHeld`, `ObserveResult.parked`.
+  `sleep()` dup folded (`pueue-process.ts` export, `session-groups.ts`
+  copy deleted). 5 new `Sender` tests; wake test pins real `wakeFor`.
+- **C3 dispatch** (new `task-dispatch.ts` 221 + `chain-inputs.ts` 177 +
+  `host-shims.ts` 93): `planDispatch` (pure label grammar) +
+  `dispatchTask` (duplicate close → add → post-add sequence) with
+  injected runners — both dispatch paths converge; `index.ts` start
+  branch ~90 lines → one call. `chainInputSummaries`/`collectChainInput`
+  moved to `chain-inputs.ts` behind `ChainInputsBackend`; `index.ts`
+  keeps thin wrappers, `subagent.ts` crosses directly (file store
+  load-only + `pueue log`). `host-shims.ts` bound once by `index.ts`;
+  `subagent.ts` imports statically — **0 import cycles** (was
+  `index.ts ↔ subagent.ts`). Fixed latent double-mint (pre-plan mint
+  discarded, documented). 9 dispatch + 5 chain-inputs tests.
+- **C2 backend** (new `task-backend.ts` 342): full 7-op `TaskBackend`
+  (`list/log/kill/restart/bulkRestart/clean/chainInputs`) + `PiTaskBackend`
+  + `FakeTaskBackend` + shared `restartLinks` (tool + overlay converge).
+  Inspector constructor break `(theme, done, backend, requestRender)`;
+  deleted `IsHeldPredicate` + 7 `TaskOverlay*` types. Dup collapses
+  (fallow-confirmed, zero inspector clones): `renderRow`, `runOp`,
+  `loadLogInto`, `resetSelection`, `stepTo`. 6 backend tests.
+- Net: `index.ts` 1882→1489, inspector 1140→1077; diff +538/−866.
+  `bun test` 140/140 (was 115). `fallow --circular-deps` 0 cycles.
+  Deferred: C4 chain-topology owner, C5 notification-renderer +
+  Delivery 22→4 facade.

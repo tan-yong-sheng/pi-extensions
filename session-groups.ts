@@ -24,6 +24,7 @@ import {
 	ensureReady,
 	parseJson,
 	runPueue,
+	sleep,
 	statusSnapshot,
 	type CliResult,
 } from "./pueue-process.ts";
@@ -152,25 +153,6 @@ export async function resolveSessionGroup(
 
 export function forgetSessionGroup(sessionId: string): void {
 	resolvedSessionGroups.delete(sessionId);
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(new Error("cancelled"));
-			return;
-		}
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		const onAbort = () => {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", onAbort);
-			reject(new Error("cancelled"));
-		};
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
 }
 
 function staleGroupLock(): boolean {

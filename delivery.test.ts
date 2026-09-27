@@ -206,14 +206,12 @@ describe("hold-migration", () => {
 		const d = new Delivery({ store, readLog: async () => "MIGRATED_OUT" });
 		const held = shellTask(6, "Done", "success", `pi-session:${SID};completion:hold`);
 		const out = d.observe([held], SID, "poll", true);
-		expect(out.parked).toEqual([]);
 		expect(out.followUp).toEqual([]);
 		expect(out.immediate).toEqual([]);
 		expect(out.silent.map((t) => t.task.id)).toEqual([6]);
 		await Promise.resolve();
 		await new Promise((r) => setTimeout(r, 0));
 		expect(d.blob(6)?.output).toBe("MIGRATED_OUT");
-		expect(d.isHeld(held)).toBe(false);
 		d.confirmSilent(SID, 6);
 		// Reload: delivered blob is truth, never re-delivers.
 		const reloaded = new Delivery({ store });
