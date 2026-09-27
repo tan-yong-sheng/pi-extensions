@@ -539,6 +539,9 @@ function performEffects(result: ObserveResult): void {
 function deliverImmediate(task: PueueTask, sessionId: string, silenced: boolean): void {
 	if (shuttingDown || deliveryHost().isDelivered(sessionId, task.id)) return;
 	footerDebug(`delivering pueue:${task.id}`);
+	// Row-7 through-path: receipt per immediate note (queued → sent →
+	// confirmed/dropped) so immediate + vanish share the settled trace.
+	const receipt = receiptLedger.enqueue("immediate", sessionId, task.id);
 	try {
 		completionNotifier?.(task, sessionId);
 		// Follow-up notifications queue for the fast host flush (which owns
@@ -547,7 +550,10 @@ function deliverImmediate(task: PueueTask, sessionId: string, silenced: boolean)
 		if (meta.onCompletion !== "follow-up" || deliveryHost().isSilent(sessionId, task.id)) {
 			deliveryHost().confirmImmediate(sessionId, task.id);
 		}
+		receiptLedger.mark(receipt.id, "sent");
+		receiptLedger.mark(receipt.id, "confirmed");
 	} catch (error) {
+		receiptLedger.mark(receipt.id, "dropped", error instanceof Error ? error.message : String(error));
 		footerDebug(`notify failed pueue:${task.id}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
@@ -611,6 +617,25 @@ function checkVanishEffects(tasks: PueueTask[], sessionId: string): ObserveResul
 	return result;
 }
 
+/** Coalesced note for a superseded receipt (plan row 7): the old run's
+ * queued note (e.g. a kill note dropped by restart) is delivered ONCE as
+ * context on the new run instead of vanishing silently. File-backed truth
+ * is untouched (resetForRestart already moved it); this is trace only.
+ * Best-effort: a send throw leaves the receipt superseded (no retry — the
+ * new run's own notify carries the outcome). */
+function sendSupersededNote(sessionId: string, numericId: number, reason: string, commandPreview: string): void {
+	if (shuttingDown || !extensionPi) return;
+	const receipt = receiptLedger.enqueue("immediate", sessionId, numericId);
+	try {
+		piSend(`<background-task-notification>\n  <task-id>${escapeXml(displayId(numericId))}</task-id>\n  <status>superseded</status>\n  <command>${escapeXml(commandPreview.slice(0, 80))}</command>\n  <note>${escapeXml(`Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { triggerTurn: false, details: { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } } });
+		receiptLedger.mark(receipt.id, "sent");
+		receiptLedger.mark(receipt.id, "confirmed");
+	} catch (error) {
+		receiptLedger.mark(receipt.id, "dropped", error instanceof Error ? error.message : String(error));
+		footerDebug(`superseded note failed pueue:${numericId}: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
 function sendVanishNote(pending: { id: number; command?: string; onCompletion?: CompletionMode; sessionId?: string }): void {
 	if (shuttingDown || !extensionPi) return;
 	const sessionId = pending.sessionId;
@@ -623,10 +648,15 @@ function sendVanishNote(pending: { id: number; command?: string; onCompletion?: 
 	const preview = (pending.command || "").slice(0, 80);
 	const mode = pending.onCompletion ?? "follow-up";
 	footerDebug(`vanish noting pueue:${pending.id}`);
+	// Row-7 through-path: vanish shares the receipt trace (kind vanish).
+	const receipt = receiptLedger.enqueue("vanish", sessionId, pending.id);
 	try {
 		piSend(`<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { triggerTurn: false, details: { task: { id: displayId(pending.id), command: preview } } });
 		host.confirmVanish(sessionId, pending.id);
+		receiptLedger.mark(receipt.id, "sent");
+		receiptLedger.mark(receipt.id, "confirmed");
 	} catch (error) {
+		receiptLedger.mark(receipt.id, "dropped", error instanceof Error ? error.message : String(error));
 		footerDebug(`vanish note failed pueue:${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
@@ -960,7 +990,21 @@ function flushSettledNotifies(): void {
 	if (host.flushable().length > 0) scheduleFollowUpFlush();
 }
 function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): void {
+	// Row-7 through-path: settled flush goes through the bound gateway so
+	// all Pi sends share one seam; direct extensionPi is the fallback only
+	// when the gateway is unbound (pre-session_start edge).
+	if (hostGateway) {
+		sendFollowUpBody(task, sessionId, live, capturedOutput, (content, details) => hostGateway!.sendFollowUp(content, details));
+		return;
+	}
 	if (!extensionPi) throw new Error("extension host unavailable");
+	sendFollowUpBody(task, sessionId, live, capturedOutput, (content, details) => extensionPi!.sendMessage(
+		{ customType: "bg-tasks-notification", content, display: true, details },
+		{ deliverAs: "followUp", triggerTurn: true },
+	));
+}
+function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined, send: (content: string, details: unknown) => void): void {
+	if (!extensionPi && !hostGateway) throw new Error("extension host unavailable");
 	const meta = taskMetadata(task);
 	const status = taskState(task);
 	const normalized = normalizeTask(task, sessionId);
@@ -1009,10 +1053,7 @@ function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[
 		`  <instruction>Use bg_task action=status id=${escapeXml(normalized.id)} to inspect recent output if needed.</instruction>`, 
 		"</background-task-notification>",
 	].join("\n");
-	extensionPi.sendMessage(
-		{ customType: "bg-tasks-notification", content: body, display: true, details: normalized },
-		{ deliverAs: "followUp", triggerTurn: true },
-	);
+	send(body, normalized);
 }
 /**
  * Bulk chain restart (stateless A): restart the root + its downstream
@@ -1066,10 +1107,13 @@ async function restartClosure(
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
 		// Supersede-instead-of-drop (plan row 7): a queued-but-unflushed
 		// note for this id (e.g. its kill note) becomes one coalesced
-		// trace entry instead of vanishing silently. File-backed truth
-		// still moves via resetForRestart; the receipt is trace only.
-		receiptLedger.supersede(sessionId ?? "", id, "restarted");
+		// note on the new run instead of vanishing silently. File-backed
+		// truth still moves via resetForRestart; receipts are trace only.
+		const superseded = receiptLedger.supersede(sessionId ?? "", id, "restarted");
 		host.resetForRestart(sessionId ?? "", id);
+		if (superseded > 0 && sessionId) {
+			sendSupersededNote(sessionId, id, "superseded by restart", String(found.command || ""));
+		}
 		const meta = taskMetadata(found);
 		host.noteDispatch(sessionId, id, {
 			group: found.group || groupName,

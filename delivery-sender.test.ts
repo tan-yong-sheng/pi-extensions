@@ -63,3 +63,32 @@ describe("delivery-sender ledger", () => {
 		expect(ledger.list("other")).toEqual([]);
 	});
 });
+
+describe("through-path receipts", () => {
+	test("immediate + vanish share the queued→sent→confirmed trace", () => {
+		const ledger = new ReceiptLedger();
+		const imm = ledger.enqueue("immediate", "s", 7);
+		ledger.mark(imm.id, "sent");
+		ledger.mark(imm.id, "confirmed");
+		const van = ledger.enqueue("vanish", "s", 8);
+		ledger.mark(van.id, "sent");
+		ledger.mark(van.id, "confirmed");
+		expect(ledger.list("s").map((r) => `${r.kind}:${r.state}`)).toEqual([
+			"immediate:confirmed",
+			"vanish:confirmed",
+		]);
+	});
+
+	test("superseded coalesced note is trace-only (no delivery truth)", () => {
+		const ledger = new ReceiptLedger();
+		const kill = ledger.enqueue("followUp", "s", 26);
+		expect(ledger.supersede("s", 26, "restarted")).toBe(1);
+		// The coalesced note itself is a fresh immediate receipt.
+		const note = ledger.enqueue("immediate", "s", 26);
+		ledger.mark(note.id, "sent");
+		ledger.mark(note.id, "confirmed");
+		const states = ledger.list("s").map((r) => `${r.kind}:${r.state}`);
+		expect(states).toEqual(["followUp:superseded", "immediate:confirmed"]);
+		expect(kill.state).toBe("superseded");
+	});
+});
