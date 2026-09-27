@@ -231,10 +231,17 @@ export type DeliverySource = "waiter" | "poll" | "catchup" | "reconcile";
 
 export type FollowUpTarget = { task: PueueTask; sessionId: string; live?: PueueTask[] };
 export type ImmediateTarget = { task: PueueTask; sessionId: string; silenced: boolean };
+// M3: a followUp whose daemon label has no matching dispatch blob is
+// label-forged (direct `pueue add` bypasses noteDispatch). The label is
+// unauthenticated, so the completionInstruction must not ride the
+// trusted <completion-instruction> + triggerTurn path — it degrades to a
+// no-turn untrusted note (rendered as data, never as an instruction).
+export type UntrustedTarget = { task: PueueTask; sessionId: string };
 
 // Effects returned by observe()/reconcile(). The host performs them:
 // followUp via the settled queue path, immediate via a synchronous send,
-// vanish via a vanish note, spawnWaiters via fresh waiter loops.
+// untrusted via a no-turn data-only note, vanish via a vanish note,
+// spawnWaiters via fresh waiter loops.
 // Confirmation flows back through confirm* so the
 // notified set is only marked on successful sends — a send failure stays
 // un-notified and the next pass retries instead of stranding the task.
@@ -242,12 +249,13 @@ export type ObserveResult = {
 	followUp: FollowUpTarget[];
 	immediate: ImmediateTarget[];
 	silent: FollowUpTarget[];
+	untrusted: UntrustedTarget[];
 	vanish: PendingEntry[];
 	spawnWaiters: Array<{ sessionId: string; numericId: number }>;
 };
 
 export function emptyObserveResult(): ObserveResult {
-	return { followUp: [], immediate: [], silent: [], vanish: [], spawnWaiters: [] };
+	return { followUp: [], immediate: [], silent: [], untrusted: [], vanish: [], spawnWaiters: [] };
 }
 
 export type SettledEntry = {
@@ -294,6 +302,17 @@ export class Delivery {
 	private readonly observed = new Map<string, string>();
 	private readonly notified = new Set<string>();
 	private readonly silenced = new Set<string>();
+	// M3: ids whose vanish note was confirmed (confirmVanish leaves them
+	// re-notifiable by design). A later real terminal Success for such an
+	// id is legitimate — the blob was removed by confirmVanish, so the
+	// first-sight blob gate must exempt it.
+	private readonly vanishConfirmed = new Set<string>();
+	// OCR review: terminal states already routed through classify in a
+	// notifying pass. A terminal retry (no send ever succeeded) follows
+	// the same routing instead of re-entering the first-sight blob gate —
+	// the record-only reconcile pass also marks `observed` terminal but
+	// never classifies, so it must not confer trust.
+	private readonly classifiedTerminal = new Set<string>();
 	// U5-removed: hold-claim registry deleted with the park. claimedAt blobs
 	// from before the change degrade to inert extra keys (never read).
 	private readonly settled = new Map<string, SettledEntry>();
@@ -446,14 +465,44 @@ export class Delivery {
 		if (previous !== undefined && !isActiveState(previous)) {
 			// Previous was already terminal: retry only if no send ever
 			// succeeded (pre-reload history is pre-marked delivered).
-			if (!this.isDelivered(sessionId, task.id)) this.classify(task, sessionId, live, result);
+			// OCR review: the record-only reconcile pass (`notify: false`)
+			// pre-marks observed edges terminal, so a terminal retry must
+			// re-check the blob gate — EXCEPT when the previous terminal
+			// was itself classified before (a real notifying pass saw
+			// it: waiter-wins retry). Track that in classifiedTerminal.
+			// NOTE (OCR high, rejected as stated): passing
+			// `previous === undefined` as firstSight on the terminal-retry
+			// path would be WRONG — the record-only reconcile pass sets
+			// `observed` terminal without classifying, so a forged task
+			// seen only by reconcile would arrive with previous !== undefined
+			// and skip the gate. The classifiedTerminal set above is the
+			// correct discriminator: only a terminal state routed through
+			// classify in a notifying pass confers trust.
+			// only a task whose terminal state was never classified
+			// re-enters the first-sight gate (forged -> untrusted). — pass firstSight=false ONLY when a
+			// notifying pass actually saw the task before (i.e. the
+			// retry follows a real active edge, not a reconcile mark).
+			// The record-only pass sets `observed` but never delivers,
+			// so gate on whether delivery truth could have been
+			// established: blob present or vanish-confirmed. A task whose
+			// only history is a reconcile mark re-enters the first-sight
+			// gate (forged → untrusted).
+			if (!this.isDelivered(sessionId, task.id)) {
+				const key2 = finishedKey(sessionId, task.id);
+				const watched = this.hasDispatchBlob(sessionId, task.id)
+					|| this.vanishConfirmed.has(key2)
+					|| this.classifiedTerminal.has(key2);
+				this.classify(task, sessionId, live, result, !watched);
+			}
 			return;
 		}
 		// Previous undefined (first sight) or active → active→terminal edge.
 		// First-sight terminal still delivers unless already delivered: this
 		// is what makes reload-adopted pending tasks notify from the
 		// reconcile snapshot (their waiter died with the old process).
-		this.classify(task, sessionId, live, result);
+		// M3: firstSight tells classify whether the blob gate applies —
+		// only a task never seen before skips it.
+		this.classify(task, sessionId, live, result, previous === undefined);
 	}
 
 	// A successor chain link referencing this id as an ancestor. Direct
@@ -467,7 +516,17 @@ export class Delivery {
 		return false;
 	}
 
-	private classify(task: PueueTask, sessionId: string, live: PueueTask[], result: ObserveResult): void {
+// M3: a dispatch blob authorizes the trusted followUp path. Every
+	// dispatch path writes one: bg_task start + subagent dispatch via
+	// noteDispatch, single/bulk restart via restartLinks' noteDispatch.
+	// A task with NO blob never came from this session's machinery —
+	// its label is unauthenticated (direct `pueue add` forgery).
+	private hasDispatchBlob(sessionId: string, numericId: number): boolean {
+		const pending = this.blob(numericId);
+		return pending?.sessionId === sessionId;
+	}
+
+	private classify(task: PueueTask, sessionId: string, live: PueueTask[], result: ObserveResult, firstSight: boolean): void {
 		if (this.isDelivered(sessionId, task.id)) return;
 		// U5-removed: the hold park is gone (isHeld always false). Legacy
 		// hold links fall through to the silent-with-output migration path
@@ -520,9 +579,41 @@ export class Delivery {
 			return;
 		}
 		if (meta.onCompletion === "follow-up" && !silenced) {
-			result.followUp.push({ task, sessionId, live });
-			return;
-		}
+			// M3: the label is unauthenticated — a same-uid actor can
+				// `pueue add` a task with our sessionId + a forged `note:`.
+				// Only our own dispatch blob authorizes the trusted
+				// <completion-instruction> + triggerTurn path. A label
+				// without a matching blob degrades to a no-turn
+				// untrusted-data note (the host renders it as data,
+				// never as an instruction, and never requests a turn).
+				// Same-uid ceiling: this raises the bar from
+					// `pueue-add-only` to `must-also-write-blob-store`
+				// (0700, same owner) — not a same-uid sandbox.
+				// Blobs are removed on delivery (confirmFollowUp /
+				// confirmImmediate drop them), so a legitimate task can
+				// reach classify with no blob: restart re-runs (which
+				// re-noteDispatch, restoring the blob) and vanish→Success
+				// (confirmVanish leaves the id re-notifiable by design —
+				// tracked in vanishConfirmed below). The gate is
+				// therefore: only a task seen for the FIRST time with
+				// no blob and no vanish record (first-sight terminal =
+				// never dispatched here) is forged. Active→terminal
+				// edges always pass — observeOne recorded the active
+				// state in an earlier pass, so a task this process
+				// watched start is ours. Residual: a forged task
+				// injected mid-flight (active observed, then terminal)
+				// still delivers once with the trusted tag — accepted;
+				// the gate closes the steady-state first-sight
+				// forgery, which is the unattended-delivery vector.
+				// Full fix needs per-session daemon isolation.
+				if (!firstSight || this.hasDispatchBlob(sessionId, task.id) || this.vanishConfirmed.has(finishedKey(sessionId, task.id))) {
+					result.followUp.push({ task, sessionId, live });
+					this.classifiedTerminal.add(finishedKey(sessionId, task.id));
+				} else {
+					result.untrusted.push({ task, sessionId });
+				}
+				return;
+			}
 		result.immediate.push({ task, sessionId, silenced });
 		return;
 	}
@@ -573,6 +664,7 @@ export class Delivery {
 		result.followUp.push(...recordOnly.followUp);
 		result.immediate.push(...recordOnly.immediate);
 		result.silent.push(...recordOnly.silent);
+		result.untrusted.push(...recordOnly.untrusted);
 		result.vanish.push(...recordOnly.vanish);
 		result.spawnWaiters.push(...recordOnly.spawnWaiters);
 		return result;
@@ -683,7 +775,11 @@ export class Delivery {
 		if (this.closed) return;
 		const key = finishedKey(sessionId, task.id);
 		const readLog = this.readLog;
-		const waitsForOutput = !!readLog && !!taskMetadata(task).subagentAgent;
+		// Gate every entry on capture (shell + subagent alike): the
+		// follow-up body shapes <recent-output> / <subagent-result> from
+		// entry.output, so flushing before readLog resolves would send a
+		// permanently output-less notify (confirmed, never re-sent).
+		const waitsForOutput = !!readLog;
 		if (readLog) {
 			void Promise.resolve()
 				.then(() => readLog(task.id))
@@ -838,6 +934,9 @@ export class Delivery {
 	confirmVanish(sessionId: string, numericId: number): void {
 		this.removeBlob(numericId);
 		this.dropSettled(sessionId, numericId);
+		// M3: the id stays re-notifiable — record that so the first-sight
+		// blob gate exempts the later real terminal delivery.
+		if (sessionId) this.vanishConfirmed.add(finishedKey(sessionId, numericId));
 	}
 
 	// -- pending blob --------------------------------------------------------------

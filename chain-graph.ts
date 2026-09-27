@@ -32,6 +32,11 @@ import {
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
 import type { PendingEntry } from "./delivery.ts";
+import { boundedText } from "../lib/prompt-cache.ts";
+import { stripTerminalEscapes } from "./terminal-escapes.ts";
+// L1: per-link char budget for the push path — same 4000 default as the
+// input path's CHAIN_BLOCK_MAX_CHARS (chain-inputs.ts), named here so
+// this module stays cycle-free (chain-inputs imports buildGraph).
 
 export type GraphReaders = {
 	readLabel: (numericId: number) => { chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: string; isTerminalSuccess: boolean } | undefined;
@@ -50,6 +55,9 @@ export type GraphOptions = {
 export const CHAIN_GRAPH_DEFAULT_MAX_TASKS = 10;
 // See above: paired default, kept intentionally.
 export const CHAIN_GRAPH_DEFAULT_MAX_LINES = 15;
+// L1: per-link char budget for rendered <task-N> output (mirrors the
+// input path's CHAIN_BLOCK_MAX_CHARS = 4000 in chain-inputs.ts).
+export const CHAIN_GRAPH_BLOCK_MAX_CHARS = 4_000;
 
 export function graphMaxLines(raw: unknown = process.env.BG_TASKS_LOG_LINES): number {
 	const n = typeof raw === "string" ? Number(raw) : Number(raw);
@@ -111,23 +119,41 @@ function linkFromPending(pending: PendingEntry, chainAfter?: number[], instructi
 	};
 }
 
-function renderBlock(link: LinkView, maxLines: number, escapeXml: (value: unknown) => string): string[] {
-	const output = link.output
-		? [`    <output>${escapeXml(link.output.split("\n").slice(-maxLines).join("\n"))}</output>`]
-		: [];
-	const after =
-		link.after.length > 0
-			? [`    <after>${link.after.map((id) => `pueue:${id}`).join(",")}</after>`]
-			: [];
+// The one `<task-N>` renderer (grilling candidate C2): both surfaces —
+// the tail-notification graph and the dispatch-time prompt prefix —
+// render through it, so tag drift becomes impossible. Output arrives
+// pre-shaped (callers own slicing/bounding); an `output` field that is
+// present — even empty — renders the tag, undefined omits it.
+// The id is numeric-only (OCR review): ids come from daemon task ids /
+// chain lists, never from free text, so a non-numeric id is a bug —
+// fail the block rather than interpolate it into the tag name.
+export type TaskBlockFields = {
+	id: number;
+	status: string;
+	command: string;
+	/** Pre-shaped output; undefined omits the tag entirely. */
+	output?: string;
+	completionInstruction?: string;
+	after?: number[];
+};
+
+export function renderTaskBlock(fields: TaskBlockFields, escapeXml: (value: unknown) => string): string[] {
+	// M1: strip terminal escapes from every task-derived field before
+	// XML-escaping (blocks reach a display:true sink via formatOutput).
 	return [
-		`  <task-${link.id}>`,
-		`    <status>${escapeXml(link.status)}</status>`,
-		`    <command>${escapeXml(link.command)}</command>`,
-		...output,
-		...(link.instruction ? [`    <completion-instruction>${escapeXml(link.instruction)}</completion-instruction>`] : []),
-		...after,
-		`  </task-${link.id}>`,
+		`  <task-${fields.id}>`,
+		`    <status>${escapeXml(stripTerminalEscapes(String(fields.status)))}</status>`,
+		`    <command>${escapeXml(stripTerminalEscapes(fields.command))}</command>`,
+		...(fields.output !== undefined ? [`    <output>${escapeXml(stripTerminalEscapes(fields.output))}</output>`] : []),
+		...(fields.completionInstruction ? [`    <completion-instruction>${escapeXml(stripTerminalEscapes(fields.completionInstruction))}</completion-instruction>`] : []),
+		...(fields.after && fields.after.length > 0 ? [`    <after>${fields.after.map((id) => `pueue:${id}`).join(",")}</after>`] : []),
+		`  </task-${fields.id}>`,
 	];
+}
+
+/** Shared truncation marker for both `<task-N>` surfaces. */
+export function truncatedBlock(maxTasks: number): string {
+	return `  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`;
 }
 
 export function graphMaxTasks(raw: unknown = process.env.BG_TASKS_CHAIN_GRAPH_MAX): number {
@@ -257,8 +283,19 @@ export function buildGraph(
 			}
 		}
 		if (!link) continue;
-		blocks.push(...renderBlock(link, maxLines, escapeXml));
+		blocks.push(...renderTaskBlock({
+			id: link.id,
+			status: link.status,
+			command: link.command,
+			// Presence rule preserved: render iff the raw output is truthy,
+			// with the per-link line cap AND char cap applied before it
+			// crosses (L1: a single multi-MB line must not flood the
+			// follow-up body; same 4000 budget as the input path).
+			...(link.output ? { output: boundedText(link.output.split("\n").slice(-maxLines).join("\n"), CHAIN_GRAPH_BLOCK_MAX_CHARS, `task-${link.id} output`) } : {}),
+			...(link.instruction ? { completionInstruction: link.instruction } : {}),
+			after: link.after,
+		}, escapeXml));
 	}
-	if (truncated) blocks.push(`  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`);
+	if (truncated) blocks.push(truncatedBlock(maxTasks));
 	return blocks;
 }

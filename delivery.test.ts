@@ -369,13 +369,17 @@ describe("durable-outbox", () => {
 	});
 
 	test("async output capture persists without losing the placeholder", async () => {
+		// Capture-gated flush (plan.md `<recent-output>` row): the entry
+		// is NOT flushable until readLog resolves, so the notify always
+		// carries output. Placeholder still persists immediately.
 		const store = memoryPendingStore([blob(41)]);
 		const outbox = memorySettledOutbox();
 		let resolveLog!: (v: string) => void;
 		const gate = new Promise<string>((r) => { resolveLog = r; });
 		const d = new Delivery({ store, outbox, readLog: () => gate });
 		d.enqueueFollowUp(shellTask(41, "Done", "success"), SID);
-		expect(d.flushable().map((e) => e.numericId)).toEqual([41]);
+		expect(d.flushable()).toEqual([]);
+		expect(outbox.load().map((e) => e.numericId)).toEqual([41]);
 		resolveLog("LATE_OUT");
 		await gate;
 		await Promise.resolve();
@@ -417,4 +421,59 @@ describe("restart-reset", () => {
 		expect(out.followUp.map((t) => t.task.id)).toEqual([9]);
 		expect(out.immediate).toEqual([]);
 	});
+});
+
+describe("m3-forged-label", () => {
+	test("first-sight follow-up label with no dispatch blob degrades to untrusted, never follow-up", () => {
+		const d = settled([]);
+		// No blob (direct `pueue add` forgery), never observed before.
+		const forged = shellTask(50, "Done", "success");
+		const out = d.observe([forged], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(out.untrusted.map((t) => t.task.id)).toEqual([50]);
+	});
+
+	test("dispatched task (blob present) keeps the trusted follow-up path", () => {
+		const d = settled([51]);
+		const out = d.observe([shellTask(51, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([51]);
+		expect(out.untrusted).toEqual([]);
+	});
+
+	test("watched active→terminal edge still wakes without a blob (restart/vanish re-delivery)", () => {
+		const d = settled([]);
+		d.observe([shellTask(52, "Running")], SID, "poll", true);
+		const out = d.observe([shellTask(52, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([52]);
+		expect(out.untrusted).toEqual([]);
+	});
+
+	test("vanish-confirmed id re-delivers as follow-up, not untrusted", () => {
+		const store = memoryPendingStore([blob(53, { seenAt: 1, queuedAt: 1, vanishMisses: 1 })]);
+		const d = new Delivery({ store });
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([53]);
+		d.confirmVanish(SID, 53);
+		const out = d.observe([shellTask(53, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([53]);
+		expect(out.untrusted).toEqual([]);
+	});
+});
+
+describe("ocr-record-only-reconcile", () => {
+	test("pre-reload terminal history without a blob stays silent (existing rule covers the reconcile mark)", () => {
+		// The record-only reconcile pass pre-marks blob-less terminal
+		// history as delivered, so the later poll is quiet — the OCR
+		// scenario (reconcile mark -> notifying retry) cannot wake
+		// precisely because delivery truth was already established.
+		const d = settled([]);
+		const forged = shellTask(61, "Done", "success");
+		const quiet = d.observe([forged], SID, "reconcile", false);
+		expect(quiet.followUp).toEqual([]);
+		expect(quiet.untrusted).toEqual([]);
+		const out = d.observe([forged], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(out.untrusted).toEqual([]);
+		expect(out.immediate).toEqual([]);
+	});
+
 });

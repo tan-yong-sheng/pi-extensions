@@ -144,7 +144,7 @@
    graph — one element per task, relationships as `<after>` edges — so
    history arrives push-style with the wake, zero extra tool calls.
    - Payload (inside existing `<background-task-notification>` wrapper,
-     after tail's own fields, before `<instruction>`):
+     after tail's own fields, before `<directive>`):
      ```xml
      <task-100>
        <status>success</status>
@@ -865,3 +865,113 @@ abstraction — formalize the narrow seams (recorded as
   `bun test` 140/140 (was 115). `fallow --circular-deps` 0 cycles.
   Deferred: C4 chain-topology owner, C5 notification-renderer +
   Delivery 22→4 facade.
+
+## `<recent-output>` 5-line shell tail in follow-up notifications (shipped: c170b38 on `feat/recent-output-5`; guidance wording updated with the formatOutput seam below)
+
+> Status 2026-09-27: row drafted before code (contract change — the tool
+> description promises "without embedding logs"). Live observation:
+> metadata-only notifications get skipped (no fetch); a 5-line preview
+> lets the model triage without the `status` round-trip.
+
+- **Trigger:** shell-command follow-ups only (`!meta.subagentAgent`),
+  in `sendFollowUpBody` from the already-captured bounded tail
+  (`capturedOutput` — no new daemon read). Last 5 non-empty lines,
+  each ≤160 chars, XML-escaped; block omitted entirely when empty.
+  Shape: `<recent-output lines="5" truncated="true">` + untrusted-tail
+  note + `<text>`, distinct from per-link `<output>` in `<task-N>`
+  chain blocks. Two-tier `Use bg_task action=status …` instruction stays
+  below it (shell: "to see its last 15 log lines"; subagent tasks carry
+  no block, so: "to check its state").
+- **Non-goals:** no subagent raw tail (shaped `<subagent-result>` +
+  trust note stays the ceiling — raw would double-deliver the JSON
+  stream and bypass "treat as data"); no change to `status` tail (15
+  lines), chain blocks, or capture path. ANSI left as-is (status does
+  the same).
+- **Tests:** shaping unit (blanks stripped, per-line truncation,
+  escape, empty → omitted) + body assembly (shell gets block,
+  subagent does not — rows in `notification-format.test.ts`).
+- **Validation:** `bun test` + `LOAD_OK` (`pi -p`) + one live shell
+  task proving the 5-line block arrives in the notification.
+
+## Shipped: `formatOutput` notification seam + honest guidance wording (2026-09-27)
+
+Settled over three grilling rounds (HTML report with the full Q1–R3
+record). Supersedes the "C5 notification-renderer" deferral above.
+
+- **Seam:** `notification-format.ts` — `formatOutput(kind, data)` owns
+  the five body shapes (`followUp · immediate · manualStop · superseded ·
+  vanished`), field order, conditional omission, escaping, and the
+  shell/subagent output-block gate (raw `capturedOutput` in, block out).
+  The five inline body assemblies in `index.ts` are gone; callers pass
+  raw data. One optional-field data bag; the per-kind matrix lives in
+  the module, not in types.
+- **Renderer:** one exported `renderTaskBlock` + `truncatedBlock` in
+  `chain-graph.ts` feeds both `<task-N>` surfaces (tail push and
+  dispatch-time prompt prefix via `chain-inputs`) — tag drift impossible,
+  no new dependency edge.
+- **Footer honesty:** `action=status` returns a `LOG_LINES` tail
+  (default 15; no full-log path — Option A above NOT SHIPPED), so the
+  footer says "to see its last 15 log lines" for shell tasks; subagent
+  bodies (no `<recent-output>`) say "to check its state". The
+  `<recent-output>` note dropped its false "full log" claim → "more via
+  bg_task action=status (last 15 lines)".
+- **Tests:** `notification-format.test.ts` table (5 kinds × optional
+  presence, byte-pinned bodies) + full suite: `bun test` 170/170.
+- **Rename:** the static guidance tag `<instruction>` → `<directive>`
+  (extension-authored protocol vs the user-authored
+  `<completion-instruction>`, which stays — 1:1 with the
+  completionInstruction param). Zero test assertions on the old tag;
+  payload-contract row above updated.
+
+## Security audit 2026-09-27 — validated findings (all TRUE except L2 PARTIAL)
+
+Scope: focused static pass over production TypeScript (~10.5k LOC) + one
+bounded pure-function harness of the real `isDangerousCommand()`
+(sandboxed, empty env, no target I/O, nothing destructive executed).
+Trust model: model tool inputs, task stdout, pueue labels, repo content,
+and on-disk records are lower-trust; the user terminal, model context,
+and peer Pi sessions are the affected principals.
+
+- **M1 (TRUE, code gap verified / terminal effect static-only):**
+  `escapeXml` (notification-format.ts:56-63, duplicated index.ts:252,
+  chain-graph.ts:59) is 5-entity replace only — ESC/C0/C1/OSC/CSI pass
+  through to `pi.sendMessage({display:true})` (index.ts:736-752) and the
+  overlay (`wrapTextWithAnsi`, background-task-inspector.ts:1038,1061).
+  Fix: `stripTerminalEscapes()` before `escapeXml` + inspector fields.
+  Residual: live OSC-8 repro deferred (emulator-dependent, outside repo).
+- **M2 (TRUE, harness-confirmed):** `r''m -rf`, `git 'push'`,
+  `find -delete`, `shred`, `chown` all return false (allowed).
+  Fix: quote-normalize before matching; extend DANGER
+  (find -delete, shred, chown); guidance → best-effort.
+- **M3 (TRUE, same-uid):** ownership is bare
+  `decode(label).sessionId` compare (task-state.ts:270-280,343;
+  task-backend.ts:286,295); no blob↔label agreement (delivery.ts:642
+  label wins); forged `note:` renders trusted + `triggerTurn:true`.
+  Fix: require dispatch-blob agreement for followUp wake; mismatch →
+  no-turn untrusted note. Document the same-uid ceiling (0700 blob
+  store stops other-uid only; full fix needs per-session daemon
+  isolation — blob check raises `pueue-add-only` to
+  `must-also-write-blob-store`). Residual: restart/chain-graph
+  label-only attribution paths stay label-based (documented, not gated).
+- **M4 (TRUE in-repo / pi-core hinge unverified):** `subagent.ts:942`
+  `ctx.hasUI &&` fails open headless; inline path (:956-959) fails
+  closed. Fix: drop the conjunct for the isProject branch → reject
+  headless like the inline path. Residual: whether pi core gates
+  headless project agents independently (outside repo).
+- **L1 (TRUE):** `chain-graph.ts:279` line-cap only; `stampBlob`
+  persists raw. Flood rides graph `<task-N><output>`, not
+  `<recent-output>` (bounded 5×160). Fix: `boundedText` on the push
+  path (same 4000 budget as `CHAIN_BLOCK_MAX_CHARS`).
+- **L2 (PARTIAL — vector TRUE, fail-open FALSE):** `subagent.ts:414`
+  bare positional allows flag-parse of dash-leading model, but the
+  result is `{error}` (fail-closed, blocks dispatch), not `{}`
+  (`{}` is spawn/timeout only). Fix the one-liner anyway:
+  `["--list-models","--",query]`.
+
+## Residual / deferred verification (not fix-blockers)
+
+- M1 live OSC-8 repro via a bg task + `/tasks` inspection.
+- M4 pi-core headless gate question.
+- Pueue task env-inheritance semantics.
+- Full-coverage pass (focused mode: single pass, no coverage ledger;
+  tests, docs, and pi-core interactions outside scope).

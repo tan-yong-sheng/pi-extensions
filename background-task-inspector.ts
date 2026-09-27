@@ -15,6 +15,7 @@ import {
 import { taskMetadata } from "./task-label.ts";
 import { POLL_MS } from "./pueue-process.ts";
 import { chainDepths, chainGroups, chainRowPrefix, chainSiblingLast, downstreamIds, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
+import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
 // Overlay backend seam (C2, Q7): the 7 shallow callbacks collapsed into
 // one TaskBackend interface (see task-backend.ts). The inspector takes
@@ -970,7 +971,9 @@ export class TaskInspector implements Component {
 			const addWrappedField = (label: string, value: string) => {
 				const prefix = ` ${label}`;
 				const avail = Math.max(10, contentWidth - visibleWidth(prefix) - 1);
-				const wrapped = wrapTextWithAnsi(value || "", avail);
+				// M1: strip terminal escapes before wrap — task-derived
+				// command/dir/completion text must not drive the terminal.
+				const wrapped = wrapTextWithAnsi(stripTerminalEscapes(value || ""), avail);
 				for (let i = 0; i < wrapped.length; i++) {
 					if (i === 0) detailLines.push(drow(`${prefix} ${wrapped[i]}`));
 					else detailLines.push(drow(`${" ".repeat(visibleWidth(prefix) + 1)}${wrapped[i]}`));
@@ -1031,7 +1034,8 @@ export class TaskInspector implements Component {
 			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
 			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
-				const logLines = boundedText(this.output, 4_000, "overlay log").split("\n");
+				// M1: strip terminal escapes from task output before wrap.
+				const logLines = boundedText(stripTerminalEscapes(this.output), 4_000, "overlay log").split("\n");
 				const logWidth = Math.max(10, contentWidth - 1);
 				for (const raw of logLines) {
 					if (raw === "") detailLines.push(drow(" "));
@@ -1057,8 +1061,9 @@ export class TaskInspector implements Component {
 			}
 		}
 		if (this.error) {
+			// M1: strip terminal escapes from error text before wrap.
 			const avail = Math.max(10, innerWidth - 2);
-			for (const w of wrapTextWithAnsi(this.error, avail)) lines.push(row(` ${theme.fg("error", w)}`));
+			for (const w of wrapTextWithAnsi(stripTerminalEscapes(this.error), avail)) lines.push(row(` ${theme.fg("error", w)}`));
 		}
 		if (this.confirmClear !== null) {
 			const n = this.finishedCount(this.confirmClear === 'successful');
