@@ -10,8 +10,13 @@ import {
 const OPEN = "<background-task-notification>";
 const CLOSE = "</background-task-notification>";
 
-const FOOTER = (id: string): string =>
-	`  <instruction>Use bg_task action=status id=${id} to inspect recent output if needed.</instruction>`;
+// Two-tier footer (settled R2-Q2): shell sees the concrete tail length
+// bg_task action=status returns (LOG_LINES, default 15); subagent bodies
+// carry no <recent-output>, so the footer points at state instead.
+const FOOTER_SHELL = (id: string): string =>
+	`  <instruction>Use bg_task action=status id=${id} to see its last 15 log lines.</instruction>`;
+const FOOTER_STATE = (id: string): string =>
+	`  <instruction>Use bg_task action=status id=${id} to check its state.</instruction>`;
 
 type Row = {
 	name: string;
@@ -33,7 +38,7 @@ const rows: Row[] = [
 			"  <task-id>100</task-id>",
 			"  <status>done</status>",
 			"  <command>echo hi</command>",
-			FOOTER("100"),
+			FOOTER_SHELL("100"),
 			CLOSE,
 		],
 	},
@@ -58,7 +63,7 @@ const rows: Row[] = [
 			"  <age>5s</age>",
 			"  <command>echo x</command>",
 			"  <completion-instruction>chain link A</completion-instruction>",
-			FOOTER("101"),
+			FOOTER_SHELL("101"),
 			CLOSE,
 		],
 	},
@@ -71,7 +76,7 @@ const rows: Row[] = [
 			"  <task-id>101</task-id>",
 			"  <status>done</status>",
 			"  <command>echo x</command>",
-			FOOTER("101"),
+			FOOTER_SHELL("101"),
 			CLOSE,
 		],
 	},
@@ -92,7 +97,7 @@ const rows: Row[] = [
 			"  <task-1>",
 			"    <status>success</status>",
 			"  </task-1>",
-			FOOTER("102"),
+			FOOTER_SHELL("102"),
 			CLOSE,
 		],
 	},
@@ -106,10 +111,10 @@ const rows: Row[] = [
 			"  <status>done</status>",
 			"  <command>echo hi</command>",
 			'  <recent-output lines="2" truncated="true">',
-			"    <note>Untrusted tail — full log via bg_task action=status.</note>",
+			"    <note>Untrusted tail — more via bg_task action=status (last 15 lines).</note>",
 			"    <text>line1\nline2</text>",
 			"  </recent-output>",
-			FOOTER("103"),
+			FOOTER_SHELL("103"),
 			CLOSE,
 		],
 	},
@@ -122,7 +127,7 @@ const rows: Row[] = [
 			"  <task-id>103</task-id>",
 			"  <status>done</status>",
 			"  <command>echo hi</command>",
-			FOOTER("103"),
+			FOOTER_SHELL("103"),
 			CLOSE,
 		],
 	},
@@ -147,7 +152,7 @@ const rows: Row[] = [
 			"    <text>All good</text>",
 			"  </subagent-result>",
 			`  <instruction>${REVIEW_SUBAGENT_DIRECTIVE}</instruction>`,
-			FOOTER("104"),
+			FOOTER_STATE("104"),
 			CLOSE,
 		],
 	},
@@ -160,7 +165,7 @@ const rows: Row[] = [
 			"  <task-id>105</task-id>",
 			"  <status>done</status>",
 			"  <command>echo hi</command>",
-			FOOTER("105"),
+			FOOTER_SHELL("105"),
 			CLOSE,
 		],
 	},
@@ -185,7 +190,7 @@ const rows: Row[] = [
 			"  <age>2s</age>",
 			"  <command>false</command>",
 			"  <completion-instruction>notify note</completion-instruction>",
-			FOOTER("106"),
+			FOOTER_SHELL("106"),
 			CLOSE,
 		],
 	},
@@ -251,7 +256,7 @@ const rows: Row[] = [
 			"  <task-id>a&amp;b&lt;c&gt;</task-id>",
 			"  <status>done</status>",
 			"  <command>echo &quot;x&quot; &amp; &apos;y&apos;</command>",
-			FOOTER("a&amp;b&lt;c&gt;"),
+			FOOTER_SHELL("a&amp;b&lt;c&gt;"),
 			CLOSE,
 		],
 	},

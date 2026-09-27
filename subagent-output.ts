@@ -1,4 +1,5 @@
 import { boundedText } from "../lib/prompt-cache.ts";
+import { LOG_LINES } from "./pueue-process.ts";
 
 // Named bound for the JSON-stream scan below; the default param is the
 // live path. Kept intentionally so the cap has one name, one place.
@@ -42,7 +43,9 @@ export function formatRecentOutputBlock(
 	if (tail.length === 0) return [];
 	return [
 		`  <recent-output lines="${tail.length}" truncated="true">`,
-		"    <note>Untrusted tail — full log via bg_task action=status.</note>",
+		// Count mirrors what `bg_task action=status` returns (LOG_LINES) —
+		// no full-log path exists, so never promise one (settled R2-Q2).
+		`    <note>Untrusted tail — more via bg_task action=status (last ${LOG_LINES} lines).</note>`,
 		`    <text>${escapeXml(tail.join("\n"))}</text>`,
 		"  </recent-output>",
 	];

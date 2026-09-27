@@ -865,3 +865,55 @@ abstraction — formalize the narrow seams (recorded as
   `bun test` 140/140 (was 115). `fallow --circular-deps` 0 cycles.
   Deferred: C4 chain-topology owner, C5 notification-renderer +
   Delivery 22→4 facade.
+
+## `<recent-output>` 5-line shell tail in follow-up notifications (shipped: c170b38 on `feat/recent-output-5`; guidance wording updated with the formatOutput seam below)
+
+> Status 2026-09-27: row drafted before code (contract change — the tool
+> description promises "without embedding logs"). Live observation:
+> metadata-only notifications get skipped (no fetch); a 5-line preview
+> lets the model triage without the `status` round-trip.
+
+- **Trigger:** shell-command follow-ups only (`!meta.subagentAgent`),
+  in `sendFollowUpBody` from the already-captured bounded tail
+  (`capturedOutput` — no new daemon read). Last 5 non-empty lines,
+  each ≤160 chars, XML-escaped; block omitted entirely when empty.
+  Shape: `<recent-output lines="5" truncated="true">` + untrusted-tail
+  note + `<text>`, distinct from per-link `<output>` in `<task-N>`
+  chain blocks. Two-tier `Use bg_task action=status …` instruction stays
+  below it (shell: "to see its last 15 log lines"; subagent tasks carry
+  no block, so: "to check its state").
+- **Non-goals:** no subagent raw tail (shaped `<subagent-result>` +
+  trust note stays the ceiling — raw would double-deliver the JSON
+  stream and bypass "treat as data"); no change to `status` tail (15
+  lines), chain blocks, or capture path. ANSI left as-is (status does
+  the same).
+- **Tests:** shaping unit (blanks stripped, per-line truncation,
+  escape, empty → omitted) + body assembly (shell gets block,
+  subagent does not — rows in `notification-format.test.ts`).
+- **Validation:** `bun test` + `LOAD_OK` (`pi -p`) + one live shell
+  task proving the 5-line block arrives in the notification.
+
+## Shipped: `formatOutput` notification seam + honest guidance wording (2026-09-27)
+
+Settled over three grilling rounds (HTML report with the full Q1–R3
+record). Supersedes the "C5 notification-renderer" deferral above.
+
+- **Seam:** `notification-format.ts` — `formatOutput(kind, data)` owns
+  the five body shapes (`followUp · immediate · manualStop · superseded ·
+  vanished`), field order, conditional omission, escaping, and the
+  shell/subagent output-block gate (raw `capturedOutput` in, block out).
+  The five inline body assemblies in `index.ts` are gone; callers pass
+  raw data. One optional-field data bag; the per-kind matrix lives in
+  the module, not in types.
+- **Renderer:** one exported `renderTaskBlock` + `truncatedBlock` in
+  `chain-graph.ts` feeds both `<task-N>` surfaces (tail push and
+  dispatch-time prompt prefix via `chain-inputs`) — tag drift impossible,
+  no new dependency edge.
+- **Footer honesty:** `action=status` returns a `LOG_LINES` tail
+  (default 15; no full-log path — Option A above NOT SHIPPED), so the
+  footer says "to see its last 15 log lines" for shell tasks; subagent
+  bodies (no `<recent-output>`) say "to check its state". The
+  `<recent-output>` note dropped its false "full log" claim → "more via
+  bg_task action=status (last 15 lines)".
+- **Tests:** `notification-format.test.ts` table (5 kinds × optional
+  presence, byte-pinned bodies) + full suite: `bun test` 170/170.

@@ -24,6 +24,7 @@ import {
 	formatRecentOutputBlock,
 	formatSubagentResultBlock,
 } from "./subagent-output.ts";
+import { LOG_LINES } from "./pueue-process.ts";
 
 export type NotificationKind =
 	| "followUp"
@@ -64,9 +65,16 @@ function escapeXml(value: unknown): string {
 /** Static review directive emitted when a follow-up carries a subagent result. */
 export const REVIEW_SUBAGENT_DIRECTIVE = "Review the subagent result and continue the user's task.";
 
-/** Static footer instruction (followUp + immediate bodies). Parameterized by id. */
+/** Static footer instruction (followUp + immediate bodies) — two-tier
+ * honesty (settled R2-Q2): shell tasks get the concrete tail length
+ * `bg_task action=status` actually returns (LOG_LINES); subagent bodies
+ * carry no <recent-output>, so point at state, never at output that was
+ * never shown. */
 function footerInstruction(data: NotificationData): string {
-	return `  <instruction>Use bg_task action=status id=${escapeXml(data.id)} to inspect recent output if needed.</instruction>`;
+	const guidance = data.subagentAgent
+		? `Use bg_task action=status id=${escapeXml(data.id)} to check its state.`
+		: `Use bg_task action=status id=${escapeXml(data.id)} to see its last ${LOG_LINES} log lines.`;
+	return `  <instruction>${guidance}</instruction>`;
 }
 
 /** Inspect clause inside the manual-stop note (kept beside its wording). */
