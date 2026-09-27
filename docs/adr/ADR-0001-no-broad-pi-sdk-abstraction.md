@@ -51,8 +51,11 @@ seams that already exist:
 
 ## Consequences
 
-- SDK touch stays confined to `index.ts` + `subagent.ts` (verified by
-  grep: every other module imports only `node:*` + local code).
+- SDK touch stays confined to `index.ts` + `subagent.ts` +
+  `background-task-inspector.ts` (`Component` only) — 3/22 prod, 19
+  FREE (86%), verified by `rg 'from "@earendil-works/' bg-tasks/*.ts`
+  ignoring `//` comments. `Theme` is type-only (erased); the 4 pure
+  `pi-tui` helpers are parked per addendum below.
 - `HostGateway` must not be widened without a second adapter.
   Footer / notify / session / idle cross their own host paths.
 - The `Sender` holds no delivery truth (ledger is trace-only; truth
@@ -74,6 +77,29 @@ seams that already exist:
 - Shipped: C1 Sender + narrow gateway + deletions; C3 `task-dispatch.ts`
   + `chain-inputs.ts` + `host-shims.ts` (0 cycles); C2 `task-backend.ts`
   + inspector constructor break. Suite 140/140 (`bun test`).
+
+## Addendum 2026-09-27 — Grill A·A·C·A·A (Q3 C: doc-only guard)
+
+Grill settled 2026-09-27 on `file:///tmp/architecture-grill-20260927-1530.html`
+(review `file:///tmp/architecture-review-20260927-1530.html`):
+
+- **Q1 A — Hold at 3.** 86% FREE is the target; no new Pi seam. 4 deep
+  FREE modules (`Delivery`/`Sender`/`TaskBackend`/`dispatchTask`) carry
+  leverage (each 2 adapters: prod + fake).
+- **Q2 A — Park tui helpers.** Inspector keeps 2 imports; vendor
+  `matchesKey/truncateToWidth/visibleWidth/wrapTextWithAnsi` into
+  `overlay-layout.ts` only if Pi TUI helpers churn (~80 LoC, own ANSI
+  edge cases). `Component` stays — overlay host contract.
+- **Q3 C — Doc-only guard (private repo).** No CI `rg` gate. Budget
+  lives as this ADR + a comment in `index.ts`. Revisit to CI if the
+  repo is published or SDK drift is observed.
+- **Q4 A — Keep `subagent.ts` whole.** FS layout is Pi's agent
+  contract; split would be 2 hypothetical seams (one adapter each).
+- **Q5 A — Deepen FREE seams next.** Next leverage is inside
+  `Delivery`/`TaskBackend`, not new Pi seams.
+
+Picks: `Q1 A · Q2 A · Q3 C · Q4 A · Q5 A` + freeform "record Q3 C as ADR
+addendum". No code change this round; frontier empty.
 
 ## Related
 

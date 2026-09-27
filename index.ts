@@ -26,6 +26,9 @@
 // stopped, while empty group records remain for explicit cleanup so another
 // session cannot enqueue work between the emptiness check and group removal.
 //
+// SDK budget: 3/22 prod SDK (index.ts + subagent.ts + background-task-inspector.ts
+// Component only) — 19 FREE (86%). See ADR-0001 + 2026-09-27 addendum
+// (grill A·A·C·A·A: Q3 C doc-only guard, private repo — no CI rg gate).
 // Lifecycle: tasks are stopped on deliberate session replacement/exit, but
 // survive /reload. Unexpected Pi crashes may leave tasks running in Pueue;
 // session_start reconciles and warns about them. Terminal transitions send a
