@@ -195,6 +195,25 @@ const rows: Row[] = [
 		],
 	},
 	{
+		name: "immediate: subagent task footer points at state, not log lines (OCR fix)",
+		kind: "immediate",
+		data: {
+			id: "107",
+			status: "done",
+			command: "pi --mode json",
+			subagentAgent: "reviewer",
+			capturedOutput: "ignored — immediate never renders output blocks",
+		},
+		expected: [
+			OPEN,
+			"  <task-id>107</task-id>",
+			"  <status>done</status>",
+			"  <command>pi --mode json</command>",
+			FOOTER_STATE("107"),
+			CLOSE,
+		],
+	},
+	{
 		name: "manualStop: note body without command or exit-code, age typed",
 		kind: "manualStop",
 		data: { id: "pueue:7", status: "stopped", age: "2m", note: "pueue:7 was manually stopped." },

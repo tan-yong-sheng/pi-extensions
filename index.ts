@@ -1001,6 +1001,9 @@ function configureCompletionNotifier(): void {
 			age: typeof normalized.age === "string" ? normalized.age : undefined,
 			command: String(normalized.command),
 			completionInstruction: note,
+			// Task-aware footer (OCR fix): subagent completions point at
+			// state — this body never carried an output block to inspect.
+			subagentAgent: meta.subagentAgent,
 		});
 		const bodyText = silenced
 			? manualStopBody(task, meta, normalized)
