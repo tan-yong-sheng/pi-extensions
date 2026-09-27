@@ -67,12 +67,19 @@ export type DispatchArgsInput = {
 
 /** Injected runners (Q8): pueue add, group-run wrapper, delivery hooks.
  * Prod wires the real daemon + Delivery; tests inject scripts. */
+export type DispatchListedTask = {
+	id: number;
+	command?: unknown;
+	original_command?: unknown;
+	status?: unknown;
+};
+
 export type DispatchRunners = {
 	pueueAdd: (addArgs: string[], signal?: AbortSignal) => Promise<CliResult>;
 	groupRun: <T>(groupName: string, operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
-	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[], signal?: AbortSignal) => Promise<Array<{ id: number }>>;
+	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[], signal?: AbortSignal) => Promise<DispatchListedTask[]>;
 	findDuplicate: (command: string) => { taskId?: number } | undefined;
-	syncPolicy: (tasks: Array<{ id: number; command: string }>) => void;
+	syncPolicy: (tasks: DispatchListedTask[]) => void;
 	markQueued: (sessionId: string, numericId: number) => void;
 	noteDispatched: () => void;
 	noteDispatch: (
@@ -140,10 +147,7 @@ export function planDispatch(
 	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label, delayExpr, addArgs };
 }
 
-/** Queued-task line shared by both paths' tool results. */
-export function dispatchQueuedText(numericId: number, plan: DispatchPlan, groupName: string): string {
-	return `Started background task ${displayId(numericId)} [queued] with onCompletion=${plan.effectiveOnCompletion}${plan.suppressedNote}${plan.chainId ? ` chain=${plan.chainId}${plan.isTail ? " (tail)" : ""}` : ""}${plan.delayExpr !== undefined ? ` delayed until "${plan.delayExpr}"` : ""} (group: ${groupName}).`;
-}
+
 
 /**
  * Shared dispatch: in-lock duplicate close, pueue add, delivery post-add
@@ -177,7 +181,7 @@ export async function dispatchTask(
 	const add = await runners.groupRun(groupName, async () => {
 		try {
 			const live = await runners.listSessionTasks(sessionId, groupNames, extra.signal);
-			runners.syncPolicy(live.map((t) => ({ id: t.id, command: "" })));
+			runners.syncPolicy(live);
 		} catch {
 			// Daemon read failed: fall back to the memory map below.
 		}

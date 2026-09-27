@@ -177,7 +177,10 @@ export function spawnFollow(
 		try { if (!child.killed) child.kill(); } catch { /* already exited */ }
 		finish(null);
 	};
-	signal?.addEventListener("abort", onAbort, { once: true });
+	// Pre-aborted signal: the listener would never fire, leaving the
+	// long-lived child running despite cancellation (OCR medium).
+	if (signal?.aborted) onAbort();
+	else signal?.addEventListener("abort", onAbort, { once: true });
 	child.stdout.on("data", (chunk: Buffer) => {
 		try { onData(chunk.toString()); } catch { /* best-effort stream */ }
 	});

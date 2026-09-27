@@ -384,6 +384,10 @@ export class Delivery {
 		const key = finishedKey(sessionId, numericId);
 		this.observed.delete(key);
 		this.notified.delete(key);
+		// A stopped task restarted through any path must not keep its
+		// silent-kill marker: classify() would route its completion to
+		// `immediate` (or a kill note) instead of its configured wake.
+		this.silenced.delete(key);
 		this.removeBlob(numericId);
 		// Queued-but-unflushed settled entry + outbox row for the old run
 		// must go too — otherwise flushable() can send the stale completion

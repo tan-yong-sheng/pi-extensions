@@ -756,14 +756,20 @@ function flushSettledNotifies(): void {
 	// Receipt lifecycle lives in the Sender (C1): send() enqueues → sent,
 	// the confirm callback marks confirmed + delivery truth; a later
 	// supersede (restart-before-flush) finds the queued/sent receipt.
+	// Receipt confirm rides the flush confirm (OCR): send() enqueues →
+	// sent inside sendFollowUpNotify; sender.confirm lands only after
+	// host.confirmFollowUp succeeds, so a failed flush stays retryable
+	// instead of falsely confirmed.
+	const receipts = new Map<number, string | undefined>();
 	flushFollowUpBatch(
 		entries,
 		(entry) => {
-			sendFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output);
+			receipts.set(entry.numericId, sendFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output));
 		},
 		(entry) => {
 			bgTasksSends++;
 			host.confirmFollowUp(entry.sessionId, entry.numericId, entry.output, entry.result);
+			sender.confirm(receipts.get(entry.numericId));
 			bgTasksConfirms++;
 		},
 		(entry, error) => {
@@ -774,13 +780,14 @@ function flushSettledNotifies(): void {
 	// re-arm the idle path so the next attempt cannot be stranded.
 	if (host.flushable().length > 0) scheduleFollowUpFlush();
 }
-function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): void {
+function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): string | undefined {
 	// Settled flush crosses the Sender (C1): send() owns the receipt
-	// lifecycle (queued → sent); confirm lands via the flush confirm
-	// callback + sender.confirm below after delivery truth confirms.
+	// lifecycle (queued → sent); the caller confirms after delivery
+	// truth confirms. Returns the receipt id for the flush confirm.
 	const body = sendFollowUpBody(task, sessionId, live, capturedOutput);
 	const rid = sender.send("followUp", sessionId, task.id, body, normalizeTask(task, sessionId));
 	if (rid === undefined) throw new Error("extension host unavailable");
+	return rid;
 }
 function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined): string {
 	if (!sender.isBound) throw new Error("extension host unavailable");
@@ -861,7 +868,9 @@ async function restartClosure(
 	mode: "failed" | "all" = "failed",
 ): Promise<number[]> {
 	const { restartLinks } = await import("./task-backend.ts");
+	const { runPueue: pueueRestart } = await import("./pueue-process.ts");
 	return restartLinks(tasks, sessionId, groupName, rootId, signal, mode, {
+		pueueRestart: (args, sig) => pueueRestart(args, sig),
 		resetForRestart: (sid, id) => deliveryHost().resetForRestart(sid, id),
 		noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
 		stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },
@@ -1050,7 +1059,11 @@ async function handleAction(
 			groupRun: (group, operation, sig) => ensureGroupAndRun(group, operation, sig),
 			listSessionTasks: (sid, groups, sig) => sessionTasks(sid, groups, sig),
 			findDuplicate: (text) => executionPolicy.findBackground(text),
-			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
+			syncPolicy: (tasks) => syncBackgroundPolicy(tasks.map((t) => ({
+				id: t.id,
+				command: t.command,
+				original_command: (t as { original_command?: unknown }).original_command,
+			} as PueueTask))),
 			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
 			noteDispatched: () => { lastDispatchAt = Date.now(); },
 			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
@@ -1076,7 +1089,7 @@ async function handleAction(
 		if (!outcome.ok) return resultText(outcome.duplicateReason);
 		const numericId = outcome.numericId;
 		const plan = outcome.plan;
-		const { effectiveOnCompletion, suppressedNote, chainId, delayExpr } = plan;
+		const { effectiveOnCompletion, suppressedNote, chainId, delayExpr, isTail } = plan;
 		await refreshFooter();
 		const state = await statusSnapshot(signal, groupName);
 		const task = Object.values(state.tasks || {}).find((item) => item.id === numericId);
@@ -1237,7 +1250,7 @@ const TOOL_DESCRIPTION =
 
 export default function (pi: ExtensionAPI) {
 	registerSubagent(pi);
-	configureCompletionNotifier(pi);
+	configureCompletionNotifier();
 
 	pi.on("tool_call", async (event, ctx) => {
 		const command = executionCommand(event.toolName, event.input);
@@ -1326,10 +1339,10 @@ export default function (pi: ExtensionAPI) {
 		// deliver; flushSettledNotifies re-sends on success-mark only.
 		executionPolicy.clear();
 		executionInputs.clear();
-		configureCompletionNotifier(pi);
+		configureCompletionNotifier();
 		// Host gateway holds no state (plan row 7 reload rule): rebind
 		// the Pi adapter every session_start, null it on shutdown.
-		bindHostGateway(pi, ctx);
+		bindHostGateway(pi);
 		footerContext = { ...(ctx as unknown as FooterContext), isIdle: () => ctx.isIdle() };
 		const sessionId = ctx.sessionManager.getSessionId();
 		footerSessionId = sessionId;

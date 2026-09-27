@@ -49,37 +49,54 @@ describe("FakeTaskBackend", () => {
 });
 
 describe("restartLinks", () => {
-	function deps() {
+	function deps(over: Record<string, unknown> = {}) {
 		const calls: string[] = [];
 		const dispatched: number[] = [];
+		const restarted: number[] = [];
 		return {
-			calls, dispatched,
+			calls, dispatched, restarted,
 			deps: {
+				pueueRestart: async (args: string[]) => {
+					calls.push(`pueue:${args.join(" ")}`);
+					restarted.push(Number(args[args.length - 1]));
+					return { code: 0, stdout: "", stderr: "" };
+				},
 				resetForRestart: () => { calls.push("reset"); },
 				noteDispatch: (_sid: string | undefined, id: number) => { dispatched.push(id); calls.push("dispatch"); },
 				stampCreatedAt: () => { calls.push("stamp"); },
 				spawnWaiter: () => { calls.push("waiter"); },
 				supersede: () => { calls.push("supersede"); return 0; },
 				sendSupersededNote: () => { calls.push("note"); },
+				...over,
 			},
 		};
 	}
 
-	test("failed mode restarts root + failed downstream, skips success", async () => {
-		// No pueue daemon here: stub runPueue? restartLinks calls runPueue
-		// directly — this test pins the skip logic only when the daemon
-		// answers. Skip when pueue is absent (CI-safe).
-		const { getPueueBin } = await import("./pueue-process.ts");
-		if (!getPueueBin()) return;
-		const { calls, dispatched, deps: d } = deps();
+	test("failed mode restarts root + failed downstream, skips success (stubbed runner, no daemon)", async () => {
+		const { calls, dispatched, restarted, deps: d } = deps();
 		const tasks = [
 			task(1, done("Failed")),
 			task(2, done("Success"), { label: "pi-session:s;completion:follow-up;chain:1" }),
 		];
-		const restarted = await restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never);
+		const out = await restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never);
+		expect(out).toEqual([1]);
 		expect(restarted).toEqual([1]);
 		expect(dispatched).toEqual([1]);
 		expect(calls).toContain("reset");
+	});
+
+	test("stopped root re-runs via all mode (daemon accepts restart -i on any done)", async () => {
+		const { restarted, deps: d } = deps();
+		const tasks = [task(1, done("Killed"))];
+		const out = await restartLinks(tasks, "s", "g", 1, undefined, "all", d as never);
+		expect(out).toEqual([1]);
+		expect(restarted).toEqual([1]);
+	});
+
+	test("failed daemon restart throws with daemon detail", async () => {
+		const { deps: d } = deps({ pueueRestart: async () => ({ code: 1, stdout: "", stderr: "nope" }) });
+		const tasks = [task(1, done("Failed"))];
+		await expect(restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never)).rejects.toThrow("nope");
 	});
 
 	test("restartOffer gates on done state", async () => {
@@ -114,5 +131,88 @@ describe("inspector drives the backend interface", () => {
 		expect(typeof fake.bulkRestart).toBe("function");
 		expect(typeof fake.clean).toBe("function");
 		expect(typeof fake.chainInputs).toBe("function");
+	});
+});
+
+describe("PiTaskBackend runners", () => {
+	function piDeps(over: Record<string, unknown> = {}) {
+		const seen: number[] = [];
+		return {
+			seen,
+			deps: {
+				sessionId: "s",
+				groupNames: ["g"],
+				groupName: "g",
+				listSessionTasks: async () => [] as never[],
+				markSilent: () => {},
+				resetForRestart: () => {},
+				noteDispatch: () => {},
+				stampCreatedAt: () => {},
+				spawnWaiter: () => {},
+				supersede: () => 0,
+				sendSupersededNote: () => {},
+				markFinishedSeen: (_sid: string | undefined, id: number) => { seen.push(id); },
+				refreshFooter: () => {},
+				blob: () => undefined,
+				escapeXml: (v: unknown) => String(v),
+				...over,
+			},
+		};
+	}
+
+	test("clean(successfulOnly) marks only removed successful tasks seen", async () => {
+		const { PiTaskBackend } = await import("./task-backend.ts");
+		const ok = task(1, done("Success"));
+		const failed = task(2, done("Failed"));
+		let calls = 0;
+		const snapshots = [[ok, failed], [failed]];
+		const { seen, deps } = piDeps({
+			listSessionTasks: async () => snapshots[calls++] ?? [],
+		});
+		const pueueClean = async () => ({ code: 0, stdout: "", stderr: "" });
+		const backend = new PiTaskBackend(deps as never, async (a) => ({ code: 0, stdout: "", stderr: "" }), async (a, s) => ({ code: 0, stdout: "", stderr: "" }), pueueClean as never);
+		const remaining = await backend.clean(true);
+		expect(remaining).toBe(1);
+		// Only the removed SUCCESS task marks seen; retained failed keeps badge.
+		expect(seen).toEqual([1]);
+	});
+
+	test("restart routes stopped tasks through the shared closure with supersede", async () => {
+		const { PiTaskBackend } = await import("./task-backend.ts");
+		const stopped = task(3, done("Killed"));
+		const ops: string[] = [];
+		const restarted: number[] = [];
+		const { deps } = piDeps({
+			resetForRestart: () => { ops.push("reset"); },
+			noteDispatch: () => { ops.push("dispatch"); },
+			supersede: () => { ops.push("supersede"); return 1; },
+			sendSupersededNote: () => { ops.push("note"); },
+		});
+		const pueueRestart = async (args: string[]) => {
+			restarted.push(Number(args[args.length - 1]));
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const backend = new PiTaskBackend(
+			deps as never,
+			async () => ({ code: 0, stdout: "", stderr: "" }),
+			pueueRestart as never,
+			async () => ({ code: 0, stdout: "", stderr: "" }),
+		);
+		await backend.restart(stopped);
+		expect(restarted).toEqual([3]);
+		expect(ops).toEqual(["supersede", "reset", "note", "dispatch"]);
+	});
+});
+
+describe("PiTaskBackend paused/pre-start", () => {
+	test("preStartReason loads logs for started-paused tasks", async () => {
+		// Static pin: paused WITH startedAt must not take the pre-start
+		// path (OCR medium — paused-hides-output). The predicate lives in
+		// the inspector; pin the taskTiming signal it branches on.
+		const { taskTiming } = await import("./task-state.ts");
+		const neverStarted = { id: 1, status: { Paused: {} } } as never;
+		const started = { id: 2, status: { Paused: { start: "2026-09-27T00:00:00Z" } } } as never;
+		expect(taskTiming(neverStarted).startedAt).toBeUndefined();
+		expect(taskTiming(started).startedAt).toBe("2026-09-27T00:00:00Z");
 	});
 });

@@ -71,6 +71,21 @@ describe("collectChainInput", () => {
 		expect(text).not.toContain("<task-8>");
 	});
 
+	test("one failing log read degrades to absent context, never aborts dispatch", async () => {
+		const b = backend([blob(6, { result: "success" }), blob(7, { chainAfter: [6], result: "success" })], { 7: "LIVE7" });
+		const flaky: ChainInputsBackend = {
+			...b,
+			readLog: async (id) => {
+				if (id === 6) throw new Error("transient daemon hiccup");
+				return b.readLog(id);
+			},
+		};
+		const blocks = await collectChainInput(SID, [7], undefined, flaky);
+		const text = blocks.join("\n");
+		expect(text).toContain("<task-7>");
+		expect(text).toContain("LIVE7");
+	});
+
 	test("non-terminal predecessors skipped, empty after returns []", async () => {
 		const b = backend([blob(6, {})]);
 		expect(await collectChainInput(SID, [], undefined, b)).toEqual([]);

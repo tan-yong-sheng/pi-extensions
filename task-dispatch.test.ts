@@ -145,6 +145,28 @@ describe("dispatchTask", () => {
 		expect(r.addArgs).toEqual([]);
 	});
 
+	test("live daemon commands flow into syncPolicy (duplicate cache intact)", async () => {
+		// Regression: syncPolicy once received command:"" for every live
+		// task, wiping the duplicate-detection cache so findDuplicate
+		// missed already-running tasks. Live commands must pass through.
+		const seen: Array<{ id: number; command?: unknown }[]> = [];
+		const live = [{ id: 7, command: "echo hi" }];
+		const r = runners({
+			listSessionTasks: async () => live,
+			syncPolicy: (tasks) => { seen.push(tasks); },
+			findDuplicate: (cmd) => seen.flat().some((t) => t.command === cmd) ? { taskId: 7 } : undefined,
+		});
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
+			duplicateReason: () => "dup: echo hi already running",
+		});
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) return;
+		expect(outcome.duplicateReason).toContain("already running");
+		expect(seen.length).toBe(1);
+		expect(seen[0]).toEqual([{ id: 7, command: "echo hi" }]);
+		expect(r.addArgs).toEqual([]);
+	});
+
 	test("failed add throws with daemon detail", async () => {
 		const r = runners({ pueueAdd: async () => ({ code: 1, stdout: "", stderr: "boom" }) });
 		await expect(dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {

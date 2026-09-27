@@ -138,8 +138,15 @@ export async function collectChainInput(
 	await Promise.all(ordered.map(async (id) => {
 		const stamped = backend.blob(id)?.output;
 		if (typeof stamped === "string" && stamped) { outputs.set(id, stamped); return; }
-		const live = await backend.readLog(id);
-		if (live) outputs.set(id, live);
+		// Best-effort per id: one transient daemon/log failure must not
+		// abort an otherwise valid dispatch (OCR high). Missing context
+		// renders as absent output, never a dispatch failure.
+		try {
+			const live = await backend.readLog(id);
+			if (live) outputs.set(id, live);
+		} catch {
+			// Absent context only.
+		}
 	}));
 	const blocks: string[] = [];
 	for (const id of ordered) {

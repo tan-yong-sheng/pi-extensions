@@ -384,12 +384,15 @@ export class TaskInspector implements Component {
 		}
 	}
 
-	/** Pre-start state? queued / stashed / paused never ran — no log exists. */
+	/** Pre-start state? queued / stashed never ran — no log exists.
+	 * Paused counts only when it never started: a paused task that ran
+	 * already accumulated output, which the log call must still load
+	 * (OCR medium — paused-hides-output). */
 	private static preStartReason(task: PueueTask): string | null {
 		const state = taskState(task).state;
 		if (state === "queued") return "Queued — waiting for a slot";
 		if (state === "stashed") return "Stashed — waiting for delay/enqueue";
-		if (state === "paused") return "Paused";
+		if (state === "paused" && !taskTiming(task).startedAt) return "Paused";
 		return null;
 	}
 
@@ -535,6 +538,11 @@ export class TaskInspector implements Component {
 			if (selectedId !== undefined) {
 				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
 				this.selected = nextIndex >= 0 ? nextIndex : Math.min(this.selected, Math.max(0, ordered.length - 1));
+				// Selection moved under an live follow stream (task
+				// vanished or index shifted): kill the stale stream so
+				// old-task output never renders under the new task
+				// (OCR medium). The expanded branch below reloads.
+				if (this.following && this.selectedTask()?.id !== this.followTaskId) this.stopFollow();
 			} else {
 				this.selected = Math.min(this.selected, Math.max(0, ordered.length - 1));
 			}

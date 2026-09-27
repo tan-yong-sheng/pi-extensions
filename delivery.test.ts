@@ -400,3 +400,21 @@ describe("durable-outbox", () => {
 		expect(reloaded.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
 	});
 });
+
+describe("restart-reset", () => {
+	test("resetForRestart clears the silent-kill marker so the re-run keeps its wake", () => {
+		const d = settled([]);
+		const running = shellTask(9, "Running");
+		d.observe([running], SID, "poll", true);
+		d.markSilent(SID, 9);
+		expect(d.isSilent(SID, 9)).toBe(true);
+		d.resetForRestart(SID, 9);
+		expect(d.isSilent(SID, 9)).toBe(false);
+		// Re-run completes with follow-up wake intact (not immediate).
+		d.markQueued(SID, 9, "queued");
+		d.observe([shellTask(9, "Running")], SID, "poll", true);
+		const out = d.observe([shellTask(9, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([9]);
+		expect(out.immediate).toEqual([]);
+	});
+});

@@ -13,7 +13,7 @@
 // bulk closure), kill-vs-remove selection, clean counting, and chain-input
 // shaping stay inside the pi implementation. The fake owns nothing.
 
-import { runPueue, cliError, parseJson, LOG_LINES } from "./pueue-process.ts";
+import { cliError, parseJson, LOG_LINES, type CliResult } from "./pueue-process.ts";
 import { stopTask } from "./task-ops.ts";
 import { taskMetadata, type CompletionMode } from "./task-label.ts";
 import {
@@ -148,14 +148,22 @@ export type PiBackendDeps = {
 };
 
 export class PiTaskBackend implements TaskBackend {
-	constructor(private readonly deps: PiBackendDeps) {}
+	constructor(
+		private readonly deps: PiBackendDeps,
+		private readonly pueueLog: (args: string[]) => Promise<CliResult> = (args) =>
+			import("./pueue-process.ts").then((m) => m.runPueue(args)),
+		private readonly pueueRestart: (args: string[], signal?: AbortSignal) => Promise<CliResult> = (args, signal) =>
+			import("./pueue-process.ts").then((m) => m.runPueue(args, signal)),
+		private readonly pueueClean: (args: string[]) => Promise<CliResult> = (args) =>
+			import("./pueue-process.ts").then((m) => m.runPueue(args)),
+	) {}
 
 	async list(): Promise<PueueTask[]> {
 		return this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
 	}
 
 	async log(task: PueueTask): Promise<string> {
-		const result = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(task.id)]);
+		const result = await this.pueueLog(["log", "--json", "--lines", String(LOG_LINES), String(task.id)]);
 		if (result.code !== 0) throw cliError(result, "pueue log");
 		if (!result.stdout.trim()) return "";
 		const logs = parseJson<Record<string, { output?: string }>>(result, "pueue log");
@@ -173,11 +181,21 @@ export class PiTaskBackend implements TaskBackend {
 
 	async restart(task: PueueTask): Promise<void> {
 		const current = taskState(task);
-		if (current.state !== "done" || isStoppedResult(current.result)) return;
-		const result = await runPueue(["restart", "-i", String(task.id)]);
-		if (result.code !== 0) throw cliError(result, "pueue restart");
-		this.deps.resetForRestart(this.deps.sessionId ?? "", task.id);
-		this.reDispatch(task);
+		// Stopped (killed/removed/cancelled) is restartable: the daemon
+		// accepts `restart -i` on any done task and the label (chain
+		// edges included) is preserved. Single restart reuses the shared
+		// closure (supersede + coalesced note included) — one semantics.
+		if (current.state !== "done") return;
+		await restartLinks([task], this.deps.sessionId, task.group || this.deps.groupName, task.id, undefined, "all", {
+			resetForRestart: (sid, id) => this.deps.resetForRestart(sid, id),
+			noteDispatch: (sid, id, entry) => this.deps.noteDispatch(sid, id, entry),
+			stampCreatedAt: (group, id) => this.deps.stampCreatedAt(group, id),
+			spawnWaiter: (sid, id) => this.deps.spawnWaiter(sid, id),
+			supersede: (sid, id, reason) => this.deps.supersede(sid, id, reason),
+			sendSupersededNote: (sid, id, reason, preview) => this.deps.sendSupersededNote(sid, id, reason, preview),
+			pueueRestart: (args, signal) => this.pueueRestart(args, signal),
+		});
+		this.deps.refreshFooter();
 	}
 
 	async bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]> {
@@ -189,16 +207,22 @@ export class PiTaskBackend implements TaskBackend {
 
 	async clean(successfulOnly: boolean): Promise<number> {
 		const before = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
-		const beforeDone = before.filter((t) => taskState(t).state === "done").map((t) => t.id);
 		const args = successfulOnly
 			? ["clean", "--successful-only", "--group", this.deps.groupName]
 			: ["clean", "--group", this.deps.groupName];
-		const result = await runPueue(args);
+		const result = await this.pueueClean(args);
 		if (result.code !== 0) throw cliError(result, "pueue clean");
-		// Pueue removes finished tasks, so mark them seen: the footer
-		// `done` badge clears on next poll.
-		for (const id of beforeDone) this.deps.markFinishedSeen(this.deps.sessionId, id);
+		// Pueue removes finished tasks, so mark the REMOVED ones seen:
+		// with --successful-only, failed/stopped tasks survive the clean
+		// and must keep their badges/notifies — only successful dones
+		// clear. Without the flag every done task is gone, so all mark.
 		const after = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
+		const afterIds = new Set(after.map((t) => t.id));
+		for (const t of before) {
+			if (taskState(t).state !== "done" || afterIds.has(t.id)) continue;
+			if (successfulOnly && taskState(t).result !== "success") continue;
+			this.deps.markFinishedSeen(this.deps.sessionId, t.id);
+		}
 		return after.filter((t) => taskState(t).state === "done").length;
 	}
 
@@ -211,25 +235,6 @@ export class PiTaskBackend implements TaskBackend {
 		});
 	}
 
-	/** Single-restart body shared by restart() and the closure below. */
-	private reDispatch(task: PueueTask): void {
-		const meta = taskMetadata(task);
-		this.deps.noteDispatch(this.deps.sessionId, task.id, {
-			group: task.group || this.deps.groupName,
-			onCompletion: meta.onCompletion,
-			command: String(task.command || "").slice(0, 200),
-			queuedAt: Date.now(),
-			chainAfter: meta.chainAfter,
-			chainId: meta.chainId,
-			isTail: meta.isTail,
-			completionInstruction: meta.completionInstruction,
-			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
-		});
-		this.deps.stampCreatedAt(task.group || this.deps.groupName, task.id);
-		this.deps.spawnWaiter(this.deps.sessionId, task.id);
-		this.deps.refreshFooter();
-	}
-
 	/** Forward closure restart (upstream-first) for the diamond case. */
 	private async restartClosure(live: PueueTask[], rootId: number, mode: BulkRestartMode): Promise<number[]> {
 		return restartLinks(live, this.deps.sessionId, this.deps.groupName, rootId, undefined, mode, {
@@ -239,6 +244,7 @@ export class PiTaskBackend implements TaskBackend {
 			spawnWaiter: (sid, id) => this.deps.spawnWaiter(sid, id),
 			supersede: (sid, id, reason) => this.deps.supersede(sid, id, reason),
 			sendSupersededNote: (sid, id, reason, preview) => this.deps.sendSupersededNote(sid, id, reason, preview),
+			pueueRestart: (args, signal) => this.pueueRestart(args, signal),
 		});
 	}
 }
@@ -255,6 +261,7 @@ export class PiTaskBackend implements TaskBackend {
  * link, success included. Reload mid-loop is crash-consistent: re-invoke
  * re-derives the remainder. */
 export type RestartLinkDeps = {
+	pueueRestart: (args: string[], signal?: AbortSignal) => Promise<CliResult>;
 	resetForRestart: (sessionId: string, numericId: number) => void;
 	noteDispatch: (
 		sessionId: string | undefined,
@@ -311,7 +318,7 @@ export async function restartLinks(
 		// Stopped links re-run in both modes (daemon accepts `restart -i`
 		// on any done task). `all` mode: every done link.
 		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
-		const restart = await runPueue(["restart", "-i", String(id)], signal);
+		const restart = await deps.pueueRestart(["restart", "-i", String(id)], signal);
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
 		// Supersede-instead-of-drop (plan row 7): a queued-but-unflushed
 		// note for this id becomes one coalesced note on the new run.
