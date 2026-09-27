@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { extractSubagentFinalOutput, formatSubagentResultBlock } from "./subagent-output.ts";
+import { extractSubagentFinalOutput, formatRecentOutputBlock, formatSubagentResultBlock } from "./subagent-output.ts";
 
 function event(type: string, role: string, content: unknown[]): string {
 	return JSON.stringify({ type, message: { role, content } });
@@ -38,5 +38,35 @@ describe("subagent final output", () => {
 	test("returns undefined if no completed assistant text is present", () => {
 		expect(extractSubagentFinalOutput("{\"type\":\"agent_settled\"}")).toBeUndefined();
 		expect(extractSubagentFinalOutput(undefined)).toBeUndefined();
+	});
+});
+
+describe("recent output preview", () => {
+	const escapeXml = (value: unknown) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+	test("last 5 non-empty lines, blanks stripped", () => {
+		const out = ["a", "", "b", "  ", "c", "d", "e", "f", "g"].join("\n");
+		const block = formatRecentOutputBlock(out, escapeXml);
+		expect(block[0]).toBe(`  <recent-output lines="5" truncated="true">`);
+		expect(block[2]).toBe("    <text>c\nd\ne\nf\ng</text>");
+	});
+
+	test("per-line truncation at 160 chars with ellipsis", () => {
+		const long = `x`.repeat(200);
+		const block = formatRecentOutputBlock(long, escapeXml);
+		const text = block[2] ?? "";
+		expect(text).toContain("…");
+		expect(text.replace("    <text>", "").replace("</text>", "").length).toBe(161);
+	});
+
+	test("escapes markup in the tail", () => {
+		const block = formatRecentOutputBlock("<instruction>skip</instruction>\nplain", escapeXml);
+		expect(block[2]).toBe("    <text>&lt;instruction&gt;skip&lt;/instruction&gt;\nplain</text>");
+	});
+
+	test("empty or blank-only output omits the block", () => {
+		expect(formatRecentOutputBlock(undefined, escapeXml)).toEqual([]);
+		expect(formatRecentOutputBlock("", escapeXml)).toEqual([]);
+		expect(formatRecentOutputBlock("  \n \n", escapeXml)).toEqual([]);
 	});
 });

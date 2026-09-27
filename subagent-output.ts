@@ -17,6 +17,37 @@ export function formatSubagentResultBlock(
 	];
 }
 
+/** Shell tail preview for follow-up notifications (plan.md `<recent-output>`
+ * row): last N non-empty lines of the already-captured bounded tail, each
+ * truncated to a per-line cap. Pure shaping — no daemon read. Returns the
+ * block lines (empty array = omit the block, never render noise). Shell
+ * commands only; subagent tasks use the shaped `<subagent-result>` block
+ * instead (raw stream would double-deliver + bypass the trust note). */
+export const RECENT_OUTPUT_LINES = 5;
+export const RECENT_OUTPUT_LINE_CHARS = 160;
+
+export function formatRecentOutputBlock(
+	output: string | undefined,
+	escapeXml: (value: unknown) => string,
+	maxLines: number = RECENT_OUTPUT_LINES,
+	maxCharsPerLine: number = RECENT_OUTPUT_LINE_CHARS,
+): string[] {
+	if (!output) return [];
+	const tail = output
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.filter((line) => line.trim() !== "")
+		.slice(-maxLines)
+		.map((line) => (line.length > maxCharsPerLine ? `${line.slice(0, maxCharsPerLine)}…` : line));
+	if (tail.length === 0) return [];
+	return [
+		`  <recent-output lines="${tail.length}" truncated="true">`,
+		"    <note>Untrusted tail — full log via bg_task action=status.</note>",
+		`    <text>${escapeXml(tail.join("\n"))}</text>`,
+		"  </recent-output>",
+	];
+}
+
 /** Extract the last assistant text from a Pi --mode json event stream. */
 export function extractSubagentFinalOutput(
 	jsonLines: string | undefined,

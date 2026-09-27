@@ -164,7 +164,7 @@ import {
 export type { ChainInputOptions } from "./chain-inputs.ts";
 export { CHAIN_BLOCK_MAX_CHARS } from "./chain-inputs.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
-import { extractSubagentFinalOutput, formatSubagentResultBlock } from "./subagent-output.ts";
+import { extractSubagentFinalOutput, formatRecentOutputBlock, formatSubagentResultBlock } from "./subagent-output.ts";
 import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery-sender.ts";
 
 // Delivery owns all terminal-state delivery state: observation registries,
@@ -804,6 +804,12 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 	const subagentResult = meta.subagentAgent
 		? extractSubagentFinalOutput(capturedOutput)
 		: undefined;
+	// Shell-only tail preview (plan.md `<recent-output>` row): last 5
+	// non-empty lines of the already-captured tail. Subagent tasks are
+	// excluded — their shaped `<subagent-result>` block is the ceiling.
+	const recentOutput = !meta.subagentAgent
+		? formatRecentOutputBlock(capturedOutput, escapeXml)
+		: [];
 	// Classify-time snapshot rides the settled entry (covers held links that
 	// never queue): thread it into the readers so the walk sees live labels.
 	const readers = chainGraphReaders(sessionId);
@@ -840,6 +846,7 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 		`  <command>${escapeXml(normalized.command)}</command>`,
 		...(note ? [`  <completion-instruction>${escapeXml(note)}</completion-instruction>`] : []),
 		...graph,
+		...recentOutput,
 		...formatSubagentResultBlock(subagentResult, escapeXml),
 		...(subagentResult ? [`  <instruction>Review the subagent result and continue the user's task.</instruction>`] : []),
 		`  <instruction>Use bg_task action=status id=${escapeXml(normalized.id)} to inspect recent output if needed.</instruction>`, 

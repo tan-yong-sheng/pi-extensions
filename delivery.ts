@@ -683,7 +683,11 @@ export class Delivery {
 		if (this.closed) return;
 		const key = finishedKey(sessionId, task.id);
 		const readLog = this.readLog;
-		const waitsForOutput = !!readLog && !!taskMetadata(task).subagentAgent;
+		// Gate every entry on capture (shell + subagent alike): the
+		// follow-up body shapes <recent-output> / <subagent-result> from
+		// entry.output, so flushing before readLog resolves would send a
+		// permanently output-less notify (confirmed, never re-sent).
+		const waitsForOutput = !!readLog;
 		if (readLog) {
 			void Promise.resolve()
 				.then(() => readLog(task.id))

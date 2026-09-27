@@ -369,13 +369,17 @@ describe("durable-outbox", () => {
 	});
 
 	test("async output capture persists without losing the placeholder", async () => {
+		// Capture-gated flush (plan.md `<recent-output>` row): the entry
+		// is NOT flushable until readLog resolves, so the notify always
+		// carries output. Placeholder still persists immediately.
 		const store = memoryPendingStore([blob(41)]);
 		const outbox = memorySettledOutbox();
 		let resolveLog!: (v: string) => void;
 		const gate = new Promise<string>((r) => { resolveLog = r; });
 		const d = new Delivery({ store, outbox, readLog: () => gate });
 		d.enqueueFollowUp(shellTask(41, "Done", "success"), SID);
-		expect(d.flushable().map((e) => e.numericId)).toEqual([41]);
+		expect(d.flushable()).toEqual([]);
+		expect(outbox.load().map((e) => e.numericId)).toEqual([41]);
 		resolveLog("LATE_OUT");
 		await gate;
 		await Promise.resolve();
