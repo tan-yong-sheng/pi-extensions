@@ -136,6 +136,10 @@ export class TaskInspector implements Component {
 	private selected = 0;
 	private expanded = false;
 	private output = "";
+	// Pre-start reason when the expanded task never ran (queued / stashed /
+	// paused): the log call is skipped and Details shows this instead of
+	// the ambiguous `No output yet`. Null once the task started.
+	private pendingReason: string | null = null;
 	private loading = true;
 	private busy = false;
 	private error: string | undefined;
@@ -388,9 +392,29 @@ export class TaskInspector implements Component {
 		}
 	}
 
+	/** Pre-start state? queued / stashed / paused never ran — no log exists. */
+	private static preStartReason(task: PueueTask): string | null {
+		const state = taskState(task).state;
+		if (state === "queued") return "Queued — waiting for a slot";
+		if (state === "stashed") return "Stashed — waiting for delay/enqueue";
+		if (state === "paused") return "Paused";
+		return null;
+	}
+
 	private async loadLogForSelected(): Promise<void> {
 		const task = this.selectedTask();
 		if (!task) return;
+		const preStart = TaskInspector.preStartReason(task);
+		if (preStart !== null) {
+			this.output = "";
+			this.pendingReason = preStart;
+			this.error = undefined;
+			this.loading = false;
+			this.detailsScroll = 0;
+			this.requestRender();
+			return;
+		}
+		this.pendingReason = null;
 		try {
 			this.output = await this.loadLog(task);
 			this.error = undefined;
@@ -445,6 +469,7 @@ export class TaskInspector implements Component {
 		this.stopFollow();
 		this.expanded = false;
 		this.output = "";
+		this.pendingReason = null;
 		this.detailsScroll = 0;
 		this.requestRender();
 	}
@@ -471,6 +496,7 @@ export class TaskInspector implements Component {
 		this.detailsScroll = 0;
 		this.stopFollow();
 		this.output = "";
+		this.pendingReason = null;
 		this.loading = true;
 		this.requestRender();
 		void this.loadLogForSelected();
@@ -485,6 +511,7 @@ export class TaskInspector implements Component {
 		this.detailsScroll = 0;
 		this.stopFollow();
 		this.output = "";
+		this.pendingReason = null;
 		this.loading = true;
 		this.requestRender();
 		void this.loadLogForSelected();
@@ -499,6 +526,7 @@ export class TaskInspector implements Component {
 		this.stopFollow();
 		this.expanded = false;
 		this.output = "";
+		this.pendingReason = null;
 		this.detailsScroll = 0;
 		this.requestRender();
 	}
@@ -548,7 +576,17 @@ export class TaskInspector implements Component {
 				}
 			}
 			if (this.expanded && this.selectedTask() && !this.following) {
-				this.output = await this.loadLog(this.selectedTask()!);
+				const current = this.selectedTask()!;
+				const preStart = TaskInspector.preStartReason(current);
+				if (preStart !== null) {
+					// Pre-start: skip the daemon call (no log exists) and
+					// keep the honest pending copy across poll ticks.
+					this.output = "";
+					this.pendingReason = preStart;
+				} else {
+					this.pendingReason = null;
+					this.output = await this.loadLog(current);
+				}
 			}
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
@@ -621,8 +659,17 @@ export class TaskInspector implements Component {
 		this.expanded = !this.expanded;
 		this.stopFollow();
 		this.output = "";
+		this.pendingReason = null;
 		this.detailsScroll = 0;
 		if (!this.expanded) {
+			this.requestRender();
+			return;
+		}
+		const preStart = TaskInspector.preStartReason(task);
+		if (preStart !== null) {
+			this.pendingReason = preStart;
+			this.loading = false;
+			this.error = undefined;
 			this.requestRender();
 			return;
 		}
@@ -998,10 +1045,11 @@ export class TaskInspector implements Component {
 			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14)));
 			addWrappedField("Completion  ", completionText(task));
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
-			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : "No output yet"}`));
+			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
 			detailLines.push(drow(""));
 			detailLines.push(drow(` ${theme.fg("accent", "Recent output")}`));
-			if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
+			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason} — not started yet)`)}`));
+			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
 			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
 				const logLines = boundedText(this.output, 4_000, "overlay log").split("\n");

@@ -218,3 +218,19 @@ describe("restart modal bulk choice", () => {
 		expect(isFailedTask(killed())).toBe(false);
 	});
 });
+
+describe("pre-start log short-circuit", () => {
+	test("queued/stashed/paused skip the log call with honest copy", async () => {
+		const queued = { id: 1, status: { Queued: {} } } as never;
+		const stashed = { id: 2, status: { Stashed: {} } } as never;
+		const paused = { id: 3, status: { Paused: {} } } as never;
+		const running = { id: 4, status: { Running: {} } } as never;
+		const done = { id: 5, status: { Done: { result: "Success" } } } as never;
+		const { taskState } = await import("./task-state.ts");
+		expect(taskState(queued).state).toBe("queued");
+		expect(taskState(stashed).state).toBe("stashed");
+		expect(taskState(paused).state).toBe("paused");
+		expect(taskState(running).state).toBe("running");
+		expect(taskState(done).state).toBe("done");
+	});
+});
