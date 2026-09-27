@@ -587,15 +587,16 @@ export class TaskInspector implements Component {
 					const taskId = current.id;
 					try {
 						const output = await this.backend.log(current);
-						if (request !== this.logRequest) continue;
-						if (!this.expanded || this.selectedTask()?.id !== taskId) continue;
-						this.output = output;
+						if (request === this.logRequest && this.expanded && this.selectedTask()?.id === taskId) {
+							this.output = output;
+						}
 					} catch (error) {
-						if (request !== this.logRequest) continue;
-						if (!this.expanded || this.selectedTask()?.id !== taskId) continue;
-						this.error = error instanceof Error ? error.message : String(error);
+						if (request === this.logRequest && this.expanded && this.selectedTask()?.id === taskId) {
+							this.error = error instanceof Error ? error.message : String(error);
+						}
 					}
 				}
+			}
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
 		} finally {
