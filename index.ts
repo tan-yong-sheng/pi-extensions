@@ -178,6 +178,7 @@ import {
 import { boundedText } from "../lib/prompt-cache.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
 import { extractSubagentFinalOutput, formatSubagentResultBlock } from "./subagent-output.ts";
+import { ReceiptLedger, type HostGateway } from "./delivery-sender.ts";
 
 function emptyObserveResult(): ObserveResult {
 	return { followUp: [], immediate: [], silent: [], parked: [], vanish: [], spawnWaiters: [] };
@@ -891,9 +892,31 @@ async function captureTaskOutput(numericId: number): Promise<string | undefined>
 }
 // Delivery observability (deterministic-delivery fix, 2026-09-25):
 // counters for send vs confirm, visible in BG_TASKS_DEBUG + bg_task list.
+// Receipt ledger (plan row 7): per-id trace queued → sent → confirmed |
+// superseded | dropped. Trace only — delivery truth stays file-backed in
+// delivery.ts (pending/outbox); the ledger may lose history on /reload.
 let bgTasksSends = 0;
 let bgTasksConfirms = 0;
 let bgTasksFlushes = 0;
+const receiptLedger = new ReceiptLedger(50, footerDebug);
+let hostGateway: HostGateway | null = null;
+function bindHostGateway(pi: ExtensionAPI, ctx: { sessionManager: { getSessionId(): string }; isIdle(): boolean }): void {
+	hostGateway = {
+		sendFollowUp: (content, details) => {
+			pi.sendMessage(
+				{ customType: "bg-tasks-notification", content, display: true, details },
+				{ deliverAs: "followUp", triggerTurn: true },
+			);
+		},
+		setFooter: (text) => footerContext?.ui.setStatus("bg-tasks", text),
+		notifyUI: (message, level) => footerContext?.ui.notify(message, level),
+		getSessionId: () => ctx.sessionManager.getSessionId(),
+		isIdle: () => ctx.isIdle(),
+	};
+}
+function clearHostGateway(): void {
+	hostGateway = null;
+}
 export function bgTasksDeliveryStats(): { sends: number; confirms: number; flushes: number; queued: number } {
 	return { sends: bgTasksSends, confirms: bgTasksConfirms, flushes: bgTasksFlushes, queued: deliveryHost().flushable().length };
 }
@@ -906,15 +929,31 @@ function flushSettledNotifies(): void {
 	const entries = host.flushable();
 	if (entries.length === 0 || !extensionPi) return;
 	bgTasksFlushes++;
+	// Receipt per entry (plan row 7 trace): queued at flush start so a
+	// later supersede (restart-before-flush) has something to mark.
+	const receipts = new Map<number, string>();
+	for (const entry of entries) {
+		receipts.set(entry.numericId, receiptLedger.enqueue("followUp", entry.sessionId, entry.numericId).id);
+	}
 	flushFollowUpBatch(
 		entries,
-		(entry) => sendFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output),
+		(entry) => {
+			sendFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output);
+			const rid = receipts.get(entry.numericId);
+			if (rid) receiptLedger.mark(rid, "sent");
+		},
 		(entry) => {
 			bgTasksSends++;
 			host.confirmFollowUp(entry.sessionId, entry.numericId, entry.output, entry.result);
+			const rid = receipts.get(entry.numericId);
+			if (rid) receiptLedger.mark(rid, "confirmed");
 			bgTasksConfirms++;
 		},
-		(entry, error) => footerDebug(`settled flush failed pueue:${entry.numericId}: ${error instanceof Error ? error.message : String(error)}`),
+		(entry, error) => {
+			const rid = receipts.get(entry.numericId);
+			if (rid) receiptLedger.mark(rid, "dropped", error instanceof Error ? error.message : String(error));
+			footerDebug(`settled flush failed pueue:${entry.numericId}: ${error instanceof Error ? error.message : String(error)}`);
+		},
 	);
 	// A send failure leaves that entry and everything after it unconfirmed;
 	// re-arm the idle path so the next attempt cannot be stranded.
@@ -1025,6 +1064,11 @@ async function restartClosure(
 		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
 		const restart = await runPueue(["restart", "-i", String(id)], signal);
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
+		// Supersede-instead-of-drop (plan row 7): a queued-but-unflushed
+		// note for this id (e.g. its kill note) becomes one coalesced
+		// trace entry instead of vanishing silently. File-backed truth
+		// still moves via resetForRestart; the receipt is trace only.
+		receiptLedger.supersede(sessionId ?? "", id, "restarted");
 		host.resetForRestart(sessionId ?? "", id);
 		const meta = taskMetadata(found);
 		host.noteDispatch(sessionId, id, {
@@ -1390,7 +1434,13 @@ async function handleAction(
 		// without guessing.
 		const stats = bgTasksDeliveryStats();
 		const ackLine = stats.queued > 0 ? `\npending-ack: ${stats.queued} queued notify(ies) unacked (sent=${stats.sends} confirmed=${stats.confirms} flushes=${stats.flushes})` : "";
-		return resultText(`Background tasks (${tasks.length}, ${scopeLabel}):\n${lines.join("\n")}${ackLine}`, { tasks: normalized, scope: listScope, delivery: stats });
+		// Receipt trace (plan row 7): per-id last state so "where did my
+		// reply go" is a lookup, not a five-file hunt. Session-scoped.
+		const recent = receiptLedger.list(sessionId).slice(-8);
+		const receiptLine = recent.length > 0
+			? `\nreceipts: ${recent.map((r) => `${r.taskId}=${r.state}${r.reason ? `(${r.reason})` : ""}`).join(", ")}`
+			: "";
+		return resultText(`Background tasks (${tasks.length}, ${scopeLabel}):\n${lines.join("\n")}${ackLine}${receiptLine}`, { tasks: normalized, scope: listScope, delivery: stats });
 	}
 
 	const numericId = taskId(idText);
@@ -1557,6 +1607,9 @@ export default function (pi: ExtensionAPI) {
 		executionPolicy.clear();
 		executionInputs.clear();
 		configureCompletionNotifier(pi);
+		// Host gateway holds no state (plan row 7 reload rule): rebind
+		// the Pi adapter every session_start, null it on shutdown.
+		bindHostGateway(pi, ctx);
 		footerContext = { ...(ctx as unknown as FooterContext), isIdle: () => ctx.isIdle() };
 		const sessionId = ctx.sessionManager.getSessionId();
 		footerSessionId = sessionId;
@@ -1581,6 +1634,7 @@ export default function (pi: ExtensionAPI) {
 		shuttingDown = true;
 		completionNotifier = null;
 		extensionPi = null;
+		clearHostGateway();
 		deliveryHost().shutdown();
 		// seenFinishedTasks intentionally survives: a reload must not resurrect
 		// `done` badges the user already acknowledged — same rule as the
