@@ -70,10 +70,6 @@ export class ExecutionPolicy {
 		if (normalized) this.background.set(id, { id, command: normalized });
 	}
 
-	forgetBackground(id: number): void {
-		this.background.delete(id);
-	}
-
 	findBackground(command: unknown): ExecutionConflict | undefined {
 		const normalized = normalizeExecutionCommand(command);
 		if (!normalized) return undefined;

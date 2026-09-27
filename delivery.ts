@@ -730,15 +730,6 @@ export class Delivery {
 		}
 		this.persistOutbox();
 	}
-	/** Test seam: current outbox rows (mirrors the settled queue). */
-	outboxEntries(): SettledOutboxEntry[] {
-		try {
-			return this.outbox.load();
-		} catch {
-			return [];
-		}
-	}
-
 	// Entries due for flush (skips already-delivered so a racing confirm
 	// can't double-send). Host builds bodies, sends, then confirms.
 	flushable(): SettledEntry[] {
@@ -853,10 +844,6 @@ export class Delivery {
 
 	blob(numericId: number): PendingEntry | undefined {
 		return this.store.load().find((e) => e.id === numericId);
-	}
-
-	blobsFor(sessionId: string): PendingEntry[] {
-		return this.store.load().filter((e) => e.sessionId === sessionId);
 	}
 
 	updateBlob(numericId: number, patch: Partial<PendingEntry>): void {

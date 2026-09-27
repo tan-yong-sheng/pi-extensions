@@ -26,6 +26,7 @@ import {
 } from "./task-state.ts";
 import { collectDescendants, graphMaxTasks } from "./chain-graph.ts";
 import { chainInputSummaries } from "./chain-inputs.ts";
+import type { NoteDispatchEntry } from "./dispatch-entry.ts";
 
 export type BulkRestartMode = "failed" | "all";
 
@@ -125,18 +126,7 @@ export type PiBackendDeps = {
 	noteDispatch: (
 		sessionId: string | undefined,
 		numericId: number,
-		entry: {
-			group?: string;
-			onCompletion?: CompletionMode;
-			command?: string;
-			queuedAt: number;
-			chainAfter?: number[];
-			chainId?: string;
-			isTail?: boolean;
-			completionInstruction?: string;
-			subagentAgent?: string;
-			delay?: string;
-		},
+		entry: NoteDispatchEntry,
 	) => void;
 	stampCreatedAt: (groupName: string, numericId: number) => void;
 	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;
@@ -270,18 +260,7 @@ export type RestartLinkDeps = {
 	noteDispatch: (
 		sessionId: string | undefined,
 		numericId: number,
-		entry: {
-			group?: string;
-			onCompletion?: CompletionMode;
-			command?: string;
-			queuedAt: number;
-			chainAfter?: number[];
-			chainId?: string;
-			isTail?: boolean;
-			completionInstruction?: string;
-			subagentAgent?: string;
-			delay?: string;
-		},
+		entry: NoteDispatchEntry,
 	) => void;
 	stampCreatedAt: (groupName: string, numericId: number) => void;
 	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;

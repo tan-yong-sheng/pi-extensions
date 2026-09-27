@@ -143,14 +143,6 @@ export async function resolveSessionGroups(
 	return [...selected];
 }
 
-export async function resolveSessionGroup(
-	sessionId: string,
-	signal?: AbortSignal,
-	options?: SessionGroupResolutionOptions,
-): Promise<string> {
-	return (await resolveSessionGroups(sessionId, signal, options))[0]!;
-}
-
 export function forgetSessionGroup(sessionId: string): void {
 	resolvedSessionGroups.delete(sessionId);
 }

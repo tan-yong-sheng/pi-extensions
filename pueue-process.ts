@@ -196,10 +196,8 @@ export function spawnFollow(
 	};
 }
 
-// Task-record types live in task-state.ts (the state-predicate owner);
-// re-exported here so snapshot callers cross one interface.
-export type { PueueState, PueueTask } from "./task-state.ts";
-import type { PueueState } from "./task-state.ts";
+// Task-record types live in task-state.ts (the state-predicate owner).
+import type { PueueState, PueueTask } from "./task-state.ts";
 
 export async function statusSnapshot(
 	signal?: AbortSignal,

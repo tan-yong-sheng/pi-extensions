@@ -1,0 +1,14 @@
+{
+	"$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+	// Entry points: the extension host loads index.ts; bun runs *.test.ts.
+	// Without this, fallow flags every test file as unused-file and
+	// undercounts exports consumed only via tests or the host runtime
+	// (subagent.ts, overlay-layout.ts, task-state.ts same-file uses).
+	"entry": ["index.ts", "*.test.ts"],
+	"rules": {
+		"unused-files": "error",
+		"unused-exports": "warn",
+		"unused-types": "warn",
+		"circular-dependency": "error"
+	}
+}

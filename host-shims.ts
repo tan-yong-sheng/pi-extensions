@@ -9,8 +9,7 @@
 // subagent → index dynamic import (the fallow-confirmed cycle) is gone:
 // index → host-shims ← subagent, one-directional both ways.
 
-import type { CompletionMode } from "./task-label.ts";
-import type { PueueTask } from "./task-state.ts";
+import type { NoteDispatchEntry } from "./dispatch-entry.ts";
 
 export type HostShims = {
 	markQueued: (sessionId: string, numericId: number, state?: string) => void;
@@ -22,18 +21,7 @@ export type HostShims = {
 	noteDispatch: (
 		sessionId: string | undefined,
 		numericId: number,
-		entry: {
-			group?: string;
-			onCompletion?: CompletionMode;
-			command?: string;
-			queuedAt: number;
-			chainAfter?: number[];
-			chainId?: string;
-			isTail?: boolean;
-			completionInstruction?: string;
-			subagentAgent?: string;
-			delay?: string;
-		},
+		entry: NoteDispatchEntry,
 	) => void;
 };
 
@@ -85,9 +73,4 @@ export function noteDispatch(
 	shims().noteDispatch(sessionId, numericId, entry);
 }
 
-/** Test seam: bind script shims without the host. */
-export function bindTestHostShims(shims: HostShims): void {
-	bound = shims;
-}
 
-export type { PueueTask };

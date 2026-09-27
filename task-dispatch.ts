@@ -28,6 +28,7 @@ import {
 } from "./task-label.ts";
 import { displayId } from "./task-state.ts";
 import type { CliResult } from "./pueue-process.ts";
+import type { NoteDispatchEntry } from "./dispatch-entry.ts";
 
 export type DispatchWake = "silent" | "notify" | "follow-up";
 
@@ -85,18 +86,7 @@ export type DispatchRunners = {
 	noteDispatch: (
 		sessionId: string | undefined,
 		numericId: number,
-		entry: {
-			group?: string;
-			onCompletion?: CompletionMode;
-			command?: string;
-			queuedAt: number;
-			chainAfter?: number[];
-			chainId?: string;
-			isTail?: boolean;
-			completionInstruction?: string;
-			subagentAgent?: string;
-			delay?: string;
-		},
+		entry: NoteDispatchEntry,
 	) => void;
 	stampCreatedAt: (groupName: string, numericId: number) => void;
 	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;
