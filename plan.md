@@ -227,8 +227,7 @@
        `PendingEntry.subagentAgent`, old blobs degrade to raw) +
        `CHAIN_BLOCK_MAX_CHARS` 4k/block bound (total ~40k).
 2. **Reload-orphan adoption test — PROVEN LIVE 2026-09-24 (pueue:173)**: `sleep 30` + `/reload` at ~26s (mid-sleep) → task finished post-reload, no wake until the next `agent_settled` (wake-seam behavior, not a bug in adoption — delivery sat queued with `deliveredAt=false`), then exactly one `ORPHAN_OK` follow-up with no `<output>`-less dupe; pending blob cleaned (173 absent), suite 48/48. Probes 139/141/143 confirmed non-counts (waiter-path deliveries). Reconcile-adopt + settle-flush path CLOSED live.
-3. **Lavish HTML refresh** (optional): §1–§4 diagrams + §8 table predate
-   waiter/settled/pending/hold/vanish; either redraw or mark superseded.
+3. **Lavish HTML refresh** — SUPERSEDED 2026-09-27, do not redraw. §1–§4 diagrams + §8 table predate waiter/settled-flush/pending/hold-removal/vanish/Chains-section/WASD/bulk-restart/`b`-key/stopped-restart — every diagram is stale at the architecture level, not in details. Redraw cost exceeds value: `plan.md` is the source of truth, the two `.lavish/*.html` files stay for grill Q1–Q8 only. See `Lavish report drift` below (kept as the drift log).
 
 4. **Chain-first declaration (hold-removal successor — SHIPPED 2026-09-24, plan `plans/2026-09-24-2002-feat-chain-first-hold-removal-plan.md`)**
    Forward-declared chains; chain-first as a logical `chainid` in `--label`, not a pueue group.
@@ -387,13 +386,13 @@ Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep
 | Feature | pueue CLI | Current status | Effort |
 |---|---|---|---|
 | `--priority <n>` on `add` | `-o, --priority <PRIORITY>` — higher number runs sooner when slots free | SHIPPED 2026-09-26 — background-management feature, both dispatch paths via `parsePriority`/`priorityArgs` in `task-label.ts` (same pattern as `parseAfterIds`). | ~5 LoC, shipped |
-| `pueue restart` action | `pueue restart [-i] [-s] <ids>` — re-enqueues failed/successful tasks; `-i` reuses same id (overwrites log), `-s` stashes the restarted copy | NEXT — single-only `-i`, ~35 LoC (stateless, in-place, reload-proof). Only `state:done` (`Done(Success)` + `Done(Failed\|FailedDependency)` via `isFailedTask()`); `stashed`/`queued`/`running`/`paused` (`isActiveTask()`) rejected. `--delay` stashed tasks become restartable only after `Done`. | ~35 LoC new action branch in `index.ts` + `delivery.ts` reset + overlay `r` |
+| `pueue restart` action | `pueue restart [-i] [-s] <ids>` — re-enqueues failed/successful/stopped tasks; `-i` reuses same id (overwrites log), `-s` stashes the restarted copy | SHIPPED 2026-09-26/27 — single + bulk opt-in `-i` (~200 LoC: `index.ts` action branch + `restartClosure failed/all` + `delivery.ts:resetForRestart` + overlay `r`/`b` modal). Restartable: any `done` incl. stopped (`killed/removed/cancelled` — daemon accepts `restart -i` on all done; `a4ac879` live `restart -i 26` on Killed → Running, label preserved). `stashed`/`queued`/`running`/`paused` (`isActiveTask()`) rejected. `--delay` stashed tasks become restartable only after `Done`. | shipped |
 | `pueue follow` action | `pueue follow [-l <lines>] <id>` — live `tail -f` stream of a running task | DEFERRED — running-only `tail -f` streaming. Current `pueue log --json --lines 15` poll (`POLL_MS 3s` in `background-task-inspector.ts` + `index.ts:status`) covers LLM loop (`fail→inspect→restart→verify`); `follow` is human watch path, only if demanded. | ~20 LoC new streaming action |
 | `pueue send` action | `pueue send <id> <input>` — pipe `'y\n'` into an interactive process (apt install, sudo, etc.) | Not exposed. DEFERRED — stall probe + interactive-stdin use cases under research (see Deferred section below). | ~15 LoC if shipped as standalone action |
 
 **Recommendations:**
 - `--priority` — SHIPPED 2026-09-26. Optional numeric field on both tools (`bg_task start` `priority`, `subagent` `priority`) — background-management feature, not subagent-only. Shared via `task-label.ts` (`parsePriority` validates 0–100 int, drops garbage; `priorityArgs` builds CLI args). Zero new behavior beyond queue ordering; no waiter interaction, no edge cases. Default 0 (pueue default), range cap 100.
-- `pueue restart` action — NEXT single-only `-i`. Failures are the biggest gap today; the agent has no recovery path except manual daemon interaction. `bg_task action=restart id=pueue:N` (`inPlace=true` default, `session` scope like `status`/`kill` via `scopedTasks` + `taskId()` parse; `onCompletion`/`chain` params forbidden — label `chainid`/`tail`/`chain:after`/`group`/`priority` preserved) gives `fail → inspect → restart-in-place → verify` loop. Only `state:done` restartable (`isActiveTask()` guard mirrors `kill`); `stashed`/`queued`/`running`/`paused` rejected with actionable error (`pueue:${id} is ${state} — only done tasks can be restarted`). New-id mode + `-s`/`after:` remap deferred (breaks `after:pueue:old` graph). Closes the execution loop without new persistence or DAG engine.
+- `pueue restart` action — SHIPPED (single + bulk + stopped, rows 2/5 + `a4ac879`). `bg_task action=restart id=pueue:N [bulk:true]` (`session` scope via `scopedTasks` + `taskId()` parse; `onCompletion`/`chain` params forbidden — label `chainid`/`tail`/`chain:after`/`group`/`priority` preserved) gives `fail → inspect → restart-in-place → verify` loop. Restartable: any `done` incl. stopped killed/removed/cancelled (daemon accepts `restart -i` on all done — proven live `restart -i 26` on Killed → Running); `stashed`/`queued`/`running`/`paused` rejected with actionable error (`pueue:${id} is ${state} — only done tasks can be restarted`). New-id mode + `-s`/`after:` remap deferred (breaks `after:pueue:old` graph). Overlay: `r` single entry, modal `r`/`R`/`y` = single, `b`/`B` = bulk (`failed` red / `all` green re-run / stopped re-run).
 - `pueue follow` action — DEFERRED, ship last. `pueue follow -l <lines> <id>` streaming via `spawn` + `AbortSignal` (~20 LoC, no `Delivery`/`PendingEntry`/`waitFor`). Where: overlay Details `f` when `state==running` (human `tail -f` for dev-server/build/`gh pr checks` >15 lines/s); optional `bg_task action=follow id=pueue:N [lines=50]` for LLM streaming. Not for `queued`/`stashed` (`--after`/`--delay` gated — `I/O error`) or `done` (`pueue log` suffices). Distinct from `pueue send` stall probe. Worth only if human asks.
 - `pueue send` action — DEFERRED. Two potential use cases identified, both need research before shipping: (A) stall probe for bash tasks — send `\n` to running task and observe output delta to detect stuck-interactive processes; (B) interactive-stdin — the only original justification, rejected by agent-autonomy principle but may resurface via the stall-probe path. Build only when evidence supports one.
 
@@ -508,16 +507,16 @@ Status 2026-09-26: SHIPPED — `--delay` wired (Approach B, piggyback on idle fl
 
 ## Next: pueue restart — single-only, in-place (2026-09-26)
 
-Closes Tier 1 gap (`Not exposed → no agent recovery except manual pueue restart in shell`; `Failure convention docs` `pueue restart --in-place` unactionable). ~35 LoC, stateless, no DAG engine (`Explicitly not next`), no new `PendingEntry` fields, no timers, reload-proof if wired like `start` (one pending blob + `reconcile()` `active→spawnWaiters` path proven `pueue:173` `sleep 30` in Next §2).
+Closes Tier 1 gap (`Not exposed → no agent recovery except manual pueue restart in shell`; `Failure convention docs` `pueue restart --in-place` unactionable). SHIPPED 2026-09-26 single + bulk + green re-run + stopped (`a4ac879`), stateless, no DAG engine (`Explicitly not next`), no new `PendingEntry` fields, no timers, reload-proof via the `start` path (one pending blob + `reconcile()` `active→spawnWaiters`, proven `pueue:173` `sleep 30` in Next §2).
 
-### Scope — only `state:done` is restartable
+### Scope — any `done` is restartable (REVISED 2026-09-27: stopped included)
 
-`pueue restart` = `Restart failed or successful task(s)` — only `state:done` (`Done(Success)` + `Done(Failed\|FailedDependency)` via `isFailedTask()`/`taskState()`). `stashed` (`--stashed` / pre-enqueue `--delay`), `queued` (`--after` gated), `running`/`paused` are `isActiveTask()` — daemon rejects restart and the extension must reject early with an actionable error (same guard as `kill`):
+`pueue restart` = `Restart finished task(s)` — any `done` incl. stopped (`killed/removed/cancelled`: the daemon accepts `restart -i` on all done, proven live `restart -i 26` on Killed → Running with label preserved; `a4ac879`). `stashed` (`--stashed` / pre-enqueue `--delay`), `queued` (`--after` gated), `running`/`paused` are `isActiveTask()` — daemon rejects restart and the extension must reject early with an actionable error (same guard as `kill`):
 
 ```ts
 if (isActiveTask(task)) return errorResult(`pueue:${id} is ${state} — only done tasks can be restarted`);
 if (taskState(task).state !== "done") return errorResult(`pueue:${id} is ${state} — only done tasks can be restarted`);
-if (isStoppedResult(taskState(task).result)) return errorResult(`pueue:${id} was ${result} — not restartable`); // killed/removed/cancelled
+// No isStoppedResult guard: stopped re-runs via the same `-i` path (modal: `Re-run stopped #N?`).
 ```
 
 Lifecycle: `Stashed (--delay) → Queued (--after) → Running → Done` — only restartable after `Done`. No new state machine, no `stashed`/`queued` restart.
@@ -537,12 +536,12 @@ bg_task action=restart id=pueue:N [inPlace=true]
 - Tool result: `Restarted background task pueue:N [queued] (in-place, group: pi-bg-tasks-s-...). Use bg_task action=status id=pueue:N to check on it.` + dependents hint when chain: `Dependents still failed: pueue:43, pueue:44 — restart them downstream in topo order (upstream first, else --after gate fails).` Derived via `chainGraphReaders` forward scan limited to `sessionId` (no new `collectDescendants` needed for hint — single `Waits on` already in `normalizeTask`).
 - Log loss note: `-i` overwrites `pueue log` (previous failure lost). Optional pre-restart `captureTaskOutput(numericId)` for diagnostics, best-effort.
 
-### Overlay — `r` on terminal Details only
+### Overlay — `r` on finished rows (REVISED 2026-09-27: stopped included)
 
-- Visible only when `taskState(task).state === "done" && !isStoppedResult(result)` (both `isFailedTask()` failed and `success`). `running`/`queued`/`stashed`/`paused` show no `r` hint.
-- `r` arms `confirmRestartId: number | null` (like `confirmStopId`/`confirmClear` in `background-task-inspector.ts`): `Restart #42? y/n · esc cancel` for `Failed`; `Re-run successful #42? downstream #43 stale until restarted. y/n` for `Success` with downstream (same codepath, different copy). `y`/`r` confirms → `killTask`-style async `restartTask(task)` → `refresh()`; `esc` cancels. No `R` (cascade) in this scope.
-- Help line when chain member (`chainAfter`/`chainId` present): `r restart · esc cancel` (no `R` until cascade lands). Non-chain terminal shows `r restart` only.
-- Failed vs success behavior is identical mechanically; only the confirm copy + hint differ. Do not block `success` restart — re-run is legitimate (retry, re-verify).
+- Visible when `taskState(task).state === "done"` — failed, success, AND stopped (`Re-run stopped #N?`). `running`/`queued`/`stashed`/`paused` show no `r` hint.
+- `r` arms single-entry modal: `Restart #42?` for `Failed` (+ `+ failed downstream` + `b` choice when failed downstream exists); `Re-run successful #42?` for `Success` (+ `+ downstream (N links)` + `b` choice when restartable downstream exists); `Re-run stopped #42?` for killed/removed/cancelled. Modal keys: `r`/`R`/`y` = single, `b`/`B` = bulk in offered mode, `esc` cancels. Header shows `r restart` only (no `R`).
+- Help line when chain member (`chainAfter`/`chainId` present): modal names the downstream offer; non-chain rows stay single-option.
+- Failed vs success vs stopped behavior is identical mechanically; only the confirm copy differs. Do not block `success`/stopped restart — re-run is legitimate (retry, re-verify, recover a killed root).
 
 ### Deferred cascade — not in this scope (research: stateless A vs descriptor B — verdict: ship A, keep B parked)
 
@@ -702,7 +701,9 @@ export type InlineAgent = Static<typeof InlineAgent>;
   (`worktree ps/create/current/set/rm`, persistent per-feature workspaces,
   background create, per-task branch).
 
-## Lavish report drift (what `.lavish/bg-queue-review.html` gets wrong today)
+## Lavish report drift (SUPERSEDED 2026-09-27 — kept as drift log + grill Q&A only)
+
+Do not redraw: `plan.md` is the source of truth. What `.lavish/bg-queue-review.html` gets wrong today (all stale at architecture level):
 
 - §1 dispatch diagram: shows `POLL → NOTIFY`; missing waiter,
   `agent_settled` flush, pending file, vanish path.
