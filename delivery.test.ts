@@ -101,6 +101,22 @@ describe("settled-flush-once", () => {
 });
 
 describe("reload-adopt-once", () => {
+	test("delayed-still-stashed pending skips the waiter; poll owns delivery", () => {
+		const store = memoryPendingStore([blob(7, { delay: "10 seconds" })]);
+		const d = new Delivery({ store });
+		// Post-reload: task still Stashed (delay not elapsed) — no waiter
+		// (it would hang rc=124); the poll/settle flush delivers at terminal.
+		const stashed = shellTask(7, "Stashed");
+		const out = d.reconcile([stashed], SID);
+		expect(out.spawnWaiters).toEqual([]);
+		expect(out.followUp).toEqual([]);
+		// Same task, no delay stamped (old blob): waiter as before.
+		const store2 = memoryPendingStore([blob(8)]);
+		const d2 = new Delivery({ store: store2 });
+		const out2 = d2.reconcile([shellTask(8, "Stashed")], SID);
+		expect(out2.spawnWaiters).toEqual([{ sessionId: SID, numericId: 8 }]);
+	});
+
 	test("active pending respawns a waiter; terminal-undelivered pending delivers once", () => {
 		const d = settled([4, 5]);
 		const active = shellTask(4, "Running");
@@ -190,14 +206,12 @@ describe("hold-migration", () => {
 		const d = new Delivery({ store, readLog: async () => "MIGRATED_OUT" });
 		const held = shellTask(6, "Done", "success", `pi-session:${SID};completion:hold`);
 		const out = d.observe([held], SID, "poll", true);
-		expect(out.parked).toEqual([]);
 		expect(out.followUp).toEqual([]);
 		expect(out.immediate).toEqual([]);
 		expect(out.silent.map((t) => t.task.id)).toEqual([6]);
 		await Promise.resolve();
 		await new Promise((r) => setTimeout(r, 0));
 		expect(d.blob(6)?.output).toBe("MIGRATED_OUT");
-		expect(d.isHeld(held)).toBe(false);
 		d.confirmSilent(SID, 6);
 		// Reload: delivered blob is truth, never re-delivers.
 		const reloaded = new Delivery({ store });
@@ -384,5 +398,23 @@ describe("durable-outbox", () => {
 		// the notify survives, the output doesn't. Known gap, see M3.)
 		const reloaded = new Delivery({ store, outbox });
 		expect(reloaded.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
+	});
+});
+
+describe("restart-reset", () => {
+	test("resetForRestart clears the silent-kill marker so the re-run keeps its wake", () => {
+		const d = settled([]);
+		const running = shellTask(9, "Running");
+		d.observe([running], SID, "poll", true);
+		d.markSilent(SID, 9);
+		expect(d.isSilent(SID, 9)).toBe(true);
+		d.resetForRestart(SID, 9);
+		expect(d.isSilent(SID, 9)).toBe(false);
+		// Re-run completes with follow-up wake intact (not immediate).
+		d.markQueued(SID, 9, "queued");
+		d.observe([shellTask(9, "Running")], SID, "poll", true);
+		const out = d.observe([shellTask(9, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([9]);
+		expect(out.immediate).toEqual([]);
 	});
 });

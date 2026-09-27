@@ -12,15 +12,78 @@
 // (taskSessionIdOf, needed by session scoping — the one upward edge, kept
 // narrow and documented).
 
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { positiveLimit } from "../lib/prompt-cache.ts";
 import { decode, LABEL_PREFIX } from "./task-label.ts";
 
 export const GROUP = process.env.BG_TASKS_GROUP?.trim() || "bg-tasks";
-export const PARALLEL = positiveLimit(process.env.BG_TASKS_PARALLEL, 4);
+// Unified parallel slots per per-session group (plan: unified parallel 16,
+// APPROVED 2026-09-25). Single group per session carries both shell and
+// agent tasks; the old 4-slot default starved LLM burst mixes. Override
+// with BG_TASKS_PARALLEL. Applies at group creation (`group add --parallel`);
+// existing daemon groups keep their old slot count until recreated.
+export const PARALLEL = positiveLimit(process.env.BG_TASKS_PARALLEL, 16);
 
 const SESSION_GROUP_PREFIX = "pi-";
+
+/** Shared tmp root: `<tmp>/pi-bg-tasks/` — one folder for every file this
+ * extension owns (pending blobs, settled outbox, group lock, prompt dirs),
+ * instead of scattering `pi-bg-tasks-*` / `pi-subagent-*` entries across
+ * /tmp. Created on demand, owner-only (0700); concurrent creators race on
+ * mkdirSync(EEXIST). Pre-created symlinks and foreign-owned directories
+ * are rejected (fail closed) so blobs and prompt files never land in
+ * attacker-controlled paths. */
+export function bgTasksTmpDir(): string {
+	const dir = join(tmpdir(), "pi-bg-tasks");
+	try {
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+	} catch (error) {
+		// Tolerate only the benign mkdir-vs-mkdir race (EEXIST): the
+		// lstat/ownership checks below still run. Any other failure
+		// (read-only tmp, permission) throws instead of returning an
+		// unverified path for sensitive writes (OCR security).
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+	const stat = (() => {
+		try {
+			return lstatSync(dir);
+		} catch {
+			// Raced deletion between mkdir and lstat: fail closed —
+			// returning the unverified path would let another process
+			// recreate/replace it before our write, bypassing the
+			// symlink/ownership checks below (OCR security).
+			throw new Error(`unable to verify bg-tasks temp directory: ${dir}`);
+		}
+	})();
+	if (!stat.isDirectory()) throw new Error(`unsafe bg-tasks temp directory (not a directory): ${dir}`);
+	const uid = process.getuid?.();
+	if (typeof uid === "number" && stat.uid !== uid) {
+		throw new Error(`unsafe bg-tasks temp directory (not owned by uid ${uid}): ${dir}`);
+	}
+	try {
+		chmodSync(dir, 0o700);
+	} catch {
+		// Non-fatal: ownership already verified; mode tighten is best-effort.
+	}
+	// Defense-in-depth (CR-E): verify the mode actually landed — a failed
+	// chmod on a uid-owned dir is not exploitable by others (they cannot
+	// write to it), so log-and-continue rather than throw. The dangerous
+	// cases (symlink, foreign-owned dir) already threw above.
+	try {
+		const after = statSync(dir);
+		if ((after.mode & 0o077) !== 0) {
+			// Best-effort diagnostic; callers still fail on their own write
+			// if the directory is genuinely unusable.
+			try {
+				const proc = (globalThis as { process?: { emitWarning?: (m: string) => void } }).process;
+				proc?.emitWarning?.(`bg-tasks temp directory has loose permissions: ${dir}`);
+			} catch { /* ignore warning plumbing failures */ }
+		}
+	} catch { /* lstat raced deletion; callers fail on write */ }
+	return dir;
+}
 
 export type Scope = "session" | "directory" | "all";
 export type PueueTask = Record<string, unknown> & { id: number; group?: string };
@@ -121,6 +184,79 @@ export function isActiveTask(task: PueueTask): boolean {
 }
 
 const STOPPED_RESULTS = new Set(["killed", "removed", "cancelled", "canceled", "terminated"]);
+
+// Passive stall thresholds (plan: passive stall, queued-only stateless).
+// Unified 15m for both shell and subagent tasks — derived `age=now-startedAt`
+// only when a new dispatch lands queued (running>=parallel). Env-tunable;
+// `dev-server` long-runners should use onCompletion=silent to opt out
+// (silent tasks are skipped by stallSummary, same rule as chain-graph).
+export const STALL_COMMAND_MS = positiveLimit(process.env.BG_TASKS_STALL_COMMAND_MS, 15 * 60 * 1000);
+export const STALL_AGENT_MS = positiveLimit(process.env.BG_TASKS_STALL_AGENT_MS, 15 * 60 * 1000);
+
+export type StallEntry = { id: number; ageMs: number; command: string; isAgent: boolean };
+
+export type StallSummary = {
+	stalled: StallEntry[];
+	running: number;
+	queued: number;
+};
+
+/**
+ * Passive stall summary (stateless): derive `age = now - startedAt` at
+ * read time from taskTiming().startedAt. No timers, no PendingEntry
+ * mutation, no batcher (keeps the pueue:119 reminder-spam lesson).
+ *
+ * Only running tasks past threshold are flagged as stalled (paused are
+ * counted toward capacity but never reported as stalled — an intentional
+ * pause that outlives the threshold is not a stall). Queued and terminal
+ * tasks never stall — queuing is reported via the Tier 1 capacity line
+ * at the `start` call site, not here.
+ */
+export function stallSummary(
+	tasks: PueueTask[],
+	nowMs: number = Date.now(),
+	isSilent: (task: PueueTask) => boolean = () => false,
+	isAgent: (task: PueueTask) => boolean = () => false,
+): StallSummary {
+	let running = 0;
+	let queued = 0;
+	const stalled: StallEntry[] = [];
+	for (const task of tasks) {
+		const state = taskState(task).state;
+		if (state === "running" || state === "paused") running++;
+		else if (state === "queued" || state === "stashed") queued++;
+		else continue;
+		if (state !== "running") continue;
+		if (isSilent(task)) continue;
+		const startedAt = taskTiming(task).startedAt;
+		if (typeof startedAt !== "string") continue;
+		const startedMs = Date.parse(startedAt);
+		if (!Number.isFinite(startedMs)) continue;
+		const ageMs = Math.max(0, nowMs - startedMs);
+		const agent = isAgent(task);
+		const threshold = agent ? STALL_AGENT_MS : STALL_COMMAND_MS;
+		if (ageMs <= threshold) continue;
+		stalled.push({
+			id: task.id,
+			ageMs,
+			command: String(task.original_command ?? task.command ?? ""),
+			isAgent: agent,
+		});
+	}
+	stalled.sort((left, right) => right.ageMs - left.ageMs || left.id - right.id);
+	return { stalled, running, queued };
+}
+
+export function formatStallAge(ageMs: number): string {
+	const minutes = Math.max(0, Math.floor(ageMs / 60_000));
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) {
+		const rest = minutes % 60;
+		return rest ? `${hours}h ${rest}m` : `${hours}h`;
+	}
+	return `${Math.floor(hours / 24)}d`;
+}
 
 export function isStoppedResult(result: string | undefined): boolean {
 	return result !== undefined && STOPPED_RESULTS.has(result);

@@ -27,10 +27,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { getPueueBin, runPueue } from "./pueue-process.ts";
+import { getPueueBin, runPueue, parseJson, LOG_LINES } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
-import { sessionLabel, parseAfterIds, parseChainParam, mintChainId, type CompletionMode } from "./task-label.ts";
-import { displayId } from "./task-state.ts";
+import { filePendingStore } from "./delivery.ts";
+import type { CompletionMode } from "./task-label.ts";
+import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+import { collectChainInput } from "./chain-inputs.ts";
+import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
+import { bgTasksTmpDir, displayId } from "./task-state.ts";
 
 // ── Inlined from agents.ts (single-file trim, per pi-token-trimmer) ──
 export type AgentScope = "user" | "project" | "both";
@@ -41,7 +45,7 @@ export interface AgentConfig {
 	tools?: string[];
 	model?: string;
 	systemPrompt: string;
-	source: "user" | "project" | "builtin";
+	source: "user" | "project" | "builtin" | "inline";
 	filePath: string;
 }
 
@@ -299,7 +303,7 @@ export interface UsageStats {
 }
 export interface SingleResult {
 	agent: string;
-	agentSource: "user" | "project" | "builtin" | "unknown";
+	agentSource: "user" | "project" | "builtin" | "inline" | "unknown";
 	task: string;
 	exitCode: number;
 	messages: Message[];
@@ -351,7 +355,7 @@ export function getDisplayItems(messages: Message[]): DisplayItem[] {
 	return items;
 }
 export async function writePromptToTempFile(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
-	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
+	const tmpDir = await fs.promises.mkdtemp(path.join(bgTasksTmpDir(), "prompts-"));
 	const safeName = agentName.replace(/[^\w.-]+/g, "_");
 	const filePath = path.join(tmpDir, `prompt-${safeName}.md`);
 	await withFileMutationQueue(filePath, async () => {
@@ -360,7 +364,7 @@ export async function writePromptToTempFile(agentName: string, prompt: string): 
 	return { dir: tmpDir, filePath };
 }
 export async function writePromptToTempFilePersistent(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
-	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-bg-"));
+	const tmpDir = await fs.promises.mkdtemp(path.join(bgTasksTmpDir(), "prompts-bg-"));
 	const safeName = agentName.replace(/[^\w.-]+/g, "_");
 	const filePath = path.join(tmpDir, `prompt-${safeName}-${Date.now()}.md`);
 	await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
@@ -481,6 +485,8 @@ export async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	overrideModel?: string,
+	overrideThinkingLevel?: ThinkingLevel,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) {
@@ -497,12 +503,14 @@ export async function runSingleAgent(
 		};
 	}
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
-	const inheritsDispatchConfig = !agent.model;
-	const model = agent.model ?? dispatchDefaults.model;
+	const model = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
-	if (inheritsDispatchConfig && dispatchDefaults.thinkingLevel) {
-		args.push("--thinking", dispatchDefaults.thinkingLevel);
-	}
+	// Thinking inheritance: explicit override wins, else parent
+	// thinkingLevel when set, else per-agent minimal/low. Matches
+	// runSingleAgentBackground and the tool's inherit contract.
+	const perAgentThinking = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
+	const thinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinking;
+	if (thinking) args.push("--thinking", thinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
@@ -628,7 +636,7 @@ const ThinkingLevelSchema = StringEnum(["off", "minimal", "low", "medium", "high
 	description: "Thinking level for this subagent invocation. Inherits parent if omitted.",
 });
 export const SubagentParams = Type.Object({
-	agent: Type.String({ description: "Name of the agent to invoke" }),
+	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (omit when agentInline is present)" })),
 	task: Type.String({ description: "Task to delegate" }),
 	agentScope: Type.Optional(AgentScopeSchema),
 	confirmProjectAgents: Type.Optional(
@@ -660,6 +668,21 @@ export const SubagentParams = Type.Object({
 	tail: Type.Optional(
 		Type.Boolean({ description: "Tail marker for a forward chain link: only the tail may wake the agent. Omit or false on non-tail links." }),
 	),
+	priority: Type.Optional(
+		Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." }),
+	),
+	delay: Type.Optional(
+		Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\"). Task sits Stashed until the delay elapses, then runs." }),
+	),
+	agentInline: Type.Optional(
+		Type.Object({
+			name: Type.String({ minLength: 1, description: "agent id, unique within source" }),
+			description: Type.String({ minLength: 1, description: "whenToUse — shown in prompt() list for LLM discovery" }),
+			prompt: Type.String({ minLength: 1, description: "systemPrompt = .md body" }),
+			tools: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+			model: Type.Optional(Type.String({ minLength: 1, description: "provider/model; validated by resolveSubagentModel()" })),
+		}, { description: "Ephemeral inline agent JSON (Phase 1 catalog): validated by the agent-inline.ts gate, no agent definition file needed; params.model overrides its model." }),
+	),
 });
 
 export async function runSingleAgentBackground(
@@ -672,7 +695,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean },
+	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean; priority?: number; delay?: string },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; chainId?: string; chainNote?: string }
 	| { background: false; fallbackReason: string }
@@ -690,8 +713,8 @@ export async function runSingleAgentBackground(
 	}
 	const effectiveModel = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
-	const isPinnedOverride = !!overrideModel || !!agent.model;
-	const effectiveThinking = overrideThinkingLevel ?? (isPinnedOverride ? dispatchDefaults.thinkingLevel : (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel);
+	const perAgentThinkingBg = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
+	const effectiveThinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinkingBg;
 	if (effectiveModel) args.push("--model", effectiveModel);
 	if (effectiveThinking) args.push("--thinking", effectiveThinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
@@ -709,18 +732,44 @@ export async function runSingleAgentBackground(
 	// successor reads prior results before its own instructions. Collected
 	// BEFORE the pueue branch so the bg + foreground-fallback paths share it.
 	// Bash successors get nothing (no prompt surface to prefix).
-	const afterList = parseAfterIds(options?.after);
-	// Chain-first (U2): forward identifier + tail marker ride the label.
-	// `chain:"new"` mints once here; later links pass the minted id.
-	let chainId: string | undefined;
-	const chainParam = parseChainParam(options?.chain);
-	if (chainParam?.kind === "new") chainId = mintChainId();
-	else if (chainParam?.kind === "id") chainId = chainParam.id;
-	const isTail = options?.tail === true && chainId !== undefined;
+	// NOTE: afterList/chainId/isTail resolve inside dispatchTask (C3 single
+	// owner); chain-input collection needs them BEFORE the add, so resolve
+	// the light plan here via the shared module — no index.ts import.
+	// Pre-plan with a throwaway group/workdir: label-affecting fields only
+	// (after/chain/tail) are read from this; addArgs are rebuilt at dispatch.
+	// mintChainId runs twice for `chain:"new"` (here + dispatchTask) —
+	// harmless (ids are unique), and it keeps this path free of
+	// label-grammar duplication. The pre-plan id is kept for ancestry
+	// collection (OCR high): the pseudo-tail label carries `;chainid:`
+	// so the walk sees the same chain identity the dispatch will mint
+	// separately; the walk keys off afterList either way.
+	const prePlan = planDispatch(
+		{ sessionId: ctx.sessionManager.getSessionId(), onCompletion: options?.onCompletion ?? "follow-up", after: options?.after, chain: options?.chain, tail: options?.tail },
+		{ command: "", groupName: "", workingDirectory: "" },
+	);
+	const afterList = prePlan.afterList;
+	const chainId = prePlan.chainId;
+	const isTail = prePlan.isTail;
 	let chainInputBlocks: string[] = [];
 	try {
-		const { collectChainInput } = await import("./index.ts");
-		chainInputBlocks = await collectChainInput(ctx.sessionManager.getSessionId(), afterList, chainId);
+		// Static backend: daemon reads + stamped blobs without the host.
+		// subagent.ts never imports index.ts (C3 cycle break) — the
+		// Delivery file store is read directly (same tmpfile the host
+		// writes; load-only here, never save).
+		const pendingStore = filePendingStore();
+		chainInputBlocks = await collectChainInput(ctx.sessionManager.getSessionId(), afterList, chainId, {
+			blob: (id: number) => pendingStore.load().find((e) => e.id === id),
+			readLog: async (id: number) => {
+				try {
+					const r = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(id)]);
+					if (r.code !== 0 || !r.stdout.trim()) return undefined;
+					const logs = parseJson<Record<string, { output?: string }>>(r, "pueue log");
+					const out = logs[String(id)]?.output;
+					return typeof out === "string" && out ? out : undefined;
+				} catch { return undefined; }
+			},
+			escapeXml: (v: unknown) => String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;"),
+		});
 	} catch {
 		// Best-effort: no ancestry is "no context yet", never a dispatch failure.
 	}
@@ -737,20 +786,48 @@ export async function runSingleAgentBackground(
 	const taskPreview = task.length > 120 ? `${task.slice(0, 120)}...` : task;
 	const modelForLabel = (effectiveModel || "").slice(0, 60).replace(/;/g, ",");
 	const thinkingForLabel = (effectiveThinking || "").replace(/;/g, ",");
-	const baseLabel = sessionLabel(sessionId, options?.onCompletion ?? "follow-up");
-	const labelParts = [baseLabel ? baseLabel : `pi-session:${sessionId};completion:${options?.onCompletion ?? "follow-up"}`, `subagent:${agentName}`, `task:${taskPreview.replace(/;/g, ",")}`];
-	if (modelForLabel) labelParts.push(`model:${modelForLabel}`);
-	if (thinkingForLabel) labelParts.push(`thinking:${thinkingForLabel}`);
-	const instructionForLabel = (options?.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
-	if (instructionForLabel) labelParts.push(`note:${instructionForLabel}`);
-	if (afterList.length > 0) labelParts.push(`chain:${afterList.join(",")}`);
-	if (chainId) labelParts.push(`chainid:${chainId}`);
-	if (isTail) labelParts.push("tail:1");
-	const label = labelParts.join(";");
-	const addArgs = ["add", "--print-task-id", "--group", group, "--working-directory", workDir, ...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []), ...(label ? ["--label", label] : []), "--", shellCmd];
-	let add: { code: number | null; stdout: string; stderr: string };
+	// Shared dispatch (C3): subagent path crosses the same dispatchTask
+	// interface as bg_task start. Extra label segments carry the agent
+	// identity; post-add sequence runs through injected runners bound to
+	// the host shims — static import, no index.ts edge, no cycle.
+	const runners: DispatchRunners = {
+		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
+		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
+		listSessionTasks: async () => [],
+		findDuplicate: () => undefined,
+		syncPolicy: () => {},
+		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
+		noteDispatched: () => noteTaskDispatched(),
+		noteDispatch: (sid, id, entry) => noteDispatch(sid, id, entry),
+		stampCreatedAt: (groupName, id) => { void stampDaemonCreatedAt(groupName, id); },
+		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
+		catchUp: (sid) => { void catchUpTransitions(sid); },
+		refreshFooter: () => requestFooterRefresh(),
+	};
+	let outcome: Awaited<ReturnType<typeof dispatchTask>>;
 	try {
-		add = await ensureGroupAndRun(group, () => runPueue(addArgs, signal), signal);
+		outcome = await dispatchTask(shellCmd, sessionId, groupNames, workDir, runners, {
+			sessionId,
+			onCompletion: options?.onCompletion ?? "follow-up",
+			completionInstruction: options?.completionInstruction,
+			after: options?.after,
+			chain: options?.chain,
+			tail: options?.tail,
+			priority: options?.priority,
+			delay: options?.delay,
+			extra: [
+				`subagent:${agentName.replace(/;/g, ",")}`,
+				`task:${taskPreview.replace(/;/g, ",")}`,
+				...(modelForLabel ? [`model:${modelForLabel}`] : []),
+				...(thinkingForLabel ? [`thinking:${thinkingForLabel}`] : []),
+			],
+		}, {
+			priority: options?.priority,
+			duplicateReason: () => "",
+			commandPreview: taskPreview,
+			subagentAgent: agentName,
+			signal,
+		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
 		try {
@@ -758,48 +835,18 @@ export async function runSingleAgentBackground(
 		} catch {}
 		return { background: false, fallbackReason: msg };
 	}
-	if (add.code !== 0) {
-		const detail = (add.stderr || add.stdout).trim() || "unknown Pueue error";
-		const msg = `pueue add failed (exit ${add.code}): ${detail}`;
-		try {
-			ctx.ui.notify(`${msg}. Running foreground instead.`, "warning");
-		} catch {}
-		return { background: false, fallbackReason: msg };
+	if (!outcome.ok) {
+		// Subagent path never races the tool_call hook (no duplicate
+		// close here) — unreachable by construction, degrade to
+		// foreground rather than throwing.
+		return { background: false, fallbackReason: outcome.duplicateReason };
 	}
-	const match = add.stdout.match(/\d+/);
-	if (!match) {
-		const msg = `pueue add returned no task id: ${add.stdout.trim()}`;
-		try {
-			ctx.ui.notify(`${msg}. Running foreground instead.`, "warning");
-		} catch {}
-		return { background: false, fallbackReason: msg };
-	}
-	const numericId = match[0];
-	try {
-		const { markTaskQueued, requestFooterRefresh } = await import("./index.ts");
-		markTaskQueued(sessionId, Number(numericId), "queued");
-		requestFooterRefresh();
-		// Same fire-and-forget catch-up as bg_task start (shared helper in
-		// index.ts): fast agents can go terminal before the first poll.
-		try {
-			const { catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } = await import("./index.ts");
-			noteTaskDispatched();
-			// U5-removed: no hold claims — chain-first needs none.
-			// Chain-first (U2): identifier + tail marker ride the blob so the
-			// tail walk + reload need no daemon reads. Non-tail chain links
-			// force silent at dispatch (KTD2) — stated in the queued text.
-			const effectiveOnCompletion = chainId && !isTail ? "silent" as const : (options?.onCompletion ?? "follow-up");
-			noteDispatch(sessionId, Number(numericId), { group, onCompletion: effectiveOnCompletion, command: taskPreview, queuedAt: Date.now(), chainAfter: afterList, chainId, isTail, completionInstruction: options?.completionInstruction, subagentAgent: agentName });
-			// Id-reuse guard: stamp daemon created_at post-add (async, best-effort).
-			void stampDaemonCreatedAt(group, Number(numericId));
-			spawnCompletionWaiter(sessionId, Number(numericId));
-			void catchUpTransitions(sessionId);
-		} catch {}
-	} catch {}
+	const numericId = outcome.numericId;
+	const plan = outcome.plan;
 	// Chain-first (U2): the minted id + suppression ride the queued text so the
 	// caller can pass the id to the next link without a status call.
-	const chainNote = chainId ? (isTail ? ` chain ${chainId} (tail)` : ` chain ${chainId} (non-tail, wake forced silent)`) : "";
-	return { background: true, taskId: displayId(Number(numericId)), group, command: shellCmd, agentSource: agent.source, ...(chainId ? { chainId, chainNote } : {}) } as { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] };
+	const chainNote = plan.chainId ? (plan.isTail ? ` chain ${plan.chainId} (tail)` : ` chain ${plan.chainId} (non-tail, wake forced silent)`) : "";
+	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source, ...(plan.chainId ? { chainId: plan.chainId, chainNote } : {}) } as { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] };
 }
 
 // ── Registration helper called from bg-tasks/index.ts ──
@@ -842,22 +889,91 @@ export function registerSubagent(pi: any) {
 				projectAgentsDir: discovery.projectAgentsDir,
 				results,
 			});
+			// Phase 1 catalog: ephemeral inline agent JSON. Validated by the
+			// agent-inline.ts gate (single validator Phase 2 .md also maps
+			// through); no agent definition file needed. params.model overrides
+			// the inline JSON model; params.agent is optional in that case.
+			const inlineRaw = (params as { agentInline?: unknown }).agentInline;
+			if (inlineRaw !== undefined) {
+				const { createAgentFromJson } = await import("./agent-inline.ts");
+				const created = createAgentFromJson(inlineRaw);
+				if ("error" in created) {
+					return { content: [{ type: "text", text: created.error }], details: makeDetails([]), isError: true };
+				}
+				// Inline wins on name collision: the ephemeral config is
+				// resolved first by both run paths below. If the name shadows
+				// a project agent, the existing project-agent gate still applies
+				// before running: we keep the shadowed entry visible for 
+				// approval by not discarding it yet — checked below.
+				const shadowedProject = agents.find((a) => a.name === created.name && a.source === "project");
+				agents.unshift({
+					name: created.name,
+					description: created.description,
+					tools: created.tools,
+					model: created.model,
+					systemPrompt: created.systemPrompt,
+					source: "inline",
+					filePath: created.filePath,
+				});
+				// Attach shadow marker for the project gate: inline reusing a
+				// project name must not silently bypass confirmProjectAgents.
+				if (shadowedProject) (agents[0] as unknown as Record<string, unknown>).__shadowedProject = shadowedProject;
+				// Ambiguous combination: a non-empty `agent` naming someone
+				// else while `agentInline` defines an ephemeral agent. Reject
+				// loudly (isError) rather than silently dispatching the
+				// named agent and dropping the inline definition + model.
+				if (typeof params.agent === "string" && params.agent && params.agent !== created.name) {
+					return { content: [{ type: "text", text: `agent "${params.agent}" does not match agentInline.name "${created.name}" — pass one or the other, or make them agree.` }], details: makeDetails([]), isError: true };
+				}
+				(params as { agent?: string }).agent = created.name;
+				// Inline prompts/tools are model-supplied: confirm in untrusted
+				// projects like project-local agents (the repo cannot inject
+				// this JSON directly, so medium not high).
+			}
 			if (!params.agent || !params.task) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
-				return { content: [{ type: "text", text: `Missing agent/task. Available agents: ${available}` }], details: makeDetails([]), isError: true };
+				return { content: [{ type: "text", text: `Missing agent/task. Available agents: ${available}. Or pass agentInline JSON to define an ephemeral agent.` }], details: makeDetails([]), isError: true };
 			}
 			// Untrusted project agents always need approval: params
 			// confirmProjectAgents:false is ignored unless the project is trusted
 			// (an LLM must not silently opt out of the repo-content confirm).
+			// Also covers inline shadowing a project name — the caller's
+			// confirmProjectAgents consent for project content still applies.
 			if ((agentScope === "project" || agentScope === "both") && ctx.hasUI && !ctx.isProjectTrusted()) {
 				const agent = agents.find((a) => a.name === params.agent);
-				if (agent?.source === "project") {
+				const isProject = agent?.source === "project" || (agent as unknown as Record<string, unknown> | undefined)?.__shadowedProject !== undefined;
+				if (isProject) {
 					const dir = discovery.projectAgentsDir ?? "(unknown)";
 					const ok = await ctx.ui.confirm("Run project-local agents?", `Agents: ${params.agent}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`);
 					if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };
 				}
 			}
-			const overrideModelRaw = typeof params.model === "string" ? params.model : undefined;
+			// Inline agents are model-supplied JSON, but repo prompt-injection
+			// can still induce the model to define arbitrary prompts/tools, so
+			// untrusted projects need the same approval gate (independent of
+			// agentScope, which only governs filesystem loading). Headless
+			// untrusted runs cannot confirm, so they are rejected outright.
+			if (!ctx.isProjectTrusted()) {
+				const inlineCheck = agents.find((a) => a.name === params.agent);
+				if (inlineCheck?.source === "inline") {
+					if (!ctx.hasUI) return { content: [{ type: "text", text: "Inline agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
+					const ok = await ctx.ui.confirm("Run inline agent?", `Agents: ${params.agent}\nSource: inline agent (prompt/tools supplied in this tool call)\n\nInline agents run custom prompts/tools. Only continue for trusted repositories.`);
+					if (!ok) return { content: [{ type: "text", text: "Canceled: inline agent not approved." }], details: makeDetails([]) };
+				}
+			}
+			// agentInline's model is just another candidate: params.model wins,
+			// else inline JSON model, else session inheritance. resolveSubagentModel
+			// stays async + fail-open here (never inside the sync gate).
+			const inlineAgent = agents.find((a) => a.name === params.agent);
+			const inlineModelRaw = inlineAgent?.source === "inline" ? inlineAgent.model?.trim() || undefined : undefined;
+			// Blank params.model counts as absent, not an override: "" is
+			// typeof string but falsy downstream, so without this it would
+			// shadow the inline model while contributing no --model.
+			const paramsModel = typeof params.model === "string" && params.model.trim()
+				? params.model.trim()
+				: undefined;
+			const overrideModelRaw = paramsModel
+				?? (typeof inlineModelRaw === "string" ? inlineModelRaw : undefined);
 			const overrideThinkingLevel = typeof params.thinkingLevel === "string" ? (params.thinkingLevel as ThinkingLevel) : undefined;
 			let overrideModel = overrideModelRaw;
 			if (overrideModelRaw) {
@@ -877,6 +993,8 @@ export function registerSubagent(pi: any) {
 					after: typeof params.after === "string" ? params.after : undefined,
 					chain: typeof params.chain === "string" ? params.chain : undefined,
 					tail: typeof params.tail === "boolean" ? params.tail : undefined,
+					priority: typeof params.priority === "number" ? params.priority : undefined,
+					delay: typeof params.delay === "string" ? params.delay : undefined,
 				});
 				if (bg.background) {
 					const chainSuffix = (bg as { chainNote?: string }).chainNote ?? "";
@@ -896,7 +1014,7 @@ export function registerSubagent(pi: any) {
 					};
 				}
 			}
-			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails);
+			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails, overrideModel, overrideThinkingLevel);
 			const isError = isFailedResult(result);
 			if (isError) {
 				const errorMsg = getResultOutput(result);
@@ -906,12 +1024,13 @@ export function registerSubagent(pi: any) {
 		},
 		renderCall(args: any, theme: any, _context: any) {
 			const scope: AgentScope = args.agentScope ?? "user";
-			const agentName = args.agent || "...";
+			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
 			const bg = args.background === false ? theme.fg("muted", " [fg]") : theme.fg("muted", " [bg]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;
 			text += `\n  ${theme.fg("dim", preview)}`;
-			const modelText = typeof args.model === "string" && args.model ? args.model : "inherit";
+			const inlineModelText = typeof args.agentInline?.model === "string" && args.agentInline.model ? args.agentInline.model : undefined;
+			const modelText = (typeof args.model === "string" && args.model ? args.model : undefined) ?? inlineModelText ?? "inherit";
 			const thinkingText = typeof args.thinkingLevel === "string" && args.thinkingLevel ? args.thinkingLevel : "inherit";
 			const extraParts = [`model: ${modelText}`, `thinking: ${thinkingText}`];
 			if (typeof args.onCompletion === "string" && args.onCompletion !== "follow-up") extraParts.push(`wake: ${args.onCompletion}`);

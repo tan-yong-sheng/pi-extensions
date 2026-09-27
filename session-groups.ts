@@ -19,16 +19,16 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	ensureReady,
 	parseJson,
 	runPueue,
+	sleep,
 	statusSnapshot,
 	type CliResult,
 } from "./pueue-process.ts";
-import { GROUP, PARALLEL, groupTasks, taskSessionIdOf } from "./task-state.ts";
+import { GROUP, PARALLEL, bgTasksTmpDir, groupTasks, taskSessionIdOf } from "./task-state.ts";
 
 const SESSION_GROUP_PREFIX = "pi-";
 const GROUP_LOCK_TIMEOUT_MS = 15_000;
@@ -36,7 +36,7 @@ const GROUP_LOCK_STALE_MS = 60_000;
 const CLI_TIMEOUT_MS = 15_000;
 
 const GROUP_LOCK_PATH = join(
-	tmpdir(),
+	bgTasksTmpDir(),
 	`pi-bg-tasks-${createHash("sha256")
 		.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
 		.digest("hex")
@@ -143,35 +143,8 @@ export async function resolveSessionGroups(
 	return [...selected];
 }
 
-export async function resolveSessionGroup(
-	sessionId: string,
-	signal?: AbortSignal,
-	options?: SessionGroupResolutionOptions,
-): Promise<string> {
-	return (await resolveSessionGroups(sessionId, signal, options))[0]!;
-}
-
 export function forgetSessionGroup(sessionId: string): void {
 	resolvedSessionGroups.delete(sessionId);
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(new Error("cancelled"));
-			return;
-		}
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		const onAbort = () => {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", onAbort);
-			reject(new Error("cancelled"));
-		};
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
 }
 
 function staleGroupLock(): boolean {
@@ -240,7 +213,25 @@ async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Pro
 	const result = await runPueue(["group", "--json"], signal);
 	if (result.code !== 0) throw cliErrorOf(result, "pueue group");
 	const groups = parseJson<Record<string, unknown>>(result, "pueue group");
-	if (groups[groupName] !== undefined) return;
+	if (groups[groupName] !== undefined) {
+		// Migrate only the stale 4-slot default (bumped to 16): intentional
+		// per-group tuning (e.g. manual `pueue parallel 8`) must not be
+		// overwritten on every dispatch. Best-effort update.
+		const entry = groups[groupName] as Record<string, unknown>;
+		const current = typeof entry.parallel_tasks === "number" ? entry.parallel_tasks : undefined;
+		// Auto-migrate the legacy 4-slot default to the new 16. Deliberate
+		// `pueue parallel 4` can be preserved with BG_TASKS_MIGRATE_PARALLEL=false.
+		if (current === 4 && current !== PARALLEL && process.env.BG_TASKS_MIGRATE_PARALLEL !== "false") {
+			try {
+				const update = await runPueue(["parallel", String(PARALLEL), "--group", groupName], signal);
+				if (update.code !== 0) throw cliErrorOf(update, "pueue parallel");
+			} catch (error) {
+				if (signal?.aborted) throw error;
+				// Best-effort migration; group remains usable at old limit.
+			}
+		}
+		return;
+	}
 	const create = await runPueue(["group", "add", groupName, "--parallel", String(PARALLEL)], signal);
 	if (create.code !== 0) {
 		const verify = await runPueue(["group", "--json"], signal);

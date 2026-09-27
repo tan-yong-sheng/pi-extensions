@@ -210,3 +210,33 @@ describe("collectAncestors", () => {
 		expect(walk.truncated).toBe(false);
 	});
 });
+
+describe("collectDescendants", () => {
+	test("walks forward from root in topo order, fan-in once", async () => {
+		const { collectDescendants } = await import("./chain-graph.ts");
+		// Diamond A(1) → B(2),C(3) → D(4): deps keyed by id.
+		const deps: Record<number, number[]> = { 1: [], 2: [1], 3: [1], 4: [2, 3] };
+		const readers = {
+			scanSession: () => [1, 2, 3, 4],
+			readDeps: (id: number) => deps[id],
+		};
+		const { ordered } = collectDescendants(1, readers, 10);
+		// Upstream-first: B,C before D; each id once despite fan-in.
+		expect(ordered[0]).toBe(2);
+		expect(ordered[1]).toBe(3);
+		expect(ordered[2]).toBe(4);
+		expect(ordered.length).toBe(3);
+	});
+
+	test("caps at maxTasks with truncation marker", async () => {
+		const { collectDescendants } = await import("./chain-graph.ts");
+		const deps: Record<number, number[]> = { 1: [], 2: [1], 3: [2], 4: [3] };
+		const readers = {
+			scanSession: () => [1, 2, 3, 4],
+			readDeps: (id: number) => deps[id],
+		};
+		const { ordered, truncated } = collectDescendants(1, readers, 2);
+		expect(ordered).toEqual([2, 3]);
+		expect(truncated).toBe(true);
+	});
+});

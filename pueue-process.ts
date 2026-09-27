@@ -138,10 +138,66 @@ export function cliError(result: CliResult, operation: string): Error {
 	return new Error(`${operation} failed${result.code === null ? "" : ` (exit ${result.code})`}: ${detail || "unknown Pueue error"}`);
 }
 
-// Task-record types live in task-state.ts (the state-predicate owner);
-// re-exported here so snapshot callers cross one interface.
-export type { PueueState, PueueTask } from "./task-state.ts";
-import type { PueueState } from "./task-state.ts";
+export type FollowHandle = { dispose(): void; done: Promise<number | null> };
+
+/** Arg builder for `pueue follow -l` (unit-tested; spawn stays in `spawnFollow`). */
+export function followArgs(taskId: number, lines: number): string[] {
+	const safeLines = Number.isFinite(lines) ? Math.max(1, Math.floor(lines)) : 1;
+	return ["follow", "-l", String(safeLines), String(taskId)];
+}
+
+/**
+ * Long-lived `pueue follow -l` stream for one RUNNING task (`tail -f`).
+ * No timeout — the caller owns the lifetime via `dispose()` (overlay `f`
+ * toggle, selection change, unmount). Queued/stashed ids fail fast with
+ * `I/O error` and done ids exit immediately; both surface via `done`,
+ * never as stream data. Stderr stays out of the stream (daemon chatter).
+ */
+export function spawnFollow(
+	taskId: number,
+	lines: number,
+	onData: (chunk: string) => void,
+	signal?: AbortSignal,
+): FollowHandle {
+	const bin = getPueueBin();
+	if (!bin) throw new Error(`pueue executable was not found. ${INSTALL_HINT}`);
+	const child = spawn(bin, ["--color", "never", ...followArgs(taskId, lines)], {
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	let settled = false;
+	let resolveDone: (code: number | null) => void = () => {};
+	const done = new Promise<number | null>((resolve) => { resolveDone = resolve; });
+	const finish = (code: number | null) => {
+		if (settled) return;
+		settled = true;
+		signal?.removeEventListener("abort", onAbort);
+		resolveDone(code);
+	};
+	const onAbort = () => {
+		try { if (!child.killed) child.kill(); } catch { /* already exited */ }
+		finish(null);
+	};
+	// Pre-aborted signal: the listener would never fire, leaving the
+	// long-lived child running despite cancellation (OCR medium).
+	if (signal?.aborted) onAbort();
+	else signal?.addEventListener("abort", onAbort, { once: true });
+	child.stdout.on("data", (chunk: Buffer) => {
+		try { onData(chunk.toString()); } catch { /* best-effort stream */ }
+	});
+	child.stderr.on("data", () => { /* daemon chatter stays out of the stream */ });
+	child.on("error", () => finish(null));
+	child.on("close", (code) => finish(code));
+	return {
+		done,
+		dispose: () => {
+			signal?.removeEventListener("abort", onAbort);
+			try { if (!child.killed) child.kill(); } catch { /* already exited */ }
+		},
+	};
+}
+
+// Task-record types live in task-state.ts (the state-predicate owner).
+import type { PueueState, PueueTask } from "./task-state.ts";
 
 export async function statusSnapshot(
 	signal?: AbortSignal,
@@ -159,7 +215,7 @@ export async function allStatusSnapshot(signal?: AbortSignal): Promise<PueueStat
 	return parseJson<PueueState>(result, "pueue status");
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) {
 			reject(new Error("cancelled"));

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decode, encode, isValidChainId, mintChainId, parseCompletionMode, type TaskTag } from "./task-label.ts";
+import { decode, encode, isValidChainId, mintChainId, parseCompletionMode, parsePriority, priorityArgs, parseDelay, delayArgs, type TaskTag } from "./task-label.ts";
 
 describe("round-trip", () => {
 	test("full tag survives encode/decode", () => {
@@ -95,6 +95,49 @@ describe("chainid", () => {
 		const long = "x".repeat(200);
 		const label = encode({ sessionId: "s", chainId: long })!;
 		expect(decode(label).chainId?.length).toBe(64);
+	});
+});
+
+describe("priority", () => {
+	test("valid range passes through, out-of-range drops", () => {
+		expect(parsePriority(undefined)).toBeUndefined();
+		expect(parsePriority(0)).toBe(0);
+		expect(parsePriority(50)).toBe(50);
+		expect(parsePriority(100)).toBe(100);
+		expect(parsePriority(-1)).toBeUndefined();
+		expect(parsePriority(101)).toBeUndefined();
+		expect(parsePriority(1.5)).toBeUndefined();
+		expect(parsePriority("50" as unknown as number)).toBeUndefined();
+		expect(parsePriority(NaN)).toBeUndefined();
+	});
+
+	test("priorityArgs builds CLI args only when valid", () => {
+		expect(priorityArgs(undefined)).toEqual([]);
+		expect(priorityArgs(50)).toEqual(["--priority", "50"]);
+		expect(priorityArgs(0)).toEqual(["--priority", "0"]);
+	});
+});
+
+describe("delay", () => {
+	test("non-empty expression passes through, empties drop", () => {
+		expect(parseDelay(undefined)).toBeUndefined();
+		expect(parseDelay("10 seconds")).toBe("10 seconds");
+		expect(parseDelay("3h")).toBe("3h");
+		expect(parseDelay("2026-04-01T18:30:00")).toBe("2026-04-01T18:30:00");
+		expect(parseDelay("")).toBeUndefined();
+		expect(parseDelay("   ")).toBeUndefined();
+		expect(parseDelay(42 as unknown as string)).toBeUndefined();
+		expect(parseDelay(null as unknown as string)).toBeUndefined();
+	});
+
+	test("semicolons are sanitized so they cannot break addArgs", () => {
+		const evil = "10s" + String.fromCharCode(59) + " echo hi";
+		expect(parseDelay(evil)).toBe("10s, echo hi");
+	});
+
+	test("delayArgs builds CLI args only when present", () => {
+		expect(delayArgs(undefined)).toEqual([]);
+		expect(delayArgs("10 seconds")).toEqual(["--delay", "10 seconds"]);
 	});
 });
 

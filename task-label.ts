@@ -219,6 +219,38 @@ export function parseCompletionMode(value: unknown): CompletionMode {
 	throw new Error('onCompletion must be "silent", "notify", or "follow-up".');
 }
 
+// Queue priority (Tier 1, plan.md): valid range 0-100, pueue default 0.
+// Shared by index.ts (bg_task start) and subagent.ts (subagent dispatch) —
+// same pattern as parseAfterIds: one parser, both dispatch paths import it.
+export function parsePriority(value: unknown): number | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "number" || !Number.isSafeInteger(value)) return undefined;
+	if (value < 0 || value > 100) return undefined;
+	return value;
+}
+
+/** CLI args for `pueue add --priority`: empty when no valid priority. */
+export function priorityArgs(priority: number | undefined): string[] {
+	return priority === undefined ? [] : ["--priority", String(priority)];
+}
+
+// One-shot delay (plan.md Next §6, Approach B): pueue date-expression
+// passthrough (`3h`, `10 seconds`, `2026-04-01T18:30:00`, ...). The daemon
+// validates — garbage fails `pueue add` loudly, same as a bad command.
+// Empty/whitespace-only means no delay. Same parseX/delayArgs pair pattern
+// as parsePriority/priorityArgs: one parser, both dispatch paths import it.
+export function parseDelay(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim().replace(/;/g, ",");
+	return trimmed ? trimmed : undefined;
+}
+
+/** CLI args for `pueue add --delay`: empty when no delay. */
+export function delayArgs(delay: string | undefined): string[] {
+	return delay === undefined ? [] : ["--delay", delay];
+}
+
 // Thin `--after` passthrough (idea 1): comma/space-separated pueue:<n> ids.
 // No ordering logic here — pueue gates the task on all deps succeeding.
 // Lives with the codec (chain grammar is label grammar); shared by

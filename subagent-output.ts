@@ -1,6 +1,8 @@
 import { boundedText } from "../lib/prompt-cache.ts";
 
-export const SUBAGENT_RESULT_MAX_CHARS = 8_000;
+// Named bound for the JSON-stream scan below; the default param is the
+// live path. Kept intentionally so the cap has one name, one place.
+export const SUBAGENT_RESULT_MAX_CHARS = 8_000; // fallow-ignore-line unused-export
 
 export function formatSubagentResultBlock(
 	output: string | undefined,
