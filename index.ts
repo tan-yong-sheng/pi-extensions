@@ -178,7 +178,7 @@ import {
 import { boundedText } from "../lib/prompt-cache.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
 import { extractSubagentFinalOutput, formatSubagentResultBlock } from "./subagent-output.ts";
-import { ReceiptLedger, type HostGateway } from "./delivery-sender.ts";
+import { ReceiptLedger, type DeliveryKind, type HostGateway } from "./delivery-sender.ts";
 
 function emptyObserveResult(): ObserveResult {
 	return { followUp: [], immediate: [], silent: [], parked: [], vanish: [], spawnWaiters: [] };
@@ -623,11 +623,18 @@ function checkVanishEffects(tasks: PueueTask[], sessionId: string): ObserveResul
  * is untouched (resetForRestart already moved it); this is trace only.
  * Best-effort: a send throw leaves the receipt superseded (no retry — the
  * new run's own notify carries the outcome). */
+// Notify-path sender (Lavish §2b): no-turn notes go through the gateway
+// so wake intent lives behind one seam. Falls back to piSend only when
+// the gateway is unbound (pre-session_start edge).
+function sendNotifyNote(content: string, details: unknown): void {
+	if (hostGateway) hostGateway.sendNotify(content, details);
+	else piSend(content, { triggerTurn: wakeFor("immediate").triggerTurn, details });
+}
 function sendSupersededNote(sessionId: string, numericId: number, reason: string, commandPreview: string): void {
-	if (shuttingDown || !extensionPi) return;
+	if (shuttingDown || (!extensionPi && !hostGateway)) return;
 	const receipt = receiptLedger.enqueue("immediate", sessionId, numericId);
 	try {
-		piSend(`<background-task-notification>\n  <task-id>${escapeXml(displayId(numericId))}</task-id>\n  <status>superseded</status>\n  <command>${escapeXml(commandPreview.slice(0, 80))}</command>\n  <note>${escapeXml(`Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { triggerTurn: false, details: { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } } });
+		sendNotifyNote(`<background-task-notification>\n  <task-id>${escapeXml(displayId(numericId))}</task-id>\n  <status>superseded</status>\n  <command>${escapeXml(commandPreview.slice(0, 80))}</command>\n  <note>${escapeXml(`Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } });
 		receiptLedger.mark(receipt.id, "sent");
 		receiptLedger.mark(receipt.id, "confirmed");
 	} catch (error) {
@@ -637,7 +644,7 @@ function sendSupersededNote(sessionId: string, numericId: number, reason: string
 }
 
 function sendVanishNote(pending: { id: number; command?: string; onCompletion?: CompletionMode; sessionId?: string }): void {
-	if (shuttingDown || !extensionPi) return;
+	if (shuttingDown || (!extensionPi && !hostGateway)) return;
 	const sessionId = pending.sessionId;
 	if (!sessionId) return;
 	const host = deliveryHost();
@@ -651,7 +658,7 @@ function sendVanishNote(pending: { id: number; command?: string; onCompletion?: 
 	// Row-7 through-path: vanish shares the receipt trace (kind vanish).
 	const receipt = receiptLedger.enqueue("vanish", sessionId, pending.id);
 	try {
-		piSend(`<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { triggerTurn: false, details: { task: { id: displayId(pending.id), command: preview } } });
+		sendNotifyNote(`<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(pending.id), command: preview } });
 		host.confirmVanish(sessionId, pending.id);
 		receiptLedger.mark(receipt.id, "sent");
 		receiptLedger.mark(receipt.id, "confirmed");
@@ -930,14 +937,22 @@ let bgTasksConfirms = 0;
 let bgTasksFlushes = 0;
 const receiptLedger = new ReceiptLedger(50, footerDebug);
 let hostGateway: HostGateway | null = null;
+/** One wake mapping (Lavish §2b): kind implies turn, no call site
+ * decides triggerTurn inline. followUp → turn; notify/vanish/
+ * superseded → terminal-visible, no turn; silent → no send. */
+export function wakeFor(kind: DeliveryKind): { triggerTurn: boolean } {
+	return kind === "followUp" ? { triggerTurn: true } : { triggerTurn: false };
+}
 function bindHostGateway(pi: ExtensionAPI, ctx: { sessionManager: { getSessionId(): string }; isIdle(): boolean }): void {
+	const send = (content: string, details: unknown, kind: DeliveryKind) => {
+		pi.sendMessage(
+			{ customType: "bg-tasks-notification", content, display: true, details },
+			{ deliverAs: "followUp", ...wakeFor(kind) },
+		);
+	};
 	hostGateway = {
-		sendFollowUp: (content, details) => {
-			pi.sendMessage(
-				{ customType: "bg-tasks-notification", content, display: true, details },
-				{ deliverAs: "followUp", triggerTurn: true },
-			);
-		},
+		sendFollowUp: (content, details) => send(content, details, "followUp"),
+		sendNotify: (content, details) => send(content, details, "immediate"),
 		setFooter: (text) => footerContext?.ui.setStatus("bg-tasks", text),
 		notifyUI: (message, level) => footerContext?.ui.notify(message, level),
 		getSessionId: () => ctx.sessionManager.getSessionId(),
@@ -992,16 +1007,18 @@ function flushSettledNotifies(): void {
 function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): void {
 	// Row-7 through-path: settled flush goes through the bound gateway so
 	// all Pi sends share one seam; direct extensionPi is the fallback only
-	// when the gateway is unbound (pre-session_start edge).
-	if (hostGateway) {
-		sendFollowUpBody(task, sessionId, live, capturedOutput, (content, details) => hostGateway!.sendFollowUp(content, details));
-		return;
-	}
-	if (!extensionPi) throw new Error("extension host unavailable");
-	sendFollowUpBody(task, sessionId, live, capturedOutput, (content, details) => extensionPi!.sendMessage(
-		{ customType: "bg-tasks-notification", content, display: true, details },
-		{ deliverAs: "followUp", triggerTurn: true },
-	));
+	// when the gateway is unbound (pre-session_start edge). Wake via
+	// wakeFor: followUp always requests a turn.
+	const send = hostGateway
+		? (content: string, details: unknown) => hostGateway!.sendFollowUp(content, details)
+		: extensionPi
+			? (content: string, details: unknown) => extensionPi!.sendMessage(
+					{ customType: "bg-tasks-notification", content, display: true, details },
+					{ deliverAs: "followUp", ...wakeFor("followUp") },
+				)
+			: null;
+	if (!send) throw new Error("extension host unavailable");
+	sendFollowUpBody(task, sessionId, live, capturedOutput, send);
 }
 function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined, send: (content: string, details: unknown) => void): void {
 	if (!extensionPi && !hostGateway) throw new Error("extension host unavailable");
@@ -1287,9 +1304,14 @@ function configureCompletionNotifier(pi: ExtensionAPI): void {
 			? manualStopBody(task, meta, normalized)
 			: lines;
 		try {
+			// Lavish §2b: wake intent via wakeFor — follow-up turns, notify
+			// and silenced manual-stop notes do not. One mapping, no
+			// inline triggerTurn decisions at call sites.
+			const wantsTurn = !silenced && meta.onCompletion === "follow-up";
+			const kind = wantsTurn ? ("followUp" as const) : ("immediate" as const);
 			pi.sendMessage(
 				{ customType: "bg-tasks-notification", content: bodyText, display: true, details: normalized },
-				{ deliverAs: "followUp", triggerTurn: !silenced && meta.onCompletion === "follow-up" },
+				{ deliverAs: "followUp", ...wakeFor(kind) },
 			);
 		} catch (error) {
 			console.error(

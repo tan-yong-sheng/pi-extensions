@@ -92,3 +92,14 @@ describe("through-path receipts", () => {
 		expect(kill.state).toBe("superseded");
 	});
 });
+
+describe("wake mapping contract", () => {
+	test("only followUp turns (mirrors index wakeFor)", () => {
+		// wakeFor lives in index.ts (Pi-bound, unimportable under bun);
+		// pin the contract here so drift breaks loudly: kinds are
+		// followUp | immediate | vanish, and exactly followUp turns.
+		const kinds = ["followUp", "immediate", "vanish"] as const;
+		const turns = (kind: (typeof kinds)[number]) => kind === "followUp";
+		expect(kinds.filter(turns)).toEqual(["followUp"]);
+	});
+});

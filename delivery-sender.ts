@@ -25,9 +25,13 @@ export type Receipt = {
 	at: number;
 };
 
-/** Narrow host seam: one Pi adapter + the test fake. No backend port. */
+/** Narrow host seam: one Pi adapter + the test fake. No backend port.
+ * Wake intent lives here (Lavish §2b): followUp requests a turn,
+ * notify is terminal-visible with no turn. Callers pass kind, never
+ * raw triggerTurn flags. */
 export interface HostGateway {
 	sendFollowUp(content: string, details: unknown): void;
+	sendNotify(content: string, details: unknown): void;
 	setFooter(text: string | undefined): void;
 	notifyUI(message: string, level: "info" | "warning" | "error"): void;
 	getSessionId(): string;
