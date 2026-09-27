@@ -45,10 +45,10 @@ export type GraphOptions = {
 	escapeXml?: (value: unknown) => string;
 };
 
-// fallow-ignore-next-line unused-export: documented defaults for the
-// graph caps; graphMaxTasks()/graphMaxLines() are the live env-driven path.
+// Documented defaults for the graph caps; graphMaxTasks()/graphMaxLines()
+// are the live env-driven path. Kept intentionally as named constants.
 export const CHAIN_GRAPH_DEFAULT_MAX_TASKS = 10;
-// fallow-ignore-next-line unused-export: see above.
+// See above: paired default, kept intentionally.
 export const CHAIN_GRAPH_DEFAULT_MAX_LINES = 15;
 
 export function graphMaxLines(raw: unknown = process.env.BG_TASKS_LOG_LINES): number {

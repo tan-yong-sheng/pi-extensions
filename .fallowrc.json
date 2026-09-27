@@ -5,6 +5,16 @@
 	// undercounts exports consumed only via tests or the host runtime
 	// (subagent.ts, overlay-layout.ts, task-state.ts same-file uses).
 	"entry": ["index.ts", "*.test.ts"],
+	// Same-file uses count: subagent.ts helpers (discoverAgents,
+	// runSingleAgentBackground, format/display fns, prompt + invocation
+	// builders) are consumed within subagent.ts itself; only index.ts
+	// imports the module (registerSubagent). Same for VANISH_*,
+	// fileSettledOutbox, markReadinessSeen, formatAge/Duration. Without
+	// this, fallow reports them as unused-exports by construction.
+	"ignoreExportsUsedInFile": true,
+	// pi-tui Component contract: the TUI runtime invokes these
+	// reflectively via ctx.ui.custom — never statically imported.
+	"usedClassMembers": ["handleInput", "invalidate", "dispose"],
 	"rules": {
 		"unused-files": "error",
 		"unused-exports": "warn",
