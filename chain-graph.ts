@@ -111,23 +111,36 @@ function linkFromPending(pending: PendingEntry, chainAfter?: number[], instructi
 	};
 }
 
-function renderBlock(link: LinkView, maxLines: number, escapeXml: (value: unknown) => string): string[] {
-	const output = link.output
-		? [`    <output>${escapeXml(link.output.split("\n").slice(-maxLines).join("\n"))}</output>`]
-		: [];
-	const after =
-		link.after.length > 0
-			? [`    <after>${link.after.map((id) => `pueue:${id}`).join(",")}</after>`]
-			: [];
+// The one `<task-N>` renderer (grilling candidate C2): both surfaces —
+// the tail-notification graph and the dispatch-time prompt prefix —
+// render through it, so tag drift becomes impossible. Output arrives
+// pre-shaped (callers own slicing/bounding); an `output` field that is
+// present — even empty — renders the tag, undefined omits it.
+export type TaskBlockFields = {
+	id: number | string;
+	status: string;
+	command: string;
+	/** Pre-shaped output; undefined omits the tag entirely. */
+	output?: string;
+	completionInstruction?: string;
+	after?: number[];
+};
+
+export function renderTaskBlock(fields: TaskBlockFields, escapeXml: (value: unknown) => string): string[] {
 	return [
-		`  <task-${link.id}>`,
-		`    <status>${escapeXml(link.status)}</status>`,
-		`    <command>${escapeXml(link.command)}</command>`,
-		...output,
-		...(link.instruction ? [`    <completion-instruction>${escapeXml(link.instruction)}</completion-instruction>`] : []),
-		...after,
-		`  </task-${link.id}>`,
+		`  <task-${fields.id}>`,
+		`    <status>${escapeXml(fields.status)}</status>`,
+		`    <command>${escapeXml(fields.command)}</command>`,
+		...(fields.output !== undefined ? [`    <output>${escapeXml(fields.output)}</output>`] : []),
+		...(fields.completionInstruction ? [`    <completion-instruction>${escapeXml(fields.completionInstruction)}</completion-instruction>`] : []),
+		...(fields.after && fields.after.length > 0 ? [`    <after>${fields.after.map((id) => `pueue:${id}`).join(",")}</after>`] : []),
+		`  </task-${fields.id}>`,
 	];
+}
+
+/** Shared truncation marker for both `<task-N>` surfaces. */
+export function truncatedBlock(maxTasks: number): string {
+	return `  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`;
 }
 
 export function graphMaxTasks(raw: unknown = process.env.BG_TASKS_CHAIN_GRAPH_MAX): number {
@@ -257,8 +270,17 @@ export function buildGraph(
 			}
 		}
 		if (!link) continue;
-		blocks.push(...renderBlock(link, maxLines, escapeXml));
+		blocks.push(...renderTaskBlock({
+			id: link.id,
+			status: link.status,
+			command: link.command,
+			// Presence rule preserved: render iff the raw output is truthy,
+			// with the per-link line cap applied before it crosses.
+			...(link.output ? { output: link.output.split("\n").slice(-maxLines).join("\n") } : {}),
+			...(link.instruction ? { completionInstruction: link.instruction } : {}),
+			after: link.after,
+		}, escapeXml));
 	}
-	if (truncated) blocks.push(`  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`);
+	if (truncated) blocks.push(truncatedBlock(maxTasks));
 	return blocks;
 }

@@ -164,7 +164,7 @@ import {
 export type { ChainInputOptions } from "./chain-inputs.ts";
 export { CHAIN_BLOCK_MAX_CHARS } from "./chain-inputs.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
-import { extractSubagentFinalOutput, formatRecentOutputBlock, formatSubagentResultBlock } from "./subagent-output.ts";
+import { formatOutput, manualStopInspectClause } from "./notification-format.ts";
 import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery-sender.ts";
 
 // Delivery owns all terminal-state delivery state: observation registries,
@@ -564,7 +564,12 @@ function checkVanishEffects(tasks: PueueTask[], sessionId: string): ObserveResul
 function sendSupersededNote(sessionId: string, numericId: number, reason: string, commandPreview: string): void {
 	if (shuttingDown || !sender.isBound) return;
 	try {
-		const rid = sender.send("immediate", sessionId, numericId, `<background-task-notification>\n  <task-id>${escapeXml(displayId(numericId))}</task-id>\n  <status>superseded</status>\n  <command>${escapeXml(commandPreview.slice(0, 80))}</command>\n  <note>${escapeXml(`Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } });
+		const body = formatOutput("superseded", {
+			id: displayId(numericId),
+			command: commandPreview.slice(0, 80),
+			note: `Earlier completion for this task was ${reason} before delivery (stopped, then restarted). The new run's notification carries the outcome. Do not auto-restart unless asked.`,
+		});
+		const rid = sender.send("immediate", sessionId, numericId, body, { task: { id: displayId(numericId), command: commandPreview.slice(0, 80) } });
 		sender.confirm(rid);
 	} catch (error) {
 		footerDebug(`superseded note failed pueue:${numericId}: ${error instanceof Error ? error.message : String(error)}`);
@@ -584,7 +589,12 @@ function sendVanishNote(pending: { id: number; command?: string; onCompletion?: 
 	const mode = pending.onCompletion ?? "follow-up";
 	footerDebug(`vanish noting pueue:${pending.id}`);
 	try {
-		const rid = sender.send("vanish", sessionId, pending.id, `<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(pending.id), command: preview } });
+		const body = formatOutput("vanished", {
+			id: displayId(pending.id),
+			command: preview,
+			note: `Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`,
+		});
+		const rid = sender.send("vanish", sessionId, pending.id, body, { task: { id: displayId(pending.id), command: preview } });
 		// Unbound sender (pre-session_start edge): blob stays, next pass
 		// retries — never confirm a vanish that was never sent (OCR high).
 		if (rid === undefined) return;
@@ -801,15 +811,8 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 	const status = taskState(task);
 	const normalized = normalizeTask(task, sessionId);
 	const note = typeof meta.completionInstruction === "string" && meta.completionInstruction ? meta.completionInstruction : undefined;
-	const subagentResult = meta.subagentAgent
-		? extractSubagentFinalOutput(capturedOutput)
-		: undefined;
-	// Shell-only tail preview (plan.md `<recent-output>` row): last 5
-	// non-empty lines of the already-captured tail. Subagent tasks are
-	// excluded — their shaped `<subagent-result>` block is the ceiling.
-	const recentOutput = !meta.subagentAgent
-		? formatRecentOutputBlock(capturedOutput, escapeXml)
-		: [];
+	// Output-block selection (shell tail vs shaped subagent result) now
+	// lives behind the formatOutput seam — callers pass raw data only.
 	// Classify-time snapshot rides the settled entry (covers held links that
 	// never queue): thread it into the readers so the walk sees live labels.
 	const readers = chainGraphReaders(sessionId);
@@ -836,22 +839,18 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 		readPending: readers.readPending,
 		readSnapshot: (id) => liveById.get(id) ?? baseSnapshot(id),
 	}, { maxTasks: graphMaxTasks(), maxLines: LOG_LINES, escapeXml });
-	const body = [
-		"<background-task-notification>",
-		`  <task-id>${escapeXml(normalized.id)}</task-id>`,
-		`  <status>${escapeXml(status.state)}</status>`,
-		...(status.result ? [`  <result>${escapeXml(status.result)}</result>`] : []),
-		...(status.exitCode === undefined ? [] : [`  <exit-code>${status.exitCode}</exit-code>`]),
-		...(normalized.age ? [`  <age>${escapeXml(normalized.age)}</age>`] : []),
-		`  <command>${escapeXml(normalized.command)}</command>`,
-		...(note ? [`  <completion-instruction>${escapeXml(note)}</completion-instruction>`] : []),
-		...graph,
-		...recentOutput,
-		...formatSubagentResultBlock(subagentResult, escapeXml),
-		...(subagentResult ? [`  <instruction>Review the subagent result and continue the user's task.</instruction>`] : []),
-		`  <instruction>Use bg_task action=status id=${escapeXml(normalized.id)} to inspect recent output if needed.</instruction>`, 
-		"</background-task-notification>",
-	].join("\n");
+	const body = formatOutput("followUp", {
+		id: String(normalized.id),
+		status: status.state,
+		result: status.result,
+		exitCode: status.exitCode,
+		age: typeof normalized.age === "string" ? normalized.age : undefined,
+		command: String(normalized.command),
+		completionInstruction: note,
+		graphLines: graph,
+		capturedOutput,
+		subagentAgent: meta.subagentAgent,
+	});
 	return body;
 }
 /**
@@ -946,16 +945,13 @@ function chainGraphReaders(_sessionId: string) {
 
 function manualStopBody(task: PueueTask, meta: { subagentAgent?: string }, normalized: Record<string, unknown>): string {
 	const status = taskState(task);
-	const lines = [
-		"<background-task-notification>",
-		`  <task-id>${escapeXml(normalized["id"])}</task-id>`,
-		`  <status>${escapeXml(status.state)}</status>`,
-		...(status.result ? [`  <result>${escapeXml(status.result)}</result>`] : []),
-		...(typeof normalized["age"] === "string" ? [`  <age>${escapeXml(normalized["age"])}</age>`] : []),
-		`  <note>${escapeXml(manualStopNote(task, meta, normalized))}</note>`,
-		"</background-task-notification>",
-	];
-	return lines.join("\n");
+	return formatOutput("manualStop", {
+		id: String(normalized["id"]),
+		status: status.state,
+		result: status.result,
+		age: typeof normalized["age"] === "string" ? normalized["age"] : undefined,
+		note: manualStopNote(task, meta, normalized),
+	});
 }
 
 function manualStopNote(task: PueueTask, meta: { subagentAgent?: string }, normalized: Record<string, unknown>): string {
@@ -966,7 +962,7 @@ function manualStopNote(task: PueueTask, meta: { subagentAgent?: string }, norma
 		? `${String(id)} (subagent ${meta.subagentAgent})`
 		: `${String(id)} (${String(command ?? "").slice(0, 80)})`;
 	const ageSuffix = typeof age === "string" && age ? ` after ${age}` : "";
-	return `${target} was manually stopped by the user${ageSuffix}. It may be incomplete or no longer needed. Inspect partial output via bg_task action=status id=${String(id)} if the result matters for your next step, otherwise move forward. Do not auto-restart unless asked.`;
+	return `${target} was manually stopped by the user${ageSuffix}. It may be incomplete or no longer needed. ${manualStopInspectClause(id)}. Do not auto-restart unless asked.`;
 }
 
 function configureCompletionNotifier(): void {
@@ -997,18 +993,15 @@ function configureCompletionNotifier(): void {
 		const status = taskState(task);
 		const normalized = normalizeTask(task, sessionId);
 		const note = typeof meta.completionInstruction === "string" && meta.completionInstruction ? meta.completionInstruction : undefined;
-		const lines: string = [
-			"<background-task-notification>",
-			`  <task-id>${escapeXml(normalized.id)}</task-id>`,
-			`  <status>${escapeXml(status.state)}</status>`,
-			...(status.result ? [`  <result>${escapeXml(status.result)}</result>`] : []),
-			...(status.exitCode === undefined ? [] : [`  <exit-code>${status.exitCode}</exit-code>`]),
-			...(normalized.age ? [`  <age>${escapeXml(normalized.age)}</age>`] : []),
-			`  <command>${escapeXml(normalized.command)}</command>`,
-			...(note ? [`  <completion-instruction>${escapeXml(note)}</completion-instruction>`] : []),
-			`  <instruction>Use bg_task action=status id=${escapeXml(normalized.id)} to inspect recent output if needed.</instruction>`,
-			"</background-task-notification>",
-		].join("\n");
+		const lines: string = formatOutput("immediate", {
+			id: String(normalized.id),
+			status: status.state,
+			result: status.result,
+			exitCode: status.exitCode,
+			age: typeof normalized.age === "string" ? normalized.age : undefined,
+			command: String(normalized.command),
+			completionInstruction: note,
+		});
 		const bodyText = silenced
 			? manualStopBody(task, meta, normalized)
 			: lines;

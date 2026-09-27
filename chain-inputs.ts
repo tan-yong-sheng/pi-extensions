@@ -17,6 +17,8 @@ import {
 	collectAncestors,
 	graphMaxLines,
 	graphMaxTasks,
+	renderTaskBlock,
+	truncatedBlock,
 	type GraphReaders,
 } from "./chain-graph.ts";
 import type { PendingEntry } from "./delivery.ts";
@@ -164,20 +166,16 @@ export async function collectChainInput(
 		// Old blobs lack the marker and safely take the raw path.
 		const shaped = raw && blob.subagentAgent ? (extractSubagentFinalOutput(raw) ?? raw) : raw;
 		const tail = shaped ? boundedText(shaped.split("\n").slice(-maxLines).join("\n"), options.maxCharsPerBlock ?? CHAIN_BLOCK_MAX_CHARS, `task-${id} output`) : "";
-		const after = (blob.chainAfter ?? []).length > 0
-			? [`    <after>${(blob.chainAfter ?? []).map((dep) => `pueue:${dep}`).join(",")}</after>`]
-			: [];
-		blocks.push(
-			`  <task-${id}>`,
-			`    <status>${backend.escapeXml(blob.result)}</status>`,
-			`    <command>${backend.escapeXml(blob.command ?? "")}</command>`,
-			...(tail ? [`    <output>${backend.escapeXml(tail)}</output>`] : []),
-			...(blob.completionInstruction ? [`    <completion-instruction>${backend.escapeXml(blob.completionInstruction)}</completion-instruction>`] : []),
-			...after,
-			`  </task-${id}>`,
-		);
+		blocks.push(...renderTaskBlock({
+			id,
+			status: blob.result,
+			command: blob.command ?? "",
+			...(tail ? { output: tail } : {}),
+			...(blob.completionInstruction ? { completionInstruction: blob.completionInstruction } : {}),
+			after: blob.chainAfter ?? [],
+		}, backend.escapeXml));
 	}
-	if (truncated) blocks.push(`  <truncated>ancestry exceeds ${maxTasks} tasks — see bg_task status per id</truncated>`);
+	if (truncated) blocks.push(truncatedBlock(maxTasks));
 	return blocks;
 }
 
