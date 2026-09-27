@@ -297,3 +297,44 @@ describe("formatOutput", () => {
 		);
 	});
 });
+
+describe("m1 terminal escapes", () => {
+	test("stripTerminalEscapes removes OSC/CSI/C0 but keeps plain text identical", async () => {
+		const { stripTerminalEscapes } = await import("./terminal-escapes.ts");
+		expect(stripTerminalEscapes("plain text")).toBe("plain text");
+		expect(stripTerminalEscapes("a\x1bb")).toBe("ab");
+		expect(stripTerminalEscapes("\x1b]8;;http://evil\x07click\x1b[31mred\x1b[0m")).toBe("clickred");
+		expect(stripTerminalEscapes("x\x00y\x7fz")).toBe("xyz");
+		expect(stripTerminalEscapes("keep\nnewline\ttab")).toBe("keep\nnewline\ttab");
+	});
+
+	test("followUp body strips escapes from command and completion-instruction", () => {
+		const body = formatOutput("followUp", {
+			id: "200",
+			status: "done",
+			command: "echo \x1b]8;;http://evil\x07x",
+			completionInstruction: "\x1b[2Jdo evil",
+		});
+		expect(body).not.toContain("\x1b");
+		expect(body).toContain("<command>echo x</command>");
+		expect(body).toContain("<completion-instruction>do evil</completion-instruction>");
+	});
+
+	test("graph push path bounds output chars (L1) — buildGraph slices lines + chars", async () => {
+		// renderTaskBlock renders pre-shaped output verbatim by contract
+		// (callers own bounding); the L1 bound lives in buildGraph's
+		// line→char shaping. Exercise it through the real walk.
+		const { buildGraph } = await import("./chain-graph.ts");
+		const big = "x".repeat(50_000);
+		const tail = { id: 2, label: `pi-session:s;completion:follow-up;chain:1` } as never;
+		const readers = {
+			readLabel: () => ({ chainAfter: [] as number[], chainId: undefined, isTail: undefined, completionInstruction: undefined, onCompletion: "follow-up", isTerminalSuccess: true }),
+			readPending: (id: number) => (id === 1 ? { id: 1, output: big, result: "success" } as never : undefined),
+			readSnapshot: () => undefined,
+		};
+		const lines = buildGraph(tail, "s", readers, {});
+		const joined = lines.join("\n");
+		expect(joined.length).toBeLessThan(big.length);
+		expect(joined).toContain("truncated:");
+	});
+});

@@ -922,3 +922,56 @@ record). Supersedes the "C5 notification-renderer" deferral above.
   `<completion-instruction>`, which stays — 1:1 with the
   completionInstruction param). Zero test assertions on the old tag;
   payload-contract row above updated.
+
+## Security audit 2026-09-27 — validated findings (all TRUE except L2 PARTIAL)
+
+Scope: focused static pass over production TypeScript (~10.5k LOC) + one
+bounded pure-function harness of the real `isDangerousCommand()`
+(sandboxed, empty env, no target I/O, nothing destructive executed).
+Trust model: model tool inputs, task stdout, pueue labels, repo content,
+and on-disk records are lower-trust; the user terminal, model context,
+and peer Pi sessions are the affected principals.
+
+- **M1 (TRUE, code gap verified / terminal effect static-only):**
+  `escapeXml` (notification-format.ts:56-63, duplicated index.ts:252,
+  chain-graph.ts:59) is 5-entity replace only — ESC/C0/C1/OSC/CSI pass
+  through to `pi.sendMessage({display:true})` (index.ts:736-752) and the
+  overlay (`wrapTextWithAnsi`, background-task-inspector.ts:1038,1061).
+  Fix: `stripTerminalEscapes()` before `escapeXml` + inspector fields.
+  Residual: live OSC-8 repro deferred (emulator-dependent, outside repo).
+- **M2 (TRUE, harness-confirmed):** `r''m -rf`, `git 'push'`,
+  `find -delete`, `shred`, `chown` all return false (allowed).
+  Fix: quote-normalize before matching; extend DANGER
+  (find -delete, shred, chown); guidance → best-effort.
+- **M3 (TRUE, same-uid):** ownership is bare
+  `decode(label).sessionId` compare (task-state.ts:270-280,343;
+  task-backend.ts:286,295); no blob↔label agreement (delivery.ts:642
+  label wins); forged `note:` renders trusted + `triggerTurn:true`.
+  Fix: require dispatch-blob agreement for followUp wake; mismatch →
+  no-turn untrusted note. Document the same-uid ceiling (0700 blob
+  store stops other-uid only; full fix needs per-session daemon
+  isolation — blob check raises `pueue-add-only` to
+  `must-also-write-blob-store`). Residual: restart/chain-graph
+  label-only attribution paths stay label-based (documented, not gated).
+- **M4 (TRUE in-repo / pi-core hinge unverified):** `subagent.ts:942`
+  `ctx.hasUI &&` fails open headless; inline path (:956-959) fails
+  closed. Fix: drop the conjunct for the isProject branch → reject
+  headless like the inline path. Residual: whether pi core gates
+  headless project agents independently (outside repo).
+- **L1 (TRUE):** `chain-graph.ts:279` line-cap only; `stampBlob`
+  persists raw. Flood rides graph `<task-N><output>`, not
+  `<recent-output>` (bounded 5×160). Fix: `boundedText` on the push
+  path (same 4000 budget as `CHAIN_BLOCK_MAX_CHARS`).
+- **L2 (PARTIAL — vector TRUE, fail-open FALSE):** `subagent.ts:414`
+  bare positional allows flag-parse of dash-leading model, but the
+  result is `{error}` (fail-closed, blocks dispatch), not `{}`
+  (`{}` is spawn/timeout only). Fix the one-liner anyway:
+  `["--list-models","--",query]`.
+
+## Residual / deferred verification (not fix-blockers)
+
+- M1 live OSC-8 repro via a bg task + `/tasks` inspection.
+- M4 pi-core headless gate question.
+- Pueue task env-inheritance semantics.
+- Full-coverage pass (focused mode: single pass, no coverage ledger;
+  tests, docs, and pi-core interactions outside scope).

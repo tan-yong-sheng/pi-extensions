@@ -422,3 +422,39 @@ describe("restart-reset", () => {
 		expect(out.immediate).toEqual([]);
 	});
 });
+
+describe("m3-forged-label", () => {
+	test("first-sight follow-up label with no dispatch blob degrades to untrusted, never follow-up", () => {
+		const d = settled([]);
+		// No blob (direct `pueue add` forgery), never observed before.
+		const forged = shellTask(50, "Done", "success");
+		const out = d.observe([forged], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(out.untrusted.map((t) => t.task.id)).toEqual([50]);
+	});
+
+	test("dispatched task (blob present) keeps the trusted follow-up path", () => {
+		const d = settled([51]);
+		const out = d.observe([shellTask(51, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([51]);
+		expect(out.untrusted).toEqual([]);
+	});
+
+	test("watched active→terminal edge still wakes without a blob (restart/vanish re-delivery)", () => {
+		const d = settled([]);
+		d.observe([shellTask(52, "Running")], SID, "poll", true);
+		const out = d.observe([shellTask(52, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([52]);
+		expect(out.untrusted).toEqual([]);
+	});
+
+	test("vanish-confirmed id re-delivers as follow-up, not untrusted", () => {
+		const store = memoryPendingStore([blob(53, { seenAt: 1, queuedAt: 1, vanishMisses: 1 })]);
+		const d = new Delivery({ store });
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([53]);
+		d.confirmVanish(SID, 53);
+		const out = d.observe([shellTask(53, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([53]);
+		expect(out.untrusted).toEqual([]);
+	});
+});

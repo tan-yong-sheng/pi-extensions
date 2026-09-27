@@ -35,6 +35,7 @@ import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatc
 import { collectChainInput } from "./chain-inputs.ts";
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
+import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
 // ── Inlined from agents.ts (single-file trim, per pi-token-trimmer) ──
 export type AgentScope = "user" | "project" | "both";
@@ -411,7 +412,7 @@ async function resolveSubagentModel(
 ): Promise<{ model?: string; error?: string }> {
 	const query = override.trim();
 	if (!query) return {};
-	const invocation = getPiInvocation(["--list-models", query]);
+	const invocation = getPiInvocation(["--list-models", "--", query]);
 	let stdout = "";
 	try {
 		stdout = await new Promise<string>((resolve, reject) => {
@@ -783,7 +784,7 @@ export async function runSingleAgentBackground(
 	const groupNames = sessionGroups(sessionId);
 	const group = groupNames[0]!;
 	const workDir = defaultCwd;
-	const taskPreview = task.length > 120 ? `${task.slice(0, 120)}...` : task;
+	const taskPreview = stripTerminalEscapes(task.length > 120 ? `${task.slice(0, 120)}...` : task);
 	const modelForLabel = (effectiveModel || "").slice(0, 60).replace(/;/g, ",");
 	const thinkingForLabel = (effectiveThinking || "").replace(/;/g, ",");
 	// Shared dispatch (C3): subagent path crosses the same dispatchTask
@@ -939,10 +940,14 @@ export function registerSubagent(pi: any) {
 			// (an LLM must not silently opt out of the repo-content confirm).
 			// Also covers inline shadowing a project name — the caller's
 			// confirmProjectAgents consent for project content still applies.
-			if ((agentScope === "project" || agentScope === "both") && ctx.hasUI && !ctx.isProjectTrusted()) {
+			// M4: fail closed headless like the inline path below — an
+			// unapproved repo-controlled agent must never dispatch without
+			// confirmation, interactive or otherwise.
+			if ((agentScope === "project" || agentScope === "both") && !ctx.isProjectTrusted()) {
 				const agent = agents.find((a) => a.name === params.agent);
 				const isProject = agent?.source === "project" || (agent as unknown as Record<string, unknown> | undefined)?.__shadowedProject !== undefined;
 				if (isProject) {
+					if (!ctx.hasUI) return { content: [{ type: "text", text: "Project-local agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
 					const dir = discovery.projectAgentsDir ?? "(unknown)";
 					const ok = await ctx.ui.confirm("Run project-local agents?", `Agents: ${params.agent}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`);
 					if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };

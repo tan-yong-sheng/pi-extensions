@@ -25,13 +25,15 @@ import {
 	formatSubagentResultBlock,
 } from "./subagent-output.ts";
 import { LOG_LINES } from "./pueue-process.ts";
+import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
 export type NotificationKind =
 	| "followUp"
 	| "immediate"
 	| "manualStop"
 	| "superseded"
-	| "vanished";
+	| "vanished"
+	| "untrusted";
 
 export type NotificationData = {
 	/** Task id as rendered into `<task-id>` (stringified before escaping). */
@@ -52,7 +54,10 @@ export type NotificationData = {
 	subagentAgent?: string;
 };
 
-// Same escaping contract as index.ts / chain-graph.ts: five-entity replace.
+// Same escaping contract as chain-graph.ts: five-entity replace.
+// M1: callers pass task-derived strings through stripTerminalEscapes
+// FIRST (terminal-escapes.ts) — escapeXml leaves ESC/C0/C1/OSC/CSI
+// intact, and bodies reach a display:true sink plus the /tasks overlay.
 function escapeXml(value: unknown): string {
 	return String(value)
 		.replaceAll("&", "&amp;")
@@ -87,6 +92,11 @@ function notificationOpen(): string[] {
 }
 
 function followUpLines(data: NotificationData): string[] {
+	// M1: strip terminal escapes before XML-escaping — command,
+	// completionInstruction, and the output blocks below can all carry
+	// task-derived bytes (graph lines arrive pre-stripped via
+	// renderTaskBlock in chain-graph.ts).
+	const strip = stripTerminalEscapes;
 	// Shell/subagent gate (was inline at index.ts sendFollowUpBody): shell
 	// tasks get the bounded tail preview, subagent tasks the shaped result
 	// block — never both, never raw JSON.
@@ -103,8 +113,8 @@ function followUpLines(data: NotificationData): string[] {
 		...(data.result ? [`  <result>${escapeXml(data.result)}</result>`] : []),
 		...(data.exitCode === undefined ? [] : [`  <exit-code>${data.exitCode}</exit-code>`]),
 		...(data.age ? [`  <age>${escapeXml(data.age)}</age>`] : []),
-		`  <command>${escapeXml(data.command)}</command>`,
-		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(data.completionInstruction)}</completion-instruction>`] : []),
+		`  <command>${escapeXml(strip(String(data.command ?? "")))}</command>`,
+		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(strip(data.completionInstruction))}</completion-instruction>`] : []),
 		...(data.graphLines ?? []),
 		...recentOutput,
 		...formatSubagentResultBlock(subagentResult, escapeXml),
@@ -115,7 +125,11 @@ function followUpLines(data: NotificationData): string[] {
 }
 
 function immediateLines(data: NotificationData): string[] {
+	// M1: same strip-first order as followUpLines.
+	const strip = stripTerminalEscapes;
 	// Notify-mode body: metadata only — no graph, no output blocks.
+	// M3: the forged-note path never sets completionInstruction here;
+	// the untrusted note rides the data-framed <note> below instead.
 	return [
 		...notificationOpen(),
 		`  <task-id>${escapeXml(data.id)}</task-id>`,
@@ -123,14 +137,17 @@ function immediateLines(data: NotificationData): string[] {
 		...(data.result ? [`  <result>${escapeXml(data.result)}</result>`] : []),
 		...(data.exitCode === undefined ? [] : [`  <exit-code>${data.exitCode}</exit-code>`]),
 		...(data.age ? [`  <age>${escapeXml(data.age)}</age>`] : []),
-		`  <command>${escapeXml(data.command)}</command>`,
-		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(data.completionInstruction)}</completion-instruction>`] : []),
+		`  <command>${escapeXml(strip(String(data.command ?? "")))}</command>`,
+		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(strip(data.completionInstruction))}</completion-instruction>`] : []),
+		...(data.note ? [`  <note>${escapeXml(strip(data.note))}</note>`] : []),
 		footerInstruction(data),
 		"</background-task-notification>",
 	];
 }
 
 function manualStopLines(data: NotificationData): string[] {
+	// M1: same strip-first order.
+	const strip = stripTerminalEscapes;
 	// Silenced/manual-stop body: no command, no exit-code — the note
 	// carries the inspect guidance instead of the footer instruction.
 	return [
@@ -139,19 +156,21 @@ function manualStopLines(data: NotificationData): string[] {
 		`  <status>${escapeXml(data.status)}</status>`,
 		...(data.result ? [`  <result>${escapeXml(data.result)}</result>`] : []),
 		...(typeof data.age === "string" ? [`  <age>${escapeXml(data.age)}</age>`] : []),
-		`  <note>${escapeXml(data.note)}</note>`,
+		`  <note>${escapeXml(strip(String(data.note ?? "")))}</note>`,
 		"</background-task-notification>",
 	];
 }
 
 function eventNoteLines(status: string, data: NotificationData): string[] {
+	// M1: same strip-first order.
+	const strip = stripTerminalEscapes;
 	// Superseded / vanish one-shot notes: id + status + preview + prose.
 	return [
 		...notificationOpen(),
 		`  <task-id>${escapeXml(data.id)}</task-id>`,
 		`  <status>${escapeXml(status)}</status>`,
-		`  <command>${escapeXml(data.command)}</command>`,
-		`  <note>${escapeXml(data.note)}</note>`,
+		`  <command>${escapeXml(strip(String(data.command ?? "")))}</command>`,
+		`  <note>${escapeXml(strip(String(data.note ?? "")))}</note>`,
 		"</background-task-notification>",
 	];
 }
@@ -174,6 +193,11 @@ export function formatOutput(kind: NotificationKind, data: NotificationData = {}
 			break;
 		case "vanished":
 			lines = eventNoteLines("vanished", data);
+			break;
+		case "untrusted":
+			// M3: forged-label note — same shape as immediate (metadata +
+				// data-framed <note>, never <completion-instruction>).
+			lines = immediateLines(data);
 			break;
 	}
 	return lines.join("\n");

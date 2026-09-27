@@ -32,6 +32,11 @@ import {
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
 import type { PendingEntry } from "./delivery.ts";
+import { boundedText } from "../lib/prompt-cache.ts";
+import { stripTerminalEscapes } from "./terminal-escapes.ts";
+// L1: per-link char budget for the push path — same 4000 default as the
+// input path's CHAIN_BLOCK_MAX_CHARS (chain-inputs.ts), named here so
+// this module stays cycle-free (chain-inputs imports buildGraph).
 
 export type GraphReaders = {
 	readLabel: (numericId: number) => { chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: string; isTerminalSuccess: boolean } | undefined;
@@ -50,6 +55,9 @@ export type GraphOptions = {
 export const CHAIN_GRAPH_DEFAULT_MAX_TASKS = 10;
 // See above: paired default, kept intentionally.
 export const CHAIN_GRAPH_DEFAULT_MAX_LINES = 15;
+// L1: per-link char budget for rendered <task-N> output (mirrors the
+// input path's CHAIN_BLOCK_MAX_CHARS = 4000 in chain-inputs.ts).
+export const CHAIN_GRAPH_BLOCK_MAX_CHARS = 4_000;
 
 export function graphMaxLines(raw: unknown = process.env.BG_TASKS_LOG_LINES): number {
 	const n = typeof raw === "string" ? Number(raw) : Number(raw);
@@ -127,12 +135,14 @@ export type TaskBlockFields = {
 };
 
 export function renderTaskBlock(fields: TaskBlockFields, escapeXml: (value: unknown) => string): string[] {
+	// M1: strip terminal escapes from every task-derived field before
+	// XML-escaping (blocks reach a display:true sink via formatOutput).
 	return [
 		`  <task-${fields.id}>`,
-		`    <status>${escapeXml(fields.status)}</status>`,
-		`    <command>${escapeXml(fields.command)}</command>`,
-		...(fields.output !== undefined ? [`    <output>${escapeXml(fields.output)}</output>`] : []),
-		...(fields.completionInstruction ? [`    <completion-instruction>${escapeXml(fields.completionInstruction)}</completion-instruction>`] : []),
+		`    <status>${escapeXml(stripTerminalEscapes(String(fields.status)))}</status>`,
+		`    <command>${escapeXml(stripTerminalEscapes(fields.command))}</command>`,
+		...(fields.output !== undefined ? [`    <output>${escapeXml(stripTerminalEscapes(fields.output))}</output>`] : []),
+		...(fields.completionInstruction ? [`    <completion-instruction>${escapeXml(stripTerminalEscapes(fields.completionInstruction))}</completion-instruction>`] : []),
 		...(fields.after && fields.after.length > 0 ? [`    <after>${fields.after.map((id) => `pueue:${id}`).join(",")}</after>`] : []),
 		`  </task-${fields.id}>`,
 	];
@@ -275,8 +285,10 @@ export function buildGraph(
 			status: link.status,
 			command: link.command,
 			// Presence rule preserved: render iff the raw output is truthy,
-			// with the per-link line cap applied before it crosses.
-			...(link.output ? { output: link.output.split("\n").slice(-maxLines).join("\n") } : {}),
+			// with the per-link line cap AND char cap applied before it
+			// crosses (L1: a single multi-MB line must not flood the
+			// follow-up body; same 4000 budget as the input path).
+			...(link.output ? { output: boundedText(link.output.split("\n").slice(-maxLines).join("\n"), CHAIN_GRAPH_BLOCK_MAX_CHARS, `task-${link.id} output`) } : {}),
 			...(link.instruction ? { completionInstruction: link.instruction } : {}),
 			after: link.after,
 		}, escapeXml));
