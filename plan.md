@@ -353,6 +353,16 @@
 - `bgTasksTmpDir()` (`task-state.ts`): `<tmp>/pi-bg-tasks/` holds pending blobs (`pending-<hash>.json`), settled outbox (`settled-<hash>.json`), group lock (`group-<hash>.lock/`), prompt dirs (`prompts-*/`, `prompts-bg-*/`). One owner, same pattern as the label codec — every tmp file this extension owns crosses one function instead of scattering `pi-bg-tasks-*` / `pi-subagent-*` entries across `/tmp`.
 - No migration from the old flat paths. Why: (1) blobs are delivery hints, not data — a missing blob still delivers via the 3s poll `observe`; only the wake-mode tailoring degrades, no result is lost (`pueue log` is source of truth); (2) strays are self-cleaning — `/tmp` is OS-reaped, old names are never written again; (3) migration (~30 LoC + tests for read-merge-collision handling) costs more than one-time single-user debris; (4) no cross-version contract — nothing outside this extension reads these files (`sessionId` filtering already isolates). If strays are seen in `/tmp`, they are safe to delete.
 
+## Deferred: conditional file trace (background-management only) — RESEARCHED 2026-09-27, NOT SHIPPED
+
+- **Proposal:** `BG_TASKS_LOG=/tmp/<parent>/<sub>/bg-tasks.log` opt-in file trace.
+- **Verdict:** DISAPPROVE literal. CONDITIONALLY APPROVE amended: reuse `bgTasksTmpDir()=join(tmpdir(),"pi-bg-tasks")` → `trace/` child, lazy only when requested; gate by path-aware `BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path` (`1|true` keeps stderr-only for back-compat; `BG_TASKS_TRACE=1` defaults to `join(bgTasksTmpDir(),"trace",`bg-${hash}.log`)` with same `GROUP\0PUEUE_CONFIG_PATH\0PUEUE_PROFILE` hash as pending file). Do not mint `BG_TASKS_LOG`.
+- **Scope:** `delivery.ts`/`index.ts` host wiring (`observe`/`reconcile`/`vanish`/`flushable`/`waitForId`, stall `queued>15m` line). No `subagent.ts` JSON stream/model keys. Line = `ISO session:short pueue:id state→state` + `boundedText(4k)` + `appendFileSync` per batch, ~1MB rotate keep `.1`, redact `apiKey/Authorization`, `mkdir 0700` + `lstat/uid/chmod` same as `bgTasksTmpDir()`.
+- **Retention:** ephemeral (`tmpdir` OS-reaped). Persistent opt via same var → `join(getAgentDir(),"logs","bg-tasks.log")`. No cron.
+- **Sandbox:** reuse `bgTasksTmpDir()` → no new `nono --allow`; fresh `/tmp/whatever` would need `nono run --allow`.
+- Why needed: `console.error` lost on `reload` before flush (vanish 97/98, 170→171 retention, `wait rc=124` for `--delay`). Why gated: preserves stateless/single-file invariant, no factory timer/watcher per `docs/extensions.md`.
+- Gate to ship: one concrete `tail` probe proving reload-loss → file recovers; ~40 LoC sketch above.
+
 ## Explicitly not next
 
 DAG engine, daemon-side output piping, dynamic mid-run enqueue,
@@ -444,7 +454,7 @@ Keep parked: `stash`/`enqueue --delay` (manual `pueue enqueue` suffices — live
 | 3 — SHIPPED 2026-09-26 | chain-sequence row prefix | `overlay-layout.ts:chainDepths`/`chainSiblingLast`/`chainRowPrefix`/`fitChainRow` + inspector wiring: depth from `chainAfter` walk (cycle-safe, cap 3), sibling `├─`/`└─`, first-dep status glyph (`✓`/`✗`/`●`/`◷`/`■`/`?`), fan-in `+N`, prefix never clips (command truncates first), non-chain rows unchanged. Replaces flat `· after #id` suffix. Tests: depth/fan-in/cycle. | ~150 LoC |
 | 4 — SHIPPED 2026-09-26 | `Chains` overlay section + downstream nav + WASD | `overlay-layout.ts:chainGroups`/`downstreamIds` + inspector `chainPartition`/`orderedTasks`/`stepChain`: members MOVE out (chainId/chainAfter/ancestor-root), topo depth-then-id, `chain <8hex> · N links` subheader when >1, splice-first render, `tab` cycles 3. Details `Needed by #ids` under `Waits on`. Expanded `a`/`d` chain-walk (`→` next downstream, `←` first upstream, fallback visual). `w`/`a`/`s`/`d` mirror arrows; stop `s`→`k` clean cut (confirm `k`/`y`/`x`/`esc`). Hints updated (`wasd/…`, `k stop`, `a/d walk chain`). Tests: cross-type grouping + downstream scan. `104 pass`. LIVE 2026-09-26: mixed `bash 18 → subagent 19 → bash 20 → subagent tail 21` all Success (prompt-prefix carried context); 9-task cleanup via single `clean --successful-only`. Follow-up: list hint now advertises `R bulk` on chain rows (`3920411`). | ~260 LoC |
 | 5 — SHIPPED 2026-09-26 | green re-run bulk + `b` key (no Shift) | SHIPPED (`ba953bc`, 106 pass): extend bulk to success chains + drop `R` as bulk: red root offer stays (`Restart #22 + failed downstream?`); green root gains `Re-run #18 + downstream (N links, logs overwritten)?`. `restartClosure` mode `failed` vs `all` (topo, skips, 1× createdAt unchanged); tool `bulk:true` stays failed-only, overlay `b` picks mode by offer. Keys: `r`/`R` arm same modal, modal `r`/`R`/`y` = single, `b`/`B` = bulk (`b` mnemonic bulk/below, single-key like `k/y vs x` stop modal; `R`-twice stops doing bulk but key never dead). Copy: `r/y = single · b = + downstream`. ~25 LoC: `wantBulkKey = b/B`, offer scan `hasFailedDownstream` + `hasSuccessDownstream`, modal copy. | ~25 LoC |
-| 7 — SHIPPED 2026-09-27 | delivery-sender + host gateway (reload-survival is a requirement) | SHIPPED (`93092ce` + `7804b0c` through-path, 114 pass): `delivery-sender.ts` `ReceiptLedger` (ring last 50, trace-only) + `HostGateway` (Pi adapter + test fake, no backend port) + `restartClosure` calls `supersede(session, id, "restarted")` before `resetForRestart` + flush marks queued→sent→confirmed/dropped + `bg_task list` `receipts:` line + bind/clear on session start/shutdown. Through-path: `deliverImmediate` + `sendVanishNote` share the receipt trace; `sendSupersededNote` emits one coalesced `superseded` note on restart-with-queued-note; settled flush goes through the bound gateway (`sendFollowUpBody` seam, direct-`extensionPi` fallback pre-session). **Reload rules (requirement):** file-backed truth only (`pending-<hash>.json` + `settled-<hash>.json`); receipts in-memory trace; gateway stateless; no new timers. Known gap unchanged: reload-during-`readLog`-capture keeps notify, loses output (M3/M4). Report: `.lavish/delivery-trace-20260927.html` §§1–5 + decision form. | ~210 LoC |
+| 7 — SHIPPED 2026-09-27 | delivery-sender + host gateway (reload-survival is a requirement) | SHIPPED (`93092ce` + `7804b0c` through-path + `f2b57ea` sendNotify split, 115 pass): `delivery-sender.ts` `ReceiptLedger` (ring last 50, trace-only) + `HostGateway` (Pi adapter + test fake, no backend port) + `restartClosure` calls `supersede(session, id, "restarted")` before `resetForRestart` + flush marks queued→sent→confirmed/dropped + `bg_task list` `receipts:` line + bind/clear on session start/shutdown. Through-path: `deliverImmediate` + `sendVanishNote` share the receipt trace; `sendSupersededNote` emits one coalesced `superseded` note on restart-with-queued-note; settled flush goes through the bound gateway (`sendFollowUpBody` seam, direct-`extensionPi` fallback pre-session). §2b implemented: `HostGateway.sendNotify` (no turn) + single `wakeFor(kind)` — `followUp` turns, `immediate`/`vanish`/manual-stop do not; 4 call sites deleted inline `triggerTurn` logic. **Reload rules (requirement):** file-backed truth only (`pending-<hash>.json` + `settled-<hash>.json`); receipts in-memory trace; gateway stateless; no new timers. Known gap unchanged: reload-during-`readLog`-capture keeps notify, loses output (M3/M4). Report: `.lavish/delivery-trace-20260927.html` §§1–5 + decision form. | ~210 LoC |
 | 6 — SHIPPED 2026-09-27 | pre-start log short-circuit + honest pending copy | SHIPPED (`470153e`, 108 pass): skip `pueue log` for queued/stashed/paused Details (`preStartReason` in `loadLogForSelected` + `refresh` + `toggleDetails`, `pendingReason` copy); render `(pending — not started yet)` with reason (waiting for slot / delay-enqueue / paused) instead of ambiguous `No output yet`. `done` empty keeps `No output yet`; `running` empty keeps poll. Inspector-only, no daemon/Delivery change. | ~40 LoC |
 | park — gate on `stashed` (Running cannot be retro-stashed) | `edit` #18 `pueue edit` / `switch` #19 `pueue switch` | High→Low / Med→Low at `PARALLEL=16` — `edit: Only stashed or queued` + `$EDITOR` temp-file only, no `--command` (`edit --help`, live `You can only edit a queued/stashed task` for `Running`/`Paused`); `switch: Only works on queued and stashed` (`switch --help`); `pueue stash <Running>` → `The command failed for tasks: 18` (live `edit-probe`). `Queued` only when `running>=16` or `chain:after:`/`delay` gate (window ~`POLL_MS 3s`); no `bg_task --stashed` today (`add --stashed` not exposed). `remove+add` preserves `chainId`/`chain:after` stateless already, `Running` fix is `kill`/`restart -i`. **Gate: ship `add --stashed`/`enqueue` first** or prove `Queued` backlog >2 at 16. | ~10 LoC each |
 | park | `env` #20, `send` stall-probe #15 | `env` pairs with `varlock` but `command` already carries env at `add`; `send` needs `prove \n noop` research (non-interactive `bash` noop, `log` before/after delta). | — |
@@ -702,6 +712,69 @@ export type InlineAgent = Static<typeof InlineAgent>;
   opt-in `worktreeAgents`, rescue never loses work); Orca worktree-native
   (`worktree ps/create/current/set/rm`, persistent per-feature workspaces,
   background create, per-task branch).
+
+## Decided: `bg_task action=status` log tail — Option A (logLines param) — RESEARCHED 2026-09-27, NOT SHIPPED
+
+- **Decision: APPROVE Option A, DEFER Option B.** Default `15` unchanged, `logLines="all"|n` bounded `~50KB` via existing cap. B (`status` state-only + `logs` + `fullOutputPath`) stays deferred — cleaner but breaking; re-enter as additive if A proves insufficient.
+- Gate to ship: `status id=pueue:N logLines=all` returns `>15` bounded + truncation note, live probe on `>15`-line task.
+
+Researched 2026-09-27 against two reference implementations:
+
+**pi-background-tasks (ismailsaleekh):** Separates status from logs entirely.
+- `bg_status` → state only (`taskId` param, no log content). Returns
+  `running/completed/failed/killed` with metadata, delivery flags, telemetry.
+- `bg_logs` → bounded log read (`taskId` + optional `maxBytes`, capped at
+  50 KiB model-visible). On truncation, includes the full on-disk output path.
+- Slash command: `/logs [maxBytes]` for the same.
+
+**claude-code + pueue integration (terrylica/cc-skills):**
+- `pueue log "$TASK_ID"` → tail (default lines).
+- `pueue log "$TASK_ID" --full` → complete log on demand.
+- No tool-level parameter; the agent decides which to call.
+
+**Current bg_task:** `status` mixes state + a 15-line tail (from
+`BG_TASKS_LOG_LINES`, default 15). No way to request more.
+
+Two design paths:
+
+### Option A — add `logLines` param (minimal change)
+
+```ts
+logLines: Type.Optional(Type.Union({
+  all: Type.Literal("all"),
+  n: Type.Integer({ minimum: 1 }),
+}, { description: "Lines to include in status output. Default: 15. Use 'all' for the full log (bounded to ~50KB)." }))
+```
+
+`status` stays as-is but with more output when requested. Same "mixed"
+design, just configurable.
+
+### Option B — split into `status` (state) + `logs` (bounded output), mirroring pi-background-tasks
+
+```ts
+// status: state only, no log content
+action="status" id=pueue:4  →  { state, result, exitCode, age }
+// logs: bounded read with full output path on truncation
+action="logs" id=pueue:4     →  bounded text + { fullOutputPath, truncation } details
+action="logs" id=pueue:4 logLines="all"  →  full log, bounded by existing cap
+```
+
+Cleaner separation, but a breaking change to the current `status` contract
+(the tail disappears from status unless you keep it as a convenience).
+
+### Verdict: Option A
+
+The current `status` tail is already useful (agent sees recent output without
+a second call). Adding `logLines` lets it scale when needed. Option B is
+cleaner architecturally but changes existing behavior. If built, keep the
+default at 15 so nothing breaks, and document that `logLines="all"` is for
+explicit diagnostic use.
+
+### Why A over B now
+
+- Non-breaking. `index.ts:1533` `["log","--json","--lines",LOG_LINES]` default 15 (`pueue-process.ts:19` `BG_TASKS_LOG_LINES`). A keeps default 15, adds `Type.Optional(logLines: "all"|1..)` → plug `n` into `--lines` or omit for `--full`, still `boundedText` → `BG_TASKS_MAX_OUTPUT_CHARS=100k`. ~10 LoC, no new action/state/timers — keeps stateless single-file invariant (`docs/extensions.md: session_start is lifetime`). B removes tail from `status` (breaks `state+tail` contract `index.ts:1548` `--- tail (15 lines) ---`) or needs compat shim + new `logs` action + `fullOutputPath` resolution (pueue log path not stable API).
+- ROI. 80% of `status` is `fail→tail→restart`; `all` is rare deep diagnose. Chain graph already separate cap `15/link` `chain-graph.ts:51`/`graphMaxLines` + `10` blocks `graphMaxTasks` — B's separation doesn't help tail.
+- Reversible. B can be added additively on top of A later (`logLines` moves to `logs` param); choosing A now doesn't foreclose B. Choosing B now forecloses incremental path.
 
 ## Lavish report drift (SUPERSEDED 2026-09-27 — kept as drift log + grill Q&A only)
 
