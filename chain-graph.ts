@@ -124,8 +124,11 @@ function linkFromPending(pending: PendingEntry, chainAfter?: number[], instructi
 // render through it, so tag drift becomes impossible. Output arrives
 // pre-shaped (callers own slicing/bounding); an `output` field that is
 // present — even empty — renders the tag, undefined omits it.
+// The id is numeric-only (OCR review): ids come from daemon task ids /
+// chain lists, never from free text, so a non-numeric id is a bug —
+// fail the block rather than interpolate it into the tag name.
 export type TaskBlockFields = {
-	id: number | string;
+	id: number;
 	status: string;
 	command: string;
 	/** Pre-shaped output; undefined omits the tag entirely. */

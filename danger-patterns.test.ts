@@ -39,3 +39,12 @@ describe("m2 quote-concatenation + coverage", () => {
 		expect(isDangerousCommand(command)).toBe(false);
 	});
 });
+
+describe("ocr escape-normalization", () => {
+	test.each(["set's'id sleep 5", 'tm"ux" new-session -d sleep 5', "os.set's'id("])(
+		"rejects quote-split orphan escape: %s",
+		(command) => {
+			expect(isDangerousCommand(command)).toBe(true);
+		},
+	);
+});

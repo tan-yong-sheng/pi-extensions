@@ -75,8 +75,10 @@ export function normalizeShellQuoting(command: string): string {
     .replace(/"([^"]*)"/g, "$1");
 }
 
-/** True if the command contains a destructive or orphan-escape pattern. */
+/** True if the command contains a destructive or orphan-escape pattern.
+ * M2: quote normalization applies to BOTH lists — set's'id / tm'ux
+ * new-session is the same concatenation bypass as r''m (OCR review). */
 export function isDangerousCommand(command: string): boolean {
   const normalized = normalizeShellQuoting(command);
-  return DANGER.some((pattern) => pattern.test(command) || pattern.test(normalized)) || ESCAPE.some((pattern) => pattern.test(command));
+  return DANGER.some((pattern) => pattern.test(command) || pattern.test(normalized)) || ESCAPE.some((pattern) => pattern.test(command) || pattern.test(normalized));
 }

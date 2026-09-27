@@ -307,6 +307,12 @@ export class Delivery {
 	// id is legitimate — the blob was removed by confirmVanish, so the
 	// first-sight blob gate must exempt it.
 	private readonly vanishConfirmed = new Set<string>();
+	// OCR review: terminal states already routed through classify in a
+	// notifying pass. A terminal retry (no send ever succeeded) follows
+	// the same routing instead of re-entering the first-sight blob gate —
+	// the record-only reconcile pass also marks `observed` terminal but
+	// never classifies, so it must not confer trust.
+	private readonly classifiedTerminal = new Set<string>();
 	// U5-removed: hold-claim registry deleted with the park. claimedAt blobs
 	// from before the change degrade to inert extra keys (never read).
 	private readonly settled = new Map<string, SettledEntry>();
@@ -459,7 +465,35 @@ export class Delivery {
 		if (previous !== undefined && !isActiveState(previous)) {
 			// Previous was already terminal: retry only if no send ever
 			// succeeded (pre-reload history is pre-marked delivered).
-			if (!this.isDelivered(sessionId, task.id)) this.classify(task, sessionId, live, result, false);
+			// OCR review: the record-only reconcile pass (`notify: false`)
+			// pre-marks observed edges terminal, so a terminal retry must
+			// re-check the blob gate — EXCEPT when the previous terminal
+			// was itself classified before (a real notifying pass saw
+			// it: waiter-wins retry). Track that in classifiedTerminal.
+			// NOTE (OCR high, rejected as stated): passing
+			// `previous === undefined` as firstSight on the terminal-retry
+			// path would be WRONG — the record-only reconcile pass sets
+			// `observed` terminal without classifying, so a forged task
+			// seen only by reconcile would arrive with previous !== undefined
+			// and skip the gate. The classifiedTerminal set above is the
+			// correct discriminator: only a terminal state routed through
+			// classify in a notifying pass confers trust.
+			// only a task whose terminal state was never classified
+			// re-enters the first-sight gate (forged -> untrusted). — pass firstSight=false ONLY when a
+			// notifying pass actually saw the task before (i.e. the
+			// retry follows a real active edge, not a reconcile mark).
+			// The record-only pass sets `observed` but never delivers,
+			// so gate on whether delivery truth could have been
+			// established: blob present or vanish-confirmed. A task whose
+			// only history is a reconcile mark re-enters the first-sight
+			// gate (forged → untrusted).
+			if (!this.isDelivered(sessionId, task.id)) {
+				const key2 = finishedKey(sessionId, task.id);
+				const watched = this.hasDispatchBlob(sessionId, task.id)
+					|| this.vanishConfirmed.has(key2)
+					|| this.classifiedTerminal.has(key2);
+				this.classify(task, sessionId, live, result, !watched);
+			}
 			return;
 		}
 		// Previous undefined (first sight) or active → active→terminal edge.
@@ -574,6 +608,7 @@ export class Delivery {
 				// Full fix needs per-session daemon isolation.
 				if (!firstSight || this.hasDispatchBlob(sessionId, task.id) || this.vanishConfirmed.has(finishedKey(sessionId, task.id))) {
 					result.followUp.push({ task, sessionId, live });
+					this.classifiedTerminal.add(finishedKey(sessionId, task.id));
 				} else {
 					result.untrusted.push({ task, sessionId });
 				}

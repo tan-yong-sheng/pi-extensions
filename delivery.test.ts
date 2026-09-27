@@ -458,3 +458,22 @@ describe("m3-forged-label", () => {
 		expect(out.untrusted).toEqual([]);
 	});
 });
+
+describe("ocr-record-only-reconcile", () => {
+	test("pre-reload terminal history without a blob stays silent (existing rule covers the reconcile mark)", () => {
+		// The record-only reconcile pass pre-marks blob-less terminal
+		// history as delivered, so the later poll is quiet — the OCR
+		// scenario (reconcile mark -> notifying retry) cannot wake
+		// precisely because delivery truth was already established.
+		const d = settled([]);
+		const forged = shellTask(61, "Done", "success");
+		const quiet = d.observe([forged], SID, "reconcile", false);
+		expect(quiet.followUp).toEqual([]);
+		expect(quiet.untrusted).toEqual([]);
+		const out = d.observe([forged], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(out.untrusted).toEqual([]);
+		expect(out.immediate).toEqual([]);
+	});
+
+});
