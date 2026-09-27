@@ -50,11 +50,13 @@ export function bgTasksTmpDir(): string {
 		try {
 			return lstatSync(dir);
 		} catch {
-			// Raced deletion between mkdir and lstat: let callers fail on write.
-			return undefined;
+			// Raced deletion between mkdir and lstat: fail closed —
+			// returning the unverified path would let another process
+			// recreate/replace it before our write, bypassing the
+			// symlink/ownership checks below (OCR security).
+			throw new Error(`unable to verify bg-tasks temp directory: ${dir}`);
 		}
 	})();
-	if (stat === undefined) return dir;
 	if (!stat.isDirectory()) throw new Error(`unsafe bg-tasks temp directory (not a directory): ${dir}`);
 	const uid = process.getuid?.();
 	if (typeof uid === "number" && stat.uid !== uid) {

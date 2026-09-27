@@ -304,6 +304,10 @@ export async function restartLinks(
 		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
 		const restart = await deps.pueueRestart(["restart", "-i", String(id)], signal);
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
+		// Delay must be read BEFORE resetForRestart removes the blob —
+		// after the reset blobDelay(id) is always undefined and the
+		// re-run would lose --delay (and spawn a hanging waiter).
+		const delayPreReset = deps.blobDelay(id);
 		// Supersede-instead-of-drop (plan row 7): a queued-but-unflushed
 		// note for this id becomes one coalesced note on the new run.
 		// File-backed truth still moves via resetForRestart; receipts
@@ -314,13 +318,11 @@ export async function restartLinks(
 			deps.sendSupersededNote(sessionId, id, "superseded by restart", String(found.command || ""));
 		}
 		const meta = taskMetadata(found);
-		// Preserve the delay marker across the reset (OCR medium):
-		// resetForRestart removes the blob, so read the delay BEFORE
-		// it and re-stamp it on the fresh blob. A delayed re-run sits
-		// Stashed — `pueue wait -q` blocks forever on it (rc=124) — so
-		// skip the waiter and let the poll/settle flush deliver, same
-		// as the dispatch path.
-		const delay = deps.blobDelay(id);
+		// delayPreReset (read before the reset above): re-stamp it on
+		// the fresh blob. A delayed re-run sits Stashed — `pueue wait
+		// -q` blocks forever on it (rc=124) — so skip the waiter and
+		// let the poll/settle flush deliver, same as the dispatch path.
+		const delay = delayPreReset;
 		deps.noteDispatch(sessionId, id, {
 			group: found.group || groupName,
 			onCompletion: meta.onCompletion,

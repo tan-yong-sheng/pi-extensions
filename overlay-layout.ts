@@ -20,6 +20,10 @@ export function chainDepths(nodes: ChainNodeInput[], maxDepth = 3): Map<number, 
 		let max = 0;
 		for (const dep of deps) {
 			max = Math.max(max, byId.has(dep) ? visit(dep, stack) : 0);
+			// Cap the walk itself, not just the return value (OCR
+			// medium): max only grows, so breaking at cap is exact
+			// and bounds recursion on pathological chains.
+			if (max >= maxDepth) break;
 		}
 		stack.delete(id);
 		const depth = Math.min(max + 1, maxDepth);

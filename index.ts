@@ -585,6 +585,9 @@ function sendVanishNote(pending: { id: number; command?: string; onCompletion?: 
 	footerDebug(`vanish noting pueue:${pending.id}`);
 	try {
 		const rid = sender.send("vanish", sessionId, pending.id, `<background-task-notification>\n  <task-id>${escapeXml(displayId(pending.id))}</task-id>\n  <status>vanished</status>\n  <command>${escapeXml(preview)}</command>\n  <note>${escapeXml(`Task vanished from the pueue daemon before delivery (cleaned, removed, or group reset; wake mode was ${mode}). No result exists to report. Re-run it if the result matters. Do not auto-restart unless asked.`)}</note>\n</background-task-notification>`, { task: { id: displayId(pending.id), command: preview } });
+		// Unbound sender (pre-session_start edge): blob stays, next pass
+		// retries — never confirm a vanish that was never sent (OCR high).
+		if (rid === undefined) return;
 		host.confirmVanish(sessionId, pending.id);
 		sender.confirm(rid);
 	} catch (error) {
@@ -1010,6 +1013,10 @@ function configureCompletionNotifier(): void {
 			const wantsTurn = !silenced && meta.onCompletion === "follow-up";
 			const kind = wantsTurn ? ("followUp" as const) : ("immediate" as const);
 			const rid = sender.send(kind, sessionId, task.id, bodyText, normalized);
+			// Unbound sender (pre-session_start edge) marks the receipt
+			// dropped and returns undefined — never confirm delivery
+			// truth on an unsent note, or the retry is lost (OCR high).
+			if (rid === undefined) throw new Error("extension host unavailable");
 			if (kind === "immediate") {
 				host.confirmImmediate(sessionId, task.id);
 				sender.confirm(rid);
@@ -1063,11 +1070,12 @@ async function handleAction(
 			groupRun: (group, operation, sig) => ensureGroupAndRun(group, operation, sig),
 			listSessionTasks: (sid, groups, sig) => sessionTasks(sid, groups, sig),
 			findDuplicate: (text) => executionPolicy.findBackground(text),
-			syncPolicy: (tasks) => syncBackgroundPolicy(tasks.map((t) => ({
-				id: t.id,
-				command: t.command,
-				original_command: (t as { original_command?: unknown }).original_command,
-			} as PueueTask))),
+			// Pass daemon tasks through intact (OCR high): projecting to
+			// {id, command} strips `status`, so syncBackgroundPolicy's
+			// isActiveTask filter drops every live task and the duplicate
+			// cache clears on every dispatch. syncBackgroundPolicy reads
+			// status + original_command itself — give it the full task.
+			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
 			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
 			noteDispatched: () => { lastDispatchAt = Date.now(); },
 			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),

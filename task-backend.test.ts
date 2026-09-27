@@ -256,3 +256,26 @@ describe("restartLinks delay preservation", () => {
 		expect(spawned).toEqual([1]);
 	});
 });
+
+describe("restartLinks delay ordering", () => {
+	test("delay is read BEFORE reset removes the blob (OCR high)", async () => {
+		const order: string[] = [];
+		const deps = {
+			pueueRestart: async () => ({ code: 0, stdout: "", stderr: "" }),
+			blobDelay: (id: number) => { order.push(`read:${id}`); return "10 seconds"; },
+			resetForRestart: () => { order.push("reset"); },
+			noteDispatch: (_sid: string | undefined, id: number, entry: { delay?: string }) => {
+				order.push(`dispatch:${id}:${entry.delay ?? "-"}`);
+			},
+			stampCreatedAt: () => {},
+			spawnWaiter: () => {},
+			supersede: () => 0,
+			sendSupersededNote: () => {},
+		};
+		const tasks = [task(1, done("Failed"))];
+		const out = await restartLinks(tasks, "s", "g", 1, undefined, "failed", deps as never);
+		expect(out).toEqual([1]);
+		// Read precedes reset; dispatch carries the delay; no waiter.
+		expect(order).toEqual(["read:1", "reset", "dispatch:1:10 seconds"]);
+	});
+});
