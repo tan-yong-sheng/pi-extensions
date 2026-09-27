@@ -144,7 +144,7 @@
    graph — one element per task, relationships as `<after>` edges — so
    history arrives push-style with the wake, zero extra tool calls.
    - Payload (inside existing `<background-task-notification>` wrapper,
-     after tail's own fields, before `<instruction>`):
+     after tail's own fields, before `<directive>`):
      ```xml
      <task-100>
        <status>success</status>
@@ -917,3 +917,8 @@ record). Supersedes the "C5 notification-renderer" deferral above.
   bg_task action=status (last 15 lines)".
 - **Tests:** `notification-format.test.ts` table (5 kinds × optional
   presence, byte-pinned bodies) + full suite: `bun test` 170/170.
+- **Rename:** the static guidance tag `<instruction>` → `<directive>`
+  (extension-authored protocol vs the user-authored
+  `<completion-instruction>`, which stays — 1:1 with the
+  completionInstruction param). Zero test assertions on the old tag;
+  payload-contract row above updated.

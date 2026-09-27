@@ -74,7 +74,7 @@ function footerInstruction(data: NotificationData): string {
 	const guidance = data.subagentAgent
 		? `Use bg_task action=status id=${escapeXml(data.id)} to check its state.`
 		: `Use bg_task action=status id=${escapeXml(data.id)} to see its last ${LOG_LINES} log lines.`;
-	return `  <instruction>${guidance}</instruction>`;
+	return `  <directive>${guidance}</directive>`;
 }
 
 /** Inspect clause inside the manual-stop note (kept beside its wording). */
@@ -108,7 +108,7 @@ function followUpLines(data: NotificationData): string[] {
 		...(data.graphLines ?? []),
 		...recentOutput,
 		...formatSubagentResultBlock(subagentResult, escapeXml),
-		...(subagentResult ? [`  <instruction>${REVIEW_SUBAGENT_DIRECTIVE}</instruction>`] : []),
+		...(subagentResult ? [`  <directive>${REVIEW_SUBAGENT_DIRECTIVE}</directive>`] : []),
 		footerInstruction(data),
 		"</background-task-notification>",
 	];
