@@ -737,19 +737,19 @@ export async function runSingleAgentBackground(
 	// the light plan here via the shared module — no index.ts import.
 	// Pre-plan with a throwaway group/workdir: label-affecting fields only
 	// (after/chain/tail) are read from this; addArgs are rebuilt at dispatch.
-	// mintChainId is idempotent-safe here: the pre-plan mint is DISCARDED
-	// (only afterList/isTail are read); dispatchTask mints the real chain
-	// id. A `chain:"new"` successor therefore mints twice and uses the
-	// second — harmless (ids are unique), and it keeps this path free of
-	// label-grammar duplication. Only `chain:"new"` mints; explicit ids
-	// and tail flags pass through unchanged.
+	// mintChainId runs twice for `chain:"new"` (here + dispatchTask) —
+	// harmless (ids are unique), and it keeps this path free of
+	// label-grammar duplication. The pre-plan id is kept for ancestry
+	// collection (OCR high): the pseudo-tail label carries `;chainid:`
+	// so the walk sees the same chain identity the dispatch will mint
+	// separately; the walk keys off afterList either way.
 	const prePlan = planDispatch(
 		{ sessionId: ctx.sessionManager.getSessionId(), onCompletion: options?.onCompletion ?? "follow-up", after: options?.after, chain: options?.chain, tail: options?.tail },
 		{ command: "", groupName: "", workingDirectory: "" },
 	);
 	const afterList = prePlan.afterList;
-	const chainId = options?.chain === "new" ? undefined : prePlan.chainId;
-	const isTail = options?.tail === true && chainId !== undefined;
+	const chainId = prePlan.chainId;
+	const isTail = prePlan.isTail;
 	let chainInputBlocks: string[] = [];
 	try {
 		// Static backend: daemon reads + stamped blobs without the host.

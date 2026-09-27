@@ -871,6 +871,7 @@ async function restartClosure(
 	const { runPueue: pueueRestart } = await import("./pueue-process.ts");
 	return restartLinks(tasks, sessionId, groupName, rootId, signal, mode, {
 		pueueRestart: (args, sig) => pueueRestart(args, sig),
+		blobDelay: (id) => deliveryHost().blob(id)?.delay,
 		resetForRestart: (sid, id) => deliveryHost().resetForRestart(sid, id),
 		noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
 		stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },

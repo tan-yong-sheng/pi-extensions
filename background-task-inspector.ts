@@ -176,7 +176,7 @@ export class TaskInspector implements Component {
 	/** Run an op under the busy guard with the shared settle/reset tail:
 	 * stopFollow + collapse + clear selection state + refresh, error
 	 * into the overlay error line, busy reset + render always. */
-	private async runOp(op: "stop" | "restart" | null, run: () => Promise<void>, after?: () => void): Promise<void> {
+	private async runOp(op: "stop" | "restart" | null, run: () => Promise<unknown>, after?: () => void): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
 		this.busyOp = op;
@@ -571,13 +571,31 @@ export class TaskInspector implements Component {
 				if (preStart !== null) {
 					// Pre-start: skip the daemon call (no log exists) and
 					// keep the honest pending copy across poll ticks.
+					// Invalidate in-flight loads so a stale response
+					// cannot overwrite this copy (same token as
+					// loadLogInto — one guard, both paths).
+					this.logRequest++;
 					this.output = "";
 					this.pendingReason = preStart;
 				} else {
 					this.pendingReason = null;
-					this.output = await this.backend.log(current);
+					// Awaited inline (not loadLogInto): the poll tick
+					// owns the refresh cycle and must settle loading
+					// in its own finally. Same request token +
+					// selection guard.
+					const request = ++this.logRequest;
+					const taskId = current.id;
+					try {
+						const output = await this.backend.log(current);
+						if (request !== this.logRequest) continue;
+						if (!this.expanded || this.selectedTask()?.id !== taskId) continue;
+						this.output = output;
+					} catch (error) {
+						if (request !== this.logRequest) continue;
+						if (!this.expanded || this.selectedTask()?.id !== taskId) continue;
+						this.error = error instanceof Error ? error.message : String(error);
+					}
 				}
-			}
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -666,17 +684,32 @@ export class TaskInspector implements Component {
 		await this.loadLogInto(task, false);
 	}
 
+	/** Request token: guards async log results against selection moves.
+	 * Every load captures the token; only the latest load may mutate
+	 * overlay state (OCR medium — stale log overwrites new selection). */
+	private logRequest = 0;
+
 	/** Shared log-load tail: fetch via the backend, error into the
-	 * overlay line, settle loading + scroll + render identically. */
+	 * overlay line, settle loading + scroll + render identically.
+	 * Stale results (selection moved or Details collapsed mid-await)
+	 * are dropped, never written into the new selection's view. */
 	private async loadLogInto(task: PueueTask, resetScroll: boolean): Promise<void> {
+		const request = ++this.logRequest;
+		const taskId = task.id;
 		this.loading = true;
 		this.requestRender();
 		try {
-			this.output = await this.backend.log(task);
+			const output = await this.backend.log(task);
+			if (request !== this.logRequest) return;
+			if (!this.expanded || this.selectedTask()?.id !== taskId) return;
+			this.output = output;
 			this.error = undefined;
 		} catch (error) {
+			if (request !== this.logRequest) return;
+			if (!this.expanded || this.selectedTask()?.id !== taskId) return;
 			this.error = error instanceof Error ? error.message : String(error);
 		} finally {
+			if (request !== this.logRequest) return;
 			this.loading = false;
 			if (resetScroll) this.detailsScroll = 0;
 			this.requestRender();

@@ -135,6 +135,7 @@ export type PiBackendDeps = {
 			isTail?: boolean;
 			completionInstruction?: string;
 			subagentAgent?: string;
+			delay?: string;
 		},
 	) => void;
 	stampCreatedAt: (groupName: string, numericId: number) => void;
@@ -143,7 +144,7 @@ export type PiBackendDeps = {
 	sendSupersededNote: (sessionId: string, numericId: number, reason: string, commandPreview: string) => void;
 	markFinishedSeen: (sessionId: string | undefined, numericId: number) => void;
 	refreshFooter: () => void;
-	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: CompletionMode } | undefined;
+	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
 	escapeXml: (value: unknown) => string;
 };
 
@@ -188,6 +189,7 @@ export class PiTaskBackend implements TaskBackend {
 		if (current.state !== "done") return;
 		await restartLinks([task], this.deps.sessionId, task.group || this.deps.groupName, task.id, undefined, "all", {
 			resetForRestart: (sid, id) => this.deps.resetForRestart(sid, id),
+			blobDelay: (id) => this.deps.blob(id)?.delay,
 			noteDispatch: (sid, id, entry) => this.deps.noteDispatch(sid, id, entry),
 			stampCreatedAt: (group, id) => this.deps.stampCreatedAt(group, id),
 			spawnWaiter: (sid, id) => this.deps.spawnWaiter(sid, id),
@@ -239,6 +241,7 @@ export class PiTaskBackend implements TaskBackend {
 	private async restartClosure(live: PueueTask[], rootId: number, mode: BulkRestartMode): Promise<number[]> {
 		return restartLinks(live, this.deps.sessionId, this.deps.groupName, rootId, undefined, mode, {
 			resetForRestart: (sid, id) => this.deps.resetForRestart(sid, id),
+			blobDelay: (id) => this.deps.blob(id)?.delay,
 			noteDispatch: (sid, id, entry) => this.deps.noteDispatch(sid, id, entry),
 			stampCreatedAt: (group, id) => this.deps.stampCreatedAt(group, id),
 			spawnWaiter: (sid, id) => this.deps.spawnWaiter(sid, id),
@@ -262,6 +265,7 @@ export class PiTaskBackend implements TaskBackend {
  * re-derives the remainder. */
 export type RestartLinkDeps = {
 	pueueRestart: (args: string[], signal?: AbortSignal) => Promise<CliResult>;
+	blobDelay: (numericId: number) => string | undefined;
 	resetForRestart: (sessionId: string, numericId: number) => void;
 	noteDispatch: (
 		sessionId: string | undefined,
@@ -276,6 +280,7 @@ export type RestartLinkDeps = {
 			isTail?: boolean;
 			completionInstruction?: string;
 			subagentAgent?: string;
+			delay?: string;
 		},
 	) => void;
 	stampCreatedAt: (groupName: string, numericId: number) => void;
@@ -330,6 +335,13 @@ export async function restartLinks(
 			deps.sendSupersededNote(sessionId, id, "superseded by restart", String(found.command || ""));
 		}
 		const meta = taskMetadata(found);
+		// Preserve the delay marker across the reset (OCR medium):
+		// resetForRestart removes the blob, so read the delay BEFORE
+		// it and re-stamp it on the fresh blob. A delayed re-run sits
+		// Stashed — `pueue wait -q` blocks forever on it (rc=124) — so
+		// skip the waiter and let the poll/settle flush deliver, same
+		// as the dispatch path.
+		const delay = deps.blobDelay(id);
 		deps.noteDispatch(sessionId, id, {
 			group: found.group || groupName,
 			onCompletion: meta.onCompletion,
@@ -340,9 +352,10 @@ export async function restartLinks(
 			isTail: meta.isTail,
 			completionInstruction: meta.completionInstruction,
 			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
+			...(delay !== undefined ? { delay } : {}),
 		});
 		deps.stampCreatedAt(found.group || groupName, id);
-		deps.spawnWaiter(sessionId, id);
+		if (delay === undefined) deps.spawnWaiter(sessionId, id);
 		restarted.push(id);
 	}
 	return restarted;

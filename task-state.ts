@@ -39,9 +39,12 @@ export function bgTasksTmpDir(): string {
 	const dir = join(tmpdir(), "pi-bg-tasks");
 	try {
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
-	} catch {
-		// Best-effort creation (read-only tmp, etc.): callers fail on write.
-		return dir;
+	} catch (error) {
+		// Tolerate only the benign mkdir-vs-mkdir race (EEXIST): the
+		// lstat/ownership checks below still run. Any other failure
+		// (read-only tmp, permission) throws instead of returning an
+		// unverified path for sensitive writes (OCR security).
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 	}
 	const stat = (() => {
 		try {

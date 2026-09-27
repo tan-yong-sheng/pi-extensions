@@ -61,6 +61,7 @@ describe("restartLinks", () => {
 					restarted.push(Number(args[args.length - 1]));
 					return { code: 0, stdout: "", stderr: "" };
 				},
+				blobDelay: () => undefined,
 				resetForRestart: () => { calls.push("reset"); },
 				noteDispatch: (_sid: string | undefined, id: number) => { dispatched.push(id); calls.push("dispatch"); },
 				stampCreatedAt: () => { calls.push("stamp"); },
@@ -214,5 +215,44 @@ describe("PiTaskBackend paused/pre-start", () => {
 		const started = { id: 2, status: { Paused: { start: "2026-09-27T00:00:00Z" } } } as never;
 		expect(taskTiming(neverStarted).startedAt).toBeUndefined();
 		expect(taskTiming(started).startedAt).toBe("2026-09-27T00:00:00Z");
+	});
+});
+
+describe("restartLinks delay preservation", () => {
+	function delayDeps(delay: string | undefined) {
+		const spawned: number[] = [];
+		const noted: Array<{ id: number; delay?: string }> = [];
+		return {
+			spawned, noted,
+			deps: {
+				pueueRestart: async () => ({ code: 0, stdout: "", stderr: "" }),
+				blobDelay: () => delay,
+				resetForRestart: () => {},
+				noteDispatch: (_sid: string | undefined, id: number, entry: { delay?: string }) => {
+					noted.push({ id, delay: entry.delay });
+				},
+				stampCreatedAt: () => {},
+				spawnWaiter: (_sid: string | undefined, id: number) => { spawned.push(id); },
+				supersede: () => 0,
+				sendSupersededNote: () => {},
+			},
+		};
+	}
+
+	test("delayed re-run re-stamps delay and skips the waiter (Stashed rc=124)", async () => {
+		const { spawned, noted, deps: d } = delayDeps("10 seconds");
+		const tasks = [task(1, done("Failed"))];
+		const out = await restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never);
+		expect(out).toEqual([1]);
+		expect(noted).toEqual([{ id: 1, delay: "10 seconds" }]);
+		expect(spawned).toEqual([]);
+	});
+
+	test("non-delayed re-run spawns the waiter", async () => {
+		const { spawned, noted, deps: d } = delayDeps(undefined);
+		const tasks = [task(1, done("Failed"))];
+		await restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never);
+		expect(noted).toEqual([{ id: 1, delay: undefined }]);
+		expect(spawned).toEqual([1]);
 	});
 });
