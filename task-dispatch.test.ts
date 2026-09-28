@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, resolveWorktreePathSelector, type DispatchRunners } from "./task-dispatch.ts";
 
 const SID = "test-session";
 
@@ -93,6 +93,12 @@ describe("planDispatch", () => {
 		expect(plan.label).toContain("task:look around");
 	});
 
+	test("omitted worktree keeps session cwd, no error", () => {
+		const plan = planDispatch(label, { command: "echo hi", groupName: "g", workingDirectory: "/sess" });
+		expect(plan.worktreeError).toBeUndefined();
+		expect(plan.addArgs).toContain("/sess");
+	});
+
 	test("priority + delay shape add args and plan", () => {
 		const plan = planDispatch(
 			{ ...label, priority: 90, delay: "10 seconds" },
@@ -172,5 +178,75 @@ describe("dispatchTask", () => {
 		await expect(dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
 			duplicateReason: () => "dup",
 		})).rejects.toThrow("boom");
+	});
+});
+
+describe("resolveWorktreePathSelector (U1 Phase 1)", () => {
+	const probe = (dir: string) => {
+		if (dir === "/repo/wt") return { canonical: "/repo/wt", isDir: true, inGitRepo: true };
+		if (dir === "/repo/file.txt") return { canonical: "/repo/file.txt", isDir: false, inGitRepo: true };
+		if (dir === "/nogit/wt") return { canonical: "/nogit/wt", isDir: true, inGitRepo: false };
+		return null;
+	};
+	test("undefined/empty means session cwd (no-op)", () => {
+		expect(resolveWorktreePathSelector(undefined, probe)).toEqual({ ok: true, directory: "" });
+		expect(resolveWorktreePathSelector("   ", probe)).toEqual({ ok: true, directory: "" });
+	});
+	test("valid absolute in-repo dir resolves", () => {
+		expect(resolveWorktreePathSelector("/repo/wt", probe)).toEqual({ ok: true, directory: "/repo/wt" });
+	});
+	test("relative path rejected (Phase 1 absolute-only)", () => {
+		const r = resolveWorktreePathSelector("wt", probe);
+		expect(r.ok).toBe(false);
+	});
+	test("nonexistent path rejected loudly", () => {
+		const r = resolveWorktreePathSelector("/nope", probe);
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.error).toContain("does not exist");
+	});
+	test("file (not dir) rejected", () => {
+		const r = resolveWorktreePathSelector("/repo/file.txt", probe);
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.error).toContain("not a directory");
+	});
+	test("non-git dir rejected", () => {
+		const r = resolveWorktreePathSelector("/nogit/wt", probe);
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.error).toContain("not inside a git repository");
+	});
+	test("non-string rejected", () => {
+		expect(resolveWorktreePathSelector(42, probe).ok).toBe(false);
+	});
+});
+
+describe("dispatchTask worktree (U1)", () => {
+	test("valid worktree swaps --working-directory (stubbed probe)", () => {
+		const probe = () => ({ canonical: "/repo/wt", isDir: true, inGitRepo: true });
+		const plan = planDispatch({ ...label, worktree: "/repo/wt" }, { command: "echo hi", groupName: "g", workingDirectory: "/sess" }, "follow-up", probe);
+		expect(plan.worktreeError).toBeUndefined();
+		expect(plan.addArgs[plan.addArgs.indexOf("--working-directory") + 1]).toBe("/repo/wt");
+	});
+	test("invalid worktree surfaces worktreeError on the plan", () => {
+		const probe = () => null;
+		const plan = planDispatch({ ...label, worktree: "/nope" }, { command: "echo hi", groupName: "g", workingDirectory: "/sess" }, "follow-up", probe);
+		expect(plan.worktreeError).toContain("does not exist");
+		expect(plan.addArgs[plan.addArgs.indexOf("--working-directory") + 1]).toBe("/sess");
+	});
+	test("omitted worktree keeps session cwd end-to-end", async () => {
+		const r = runners();
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/sess", r, label, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+	});
+	test("invalid worktree refuses without add", async () => {
+		const r = runners();
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "/nope" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) return;
+		expect(outcome.duplicateReason).toContain("bg_task refused");
+		expect(r.addArgs).toEqual([]);
 	});
 });

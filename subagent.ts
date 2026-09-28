@@ -654,7 +654,7 @@ export const SubagentParams = Type.Object({
 	thinkingLevel: Type.Optional(ThinkingLevelSchema as any),
 	onCompletion: Type.Optional(
 		Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, {
-			description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off). notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Forward chains: chain:\"new\" then chain:\"<id>\" + tail:true; non-tail forced silent.",
+			description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; silent only for chain non-tail (forced automatically) or long-runners you never want woken for. Forward chains: chain:\"new\" then chain:\"<id>\" + tail:true; non-tail forced silent.",
 		}),
 	),
 	completionInstruction: Type.Optional(
@@ -674,6 +674,9 @@ export const SubagentParams = Type.Object({
 	),
 	delay: Type.Optional(
 		Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\"). Task sits Stashed until the delay elapses, then runs." }),
+	),
+	worktree: Type.Optional(
+		Type.String({ description: "Phase 1: absolute path to run the agent in (validated: must exist, be a directory inside a git repo, no symlink/.. escape; omitted means session cwd). Named/ephemeral selectors are Phase 2." }),
 	),
 	agentInline: Type.Optional(
 		Type.Object({
@@ -696,7 +699,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean; priority?: number; delay?: string },
+	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean; priority?: number; delay?: string; worktree?: string },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; chainId?: string; chainNote?: string }
 	| { background: false; fallbackReason: string }
@@ -745,7 +748,7 @@ export async function runSingleAgentBackground(
 	// so the walk sees the same chain identity the dispatch will mint
 	// separately; the walk keys off afterList either way.
 	const prePlan = planDispatch(
-		{ sessionId: ctx.sessionManager.getSessionId(), onCompletion: options?.onCompletion ?? "follow-up", after: options?.after, chain: options?.chain, tail: options?.tail },
+		{ sessionId: ctx.sessionManager.getSessionId(), onCompletion: options?.onCompletion ?? "follow-up", after: options?.after, chain: options?.chain, tail: options?.tail, worktree: options?.worktree },
 		{ command: "", groupName: "", workingDirectory: "" },
 	);
 	const afterList = prePlan.afterList;
@@ -810,6 +813,7 @@ export async function runSingleAgentBackground(
 		outcome = await dispatchTask(shellCmd, sessionId, groupNames, workDir, runners, {
 			sessionId,
 			onCompletion: options?.onCompletion ?? "follow-up",
+			worktree: options?.worktree,
 			completionInstruction: options?.completionInstruction,
 			after: options?.after,
 			chain: options?.chain,
@@ -870,7 +874,7 @@ export function registerSubagent(pi: any) {
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
-			"Wake mode: omit onCompletion to follow up on completion (default). Set onCompletion silent for one-off tasks that never notify; forward chains use chain:\"new\" then chain:\"<id>\" + tail:true (non-tail forced silent).",
+			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent only for long-runners you never want woken for (dev-server, janitors, prefetch); chain non-tail links are forced silent automatically, never set it yourself. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted. Forward chains use chain:\"new\" then chain:\"<id>\" + tail:true (non-tail forced silent).",
 			"Completion instruction: set completionInstruction only when the completion notification needs extra direction (e.g. 'if failed, stop research' or 'if failed, trigger agent X with ...'); the notification already carries status/result/exit-code — branch inside it.",
 			"Failure convention (docs only; pueue stays fail-fast): agents stop on failure via bare after: (daemon fails the chain) — diagnose from the tail notification, then re-dispatch with pasted logs. Commands continue past failure INSIDE one task via shell (`cmd1; cmd2`, `cmd1 || true; cmd2`). Retry a flaky link with `pueue restart --in-place`.",
 			"Chain with chain:\"<id>\" + after:\"pueue:1, pueue:2\" for fan-in; any dep failure fails the chain. Non-tail links forced silent by construction. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic.",
@@ -994,6 +998,7 @@ export function registerSubagent(pi: any) {
 			if (wantsBackground) {
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? (params.onCompletion as CompletionMode) : undefined,
+					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
 					completionInstruction: typeof params.completionInstruction === "string" ? params.completionInstruction : undefined,
 					after: typeof params.after === "string" ? params.after : undefined,
 					chain: typeof params.chain === "string" ? params.chain : undefined,

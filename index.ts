@@ -1097,6 +1097,7 @@ async function handleAction(
 	priority: number | undefined,
 	delay: string | undefined,
 	bulk: boolean | undefined,
+	worktree: string | undefined,
 ): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
@@ -1138,6 +1139,7 @@ async function handleAction(
 			tail: tailMarked,
 			priority,
 			delay,
+			worktree,
 		}, {
 			priority,
 			duplicateReason: (conflict) => duplicateBackgroundReason(conflict),
@@ -1500,7 +1502,7 @@ export default function (pi: ExtensionAPI) {
 			"Use action=\"start\" to submit a command, then keep working or end the turn; do not poll. With onCompletion=\"follow-up\" (the default), the terminal state is delivered automatically and starts a follow-up agent turn. Do not call bash sleep, bg_task action=status, or bg_task action=list merely to wait for completion.",
 			"Treat the completion notification as durable terminal truth. Do not call bg_task action=status to reconfirm it. Call action=status with the task id only when the user explicitly asks for an update, when onCompletion was set to \"silent\" or \"notify\", or when the notification itself says output inspection is needed.",
 			"One owner per command: the tool blocks duplicate foreground and background runs of the same command in the same session. If a command is already running in the foreground or as a background task, start a different command or inspect the existing one first.",
-			"onCompletion controls the wake-up, not the task itself. \"follow-up\" (default) starts a follow-up agent turn on completion; \"notify\" shows a terminal notification without a turn; \"silent\" never notifies (one-off task). Forward chains use chain:\"new\" on the first link and chain:\"<id>\" + tail:true on the tail; non-tail links are forced silent by construction. completionInstruction appends direction to the completion notification for both tools. Chain with chain:\"<id>\" plus after:\"pueue:1, pueue:2\" for fan-in; any dep failure fails the chain. Use \"silent\" or \"notify\" only when you deliberately want to handle completion yourself; otherwise leave the default.",
+			"onCompletion controls the wake-up, not the task itself. \"follow-up\" (default) starts a follow-up agent turn on completion; \"notify\" shows a terminal notification without a turn; \"silent\" never notifies (one-off task) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Use \"silent\" only for: (a) chain non-tail links (forced automatically — never set it yourself), (b) long-runners you never want woken for (dev-server, janitors, prefetch — also opts out of stall tracking). Forward chains use chain:\"new\" on the first link and chain:\"<id>\" + tail:true on the tail; non-tail links are forced silent by construction. completionInstruction appends direction to the completion notification for both tools. Chain with chain:\"<id>\" plus after:\"pueue:1, pueue:2\" for fan-in; any dep failure fails the chain. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
 			"Use bg_task action=list, action=status, action=kill, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task.",
 			"Commands run via /bin/sh (dash on Debian/Ubuntu), not bash. Bash-specific syntax like process substitution <( ), arrays arr=(a b), [[ ]], declare, or coproc will fail silently. Use bash -c \"...\" to wrap bash-specific commands.",
 			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon fails the chain); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
@@ -1513,9 +1515,10 @@ export default function (pi: ExtensionAPI) {
 			bulk: Type.Optional(Type.Boolean({ description: "Bulk restart: with action=restart on a failed chain root, also restart the failed downstream closure upstream-first (default false: root only)." })),
 			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
 			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
+			worktree: Type.Optional(Type.String({ description: "Phase 1: absolute path to run the task in (validated: must exist, be a directory inside a git repo, no symlink/.. escape; omitted means session cwd). Named/ephemeral selectors are Phase 2." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
 			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill)" })),
-			onCompletion: Type.Optional(Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off). notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Forward chains: chain:\"new\" then chain:\"<id>\" + tail:true; non-tail forced silent." })),
+			onCompletion: Type.Optional(Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; silent only for chain non-tail (forced automatically) or long-runners you never want woken for (dev-server, janitors, prefetch). Forward chains: chain:\"new\" then chain:\"<id>\" + tail:true; non-tail forced silent." })),
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
 			after: Type.Optional(Type.String({ description: "Chain after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Pair with chain:\"<id>\" for fan-in." })),
@@ -1552,7 +1555,7 @@ export default function (pi: ExtensionAPI) {
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
-				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined, params.bulk === true);
+				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined, params.bulk === true, typeof params.worktree === "string" ? params.worktree : undefined);
 			} catch (error) {
 				return errorResult(error);
 			}

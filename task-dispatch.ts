@@ -29,6 +29,8 @@ import {
 import { displayId } from "./task-state.ts";
 import type { CliResult } from "./pueue-process.ts";
 import type { NoteDispatchEntry } from "./dispatch-entry.ts";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 
 export type DispatchWake = "silent" | "notify" | "follow-up";
 
@@ -44,6 +46,7 @@ export type DispatchLabelInput = {
 	tail?: boolean;
 	priority?: number;
 	delay?: string;
+	worktree?: string;
 	extra?: string[];
 };
 
@@ -56,6 +59,7 @@ export type DispatchPlan = {
 	suppressedNote: string;
 	label: string;
 	delayExpr: string | undefined;
+	worktreeError: string | undefined;
 	addArgs: string[];
 };
 
@@ -65,6 +69,42 @@ export type DispatchArgsInput = {
 	workingDirectory: string;
 	priority?: number;
 };
+
+/** U1 (Phase 1): validated-path selector. Parses `worktree:<path>` into an
+ * absolute directory or a loud failure. create/resume/GC are Phase 2;
+ * this unit only answers "where" — never creates anything. */
+export type WorktreeSelector =
+	| { ok: true; directory: string }
+	| { ok: false; error: string };
+
+export function resolveWorktreePathSelector(
+	value: unknown,
+	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null,
+): WorktreeSelector {
+	if (value === undefined) return { ok: true, directory: "" };
+	if (typeof value !== "string") return { ok: false, error: "worktree must be a string path." };
+	const trimmed = value.trim().replace(/;/g, ",");
+	if (!trimmed) return { ok: true, directory: "" };
+	if (trimmed.includes("\0")) return { ok: false, error: "worktree path contains NUL." };
+	// Phase 1 accepts absolute paths only (named/ephemeral selectors are Phase 2).
+	if (!trimmed.startsWith("/")) {
+		return { ok: false, error: `worktree must be an absolute path (got ${JSON.stringify(trimmed.slice(0, 80))}).` };
+	}
+	const seen = probe(trimmed);
+	if (seen === null) {
+		return { ok: false, error: `worktree does not exist: ${JSON.stringify(trimmed.slice(0, 80))}.` };
+	}
+	if (seen.canonical !== trimmed) {
+		return { ok: false, error: `worktree must already be canonical (no symlink/.. segments): ${JSON.stringify(trimmed.slice(0, 80))}.` };
+	}
+	if (!seen.isDir) {
+		return { ok: false, error: `worktree is not a directory: ${JSON.stringify(trimmed.slice(0, 80))}.` };
+	}
+	if (!seen.inGitRepo) {
+		return { ok: false, error: `worktree is not inside a git repository: ${JSON.stringify(trimmed.slice(0, 80))}.` };
+	}
+	return { ok: true, directory: seen.canonical };
+}
 
 /** Injected runners (Q8): pueue add, group-run wrapper, delivery hooks.
  * Prod wires the real daemon + Delivery; tests inject scripts. */
@@ -103,6 +143,7 @@ export function planDispatch(
 	input: DispatchLabelInput,
 	args: DispatchArgsInput,
 	onCompletionDefault: CompletionMode = "follow-up",
+	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null = defaultWorktreeProbe,
 ): DispatchPlan {
 	const instructionForLabel = (input.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
 	const afterList = parseAfterIds(input.after);
@@ -127,14 +168,49 @@ export function planDispatch(
 	for (const part of input.extra ?? []) if (part) labelParts.push(part);
 	const label = labelParts.join(";");
 	const delayExpr = parseDelay(input.delay);
+	const wt = input.worktree === undefined ? { ok: true as const, directory: "" } : resolveWorktreePathSelector(input.worktree, probe);
+	const worktreeError = wt.ok ? undefined : wt.error;
+	const effectiveWorkingDirectory = wt.ok && wt.directory ? wt.directory : args.workingDirectory;
 	const addArgs = [
-		"add", "--print-task-id", "--group", args.groupName, "--working-directory", args.workingDirectory,
+		"add", "--print-task-id", "--group", args.groupName, "--working-directory", effectiveWorkingDirectory,
 		...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []),
 		...priorityArgs(parsePriority(input.priority)),
 		...delayArgs(delayExpr),
 		...(label ? ["--label", label] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label, delayExpr, addArgs };
+	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label, delayExpr, worktreeError, addArgs };
+}
+
+/** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for
+ * `.git`. Pure fs reads; no subprocess, no side effects. */
+export function defaultWorktreeProbe(dir: string): { canonical: string; isDir: boolean; inGitRepo: boolean } | null {
+	let canonical: string;
+	try {
+		canonical = realpathSync(dir);
+	} catch {
+		return null;
+	}
+	let isDir = false;
+	try {
+		isDir = statSync(canonical).isDirectory();
+	} catch {
+		return null;
+	}
+	let cursor: string | null = canonical;
+	let inGitRepo = false;
+	while (cursor !== null) {
+		try {
+			if (existsSync(`${cursor}/.git`)) {
+				inGitRepo = true;
+				break;
+			}
+		} catch {
+			break;
+		}
+		const parent = dirname(cursor);
+		cursor = parent === cursor ? null : parent;
+	}
+	return { canonical, isDir, inGitRepo };
 }
 
 
@@ -165,6 +241,11 @@ export async function dispatchTask(
 		{ ...labelInput, priority: extra.priority ?? labelInput.priority },
 		{ command, groupName, workingDirectory },
 	);
+	// U1 (Phase 1): a failed worktree selector fails the dispatch loudly —
+	// the task is never queued and no partial state is adopted.
+	if (plan.worktreeError !== undefined) {
+		return { ok: false, duplicateReason: `bg_task refused: ${plan.worktreeError}` };
+	}
 	// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
 	// the same live-daemon check runs atomically with the add inside
 	// the group lock, so two same-text submits cannot both pass.
