@@ -359,3 +359,64 @@ describe("isLockedWorktree", () => {
 		expect(isLockedWorktree(out, "/missing")).toBe(false);
 	});
 });
+
+describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
+	const paths = {
+		worktreesDir: (root: string) => `${root}/.pi/worktrees`,
+		worktreePathFor: (root: string, slug: string) => `${root}/.pi/worktrees/${slug.replaceAll("/", "+")}`,
+	};
+	test("claim reserves row + mkdirs; duplicate claim denied", async () => {
+		const { claimEphemeralDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		const mkdirs: string[] = [];
+		const first = await claimEphemeralDir(store, paths, "/r", "ephemeral-pending-x", (p) => { mkdirs.push(p); });
+		expect(first).toEqual({ claimed: true, path: "/r/.pi/worktrees/ephemeral-pending-x" });
+		expect(mkdirs).toEqual(["/r/.pi/worktrees/ephemeral-pending-x"]);
+		const second = await claimEphemeralDir(store, paths, "/r", "ephemeral-pending-x", () => {});
+		expect(second).toEqual({ claimed: false });
+	});
+	test("claim mkdir failure rolls back the row", async () => {
+		const { claimEphemeralDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		const out = await claimEphemeralDir(store, paths, "/r", "ephemeral-pending-y", () => { throw new Error("EACCES"); });
+		expect(out).toEqual({ claimed: false });
+		expect(store.load()).toEqual([]);
+	});
+	test("create runs add -b + rev-parse BASE", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "rev-parse") return { code: 0, stdout: "abc123\n", stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
+		expect(out).toEqual({ ok: true, baseSha: "abc123" });
+		expect(calls[0]).toEqual(["worktree", "add", "-b", "worktree-ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x", "HEAD"]);
+		expect(calls[1]).toEqual(["rev-parse", "HEAD"]);
+	});
+	test("create add failure is loud", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const git = async () => ({ code: 1, stdout: "", stderr: "branch exists" });
+		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
+		expect(out.ok).toBe(false);
+	});
+	test("settle renames placeholder to pi-agent-<id> with taskId stamp", async () => {
+		const { settleEphemeralRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([
+			{ slug: "ephemeral-pending-x", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", createdMs: 1 },
+		]);
+		settleEphemeralRecord(store, "ephemeral-pending-x", { path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-pi-agent-41", taskId: 41, baseSha: "abc" });
+		expect(store.load()).toEqual([
+			{ slug: "pi-agent-41", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-pi-agent-41", owner: "task", taskId: 41, baseSha: "abc", createdMs: expect.any(Number) },
+		]);
+	});
+	test("settle undefined drops the placeholder (rollback)", async () => {
+		const { settleEphemeralRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([
+			{ slug: "ephemeral-pending-x", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", createdMs: 1 },
+		]);
+		settleEphemeralRecord(store, "ephemeral-pending-x", undefined);
+		expect(store.load()).toEqual([]);
+	});
+});

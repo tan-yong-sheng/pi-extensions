@@ -338,6 +338,102 @@ export function sweepUnownedRecords(
 	return { kept, swept };
 }
 
+/** U4b prod wiring (stashed-shape): the four lifecycle primitives
+ * behind the DispatchRunners hooks. All git ops go through the injected
+ * GitRunner (tests stub; prod wires runGit).
+ *
+ * - `claimEphemeralDir` (IN the group lock: fast registry + mkdir, no
+ *   git): reserves the placeholder row and creates the tree dir so pueue
+ *   never sees a missing --working-directory. The dir is NOT yet under
+ *   version control — create fills it after the Stashed add.
+ * - `createEphemeralTree` (OUTSIDE the lock, task Stashed): the U2 add
+ *   primitive against the claimed dir + branch, then captures BASE via
+ *   rev-parse in the new tree for the U4 rescue predicate.
+ * - `removeEphemeralTree` (rollback): force-remove when the dir is a
+ *   registered tree, then remove the claimed dir (covers the
+ *   mkdir-but-never-added window), then best-effort branch delete.
+ *   Never throws — rollback must not mask the original failure.
+ * - `settleEphemeralRecord` (post-start): rename placeholder to the
+ *   final `pi-agent-<id>` slug (+ taskId stamp + BASE). Registry only.
+ */
+export async function claimEphemeralDir(
+	store: WorktreeRegistryStore,
+	paths: WorktreePaths,
+	repoRoot: string,
+	pendingSlug: string,
+	mkdir: (path: string) => void,
+	nowMs: number = Date.now(),
+): Promise<{ claimed: true; path: string } | { claimed: false }> {
+	const path = paths.worktreePathFor(repoRoot, pendingSlug);
+	try {
+		const records = store.load();
+		if (records.some((r) => r.slug === pendingSlug)) return { claimed: false };
+		records.push({ slug: pendingSlug, path, branch: worktreeBranchName(pendingSlug), owner: "task", createdMs: nowMs });
+		store.save(records);
+	} catch {
+		return { claimed: false };
+	}
+	try {
+		mkdir(path);
+	} catch {
+		try {
+			store.save(store.load().filter((r) => r.slug !== pendingSlug));
+		} catch {}
+		return { claimed: false };
+	}
+	return { claimed: true, path };
+}
+
+export async function createEphemeralTree(
+	git: GitRunner,
+	repoRoot: string,
+	slug: string,
+	treePath: string,
+	signal?: AbortSignal,
+): Promise<{ ok: true; baseSha?: string } | { ok: false; error: string }> {
+	const added = await git(["worktree", "add", "-b", worktreeBranchName(slug), treePath, "HEAD"], repoRoot, signal);
+	if (added.code !== 0) {
+		return { ok: false, error: `worktree add failed: ${(added.stderr || added.stdout).trim() || "unknown git error"}` };
+	}
+	const base = await git(["rev-parse", "HEAD"], treePath, signal);
+	if (base.code !== 0 || !base.stdout.trim()) return { ok: true, baseSha: undefined };
+	return { ok: true, baseSha: base.stdout.trim() };
+}
+
+export async function removeEphemeralTree(
+	git: GitRunner,
+	repoRoot: string,
+	slug: string,
+	treePath: string,
+	rmdir: (path: string) => void,
+	signal?: AbortSignal,
+): Promise<void> {
+	try {
+		await git(["worktree", "remove", "--force", treePath], repoRoot, signal);
+	} catch {}
+	try {
+		rmdir(treePath);
+	} catch {}
+	try {
+		await git(["branch", "-D", worktreeBranchName(slug)], repoRoot, signal);
+	} catch {}
+}
+
+export function settleEphemeralRecord(
+	store: WorktreeRegistryStore,
+	pendingSlug: string,
+	kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined,
+	nowMs: number = Date.now(),
+): void {
+	try {
+		const rest = store.load().filter((r) => r.slug !== pendingSlug);
+		if (kept !== undefined) {
+			rest.push({ slug: `pi-agent-${kept.taskId}`, path: kept.path, branch: kept.branch, owner: "task", taskId: kept.taskId, baseSha: kept.baseSha, createdMs: nowMs });
+		}
+		store.save(rest);
+	} catch {}
+}
+
 /** U4 (Phase 2b, R3+R5): ephemeral-tree lifecycle + terminal rescue.
  *
  * Rescue predicate (spike-verified): a tree has changes when `git status

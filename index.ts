@@ -85,12 +85,17 @@ import {
 } from "./task-label.ts";
 import { dispatchTask } from "./task-dispatch.ts";
 import {
-	ensureNamedWorktree,
+	claimEphemeralDir,
+	createEphemeralTree,
+	defaultWorktreePaths,
 	fileWorktreeRegistry,
 	findCanonicalGitRoot,
 	hasWorktreeChanges,
+	removeEphemeralTree,
 	removeNamedWorktree,
 	rescueMergeNote,
+	runGit,
+	settleEphemeralRecord,
 	type WorktreeRecord,
 } from "./worktree.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
@@ -1204,52 +1209,42 @@ async function handleAction(
 			// cache clears on every dispatch. syncBackgroundPolicy reads
 			// status + original_command itself — give it the full task.
 			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
-			claimEphemeral: (pendingSlug, _path, _branch) => {
-				// U4b prod wiring: placeholder row inside the group lock
-				// (fast, registry-only, no git). Anchored at the
-				// canonical root so trees never nest under a worktree.
+			claimEphemeral: async (pendingSlug, _path, _branch) => {
+				// U4b prod wiring (stashed-shape): placeholder row +
+				// mkdir INSIDE the group lock (fast, no git). Anchored
+				// at the canonical root so trees never nest under a
+				// worktree. Returns the claimed dir for the Stashed add.
 				const root = findCanonicalGitRoot(workingDirectory);
-				if (root === null) return { claimed: false };
-				try {
-					const store = fileWorktreeRegistry(bgTasksTmpDir());
-					const records = store.load();
-					if (records.some((r) => r.slug === pendingSlug)) return { claimed: false };
-					records.push({ slug: pendingSlug, path: "", branch: "", owner: "task", createdMs: Date.now() });
-					store.save(records);
-					return { claimed: true };
-				} catch {
-					return { claimed: false };
-				}
+				if (root === null) return { claimed: false as const };
+				const { mkdirSync } = await import("node:fs");
+				const { default: nodePath } = await import("node:path");
+				return claimEphemeralDir(
+					fileWorktreeRegistry(bgTasksTmpDir()),
+					defaultWorktreePaths(nodePath),
+					root,
+					pendingSlug,
+					(path) => mkdirSync(path, { recursive: true }),
+				);
 			},
-			createEphemeral: async (slug, _path, _branch, sig) => {
-				// Slow git OUTSIDE the lock. Real create via the U2
-				// primitive; baseSha captured for the rescue predicate.
+			createEphemeral: async (slug, treePath, _branch, sig) => {
+				// Slow git OUTSIDE the lock (task Stashed — nothing can
+				// spawn). Fills the claimed dir + captures BASE for the
+				// U4 rescue predicate.
 				const root = findCanonicalGitRoot(workingDirectory);
 				if (root === null) return { ok: false as const, error: "no git repository at session cwd" };
-				const created = await ensureNamedWorktree({ repoRoot: root, slug, signal: sig ?? undefined });
-				if (!created.ok) return { ok: false as const, error: created.error };
-				return { ok: true as const, baseSha: undefined };
+				return createEphemeralTree(runGit, root, slug, treePath, sig ?? undefined);
+			},
+			removeEphemeral: async (slug, treePath) => {
+				// Rollback: never throws (must not mask the failure).
+				const root = findCanonicalGitRoot(workingDirectory);
+				if (root === null) return;
+				const { rmSync } = await import("node:fs");
+				await removeEphemeralTree(runGit, root, slug, treePath, (path) => rmSync(path, { recursive: true, force: true }));
 			},
 			settleEphemeral: (pendingSlug, kept) => {
-				// Reconcile-or-rollback the placeholder: kept re-roots
-				// onto pi-agent-<id> with its real path/branch/BASE;
-				// undefined drops the row (denied/failed paths).
-				try {
-					const store = fileWorktreeRegistry(bgTasksTmpDir());
-					const rest = store.load().filter((r) => r.slug !== pendingSlug);
-					if (kept !== undefined) {
-						const root = findCanonicalGitRoot(workingDirectory);
-						if (root === null) {
-							store.save(rest);
-							return;
-						}
-						const path = [root, ".pi", "worktrees", kept.branch.replace(/^worktree-/, "").replaceAll("/", "+")].join("/");
-						rest.push({ slug: kept.branch, path, branch: kept.branch, owner: "task", baseSha: kept.baseSha, createdMs: Date.now() });
-					}
-					store.save(rest);
-				} catch {
-					// Best-effort; GC treats leftovers as unowned-kept.
-				}
+				// Post-start: rename placeholder → pi-agent-<id> with
+				// the taskId stamp. Undefined drops the row (rollback).
+				settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), pendingSlug, kept);
 			},
 			findHolderConflict: ({ directory, afterList }, live) => {
 				// U6 (Phase 2c, R6): dep-aware holder check over the

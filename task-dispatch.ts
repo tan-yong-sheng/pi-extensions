@@ -31,7 +31,7 @@ import type { CliResult } from "./pueue-process.ts";
 import type { NoteDispatchEntry } from "./dispatch-entry.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { validateWorktreeSlug } from "./worktree.ts";
+import { validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
 
 export type DispatchWake = "silent" | "notify" | "follow-up";
 
@@ -56,6 +56,21 @@ export type DispatchLabelInput = {
  * when no block applies (selector omitted, or an absolute path — the
  * caller's own cwd stays uncapped as today; ephemeral trees are single
  * holder by construction via the U4b claim). */
+/** U4b-reorder: rewrite --working-directory in pueue add args to the
+ * pre-created ephemeral tree dir. Pure function (tested); the caller
+ * guarantees the flag exists exactly once (planDispatch always emits
+ * it). No silent fallback — absence throws rather than running the task
+ * in the session cwd. */
+export function withWorkingDirectory(addArgs: string[], dir: string): string[] {
+	const idx = addArgs.indexOf("--working-directory");
+	if (idx < 0 || idx + 1 >= addArgs.length) {
+		throw new Error("withWorkingDirectory: --working-directory flag missing from add args (refusing to run unisolated)");
+	}
+	const next = addArgs.slice();
+	next[idx + 1] = dir;
+	return next;
+}
+
 export function effectiveWorktreeDirForBlock(plan: Pick<DispatchPlan, "worktreeError"> & { worktreeDir?: string }): string | undefined {
 	if (plan.worktreeError !== undefined) return undefined;
 	return plan.worktreeDir;
@@ -160,13 +175,6 @@ export type DispatchListedTask = {
 	path?: unknown;
 };
 
-export type EphemeralClaim = {
-	slug: string;
-	path: string;
-	branch: string;
-	baseSha: string | undefined;
-};
-
 /** U6 (Phase 2c, R6): holder-block input. `directory` is the resolved
  * worktree dir (empty = no worktree, skip); `afterList` carries the
  * dispatch's own after-deps so after-gated successors of the current
@@ -177,18 +185,30 @@ export type HolderCheckInput = {
 	afterList: number[];
 };
 
+export type EphemeralClaim = {
+	slug: string;
+	path: string;
+	branch: string;
+	taskId: number;
+	baseSha: string | undefined;
+};
+
 export type DispatchRunners = {
 	pueueAdd: (addArgs: string[], signal?: AbortSignal) => Promise<CliResult>;
 	groupRun: <T>(groupName: string, operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
-	/** U4b (ephemeral creation): TOCTOU-safe lifecycle hooks. `claim` runs
-	 * INSIDE the group lock and reserves the placeholder row (fast,
-	 * registry-only, no git). `create` runs OUTSIDE the lock (slow git).
-	 * `settle` runs after, reconciling or rolling back the placeholder.
-	 * All three are optional — runners without worktree support omit them
-	 * and ephemeral selectors fail loud at plan time. */
-	claimEphemeral?: (slug: string, path: string, branch: string) => { claimed: boolean; baseSha?: string };
+	/** U4b (ephemeral creation, stashed-shape): `claim` runs INSIDE the
+	 * group lock and reserves the placeholder row (fast, registry-only,
+	 * no git), returning the pre-created tree dir. `create` runs OUTSIDE
+	 * the lock and adds that dir to git (slow git allowed — the task is
+	 * Stashed so nothing can start). `remove` deletes a pre-created dir
+	 * on any failure path (rollback). `settle` runs after the start, only
+	 * renaming the record to `pi-agent-<id>` (+ taskId stamp). All four
+	 * are optional — runners without worktree support omit them and
+	 * ephemeral selectors fail loud at plan time. */
+	claimEphemeral?: (slug: string, path: string, branch: string) => Promise<{ claimed: true; path: string } | { claimed: false }>;
 	createEphemeral?: (slug: string, path: string, branch: string, signal?: AbortSignal) => Promise<{ ok: true; baseSha?: string } | { ok: false; error: string }>;
-	settleEphemeral?: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => void;
+	removeEphemeral?: (slug: string, path: string) => Promise<void>;
+	settleEphemeral?: (slug: string, kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined) => void;
 	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[], signal?: AbortSignal) => Promise<DispatchListedTask[]>;
 	findDuplicate: (command: string) => { taskId?: number } | undefined;
 	findHolderConflict: (input: HolderCheckInput, live: DispatchListedTask[]) => { taskId: number } | undefined;
@@ -227,7 +247,7 @@ export function planDispatch(
 	args: DispatchArgsInput,
 	onCompletionDefault: CompletionMode = "follow-up",
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null = defaultWorktreeProbe,
-	runnersForCreate?: Pick<DispatchRunners, "claimEphemeral" | "createEphemeral" | "settleEphemeral">,
+	runnersForCreate?: Pick<DispatchRunners, "claimEphemeral" | "createEphemeral" | "removeEphemeral" | "settleEphemeral">,
 ): DispatchPlan {
 	const instructionForLabel = (input.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
 	const afterList = parseAfterIds(input.after);
@@ -258,6 +278,7 @@ export function planDispatch(
 	const hooksPresent = runnersForCreate !== undefined && (
 		runnersForCreate.claimEphemeral !== undefined ||
 		runnersForCreate.createEphemeral !== undefined ||
+		runnersForCreate.removeEphemeral !== undefined ||
 		runnersForCreate.settleEphemeral !== undefined
 	);
 	const worktreeRunnerMissing = worktreeNeedsCreate && !hooksPresent;
@@ -266,6 +287,11 @@ export function planDispatch(
 		: worktreeRunnerMissing
 			? "worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)."
 			: undefined;
+	// U4b-reorder: the plan-time tree dir for ephemeral is UNKNOWN (the
+	// tree is created at dispatch, after planning). plan.addArgs carries
+	// the session cwd as a placeholder; dispatchTask rewrites
+	// --working-directory to the real tree dir before the add. The
+	// rewrite is explicit and tested — never silently run unisolated.
 	const effectiveWorkingDirectory = wt.ok && wt.directory ? wt.directory : args.workingDirectory;
 	// U6: any resolved worktree dir participates in the holder block
 	// (named today; ephemeral re-roots onto its real dir at settle).
@@ -342,10 +368,11 @@ export async function dispatchTask(
 		{ command, groupName, workingDirectory },
 		"follow-up",
 		undefined,
-		runners.claimEphemeral !== undefined || runners.createEphemeral !== undefined || runners.settleEphemeral !== undefined
+		runners.claimEphemeral !== undefined || runners.createEphemeral !== undefined || runners.removeEphemeral !== undefined || runners.settleEphemeral !== undefined
 			? {
 					claimEphemeral: runners.claimEphemeral,
 					createEphemeral: runners.createEphemeral,
+					removeEphemeral: runners.removeEphemeral,
 					settleEphemeral: runners.settleEphemeral,
 				}
 			: undefined,
@@ -355,15 +382,39 @@ export async function dispatchTask(
 	if (plan.worktreeError !== undefined) {
 		return { ok: false, duplicateReason: `bg_task refused: ${plan.worktreeError}` };
 	}
-	// U4b (ephemeral creation): pre-claim a placeholder row INSIDE the group
-	// lock (fast, registry-only, no git), release the lock for the slow
-	// `git worktree add`, then reconcile-or-rollback. The numeric id is
-	// unknown until `pueue add` returns, so the placeholder is keyed by a
-	// pending slug and re-rooted onto `pi-agent-<id>` after the add. No
-	// TOCTOU window: two contenders cannot both pass the claim.
+	// U4b (ephemeral creation, stashed-shape): pueue pins
+	// --working-directory at spawn, so the task MUST be Stashed while
+	// slow git runs, then started explicitly. Full order: claim (lock,
+	// reserves placeholder + returns tree dir; the dir is mkdir'd before
+	// pueue ever sees it) → add --stashed (lock) → create (slow, no lock,
+	// task Stashed so nothing starts) → start → settle or rollback. The
+	// numeric id is known right after the add, so settle renames the
+	// record to pi-agent-<id> (+ taskId stamp); the TREE DIR stays under
+	// the provisional name (dirs are never moved). Rollback on every
+	// failure path removes the placeholder AND the pre-created tree
+	// (never run unisolated, never leak a tree).
 	const ephemeral = ephemeralSlugFor(labelInput.worktree) !== undefined
 		? { pendingSlug: `ephemeral-pending-${Date.now().toString(36)}` }
 		: undefined;
+	let pendingEphemeral: { path: string; baseSha?: string } | undefined;
+	if (ephemeral !== undefined) {
+		if (!runners.claimEphemeral || !runners.createEphemeral || !runners.removeEphemeral) {
+			return { ok: false, duplicateReason: "bg_task refused: worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
+		}
+		// Claim INSIDE the lock (fast, registry-only + mkdir, no git):
+		// reserves the placeholder row and returns the tree dir.
+		const claimed = await runners.groupRun(groupName, async () =>
+			runners.claimEphemeral!(ephemeral.pendingSlug, "", ""),
+		extra.signal,
+		);
+		if (!claimed.claimed) {
+			runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+			return { ok: false, duplicateReason: "bg_task refused: ephemeral worktree claim denied (concurrent holder)." };
+		}
+		pendingEphemeral = { path: claimed.path };
+	}
+
+
 	// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
 	// the same live-daemon check runs atomically with the add inside
 	// the group lock, so two same-text submits cannot both pass.
@@ -378,7 +429,14 @@ export async function dispatchTask(
 			liveSnapshot = [];
 		}
 		const raced = runners.findDuplicate(command);
-		if (raced) return { raced } as const;
+		if (raced) {
+			if (ephemeral !== undefined) runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+			return { raced } as const;
+		}
+		// U4b-reorder: swap the placeholder --working-directory for the
+		// REAL pre-created tree dir before the add. Ephemeral trees skip
+		// the U6 holder check (single holder by construction — the claim
+		// above is the concurrency control, not a shared dir).
 		// U6 (Phase 2c, R6): holder block inside the same lock — a second
 		// concurrent dispatch against one named tree is refused. Dep-aware:
 		// after-gated successors of the current holder pass (pure
@@ -386,54 +444,95 @@ export async function dispatchTask(
 		// the predecessor still runs). Queued/stashed holders never block
 		// (grill Q7). Omitted/absolute-path selectors skip (directory ""
 		// or a non-worktree dir is the caller's own cwd, uncapped as today).
-		if (plan.worktreeError === undefined && effectiveWorktreeDirForBlock(plan) !== undefined) {
+		if (ephemeral === undefined && plan.worktreeError === undefined && effectiveWorktreeDirForBlock(plan) !== undefined) {
 			const holder = runners.findHolderConflict({
 				directory: effectiveWorktreeDirForBlock(plan)!,
 				afterList: plan.afterList,
 			}, liveSnapshot);
 			if (holder) return { held: holder } as const;
 		}
-		if (ephemeral !== undefined) {
-			if (!runners.claimEphemeral) return { ephemeralUnsupported: true } as const;
-			const claimed = runners.claimEphemeral(ephemeral.pendingSlug, "", "");
-			if (!claimed.claimed) return { ephemeralDenied: claimed } as const;
+		// Ephemeral adds ride Stashed: the tree does not exist yet, so
+		// nothing may spawn. The --working-directory rewrite points at
+		// the claimed (mkdir'd, not yet git) dir; create fills it in
+		// after the add, start releases the task.
+		// Delay + ephemeral are mutually exclusive for now: a delayed
+		// task would sit Stashed past its date expression, and `start`
+		// releases it immediately (killing the delay). Fail loud rather
+		// than silently dropping the user's delay.
+		if (ephemeral !== undefined && plan.delayExpr !== undefined) {
+			if (pendingEphemeral !== undefined && runners.removeEphemeral) {
+				await runners.removeEphemeral(ephemeral.pendingSlug, pendingEphemeral.path);
+			}
+			runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+			return { refused: "bg_task refused: worktree:ephemeral cannot be combined with delay: (start would release the delayed task immediately)." } as const;
 		}
-		return { added: await runners.pueueAdd(plan.addArgs, extra.signal) } as const;
+		const addArgs = ephemeral !== undefined && pendingEphemeral
+			? [...withWorkingDirectory(plan.addArgs, pendingEphemeral.path), "--stashed"]
+			: plan.addArgs;
+		return { added: await runners.pueueAdd(addArgs, extra.signal) } as const;
 	}, extra.signal);
-	if ("raced" in add) return { ok: false, duplicateReason: extra.duplicateReason(add.raced) };
-	if ("held" in add) return { ok: false, duplicateReason: `bg_task refused: worktree is held by running pueue:${add.held.taskId} (concurrent holders of one named tree are blocked; sequential reuse via after: stays allowed).` };
-	if ("ephemeralUnsupported" in add) {
-		return { ok: false, duplicateReason: "bg_task refused: worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
+	// Rollback helper: drop the placeholder row AND the claimed dir
+	// (mkdir'd at claim, maybe git-filled by now — removeEphemeral covers
+	// both). Every pre-start failure path funnels through here.
+	const rollbackEphemeral = async () => {
+		if (ephemeral === undefined) return;
+		if (pendingEphemeral !== undefined && runners.removeEphemeral) {
+			await runners.removeEphemeral(ephemeral.pendingSlug, pendingEphemeral.path);
+		}
+		runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+	};
+	if ("refused" in add) {
+		return { ok: false, duplicateReason: add.refused };
 	}
-	if ("ephemeralDenied" in add) {
-		runners.settleEphemeral?.(ephemeral!.pendingSlug, undefined);
-		return { ok: false, duplicateReason: "bg_task refused: ephemeral worktree claim denied (concurrent holder)." };
+	if ("raced" in add) {
+		await rollbackEphemeral();
+		return { ok: false, duplicateReason: extra.duplicateReason(add.raced) };
+	}
+	if ("held" in add) {
+		await rollbackEphemeral();
+		return { ok: false, duplicateReason: `bg_task refused: worktree is held by running pueue:${add.held.taskId} (concurrent holders of one named tree are blocked; sequential reuse via after: stays allowed).` };
 	}
 	if (add.added.code !== 0) {
-		if (ephemeral !== undefined) runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+		await rollbackEphemeral();
 		const detail = (add.added.stderr || add.added.stdout).trim() || "unknown Pueue error";
 		throw new Error(`pueue add failed (exit ${add.added.code}): ${detail}`);
 	}
 	const match = add.added.stdout.match(/\d+/);
 	if (!match) {
-		if (ephemeral !== undefined) runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+		await rollbackEphemeral();
 		throw new Error(`pueue add returned no task id: ${add.added.stdout.trim()}`);
 	}
 	const numericId = Number(match[0]);
-	// Ephemeral slow-create OUTSIDE the lock: real git add, then settle
-	// the placeholder onto pi-agent-<id> (or roll back + fail loud).
+	// Post-add, pre-start: the task is Stashed (nothing can spawn), so
+	// slow git is safe here. Create fills the claimed dir, then start
+	// releases the task into the real tree. Any failure removes the
+	// Stashed task is impossible (no id to kill) — instead the claimed
+	// dir + placeholder are rolled back and nothing is queued.
 	let ephemeralClaim: EphemeralClaim | undefined;
 	if (ephemeral !== undefined) {
 		const slug = `pi-agent-${numericId}`;
+		const claimedPath = pendingEphemeral?.path;
+		if (!claimedPath) {
+			await rollbackEphemeral();
+			throw new Error(`ephemeral worktree missing claim state (task pueue:${numericId} Stashed — never run unisolated)`);
+		}
 		const created = runners.createEphemeral
-			? await runners.createEphemeral(slug, "", "", extra.signal)
+			? await runners.createEphemeral(ephemeral.pendingSlug, claimedPath, worktreeBranchName(ephemeral.pendingSlug), extra.signal)
 			: { ok: false as const, error: "ephemeral create hook missing" };
 		if (!created.ok) {
-			runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
-			throw new Error(`ephemeral worktree creation failed: ${created.error} (task pueue:${numericId} not queued — never run unisolated)`);
+			await rollbackEphemeral();
+			throw new Error(`ephemeral worktree creation failed: ${created.error} (task pueue:${numericId} Stashed, removed — never run unisolated)`);
 		}
-		runners.settleEphemeral?.(ephemeral.pendingSlug, { path: "", branch: slug, baseSha: created.baseSha });
-		ephemeralClaim = { slug, path: "", branch: slug, baseSha: created.baseSha };
+		// Start the Stashed task NOW that its tree exists (best-effort:
+		// start failure rolls back dir + placeholder and throws — the
+		// Stashed task stays Stashed, never runs unisolated).
+		const started = await runners.pueueAdd(["start", String(numericId)], extra.signal);
+		if (started.code !== 0) {
+			await rollbackEphemeral();
+			throw new Error(`ephemeral worktree start failed: ${(started.stderr || started.stdout).trim() || "unknown Pueue error"} (task pueue:${numericId} left Stashed — start it manually or remove it)`);
+		}
+		runners.settleEphemeral?.(ephemeral.pendingSlug, { path: claimedPath, branch: worktreeBranchName(slug), taskId: numericId, baseSha: created.baseSha });
+		ephemeralClaim = { slug, path: claimedPath, branch: worktreeBranchName(slug), taskId: numericId, baseSha: created.baseSha };
 	}
 	// Persist before the waiter: a /reload between dispatch and
 	// completion must not orphan the notify (waiters are in-memory).

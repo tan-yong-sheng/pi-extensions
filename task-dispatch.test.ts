@@ -254,9 +254,10 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		const settled: Array<{ slug: string; kept: unknown }> = [];
 		const base = {
 			claimed, settled,
-			claimEphemeral: (slug: string) => { claimed.push(slug); return { claimed: true, baseSha: "base" }; },
+			claimEphemeral: async (slug: string) => { claimed.push(slug); return { claimed: true as const, path: `/wt/${slug}` }; },
 			createEphemeral: async (_slug: string) => ({ ok: true as const, baseSha: "base" }),
-			settleEphemeral: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => { settled.push({ slug, kept }); },
+			removeEphemeral: async (_slug: string, _path: string) => {},
+			settleEphemeral: (slug: string, kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined) => { settled.push({ slug, kept }); },
 		};
 		return { base, over: over as Partial<typeof base> };
 	};
@@ -264,12 +265,13 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		const claimed: string[] = [];
 		const settled: Array<{ slug: string; kept: unknown }> = [];
 		const live: Partial<DispatchRunners> = {
-			claimEphemeral: (slug: string) => { claimed.push(slug); return (over.claimEphemeral ?? ((s: string) => { void s; return { claimed: true, baseSha: "base" }; }))(slug); },
+			claimEphemeral: (slug: string, path: string, branch: string) => { claimed.push(slug); return (over.claimEphemeral ?? (async () => ({ claimed: true as const, path: "/wt/claimed" }))) (slug, path, branch); },
 			createEphemeral: (slug: string, path: string, branch: string, signal?: AbortSignal) => (over.createEphemeral ?? (async () => ({ ok: true as const, baseSha: "base" })))(slug, path, branch, signal),
-			settleEphemeral: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => { settled.push({ slug, kept }); (over.settleEphemeral ?? (() => {}))(slug, kept); },
+			removeEphemeral: (slug: string, path: string) => (over.removeEphemeral ?? (async () => {}))(slug, path),
+			settleEphemeral: (slug: string, kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined) => { settled.push({ slug, kept }); (over.settleEphemeral ?? (() => {}))(slug, kept); },
 		};
 		const rest = { ...over } as Record<string, unknown>;
-		delete rest.claimEphemeral; delete rest.createEphemeral; delete rest.settleEphemeral;
+		delete rest.claimEphemeral; delete rest.createEphemeral; delete rest.removeEphemeral; delete rest.settleEphemeral;
 		return { r: runners({ ...live, ...rest }), claimed, settled };
 	};
 	test("ephemeral plan without hooks fails loud at plan time", () => {
@@ -285,18 +287,26 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		expect(outcome.ok).toBe(true);
 		if (!outcome.ok) return;
 		expect(outcome.ephemeral?.slug).toBe("pi-agent-41");
+		expect(outcome.ephemeral?.taskId).toBe(41);
+		expect(outcome.ephemeral?.path).toBe("/wt/claimed");
+		expect(outcome.ephemeral?.branch).toBe("worktree-pi-agent-41");
 		expect(outcome.ephemeral?.baseSha).toBe("base");
 		expect(h.claimed.length).toBe(1);
 		expect(h.settled.length).toBe(1);
-		expect(h.settled[0]!.kept).toEqual({ path: "", branch: "pi-agent-41", baseSha: "base" });
+		expect(h.settled[0]!.kept).toEqual({ path: "/wt/claimed", branch: "worktree-pi-agent-41", taskId: 41, baseSha: "base" });
+		// Stashed-shape: add rode --stashed with the claimed dir, then a start call.
+		expect(r.addArgs[0]).toContain("--stashed");
+		expect(r.addArgs[0]).toContain("/wt/claimed");
+		expect(r.addArgs[1]).toEqual(["start", "41"]);
 	});
 	test("denied claim rolls back and refuses without add", async () => {
 		const claimed: string[] = [];
 		const settled: Array<{ slug: string; kept: unknown }> = [];
 		const h = { claimed, settled };
 		const r = runners({
-			claimEphemeral: (slug: string) => { claimed.push(slug); return { claimed: false }; },
+			claimEphemeral: async (slug: string) => { claimed.push(slug); return { claimed: false as const }; },
 			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
+			removeEphemeral: async () => {},
 			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
 		});
 		const outcome = await dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
@@ -317,6 +327,42 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		})).rejects.toThrow("never run unisolated");
 		expect(h.settled.length).toBe(1);
 		expect(h.settled[0]!.kept).toBeUndefined();
+	});
+	test("withWorkingDirectory rewrites the dir, throws when the flag is missing (never unisolated)", async () => {
+		const { withWorkingDirectory } = await import("./task-dispatch.ts");
+		expect(withWorkingDirectory(["add", "--working-directory", "/sess", "--", "echo hi"], "/wt/x"))
+			.toEqual(["add", "--working-directory", "/wt/x", "--", "echo hi"]);
+		expect(() => withWorkingDirectory(["add", "--", "echo hi"], "/wt/x")).toThrow("refusing to run unisolated");
+	});
+	test("failed create rolls back claimed dir + placeholder (never run unisolated)", async () => {
+		const removed: Array<{ slug: string; path: string }> = [];
+		const { r, settled } = withHooks({
+			createEphemeral: async () => ({ ok: false as const, error: "git boom" }),
+			removeEphemeral: async (slug: string, path: string) => { removed.push({ slug, path }); },
+		});
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("never run unisolated");
+		expect(removed.length).toBe(1);
+		expect(removed[0]!.path).toBe("/wt/claimed");
+		expect(settled.length).toBe(1);
+		expect(settled[0]!.kept).toBeUndefined();
+		// Stashed-shape: the add already happened (Stashed), so one add
+		// call exists — but no start call follows a failed create.
+		expect(r.addArgs.length).toBe(1);
+		expect(r.addArgs[0]).toContain("--stashed");
+	});
+	test("ephemeral + delay refuses loud (start would kill the delay)", async () => {
+		const { r, settled } = withHooks();
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral", delay: "10 seconds" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) return;
+		expect(outcome.duplicateReason).toContain("cannot be combined with delay");
+		expect(r.addArgs).toEqual([]);
+		expect(settled.length).toBe(1);
+		expect(settled[0]!.kept).toBeUndefined();
 	});
 	test("failed pueue add rolls back the placeholder", async () => {
 		const { r, claimed, settled } = withHooks({ pueueAdd: async () => ({ code: 1, stdout: "", stderr: "boom" }) });
