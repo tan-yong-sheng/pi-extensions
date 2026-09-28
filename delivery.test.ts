@@ -3,6 +3,7 @@ import {
 	Delivery,
 	memoryPendingStore,
 	memorySettledOutbox,
+	memoryVanishTombstones,
 	type PendingEntry,
 } from "./delivery.ts";
 import {
@@ -347,6 +348,37 @@ describe("vanish-grace", () => {
 		const done = shellTask(33, "Done", "success");
 		const out = d.observe([done], SID, "poll", true);
 		expect(out.followUp.map((t) => t.task.id)).toEqual([33]);
+	});
+
+	test("noteDispatch bumps runSeq per generation (restart re-run is a new run)", () => {
+		const store = memoryPendingStore([]);
+		const d = new Delivery({ store });
+		d.noteDispatch(SID, 36, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+		expect(d.blob(36)?.runSeq).toBe(1);
+		d.noteDispatch(SID, 36, { onCompletion: "follow-up", command: "x", queuedAt: 2 });
+		expect(d.blob(36)?.runSeq).toBe(2);
+	});
+
+	test("vanish tombstone survives reload: vanish→reload→Success re-notifies (H3)", () => {
+		const store = memoryPendingStore([blob(37, { seenAt: 1, queuedAt: 1, vanishMisses: 1, runSeq: 1 })]);
+		const tombstones = memoryVanishTombstones();
+		const d = new Delivery({ store, tombstones });
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([37]);
+		d.confirmVanish(SID, 37);
+		// Reload: fresh Delivery on the SAME stores. The blob is gone
+			// (consumed by the vanish note), the tombstone persists.
+		const reloaded = new Delivery({ store, tombstones });
+		expect(reloaded.vanishTombstonedSeq(SID, 37)).toBe(1);
+		// The real Success arrives post-reload with no blob. Same
+		// generation or older → the record-only pass stays quiet...
+		const quiet = reloaded.observe([shellTask(37, "Done", "success")], SID, "reconcile", false);
+		expect(quiet.followUp).toEqual([]);
+		// ...but a NEW run (re-dispatch bumps runSeq past the tombstone)
+		// re-notifies instead of being suppressed.
+		reloaded.noteDispatch(SID, 37, { onCompletion: "follow-up", command: "x", queuedAt: 3 });
+		expect(reloaded.blob(37)?.runSeq).toBe(2);
+		const out = reloaded.reconcile([shellTask(37, "Done", "success")], SID);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([37]);
 	});
 });
 

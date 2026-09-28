@@ -12,6 +12,8 @@
 // enqueue/confirm/supersede persists synchronously there (see delivery.ts).
 // The gateway holds no state (rebind on session_start, null on shutdown).
 
+import { createHash } from "node:crypto";
+
 export type DeliveryKind = "followUp" | "immediate" | "vanish";
 export type ReceiptState = "queued" | "sent" | "confirmed" | "superseded" | "dropped";
 export type Receipt = {
@@ -23,6 +25,11 @@ export type Receipt = {
 	state: ReceiptState;
 	reason?: string;
 	at: number;
+	/** Short hash of the sent body (see contentHash): two receipts for one
+	 * pueue:N with the SAME hash are resends of one run (suspect); with
+	 * DIFFERENT hashes they are distinct runs (restart / vanish→Success).
+	 * Trace only, never delivery truth. */
+	hash?: string;
 };
 
 /** Narrow host seam: one Pi adapter + the test fake. No backend port.
@@ -35,6 +42,14 @@ export type Receipt = {
 export interface HostGateway {
 	sendFollowUp(content: string, details: unknown): void;
 	sendNotify(content: string, details: unknown): void;
+}
+
+/** Short content hash for send instrumentation (step 2 of the per-run
+ * once plan): two receipts for one pueue:N with the SAME hash are
+ * resends of one run (suspect); with DIFFERENT hashes they are distinct
+ * runs (restart -i / vanish→Success). Trace only, never delivery truth. */
+export function contentHash(content: string): string {
+	return createHash("sha256").update(content).digest("hex").slice(0, 12);
 }
 
 /** One wake mapping (Lavish §2b): kind implies turn, no call site
@@ -84,7 +99,7 @@ export class Sender {
 	 * ledger entry was taken (caller confirms/drops it), or undefined
 	 * when no send path was bound (best-effort skip, never throw). */
 	send(kind: DeliveryKind, sessionId: string, numericId: number, content: string, details: unknown): string | undefined {
-		const receipt = this.ledger.enqueue(kind, sessionId, numericId);
+		const receipt = this.ledger.enqueue(kind, sessionId, numericId, contentHash(content));
 		try {
 			if (this.bound.gateway) {
 				if (kind === "followUp") this.bound.gateway.sendFollowUp(content, details);
@@ -109,9 +124,38 @@ export class Sender {
 		if (receiptId) this.ledger.mark(receiptId, "confirmed");
 	}
 
-	/** Last N receipts for one session (trace-only `bg_task list` line). */
+	/** Last N receipts for one session (trace-only `bg_task list` line).
+	 * Includes the content hash so resends of one run (same hash) are
+	 * distinguishable from distinct runs (different hash). */
 	recent(sessionId: string | undefined, count = 8): Receipt[] {
 		return this.ledger.list(sessionId).slice(-count);
+	}
+
+	/** Per-id duplicate classification for the receipts line (step 2):
+	 * `resend-suspect` = same id + same hash confirmed twice (one run
+	 * sent twice); `multi-run` = same id + different hashes (restart -i /
+	 * vanish→Success, allowed). Unconfirmed sends never flag. */
+	dupeSummary(sessionId: string | undefined): string {
+		const byId = new Map<number, Array<{ hash?: string; state: ReceiptState }>>();
+		for (const r of this.ledger.list(sessionId)) {
+			if (r.state !== "confirmed") continue;
+			const group = byId.get(r.numericId) ?? [];
+			group.push({ hash: r.hash, state: r.state });
+			byId.set(r.numericId, group);
+		}
+		const resends: number[] = [];
+		const multiRuns: number[] = [];
+		for (const [id, group] of byId) {
+			if (group.length < 2) continue;
+			const hashes = new Set(group.map((g) => g.hash ?? "?"));
+			if (hashes.size === 1) resends.push(id);
+			else multiRuns.push(id);
+		}
+		if (resends.length === 0 && multiRuns.length === 0) return "";
+		const parts: string[] = [];
+		if (resends.length > 0) parts.push(`resend-suspect: ${resends.map((id) => `pueue:${id}`).join(", ")}`);
+		if (multiRuns.length > 0) parts.push(`multi-run: ${multiRuns.map((id) => `pueue:${id}`).join(", ")}`);
+		return parts.join("; ");
 	}
 
 	/** Supersede queued/sent receipts for one id before a restart re-runs
@@ -131,7 +175,7 @@ export class ReceiptLedger {
 		private readonly debug: (...args: unknown[]) => void = () => {},
 	) {}
 
-	enqueue(kind: DeliveryKind, sessionId: string, numericId: number): Receipt {
+	enqueue(kind: DeliveryKind, sessionId: string, numericId: number, hash?: string): Receipt {
 		const receipt: Receipt = {
 			id: `r${++receiptSeq}`,
 			kind,
@@ -140,6 +184,7 @@ export class ReceiptLedger {
 			taskId: `pueue:${numericId}`,
 			state: "queued",
 			at: Date.now(),
+			...(hash !== undefined ? { hash } : {}),
 		};
 		this.items.push(receipt);
 		this.trim();

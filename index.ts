@@ -619,7 +619,7 @@ function sendSupersededNote(sessionId: string, numericId: number, reason: string
 	}
 }
 
-function sendVanishNote(pending: { id: number; command?: string; onCompletion?: CompletionMode; sessionId?: string }): void {
+function sendVanishNote(pending: { id: number; command?: string; onCompletion?: CompletionMode; sessionId?: string; runSeq?: number }): void {
 	if (shuttingDown || !sender.isBound) return;
 	const sessionId = pending.sessionId;
 	if (!sessionId) return;
@@ -641,7 +641,7 @@ function sendVanishNote(pending: { id: number; command?: string; onCompletion?: 
 		// Unbound sender (pre-session_start edge): blob stays, next pass
 		// retries — never confirm a vanish that was never sent (OCR high).
 		if (rid === undefined) return;
-		host.confirmVanish(sessionId, pending.id);
+		host.confirmVanish(sessionId, pending.id, pending.runSeq);
 		sender.confirm(rid);
 	} catch (error) {
 		footerDebug(`vanish note failed pueue:${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1228,8 +1228,9 @@ async function handleAction(
 		// Receipt trace (plan row 7): per-id last state so "where did my
 		// reply go" is a lookup, not a five-file hunt. Session-scoped.
 		const recent = sender.recent(sessionId);
+		const dupe = sender.dupeSummary(sessionId);
 		const receiptLine = recent.length > 0
-			? `\nreceipts: ${recent.map((r) => `${r.taskId}=${r.state}${r.reason ? `(${r.reason})` : ""}`).join(", ")}`
+			? `\nreceipts: ${recent.map((r) => `${r.taskId}=${r.state}${r.hash ? `#${r.hash}` : ""}${r.reason ? `(${r.reason})` : ""}`).join(", ")}${dupe ? `\n${dupe}` : ""}`
 			: "";
 		return resultText(`Background tasks (${tasks.length}, ${scopeLabel}):\n${lines.join("\n")}${ackLine}${receiptLine}`, { tasks: normalized, scope: listScope, delivery: stats });
 	}

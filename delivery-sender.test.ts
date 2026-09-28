@@ -90,6 +90,40 @@ describe("through-path receipts", () => {
 	});
 });
 
+describe("dupe instrumentation", () => {
+	test("same body twice for one id flags resend-suspect", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ gateway: fakeGateway([]) });
+		const a = sender.send("followUp", "s", 9, "SAME-BODY", {});
+		sender.confirm(a);
+		const b = sender.send("followUp", "s", 9, "SAME-BODY", {});
+		sender.confirm(b);
+		expect(sender.dupeSummary("s")).toContain("resend-suspect: pueue:9");
+	});
+
+	test("different bodies for one id classify multi-run (restart / vanish→Success)", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ gateway: fakeGateway([]) });
+		const a = sender.send("vanish", "s", 10, "VANISHED-BODY", {});
+		sender.confirm(a);
+		const b = sender.send("followUp", "s", 10, "SUCCESS-BODY", {});
+		sender.confirm(b);
+		expect(sender.dupeSummary("s")).toContain("multi-run: pueue:10");
+		expect(sender.dupeSummary("s")).not.toContain("resend-suspect");
+	});
+
+	test("unconfirmed sends never flag", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ gateway: fakeGateway([]) });
+		sender.send("followUp", "s", 11, "BODY", {});
+		sender.send("followUp", "s", 11, "BODY", {});
+		expect(sender.dupeSummary("s")).toBe("");
+	});
+});
+
 describe("wake mapping contract", () => {
 	test("only followUp turns", () => {
 		// wakeFor lives here now (moved from index.ts in C1); pin the

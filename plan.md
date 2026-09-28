@@ -616,15 +616,15 @@ export type InlineAgent = Static<typeof InlineAgent>;
 4. **No directory scan, no `prompt()` list change yet.** Keeps `bg-tasks/subagent.ts` minimal and independently testable (`createAgentFromJson({name:"x", description:"y", prompt:"z", model:"bad"})` → error without `fs`).
 - Implementation note 2026-09-25 (recorded before build): pure `agent-inline.ts` (zero pi/typebox imports — `subagent.ts` is unimportable under plain `bun`: `@earendil-works/pi-ai` unresolvable, proven IMPORT FAIL) holds the `InlineAgent` type + `validateInlineAgent` + `inlineAgentToConfig` + combined sync `createAgentFromJson(obj)`; `subagent.ts` keeps only the TypeBox tool-schema shape + dispatch wiring (field list duplicates 5 fields — the validator here is the single gate). `createAgentFromJson` stays sync (validation + mapping; malformed model values error without `fs`); model canonicalization stays async at dispatch via the existing `resolveSubagentModel` (fail-open preserved) — no `source` param yet (only `"inline"` exists; `filePath` always `<inline:NAME>`; Phase 2 adds the `.md`/builtin source). `AgentConfig.source` + `SingleResult.agentSource` gain `"inline"` (never `"project"`, so the confirm clamp is unaffected); the ephemeral config is prepended to the agents list so `runSingleAgentBackground`/`runSingleAgent` resolve by name unchanged (inline wins on collision); `params.agent` becomes optional when `agentInline` is present (`params.model` overrides inline JSON model).
 
-### Phase 2: .md via JSON (file scan + listing) — ~40 LoC delta on Phase 1
+### Phase 2: .md via JSON (file scan + prompt() list) — ~40 LoC delta on Phase 1
 
 1. **`loadAgentsFromDir(dir, source)` now maps through JSON** — `parseFrontmatter<AgentFrontmatter>(content)` → build `InlineAgent {name: fm.name, description: fm.description, prompt: body.trim(), tools: parseToolList(fm.tools), model: fm.model}` → `createAgentFromJson()` — single validator, field errors per-file to `failedFiles` (like Claude's `failedFiles?: {path, error}[]`). No separate `loadAgentsFromDir` validator.
 2. **Walk > nearest** — replace `findNearestProjectAgentsDir()` with `getProjectDirsUpToHome(cwd→gitRoot)` (`while(dirname)` ~15 LoC, monorepo fix), `statSync` existence check suffices (<50 files).
-3. **`--list-agents [query]` = `--list-models` clone** — flat table `name | source | description | filePath` from `discoverAgents()+formatAgentList(maxItems)` for LLM discovery.
-4. **Ephemeral `agent="path/to.md"` removed** — superseded by `agentInline`; if kept as compat, implement as `readFile(path) -> Phase-2 mapper -> createAgentFromJson({source:"file"})`, not a separate loader. Do not add `auto-scan skills/*/references/agents/` — file path already covers it via inline.
-5. **Simple last-wins `Map`** — `builtins→user→projects` = active. `prompt()` appends `Available: - name: whenToUse (Tools: …)` like Claude's `formatAgentLine()` for verbal `use planner` resolve.
-- Precedence contract (RECORDED 2026-09-25 — `discoverAgents` is source of truth): same-name collisions resolve last-wins `builtin → user (~/.pi/agent/agents/*.md) → project (.pi/agents/*.md)` as FULL replacement (prompt+tools+model, not merge); `agentScope` gates which layers load at all (`"user"` never sees project files — a `scout.md` that "doesn't work" needs `agentScope:"both"`); ephemeral `agentInline` prepends ahead of all three (inline wins on collision, never `project`, confirm clamp unaffected). Phase 2 + `--list-agents` must preserve this order.
-6. **Deferred gating** — do NOT expose `isLLMInvoked`/`llmOnly`/`userOnly`/`permissionMode`/`background` gating; `whenToUse` description + `tools` is enough for LLM via `prompt()` list.
+3. **Ephemeral `agent="path/to.md"` removed** — superseded by `agentInline`; if kept as compat, implement as `readFile(path) -> Phase-2 mapper -> createAgentFromJson({source:"file"})`, not a separate loader. Do not add `auto-scan skills/*/references/agents/` — file path already covers it via inline.
+4. **Simple last-wins `Map`** — `builtins→user→projects` = active. `prompt()` appends `Available: - name: whenToUse (Tools: …)` like Claude's `formatAgentLine()` for verbal `use planner` resolve. This is the kept discovery surface (was step 5).
+- Precedence contract (RECORDED 2026-09-25 — `discoverAgents` is source of truth): same-name collisions resolve last-wins `builtin → user (~/.pi/agent/agents/*.md) → project (.pi/agents/*.md)` as FULL replacement (prompt+tools+model, not merge); `agentScope` gates which layers load at all (`"user"` never sees project files — a `scout.md` that "doesn't work" needs `agentScope:"both"`); ephemeral `agentInline` prepends ahead of all three (inline wins on collision, never `project`, confirm clamp unaffected). Phase 2 prompt() list must preserve this order.
+- REMOVED 2026-09-27: `--list-agents` as a `--list-models` CLI clone (was step 3) — false parity: (1) `pi --list-models` is core-native, global catalog, print-and-exit; extensions only get generic `registerFlag`, so a clone is hand-rolled flag + print + exit plumbing, not free; (2) category error — agent catalog is `ctx.cwd` + `agentScope`-dependent (`discoverAgents(cwd,scope)`), flag-parse time has no session context; (3) redundant — discovery already exists in-process at 0 LoC (`Missing agent/task. Available agents:` + `Unknown agent … Available agents` + `prompt()` list); models need the subprocess because core owns the catalog, agents are owned in-process. If an explicit query surface is ever demanded, the pi-native shape is `pi.registerCommand("agents",…)` like `/tasks`, not a CLI flag; shell-side humans use `ls ~/.pi/agent/agents/*.md .pi/agents/*.md`.
+5. **Deferred gating** — do NOT expose `isLLMInvoked`/`llmOnly`/`userOnly`/`permissionMode`/`background` gating; `whenToUse` description + `tools` is enough for LLM via `prompt()` list.
 
 ### Discard (Claude complexity, stays rejected)
 
@@ -712,6 +712,16 @@ export type InlineAgent = Static<typeof InlineAgent>;
   opt-in `worktreeAgents`, rescue never loses work); Orca worktree-native
   (`worktree ps/create/current/set/rm`, persistent per-feature workspaces,
   background create, per-task branch).
+- Ordering DECIDED 2026-09-27: subagent Phase 2 before worktree. Location is
+  already the shared seam (`task-dispatch.ts:65` + `--working-directory` at
+  `:131`) — `worktree:<selector>` is selector→string into that param, so no
+  Phase 2 simplification. Worktree-first also pays the monorepo discovery fix
+  (`discoverAgents(ctx.cwd)`, `subagent.ts:885`) inside the stateful track.
+  Exception: parallel `cwd` clobbering live → ship path-only Phase 1, not manager.
+- Worktrunk spike (research-only, parallel with Phase 2): R1 what it adds over
+  `git worktree add --detach` + orca Phase 3; R2 binary/lazy-resolve/`nono --allow`;
+  R3 GC/stale-lock truth; R4 second-adapter per ADR-0001. Promote only on live
+  `create→run→rescue→rm` probe + ~30 LoC sketch, else parked.
 
 ## Decided: `bg_task action=status` log tail — Option A (logLines param) — RESEARCHED 2026-09-27, NOT SHIPPED
 
@@ -975,3 +985,41 @@ and peer Pi sessions are the affected principals.
 - Pueue task env-inheritance semantics.
 - Full-coverage pass (focused mode: single pass, no coverage ledger;
   tests, docs, and pi-core interactions outside scope).
+
+## Per-run-once delivery + dupe instrumentation — SHIPPED 2026-09-28 (suite 195/195)
+
+Invariant locked: each (sessionId, numericId, run) notifies at most once.
+A pueue id may legitimately produce TWO notes across runs — `restart -i`
+re-runs the same id, and a vanish note may precede the real terminal
+Success — so truth keys include a run generation (`PendingEntry.runSeq`,
+bumped on every noteDispatch incl. restart re-dispatch, floored off the
+vanish tombstone so post-vanish re-dispatch advances past it).
+
+- **Step 2 instrumentation (trace-only, no semantics change):**
+  `delivery-sender.ts` `contentHash()` (sha256/12 of the body) rides
+  every receipt; `Sender.dupeSummary()` classifies per-id confirmed
+  pairs — same hash twice = `resend-suspect` (one run sent twice),
+  different hashes = `multi-run` (restart / vanish→Success, allowed).
+  `bg_task list` `receipts:` line shows `#hash` per receipt + the
+  summary. Unconfirmed sends never flag. 3 new tests.
+- **Option A kept (at-least-once):** `send→confirm` + `waiter-wins`
+  retry unchanged — B (mark-before-send) trades rare dupe for silent
+  loss; C (exactly-once) needs a Pi-core receiver dedupe the extension
+  cannot build alone.
+- **H3 tombstone (file-backed, closes the deferred gap):**
+  `vanished-<hash>.json` in `bgTasksTmpDir()` maps
+  (sessionId, numericId) → tombstoned runSeq; rehydrated on construct
+  alongside pending/outbox. `confirmVanish` tombstones the vanished
+  generation; `reconcile` adopts only blobs with `runSeq > tombstoned`
+  (same-generation stays quiet), and the record-only pass exempts
+  tombstoned ids so `vanish→reload→Success` re-notifies instead of
+  being suppressed. 2 new tests (runSeq bump, reload H3).
+- **Restart re-run = new run (allowed to notify again):**
+  `resetForRestart` already cleared truth; runSeq makes it explicit —
+  the re-dispatch is generation N+1, not a duplicate of generation N.
+- Wild-dupe verdict from code read (no live probe yet): waiter+poll+
+  catchup+reconcile collapse on the `settled` map key + `isDelivered`
+  gate, so outside the crash-between-send-and-confirm window and the
+  two by-design multi-run cases, no resend path exists. If the
+  receipts line ever shows `resend-suspect`, that is the crash window
+  (or a new bug) — report it, do not relax the gate.

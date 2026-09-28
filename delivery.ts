@@ -43,6 +43,13 @@ import { taskMetadata, type CompletionMode } from "./task-label.ts";
 // here). Stall-era fields (heldSince/holdReminders/holdNextAt/stall*) were
 // deleted with the stall excision — only dispatch-time fields, the claim
 // flag, the id-reuse guard, and the output snapshot remain.
+//
+// Delivery invariant (per-run once): each (sessionId, numericId, run)
+// notifies at most once. A pueue id may legitimately produce TWO notes
+// across runs — `restart -i` re-runs the same id, and a vanish note may
+// precede the real terminal Success — so truth keys include a run
+// generation: dispatch/restart bumps `runSeq`, confirmVanish tombstones
+// the vanished generation. See confirmVanish + resetForRestart.
 export type PendingEntry = {
 	id: number;
 	sessionId?: string;
@@ -76,6 +83,11 @@ export type PendingEntry = {
 	// present must never vanish-note on first absence.
 	seenAt?: number;
 	vanishMisses?: number;
+	// Run generation for the per-run-once invariant: bumped on every
+	// noteDispatch (dispatch + restart re-dispatch). A confirm keys
+	// (sessionId, numericId, runSeq), so a restart -i re-run is a NEW run
+	// that may notify again, while a retry of the SAME run is suppressed.
+	runSeq?: number;
 	// Persistent delivery truth for blobs confirmImmediate RETAINS (chain
 	// ancestors kept for the tail walk). The in-memory notified set dies
 	// with /reload; without this the retained blob re-delivers on every
@@ -150,6 +162,64 @@ export function memoryPendingStore(seed: PendingEntry[] = []): PendingStore {
 		},
 		save(next: PendingEntry[]): void {
 			for (const entry of next) stripDormant(entry as Record<string, unknown>);
+			entries = next.map((e) => ({ ...e }));
+		},
+	};
+}
+
+// H3 tombstone store: vanish-noted (sessionId, numericId) → runSeq.
+// Same file-backed pattern as the pending store; old entries are inert
+// (a later dispatch bumps runSeq past them). Tombstones GC when the
+// daemon drops the id AND a newer dispatch exists, or after 7d.
+export type VanishTombstone = { sessionId: string; numericId: number; runSeq: number; at: number };
+
+export interface VanishTombstoneStore {
+	load(): VanishTombstone[];
+	save(entries: VanishTombstone[]): void;
+}
+
+function vanishTombstonePath(): string {
+	return join(
+		bgTasksTmpDir(),
+		`vanished-${createHash("sha256")
+			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
+			.digest("hex")
+			.slice(0, 16)}.json`,
+	);
+}
+
+export function fileVanishTombstones(path: string = vanishTombstonePath()): VanishTombstoneStore {
+	return {
+		load(): VanishTombstone[] {
+			try {
+				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+				if (!Array.isArray(parsed)) return [];
+				return parsed.filter(
+					(e): e is VanishTombstone =>
+						!!e && typeof e === "object" && Number.isSafeInteger((e as VanishTombstone).numericId),
+				);
+			} catch {
+				return [];
+			}
+		},
+		save(entries: VanishTombstone[]): void {
+			try {
+				writeFileSync(path, JSON.stringify(entries), "utf8");
+			} catch {
+				// Tombstones are best-effort; without them the old
+				// single-process vanish→Success path still applies.
+			}
+		},
+	};
+}
+
+export function memoryVanishTombstones(seed: VanishTombstone[] = []): VanishTombstoneStore {
+	let entries = seed.map((e) => ({ ...e }));
+	return {
+		load(): VanishTombstone[] {
+			return entries.map((e) => ({ ...e }));
+		},
+		save(next: VanishTombstone[]): void {
 			entries = next.map((e) => ({ ...e }));
 		},
 	};
@@ -279,6 +349,7 @@ export type SettledEntry = {
 export interface DeliveryOptions {
 	store?: PendingStore;
 	outbox?: { load(): SettledOutboxEntry[]; save(entries: SettledOutboxEntry[]): void };
+	tombstones?: VanishTombstoneStore;
 	waitFor?: WaitRunner;
 	readLog?: LogReader;
 	onFollowUpReady?: () => void;
@@ -294,6 +365,7 @@ function finishedKey(sessionId: string, numericId: number): string {
 export class Delivery {
 	private readonly store: PendingStore;
 	private readonly outbox: { load(): SettledOutboxEntry[]; save(entries: SettledOutboxEntry[]): void };
+	private readonly tombstoneStore: VanishTombstoneStore;
 	private waitFor: WaitRunner | undefined;
 	private readLog: LogReader | undefined;
 	private onFollowUpReady: (() => void) | undefined;
@@ -324,6 +396,18 @@ export class Delivery {
 		// a memory outbox (prod passes neither and gets both files). Stops
 		// future tests leaking queued placeholders via the shared tmpfile.
 		this.outbox = options.outbox ?? (options.store ? memorySettledOutbox() : fileSettledOutbox());
+		this.tombstoneStore = options.tombstones ?? (options.store ? memoryVanishTombstones() : fileVanishTombstones());
+		// Rehydrate tombstones first: vanish→reload→Success must see the
+		// vanished generation even when the pending blob is gone.
+		try {
+			for (const t of this.tombstoneStore.load()) {
+				if (!t.sessionId) continue;
+				this.vanishTombstones.set(finishedKey(t.sessionId, t.numericId), t.runSeq);
+			}
+		} catch {
+			// Tombstone rehydrate is best-effort; the in-memory
+			// vanishConfirmed path still covers same-process.
+		}
 		// Rehydrate: queued-but-unflushed notifies from before a reload
 		// come back as placeholders (task may be re-attached by observe).
 		try {
@@ -383,7 +467,15 @@ export class Delivery {
 		if (this.closed) return;
 		if (sessionId) this.observed.set(finishedKey(sessionId, numericId), "queued");
 		const list = this.store.load().filter((e) => e.id !== numericId);
-		list.push({ ...entry, id: numericId, sessionId });
+		const prev = this.store.load().find((e) => e.id === numericId);
+		// Run generation: each dispatch of this id (fresh add or restart
+		// re-dispatch) is a new run. Floor off the vanish tombstone so a
+		// post-vanish re-dispatch (blob was consumed by confirmVanish)
+		// still advances past the tombstoned generation instead of
+		// colliding with it.
+		const tombstoned = sessionId ? this.vanishTombstones.get(finishedKey(sessionId, numericId)) ?? 0 : 0;
+		const runSeq = Math.max(prev?.runSeq ?? 0, tombstoned) + 1;
+		list.push({ ...entry, id: numericId, sessionId, runSeq });
 		this.store.save(list);
 	}
 
@@ -441,12 +533,22 @@ export class Delivery {
 			// are treated as already-delivered EXCEPT adopted pending
 			// (dispatched pre-reload, waiter dead) — those stay un-notified
 			// so the reconcile adoption path can deliver them once.
-			const pending = new Set(
-				this.store.load().filter((e) => e.sessionId === sessionId).map((e) => e.id),
+			// H3: a tombstoned-vanish id with a NEWER blob runSeq is also
+				// exempt — it is a distinct run after the vanish note,
+				// not pre-reload history. Without this the record-only
+				// pass suppresses the real vanish→reload→Success.
+			const blobs = new Map(
+				this.store.load().filter((e) => e.sessionId === sessionId).map((e) => [e.id, e]),
 			);
 			for (const task of tasks) {
 				this.observed.set(finishedKey(sessionId, task.id), taskState(task).state);
-				if (!isActiveTask(task) && !pending.has(task.id)) this.markDelivered(sessionId, task.id);
+				if (isActiveTask(task) || blobs.has(task.id)) continue;
+				const tombstoned = this.vanishTombstones.get(finishedKey(sessionId, task.id));
+				// No blob at all: only pre-reload history (no tombstone
+				// means no vanish either) → delivered. A tombstone with
+					// no blob means the new run hasn't dispatched yet —
+					// nothing to deliver, stay quiet.
+				if (tombstoned === undefined) this.markDelivered(sessionId, task.id);
 			}
 			return result;
 		}
@@ -643,6 +745,18 @@ export class Delivery {
 				const stillDelayed = taskState(task).state === "stashed" && typeof pending.delay === "string";
 				if (!stillDelayed) result.spawnWaiters.push({ sessionId, numericId: task.id });
 			} else if (!this.isDelivered(sessionId, task.id)) {
+				// H3 tombstone gate: a task whose blob runSeq is NEWER than
+				// the tombstoned vanish generation is a distinct run
+				// after the vanish note — adopt it even though no
+				// in-memory delivery truth survives the reload. A blob
+				// at the SAME generation with no delivery truth means
+				// the vanish path already consumed it — stay quiet.
+				const tombstoned = this.vanishTombstones.get(finishedKey(sessionId, task.id));
+				const blobSeq = pending.runSeq ?? 0;
+				if (tombstoned !== undefined && blobSeq <= tombstoned) {
+					this.observed.set(finishedKey(sessionId, task.id), taskState(task).state);
+					continue;
+				}
 				// Adopted pending: waiter died with the old process, but the
 				// task is already terminal — seed observed as ACTIVE so the
 				// edge below fires exactly once. (Seeding terminal would
@@ -865,6 +979,13 @@ export class Delivery {
 		}
 	}
 
+	// H3 tombstone (SHIPPED): vanish-confirmed generations persist across
+	// /reload, so a vanish→reload→Success sequence re-notifies instead of
+	// being suppressed by the record-only reconcile pass. Keyed
+	// (sessionId, numericId, runSeq): a restart -i re-dispatch bumps runSeq
+	// and starts a fresh run that may notify again.
+	private readonly vanishTombstones = new Map<string, number>();
+
 	// -- delivery truth ----------------------------------------------------------
 
 	isDelivered(sessionId: string | undefined, numericId: number): boolean {
@@ -923,20 +1044,50 @@ export class Delivery {
 		this.updateBlob(numericId, { deliveredAt: Date.now() });
 	}
 
-	// Vanish-note success: remove the blob but do NOT markDelivered. The id
-	// stays re-notifiable so a later real terminal Success supersedes the
-	// vanish note instead of being suppressed by it (the old markDelivered
-	// here is what made one false vanish permanently lose the reply).
-	// Single-process guarantee only: after a /reload, reconcile's record-only
-	// pass pre-marks blob-less terminal history as delivered, so a
-	// vanish→reload→Success sequence still suppresses. Closing that needs a
-	// persisted tombstone — deliberately deferred (see H3 review note).
-	confirmVanish(sessionId: string, numericId: number): void {
+	// Vanish-note success: tombstone the vanished RUN (not the id) so a
+	// later real terminal Success for a NEW run is a distinct notification,
+	// while a retry of the SAME run is suppressed. Tombstones persist in
+	// the file store (see fileVanishTombstones) so the guarantee survives
+	// /reload — closing the old single-process-only gap where the
+	// record-only reconcile pass pre-marked blob-less terminal history as
+	// delivered and suppressed the real Success.
+	confirmVanish(sessionId: string, numericId: number, runSeq?: number): void {
+		const tombstonedSeq = runSeq ?? this.blob(numericId)?.runSeq ?? 0;
 		this.removeBlob(numericId);
 		this.dropSettled(sessionId, numericId);
 		// M3: the id stays re-notifiable — record that so the first-sight
 		// blob gate exempts the later real terminal delivery.
 		if (sessionId) this.vanishConfirmed.add(finishedKey(sessionId, numericId));
+		// H3: persist the tombstoned generation. A later dispatch of the
+		// same id bumps runSeq (new run → may notify); a same-generation
+		// retry is suppressed even across /reload.
+		this.vanishTombstones.set(finishedKey(sessionId, numericId), tombstonedSeq);
+		this.persistVanishTombstones();
+	}
+
+	/** Latest tombstoned (vanish-noted) run generation for one id.
+	 * A terminal Success whose blob runSeq is NEWER than this is a
+	 * distinct run and may notify; same-or-older is a same-run retry. */
+	vanishTombstonedSeq(sessionId: string, numericId: number): number | undefined {
+		return this.vanishTombstones.get(finishedKey(sessionId, numericId));
+	}
+
+	private persistVanishTombstones(): void {
+		try {
+			this.tombstoneStore.save(
+				[...this.vanishTombstones.entries()].map(([key, runSeq]) => {
+					const sep = key.lastIndexOf(":");
+					return {
+						sessionId: key.slice(0, sep),
+						numericId: Number(key.slice(sep + 1)),
+						runSeq,
+						at: Date.now(),
+					};
+				}),
+			);
+		} catch {
+			// Best-effort (see fileVanishTombstones.save).
+		}
 	}
 
 	// -- pending blob --------------------------------------------------------------
