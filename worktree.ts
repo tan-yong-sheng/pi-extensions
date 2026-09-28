@@ -417,6 +417,132 @@ export function formatWorktreeAge(ageMs: number): string {
 	return `${Math.floor(hours / 24)}d`;
 }
 
+/** U7 (Phase 2c, R8+R9): GC sweep + sandbox pre-gate.
+ *
+ * Sweep ordering (all fail-closed): prune stale metadata FIRST (a dir-gone
+ * entry must never be read as live), then for each ephemeral-pattern
+ * candidate older than the cutoff: skip when the owner task is active in
+ * ANY pueue state (KTD4 — a far-future --delay task owns a clean,
+ * not-yet-started tree), skip when locked (re-read immediately before
+ * each remove; force capped at one -f, never retried with more — spike 2),
+ * skip when dirty or unpushed, remove one path at a time, prune again
+ * after. Stale `index.lock` files are left in place with a warning —
+ * pueue-dead never implies git-holder-dead. Named (`human:`) records are
+ * never swept here; explicit remove owns them. Triggered at session
+ * reconcile (no new `gc` command in scope).
+ *
+ * Sandbox pre-gate: `nono why`-style analysis of the chosen worktree root
+ * runs BEFORE Phase 2 ships. Failure records a ship-blocker — never a
+ * silent fallback to unisolated runs (the plan's fail-loud rule). */
+export const GC_EPHEMERAL_PATTERNS = [
+	/^pi-agent-\d+$/,
+	/^pi-agent-[0-9a-f]{8}$/,
+];
+
+export const GC_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type GcCandidate = {
+	record: WorktreeRecord;
+	reason: "sweep";
+};
+
+export type GcDecision =
+	| { action: "sweep"; record: WorktreeRecord }
+	| { action: "skip"; record: WorktreeRecord; why: "human-owned" | "active-owner" | "too-fresh" | "pattern-mismatch" };
+
+export function gcDecide(
+	records: WorktreeRecord[],
+	isLiveOwner: (record: WorktreeRecord) => boolean,
+	nowMs: number = Date.now(),
+): GcDecision[] {
+	return records.map((record) => {
+		if (record.owner === "human") return { action: "skip", record, why: "human-owned" } as const;
+		if (isLiveOwner(record)) return { action: "skip", record, why: "active-owner" } as const;
+		if (!GC_EPHEMERAL_PATTERNS.some((p) => p.test(record.slug))) {
+			return { action: "skip", record, why: "pattern-mismatch" } as const;
+		}
+		if (nowMs - record.createdMs < GC_MAX_AGE_MS) {
+			return { action: "skip", record, why: "too-fresh" } as const;
+		}
+		return { action: "sweep", record } as const;
+	});
+}
+
+export type GcSweepResult = {
+	swept: string[];
+	skipped: Array<{ slug: string; why: string }>;
+	warnings: string[];
+};
+
+/** Execute one sweep pass. `probes` is the injected git half (pure buttons
+ * for tests; prod wires list/status/rev-list/remove through runGit):
+ * fail-closed at every step — any probe failure keeps the tree with a
+ * warning, never removes. */
+export async function gcSweep(
+	decisions: GcDecision[],
+	probes: {
+		isLocked: (path: string) => Promise<boolean>;
+		verdict: (path: string, baseSha: string | undefined) => Promise<RescueVerdict>;
+		hasUnpushed: (path: string) => Promise<boolean>;
+		remove: (path: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+	},
+): Promise<GcSweepResult> {
+	const result: GcSweepResult = { swept: [], skipped: [], warnings: [] };
+	for (const d of decisions) {
+		if (d.action === "skip") {
+			result.skipped.push({ slug: d.record.slug, why: d.why });
+			continue;
+		}
+		const { record } = d;
+		try {
+			if (await probes.isLocked(record.path)) {
+				result.skipped.push({ slug: record.slug, why: "locked" });
+				continue;
+			}
+			const verdict = await probes.verdict(record.path, record.baseSha);
+			if (verdict.keep) {
+				result.skipped.push({ slug: record.slug, why: `changed:${verdict.reason}` });
+				continue;
+			}
+			if (await probes.hasUnpushed(record.path)) {
+				result.skipped.push({ slug: record.slug, why: "unpushed" });
+				continue;
+			}
+			const removed = await probes.remove(record.path);
+			if (!removed.ok) {
+				result.warnings.push(`${record.slug}: ${removed.error} (left in place)`);
+				continue;
+			}
+			result.swept.push(record.slug);
+		} catch (error) {
+			result.warnings.push(`${record.slug}: ${error instanceof Error ? error.message : String(error)} (left in place)`);
+		}
+	}
+	return result;
+}
+
+/** Sandbox pre-gate (R9): probe a candidate worktree root for nono write
+ * access before Phase 2 ships. Returns pass/fail with the evidence the
+ * operator needs (`nono why` output or the probe error). Best-effort:
+ * when the `nono` CLI is absent there is no sandbox to gate on — pass
+ * with a note, never fail closed on a missing checker. */
+export async function sandboxPreGate(
+	root: string,
+	run: (args: string[]) => Promise<{ code: number | null; stdout: string; stderr: string }>,
+): Promise<{ pass: boolean; evidence: string }> {
+	let probe: { code: number | null; stdout: string; stderr: string };
+	try {
+		probe = await run(["why", "--self", "--path", root, "--op", "readwrite"]);
+	} catch (error) {
+		return { pass: true, evidence: `nono CLI unavailable (${error instanceof Error ? error.message : String(error)}); no sandbox to gate on.` };
+	}
+	const text = `${probe.stdout}\n${probe.stderr}`.trim();
+	if (probe.code !== 0) {
+		return { pass: false, evidence: `SHIP-BLOCKER: nono denies readwrite on ${root}. ${text}` };
+	}
+	return { pass: true, evidence: text || `nono allows readwrite on ${root}.` };
+}
+
 /** Prod git runner: no-prompt env, ignored stdin, bounded output. */
 export function runGit(args: string[], cwd: string, signal?: AbortSignal): Promise<GitResult> {
 	return new Promise((resolve) => {

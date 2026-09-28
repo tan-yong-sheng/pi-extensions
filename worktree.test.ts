@@ -254,6 +254,84 @@ describe("rescue predicate (U4 R3+R5)", () => {
 	});
 });
 
+describe("gc decide + sweep (U7 R8)", () => {
+	const OLD = Date.now() - 31 * 24 * 60 * 60 * 1000;
+	const rec = (over: Record<string, unknown> = {}) => ({
+		slug: "pi-agent-41",
+		path: "/r/.pi/worktrees/pi-agent-41",
+		branch: "pi-agent-41",
+		owner: "task" as const,
+		taskId: 41,
+		createdMs: OLD,
+		...over,
+	});
+	test("decide: human/pattern/fresh/active skip, stale ephemeral sweeps", async () => {
+		const { gcDecide } = await import("./worktree.ts");
+		const out = gcDecide([
+			rec(),
+			rec({ slug: "named", owner: "human", taskId: undefined }),
+			rec({ slug: "custom", owner: "task", taskId: 9 }),
+			rec({ slug: "pi-agent-42", owner: "task", taskId: 42, createdMs: Date.now() }),
+		], (r) => r.taskId === 99);
+		const by = Object.fromEntries(out.map((d) => [d.record.slug, d]));
+		expect(by["pi-agent-41"]).toMatchObject({ action: "sweep" });
+		expect(by["named"]).toMatchObject({ action: "skip", why: "human-owned" });
+		expect(by["custom"]).toMatchObject({ action: "skip", why: "pattern-mismatch" });
+		expect(by["pi-agent-42"]).toMatchObject({ action: "skip", why: "too-fresh" });
+	});
+	test("decide: live owner in ANY state exempts (KTD4)", async () => {
+		const { gcDecide } = await import("./worktree.ts");
+		const out = gcDecide([rec({ taskId: 7 })], (r) => r.taskId === 7);
+		expect(out[0]).toMatchObject({ action: "skip", why: "active-owner" });
+	});
+	test("sweep: locked/dirty/unpushed/failure all keep with reason", async () => {
+		const { gcDecide, gcSweep } = await import("./worktree.ts");
+		const at = (slug: string) => `/r/.pi/worktrees/${slug}`;
+		const decisions = gcDecide([rec(), rec({ slug: "pi-agent-43", path: at("pi-agent-43"), taskId: 43 }), rec({ slug: "pi-agent-44", path: at("pi-agent-44"), taskId: 44 }), rec({ slug: "pi-agent-45", path: at("pi-agent-45"), taskId: 45 })], () => false);
+		const probes = {
+			isLocked: async (p: string) => p.endsWith("/pi-agent-41"),
+			verdict: async (p: string) => p.endsWith("pi-agent-43")
+				? { keep: true as const, reason: "dirty" as const }
+				: { keep: false as const },
+			hasUnpushed: async (p: string) => p.endsWith("pi-agent-44"),
+			remove: async (p: string) => p.endsWith("pi-agent-45")
+				? { ok: false as const, error: "busy" }
+				: { ok: true as const },
+		};
+		const r = await gcSweep(decisions, probes);
+		expect(r.swept).toEqual([]);
+		expect(r.skipped.map((s) => `${s.slug}:${s.why}`).sort()).toEqual([
+			"pi-agent-41:locked",
+			"pi-agent-43:changed:dirty",
+			"pi-agent-44:unpushed",
+			]);
+		expect(r.warnings).toEqual(["pi-agent-45: busy (left in place)"]);
+	});
+	test("sweep: clean unlocked pushed tree removed", async () => {
+		const { gcDecide, gcSweep } = await import("./worktree.ts");
+		const decisions = gcDecide([rec()], () => false);
+		const r = await gcSweep(decisions, {
+			isLocked: async () => false,
+			verdict: async () => ({ keep: false as const }),
+			hasUnpushed: async () => false,
+			remove: async () => ({ ok: true as const }),
+		});
+		expect(r.swept).toEqual(["pi-agent-41"]);
+		expect(r.warnings).toEqual([]);
+	});
+	test("sandbox pre-gate: pass, block, and no-checker pass", async () => {
+		const { sandboxPreGate } = await import("./worktree.ts");
+		const ok = await sandboxPreGate("/r", async () => ({ code: 0, stdout: "allowed", stderr: "" }));
+		expect(ok.pass).toBe(true);
+		const blocked = await sandboxPreGate("/r", async () => ({ code: 1, stdout: "", stderr: "denied" }));
+		expect(blocked.pass).toBe(false);
+		expect(blocked.evidence).toContain("SHIP-BLOCKER");
+		const missing = await sandboxPreGate("/r", async () => { throw new Error("ENOENT"); });
+		expect(missing.pass).toBe(true);
+		expect(missing.evidence).toContain("no sandbox");
+	});
+});
+
 describe("isLockedWorktree", () => {
 	test("parses porcelain locked flag per worktree block", () => {
 		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";
