@@ -25,6 +25,8 @@ import { stripTerminalEscapes } from "./terminal-escapes.ts";
 // deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "./task-backend.ts";
 import type { BulkRestartMode, ChainInputSummary } from "./task-backend.ts";
+import { fileWorktreeRegistry, formatWorktreeAge, worktreePsRows } from "./worktree.ts";
+import { bgTasksTmpDir } from "./task-state.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -918,6 +920,26 @@ export class TaskInspector implements Component {
 			};
 			renderGroup("Agents", localAgents);
 			renderGroup("Background tasks", shellTasks);
+			// Worktrees section (U3 R7, grill Q5 ps-day-one): read-only
+			// registry projection. No lifecycle calls, no git — the row
+			// model lives in worktree.ts; a best-effort load failure
+			// renders nothing (fail closed, never an error row).
+			try {
+				const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
+				const rows = worktreePsRows(records, () => false);
+				if (rows.length > 0) {
+					lines.push(row(` ${theme.fg("accent", theme.bold(`Worktrees (${rows.length})`))}`));
+					for (const wt of rows.slice(0, 10)) {
+						lines.push(row(`   ${theme.fg("dim", wt.slug)} ${wt.path} ${theme.fg("dim", `${wt.branch} · ${wt.owner} · ${formatWorktreeAge(wt.ageMs)}${wt.locked ? " · locked" : ""}`)}`));
+					}
+					if (rows.length > 10) {
+						lines.push(row(`   ${theme.fg("dim", `${rows.length - 10} more — see worktree ps`)}`));
+					}
+					lines.push(row(""));
+				}
+			} catch {
+				// Registry unreadable: render nothing (U5 best-effort).
+			}
 			// Chains section (plan row 4): members moved out of the two
 			// groups above, topo order, subheader only when >1 chain.
 			// Rendered FIRST visually — splice after the fact so the
