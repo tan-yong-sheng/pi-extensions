@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, resolveWorktreePathSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 
 const SID = "test-session";
 
@@ -216,6 +216,33 @@ describe("resolveWorktreePathSelector (U1 Phase 1)", () => {
 	});
 	test("non-string rejected", () => {
 		expect(resolveWorktreePathSelector(42, probe).ok).toBe(false);
+	});
+});
+
+describe("resolveWorktreeSelector (U2 R10-named)", () => {
+	const probe = (dir: string) => {
+		if (dir === "/sess") return { canonical: "/repo", isDir: true, inGitRepo: true };
+		if (dir === "/repo/wt") return { canonical: "/repo/wt", isDir: true, inGitRepo: true };
+		return null;
+	};
+	test("bare name resolves under the canonical root worktrees dir", () => {
+		expect(resolveWorktreeSelector("perf-fix", "/sess", probe)).toEqual({ ok: true, directory: "/repo/.pi/worktrees/perf-fix" });
+	});
+	test("nested name flattens", () => {
+		expect(resolveWorktreeSelector("user/feat", "/sess", probe)).toEqual({ ok: true, directory: "/repo/.pi/worktrees/user+feat" });
+	});
+	test("invalid slug fails before any side effect", () => {
+		expect(resolveWorktreeSelector("../x", "/sess", probe).ok).toBe(false);
+	});
+	test("ephemeral and team: forms fail loud as reserved", () => {
+		const e = resolveWorktreeSelector("ephemeral", "/sess", probe);
+		expect(e.ok).toBe(false);
+		const t = resolveWorktreeSelector("team:alpha", "/sess", probe);
+		expect(t.ok).toBe(false);
+		if (!t.ok) expect(t.error).toContain("no-op");
+	});
+	test("absolute path keeps U1 behavior", () => {
+		expect(resolveWorktreeSelector("/repo/wt", "/sess", probe)).toEqual({ ok: true, directory: "/repo/wt" });
 	});
 });
 

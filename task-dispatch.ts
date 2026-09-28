@@ -30,7 +30,8 @@ import { displayId } from "./task-state.ts";
 import type { CliResult } from "./pueue-process.ts";
 import type { NoteDispatchEntry } from "./dispatch-entry.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { validateWorktreeSlug } from "./worktree.ts";
 
 export type DispatchWake = "silent" | "notify" | "follow-up";
 
@@ -76,6 +77,37 @@ export type DispatchArgsInput = {
 export type WorktreeSelector =
 	| { ok: true; directory: string }
 	| { ok: false; error: string };
+
+/** U2 (Phase 2a, R10-named): route a selector to a directory. Absolute
+ * paths keep the U1 validated-path behavior; bare names resolve a named
+ * worktree synchronously against the canonical root (`team:` reserved as
+ * a documented no-op). Creation itself is async and lives in worktree.ts;
+ * this only answers "where would it live" for planning. */
+export function resolveWorktreeSelector(
+	value: unknown,
+	sessionCwd: string,
+	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null,
+): WorktreeSelector {
+	if (typeof value === "string") {
+		const trimmed = value.trim().replace(/;/g, ",");
+		if (trimmed && !trimmed.startsWith("/")) {
+			if (trimmed === "ephemeral" || trimmed.startsWith("ephemeral:")) {
+				return { ok: false, error: "worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
+			}
+			if (trimmed === "team" || trimmed.startsWith("team:")) {
+				return { ok: false, error: "worktree:team:<name> is reserved for future team mode (documented no-op)." };
+			}
+			const slugError = validateWorktreeSlug(trimmed);
+		if (slugError !== undefined) return { ok: false, error: slugError };
+			const seen = probe(sessionCwd);
+			if (seen === null || !seen.inGitRepo) {
+				return { ok: false, error: "worktree:<name> needs a git repository session cwd to anchor the canonical root." };
+			}
+			return { ok: true, directory: join(seen.canonical, ".pi", "worktrees", trimmed.replaceAll("/", "+")) };
+		}
+	}
+	return resolveWorktreePathSelector(value, probe);
+}
 
 export function resolveWorktreePathSelector(
 	value: unknown,
@@ -168,7 +200,7 @@ export function planDispatch(
 	for (const part of input.extra ?? []) if (part) labelParts.push(part);
 	const label = labelParts.join(";");
 	const delayExpr = parseDelay(input.delay);
-	const wt = input.worktree === undefined ? { ok: true as const, directory: "" } : resolveWorktreePathSelector(input.worktree, probe);
+	const wt = resolveWorktreeSelector(input.worktree, args.workingDirectory, probe);
 	const worktreeError = wt.ok ? undefined : wt.error;
 	const effectiveWorkingDirectory = wt.ok && wt.directory ? wt.directory : args.workingDirectory;
 	const addArgs = [

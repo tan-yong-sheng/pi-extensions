@@ -1,0 +1,135 @@
+import { describe, expect, test } from "bun:test";
+import {
+	ensureNamedWorktree,
+	flattenWorktreeSlug,
+	isLockedWorktree,
+	removeNamedWorktree,
+	validateWorktreeSlug,
+	worktreeBranchName,
+	type GitResult,
+} from "./worktree.ts";
+
+function scriptGit(script: Record<string, GitResult> | ((args: string[]) => GitResult)) {
+	const calls: string[][] = [];
+	return {
+		calls,
+		git: async (args: string[]) => {
+			calls.push(args);
+			if (typeof script === "function") return script(args);
+			const key = args.join(" ");
+			const hit = script[key];
+			if (!hit) throw new Error(`unstubbed git call: ${key}`);
+			return hit;
+		},
+	};
+}
+
+const paths = {
+	worktreesDir: (r: string) => `${r}/.pi/worktrees`,
+	worktreePathFor: (r: string, slug: string) => `${r}/.pi/worktrees/${flattenWorktreeSlug(slug)}`,
+};
+
+describe("validateWorktreeSlug", () => {
+	test("accepts simple and nested slugs", () => {
+		expect(validateWorktreeSlug("perf-fix")).toBeUndefined();
+		expect(validateWorktreeSlug("user/feature_2.0")).toBeUndefined();
+	});
+	test("rejects empty, traversal, bad chars, overlong", () => {
+		expect(validateWorktreeSlug("")).toContain("empty");
+		expect(validateWorktreeSlug("../x")).toContain('"." or ".."');
+		expect(validateWorktreeSlug("a/b/../../c")).toContain('"." or ".."');
+		expect(validateWorktreeSlug("has space")).toContain("letters");
+		expect(validateWorktreeSlug("semi;colon")).toContain("letters");
+		expect(validateWorktreeSlug("x".repeat(65))).toContain("64");
+	});
+	test("flatten avoids nesting for branch and dir", () => {
+		expect(flattenWorktreeSlug("user/feature")).toBe("user+feature");
+		expect(worktreeBranchName("user/feature")).toBe("worktree-user+feature");
+	});
+});
+
+describe("ensureNamedWorktree", () => {
+	test("fresh name runs prune-check then -b add", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo\nHEAD abc\nbranch refs/heads/main\n", stderr: "" },
+			"worktree add -b worktree-perf /repo/.pi/worktrees/perf HEAD": { code: 0, stdout: "", stderr: "" },
+		});
+		const r = await ensureNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		expect(r.ok).toBe(true);
+		if (!r.ok) return;
+		expect(r.tree).toEqual({ slug: "perf", path: "/repo/.pi/worktrees/perf", branch: "worktree-perf", existed: false });
+		expect(g.calls.map((c) => c.join(" "))).toEqual([
+			"worktree list --porcelain",
+			"worktree add -b worktree-perf /repo/.pi/worktrees/perf HEAD",
+		]);
+	});
+	test("invalid slug fails before any side effect", async () => {
+		const g = scriptGit({});
+		const r = await ensureNamedWorktree({ repoRoot: "/repo", slug: "../x", paths, git: g.git });
+		expect(r.ok).toBe(false);
+		expect(g.calls).toEqual([]);
+	});
+	test("-b collision fails closed (never -B reset)", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo\n", stderr: "" },
+			"worktree add -b worktree-perf /repo/.pi/worktrees/perf HEAD": {
+				code: 128, stdout: "", stderr: "fatal: a branch named 'worktree-perf' already exists",
+			},
+		});
+		const r = await ensureNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		expect(r.ok).toBe(false);
+		if (r.ok) return;
+		expect(r.error).toContain("worktree add failed");
+		expect(g.calls.flat().join(" ")).not.toContain("-B");
+	});
+});
+
+describe("removeNamedWorktree", () => {
+	test("locked tree refused without remove", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": {
+				code: 0,
+				stdout: "worktree /repo/.pi/worktrees/perf\nHEAD abc\nlocked\nbranch refs/heads/worktree-perf\n",
+				stderr: "",
+			},
+		});
+		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		expect(r.ok).toBe(false);
+		if (r.ok) return;
+		expect(r.error).toContain("locked");
+		expect(g.calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain"]);
+	});
+	test("clean remove plus branch delete, single -f only", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": {
+				code: 0,
+				stdout: "worktree /repo/.pi/worktrees/perf\nHEAD abc\nbranch refs/heads/worktree-perf\n",
+				stderr: "",
+			},
+			"worktree remove -f /repo/.pi/worktrees/perf": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-perf": { code: 0, stdout: "", stderr: "" },
+		});
+		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		expect(r.ok).toBe(true);
+		const flat = g.calls.flat().join(" ");
+		expect(flat).not.toMatch(/-f -f|--force/);
+	});
+	test("branch delete refusal still succeeds (rescued work kept)", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/perf\n", stderr: "" },
+			"worktree remove -f /repo/.pi/worktrees/perf": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-perf": { code: 1, stdout: "", stderr: "not fully merged" },
+		});
+		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		expect(r.ok).toBe(true);
+	});
+});
+
+describe("isLockedWorktree", () => {
+	test("parses porcelain locked flag per worktree block", () => {
+		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";
+		expect(isLockedWorktree(out, "/b")).toBe(true);
+		expect(isLockedWorktree(out, "/a")).toBe(false);
+		expect(isLockedWorktree(out, "/missing")).toBe(false);
+	});
+});
