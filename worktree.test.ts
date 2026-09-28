@@ -184,6 +184,28 @@ describe("worktree registry (U5 R4)", () => {
 	});
 });
 
+describe("worktree ps rows (U3 R7)", () => {
+	test("projects records with owner join, age, lock flag, slug sort", async () => {
+		const { worktreePsRows, formatWorktreeAge } = await import("./worktree.ts");
+		const rows = worktreePsRows([
+			{ slug: "b", path: "/r/.pi/worktrees/b", branch: "worktree-b", owner: "task", taskId: 42, createdMs: 1000 },
+			{ slug: "a", path: "/r/.pi/worktrees/a", branch: "worktree-a", owner: "human", createdMs: 0 },
+		], (p) => p.endsWith("/b"), 61_000);
+		expect(rows.map((r) => r.slug)).toEqual(["a", "b"]);
+		expect(rows[0]).toEqual({ slug: "a", path: "/r/.pi/worktrees/a", branch: "worktree-a", owner: "human", ageMs: 61_000, locked: false });
+		expect(rows[1]!.owner).toBe("pueue:42");
+		expect(rows[1]!.locked).toBe(true);
+		expect(formatWorktreeAge(30_000)).toBe("<1m");
+		expect(formatWorktreeAge(90_000)).toBe("1m");
+		expect(formatWorktreeAge(3_600_000)).toBe("1h");
+		expect(formatWorktreeAge(3_600_000 * 49)).toBe("2d");
+	});
+	test("empty registry renders no rows", async () => {
+		const { worktreePsRows } = await import("./worktree.ts");
+		expect(worktreePsRows([], () => false)).toEqual([]);
+	});
+});
+
 describe("isLockedWorktree", () => {
 	test("parses porcelain locked flag per worktree block", () => {
 		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";

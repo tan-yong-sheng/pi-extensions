@@ -337,6 +337,46 @@ export function sweepUnownedRecords(
 	return { kept, swept };
 }
 
+/** U3 (Phase 2b, R7): overlay `ps` row model. Read-only projection of
+ * registry records into inspector rows — no lifecycle calls, no git.
+ * Fields mirror `git worktree list` plus the owner join the registry owns
+ * (name, path, branch, owner, age, lock). Age is derived at render time
+ * from `createdMs` so rows never go stale between polls. */
+export type WorktreePsRow = {
+	slug: string;
+	path: string;
+	branch: string;
+	owner: string;
+	ageMs: number;
+	locked: boolean;
+};
+
+export function worktreePsRows(
+	records: WorktreeRecord[],
+	lockedPaths: (path: string) => boolean,
+	nowMs: number = Date.now(),
+): WorktreePsRow[] {
+	return records
+		.map((r) => ({
+			slug: r.slug,
+			path: r.path,
+			branch: r.branch,
+			owner: r.owner === "task" && r.taskId !== undefined ? `pueue:${r.taskId}` : r.owner,
+			ageMs: Math.max(0, nowMs - r.createdMs),
+			locked: lockedPaths(r.path),
+		}))
+		.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+export function formatWorktreeAge(ageMs: number): string {
+	const mins = Math.floor(ageMs / 60_000);
+	if (mins < 1) return "<1m";
+	if (mins < 60) return `${mins}m`;
+	const hours = Math.floor(mins / 60);
+	if (hours < 48) return `${hours}h`;
+	return `${Math.floor(hours / 24)}d`;
+}
+
 /** Prod git runner: no-prompt env, ignored stdin, bounded output. */
 export function runGit(args: string[], cwd: string, signal?: AbortSignal): Promise<GitResult> {
 	return new Promise((resolve) => {
