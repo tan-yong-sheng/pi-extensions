@@ -92,7 +92,9 @@ export function resolveWorktreeSelector(
 		const trimmed = value.trim().replace(/;/g, ",");
 		if (trimmed && !trimmed.startsWith("/")) {
 			if (trimmed === "ephemeral" || trimmed.startsWith("ephemeral:")) {
-				return { ok: false, error: "worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
+				// U4b: ephemeral defers to the lifecycle hooks — plan-time
+				// gate lives in planDispatch (hooks present?), not here.
+				return { ok: true, directory: "" };
 			}
 			if (trimmed === "team" || trimmed.startsWith("team:")) {
 				return { ok: false, error: "worktree:team:<name> is reserved for future team mode (documented no-op)." };
@@ -147,9 +149,25 @@ export type DispatchListedTask = {
 	status?: unknown;
 };
 
+export type EphemeralClaim = {
+	slug: string;
+	path: string;
+	branch: string;
+	baseSha: string | undefined;
+};
+
 export type DispatchRunners = {
 	pueueAdd: (addArgs: string[], signal?: AbortSignal) => Promise<CliResult>;
 	groupRun: <T>(groupName: string, operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
+	/** U4b (ephemeral creation): TOCTOU-safe lifecycle hooks. `claim` runs
+	 * INSIDE the group lock and reserves the placeholder row (fast,
+	 * registry-only, no git). `create` runs OUTSIDE the lock (slow git).
+	 * `settle` runs after, reconciling or rolling back the placeholder.
+	 * All three are optional — runners without worktree support omit them
+	 * and ephemeral selectors fail loud at plan time. */
+	claimEphemeral?: (slug: string, path: string, branch: string) => { claimed: boolean; baseSha?: string };
+	createEphemeral?: (slug: string, path: string, branch: string, signal?: AbortSignal) => Promise<{ ok: true; baseSha?: string } | { ok: false; error: string }>;
+	settleEphemeral?: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => void;
 	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[], signal?: AbortSignal) => Promise<DispatchListedTask[]>;
 	findDuplicate: (command: string) => { taskId?: number } | undefined;
 	syncPolicy: (tasks: DispatchListedTask[]) => void;
@@ -168,14 +186,26 @@ export type DispatchRunners = {
 
 export type DispatchOutcome =
 	| { ok: false; duplicateReason: string }
-	| { ok: true; numericId: number; plan: DispatchPlan };
+	| { ok: true; numericId: number; plan: DispatchPlan; ephemeral?: EphemeralClaim };
 
 /** Pure plan: chain-mint, label assembly, add-args. No I/O. */
+/** U4b: derive the ephemeral slug for `worktree:ephemeral`. Undefined for
+ * every other selector form (absolute path, named, team:, omitted). The
+ * slug embeds no task id — the numeric id is unknown until `pueue add`
+ * returns; the caller re-roots the placeholder onto the real id. */
+export function ephemeralSlugFor(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim().replace(/;/g, ",");
+	if (trimmed === "ephemeral" || trimmed.startsWith("ephemeral:")) return "ephemeral";
+	return undefined;
+}
+
 export function planDispatch(
 	input: DispatchLabelInput,
 	args: DispatchArgsInput,
 	onCompletionDefault: CompletionMode = "follow-up",
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null = defaultWorktreeProbe,
+	runnersForCreate?: Pick<DispatchRunners, "claimEphemeral" | "createEphemeral" | "settleEphemeral">,
 ): DispatchPlan {
 	const instructionForLabel = (input.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
 	const afterList = parseAfterIds(input.after);
@@ -201,7 +231,19 @@ export function planDispatch(
 	const label = labelParts.join(";");
 	const delayExpr = parseDelay(input.delay);
 	const wt = resolveWorktreeSelector(input.worktree, args.workingDirectory, probe);
-	const worktreeError = wt.ok ? undefined : wt.error;
+	const ephemeralSlug = ephemeralSlugFor(input.worktree);
+	const worktreeNeedsCreate = ephemeralSlug !== undefined && input.worktree !== undefined;
+	const hooksPresent = runnersForCreate !== undefined && (
+		runnersForCreate.claimEphemeral !== undefined ||
+		runnersForCreate.createEphemeral !== undefined ||
+		runnersForCreate.settleEphemeral !== undefined
+	);
+	const worktreeRunnerMissing = worktreeNeedsCreate && !hooksPresent;
+	const worktreeError = !wt.ok
+		? wt.error
+		: worktreeRunnerMissing
+			? "worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)."
+			: undefined;
 	const effectiveWorkingDirectory = wt.ok && wt.directory ? wt.directory : args.workingDirectory;
 	const addArgs = [
 		"add", "--print-task-id", "--group", args.groupName, "--working-directory", effectiveWorkingDirectory,
@@ -272,12 +314,30 @@ export async function dispatchTask(
 	const plan = planDispatch(
 		{ ...labelInput, priority: extra.priority ?? labelInput.priority },
 		{ command, groupName, workingDirectory },
+		"follow-up",
+		undefined,
+		runners.claimEphemeral !== undefined || runners.createEphemeral !== undefined || runners.settleEphemeral !== undefined
+			? {
+					claimEphemeral: runners.claimEphemeral,
+					createEphemeral: runners.createEphemeral,
+					settleEphemeral: runners.settleEphemeral,
+				}
+			: undefined,
 	);
 	// U1 (Phase 1): a failed worktree selector fails the dispatch loudly —
 	// the task is never queued and no partial state is adopted.
 	if (plan.worktreeError !== undefined) {
 		return { ok: false, duplicateReason: `bg_task refused: ${plan.worktreeError}` };
 	}
+	// U4b (ephemeral creation): pre-claim a placeholder row INSIDE the group
+	// lock (fast, registry-only, no git), release the lock for the slow
+	// `git worktree add`, then reconcile-or-rollback. The numeric id is
+	// unknown until `pueue add` returns, so the placeholder is keyed by a
+	// pending slug and re-rooted onto `pi-agent-<id>` after the add. No
+	// TOCTOU window: two contenders cannot both pass the claim.
+	const ephemeral = ephemeralSlugFor(labelInput.worktree) !== undefined
+		? { pendingSlug: `ephemeral-pending-${Date.now().toString(36)}` }
+		: undefined;
 	// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
 	// the same live-daemon check runs atomically with the add inside
 	// the group lock, so two same-text submits cannot both pass.
@@ -290,16 +350,47 @@ export async function dispatchTask(
 		}
 		const raced = runners.findDuplicate(command);
 		if (raced) return { raced } as const;
+		if (ephemeral !== undefined) {
+			if (!runners.claimEphemeral) return { ephemeralUnsupported: true } as const;
+			const claimed = runners.claimEphemeral(ephemeral.pendingSlug, "", "");
+			if (!claimed.claimed) return { ephemeralDenied: claimed } as const;
+		}
 		return { added: await runners.pueueAdd(plan.addArgs, extra.signal) } as const;
 	}, extra.signal);
 	if ("raced" in add) return { ok: false, duplicateReason: extra.duplicateReason(add.raced) };
+	if ("ephemeralUnsupported" in add) {
+		return { ok: false, duplicateReason: "bg_task refused: worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
+	}
+	if ("ephemeralDenied" in add) {
+		runners.settleEphemeral?.(ephemeral!.pendingSlug, undefined);
+		return { ok: false, duplicateReason: "bg_task refused: ephemeral worktree claim denied (concurrent holder)." };
+	}
 	if (add.added.code !== 0) {
+		if (ephemeral !== undefined) runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
 		const detail = (add.added.stderr || add.added.stdout).trim() || "unknown Pueue error";
 		throw new Error(`pueue add failed (exit ${add.added.code}): ${detail}`);
 	}
 	const match = add.added.stdout.match(/\d+/);
-	if (!match) throw new Error(`pueue add returned no task id: ${add.added.stdout.trim()}`);
+	if (!match) {
+		if (ephemeral !== undefined) runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+		throw new Error(`pueue add returned no task id: ${add.added.stdout.trim()}`);
+	}
 	const numericId = Number(match[0]);
+	// Ephemeral slow-create OUTSIDE the lock: real git add, then settle
+	// the placeholder onto pi-agent-<id> (or roll back + fail loud).
+	let ephemeralClaim: EphemeralClaim | undefined;
+	if (ephemeral !== undefined) {
+		const slug = `pi-agent-${numericId}`;
+		const created = runners.createEphemeral
+			? await runners.createEphemeral(slug, "", "", extra.signal)
+			: { ok: false as const, error: "ephemeral create hook missing" };
+		if (!created.ok) {
+			runners.settleEphemeral?.(ephemeral.pendingSlug, undefined);
+			throw new Error(`ephemeral worktree creation failed: ${created.error} (task pueue:${numericId} not queued — never run unisolated)`);
+		}
+		runners.settleEphemeral?.(ephemeral.pendingSlug, { path: "", branch: slug, baseSha: created.baseSha });
+		ephemeralClaim = { slug, path: "", branch: slug, baseSha: created.baseSha };
+	}
 	// Persist before the waiter: a /reload between dispatch and
 	// completion must not orphan the notify (waiters are in-memory).
 	runners.markQueued(sessionId ?? "", numericId);
@@ -324,5 +415,5 @@ export async function dispatchTask(
 	runners.refreshFooter();
 	// Fire-and-forget catch-up: a fast task may already be terminal.
 	runners.catchUp(sessionId);
-	return { ok: true, numericId, plan };
+	return { ok: true, numericId, plan, ...(ephemeralClaim ? { ephemeral: ephemeralClaim } : {}) };
 }

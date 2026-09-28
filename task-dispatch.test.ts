@@ -234,15 +234,96 @@ describe("resolveWorktreeSelector (U2 R10-named)", () => {
 	test("invalid slug fails before any side effect", () => {
 		expect(resolveWorktreeSelector("../x", "/sess", probe).ok).toBe(false);
 	});
-	test("ephemeral and team: forms fail loud as reserved", () => {
+	test("team: form fails loud as reserved; ephemeral defers to hooks", () => {
 		const e = resolveWorktreeSelector("ephemeral", "/sess", probe);
-		expect(e.ok).toBe(false);
+		expect(e).toEqual({ ok: true, directory: "" });
 		const t = resolveWorktreeSelector("team:alpha", "/sess", probe);
 		expect(t.ok).toBe(false);
 		if (!t.ok) expect(t.error).toContain("no-op");
 	});
 	test("absolute path keeps U1 behavior", () => {
 		expect(resolveWorktreeSelector("/repo/wt", "/sess", probe)).toEqual({ ok: true, directory: "/repo/wt" });
+	});
+});
+
+describe("ephemeral lifecycle hooks (U4b)", () => {
+	const hooks = (over: Partial<DispatchRunners> = {}) => {
+		const claimed: string[] = [];
+		const settled: Array<{ slug: string; kept: unknown }> = [];
+		const base = {
+			claimed, settled,
+			claimEphemeral: (slug: string) => { claimed.push(slug); return { claimed: true, baseSha: "base" }; },
+			createEphemeral: async (_slug: string) => ({ ok: true as const, baseSha: "base" }),
+			settleEphemeral: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => { settled.push({ slug, kept }); },
+		};
+		return { base, over: over as Partial<typeof base> };
+	};
+	const withHooks = (over: Partial<DispatchRunners> = {}) => {
+		const claimed: string[] = [];
+		const settled: Array<{ slug: string; kept: unknown }> = [];
+		const live: Partial<DispatchRunners> = {
+			claimEphemeral: (slug: string) => { claimed.push(slug); return (over.claimEphemeral ?? ((s: string) => { void s; return { claimed: true, baseSha: "base" }; }))(slug); },
+			createEphemeral: (slug: string, path: string, branch: string, signal?: AbortSignal) => (over.createEphemeral ?? (async () => ({ ok: true as const, baseSha: "base" })))(slug, path, branch, signal),
+			settleEphemeral: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => { settled.push({ slug, kept }); (over.settleEphemeral ?? (() => {}))(slug, kept); },
+		};
+		const rest = { ...over } as Record<string, unknown>;
+		delete rest.claimEphemeral; delete rest.createEphemeral; delete rest.settleEphemeral;
+		return { r: runners({ ...live, ...rest }), claimed, settled };
+	};
+	test("ephemeral plan without hooks fails loud at plan time", () => {
+		const plan = planDispatch({ ...label, worktree: "ephemeral" }, { command: "echo hi", groupName: "g", workingDirectory: "/sess" });
+		expect(plan.worktreeError).toContain("not yet implemented");
+	});
+	test("claim → create → settle happy path returns the ephemeral claim", async () => {
+		const { r, claimed, settled } = withHooks();
+		const h = { claimed, settled };
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.ephemeral?.slug).toBe("pi-agent-41");
+		expect(outcome.ephemeral?.baseSha).toBe("base");
+		expect(h.claimed.length).toBe(1);
+		expect(h.settled.length).toBe(1);
+		expect(h.settled[0]!.kept).toEqual({ path: "", branch: "pi-agent-41", baseSha: "base" });
+	});
+	test("denied claim rolls back and refuses without add", async () => {
+		const claimed: string[] = [];
+		const settled: Array<{ slug: string; kept: unknown }> = [];
+		const h = { claimed, settled };
+		const r = runners({
+			claimEphemeral: (slug: string) => { claimed.push(slug); return { claimed: false }; },
+			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
+			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
+		});
+		const outcome = await dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) return;
+		expect(outcome.duplicateReason).toContain("claim denied");
+		expect(r.addArgs).toEqual([]);
+		expect(h.settled.length).toBe(1);
+		expect(h.settled[0]!.kept).toBeUndefined();
+	});
+	test("failed create rolls back and throws (never run unisolated)", async () => {
+		const { r, claimed, settled } = withHooks({ createEphemeral: async () => ({ ok: false as const, error: "boom" }) });
+		const h = { claimed, settled };
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("never run unisolated");
+		expect(h.settled.length).toBe(1);
+		expect(h.settled[0]!.kept).toBeUndefined();
+	});
+	test("failed pueue add rolls back the placeholder", async () => {
+		const { r, claimed, settled } = withHooks({ pueueAdd: async () => ({ code: 1, stdout: "", stderr: "boom" }) });
+		const h = { claimed, settled };
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("boom");
+		expect(h.settled.length).toBe(1);
+		expect(h.settled[0]!.kept).toBeUndefined();
 	});
 });
 
