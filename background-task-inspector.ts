@@ -846,6 +846,8 @@ export class TaskInspector implements Component {
 			lines.push(row(` ${theme.fg("dim", "Loading tasks...")}`));
 		} else if (this.tasks.length === 0) {
 			lines.push(row(` ${theme.fg("dim", "No tasks in the current session.")}`));
+			lines.push(row(""));
+			renderWorktreesSection();
 		} else {
 			const orderedSelection = this.orderedTasks();
 			const selectedTask = orderedSelection[this.selected];
@@ -923,23 +925,28 @@ export class TaskInspector implements Component {
 			// Worktrees section (U3 R7, grill Q5 ps-day-one): read-only
 			// registry projection. No lifecycle calls, no git — the row
 			// model lives in worktree.ts; a best-effort load failure
-			// renders nothing (fail closed, never an error row).
-			try {
-				const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-				const rows = worktreePsRows(records, () => false);
-				if (rows.length > 0) {
-					lines.push(row(` ${theme.fg("accent", theme.bold(`Worktrees (${rows.length})`))}`));
-					for (const wt of rows.slice(0, 10)) {
-						lines.push(row(`   ${theme.fg("dim", wt.slug)} ${wt.path} ${theme.fg("dim", `${wt.branch} · ${wt.owner} · ${formatWorktreeAge(wt.ageMs)}${wt.locked ? " · locked" : ""}`)}`));
+			// renders nothing (fail closed, never an error row). Runs in
+			// both the empty and non-empty branches (a tree outlives its
+			// tasks — the idle-tree case ps-day-one exists for).
+			const renderWorktreesSection = () => {
+				try {
+					const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
+					const rows = worktreePsRows(records, () => false);
+					if (rows.length > 0) {
+						lines.push(row(` ${theme.fg("accent", theme.bold(`Worktrees (${rows.length})`))}`));
+						for (const wt of rows.slice(0, 10)) {
+							lines.push(row(`   ${theme.fg("dim", wt.slug)} ${wt.path} ${theme.fg("dim", `${wt.branch} · ${wt.owner} · ${formatWorktreeAge(wt.ageMs)}${wt.locked ? " · locked" : ""}`)}`));
+						}
+						if (rows.length > 10) {
+							lines.push(row(`   ${theme.fg("dim", `${rows.length - 10} more — see worktree ps`)}`));
+						}
+						lines.push(row(""));
 					}
-					if (rows.length > 10) {
-						lines.push(row(`   ${theme.fg("dim", `${rows.length - 10} more — see worktree ps`)}`));
-					}
-					lines.push(row(""));
+				} catch {
+					// Registry unreadable: render nothing (U5 best-effort).
 				}
-			} catch {
-				// Registry unreadable: render nothing (U5 best-effort).
-			}
+			};
+			renderWorktreesSection();
 			// Chains section (plan row 4): members moved out of the two
 			// groups above, topo order, subheader only when >1 chain.
 			// Rendered FIRST visually — splice after the fact so the
