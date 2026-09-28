@@ -36,6 +36,7 @@ import { collectChainInput } from "./chain-inputs.ts";
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
 import { scopedTasks } from "./task-state.ts";
+import { ensureNamedWorktree, fileWorktreeRegistry, findCanonicalGitRoot } from "./worktree.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
@@ -814,6 +815,48 @@ export async function runSingleAgentBackground(
 		},
 		findDuplicate: () => undefined,
 		findHolderConflict: () => undefined,
+		// U4b prod wiring (subagent path): same placeholder/create/settle
+		// shape as the bg_task path, anchored at this dispatch's workDir.
+		// No index.ts edge (C3 cycle ban holds — worktree.ts + task-state
+		// statics only).
+		claimEphemeral: (pendingSlug) => {
+			if (findCanonicalGitRoot(workDir) === null) return { claimed: false };
+			try {
+				const store = fileWorktreeRegistry(bgTasksTmpDir());
+				const records = store.load();
+				if (records.some((r) => r.slug === pendingSlug)) return { claimed: false };
+				records.push({ slug: pendingSlug, path: "", branch: "", owner: "task", createdMs: Date.now() });
+				store.save(records);
+				return { claimed: true };
+			} catch {
+				return { claimed: false };
+			}
+		},
+		createEphemeral: async (slug, _path, _branch, sig) => {
+			const root = findCanonicalGitRoot(workDir);
+			if (root === null) return { ok: false as const, error: "no git repository at session cwd" };
+			const created = await ensureNamedWorktree({ repoRoot: root, slug, signal: sig ?? undefined });
+			if (!created.ok) return { ok: false as const, error: created.error };
+			return { ok: true as const, baseSha: undefined };
+		},
+		settleEphemeral: (pendingSlug, kept) => {
+			try {
+				const store = fileWorktreeRegistry(bgTasksTmpDir());
+				const rest = store.load().filter((r) => r.slug !== pendingSlug);
+				if (kept !== undefined) {
+					const root = findCanonicalGitRoot(workDir);
+					if (root === null) {
+						store.save(rest);
+						return;
+					}
+					const path = [root, ".pi", "worktrees", kept.branch.replace(/^worktree-/, "").replaceAll("/", "+")].join("/");
+					rest.push({ slug: kept.branch, path, branch: kept.branch, owner: "task", baseSha: kept.baseSha, createdMs: Date.now() });
+				}
+				store.save(rest);
+			} catch {
+				// Best-effort; GC treats leftovers as unowned-kept.
+			}
+		},
 		syncPolicy: () => {},
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),

@@ -9,7 +9,8 @@
 // no-prompt env and ignored stdin the spikes validated.
 
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
 
@@ -541,6 +542,43 @@ export async function sandboxPreGate(
 		return { pass: false, evidence: `SHIP-BLOCKER: nono denies readwrite on ${root}. ${text}` };
 	}
 	return { pass: true, evidence: text || `nono allows readwrite on ${root}.` };
+}
+
+/** Ephemeral prod wiring (U4b remainder): canonical-root discovery for
+ * ephemeral creation. Walks up from the session cwd to the repo toplevel
+ * (the dir whose `.git` entry exists and whose parent has none), so trees
+ * always anchor at `<root>/.pi/worktrees/` even when dispatched from
+ * inside another worktree (CC's findCanonicalGitRoot lesson). Pure fs
+ * reads; returns null outside any repo. */
+export function findCanonicalGitRoot(
+  startDir: string,
+  fs: {
+    existsSync: (p: string) => boolean;
+    dirname: (p: string) => string;
+  } = defaultPathFs(),
+): string | null {
+  let cursor: string | null = startDir;
+  let root: string | null = null;
+  while (cursor !== null) {
+    let hasGit = false;
+    try {
+      hasGit = fs.existsSync(`${cursor}/.git`);
+    } catch {
+      break;
+    }
+    if (!hasGit) break;
+    root = cursor;
+    const parent = fs.dirname(cursor);
+    cursor = parent === cursor ? null : parent;
+  }
+  return root;
+}
+
+function defaultPathFs(): {
+  existsSync: (p: string) => boolean;
+  dirname: (p: string) => string;
+} {
+  return { existsSync, dirname };
 }
 
 /** Prod git runner: no-prompt env, ignored stdin, bounded output. */

@@ -85,7 +85,9 @@ import {
 } from "./task-label.ts";
 import { dispatchTask } from "./task-dispatch.ts";
 import {
+	ensureNamedWorktree,
 	fileWorktreeRegistry,
+	findCanonicalGitRoot,
 	hasWorktreeChanges,
 	removeNamedWorktree,
 	rescueMergeNote,
@@ -1202,6 +1204,53 @@ async function handleAction(
 			// cache clears on every dispatch. syncBackgroundPolicy reads
 			// status + original_command itself — give it the full task.
 			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
+			claimEphemeral: (pendingSlug, _path, _branch) => {
+				// U4b prod wiring: placeholder row inside the group lock
+				// (fast, registry-only, no git). Anchored at the
+				// canonical root so trees never nest under a worktree.
+				const root = findCanonicalGitRoot(workingDirectory);
+				if (root === null) return { claimed: false };
+				try {
+					const store = fileWorktreeRegistry(bgTasksTmpDir());
+					const records = store.load();
+					if (records.some((r) => r.slug === pendingSlug)) return { claimed: false };
+					records.push({ slug: pendingSlug, path: "", branch: "", owner: "task", createdMs: Date.now() });
+					store.save(records);
+					return { claimed: true };
+				} catch {
+					return { claimed: false };
+				}
+			},
+			createEphemeral: async (slug, _path, _branch, sig) => {
+				// Slow git OUTSIDE the lock. Real create via the U2
+				// primitive; baseSha captured for the rescue predicate.
+				const root = findCanonicalGitRoot(workingDirectory);
+				if (root === null) return { ok: false as const, error: "no git repository at session cwd" };
+				const created = await ensureNamedWorktree({ repoRoot: root, slug, signal: sig ?? undefined });
+				if (!created.ok) return { ok: false as const, error: created.error };
+				return { ok: true as const, baseSha: undefined };
+			},
+			settleEphemeral: (pendingSlug, kept) => {
+				// Reconcile-or-rollback the placeholder: kept re-roots
+				// onto pi-agent-<id> with its real path/branch/BASE;
+				// undefined drops the row (denied/failed paths).
+				try {
+					const store = fileWorktreeRegistry(bgTasksTmpDir());
+					const rest = store.load().filter((r) => r.slug !== pendingSlug);
+					if (kept !== undefined) {
+						const root = findCanonicalGitRoot(workingDirectory);
+						if (root === null) {
+							store.save(rest);
+							return;
+						}
+						const path = [root, ".pi", "worktrees", kept.branch.replace(/^worktree-/, "").replaceAll("/", "+")].join("/");
+						rest.push({ slug: kept.branch, path, branch: kept.branch, owner: "task", baseSha: kept.baseSha, createdMs: Date.now() });
+					}
+					store.save(rest);
+				} catch {
+					// Best-effort; GC treats leftovers as unowned-kept.
+				}
+			},
 			findHolderConflict: ({ directory, afterList }, live) => {
 				// U6 (Phase 2c, R6): dep-aware holder check over the
 				// same live snapshot the lock already fetched (no

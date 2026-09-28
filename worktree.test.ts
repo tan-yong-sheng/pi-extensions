@@ -332,6 +332,25 @@ describe("gc decide + sweep (U7 R8)", () => {
 	});
 });
 
+describe("canonical root (ephemeral wiring)", () => {
+	test("walks to toplevel from inside a worktree", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		// /r/.pi/worktrees/x/.git is a FILE (pointer); /r/.git is a dir.
+		// The walk treats any .git entry as repo membership (matches the
+		// U1 probe), so from inside a tree it climbs to the toplevel.
+		const fs = {
+			existsSync: (p: string) => p === "/r/.git" || p === "/r/.pi/worktrees/x/.git" || p === "/r/.pi/.git" || p === "/r/.pi/worktrees/.git",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+		};
+		expect(findCanonicalGitRoot("/r/.pi/worktrees/x", fs)).toBe("/r");
+	});
+	test("null outside any repo", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		const fs = { existsSync: () => false, dirname: (p: string) => p };
+		expect(findCanonicalGitRoot("/tmp", fs)).toBeNull();
+	});
+});
+
 describe("isLockedWorktree", () => {
 	test("parses porcelain locked flag per worktree block", () => {
 		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";
