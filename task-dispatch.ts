@@ -195,6 +195,11 @@ export type EphemeralClaim = {
 
 export type DispatchRunners = {
 	pueueAdd: (addArgs: string[], signal?: AbortSignal) => Promise<CliResult>;
+	/** Start a Stashed task (ephemeral only). Separate from pueueAdd so a
+	 * `start` call can never be mistaken for an add (tests assert the
+	 * split; prod wires `pueue start <id>`). Absent → ephemeral start
+	 * fails loud instead of running unisolated. */
+	pueueStart?: (taskId: number, signal?: AbortSignal) => Promise<CliResult>;
 	groupRun: <T>(groupName: string, operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 	/** U4b (ephemeral creation, stashed-shape): `claim` runs INSIDE the
 	 * group lock and reserves the placeholder row (fast, registry-only,
@@ -396,7 +401,7 @@ export async function dispatchTask(
 	const ephemeral = ephemeralSlugFor(labelInput.worktree) !== undefined
 		? { pendingSlug: `ephemeral-pending-${Date.now().toString(36)}` }
 		: undefined;
-	let pendingEphemeral: { path: string; baseSha?: string } | undefined;
+	let pendingEphemeral: { path: string } | undefined;
 	if (ephemeral !== undefined) {
 		if (!runners.claimEphemeral || !runners.createEphemeral || !runners.removeEphemeral) {
 			return { ok: false, duplicateReason: "bg_task refused: worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
@@ -523,10 +528,14 @@ export async function dispatchTask(
 			await rollbackEphemeral();
 			throw new Error(`ephemeral worktree creation failed: ${created.error} (task pueue:${numericId} Stashed, removed — never run unisolated)`);
 		}
-		// Start the Stashed task NOW that its tree exists (best-effort:
-		// start failure rolls back dir + placeholder and throws — the
-		// Stashed task stays Stashed, never runs unisolated).
-		const started = await runners.pueueAdd(["start", String(numericId)], extra.signal);
+		// Start the Stashed task NOW that its tree exists. Missing
+		// pueueStart runner → fail loud (never run unisolated, never
+		// leave a Stashed task the user didn't ask for — rollback first).
+		if (!runners.pueueStart) {
+			await rollbackEphemeral();
+			throw new Error(`ephemeral worktree start unsupported (task pueue:${numericId} Stashed, removed — never run unisolated)`);
+		}
+		const started = await runners.pueueStart(numericId, extra.signal);
 		if (started.code !== 0) {
 			await rollbackEphemeral();
 			throw new Error(`ephemeral worktree start failed: ${(started.stderr || started.stdout).trim() || "unknown Pueue error"} (task pueue:${numericId} left Stashed — start it manually or remove it)`);

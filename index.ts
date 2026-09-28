@@ -1200,6 +1200,7 @@ async function handleAction(
 		// both dispatch paths cross one interface with injected runners.
 		const outcome = await dispatchTask(cmd, sessionId, groupNames, workingDirectory, {
 			pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
+			pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
 			groupRun: (group, operation, sig) => ensureGroupAndRun(group, operation, sig),
 			listSessionTasks: (sid, groups, sig) => sessionTasks(sid, groups, sig),
 			findDuplicate: (text) => executionPolicy.findBackground(text),

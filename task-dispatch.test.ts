@@ -24,6 +24,10 @@ function runners(over: Partial<DispatchRunners> = {}): DispatchRunners & {
 			calls.push("add");
 			return { code: 0, stdout: `${nextId++}\n`, stderr: "" };
 		},
+		pueueStart: async (id) => {
+			calls.push(`start:${id}`);
+			return { code: 0, stdout: "", stderr: "" };
+		},
 		groupRun: async (_group, operation) => operation(),
 		listSessionTasks: async () => [],
 		findDuplicate: () => undefined,
@@ -297,7 +301,8 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		// Stashed-shape: add rode --stashed with the claimed dir, then a start call.
 		expect(r.addArgs[0]).toContain("--stashed");
 		expect(r.addArgs[0]).toContain("/wt/claimed");
-		expect(r.addArgs[1]).toEqual(["start", "41"]);
+		expect(r.addArgs.length).toBe(1);
+		expect(r.calls).toContain("start:41");
 	});
 	test("denied claim rolls back and refuses without add", async () => {
 		const claimed: string[] = [];
@@ -361,6 +366,22 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		if (outcome.ok) return;
 		expect(outcome.duplicateReason).toContain("cannot be combined with delay");
 		expect(r.addArgs).toEqual([]);
+		expect(settled.length).toBe(1);
+		expect(settled[0]!.kept).toBeUndefined();
+	});
+	test("missing pueueStart runner rolls back Stashed add (never unisolated)", async () => {
+		const { claimed, settled } = withHooks();
+		const live = {
+			claimEphemeral: async (slug: string) => { claimed.push(slug); return { claimed: true as const, path: "/wt/claimed" }; },
+			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
+			removeEphemeral: async () => {},
+			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
+		};
+		// runners() supplies pueueStart by default — strip it to prove loud failure.
+		const r = runners({ ...live, pueueStart: undefined });
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("start unsupported");
 		expect(settled.length).toBe(1);
 		expect(settled[0]!.kept).toBeUndefined();
 	});

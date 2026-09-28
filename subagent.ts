@@ -799,6 +799,7 @@ export async function runSingleAgentBackground(
 	// the host shims — static import, no index.ts edge, no cycle.
 	const runners: DispatchRunners = {
 		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
+		pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
 		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
 		// U6 (Phase 2c, R6): the subagent path reads the same live daemon
 		// snapshot the bg_task path reads — via task-ops/task-state/pueue
