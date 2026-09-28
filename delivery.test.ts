@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	Delivery,
+	TOMBSTONE_MAX_AGE_MS,
 	memoryPendingStore,
 	memorySettledOutbox,
 	memoryVanishTombstones,
@@ -269,6 +270,52 @@ describe("vanish-once", () => {
 		expect(d.checkVanish([recycled], SID)).toEqual([]);
 		expect(d.blob(10)).toBeUndefined();
 	});
+
+	test("plain generation rows never promote into vanish tombstones on rehydrate", () => {
+		// Round-2 medium: every dispatch persists its generation, but a
+		// reload must NOT restore those rows as vanish markers — or the
+		// matching pending run (blobSeq <= tombstoned) would suppress its
+		// own run at reconcile even though it was never vanish-noted.
+		const store = memoryPendingStore([]);
+		const tombstones = memoryVanishTombstones();
+		const d = new Delivery({ store, tombstones });
+		d.noteDispatch(SID, 56, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+		expect(d.blob(56)?.runSeq).toBe(1);
+		const reloaded = new Delivery({ store, tombstones });
+		expect(reloaded.vanishTombstonedSeq(SID, 56)).toBeUndefined();
+		const out = reloaded.reconcile([shellTask(56, "Done", "success")], SID);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([56]);
+	});
+
+	test("malformed tombstone rows are rejected, never NaN-poisoning generations", () => {
+		// Round-2 medium: a stale row with non-numeric runSeq/at must not
+		// make noteDispatch mint NaN and break ordering for that id.
+		const store = memoryPendingStore([]);
+		const tombstones = memoryVanishTombstones([
+			{ sessionId: SID, numericId: 57, runSeq: Number.NaN, at: Number.NaN } as unknown as never,
+		]);
+		const d = new Delivery({ store, tombstones });
+		d.noteDispatch(SID, 57, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+		expect(d.blob(57)?.runSeq).toBe(1);
+	});
+
+	test("per-row activity timestamps age out independently", () => {
+		// Round-2 low: activity on id A must not refresh the age of idle
+		// id B. B's row keeps its old `at`; after 7d idle it drops at
+		// rehydrate while generation rows for active ids survive.
+		const old = Date.now() - TOMBSTONE_MAX_AGE_MS - 1000;
+		const store = memoryPendingStore([]);
+		const tombstones = memoryVanishTombstones([
+			{ sessionId: SID, numericId: 58, runSeq: 3, at: old },
+			{ sessionId: SID, numericId: 59, runSeq: 1, at: Date.now() },
+		]);
+		const d = new Delivery({ store, tombstones });
+		d.noteDispatch(SID, 59, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+		const reloaded = new Delivery({ store, tombstones });
+		expect(reloaded.vanishTombstonedSeq(SID, 59)).toBeUndefined();
+		// 58 was idle past the window: expired at rehydrate.
+		expect(reloaded.blob(58)).toBeUndefined();
+	});
 });
 
 describe("dormant fields", () => {
@@ -384,7 +431,9 @@ describe("vanish-grace", () => {
 		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([37]);
 		d.confirmVanish(SID, 37);
 		// Reload: fresh Delivery on the SAME stores. The blob is gone
-			// (consumed by the vanish note), the tombstone persists.
+			// (consumed by the vanish note), the tombstone persists as a
+			// vanishedSeq marker (NOT a generation row — plain rows must
+			// never promote into tombstones, round-2 medium).
 		const reloaded = new Delivery({ store, tombstones });
 		expect(reloaded.vanishTombstonedSeq(SID, 37)).toBe(1);
 		// The real Success arrives post-reload with no blob. Same
@@ -515,13 +564,31 @@ describe("m3-forged-label", () => {
 		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([54]);
 		d.confirmVanish(SID, 54);
 		// Reload: vanishConfirmed is gone, but the tombstone persists.
-		// The post-vanish Success (first sight, no blob — the daemon
-		// re-created the id before any re-dispatch) must NOT degrade
-		// to untrusted.
+		// The daemon re-created the id and the agent re-dispatched
+		// (new blob, runSeq 2 > tombstoned 1): the M3 gate must trust
+		// it as the post-vanish run, not degrade to untrusted.
 		const reloaded = new Delivery({ store, tombstones });
+		reloaded.noteDispatch(SID, 54, { onCompletion: "follow-up", command: "x", queuedAt: 3 });
+		expect(reloaded.blob(54)?.runSeq).toBe(2);
 		const out = reloaded.observe([shellTask(54, "Done", "success")], SID, "poll", true);
 		expect(out.followUp.map((t) => t.task.id)).toEqual([54]);
 		expect(out.untrusted).toEqual([]);
+	});
+
+	test("same-generation Success after vanish+reload stays suppressed (per-run-once)", () => {
+		const store = memoryPendingStore([blob(55, { seenAt: 1, queuedAt: 1, vanishMisses: 1, runSeq: 1 })]);
+		const tombstones = memoryVanishTombstones();
+		const d = new Delivery({ store, tombstones });
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([55]);
+		d.confirmVanish(SID, 55);
+		// Reload with NO re-dispatch: the same run re-observed as
+		// terminal must NOT notify again (tombstone alone is not
+		// authorization — round-2 high). First-sight + no blob would
+		// otherwise route untrusted; the record-only path stays quiet.
+		const reloaded = new Delivery({ store, tombstones });
+		const out = reloaded.observe([shellTask(55, "Done", "success")], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(reloaded.observe([shellTask(55, "Done", "success")], SID, "reconcile", false).followUp).toEqual([]);
 	});
 });
 
