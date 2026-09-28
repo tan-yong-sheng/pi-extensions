@@ -84,6 +84,14 @@ import {
 } from "./task-label.ts";
 import { dispatchTask } from "./task-dispatch.ts";
 import {
+	fileWorktreeRegistry,
+	hasWorktreeChanges,
+	removeNamedWorktree,
+	rescueMergeNote,
+	type WorktreeRecord,
+} from "./worktree.ts";
+import { bgTasksTmpDir } from "./task-state.ts";
+import {
 	cleanupInactiveGroups,
 	sessionTasks,
 	stopSessionTasks,
@@ -473,6 +481,71 @@ function spawnCompletionWaiter(sessionId: string | undefined, numericId: number)
 // catch-up + reconcile. Delivery truth: confirmed only on successful send —
 // a send failure stays un-confirmed so the next pass retries instead of
 // stranding the task as observed-done.
+/** U4 (Phase 2b, R3+R5): terminal rescue hook. Runs at every delivery
+ * confirm point (followUp/immediate/silent/untrusted) plus vanish. Looks
+ * up the task's registry record by canonical daemon path; no record →
+ * no-op (named trees are human-managed, path tasks were never created).
+ * Blob-less (`untrusted`) terminals always keep + warn: without a BASE
+ * there is nothing to compare, so removal is forbidden. Fire-and-forget:
+ * rescue I/O must never block the latency-sensitive flush path — failures
+ * leave the tree in place with a warning (fail closed). */
+function rescueWorktreeIfOwned(task: PueueTask, _sessionId: string, kind: string): void {
+	let records: WorktreeRecord[];
+	try {
+		records = fileWorktreeRegistry(bgTasksTmpDir()).load();
+	} catch {
+		return;
+	}
+	const taskPath = typeof task.path === "string" ? task.path : undefined;
+	if (!taskPath) return;
+	const record = records.find((r) => r.path === taskPath);
+	if (!record || record.owner !== "task") return;
+	void (async () => {
+		try {
+			if (kind === "untrusted" || !record.baseSha) {
+				console.error(`[bg-tasks] worktree kept (no BASE record, fail closed): ${record.path}. ${rescueMergeNote(record.slug, record.branch, record.path)}`);
+				return;
+			}
+			const verdict = await hasWorktreeChanges(
+				(await import("./worktree.ts")).runGit,
+				record.path,
+			record.baseSha,
+			);
+			if (!verdict.keep) {
+				const removed = await removeNamedWorktree({ repoRoot: repoRootFor(record.path), slug: record.slug });
+				if (!removed.ok) {
+					console.error(`[bg-tasks] worktree remove failed, left in place: ${record.path} (${removed.error})`);
+					return;
+				}
+				removeRegistryRecord(record.path);
+				return;
+			}
+			console.error(`[bg-tasks] ${rescueMergeNote(record.slug, record.branch, record.path)} (${verdict.reason})`);
+		} catch (error) {
+			console.error(`[bg-tasks] worktree rescue failed, left in place: ${record.path} (${error instanceof Error ? error.message : String(error)})`);
+		}
+	})();
+}
+
+function repoRootFor(worktreePath: string): string {
+	// Named trees live at <root>/.pi/worktrees/<slug>; walk up past the
+	// worktrees dir to the canonical root. Falls back to the worktree
+	// itself (remove runs `git worktree remove` fine from anywhere).
+	const parts = worktreePath.split("/");
+	const idx = parts.lastIndexOf("worktrees");
+	if (idx > 1 && parts[idx - 1] === ".pi") return parts.slice(0, idx - 1).join("/") || "/";
+	return worktreePath;
+}
+
+function removeRegistryRecord(path: string): void {
+	try {
+		const store = fileWorktreeRegistry(bgTasksTmpDir());
+		store.save(store.load().filter((r) => r.path !== path));
+	} catch {
+		// Best-effort; GC treats the leftover as unowned-but-kept.
+	}
+}
+
 function performEffects(result: ObserveResult): void {
 	if (shuttingDown) return;
 	const host = deliveryHost();
@@ -484,6 +557,7 @@ function performEffects(result: ObserveResult): void {
 	}
 	for (const { task, sessionId } of result.silent) {
 		host.confirmSilent(sessionId, task.id);
+		rescueWorktreeIfOwned(task, sessionId, "silent");
 	}
 	for (const { task, sessionId, silenced } of result.immediate) {
 		deliverImmediate(task, sessionId, silenced);
@@ -493,6 +567,7 @@ function performEffects(result: ObserveResult): void {
 	// truth so the retry loop can't re-emit it.
 	for (const { task, sessionId } of result.untrusted) {
 		deliverUntrustedNote(task, sessionId);
+		rescueWorktreeIfOwned(task, sessionId, "untrusted");
 	}
 	for (const pending of result.vanish) {
 		sendVanishNote(pending);
@@ -830,6 +905,7 @@ function flushSettledNotifies(): void {
 			host.confirmFollowUp(entry.sessionId, entry.numericId, entry.output, entry.result);
 			sender.confirm(receipts.get(entry.numericId));
 			bgTasksConfirms++;
+			rescueWorktreeIfOwned(entry.task, entry.sessionId, "followUp");
 		},
 		(entry, error) => {
 			footerDebug(`settled flush failed pueue:${entry.numericId}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1020,6 +1096,7 @@ function configureCompletionNotifier(): void {
 		// sync in practice).
 		if ((meta.onCompletion === "silent" || meta.onCompletion === "hold") && !silenced) {
 			host.confirmSilent(sessionId, task.id);
+			rescueWorktreeIfOwned(task, sessionId, "silent");
 			return;
 		}
 		// Pi's core queues followUp/triggerTurn messages while streaming and
@@ -1066,6 +1143,7 @@ function configureCompletionNotifier(): void {
 			if (kind === "immediate") {
 				host.confirmImmediate(sessionId, task.id);
 				sender.confirm(rid);
+				rescueWorktreeIfOwned(task, sessionId, "immediate");
 			}
 			// followUp kind never reaches here (queued above); immediate
 			// confirms synchronously — the flush path owns followUp marks.

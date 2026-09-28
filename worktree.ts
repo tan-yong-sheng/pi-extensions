@@ -337,6 +337,46 @@ export function sweepUnownedRecords(
 	return { kept, swept };
 }
 
+/** U4 (Phase 2b, R3+R5): ephemeral-tree lifecycle + terminal rescue.
+ *
+ * Rescue predicate (spike-verified): a tree has changes when `git status
+ * --porcelain` is non-empty OR `git rev-list --count <baseSha>..HEAD` is
+ * nonzero (commits on a detached HEAD leave status clean). Fail-closed:
+ * any git failure counts as changed — never auto-remove a tree whose
+ * state is unknown. Blob-less (`untrusted`) terminals keep + warn: without
+ * a BASE record there is nothing to compare against, so removal is
+ * forbidden by construction.
+ *
+ * Creation uses the TOCTOU-safe shape the doc review mandates: the caller
+ * pre-claims a placeholder registry row inside the group lock, releases
+ * the lock for the slow `git worktree add`, then reconciles-or-rolls-back
+ * (failed creation removes the placeholder + fails loud, never runs
+ * unisolated). These helpers are the pure git half; the lock/registry
+ * half lives with the caller (U5/U6). */
+export type RescueVerdict =
+	| { keep: false }
+	| { keep: true; reason: "dirty" | "commits" | "unknown" | "no-base" };
+
+export async function hasWorktreeChanges(
+	git: GitRunner,
+	worktreePath: string,
+	baseSha: string | undefined,
+	signal?: AbortSignal,
+): Promise<RescueVerdict> {
+	if (!baseSha) return { keep: true, reason: "no-base" };
+	const status = await git(["status", "--porcelain"], worktreePath, signal);
+	if (status.code !== 0) return { keep: true, reason: "unknown" };
+	if (status.stdout.trim().length > 0) return { keep: true, reason: "dirty" };
+	const revs = await git(["rev-list", "--count", `${baseSha}..HEAD`], worktreePath, signal);
+	if (revs.code !== 0) return { keep: true, reason: "unknown" };
+	if (parseInt(revs.stdout.trim(), 10) > 0) return { keep: true, reason: "commits" };
+	return { keep: false };
+}
+
+export function rescueMergeNote(slug: string, branch: string, worktreePath: string): string {
+	return `Worktree kept with changes at ${worktreePath} (branch ${branch}). Merge with: git merge ${branch}`;
+}
+
 /** U3 (Phase 2b, R7): overlay `ps` row model. Read-only projection of
  * registry records into inspector rows — no lifecycle calls, no git.
  * Fields mirror `git worktree list` plus the owner join the registry owns

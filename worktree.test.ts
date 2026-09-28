@@ -206,6 +206,54 @@ describe("worktree ps rows (U3 R7)", () => {
 	});
 });
 
+describe("rescue predicate (U4 R3+R5)", () => {
+	const script = (status: GitResult, revs: GitResult) => async (args: string[]) =>
+		args[0] === "status" ? status : revs;
+	test("clean tree with no new commits removes", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: "", stderr: "" },
+			{ code: 0, stdout: "0\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: false });
+	});
+	test("dirty status keeps (dirty)", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: " M file\n", stderr: "" },
+			{ code: 0, stdout: "0\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "dirty" });
+	});
+	test("clean status with new commits keeps (commits)", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: "", stderr: "" },
+			{ code: 0, stdout: "2\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "commits" });
+	});
+	test("git failure keeps (unknown) — fail closed", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 128, stdout: "", stderr: "fatal" },
+			{ code: 0, stdout: "0\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "unknown" });
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: "", stderr: "" },
+			{ code: 128, stdout: "", stderr: "fatal" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "unknown" });
+	});
+	test("missing BASE keeps (no-base) — untrusted terminals never remove", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		const git = script({ code: 0, stdout: "", stderr: "" }, { code: 0, stdout: "0\n", stderr: "" });
+		expect(await hasWorktreeChanges(git, "/wt", undefined)).toEqual({ keep: true, reason: "no-base" });
+	});
+	test("merge note names path and branch", async () => {
+		const { rescueMergeNote } = await import("./worktree.ts");
+		const note = rescueMergeNote("perf", "worktree-perf", "/r/.pi/worktrees/perf");
+		expect(note).toContain("/r/.pi/worktrees/perf");
+		expect(note).toContain("git merge worktree-perf");
+	});
+});
+
 describe("isLockedWorktree", () => {
 	test("parses porcelain locked flag per worktree block", () => {
 		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";
