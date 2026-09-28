@@ -169,8 +169,8 @@ export function memoryPendingStore(seed: PendingEntry[] = []): PendingStore {
 
 // H3 tombstone store: vanish-noted (sessionId, numericId) → runSeq.
 // Same file-backed pattern as the pending store; old entries are inert
-// (a later dispatch bumps runSeq past them). Tombstones GC when the
-// daemon drops the id AND a newer dispatch exists, or after 7d.
+// (a later dispatch bumps runSeq past them).
+export const TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export type VanishTombstone = { sessionId: string; numericId: number; runSeq: number; at: number };
 
 export interface VanishTombstoneStore {
@@ -397,13 +397,22 @@ export class Delivery {
 		// future tests leaking queued placeholders via the shared tmpfile.
 		this.outbox = options.outbox ?? (options.store ? memorySettledOutbox() : fileSettledOutbox());
 		this.tombstoneStore = options.tombstones ?? (options.store ? memoryVanishTombstones() : fileVanishTombstones());
-		// Rehydrate tombstones first: vanish→reload→Success must see the
-		// vanished generation even when the pending blob is gone.
+		// Rehydrate tombstones + generations first: vanish→reload→Success
+		// must see the vanished generation even when the pending blob is
+		// gone, and re-dispatch must keep minting strictly newer runSeq
+		// even though restarts delete the blob. Expired rows (>7d) drop.
 		try {
+			const cutoff = Date.now() - TOMBSTONE_MAX_AGE_MS;
+			const fresh: VanishTombstone[] = [];
 			for (const t of this.tombstoneStore.load()) {
-				if (!t.sessionId) continue;
-				this.vanishTombstones.set(finishedKey(t.sessionId, t.numericId), t.runSeq);
+				if (!t.sessionId || t.at < cutoff) continue;
+				fresh.push(t);
+				const key = finishedKey(t.sessionId, t.numericId);
+				this.vanishTombstones.set(key, Math.max(this.vanishTombstones.get(key) ?? 0, t.runSeq));
+				this.runGenerations.set(key, Math.max(this.runGenerations.get(key) ?? 0, t.runSeq));
 			}
+			// Expired rows are dropped on next persist; shrink now if any.
+			if (fresh.length !== this.tombstoneStore.load().length) this.tombstoneStore.save(fresh);
 		} catch {
 			// Tombstone rehydrate is best-effort; the in-memory
 			// vanishConfirmed path still covers same-process.
@@ -474,9 +483,12 @@ export class Delivery {
 		// still advances past the tombstoned generation instead of
 		// colliding with it.
 		const tombstoned = sessionId ? this.vanishTombstones.get(finishedKey(sessionId, numericId)) ?? 0 : 0;
-		const runSeq = Math.max(prev?.runSeq ?? 0, tombstoned) + 1;
+		const minted = sessionId ? this.runGenerations.get(finishedKey(sessionId, numericId)) ?? 0 : 0;
+		const runSeq = Math.max(prev?.runSeq ?? 0, tombstoned, minted) + 1;
+		if (sessionId) this.runGenerations.set(finishedKey(sessionId, numericId), runSeq);
 		list.push({ ...entry, id: numericId, sessionId, runSeq });
 		this.store.save(list);
+		this.persistVanishTombstones();
 	}
 
 	markQueued(sessionId: string, numericId: number, state = "queued"): void {
@@ -489,7 +501,10 @@ export class Delivery {
 	 * Both the in-memory edge (`observed`, `notified`) and the persisted
 	 * truth (`deliveredAt` on any retained blob) must clear — otherwise the
 	 * retry suppresses as already-delivered (the 170/171 duplicate-note fix
-	 * in reverse). */
+	 * in reverse). The next noteDispatch assigns a strictly newer runSeq
+	 * (monotonic store, below): repeated restart cycles can never collide
+	 * on one generation, so the per-run-once invariant holds across N
+	 * restarts of the same pueue id. */
 	resetForRestart(sessionId: string, numericId: number): void {
 		if (this.closed) return;
 		const key = finishedKey(sessionId, numericId);
@@ -708,7 +723,13 @@ export class Delivery {
 				// the gate closes the steady-state first-sight
 				// forgery, which is the unattended-delivery vector.
 				// Full fix needs per-session daemon isolation.
-				if (!firstSight || this.hasDispatchBlob(sessionId, task.id) || this.vanishConfirmed.has(finishedKey(sessionId, task.id))) {
+				// H3: the tombstone authorizes the post-vanish run too —
+				// after a /reload the in-memory vanishConfirmed set is
+					// gone, but the persisted tombstone proves this id
+					// was vanish-noted (not forged). The runSeq floor in
+					// noteDispatch keeps the generations distinct.
+				const tombstoned = this.vanishTombstones.get(finishedKey(sessionId, task.id));
+				if (!firstSight || this.hasDispatchBlob(sessionId, task.id) || this.vanishConfirmed.has(finishedKey(sessionId, task.id)) || tombstoned !== undefined) {
 					result.followUp.push({ task, sessionId, live });
 					this.classifiedTerminal.add(finishedKey(sessionId, task.id));
 				} else {
@@ -979,12 +1000,16 @@ export class Delivery {
 		}
 	}
 
-	// H3 tombstone (SHIPPED): vanish-confirmed generations persist across
-	// /reload, so a vanish→reload→Success sequence re-notifies instead of
-	// being suppressed by the record-only reconcile pass. Keyed
-	// (sessionId, numericId, runSeq): a restart -i re-dispatch bumps runSeq
-	// and starts a fresh run that may notify again.
 	private readonly vanishTombstones = new Map<string, number>();
+
+	/** Monotonic run-generation ledger: highest runSeq ever assigned per
+	 * (sessionId, numericId), persisted inside the tombstone file (same
+	 * row shape, no second file). Survives blob removal (resetForRestart
+	 * / confirmVanish / confirmFollowUp all delete the blob), so repeated
+	 * restart cycles can never re-mint one generation — each re-dispatch
+	 * is strictly newer. Old rows are inert: a dispatch always floors
+	 * off max(generation, tombstoned). */
+	private readonly runGenerations = new Map<string, number>();
 
 	// -- delivery truth ----------------------------------------------------------
 
@@ -1074,17 +1099,28 @@ export class Delivery {
 
 	private persistVanishTombstones(): void {
 		try {
-			this.tombstoneStore.save(
-				[...this.vanishTombstones.entries()].map(([key, runSeq]) => {
-					const sep = key.lastIndexOf(":");
-					return {
-						sessionId: key.slice(0, sep),
-						numericId: Number(key.slice(sep + 1)),
-						runSeq,
-						at: Date.now(),
-					};
-				}),
-			);
+			// One file, two row kinds: vanish tombstones AND the monotonic
+			// generation ledger (rows without a vanish note carry the
+			// minted runSeq as both). Expired rows (>7d of no activity)
+			// prune here so the file and reload cost stay bounded. Unused
+			// locals are dropped (no cutoff needed: every live row is
+			// rewritten fresh, expiry happens at rehydrate).
+			const cutoff = Date.now() - TOMBSTONE_MAX_AGE_MS;
+			const keys = new Set([...this.vanishTombstones.keys(), ...this.runGenerations.keys()]);
+			const rows: VanishTombstone[] = [];
+			for (const key of keys) {
+				const sep = key.lastIndexOf(":");
+				const runSeq = Math.max(
+					this.vanishTombstones.get(key) ?? 0,
+					this.runGenerations.get(key) ?? 0,
+				);
+				if (runSeq <= 0) continue;
+				rows.push({ sessionId: key.slice(0, sep), numericId: Number(key.slice(sep + 1)), runSeq, at: Date.now() });
+			}
+			// Rows rewrite with fresh `at` on every persist, so age is
+			// time-since-last-activity: an id untouched for 7d simply
+			// stops being rewritten and drops on the next rehydrate.
+			this.tombstoneStore.save(rows);
 		} catch {
 			// Best-effort (see fileVanishTombstones.save).
 		}

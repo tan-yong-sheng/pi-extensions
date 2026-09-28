@@ -359,6 +359,24 @@ describe("vanish-grace", () => {
 		expect(d.blob(36)?.runSeq).toBe(2);
 	});
 
+	test("repeated restarts keep minting strictly newer generations (no runSeq reuse)", () => {
+		const store = memoryPendingStore([]);
+		const d = new Delivery({ store });
+		d.noteDispatch(SID, 38, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+		expect(d.blob(38)?.runSeq).toBe(1);
+		// Complete → restart → complete → restart: the blob is removed
+		// on every reset/confirm, but the generation ledger survives in
+		// memory (and in the tombstone file across reload).
+		d.confirmFollowUp(SID, 38, "OUT", "success");
+		d.resetForRestart(SID, 38);
+		d.noteDispatch(SID, 38, { onCompletion: "follow-up", command: "x", queuedAt: 2 });
+		expect(d.blob(38)?.runSeq).toBe(2);
+		d.confirmFollowUp(SID, 38, "OUT2", "success");
+		d.resetForRestart(SID, 38);
+		d.noteDispatch(SID, 38, { onCompletion: "follow-up", command: "x", queuedAt: 3 });
+		expect(d.blob(38)?.runSeq).toBe(3);
+	});
+
 	test("vanish tombstone survives reload: vanish→reload→Success re-notifies (H3)", () => {
 		const store = memoryPendingStore([blob(37, { seenAt: 1, queuedAt: 1, vanishMisses: 1, runSeq: 1 })]);
 		const tombstones = memoryVanishTombstones();
@@ -481,12 +499,28 @@ describe("m3-forged-label", () => {
 	});
 
 	test("vanish-confirmed id re-delivers as follow-up, not untrusted", () => {
-		const store = memoryPendingStore([blob(53, { seenAt: 1, queuedAt: 1, vanishMisses: 1 })]);
+		const store = memoryPendingStore([blob(53, { seenAt: 1, queuedAt: 1, vanishMisses: 1, runSeq: 1 })]);
 		const d = new Delivery({ store });
 		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([53]);
 		d.confirmVanish(SID, 53);
 		const out = d.observe([shellTask(53, "Done", "success")], SID, "poll", true);
 		expect(out.followUp.map((t) => t.task.id)).toEqual([53]);
+		expect(out.untrusted).toEqual([]);
+	});
+
+	test("persisted tombstone authorizes the post-reload run through the M3 gate", () => {
+		const store = memoryPendingStore([blob(54, { seenAt: 1, queuedAt: 1, vanishMisses: 1, runSeq: 1 })]);
+		const tombstones = memoryVanishTombstones();
+		const d = new Delivery({ store, tombstones });
+		expect(d.checkVanish([], SID).map((p) => p.id)).toEqual([54]);
+		d.confirmVanish(SID, 54);
+		// Reload: vanishConfirmed is gone, but the tombstone persists.
+		// The post-vanish Success (first sight, no blob — the daemon
+		// re-created the id before any re-dispatch) must NOT degrade
+		// to untrusted.
+		const reloaded = new Delivery({ store, tombstones });
+		const out = reloaded.observe([shellTask(54, "Done", "success")], SID, "poll", true);
+		expect(out.followUp.map((t) => t.task.id)).toEqual([54]);
 		expect(out.untrusted).toEqual([]);
 	});
 });

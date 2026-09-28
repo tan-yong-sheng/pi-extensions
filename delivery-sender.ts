@@ -132,29 +132,33 @@ export class Sender {
 	}
 
 	/** Per-id duplicate classification for the receipts line (step 2):
-	 * `resend-suspect` = same id + same hash confirmed twice (one run
-	 * sent twice); `multi-run` = same id + different hashes (restart -i /
-	 * vanish→Success, allowed). Unconfirmed sends never flag. */
+	 * `resend-suspect` = a body confirmed twice for one id (one run sent
+	 * twice); `multi-run` = distinct bodies for one id (restart -i /
+	 * vanish→Success, allowed). The two are independent — an A,A,B
+	 * history flags both. Grouping includes the session (list(undefined)
+	 * spans sessions and numeric ids collide across them). Unhashed
+	 * receipts carry no body evidence and never flag; unconfirmed sends
+	 * never flag. */
 	dupeSummary(sessionId: string | undefined): string {
-		const byId = new Map<number, Array<{ hash?: string; state: ReceiptState }>>();
+		const byId = new Map<string, { numericId: number; hashes: Array<string | undefined> }>();
 		for (const r of this.ledger.list(sessionId)) {
 			if (r.state !== "confirmed") continue;
-			const group = byId.get(r.numericId) ?? [];
-			group.push({ hash: r.hash, state: r.state });
-			byId.set(r.numericId, group);
+			const key = `${r.sessionId}\0${r.numericId}`;
+			const group = byId.get(key) ?? { numericId: r.numericId, hashes: [] };
+			group.hashes.push(r.hash);
+			byId.set(key, group);
 		}
-		const resends: number[] = [];
-		const multiRuns: number[] = [];
-		for (const [id, group] of byId) {
-			if (group.length < 2) continue;
-			const hashes = new Set(group.map((g) => g.hash ?? "?"));
-			if (hashes.size === 1) resends.push(id);
-			else multiRuns.push(id);
+		const resends = new Set<number>();
+		const multiRuns = new Set<number>();
+		for (const { numericId, hashes } of byId.values()) {
+			const defined = hashes.filter((h): h is string => h !== undefined);
+			if (defined.length >= 2 && new Set(defined).size < defined.length) resends.add(numericId);
+			if (new Set(defined).size > 1) multiRuns.add(numericId);
 		}
-		if (resends.length === 0 && multiRuns.length === 0) return "";
+		if (resends.size === 0 && multiRuns.size === 0) return "";
 		const parts: string[] = [];
-		if (resends.length > 0) parts.push(`resend-suspect: ${resends.map((id) => `pueue:${id}`).join(", ")}`);
-		if (multiRuns.length > 0) parts.push(`multi-run: ${multiRuns.map((id) => `pueue:${id}`).join(", ")}`);
+		if (resends.size > 0) parts.push(`resend-suspect: ${[...resends].sort((a, b) => a - b).map((id) => `pueue:${id}`).join(", ")}`);
+		if (multiRuns.size > 0) parts.push(`multi-run: ${[...multiRuns].sort((a, b) => a - b).map((id) => `pueue:${id}`).join(", ")}`);
 		return parts.join("; ");
 	}
 

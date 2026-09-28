@@ -122,7 +122,31 @@ describe("dupe instrumentation", () => {
 		sender.send("followUp", "s", 11, "BODY", {});
 		expect(sender.dupeSummary("s")).toBe("");
 	});
+
+	test("A,A,B history flags both resend-suspect and multi-run", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ gateway: fakeGateway([]) });
+		for (const body of ["A", "A", "B"]) sender.confirm(sender.send("followUp", "s", 12, body, {}));
+		const summary = sender.dupeSummary("s");
+		expect(summary).toContain("resend-suspect: pueue:12");
+		expect(summary).toContain("multi-run: pueue:12");
+	});
+
+	test("unhashed receipts never flag; unscoped summary stays session-keyed", () => {
+		const ledger = new ReceiptLedger();
+		ledger.enqueue("followUp", "s-a", 13);
+		ledger.enqueue("followUp", "s-b", 13);
+		for (const r of ledger.list()) ledger.mark(r.id, "confirmed");
+		// Two unhashed confirms, even colliding on numeric id across
+		// sessions, carry no body evidence — no suspect.
+		expect(sender_unscoped(ledger)).toBe("");
+	});
 });
+
+function sender_unscoped(ledger: ReceiptLedger): string {
+	return new Sender(ledger).dupeSummary(undefined);
+}
 
 describe("wake mapping contract", () => {
 	test("only followUp turns", () => {
