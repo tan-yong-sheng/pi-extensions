@@ -70,6 +70,7 @@ import {
 	isActiveTask,
 	isFailedTask,
 	normalizeTask,
+	runningHoldersIn,
 	scopedTasks,
 	stallSummary,
 	taskId,
@@ -1201,6 +1202,16 @@ async function handleAction(
 			// cache clears on every dispatch. syncBackgroundPolicy reads
 			// status + original_command itself — give it the full task.
 			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
+			findHolderConflict: ({ directory, afterList }, live) => {
+				// U6 (Phase 2c, R6): dep-aware holder check over the
+				// same live snapshot the lock already fetched (no
+				// second daemon read inside the lock). after-gated
+				// successors of the holder pass; queued/stashed
+				// holders never block (grill Q7).
+				const holders = runningHoldersIn(live as PueueTask[], directory);
+				const blocker = holders.find((t) => !afterList.includes(t.id));
+				return blocker ? { taskId: blocker.id } : undefined;
+			},
 			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
 			noteDispatched: () => { lastDispatchAt = Date.now(); },
 			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),

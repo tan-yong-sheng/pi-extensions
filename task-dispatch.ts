@@ -52,6 +52,15 @@ export type DispatchLabelInput = {
 };
 
 /** Resolved dispatch plan: everything the runners need, computed pure. */
+/** U6: the resolved worktree dir for the holder check, or undefined
+ * when no block applies (selector omitted, or an absolute path — the
+ * caller's own cwd stays uncapped as today; ephemeral trees are single
+ * holder by construction via the U4b claim). */
+export function effectiveWorktreeDirForBlock(plan: Pick<DispatchPlan, "worktreeError"> & { worktreeDir?: string }): string | undefined {
+	if (plan.worktreeError !== undefined) return undefined;
+	return plan.worktreeDir;
+}
+
 export type DispatchPlan = {
 	afterList: number[];
 	chainId: string | undefined;
@@ -61,6 +70,7 @@ export type DispatchPlan = {
 	label: string;
 	delayExpr: string | undefined;
 	worktreeError: string | undefined;
+	worktreeDir: string | undefined;
 	addArgs: string[];
 };
 
@@ -147,6 +157,7 @@ export type DispatchListedTask = {
 	command?: unknown;
 	original_command?: unknown;
 	status?: unknown;
+	path?: unknown;
 };
 
 export type EphemeralClaim = {
@@ -154,6 +165,16 @@ export type EphemeralClaim = {
 	path: string;
 	branch: string;
 	baseSha: string | undefined;
+};
+
+/** U6 (Phase 2c, R6): holder-block input. `directory` is the resolved
+ * worktree dir (empty = no worktree, skip); `afterList` carries the
+ * dispatch's own after-deps so after-gated successors of the current
+ * holder pass (dep-aware exemption — pure running-only would false-block
+ * upfront chains dispatched while the predecessor still runs). */
+export type HolderCheckInput = {
+	directory: string;
+	afterList: number[];
 };
 
 export type DispatchRunners = {
@@ -170,6 +191,7 @@ export type DispatchRunners = {
 	settleEphemeral?: (slug: string, kept: { path: string; branch: string; baseSha?: string } | undefined) => void;
 	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[], signal?: AbortSignal) => Promise<DispatchListedTask[]>;
 	findDuplicate: (command: string) => { taskId?: number } | undefined;
+	findHolderConflict: (input: HolderCheckInput, live: DispatchListedTask[]) => { taskId: number } | undefined;
 	syncPolicy: (tasks: DispatchListedTask[]) => void;
 	markQueued: (sessionId: string, numericId: number) => void;
 	noteDispatched: () => void;
@@ -245,6 +267,10 @@ export function planDispatch(
 			? "worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)."
 			: undefined;
 	const effectiveWorkingDirectory = wt.ok && wt.directory ? wt.directory : args.workingDirectory;
+	// U6: any resolved worktree dir participates in the holder block
+	// (named today; ephemeral re-roots onto its real dir at settle).
+	// Omitted selectors stay uncapped (session cwd as today).
+	const worktreeDir = wt.ok && wt.directory ? wt.directory : undefined;
 	const addArgs = [
 		"add", "--print-task-id", "--group", args.groupName, "--working-directory", effectiveWorkingDirectory,
 		...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []),
@@ -252,7 +278,7 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(label ? ["--label", label] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label, delayExpr, worktreeError, addArgs };
+	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label, delayExpr, worktreeError, worktreeDir, addArgs };
 }
 
 /** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for
@@ -341,15 +367,32 @@ export async function dispatchTask(
 	// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
 	// the same live-daemon check runs atomically with the add inside
 	// the group lock, so two same-text submits cannot both pass.
+	let liveSnapshot: DispatchListedTask[] = [];
 	const add = await runners.groupRun(groupName, async () => {
 		try {
 			const live = await runners.listSessionTasks(sessionId, groupNames, extra.signal);
 			runners.syncPolicy(live);
+			liveSnapshot = live;
 		} catch {
 			// Daemon read failed: fall back to the memory map below.
+			liveSnapshot = [];
 		}
 		const raced = runners.findDuplicate(command);
 		if (raced) return { raced } as const;
+		// U6 (Phase 2c, R6): holder block inside the same lock — a second
+		// concurrent dispatch against one named tree is refused. Dep-aware:
+		// after-gated successors of the current holder pass (pure
+		// running-only would false-block upfront chains dispatched while
+		// the predecessor still runs). Queued/stashed holders never block
+		// (grill Q7). Omitted/absolute-path selectors skip (directory ""
+		// or a non-worktree dir is the caller's own cwd, uncapped as today).
+		if (plan.worktreeError === undefined && effectiveWorktreeDirForBlock(plan) !== undefined) {
+			const holder = runners.findHolderConflict({
+				directory: effectiveWorktreeDirForBlock(plan)!,
+				afterList: plan.afterList,
+			}, liveSnapshot);
+			if (holder) return { held: holder } as const;
+		}
 		if (ephemeral !== undefined) {
 			if (!runners.claimEphemeral) return { ephemeralUnsupported: true } as const;
 			const claimed = runners.claimEphemeral(ephemeral.pendingSlug, "", "");
@@ -358,6 +401,7 @@ export async function dispatchTask(
 		return { added: await runners.pueueAdd(plan.addArgs, extra.signal) } as const;
 	}, extra.signal);
 	if ("raced" in add) return { ok: false, duplicateReason: extra.duplicateReason(add.raced) };
+	if ("held" in add) return { ok: false, duplicateReason: `bg_task refused: worktree is held by running pueue:${add.held.taskId} (concurrent holders of one named tree are blocked; sequential reuse via after: stays allowed).` };
 	if ("ephemeralUnsupported" in add) {
 		return { ok: false, duplicateReason: "bg_task refused: worktree:ephemeral needs the Phase 2b ephemeral lifecycle (not yet implemented)." };
 	}

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatchTask, planDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { runningHoldersIn } from "./task-state.ts";
 
 const SID = "test-session";
 
@@ -26,6 +27,7 @@ function runners(over: Partial<DispatchRunners> = {}): DispatchRunners & {
 		groupRun: async (_group, operation) => operation(),
 		listSessionTasks: async () => [],
 		findDuplicate: () => undefined,
+		findHolderConflict: () => undefined,
 		syncPolicy: () => { calls.push("sync"); },
 		markQueued: (_sid, id) => { queued.push(id); calls.push("markQueued"); },
 		noteDispatched: () => { calls.push("dispatched"); },
@@ -324,6 +326,61 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		})).rejects.toThrow("boom");
 		expect(h.settled.length).toBe(1);
 		expect(h.settled[0]!.kept).toBeUndefined();
+	});
+});
+
+describe("holder block (U6 R6)", () => {
+	// Real-dir holder tests: dispatch validates absolute selectors with the
+	// real fs probe, so the tree dir must exist, be canonical, and sit in
+	// a git repo. The checkout itself satisfies all three.
+	const WT = process.cwd();
+	test("second concurrent holder refused, sequential after: successor passes", async () => {
+		const running = [{ id: 41, path: WT, status: { Running: {} } }];
+		const r = runners({
+			listSessionTasks: async () => running,
+			findHolderConflict: ({ directory, afterList }, liveTasks) => {
+				const holders = runningHoldersIn(liveTasks as never[], directory);
+				const blocker = holders.find((t) => !afterList.includes(t.id));
+				return blocker ? { taskId: blocker.id } : undefined;
+			},
+		});
+		const blocked = await dispatchTask("echo b", SID, ["g"], "/sess", r, { ...label, worktree: WT }, {
+			duplicateReason: () => "dup",
+		});
+		expect(blocked.ok).toBe(false);
+		if (blocked.ok) return;
+		expect(blocked.duplicateReason).toContain("pueue:41");
+		const chained = await dispatchTask("echo c", SID, ["g"], "/sess", r, { ...label, worktree: WT, after: "pueue:41" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(chained.ok).toBe(true);
+	});
+	test("queued holder does not block (grill Q7)", async () => {
+		const queued = [{ id: 41, path: WT, status: { Queued: {} } }];
+		const r = runners({
+			listSessionTasks: async () => queued,
+			findHolderConflict: (_input, liveTasks) => {
+				const holders = runningHoldersIn(liveTasks as never[], WT);
+				return holders.length > 0 ? { taskId: holders[0]!.id } : undefined;
+			},
+		});
+		const outcome = await dispatchTask("echo b", SID, ["g"], "/sess", r, { ...label, worktree: WT }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+	});
+	test("omitted selector skips the block (session cwd uncapped)", async () => {
+		const running = [{ id: 41, path: WT, status: { Running: {} } }];
+		let checked = false;
+		const r = runners({
+			listSessionTasks: async () => running,
+			findHolderConflict: () => { checked = true; return undefined; },
+		});
+		const outcome = await dispatchTask("echo b", SID, ["g"], "/sess", r, label, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+		expect(checked).toBe(false);
 	});
 });
 

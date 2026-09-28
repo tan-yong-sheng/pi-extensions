@@ -34,6 +34,8 @@ import type { CompletionMode } from "./task-label.ts";
 import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
 import { collectChainInput } from "./chain-inputs.ts";
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
+import { statusSnapshot } from "./pueue-process.ts";
+import { scopedTasks } from "./task-state.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
@@ -797,8 +799,21 @@ export async function runSingleAgentBackground(
 	const runners: DispatchRunners = {
 		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
 		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
-		listSessionTasks: async () => [],
+		// U6 (Phase 2c, R6): the subagent path reads the same live daemon
+		// snapshot the bg_task path reads — via task-ops/task-state/pueue
+		// statics, never index.ts (C3 cycle ban holds). Previously stubbed
+		// empty, which would have blinded the holder block exactly where
+		// file-writing agents need it most (red-team finding).
+		listSessionTasks: async (sid, groups, sig) => {
+			try {
+				const states = await Promise.all(groups.map((g) => statusSnapshot(sig, g)));
+				return states.flatMap((state, i) => scopedTasks(state, "session", sid, groups[i]));
+			} catch {
+				return [];
+			}
+		},
 		findDuplicate: () => undefined,
+		findHolderConflict: () => undefined,
 		syncPolicy: () => {},
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),

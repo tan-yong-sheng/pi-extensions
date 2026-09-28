@@ -101,6 +101,34 @@ function canonicalPath(path: string): string {
 	}
 }
 
+/** U6 (Phase 2c, R6): holder-block set. Returns the tasks currently
+ * RUNNING in the given canonical directory — the dep-aware check lives
+ * with the caller (after-gated successors of the holder pass). Queued /
+ * stashed / paused tasks never block (grill Q7): the block fires on
+ * actual concurrency, the proved hazard. Canonicalized both sides so a
+ * symlinked cwd and a realpath'd daemon path still join. */
+/** Canonical daemon `status` shape for tests and fixtures:
+ * `{ Running: {} }`, `{ Queued: {} }`, `{ Done: { result: ... } }`.
+ * `taskState` reads the FIRST entry key lowercased — flat
+ * `{ state: "running" }` objects do NOT decode (state becomes "state"). */
+export function runningHoldersIn(tasks: PueueTask[], directory: string): PueueTask[] {
+	let want: string;
+	try {
+		want = canonicalPath(directory);
+	} catch {
+		return [];
+	}
+	return tasks.filter((task) => {
+		if (taskState(task).state !== "running") return false;
+		if (typeof task.path !== "string") return false;
+		try {
+			return canonicalPath(task.path) === want;
+		} catch {
+			return false;
+		}
+	});
+}
+
 function numericExitCode(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isSafeInteger(value)) return value;
 	if (!value || typeof value !== "object") return undefined;
