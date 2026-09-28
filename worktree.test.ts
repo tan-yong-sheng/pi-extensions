@@ -125,6 +125,65 @@ describe("removeNamedWorktree", () => {
 	});
 });
 
+describe("worktree registry (U5 R4)", () => {
+	const rec = (over: Partial<import("./worktree.ts").WorktreeRecord> = {}) => ({
+		slug: "perf",
+		path: "/repo/.pi/worktrees/perf",
+		branch: "worktree-perf",
+		owner: "task" as const,
+		taskId: 41,
+		createdAt: 1000,
+		createdMs: 2000,
+		...over,
+	});
+	test("memory store round-trips and copies defensively", async () => {
+		const { memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([rec()]);
+		const loaded = store.load();
+		expect(loaded).toEqual([rec()]);
+		loaded[0]!.slug = "mutated";
+		expect(store.load()[0]!.slug).toBe("perf");
+	});
+	test("file store filters invalid rows, survives missing file", async () => {
+		const { fileWorktreeRegistry } = await import("./worktree.ts");
+		const files = new Map<string, string>();
+		const fs = {
+			readFileSync: (p: string) => {
+				if (!files.has(p)) throw new Error("ENOENT");
+				return files.get(p)!;
+			},
+			writeFileSync: (p: string, data: string) => { files.set(p, data); },
+		};
+		const store = fileWorktreeRegistry("/tmp", fs);
+		expect(store.load()).toEqual([]);
+		store.save([rec(), { bogus: true } as unknown as import("./worktree.ts").WorktreeRecord]);
+		expect(store.load()).toEqual([rec()]);
+	});
+	test("save failure never throws (best-effort)", async () => {
+		const { fileWorktreeRegistry } = await import("./worktree.ts");
+		const fs = {
+			readFileSync: () => "[]",
+			writeFileSync: () => { throw new Error("EROFS"); },
+		};
+		const store = fileWorktreeRegistry("/tmp", fs);
+		expect(() => store.save([rec()])).not.toThrow();
+	});
+	test("sweep keeps human records and live owners only", async () => {
+		const { sweepUnownedRecords } = await import("./worktree.ts");
+		const live = rec({ taskId: 41 });
+		const dead = rec({ slug: "old", taskId: 42 });
+		const human = rec({ slug: "keep", owner: "human", taskId: undefined });
+		const { kept, swept } = sweepUnownedRecords([live, dead, human], (r) => r.taskId === 41);
+		expect(kept.map((r) => r.slug).sort()).toEqual(["keep", "perf"]);
+		expect(swept.map((r) => r.slug)).toEqual(["old"]);
+	});
+	test("adopt returns loaded records for caller-side live verification", async () => {
+		const { adoptRegistryRecords, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([rec()]);
+		expect(adoptRegistryRecords(store)).toEqual([rec()]);
+	});
+});
+
 describe("isLockedWorktree", () => {
 	test("parses porcelain locked flag per worktree block", () => {
 		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";

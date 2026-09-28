@@ -9,6 +9,7 @@
 // no-prompt env and ignored stdin the spikes validated.
 
 import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
 
@@ -205,6 +206,135 @@ export function isLockedWorktree(porcelain: string, worktreePath: string): boole
 		}
 	}
 	return false;
+}
+
+/** U5 (Phase 2b, R4): file-backed owner registry.
+ *
+ * Why a file (red-team finding): pueue groups never die — shutdown kills
+ * tasks and `forgetSessionGroup` clears only memory — so "orphan = group
+ * gone" is a non-signal, and an in-memory registry would mark everything
+ * orphan after `/reload`. Records live beside the pending/outbox blobs in
+ * the single tmp root and survive reload; reconcile re-adopts them.
+ *
+ * Owner join: `task.path == record.path` after realpath canonicalization
+ * (cf `task-state.ts:327`). Stale records whose task id was recycled by
+ * `pueue reset`/`clean` must never attach to the wrong task — every lookup
+ * carries the creation daemon stamp the same way delivery's id-reuse guard
+ * does (caller-supplied; see `stampDaemonCreatedAt`). */
+export type WorktreeOwnerKind = "task" | "human";
+
+export type WorktreeRecord = {
+	slug: string;
+	path: string;
+	branch: string;
+	owner: WorktreeOwnerKind;
+	/** pueue numeric id for `task:` owners; absent for `human:`. */
+	taskId?: number;
+	/** Daemon creation stamp guarding against id recycling. */
+	createdAt?: number;
+	/** Creation-time BASE sha for the rescue predicate (U4). */
+	baseSha?: string;
+	createdMs: number;
+};
+
+export interface WorktreeRegistryStore {
+	load(): WorktreeRecord[];
+	save(records: WorktreeRecord[]): void;
+}
+
+function worktreeRegistryPath(tmpDir: string): string {
+	return `${tmpDir}/worktrees-registry.json`;
+}
+
+export function fileWorktreeRegistry(
+	tmpDir: string,
+	fs: {
+		readFileSync: (p: string, enc: "utf8") => string;
+		writeFileSync: (p: string, data: string, enc: "utf8") => void;
+	} = defaultRegistryFs(),
+): WorktreeRegistryStore {
+	const path = worktreeRegistryPath(tmpDir);
+	const valid = (e: unknown): e is WorktreeRecord => {
+		if (!e || typeof e !== "object") return false;
+		const r = e as WorktreeRecord;
+		return (
+			typeof r.slug === "string" && r.slug.length > 0 &&
+			typeof r.path === "string" && r.path.length > 0 &&
+			typeof r.branch === "string" &&
+			(r.owner === "task" || r.owner === "human") &&
+			(r.taskId === undefined || Number.isSafeInteger(r.taskId)) &&
+			(r.createdAt === undefined || Number.isSafeInteger(r.createdAt)) &&
+			Number.isSafeInteger(r.createdMs)
+		);
+	};
+	return {
+		load(): WorktreeRecord[] {
+			try {
+				const parsed: unknown = JSON.parse(fs.readFileSync(path, "utf8"));
+				if (!Array.isArray(parsed)) return [];
+				return parsed.filter(valid);
+			} catch {
+				return [];
+			}
+		},
+		save(records: WorktreeRecord[]): void {
+			try {
+				fs.writeFileSync(path, JSON.stringify(records), "utf8");
+			} catch {
+				// Registry is best-effort like the pending store; the poll
+				// fallback still delivers, and GC treats unreadable
+				// records as unowned-but-kept (fail closed).
+			}
+		},
+	};
+}
+
+function defaultRegistryFs(): {
+	readFileSync: (p: string, enc: "utf8") => string;
+	writeFileSync: (p: string, data: string, enc: "utf8") => void;
+} {
+	return { readFileSync, writeFileSync };
+}
+
+export function memoryWorktreeRegistry(seed: WorktreeRecord[] = []): WorktreeRegistryStore {
+	let records = seed.map((r) => ({ ...r }));
+	return {
+		load(): WorktreeRecord[] {
+			return records.map((r) => ({ ...r }));
+		},
+		save(next: WorktreeRecord[]): void {
+			records = next.map((r) => ({ ...r }));
+		},
+	};
+}
+
+/** Adopt records across `/reload`: drop rows whose shape is invalid
+ * (already filtered by load) and keep everything else — ownership is
+ * re-verified against live daemon state by the caller, never here. */
+export function adoptRegistryRecords(store: WorktreeRegistryStore): WorktreeRecord[] {
+	return store.load();
+}
+
+/** `/new` sweep: remove records with no live owner. `isLiveOwner` is the
+ * caller's daemon join (task present AND stamp matches for `task:`
+ * owners); `human:` records are never swept here. Returns the records to
+ * keep; the caller deletes nothing — removal of the tree itself stays an
+ * explicit, fail-closed step elsewhere. */
+export function sweepUnownedRecords(
+	records: WorktreeRecord[],
+	isLiveOwner: (record: WorktreeRecord) => boolean,
+): { kept: WorktreeRecord[]; swept: WorktreeRecord[] } {
+	const kept: WorktreeRecord[] = [];
+	const swept: WorktreeRecord[] = [];
+	for (const record of records) {
+		if (record.owner === "human") {
+			kept.push(record);
+			continue;
+		}
+		if (isLiveOwner(record)) kept.push(record);
+		else swept.push(record);
+	}
+	return { kept, swept };
 }
 
 /** Prod git runner: no-prompt env, ignored stdin, bounded output. */
