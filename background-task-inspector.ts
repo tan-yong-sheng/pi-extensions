@@ -13,6 +13,18 @@ import {
 	type PueueTask,
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
+import { fileWorktreeRegistry, type WorktreeRecord } from "./worktree.ts";
+import { bgTasksTmpDir } from "./task-state.ts";
+
+/** U3 R7 details-not-rows: canonical-path registry lookup for one task.
+ * Returns the record when the task runs inside a registered worktree,
+ * else undefined. Best-effort sync read; throws only on unexpected
+ * failure (caller guards). Exported for tests. */
+export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined {
+	if (!taskPath) return undefined;
+	const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
+	return records.find((r) => r.path === taskPath);
+}
 import { POLL_MS } from "./pueue-process.ts";
 import { chainDepths, chainGroups, chainRowPrefix, chainSiblingLast, downstreamIds, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
@@ -25,8 +37,6 @@ import { stripTerminalEscapes } from "./terminal-escapes.ts";
 // deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "./task-backend.ts";
 import type { BulkRestartMode, ChainInputSummary } from "./task-backend.ts";
-import { fileWorktreeRegistry, formatWorktreeAge, worktreePsRows } from "./worktree.ts";
-import { bgTasksTmpDir } from "./task-state.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -124,34 +134,6 @@ function sortTasks(tasks: PueueTask[]): PueueTask[] {
 	});
 }
 
-
-/** U3 R7 ps-day-one: read-only worktree section lines. Module-level (not a
- * branch-local closure) so both the empty and non-empty overlay branches
- * share one definition — a const inside one branch is invisible to the
- * other (TDZ crash). Pure render of the U5 registry; fail closed. */
-function worktreesSectionLines(
-	row: (s: string) => string,
-	theme: Theme,
-): string[] {
-	const out: string[] = [];
-	try {
-		const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-		const rows = worktreePsRows(records, () => false);
-		if (rows.length > 0) {
-			out.push(row(` ${theme.fg("accent", theme.bold(`Worktrees (${rows.length})`))}`));
-			for (const wt of rows.slice(0, 10)) {
-				out.push(row(`   ${theme.fg("dim", wt.slug)} ${wt.path} ${theme.fg("dim", `${wt.branch} · ${wt.owner} · ${formatWorktreeAge(wt.ageMs)}${wt.locked ? " · locked" : ""}`)}`));
-			}
-			if (rows.length > 10) {
-				out.push(row(`   ${theme.fg("dim", `${rows.length - 10} more — see worktree ps`)}`));
-			}
-			out.push(row(""));
-		}
-	} catch {
-		// Registry unreadable: render nothing (U5 best-effort).
-	}
-	return out;
-}
 
 export class TaskInspector implements Component {
 	private tasks: PueueTask[] = [];
@@ -875,8 +857,6 @@ export class TaskInspector implements Component {
 			lines.push(row(` ${theme.fg("dim", "Loading tasks...")}`));
 		} else if (this.tasks.length === 0) {
 			lines.push(row(` ${theme.fg("dim", "No tasks in the current session.")}`));
-			lines.push(row(""));
-			lines.push(...worktreesSectionLines(row, theme));
 		} else {
 			const orderedSelection = this.orderedTasks();
 			const selectedTask = orderedSelection[this.selected];
@@ -951,13 +931,6 @@ export class TaskInspector implements Component {
 			};
 			renderGroup("Agents", localAgents);
 			renderGroup("Background tasks", shellTasks);
-			// Worktrees section (U3 R7, grill Q5 ps-day-one): read-only
-			// registry projection. No lifecycle calls, no git — the row
-			// model lives in worktree.ts; a best-effort load failure
-			// renders nothing (fail closed, never an error row). Runs in
-			// both the empty and non-empty branches (a tree outlives its
-			// tasks — the idle-tree case ps-day-one exists for).
-			lines.push(...worktreesSectionLines(row, theme));
 			// Chains section (plan row 4): members moved out of the two
 			// groups above, topo order, subheader only when >1 chain.
 			// Rendered FIRST visually — splice after the fact so the
@@ -1065,6 +1038,17 @@ export class TaskInspector implements Component {
 			// show the raw pueue command instead (truthful + copy-pasteable).
 			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
 			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14)));
+			// Worktree line (U3 R7, details-not-rows): shown only when the
+			// task's canonical daemon path matches a registry record.
+			// Places live in Details, not in the task list — the list
+			// stays purely processes. Registry read is best-effort and
+			// synchronous (file store); failure renders no line.
+			try {
+				const wtRecord = findWorktreeRecord(String(task.path ?? ""));
+				if (wtRecord) addWrappedField("Worktree    ", `${wtRecord.path} (${wtRecord.branch})`);
+			} catch {
+				// Best-effort: never break Details on registry failure.
+			}
 			addWrappedField("Completion  ", completionText(task));
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
 			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));

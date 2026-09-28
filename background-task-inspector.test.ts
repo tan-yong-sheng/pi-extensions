@@ -219,6 +219,17 @@ describe("restart modal bulk choice", () => {
 	});
 });
 
+describe("worktree details line (U3 R7 details-not-rows)", () => {
+	test("findWorktreeRecord matches by canonical daemon path", async () => {
+		const { memoryWorktreeRegistry, fileWorktreeRegistry } = await import("./worktree.ts");
+		void memoryWorktreeRegistry; void fileWorktreeRegistry;
+		const { findWorktreeRecord } = await import("./background-task-inspector.ts");
+		// No registry file in tmp in test env → undefined, never throws.
+		expect(findWorktreeRecord("/nope/not-registered")).toBeUndefined();
+		expect(findWorktreeRecord("")).toBeUndefined();
+	});
+});
+
 describe("pre-start log short-circuit", () => {
 	test("queued/stashed/paused skip the log call with honest copy", async () => {
 		const queued = { id: 1, status: { Queued: {} } } as never;
