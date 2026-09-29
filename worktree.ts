@@ -397,6 +397,23 @@ export async function createEphemeralTree(
 	treePath: string,
 	signal?: AbortSignal,
 ): Promise<{ ok: true; baseSha?: string } | { ok: false; error: string }> {
+	// U7b: recreate-tolerant — when the dir is gone but stale metadata
+	// lingers (U2 crash-residue rule), a plain `add` fails without a
+	// prune first. Only then: normal fail-closed `-b` add (a colliding
+	// branch refuses loud, never `-B` reset — plan-reviewer verdict).
+	try {
+		let dirExists = false;
+		try {
+			dirExists = existsSync(treePath);
+		} catch {
+			dirExists = false;
+		}
+		if (!dirExists) {
+			await git(["worktree", "prune"], repoRoot, signal);
+		}
+	} catch {
+		// Prune is best-effort; the add below is the real gate.
+	}
 	const added = await git(["worktree", "add", "-b", worktreeBranchName(slug), treePath, "HEAD"], repoRoot, signal);
 	if (added.code !== 0) {
 		return { ok: false, error: `worktree add failed: ${(added.stderr || added.stdout).trim() || "unknown git error"}` };

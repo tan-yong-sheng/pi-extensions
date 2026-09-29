@@ -547,6 +547,45 @@ function repoRootFor(worktreePath: string): string {
 	return worktreePath;
 }
 
+/** U7b: recreate hook for `pueue restart -i` on removed ephemeral trees.
+ * Looks up the registry row by the task's daemon path; no row (named
+ * trees, absolute-path tasks, already-rescued-kept trees) → skip. Row
+ * present means terminal rescue already removed the dir (or it never got
+ * that far) — re-add the SAME path+branch via `git worktree add -b`
+ * (fail-closed `-b`: a colliding branch refuses loud, never `-B` reset)
+ * and refresh BASE. The row is left in place (same slug/path); the next
+ * settle/terminal updates or drops it as usual. Registry + git only —
+ * never touches pueue state, so both restart paths can share it. */
+async function recreateWorktreeForRestart(task: PueueTask): Promise<{ recreated: true } | { recreated: false; error?: string }> {
+	const taskPath = typeof task.path === "string" ? task.path : undefined;
+	if (!taskPath) return { recreated: false };
+	let records: WorktreeRecord[];
+	try {
+		records = fileWorktreeRegistry(bgTasksTmpDir()).load();
+	} catch {
+		return { recreated: false };
+	}
+	const record = records.find((r) => r.path === taskPath);
+	if (!record || record.owner !== "task") return { recreated: false };
+	const repoRoot = repoRootFor(record.path);
+	// Re-add the SAME path+branch. createEphemeralTree prunes stale
+	// metadata when the dir is gone (U2 rule) and refuses loud on branch
+	// collision — never silently run unisolated.
+	const created = await createEphemeralTree(runGit, repoRoot, record.slug, record.path);
+	if (!created.ok) return { recreated: false, error: created.error };
+	// Refresh BASE + keep the row alive under the same slug/path (the
+	// re-run's terminal rescue re-evaluates against the new BASE).
+	try {
+		const store = fileWorktreeRegistry(bgTasksTmpDir());
+		store.save(store.load().map((r) =>
+			r.path === record.path ? { ...r, baseSha: created.baseSha ?? r.baseSha, createdMs: Date.now() } : r,
+		));
+	} catch (error) {
+		return { recreated: false, error: `registry refresh failed for ${record.path}: ${error instanceof Error ? error.message : String(error)}` };
+	}
+	return { recreated: true };
+}
+
 function removeRegistryRecord(path: string): void {
 	try {
 		const store = fileWorktreeRegistry(bgTasksTmpDir());
@@ -1019,6 +1058,7 @@ async function restartClosure(
 		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
 		supersede: (sid, id, reason) => sender.supersede(sid, id, reason),
 		sendSupersededNote: (sid, id, reason, preview) => sendSupersededNote(sid, id, reason, preview),
+		recreateWorktree: (task) => recreateWorktreeForRestart(task),
 	});
 }
 
@@ -1608,6 +1648,7 @@ export default function (pi: ExtensionAPI) {
 					spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
 					supersede: (sid, id, reason) => sender.supersede(sid, id, reason),
 					sendSupersededNote: (sid, id, reason, preview) => sendSupersededNote(sid, id, reason, preview),
+					recreateWorktree: (task) => recreateWorktreeForRestart(task),
 					markFinishedSeen,
 					refreshFooter: () => { void refreshFooter(); },
 					blob: (id) => deliveryHost().blob(id),

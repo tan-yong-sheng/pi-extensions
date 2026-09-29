@@ -348,6 +348,21 @@ describe("gc decide + sweep (U7 R8)", () => {
 		expect(missing.pass).toBe(true);
 		expect(missing.evidence).toContain("no sandbox");
 	});
+	test("create prunes stale metadata when the dir is gone (U2 crash-residue rule)", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "rev-parse") return { code: 0, stdout: "abc\n", stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		// /definitely-gone-... never exists → prune runs before add.
+		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-z", "/definitely-gone-u7b-prune-probe");
+		expect(out.ok).toBe(true);
+		expect(calls[0]).toEqual(["worktree", "prune"]);
+		expect(calls[1]![0]).toBe("worktree");
+		expect(calls[1]![1]).toBe("add");
+	});
 });
 
 describe("canonical root (ephemeral wiring)", () => {
@@ -408,10 +423,13 @@ describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
 			if (args[0] === "rev-parse") return { code: 0, stdout: "abc123\n", stderr: "" };
 			return { code: 0, stdout: "", stderr: "" };
 		};
+		// U7b: dir-gone (/r/... never exists on this machine) prunes
+		// stale metadata before the add — same -b gate, one extra call.
 		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
 		expect(out).toEqual({ ok: true, baseSha: "abc123" });
-		expect(calls[0]).toEqual(["worktree", "add", "-b", "worktree-ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x", "HEAD"]);
-		expect(calls[1]).toEqual(["rev-parse", "HEAD"]);
+		expect(calls[0]).toEqual(["worktree", "prune"]);
+		expect(calls[1]).toEqual(["worktree", "add", "-b", "worktree-ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x", "HEAD"]);
+		expect(calls[2]).toEqual(["rev-parse", "HEAD"]);
 	});
 	test("create add failure is loud", async () => {
 		const { createEphemeralTree } = await import("./worktree.ts");

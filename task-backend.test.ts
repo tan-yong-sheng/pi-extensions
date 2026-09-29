@@ -108,6 +108,53 @@ describe("restartLinks", () => {
 	});
 });
 
+describe("restartLinks worktree recreate (U7b)", () => {
+	function recreateDeps(hook?: (task: PueueTask) => Promise<{ recreated: true } | { recreated: false; error?: string }>) {
+		const order: string[] = [];
+		return {
+			order,
+			deps: {
+				pueueRestart: async (args: string[]) => {
+					order.push(`restart:${args[args.length - 1]}`);
+					return { code: 0, stdout: "", stderr: "" };
+				},
+				blobDelay: () => undefined,
+				resetForRestart: () => { order.push("reset"); },
+				noteDispatch: () => { order.push("dispatch"); },
+				stampCreatedAt: () => {},
+				spawnWaiter: () => {},
+				supersede: () => 0,
+				sendSupersededNote: () => {},
+				...(hook ? { recreateWorktree: hook } : {}),
+			},
+		};
+	}
+	test("recreate runs before daemon restart per link", async () => {
+		const { order, deps: d } = recreateDeps(async (t) => {
+			order.push(`recreate:${t.id}`);
+			return { recreated: true };
+		});
+		const tasks = [task(1, done("Failed"))];
+		await restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never);
+		expect(order[0]).toBe("recreate:1");
+		expect(order[1]).toBe("restart:1");
+	});
+
+	test("hook error aborts the closure loud (never unisolated)", async () => {
+		const { deps: d } = recreateDeps(async () => ({ recreated: false, error: "no git repo" }));
+		const tasks = [task(1, done("Failed"))];
+		await expect(restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never)).rejects.toThrow("recreate failed for pueue:1");
+	});
+
+	test("no hook keeps existing behavior (optional)", async () => {
+		const { order, deps: d } = recreateDeps();
+		const tasks = [task(1, done("Failed"))];
+		const out = await restartLinks(tasks, "s", "g", 1, undefined, "failed", d as never);
+		expect(out).toEqual([1]);
+		expect(order[0]).toBe("restart:1");
+	});
+});
+
 describe("inspector drives the backend interface", () => {
 	test("constructor takes (theme, done, backend, render) — 4 params", async () => {
 		// Static check only: importing background-task-inspector.ts needs

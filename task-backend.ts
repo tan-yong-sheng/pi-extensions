@@ -132,6 +132,7 @@ export type PiBackendDeps = {
 	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;
 	supersede: (sessionId: string, numericId: number, reason: string) => number;
 	sendSupersededNote: (sessionId: string, numericId: number, reason: string, commandPreview: string) => void;
+	recreateWorktree?: RestartRecreateHook;
 	markFinishedSeen: (sessionId: string | undefined, numericId: number) => void;
 	refreshFooter: () => void;
 	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
@@ -186,6 +187,7 @@ export class PiTaskBackend implements TaskBackend {
 			supersede: (sid, id, reason) => this.deps.supersede(sid, id, reason),
 			sendSupersededNote: (sid, id, reason, preview) => this.deps.sendSupersededNote(sid, id, reason, preview),
 			pueueRestart: (args, signal) => this.pueueRestart(args, signal),
+			...(this.deps.recreateWorktree ? { recreateWorktree: this.deps.recreateWorktree } : {}),
 		});
 		this.deps.refreshFooter();
 	}
@@ -238,6 +240,7 @@ export class PiTaskBackend implements TaskBackend {
 			supersede: (sid, id, reason) => this.deps.supersede(sid, id, reason),
 			sendSupersededNote: (sid, id, reason, preview) => this.deps.sendSupersededNote(sid, id, reason, preview),
 			pueueRestart: (args, signal) => this.pueueRestart(args, signal),
+			...(this.deps.recreateWorktree ? { recreateWorktree: this.deps.recreateWorktree } : {}),
 		});
 	}
 }
@@ -252,8 +255,23 @@ export class PiTaskBackend implements TaskBackend {
  * waiter). Mode `failed`: only done failed/FailedDependency links —
  * active/success/stopped skipped. Mode `all`: every done non-stopped
  * link, success included. Reload mid-loop is crash-consistent: re-invoke
- * re-derives the remainder. */
+ * re-derives the remainder.
+ *
+ * U7b: recreate hook for `pueue restart -i` on removed worktrees.
+ * The daemon re-runs the SAME command + `--working-directory` in place;
+ * when terminal rescue already removed that dir, the re-run would spawn
+ * with a deleted cwd. The hook runs BEFORE the daemon restart per link:
+ * return `{ recreated: true }` after re-adding the tree (caller drops the
+ * registry row on settle/terminal as usual), `{ recreated: false }` to
+ * skip (non-ephemeral tasks), or `{ recreated: false, error }` to abort
+ * the closure loud — never silently run unisolated. Optional so existing
+ * callers (tests, older wiring) keep working. */
+export type RestartRecreateHook = (
+	task: PueueTask,
+) => Promise<{ recreated: true } | { recreated: false; error?: string }>;
+
 export type RestartLinkDeps = {
+	recreateWorktree?: RestartRecreateHook;
 	pueueRestart: (args: string[], signal?: AbortSignal) => Promise<CliResult>;
 	blobDelay: (numericId: number) => string | undefined;
 	resetForRestart: (sessionId: string, numericId: number) => void;
@@ -302,6 +320,16 @@ export async function restartLinks(
 		// Stopped links re-run in both modes (daemon accepts `restart -i`
 		// on any done task). `all` mode: every done link.
 		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
+		// U7b: recreate-before-restart — a removed ephemeral tree must
+		// exist again before the daemon re-runs the same
+		// `--working-directory` in place. Hook failure aborts the closure
+		// loud (never run unisolated); skip keeps non-ephemeral flow.
+		if (deps.recreateWorktree) {
+			const recreated = await deps.recreateWorktree(found);
+			if (recreated.recreated === false && recreated.error !== undefined) {
+				throw new Error(`pueue restart refused: worktree recreate failed for pueue:${id}: ${recreated.error}`);
+			}
+		}
 		const restart = await deps.pueueRestart(["restart", "-i", String(id)], signal);
 		if (restart.code !== 0) throw cliError(restart, "pueue restart");
 		// Delay must be read BEFORE resetForRestart removes the blob —
