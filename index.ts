@@ -578,8 +578,14 @@ async function recreateWorktreeForRestart(task: PueueTask): Promise<{ recreated:
 	const grandParentDir = nodePath.basename(nodePath.dirname(parentDir));
 	const underWorktreesDir = nodePath.basename(parentDir) === "worktrees" && grandParentDir === ".pi";
 	if (!underWorktreesDir) return { recreated: false };
+	// OCR review (medium, true positive): nested names flatten (`user/feat`
+	// → dir `user+feat`) but `validateWorktreeSlug` rejects `+`. The dir
+	// basename is already the flat slug — branch derivation handles `+`
+	// via flatten (injective: `+` is outside the slug allowlist), so gate
+	// on the unflatten check: split on `+` and validate each segment.
 	const slug = dirName;
-	if (validateWorktreeSlug(slug) !== undefined && !slug.startsWith("ephemeral-pending-")) {
+	const slugValid = slug.split("+").every((seg) => validateWorktreeSlug(seg) === undefined);
+	if (!slugValid && !slug.startsWith("ephemeral-pending-")) {
 		return { recreated: false, error: `removed dir has no recoverable worktree slug: ${taskPath} (re-dispatch instead of restart)` };
 	}
 	const repoRoot = repoRootFor(taskPath);
@@ -1263,6 +1269,7 @@ async function handleAction(
 		const outcome = await dispatchTask(cmd, sessionId, groupNames, workingDirectory, {
 			pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
 			pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
+			pueueRemove: (id, sig) => runPueue(["remove", String(id)], sig),
 			groupRun: (group, operation, sig) => ensureGroupAndRun(group, operation, sig),
 			listSessionTasks: (sid, groups, sig) => sessionTasks(sid, groups, sig),
 			findDuplicate: (text) => executionPolicy.findBackground(text),

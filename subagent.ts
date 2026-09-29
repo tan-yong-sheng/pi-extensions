@@ -800,6 +800,7 @@ export async function runSingleAgentBackground(
 	const runners: DispatchRunners = {
 		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
 		pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
+		pueueRemove: (id, sig) => runPueue(["remove", String(id)], sig),
 		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
 		// U6 (Phase 2c, R6): the subagent path reads the same live daemon
 		// snapshot the bg_task path reads — via task-ops/task-state/pueue

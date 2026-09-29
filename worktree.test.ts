@@ -214,6 +214,14 @@ describe("canonical root (ephemeral wiring)", () => {
 		const fs = { existsSync: () => false, dirname: (p: string) => p };
 		expect(findCanonicalGitRoot("/tmp", fs)).toBeNull();
 	});
+	test("OCR high: climbs from a plain repo subdirectory (no .git there)", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		const fs = {
+			existsSync: (p: string) => p === "/r/.git",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+		};
+		expect(findCanonicalGitRoot("/r/src/deep", fs)).toBe("/r");
+	});
 });
 
 describe("named create-or-resume (N1)", () => {
@@ -229,6 +237,28 @@ describe("named create-or-resume (N1)", () => {
 		}]);
 		const out = await claimNamedDir(store, paths, "/r", "feat", () => { throw new Error("mkdir must not run on resume"); });
 		expect(out).toEqual({ claimed: true, path: "/r/.pi/worktrees/feat", resumed: true });
+	});
+	test("OCR high: occupied unregistered dir refused before row write", async () => {
+		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		let mkdirs = 0;
+		const out = await claimNamedDir(store, paths, "/r", "taken", () => { mkdirs++; }, Date.now(), {
+			existsSync: () => true,
+		});
+		expect(out).toEqual({ claimed: false });
+		expect(mkdirs).toBe(0);
+		expect(store.load()).toEqual([]);
+	});
+	test("OCR medium: suppressed save failure reports claim denied", async () => {
+		const { claimNamedDir, fileWorktreeRegistry } = await import("./worktree.ts");
+		const store = fileWorktreeRegistry("/tmp", {
+			readFileSync: () => "[]",
+			writeFileSync: () => { throw new Error("EROFS"); },
+		});
+		const out = await claimNamedDir(store, paths, "/r", "nosave", () => {}, Date.now(), {
+			existsSync: () => false,
+		});
+		expect(out).toEqual({ claimed: false });
 	});
 	test("claim fresh name reserves row + flattens nested slug", async () => {
 		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");

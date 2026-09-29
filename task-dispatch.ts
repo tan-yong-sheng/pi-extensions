@@ -210,6 +210,12 @@ export type DispatchRunners = {
 	 * split; prod wires `pueue start <id>`). Absent → ephemeral start
 	 * fails loud instead of running unisolated. */
 	pueueStart?: (taskId: number, signal?: AbortSignal) => Promise<CliResult>;
+	/** Remove a Stashed task by id (OCR review, high): post-add failures
+	 * (create/start) must not strand the Stashed task — the id is known,
+	 * so remove it. Absent → legacy loud error (manual cleanup). Best
+	 * effort: remove failure is reported, never thrown (the original
+	 * error is the one that matters). */
+	pueueRemove?: (taskId: number, signal?: AbortSignal) => Promise<CliResult>;
 	groupRun: <T>(groupName: string, operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 	/** U4b (ephemeral creation, stashed-shape): `claim` runs INSIDE the
 	 * group lock and reserves the placeholder row (fast, registry-only,
@@ -220,7 +226,7 @@ export type DispatchRunners = {
 	 * renaming the record to `pi-agent-<id>` (+ taskId stamp). All four
 	 * are optional — runners without worktree support omit them and
 	 * ephemeral selectors fail loud at plan time. */
-	claimEphemeral?: (slug: string, path: string, branch: string) => Promise<{ claimed: true; path: string } | { claimed: false }>;
+	claimEphemeral?: (slug: string, path: string, branch: string) => Promise<{ claimed: true; path: string; resumed?: boolean } | { claimed: false }>;
 	createEphemeral?: (slug: string, path: string, branch: string, signal?: AbortSignal) => Promise<{ ok: true; baseSha?: string } | { ok: false; error: string }>;
 	removeEphemeral?: (slug: string, path: string) => Promise<void>;
 	settleEphemeral?: (slug: string, kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined, rollbackPath?: string) => void;
@@ -446,7 +452,7 @@ export async function dispatchTask(
 	const named = worktreeKind?.kind === "named" ? { slug: worktreeKind.slug } : undefined;
 	const managed = ephemeral !== undefined || named !== undefined;
 	const claimSlug = ephemeral?.pendingSlug ?? named?.slug;
-	let pendingEphemeral: { path: string } | undefined;
+	let pendingEphemeral: { path: string; resumed: boolean } | undefined;
 	if (managed) {
 		if (!runners.claimEphemeral || !runners.createEphemeral || !runners.removeEphemeral) {
 			return { ok: false, duplicateReason: `bg_task refused: worktree:${ephemeral !== undefined ? "ephemeral" : named!.slug} needs the worktree lifecycle (runners missing).` };
@@ -463,23 +469,60 @@ export async function dispatchTask(
 			runners.settleEphemeral?.(claimSlug!, undefined);
 			return { ok: false, duplicateReason: `bg_task refused: worktree claim denied for ${claimSlug} (concurrent holder).` };
 		}
-		pendingEphemeral = { path: claimed.path };
+		// OCR review (high, true positive): a resumed named tree predates
+		// this dispatch — rollback must drop only rows WE created and must
+		// never rm -rf the adopted dir/branch. `resumed` rides the claim.
+		pendingEphemeral = { path: claimed.path, resumed: claimed.claimed && (claimed as { resumed?: boolean }).resumed === true };
 	}
 
 
+	// Rollback helper: drop the placeholder row AND the claimed dir
+	// (mkdir'd at claim, maybe git-filled by now — removeEphemeral covers
+	// both). Every pre-start failure path funnels through here.
+	// OCR review (high): on a RESUMED named tree the dir/branch predate us
+	// — drop only the row if WE wrote it (fresh claim adopted nothing, so
+	// settle-by-path removes exactly our row) and never rmdir.
+	// OCR review (high, pre-existing U4b gap): post-add failures strand the
+	// Stashed task (add succeeded, start never ran). The numeric id is known
+	// here, so remove it — never leave user-facing cleanup as the only path.
+	const removeStranded = async (numericId: number): Promise<string> => {
+		if (!runners.pueueRemove) return " (task pueue:" + numericId + " left Stashed — start it manually or remove it)";
+		try {
+			const removed = await runners.pueueRemove(numericId, extra.signal);
+			if (removed.code !== 0) {
+				const detail = (removed.stderr || removed.stdout).trim() || "unknown Pueue error";
+				return ` (task pueue:${numericId} left Stashed — remove failed: ${detail})`;
+			}
+			return ` (stranded Stashed task pueue:${numericId} removed)`;
+		} catch (error) {
+			return ` (task pueue:${numericId} left Stashed — remove threw: ${error instanceof Error ? error.message : String(error)})`;
+		}
+	};
+	const rollbackEphemeral = async () => {
+		if (!managed || claimSlug === undefined) return;
+		if (pendingEphemeral !== undefined && !pendingEphemeral.resumed && runners.removeEphemeral) {
+			await runners.removeEphemeral(claimSlug, pendingEphemeral.path);
+		}
+		runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
+	};
 	// In-lock duplicate close (the `tool_call` hook→`pueue add` race):
 	// the same live-daemon check runs atomically with the add inside
 	// the group lock, so two same-text submits cannot both pass.
+	// OCR review (medium, true positive): a throw INSIDE this lock (abort
+	// while waiting, daemon/list failure) skips rollbackEphemeral below
+	// and leaks the claimed row + dir. Catch, roll back, rethrow.
 	let liveSnapshot: DispatchListedTask[] = [];
-	const add = await runners.groupRun(groupName, async () => {
-		try {
-			const live = await runners.listSessionTasks(sessionId, groupNames, extra.signal);
-			runners.syncPolicy(live);
-			liveSnapshot = live;
-		} catch {
-			// Daemon read failed: fall back to the memory map below.
-			liveSnapshot = [];
-		}
+	let add: Awaited<ReturnType<typeof runners.groupRun>>;
+	try {
+		add = await runners.groupRun(groupName, async () => {
+			try {
+				const live = await runners.listSessionTasks(sessionId, groupNames, extra.signal);
+				runners.syncPolicy(live);
+				liveSnapshot = live;
+			} catch {
+				// Daemon read failed: fall back to the memory map below.
+				liveSnapshot = [];
+			}
 		const raced = runners.findDuplicate(command);
 		if (raced) {
 			if (managed && claimSlug !== undefined) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
@@ -503,7 +546,8 @@ export async function dispatchTask(
 				afterList: plan.afterList,
 			}, liveSnapshot);
 			if (holder) {
-				if (claimSlug !== undefined) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
+				// Resumed rows predate us — leave the row AND the tree.
+				if (claimSlug !== undefined && !pendingEphemeral.resumed) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
 				return { held: holder } as const;
 			}
 		}
@@ -523,7 +567,7 @@ export async function dispatchTask(
 		// releases it immediately (killing the delay). Fail loud rather
 		// than silently dropping the user's delay.
 		if (managed && plan.delayExpr !== undefined) {
-			if (pendingEphemeral !== undefined && runners.removeEphemeral && claimSlug !== undefined) {
+			if (pendingEphemeral !== undefined && !pendingEphemeral.resumed && runners.removeEphemeral && claimSlug !== undefined) {
 				await runners.removeEphemeral(claimSlug, pendingEphemeral.path);
 			}
 			if (claimSlug !== undefined) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
@@ -535,16 +579,10 @@ export async function dispatchTask(
 			: plan.addArgs;
 		return { added: await runners.pueueAdd(addArgs, extra.signal) } as const;
 	}, extra.signal);
-	// Rollback helper: drop the placeholder row AND the claimed dir
-	// (mkdir'd at claim, maybe git-filled by now — removeEphemeral covers
-	// both). Every pre-start failure path funnels through here.
-	const rollbackEphemeral = async () => {
-		if (!managed || claimSlug === undefined) return;
-		if (pendingEphemeral !== undefined && runners.removeEphemeral) {
-			await runners.removeEphemeral(claimSlug, pendingEphemeral.path);
-		}
-		runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
-	};
+	} catch (error) {
+		await rollbackEphemeral();
+		throw error;
+	}
 	if ("refused" in add) {
 		return { ok: false, duplicateReason: add.refused };
 	}
@@ -584,26 +622,30 @@ export async function dispatchTask(
 		const claimedPath = pendingEphemeral?.path;
 		if (!claimedPath) {
 			await rollbackEphemeral();
-			throw new Error(`worktree missing claim state (task pueue:${numericId} Stashed — never run unisolated)`);
+			const tail = await removeStranded(numericId);
+			throw new Error(`worktree missing claim state${tail} — never run unisolated`);
 		}
 		const created = runners.createEphemeral
 			? await runners.createEphemeral(createSlug, claimedPath, worktreeBranchName(createSlug), extra.signal)
 			: { ok: false as const, error: "worktree create hook missing" };
 		if (!created.ok) {
 			await rollbackEphemeral();
-			throw new Error(`worktree creation failed: ${created.error} (task pueue:${numericId} Stashed, removed — never run unisolated)`);
+			const tail = await removeStranded(numericId);
+			throw new Error(`worktree creation failed: ${created.error}${tail} — never run unisolated`);
 		}
 		// Start the Stashed task NOW that its tree exists. Missing
 		// pueueStart runner → fail loud (never run unisolated, never
 		// leave a Stashed task the user didn't ask for — rollback first).
 		if (!runners.pueueStart) {
 			await rollbackEphemeral();
-			throw new Error(`ephemeral worktree start unsupported (task pueue:${numericId} Stashed, removed — never run unisolated)`);
+			const tail = await removeStranded(numericId);
+			throw new Error(`worktree start unsupported${tail} — never run unisolated`);
 		}
 		const started = await runners.pueueStart(numericId, extra.signal);
 		if (started.code !== 0) {
 			await rollbackEphemeral();
-			throw new Error(`ephemeral worktree start failed: ${(started.stderr || started.stdout).trim() || "unknown Pueue error"} (task pueue:${numericId} left Stashed — start it manually or remove it)`);
+			const tail = await removeStranded(numericId);
+			throw new Error(`worktree start failed: ${(started.stderr || started.stdout).trim() || "unknown Pueue error"}${tail}`);
 		}
 		// Settle carries the REAL branch create made — dirs are never
 		// moved/renamed, so the record stays truthful. Ephemeral renames

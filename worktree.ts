@@ -247,6 +247,7 @@ export async function claimNamedDir(
 	slug: string,
 	mkdir: (path: string) => void,
 	nowMs: number = Date.now(),
+	fs: { existsSync: (p: string) => boolean } = defaultClaimFs(),
 ): Promise<{ claimed: true; path: string; resumed: boolean } | { claimed: false }> {
 	const flat = flattenWorktreeSlug(slug);
 	const path = paths.worktreePathFor(repoRoot, slug);
@@ -254,8 +255,23 @@ export async function claimNamedDir(
 		const records = store.load();
 		const existing = records.find((r) => r.path === path);
 		if (existing !== undefined) return { claimed: true, path, resumed: true };
+		// OCR review (high, true positive): an occupied-but-unregistered
+		// dir (user files, not a worktree) must refuse BEFORE the row is
+		// written — otherwise a later create failure rolls back with
+		// `rm -rf` over someone else's directory.
+		let occupied = false;
+		try {
+			occupied = fs.existsSync(path);
+		} catch {
+			occupied = true;
+		}
+		if (occupied) return { claimed: false };
 		records.push({ slug: flat, path, branch: worktreeBranchName(slug), owner: "task", createdMs: nowMs });
 		store.save(records);
+		// Verify-after-write (OCR medium): a suppressed save failure
+		// must not report a successful claim — rescue would later find
+		// no row and mishandle the tree.
+		if (!store.load().some((r) => r.path === path)) return { claimed: false };
 	} catch {
 		return { claimed: false };
 	}
@@ -268,6 +284,10 @@ export async function claimNamedDir(
 		return { claimed: false };
 	}
 	return { claimed: true, path, resumed: false };
+}
+
+function defaultClaimFs(): { existsSync: (p: string) => boolean } {
+	return { existsSync };
 }
 
 /** Settle a named record under its STABLE name (N1). Unlike
@@ -329,6 +349,9 @@ export async function claimEphemeralDir(
 		if (records.some((r) => r.slug === pendingSlug)) return { claimed: false };
 		records.push({ slug: pendingSlug, path, branch: worktreeBranchName(pendingSlug), owner: "task", createdMs: nowMs });
 		store.save(records);
+		// Verify-after-write (OCR medium, same as claimNamedDir): a
+		// suppressed save failure must not report a successful claim.
+		if (!store.load().some((r) => r.slug === pendingSlug)) return { claimed: false };
 	} catch {
 		return { claimed: false };
 	}
@@ -487,6 +510,11 @@ export function findCanonicalGitRoot(
     dirname: (p: string) => string;
   } = defaultPathFs(),
 ): string | null {
+  // OCR review (high, true positive): the old walk `break`ed at the first
+  // dir without `.git`, so dispatch from any repo SUBDIRECTORY returned
+  // null. Climb until a `.git` entry is found — the OUTERMOST such dir is
+  // the canonical root (worktrees carry a `.git` FILE pointer, so the walk
+  // passes through them to the toplevel). fs errors fail closed (null).
   let cursor: string | null = startDir;
   let root: string | null = null;
   while (cursor !== null) {
@@ -494,10 +522,9 @@ export function findCanonicalGitRoot(
     try {
       hasGit = fs.existsSync(`${cursor}/.git`);
     } catch {
-      break;
+      return null;
     }
-    if (!hasGit) break;
-    root = cursor;
+    if (hasGit) root = cursor;
     const parent = fs.dirname(cursor);
     cursor = parent === cursor ? null : parent;
   }

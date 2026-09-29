@@ -333,6 +333,64 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		expect(h.settled.length).toBe(1);
 		expect(h.settled[0]!.kept).toBeUndefined();
 	});
+	test("OCR high: failed create removes the stranded Stashed task", async () => {
+		const removedIds: number[] = [];
+		const { r } = withHooks({
+			createEphemeral: async () => ({ ok: false as const, error: "boom" }),
+			pueueRemove: async (id: number) => { removedIds.push(id); return { code: 0, stdout: "", stderr: "" }; },
+		});
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("stranded Stashed task pueue:41 removed");
+		expect(removedIds).toEqual([41]);
+	});
+	test("OCR high: remove failure reported, original error preserved", async () => {
+		const { r } = withHooks({
+			createEphemeral: async () => ({ ok: false as const, error: "boom" }),
+			pueueRemove: async () => ({ code: 1, stdout: "", stderr: "denied" }),
+		});
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("remove failed: denied");
+	});
+	test("OCR medium: lock/add throw rolls back the claim (no leak)", async () => {
+		const removed: string[] = [];
+		const settled: Array<{ slug: string; kept: unknown }> = [];
+		let calls = 0;
+		const r = runners({
+			claimEphemeral: async (slug: string) => ({ claimed: true as const, path: `/wt/${slug}` }),
+			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
+			removeEphemeral: async (_slug: string, path: string) => { removed.push(path); },
+			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
+			groupRun: async (_group: string, op: () => Promise<unknown>, _sig?: AbortSignal) => {
+				calls++;
+				const out = await op();
+				// Throw only on the lock/add section (2nd groupRun): the
+				// claim (1st) succeeds, so rollback has something to drop.
+				if (calls >= 2) throw new Error("lock lost");
+				return out;
+			},
+		});
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("lock lost");
+		expect(removed.length).toBe(1);
+		expect(settled.length).toBe(1);
+		expect(settled[0]!.kept).toBeUndefined();
+	});
+	test("OCR high: resumed named rollback keeps the adopted tree", async () => {
+		const removed: string[] = [];
+		const { r } = withHooks({
+			claimEphemeral: async (slug: string) => ({ claimed: true as const, path: `/wt/${slug}`, resumed: true }),
+			createEphemeral: async () => ({ ok: false as const, error: "boom" }),
+			removeEphemeral: async (_slug: string, path: string) => { removed.push(path); },
+		});
+		await expect(dispatchTask("echo hi", SID, ["g"], process.cwd(), r, { ...label, worktree: "feat" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("never run unisolated");
+		// Adopted dir/branch predate us — rollback must not rmdir.
+		expect(removed).toEqual([]);
+	});
 	test("withWorkingDirectory rewrites the dir, throws when the flag is missing (never unisolated)", async () => {
 		const { withWorkingDirectory } = await import("./task-dispatch.ts");
 		expect(withWorkingDirectory(["add", "--working-directory", "/sess", "--", "echo hi"], "/wt/x"))
