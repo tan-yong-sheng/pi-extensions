@@ -70,7 +70,6 @@ import {
 	isActiveTask,
 	isFailedTask,
 	normalizeTask,
-	runningHoldersIn,
 	scopedTasks,
 	stallSummary,
 	taskId,
@@ -83,25 +82,12 @@ import {
 	parseCompletionMode,
 	type CompletionMode,
 } from "./task-label.ts";
-import { dispatchTask, worktreeKindFor } from "./task-dispatch.ts";
+import { dispatchTask } from "./task-dispatch.ts";
 import {
-	claimEphemeralDir,
-	claimNamedDir,
-	createEphemeralTree,
-	defaultWorktreePaths,
-	fileWorktreeRegistry,
-	findCanonicalGitRoot,
-	hasWorktreeChanges,
-	removeEphemeralTree,
-	removeEphemeralWorktree,
-	rescueMergeNote,
-	runGit,
-	settleEphemeralRecord,
-	settleNamedRecord,
-	type WorktreeRecord,
-	validateWorktreeSlug,
-	worktreeBranchName,
-} from "./worktree.ts";
+	rescueWorktreeIfOwned,
+	recreateWorktreeForRestart,
+	makeWorktreeRunners,
+} from "./worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
 import {
 	cleanupInactiveGroups,
@@ -493,134 +479,9 @@ function spawnCompletionWaiter(sessionId: string | undefined, numericId: number)
 // catch-up + reconcile. Delivery truth: confirmed only on successful send —
 // a send failure stays un-confirmed so the next pass retries instead of
 // stranding the task as observed-done.
-/** U4 (Phase 2b, R3+R5): terminal rescue hook. Runs at every delivery
- * confirm point (followUp/immediate/silent/untrusted) plus vanish. Looks
- * up the task's registry record by canonical daemon path; no record →
- * no-op (named trees are human-managed, path tasks were never created).
- * Blob-less (`untrusted`) terminals always keep + warn: without a BASE
- * there is nothing to compare, so removal is forbidden. Fire-and-forget:
- * rescue I/O must never block the latency-sensitive flush path — failures
- * leave the tree in place with a warning (fail closed). */
-function rescueWorktreeIfOwned(task: PueueTask, _sessionId: string, kind: string): void {
-	let records: WorktreeRecord[];
-	try {
-		records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-	} catch {
-		return;
-	}
-	const taskPath = typeof task.path === "string" ? task.path : undefined;
-	if (!taskPath) return;
-	const record = records.find((r) => r.path === taskPath);
-	if (!record || record.owner !== "task") return;
-	void (async () => {
-		try {
-			if (kind === "untrusted" || !record.baseSha) {
-				console.error(`[bg-tasks] worktree kept (no BASE record, fail closed): ${record.path}. ${rescueMergeNote(record.slug, record.branch, record.path)}`);
-				return;
-			}
-			const verdict = await hasWorktreeChanges(
-				(await import("./worktree.ts")).runGit,
-				record.path,
-			record.baseSha,
-			);
-			if (!verdict.keep) {
-				// Ephemeral records keep the pending dir under a
-				// pi-agent-<id> slug (dirs are never moved) — delete by
-				// RECORD path+branch, never slug-derived.
-				const removed = await removeEphemeralWorktree({ repoRoot: repoRootFor(record.path), slug: record.slug, path: record.path, branch: record.branch });
-				if (!removed.ok) {
-					console.error(`[bg-tasks] worktree remove failed, left in place: ${record.path} (${removed.error})`);
-					return;
-				}
-				removeRegistryRecord(record.path);
-				return;
-			}
-			console.error(`[bg-tasks] ${rescueMergeNote(record.slug, record.branch, record.path)} (${verdict.reason})`);
-		} catch (error) {
-			console.error(`[bg-tasks] worktree rescue failed, left in place: ${record.path} (${error instanceof Error ? error.message : String(error)})`);
-		}
-	})();
-}
-
-function repoRootFor(worktreePath: string): string {
-	// Named trees live at <root>/.pi/worktrees/<slug>; walk up past the
-	// worktrees dir to the canonical root. Falls back to the worktree
-	// itself (remove runs `git worktree remove` fine from anywhere).
-	const parts = worktreePath.split("/");
-	const idx = parts.lastIndexOf("worktrees");
-	if (idx > 1 && parts[idx - 1] === ".pi") return parts.slice(0, idx - 1).join("/") || "/";
-	return worktreePath;
-}
-
-/** Recreate hook for `pueue restart -i` on removed trees (U7b ephemeral,
- * N1 named). PROBE pueue:165 VERDICT (2026-09-29): terminal rescue drops
- * the registry row by path, so at restart time NO row exists — derive
- * path+branch from the task's OWN daemon path (the command's
- * `--working-directory`, immutable across `restart -i`) instead.
- * Basename under .pi/worktrees/ IS the slug: `ephemeral-pending-*`
- * re-adds the pending slug, named re-adds its stable slug (branch
- * `worktree-<slug>` either way). `pi-agent-<id>`-settled dirs were
- * removed under the pending name (dirs never move) — unrecoverable
- * without a row, so refuse loud (never unisolated). Registry rows, when
- * present (kept-dirty trees, pre-terminal restarts), refresh with the new
- * BASE; otherwise a fresh row is claimed. Registry + git only — never
- * touches pueue state, so both restart paths share it. */
-async function recreateWorktreeForRestart(task: PueueTask): Promise<{ recreated: true } | { recreated: false; error?: string }> {
-	const taskPath = typeof task.path === "string" ? task.path : undefined;
-	if (!taskPath) return { recreated: false };
-	// N1: named trees re-add by the same rule — basename under
-	// .pi/worktrees/ IS the slug (stable, never renamed), branch
-	// worktree-<slug>. Anything else (absolute-path tasks, session cwd)
-	// → skip, daemon owns it.
-	const { default: nodePath } = await import("node:path");
-	const dirName = nodePath.basename(taskPath);
-	const parentDir = nodePath.dirname(taskPath);
-	const grandParentDir = nodePath.basename(nodePath.dirname(parentDir));
-	const underWorktreesDir = nodePath.basename(parentDir) === "worktrees" && grandParentDir === ".pi";
-	if (!underWorktreesDir) return { recreated: false };
-	// OCR review (medium, true positive): nested names flatten (`user/feat`
-	// → dir `user+feat`) but `validateWorktreeSlug` rejects `+`. The dir
-	// basename is already the flat slug — branch derivation handles `+`
-	// via flatten (injective: `+` is outside the slug allowlist), so gate
-	// on the unflatten check: split on `+` and validate each segment.
-	const slug = dirName;
-	const slugValid = slug.split("+").every((seg) => validateWorktreeSlug(seg) === undefined);
-	if (!slugValid && !slug.startsWith("ephemeral-pending-")) {
-		return { recreated: false, error: `removed dir has no recoverable worktree slug: ${taskPath} (re-dispatch instead of restart)` };
-	}
-	const repoRoot = repoRootFor(taskPath);
-	// Re-add the SAME path+branch. createEphemeralTree prunes stale
-	// metadata when the dir is gone (U2 rule) and refuses loud on branch
-	// collision — never silently run unisolated.
-	const created = await createEphemeralTree(runGit, repoRoot, slug, taskPath);
-	if (!created.ok) return { recreated: false, error: created.error };
-	// Claim a fresh row (or refresh BASE on the surviving one) so the
-	// re-run's terminal rescue re-evaluates against the new BASE.
-	try {
-		const store = fileWorktreeRegistry(bgTasksTmpDir());
-		const rows = store.load();
-		const ix = rows.findIndex((r) => r.path === taskPath);
-		const row: WorktreeRecord = ix >= 0
-			? { ...rows[ix]!, baseSha: created.baseSha ?? rows[ix]!.baseSha, createdMs: Date.now() }
-			: { slug, path: taskPath, branch: worktreeBranchName(slug), owner: "task", baseSha: created.baseSha, createdMs: Date.now() };
-		if (ix >= 0) rows[ix] = row;
-		else rows.push(row);
-		store.save(rows);
-	} catch (error) {
-		return { recreated: false, error: `registry refresh failed for ${taskPath}: ${error instanceof Error ? error.message : String(error)}` };
-	}
-	return { recreated: true };
-}
-
-function removeRegistryRecord(path: string): void {
-	try {
-		const store = fileWorktreeRegistry(bgTasksTmpDir());
-		store.save(store.load().filter((r) => r.path !== path));
-	} catch {
-		// Best-effort; GC treats the leftover as unowned-but-kept.
-	}
-}
-
+// Worktree end-of-life policy lives in worktree-lifecycle.ts (Candidate 1):
+// rescue/recreate/root-derivation/registry-delete moved out of the SDK-touch
+// file; this module keeps the delivery call sites only.
 function performEffects(result: ObserveResult): void {
 	if (shuttingDown) return;
 	const host = deliveryHost();
@@ -1279,71 +1140,7 @@ async function handleAction(
 			// cache clears on every dispatch. syncBackgroundPolicy reads
 			// status + original_command itself — give it the full task.
 			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
-			claimEphemeral: async (claimSlug, _path, _branch) => {
-				// Stashed-shape claim (ephemeral + N1 named): placeholder
-				// row + mkdir INSIDE the group lock (fast, no git).
-				// Anchored at the canonical root so trees never nest under
-				// a worktree. Named slugs adopt the existing row (resume);
-				// ephemeral pending slugs deny duplicates. Returns the
-				// claimed dir for the Stashed add.
-				const root = findCanonicalGitRoot(workingDirectory);
-				if (root === null) return { claimed: false as const };
-				const { mkdirSync } = await import("node:fs");
-				const { default: nodePath } = await import("node:path");
-				const kind = worktreeKindFor(worktree);
-				if (kind?.kind === "named") {
-					return claimNamedDir(
-						fileWorktreeRegistry(bgTasksTmpDir()),
-						defaultWorktreePaths(nodePath),
-						root,
-						kind.slug,
-						(path) => mkdirSync(path, { recursive: true }),
-					);
-				}
-				return claimEphemeralDir(
-					fileWorktreeRegistry(bgTasksTmpDir()),
-					defaultWorktreePaths(nodePath),
-					root,
-					claimSlug,
-					(path) => mkdirSync(path, { recursive: true }),
-				);
-			},
-			createEphemeral: async (slug, treePath, _branch, sig) => {
-				// Slow git OUTSIDE the lock (task Stashed — nothing can
-				// spawn). Fills the claimed dir + captures BASE for the
-				// U4 rescue predicate.
-				const root = findCanonicalGitRoot(workingDirectory);
-				if (root === null) return { ok: false as const, error: "no git repository at session cwd" };
-				return createEphemeralTree(runGit, root, slug, treePath, sig ?? undefined);
-			},
-			removeEphemeral: async (slug, treePath) => {
-				// Rollback: never throws (must not mask the failure).
-				const root = findCanonicalGitRoot(workingDirectory);
-				if (root === null) return;
-				const { rmSync } = await import("node:fs");
-				await removeEphemeralTree(runGit, root, slug, treePath, (path) => rmSync(path, { recursive: true, force: true }));
-			},
-			settleEphemeral: (settleSlug, kept, rollbackPath) => {
-				// Post-start: ephemeral renames placeholder → pi-agent-<id>
-				// with the taskId stamp; N1 named upserts under its stable
-				// slug. Undefined drops the row by explicit path (rollback).
-				const kind = worktreeKindFor(worktree);
-				if (kind?.kind === "named") {
-					settleNamedRecord(fileWorktreeRegistry(bgTasksTmpDir()), kind.slug, kept, rollbackPath);
-					return;
-				}
-				settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), settleSlug, kept);
-			},
-			findHolderConflict: ({ directory, afterList }, live) => {
-				// U6 (Phase 2c, R6): dep-aware holder check over the
-				// same live snapshot the lock already fetched (no
-				// second daemon read inside the lock). after-gated
-				// successors of the holder pass; queued/stashed
-				// holders never block (grill Q7).
-				const holders = runningHoldersIn(live as PueueTask[], directory);
-				const blocker = holders.find((t) => !afterList.includes(t.id));
-				return blocker ? { taskId: blocker.id } : undefined;
-			},
+			...makeWorktreeRunners({ anchorDir: workingDirectory, worktreeSelector: worktree }),
 			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
 			noteDispatched: () => { lastDispatchAt = Date.now(); },
 			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),

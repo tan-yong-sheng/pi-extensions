@@ -31,12 +31,12 @@ import { getPueueBin, runPueue, parseJson, LOG_LINES } from "./pueue-process.ts"
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 import { filePendingStore } from "./delivery.ts";
 import type { CompletionMode } from "./task-label.ts";
-import { dispatchTask, planDispatch, worktreeKindFor, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
 import { collectChainInput } from "./chain-inputs.ts";
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
-import { runningHoldersIn, scopedTasks } from "./task-state.ts";
-import { claimEphemeralDir, claimNamedDir, createEphemeralTree, defaultWorktreePaths, fileWorktreeRegistry, findCanonicalGitRoot, removeEphemeralTree, runGit, settleEphemeralRecord, settleNamedRecord } from "./worktree.ts";
+import { scopedTasks } from "./task-state.ts";
+import { makeWorktreeRunners } from "./worktree-lifecycle.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
@@ -816,61 +816,7 @@ export async function runSingleAgentBackground(
 			}
 		},
 		findDuplicate: () => undefined,
-		// U6 (Phase 2c, R6), subagent-path wiring: the SAME dep-aware
-		// holder check the bg_task path runs (index.ts `findHolderConflict`
-		// runner) — `runningHoldersIn` over the same live snapshot the lock
-		// already fetched. DispatchListedTask is a structural subset of
-		// PueueTask (id/status/path — cf task-dispatch.ts:180), so no cast
-		// is needed. after-gated successors pass; queued/stashed (grill Q7)
-		// never block. C3 cycle ban holds — task-state statics only.
-		findHolderConflict: ({ directory, afterList }, live) => {
-			const holders = runningHoldersIn(live, directory);
-			const blocker = holders.find((t) => !afterList.includes(t.id));
-			return blocker ? { taskId: blocker.id } : undefined;
-		},
-		// U4b prod wiring (subagent path): same placeholder/create/settle
-		// shape as the bg_task path, anchored at this dispatch's workDir.
-		// No index.ts edge (C3 cycle ban holds — worktree.ts + task-state
-		// statics only).
-		claimEphemeral: async (claimSlug) => {
-			const root = findCanonicalGitRoot(workDir);
-			if (root === null) return { claimed: false as const };
-			const kind = worktreeKindFor(options?.worktree);
-			if (kind?.kind === "named") {
-				return claimNamedDir(
-					fileWorktreeRegistry(bgTasksTmpDir()),
-					defaultWorktreePaths(path),
-					root,
-					kind.slug,
-					(dir) => fs.mkdirSync(dir, { recursive: true }),
-				);
-			}
-			return claimEphemeralDir(
-				fileWorktreeRegistry(bgTasksTmpDir()),
-				defaultWorktreePaths(path),
-				root,
-				claimSlug,
-				(dir) => fs.mkdirSync(dir, { recursive: true }),
-			);
-		},
-		createEphemeral: async (slug, treePath, _branch, sig) => {
-			const root = findCanonicalGitRoot(workDir);
-			if (root === null) return { ok: false as const, error: "no git repository at session cwd" };
-			return createEphemeralTree(runGit, root, slug, treePath, sig ?? undefined);
-		},
-		removeEphemeral: async (slug, treePath) => {
-			const root = findCanonicalGitRoot(workDir);
-			if (root === null) return;
-			await removeEphemeralTree(runGit, root, slug, treePath, (dir) => fs.rmSync(dir, { recursive: true, force: true }));
-		},
-		settleEphemeral: (settleSlug, kept, rollbackPath) => {
-			const kind = worktreeKindFor(options?.worktree);
-			if (kind?.kind === "named") {
-				settleNamedRecord(fileWorktreeRegistry(bgTasksTmpDir()), kind.slug, kept, rollbackPath);
-				return;
-			}
-			settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), settleSlug, kept);
-		},
+		...makeWorktreeRunners({ anchorDir: workDir, worktreeSelector: options?.worktree }),
 		syncPolicy: () => {},
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),
