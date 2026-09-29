@@ -723,6 +723,289 @@ export type InlineAgent = Static<typeof InlineAgent>;
   R3 GC/stale-lock truth; R4 second-adapter per ADR-0001. Promote only on live
   `create→run→rescue→rm` probe + ~30 LoC sketch, else parked.
 
+### Researched 2026-09-27: claude-code worktree mechanics + rescue-semantics spike (Phase 2 ground truth)
+
+Source: `codeaashu/claude-code` mirror (full `src/` tree), plus a live spike on a scratch
+clone of this repo (2026-09-27; `/tmp/wt-spike*.sh`).
+
+**Premise correction: CC worktrees are NOT subagent-only.** Three layers, all raw
+`git worktree` in `src/utils/worktree.ts` (~1500 LoC, no external CLI):
+1. **Session** — `--worktree [slug]` CLI + `EnterWorktree`/`ExitWorktree` tools:
+   main session chdirs into `.claude/worktrees/<slug>` (branch `worktree-<slug>`),
+   state persisted for `--resume`; exit prompts keep/cleanup; `remove` requires
+   explicit `discard_changes:true` when uncommitted/unmerged
+   (`tools/ExitWorktreeTool/ExitWorktreeTool.ts`) — their destructiveness gate.
+2. **Subagent** — `AgentTool isolation:'worktree'` → `createAgentWorktree("agent-<id8>")`
+   (`tools/AgentTool/AgentTool.tsx`): no session state, anchored to
+   `findCanonicalGitRoot` (agent worktrees land in the MAIN repo's dir even when
+   spawned from inside a worktree — otherwise nested + cleanup scan misses them).
+   Terminal: `hasWorktreeChanges` fail-closed (dirty OR new commits since
+   `headCommit` OR git error → keep + report path/branch; clean → `remove` +
+   `branch -D`; hook-based always kept). Mutually exclusive with `cwd`.
+3. **Team/swarm** — teammates carry optional **per-member** `worktreePath`
+   (`utils/swarm/teamHelpers.ts` `TeamFile`; destroyed at team dismiss).
+   The team itself owns NO worktree — even CC's most group-like construct keeps
+   worktree ownership at member level (independent corroboration of per-task).
+
+**CC mechanic worth stealing (refs are mirror `src/`):**
+- `getOrCreateWorktree`: resume-aware; reads `.git/worktrees/<name>/HEAD` metafile
+  directly (no subprocess); skips `git fetch` when `origin/<default>` resolves
+  locally; `GIT_TERMINAL_PROMPT=0`/`GIT_ASKPASS=''` + ignored stdin (credential
+  hangs); `-B` resets orphan branches on resume.
+- Slug safety: per-segment `[a-zA-Z0-9._-]`, ≤64 chars, nested `/`→`+` flatten
+  (prevents git ref D/F conflicts + nested worktree dirs).
+- Post-creation setup: copy `settings.local.json`, shared `core.hooksPath` (husky
+  resets it — fragility documented), opt-in heavy-dir symlinks, `.worktreeinclude`
+  (collapsed `git ls-files --others --ignored --directory` + scoped expansion),
+  optional sparse-checkout with teardown-on-failure.
+- `cleanupStaleAgentWorktrees`: 30-day sweep, ephemeral slug patterns ONLY (never
+  user-named), fail-closed skip when dirty (`-uno`, tracked-only) or commits
+  unpushed to any remote, `--no-optional-locks`, then `git worktree prune`.
+- `WorktreeCreate`/`WorktreeRemove` hooks = non-git VCS escape hatch.
+
+**Live spike (scratch clone; markers in `/tmp/wt-spike.sh` output):**
+- `add --detach`: worktree-root `.git` pointer → `gitdir: <repo>/.git/worktrees/<basename>`;
+  meta HEAD file holds the **bare SHA** → subprocess-free resume read works
+  (CC's mechanism confirmed).
+- Change detection: `status --porcelain` is CLEAN after new commits on detached
+  HEAD; `rev-list --count BASE..HEAD` catches them → rescue predicate MUST
+  combine status + rev-list (CC's `hasWorktreeChanges` confirmed correct).
+- Rescue verified: `git branch pi-agent-<id>` from detached HEAD makes commits
+  reachable; `worktree remove` **without** `--force` then succeeds (clean tree).
+- `worktree remove --force` is still REFUSED on a `locked` worktree (force
+  bypasses dirty, not lock) → GC must respect the lock flag and skip locked.
+- Crash residue: manual `rm -rf` leaves metadata; re-add on the same path
+  **fails** without `prune`/`add -f` → getOrCreate must detect dir-gone+
+  metadata-present and `git worktree prune` first; fast-resume must verify the
+  DIRECTORY exists before trusting the meta HEAD file.
+- Stale `index.lock` (crash mid-task): blocks index WRITES (`git add` →
+  "File exists"), does NOT block `status` → safe to delete
+  `<meta>/index.lock` only when pueue reports the owning task dead.
+- One branch ↔ one worktree: second worktree on the same branch is REFUSED
+  ("already used by worktree at …") → each named worktree needs its own branch
+  (CC's per-slug `worktree-<slug>`); two tasks referencing the same named
+  worktree share ONE directory, not two.
+- `worktree remove` given a mixed valid/invalid path list is all-or-nothing
+  (nothing removed) → cleanup one path at a time.
+- Refinement over plan Phase 2 `--detach`: use `-B pi-agent-<id>` AT ADD time
+  (branch exists from start, commits land on it directly, no rescue-branch step;
+  `-B` also resets orphan branches on resume — CC's trick). `--detach` +
+  post-hoc branching is more moving parts for no benefit.
+
+**Selector grammar (proposed; resolves into `workingDirectory`, `task-dispatch.ts:131`):**
+- Omitted → session cwd (today's behavior, zero churn).
+- `worktree:<name>` → persistent named worktree, create-or-resume
+  (`prune`-then-getOrCreate), own branch `worktree-<slug>`; NEVER auto-removed
+  (`worktree rm` stays human-confirmed, existing non-goal).
+- `worktree:ephemeral` → per-task, `-B pi-agent-<pueueId>`; terminal rescue per
+  existing plan rule (clean → `remove` + `branch -D`; changes/commits → keep +
+  `Merge with: git merge pi-agent-<id>` note appended to the terminal
+  notification; creation fails → fail loudly, never run unisolated).
+- Non-git repo / creation failure → task fails loudly (plan rule).
+
+**Per-task vs per-chain — DECISION PROPOSAL: per-task ownership, NO chain-level restriction.**
+1. Chain middle links run IN PARALLEL (fan-in); a chain-scoped worktree would
+   reintroduce concurrent write-clobbering — the exact hazard isolation exists
+   to prevent. Per-task is safe by construction.
+2. Failure coupling: a chain-owned worktree makes one creation failure block the
+   whole chain; chain semantics are per-link ("dep failure fails it") and
+   restart/kill/reconcile operate per-task.
+3. Read-only/light links (test/lint/research) don't need a worktree; forcing one
+   costs disk + fetch.
+4. "All links in one worktree" is ALREADY expressible: links reference the same
+   NAMED selector; `after:` makes sharing links sequential. No new primitive.
+   Add `worktree:chain:<id>` sugar later ONLY if iterative-agent workflows
+   (implement→review→fix in one tree) become the dominant pattern — that sugar
+   carries hard GC semantics (tail-done ≠ cleanup) we don't want to design first.
+   Corroborated by CC: even team-level (parallel peers) keeps per-member
+   worktrees; the team owns nothing.
+
+**Destructive-surface analysis: risk is concentrated in removal, not creation.**
+- Create: new dir + branch, fail-loud → non-destructive.
+- Removal: `remove --force` on a dirty tree discards work → fail-closed
+  change-detection (status + rev-list, spike-verified) + rescue commit/branch +
+  merge note; human `rm --force` stays out of LLM params (existing non-goal,
+  CC's `discard_changes` pattern for the human path).
+- GC: ephemeral patterns only + dirty/unpushed fail-closed skip + respect lock
+  flag (spike) + one-path-at-a-time removes.
+- Parallel sharing of a named worktree = single-directory clobbering → document
+  "shared worktree ⇒ sequential links only" (git enforces one-branch-per-
+  worktree, so sharing means one directory).
+- Symlinked shared dirs (`node_modules`) stay deferred (existing plan note);
+  v1 no symlinks.
+- Stale `index.lock` on a crashed task's worktree (spike: blocks writes, not
+  reads) → cleanup only when pueue reports the owning task dead.
+
+**Worktrunk DECISION: reference only, NOT a runtime dependency.**
+- CC proves the whole lifecycle (create/resume/rescue/GC/VCS-hook escape) is
+  achievable on raw git; worktrunk adds workflow glue (hooks, commit-msg
+  generation, config), not lifecycle primitives.
+- Dependency cost: binary resolution + `nono --allow` + second source of truth
+  competing with pueue-owned group lifecycle.
+- Spike answered plan R3 (GC/stale-lock truth): lock flag + `index.lock`
+  semantics are a few lines of handling each — nothing that justifies an
+  external CLI. R1–R4 gate unchanged: promote only on live
+  `create→run→rescue→rm` probe + ~30 LoC sketch, else parked.
+- `worktree.ts` keeps the adapter seam per ADR-0001 (worktrunk/orca slot in
+  later with zero schema churn — the Phase 3 pattern already decided for orca).
+
+**Team vs chain (user question, settled): NOT similar.** CC team = persistent
+parallel peers (long-lived tmux/in-process sessions, mailbox +
+`SendMessage({to:name})`, lead agent, per-member permission mode) — a social
+model. Our chain = one-shot dependency DAG with fail-fast and NO inter-task
+communication (handoff = logs pasted into LLM context at re-dispatch). The
+worktree consequence: CC keeps worktrees per-member even at team level; chains
+need no group-level worktree primitive.
+
+**Worktree-native strategy DECISION (2026-09-27, user: worktrees must apply to
+background bash commands too, not just subagents/chains; team/swarm upgrade
+possible later):**
+- Worktree = resource layer owned by `worktree.ts`, not a task-type feature.
+  Registry with owner classes: `task:<pueueId>` (ephemeral, rescue at terminal),
+  `human:<name>` (persistent, never auto-swept, human `worktree rm`), and
+  `team:<name>` **only if team mode lands** (lifetime = team dismiss, one
+  per-team sweep — mirrors CC team teardown).
+- Team upgrade composes out of the task level: peers get independent worktrees
+  (CC team-layer evidence), team owns nothing; members coordinate through git
+  (per-unit branches are mergeable/pushable). Zero new worktree architecture
+  needed later — one owner class + terminal hook + `worktree:team:<name>`
+  selector form, all additive. Nothing shipped today goes away.
+- Uniform application: one selector → one directory → `workingDirectory` seam
+  (`task-dispatch.ts:131`); identical mechanics for bash, subagent, chain
+  links — no per-type code. Chains get NO special semantics (N tasks; sharing
+  = same named selector; `after:` makes sharers sequential).
+- **Native ≠ default-on**: no auto-worktree per task (disk + fetch cost;
+  most commands read-only). Default = session cwd; worktree is opt-in param.
+  "Worktree-native" = the manager models worktrees as first-class resources:
+  registry, `ps` in overlay, GC, orphan detection tied to pueue group
+  lifecycle (survive `/reload`, sweep on `/new`).
+- Guardrail: registry tracks concurrent holders of a named worktree; dispatch
+  of a second CONCURRENT holder gets a soft warning (sequential reuse is
+  legitimate; parallel sharing of one directory is not). Soft, not blocking —
+  counter is trivial from pueue active-task state.
+
+**Grill Round 1 rulings (2026-09-27, user — all four followed the recommendation):**
+- Q1 build order: Phase 1 (validated path) first, then the lifecycle manager.
+- Q2 Phase 2 order: named-first (getOrCreate + prune + slug, no delivery wiring).
+- Q3 team namespace: reserve `team:` + `worktree:team:<name>` form now as a documented no-op (~5 LoC).
+- Q4 holder policy: hard BLOCK on a second concurrent holder of a named tree (scope: running tasks; sequential reuse via `after:` stays allowed).
+**Grill Round 2 rulings (2026-09-27, user — all three followed the recommendation):**
+- Q5 Phase 2a shape: REVISED post-eyeball (user: a standing Worktrees section reads awkward — places are not processes). No section, no footer counter. Visibility = Details line (`Worktree: <path> (<branch>)`, only for tasks inside a registered tree) + `bg_task list`/`status` worktrees block on demand + rescue merge-notes naming path+branch. Registry, GC, locks unchanged — only the surface moved. `ps` row model (`worktreePsRows`) stays as the tested projection behind Details/list output.
+- Q6 create timing: ephemeral trees created at dispatch; active-owner GC exemption does the protective work (`--delay` cap explicitly rejected — would narrow an unrelated feature for one consumer).
+- Q7 queued scope: holder block is running-only; queued reservations do not block.
+Grilling frontier is EMPTY — all 7 questions settled.
+
+**Phase 1 + 2 scoping (informed by spike, revised by reviews + grill R1):**
+- Phase 1 (path-only, SHIPS FIRST per grill Q1):
+  `worktree:<absolute-path>` selector = raw directory string into
+  `workingDirectory`; no lifecycle; verify `pueue add --working-directory`
+  inside groups + subagent `pi -p` cwd (`subagent.ts:995`).
+
+**Red-team review 2026-09-27 (lifecycle-red-team subagent, muse-spark-1.3; claims
+spot-checked against source: all load-bearing hits verified) — verdict: git
+mechanics + per-task ownership survive; lifecycle wiring has 6 breaks to fix
+before Phase 2 is safe:**
+1. **Orphan signal doesn't exist (HIGH):** groups never die — shutdown kills
+   *tasks* then `forgetSessionGroup` clears only the in-memory Map; `/reload`
+   re-resolves the identical group; `/new` leaves a zero-task group
+   (`index.ts:1424-1443`, `session-groups.ts:146`). "Tied to pueue group
+   lifecycle" is therefore a non-signal. Fix: **file-backed registry** (like
+   pending/outbox blobs, `delivery.ts:filePendingStore`) with owner-join
+   `task.path == registry dir` (canonicalized, cf `task-state.ts:327`);
+   id-recycling hazard (`pueue reset`/`clean`) — the same reason delivery has
+   its own id-reuse guard — applies to the registry too.
+2. **Session-death-before-delivery strands dirty worktrees (HIGH):**
+   `reconcile`/`checkVanish` skip `pending.sessionId !== sessionId`
+   (`delivery.ts:654/788/850`) — a non-reload shutdown kills tasks and the
+   NEXT session never adopts the old session's blobs; `session_shutdown`
+   disables delivery BEFORE `stopSessionTasks` (`index.ts:1424-1444`); silent
+   links produce no delivery effect; vanish notes carry no result. Fix: rescue
+   defined **per effect-kind** (followUp / immediate / silent / vanish) + an
+   explicit session-death path; pick sync-vs-async rescue deliberately (rescue
+   I/O on the latency-sensitive flush path races session death either way).
+3. **nono sandbox: zero allowlist analysis (HIGH in sandboxed sessions):** the
+   raw-git path writes to the canonical repo root — a path never checked
+   against sandbox write allowlists; if outside, every dispatch = "creation
+   fails → fail loudly" = 100% failure. Daemon children (`pueued`) may run
+   under a different profile than the host. Fix: allowlist probe of the chosen
+   worktree root BEFORE Phase 2 ships (the plan already defers `.env`/shared
+   dirs — fold this in as a pre-gate, not an afterthought).
+4. **GC vs long-lived tasks (HIGH):** `Stashed`/`Paused`/`Queued` all count
+   as active (`task-state.ts:isActiveState`); far-future `--delay` tasks own
+   a *clean, not-yet-started* worktree at day 30 → CC's fail-closed
+   dirty/unpushed checks don't save it. Fix: **GC must exempt any worktree
+   whose owner task is active in ANY state** (the owner-join from #1 does
+   double duty); far-future delayed + ephemeral is itself a smell — consider
+   creating the ephemeral worktree at RUN time, not dispatch time.
+5. **Stale `index.lock` cleanup overclaimed (MED-HIGH):** "pueue reports dead"
+   is underdetermined (Done vs Killed vs vanished; id recycling; poll
+   granularity; detached `setsid`/`tmux` orphans outlive pueue kill; hooks or
+   a second concurrent holder may own the lock). Fix: demote to the plan's own
+   safer rule — leave lock in place + warn (fail-closed), never auto-delete
+   except inside an unambiguous same-process terminal path we own.
+6. **Concurrent-holder warning stubbed where it matters (MED):** the subagent
+   path injects `listSessionTasks: async () => []` + `findDuplicate: undefined`
+   (`subagent.ts:797` — verified), so the warning can't fire for background
+   subagents (the path that most needs it); holder scope is session+group so
+   cross-session sharing is invisible; `Stashed` holders produce false
+   warnings; path equality needs `canonicalPath`. Fix: restore real live
+   listing on the subagent path (existing C3 gap, now load-bearing) +
+   canonicalized holder-set + exclude not-yet-running reservations.
+
+All six fixes are **wiring, not strategy**: the per-task ownership decision,
+selector grammar, and CC git mechanics stand. Add to Phase 2 scope:
+file-backed registry w/ owner-join, per-effect-kind rescue + session-death
+path, nono allowlist pre-gate, active-owner GC exemption, fail-closed
+lock-leave-and-warn, real subagent live-listing + canonicalized holders.
+
+**Plan-reviewer review 2026-09-27 (strategy-logic, muse-spark-1.3; verdict:
+ADOPT-WITH-CHANGES)** — confirmed the seam, spike claims, predicate,
+prune behavior, and opt-in scoping. Five changes, one live-verified:
+- **LIVE (spike 2): double `--force` REMOVES a locked worktree** (single
+  `-f` refused). Invariant: cap force at ONE `-f` ever; re-read `locked`
+  state from `worktree list --porcelain` immediately before each remove;
+  never retry with added force; add a locked+`-f`-refused test. (Supersedes
+  the red-team #5 lock note: the real invariant is force-capping, not just
+  "respect the flag.")
+- **`-B` → `-b` at create** (objection): create with `-b pi-agent-<id>`
+  (fails if the branch exists — safe under pueue-id recycling); reserve `-B`
+  for explicit operator-confirmed reset; store creation-time `headCommit`;
+  resume mismatch → fail closed; scope pre-prune to dir-gone entries only.
+- **Phase 1 validation moves up** (objection): canonical-root anchoring,
+  exists/is-dir, symlink/`..`-escape rejection, non-git fail-loud — all
+  Phase 1, not Phase 2 (a raw unvalidated path into `--working-directory`
+  is a traversal/sandbox hole).
+- **Qualify "safe by construction"**: per-task isolates the working
+  directory, NOT the shared object store, disk quota, branch namespace, or
+  GC/prune races. Keep "shared named worktree ⇒ sequential links" as a
+  stated invariant; wire the holder check inside the group lock
+  (check-then-dispatch race) — or block instead of warn.
+- **Downgrade team claim**: `team:` is "plausibly additive; dismiss
+  lifecycle TBD" (no team mode/dismiss hook/mapping exists yet). Reserve
+  the `team:` namespace + `worktree:team:<name>` form now; no semantics.
+- **Uncovered risks → Phase 2 scope**: registry durability (file-backed,
+  atomic writes, `/reload` adoption, `/new` sweep, double-rescue-after-
+  reload guard); BASE pinning (creation SHA; unpushed = rev-list vs
+  remotes); `pueue restart --in-place`/chain retry after the worktree was
+  removed (cwd deleted from under the task → recreate or fail loud);
+  hook-reject → `--no-verify` retry policy (explicit allowlist/confirmation
+  rule); `index.lock` holder liveness (pueue-dead ≠ git-holder-dead —
+  agrees with red-team #5); human `rm --force` confirmation flag spec;
+  bare/submodule/sparse repos = out of scope, fail loud.
+
+**Phase 2 (lifecycle in new `worktree.ts`):** owner-class registry (`task:` /
+  `human:`, per the worktree-native DECISION above; `team:` later is additive),
+  slug validation (CC allowlist), `worktree:ephemeral` + `worktree:<name>`
+  selectors, prune-then-getOrCreate, canonical-root anchoring,
+  `-B pi-agent-<id>` add (replaces plan's `--detach`), terminal rescue wired
+  at delivery (keep + merge note in notification), lock-flag respect,
+  one-path-at-a-time removal, concurrent-holder BLOCK (grill Q4; running-tasks scope)
+  inside the group lock, `ps` of
+  worktrees in the overlay; GC sweep (30-day, patterns only) behind the same
+  fail-closed checks. Non-goals unchanged: completion ≠ removal for named
+  worktrees, human-confirmed force-remove, no supervisor semantics, no shared
+  ignored dirs in v1.
+
 ## Decided: `bg_task action=status` log tail — Option A (logLines param) — RESEARCHED 2026-09-27, NOT SHIPPED
 
 - **Decision: APPROVE Option A, DEFER Option B.** Default `15` unchanged, `logLines="all"|n` bounded `~50KB` via existing cap. B (`status` state-only + `logs` + `fullOutputPath`) stays deferred — cleaner but breaking; re-enter as additive if A proves insufficient.
@@ -1023,3 +1306,72 @@ vanish tombstone so post-vanish re-dispatch advances past it).
   two by-design multi-run cases, no resend path exists. If the
   receipts line ever shows `resend-suspect`, that is the crash window
   (or a new bug) — report it, do not relax the gate.
+
+## U4b live-probe findings — pueue:161 (2026-09-28, delegated bgtest agent)
+
+Suite green (271/0); live ephemeral `pueue:161` done/success but left an
+orphan. Three pre-existing defects on this branch, not introduced by the test:
+
+1. **Stale branch label:** registry + Details claim `worktree-pi-agent-161`,
+   but the real git branch is `worktree-ephemeral-pending-mullcnuk`
+   (`git worktree list` confirms; `git branch --list worktree-pi-agent-161`
+   → none). Cause: `dispatchTask` calls `createEphemeral` with
+   `worktreeBranchName(pendingSlug)` (`task-dispatch.ts:535`) while settle
+   stamps `worktreeBranchName("pi-agent-<id>")` (`:553`). The suite pins the
+   misleading label (`task-dispatch.test.ts` asserts
+   `branch === "worktree-pi-agent-41"`).
+2. **Terminal rescue can't remove settled ephemeral trees:** on keep-false,
+   `rescueWorktreeIfOwned` → `removeNamedWorktree({slug: "pi-agent-161"})`
+   (`index.ts:523`) derives the path as `.pi/worktrees/pi-agent-161`
+   (`worktree.ts:177`), which doesn't exist → `git worktree remove` fails →
+   tree/branch/registry row all left behind (fail-closed). Delivery of the
+   `pueue:161` follow-up confirms the hook ran and the orphan remains.
+   `branch -D` would also be a no-op (wrong name from #1).
+3. **Orphan residue:** tree + branch + registry row for `pueue:161` persist
+   post-completion (left for inspection).
+
+Fix DECIDED (minimal, no dir renames — dirs are never moved):
+- Settle carries the REAL `path+branch` into the record: caller passes
+  `worktreeBranchName(pendingSlug)` (the branch `create` actually made),
+  not `worktreeBranchName(pi-agent-<id>)`. Record stays truthful; slug
+  remains `pi-agent-<id>` (+ taskId stamp).
+- Rescue deletes by RECORD `path+branch`, not slug-derived path:
+  `removeNamedWorktree` gains optional `path`/`branch` overrides; the
+  rescue call site passes `record.path`/`record.branch`. Same for the
+  rollback `removeEphemeralTree` branch delete (explicit branch, still
+  best-effort).
+- Tests updated to pin truthful branch + record-path removal; then
+  re-live-probe `worktree:ephemeral` → clean tree actually removed,
+  registry row dropped.
+
+## U4b re-live-probe verification — pueue:163 (2026-09-29, PASS)
+
+`pwd` with `worktree:ephemeral` on the fixed code. All decisive checks pass:
+
+- Dir `.pi/worktrees/ephemeral-pending-mum7nf31` removed (only the two
+  pre-existing orphans remained).
+- Branch `worktree-ephemeral-pending-mum7nf31` deleted
+  (`git branch --list` empty).
+- Registry `/tmp/pi-bg-tasks/worktrees-registry.json` = `[]` (was absent
+  pre-probe — confirms `bgTasksTmpDir()` = `/tmp/pi-bg-tasks` and the
+  settled row was dropped, not left behind).
+- Clean-tree rescue removed, not kept (`hasWorktreeChanges` → keep=false
+  → record-path remove path exercised end to end).
+- Task ran in the real tree
+  (`pwd` = `.../.pi/worktrees/ephemeral-pending-mum7nf31`).
+
+Two handoff sub-checks could not be confirmed as written:
+
+- Details `Worktree:` line does not exist in code (zero hits in `*.ts`;
+  plan deferred it as Phase 2a surface) — nothing to verify.
+- `subagent worktree:ephemeral` not live-probed (no agents installed);
+  subagent path (`subagent.ts:823-845`) shares `dispatchTask` +
+  settle/rescue with the probed `bg_task` path — coverage by code-share.
+
+Orphan cleanup (pueue:161 + pi-agent-153 trees/branches) BLOCKED at
+commit time: the environment denies it — `git branch -D` is refused by
+a `core.git:branch-force-delete` guard and `git worktree remove` by
+`strict_git:worktree-remove`. Left for the user to run by hand:
+`git worktree remove --force` + `git branch -D` for both
+`ephemeral-pending-mullcnuk` and `pi-agent-153`. Both verified
+`git status`-clean (no unique work) before the attempt.

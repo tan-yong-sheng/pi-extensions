@@ -71,6 +71,16 @@ export function withWorkingDirectory(addArgs: string[], dir: string): string[] {
 	return next;
 }
 
+/** U4b stashed-shape: insert `--stashed` right after `add` (never append:
+ * plan.addArgs ends with `-- <command>`, so a trailing flag would leak into
+ * the task's own argv). Pure function, tested. */
+export function withStashed(addArgs: string[]): string[] {
+	if (addArgs[0] !== "add") {
+		throw new Error("withStashed: expected add args starting with \"add\" (refusing to run unisolated)");
+	}
+	return ["add", "--stashed", ...addArgs.slice(1)];
+}
+
 export function effectiveWorktreeDirForBlock(plan: Pick<DispatchPlan, "worktreeError"> & { worktreeDir?: string }): string | undefined {
 	if (plan.worktreeError !== undefined) return undefined;
 	return plan.worktreeDir;
@@ -472,7 +482,7 @@ export async function dispatchTask(
 			return { refused: "bg_task refused: worktree:ephemeral cannot be combined with delay: (start would release the delayed task immediately)." } as const;
 		}
 		const addArgs = ephemeral !== undefined && pendingEphemeral
-			? [...withWorkingDirectory(plan.addArgs, pendingEphemeral.path), "--stashed"]
+			? withStashed(withWorkingDirectory(plan.addArgs, pendingEphemeral.path))
 			: plan.addArgs;
 		return { added: await runners.pueueAdd(addArgs, extra.signal) } as const;
 	}, extra.signal);
@@ -540,8 +550,11 @@ export async function dispatchTask(
 			await rollbackEphemeral();
 			throw new Error(`ephemeral worktree start failed: ${(started.stderr || started.stdout).trim() || "unknown Pueue error"} (task pueue:${numericId} left Stashed — start it manually or remove it)`);
 		}
-		runners.settleEphemeral?.(ephemeral.pendingSlug, { path: claimedPath, branch: worktreeBranchName(slug), taskId: numericId, baseSha: created.baseSha });
-		ephemeralClaim = { slug, path: claimedPath, branch: worktreeBranchName(slug), taskId: numericId, baseSha: created.baseSha };
+		// Settle carries the REAL branch create made (pending slug) — dirs
+		// are never moved/renamed, so the record stays truthful. Only the
+		// slug becomes pi-agent-<id> (+ taskId stamp).
+		runners.settleEphemeral?.(ephemeral.pendingSlug, { path: claimedPath, branch: worktreeBranchName(ephemeral.pendingSlug), taskId: numericId, baseSha: created.baseSha });
+		ephemeralClaim = { slug, path: claimedPath, branch: worktreeBranchName(ephemeral.pendingSlug), taskId: numericId, baseSha: created.baseSha };
 	}
 	// Persist before the waiter: a /reload between dispatch and
 	// completion must not orphan the notify (waiters are in-memory).

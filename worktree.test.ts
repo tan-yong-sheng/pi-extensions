@@ -123,6 +123,24 @@ describe("removeNamedWorktree", () => {
 		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
 		expect(r.ok).toBe(true);
 	});
+	test("record path+branch overrides delete settled ephemeral (pending dir under pi-agent slug)", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\n", stderr: "" },
+			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+		});
+		const r = await removeNamedWorktree({
+			repoRoot: "/repo", slug: "pi-agent-41", paths, git: g.git,
+			path: "/repo/.pi/worktrees/ephemeral-pending-x",
+			branch: "worktree-ephemeral-pending-x",
+		});
+		expect(r.ok).toBe(true);
+		expect(g.calls.map((c) => c.join(" "))).toEqual([
+			"worktree list --porcelain",
+			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x",
+			"branch -D worktree-ephemeral-pending-x",
+		]);
+	});
 });
 
 describe("worktree registry (U5 R4)", () => {
@@ -401,14 +419,16 @@ describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
 		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
 		expect(out.ok).toBe(false);
 	});
-	test("settle renames placeholder to pi-agent-<id> with taskId stamp", async () => {
+	test("settle renames slug to pi-agent-<id>, keeps real path+branch", async () => {
 		const { settleEphemeralRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
 		const store = memoryWorktreeRegistry([
 			{ slug: "ephemeral-pending-x", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", createdMs: 1 },
 		]);
-		settleEphemeralRecord(store, "ephemeral-pending-x", { path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-pi-agent-41", taskId: 41, baseSha: "abc" });
+		// U4b fix: the caller passes the REAL branch create made (pending
+		// slug) — dirs are never moved. Only the slug becomes pi-agent-<id>.
+		settleEphemeralRecord(store, "ephemeral-pending-x", { path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", taskId: 41, baseSha: "abc" });
 		expect(store.load()).toEqual([
-			{ slug: "pi-agent-41", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-pi-agent-41", owner: "task", taskId: 41, baseSha: "abc", createdMs: expect.any(Number) },
+			{ slug: "pi-agent-41", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", taskId: 41, baseSha: "abc", createdMs: expect.any(Number) },
 		]);
 	});
 	test("settle undefined drops the placeholder (rollback)", async () => {

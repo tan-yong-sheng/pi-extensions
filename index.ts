@@ -520,7 +520,9 @@ function rescueWorktreeIfOwned(task: PueueTask, _sessionId: string, kind: string
 			record.baseSha,
 			);
 			if (!verdict.keep) {
-				const removed = await removeNamedWorktree({ repoRoot: repoRootFor(record.path), slug: record.slug });
+				// U4b: delete by RECORD path+branch — settled ephemeral
+				// records keep the pending dir under a pi-agent-<id> slug.
+				const removed = await removeNamedWorktree({ repoRoot: repoRootFor(record.path), slug: record.slug, path: record.path, branch: record.branch });
 				if (!removed.ok) {
 					console.error(`[bg-tasks] worktree remove failed, left in place: ${record.path} (${removed.error})`);
 					return;

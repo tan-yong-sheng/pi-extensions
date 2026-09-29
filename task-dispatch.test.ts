@@ -293,15 +293,15 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		expect(outcome.ephemeral?.slug).toBe("pi-agent-41");
 		expect(outcome.ephemeral?.taskId).toBe(41);
 		expect(outcome.ephemeral?.path).toBe("/wt/claimed");
-		expect(outcome.ephemeral?.branch).toBe("worktree-pi-agent-41");
+		// U4b fix: settle carries the REAL branch create made (pending
+		// slug) — dirs are never moved, so the record stays truthful.
+		// Only the slug becomes pi-agent-<id>.
+		expect(outcome.ephemeral?.branch).toBe(`worktree-${h.claimed[0]}`);
 		expect(outcome.ephemeral?.baseSha).toBe("base");
 		expect(h.claimed.length).toBe(1);
 		expect(h.settled.length).toBe(1);
-		expect(h.settled[0]!.kept).toEqual({ path: "/wt/claimed", branch: "worktree-pi-agent-41", taskId: 41, baseSha: "base" });
-		// Stashed-shape: add rode --stashed with the claimed dir, then a start call.
-		expect(r.addArgs[0]).toContain("--stashed");
-		expect(r.addArgs[0]).toContain("/wt/claimed");
-		expect(r.addArgs.length).toBe(1);
+		expect(h.settled[0]!.kept).toEqual({ path: "/wt/claimed", branch: `worktree-${h.claimed[0]}`, taskId: 41, baseSha: "base" });
+		// Stashed-shape: positional add shape is covered by the --stashed-before--- test below.
 		expect(r.calls).toContain("start:41");
 	});
 	test("denied claim rolls back and refuses without add", async () => {
@@ -355,7 +355,6 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		// Stashed-shape: the add already happened (Stashed), so one add
 		// call exists — but no start call follows a failed create.
 		expect(r.addArgs.length).toBe(1);
-		expect(r.addArgs[0]).toContain("--stashed");
 	});
 	test("ephemeral + delay refuses loud (start would kill the delay)", async () => {
 		const { r, settled } = withHooks();
@@ -384,6 +383,25 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		})).rejects.toThrow("start unsupported");
 		expect(settled.length).toBe(1);
 		expect(settled[0]!.kept).toBeUndefined();
+	});
+	test("withStashed inserts after add; trailing --stashed would leak into task argv", async () => {
+		const { withStashed } = await import("./task-dispatch.ts");
+		expect(withStashed(["add", "--working-directory", "/wt", "--", "echo hi"]))
+			.toEqual(["add", "--stashed", "--working-directory", "/wt", "--", "echo hi"]);
+		expect(() => withStashed(["start", "41"])).toThrow("refusing to run unisolated");
+	});
+	test("ephemeral add carries --stashed before -- (not inside task argv)", async () => {
+		const { r } = withHooks();
+		await dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		});
+		const args = r.addArgs[0]!;
+		const dashdash = args.indexOf("--");
+		// --stashed must precede the "--" separator, with --working-directory rewritten.
+		expect(args.slice(0, 3)).toEqual(["add", "--stashed", "--print-task-id"]);
+		expect(args.indexOf("--stashed")).toBeLessThan(dashdash);
+		expect(args.slice(dashdash)).toEqual(["--", "echo hi"]);
+		expect(args).toContain("/wt/claimed");
 	});
 	test("failed pueue add rolls back the placeholder", async () => {
 		const { r, claimed, settled } = withHooks({ pueueAdd: async () => ({ code: 1, stdout: "", stderr: "boom" }) });

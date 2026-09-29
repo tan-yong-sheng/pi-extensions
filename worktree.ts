@@ -166,16 +166,22 @@ async function isLiveWorktree(
 
 /** Explicit remove only (U2): named trees are never auto-swept. Single
  * `-f` cap — never retried with added force (spike 2: double `--force`
- * removes even locked trees). Lock state is re-read before each remove. */
+ * removes even locked trees). Lock state is re-read before each remove.
+ *
+ * U4b fix: optional `path`/`branch` overrides delete by RECORD location,
+ * not slug-derived location. Settled ephemeral records keep their pending
+ * dir + pending branch (dirs are never moved) under a `pi-agent-<id>` slug,
+ * so slug-derived removal would target a path that never existed. Callers
+ * holding the record pass it; slug-derived stays the default for named. */
 export async function removeNamedWorktree(
-	input: { repoRoot: string; slug: string; paths?: WorktreePaths; git?: GitRunner; signal?: AbortSignal },
+	input: { repoRoot: string; slug: string; paths?: WorktreePaths; git?: GitRunner; signal?: AbortSignal; path?: string; branch?: string },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
 	const slugError = validateWorktreeSlug(input.slug);
 	if (slugError !== undefined) return { ok: false, error: slugError };
 	const paths = input.paths ?? defaultWorktreePaths(await import("node:path"));
 	const git = input.git ?? runGit;
-	const worktreePath = paths.worktreePathFor(input.repoRoot, input.slug);
-	const branch = worktreeBranchName(input.slug);
+	const worktreePath = input.path ?? paths.worktreePathFor(input.repoRoot, input.slug);
+	const branch = input.branch ?? worktreeBranchName(input.slug);
 
 	const listed = await git(["worktree", "list", "--porcelain"], input.repoRoot, input.signal);
 	if (listed.code !== 0) {
