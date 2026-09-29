@@ -97,6 +97,7 @@ import {
 	runGit,
 	settleEphemeralRecord,
 	type WorktreeRecord,
+	worktreeBranchName,
 } from "./worktree.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
 import {
@@ -548,40 +549,55 @@ function repoRootFor(worktreePath: string): string {
 }
 
 /** U7b: recreate hook for `pueue restart -i` on removed ephemeral trees.
- * Looks up the registry row by the task's daemon path; no row (named
- * trees, absolute-path tasks, already-rescued-kept trees) → skip. Row
- * present means terminal rescue already removed the dir (or it never got
- * that far) — re-add the SAME path+branch via `git worktree add -b`
- * (fail-closed `-b`: a colliding branch refuses loud, never `-B` reset)
- * and refresh BASE. The row is left in place (same slug/path); the next
- * settle/terminal updates or drops it as usual. Registry + git only —
- * never touches pueue state, so both restart paths can share it. */
+ * PROBE pueue:165 VERDICT (2026-09-29): terminal rescue drops the registry
+ * row by path, so by restart time NO row exists to look up — the hook
+ * skipped and the daemon re-ran into the deleted cwd (failedtospawn).
+ * Fix: derive path+branch from the task's OWN daemon path (the command's
+ * `--working-directory`, immutable across `restart -i`) instead of the
+ * registry. Basename rules: `ephemeral-pending-*` → same slug back
+ * (branch `worktree-<slug>`); `pi-agent-<id>`-settled dirs were removed
+ * under the pending name (dirs never move) — but without a row the
+ * pending slug is unrecoverable, so refuse loud (never unisolated).
+ * Registry rows, when present (kept-dirty trees, pre-terminal restarts),
+ * are refreshed with the new BASE; otherwise a fresh row is claimed.
+ * Registry + git only — never touches pueue state, so both restart paths
+ * can share it. */
 async function recreateWorktreeForRestart(task: PueueTask): Promise<{ recreated: true } | { recreated: false; error?: string }> {
 	const taskPath = typeof task.path === "string" ? task.path : undefined;
 	if (!taskPath) return { recreated: false };
-	let records: WorktreeRecord[];
-	try {
-		records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-	} catch {
-		return { recreated: false };
+	// Only ephemeral dirs are this hook's business: anything else (named
+	// trees, absolute-path tasks, session cwd) → skip, daemon owns it.
+	const { default: nodePath } = await import("node:path");
+	const dirName = nodePath.basename(taskPath);
+	const isPendingDir = dirName.startsWith("ephemeral-pending-");
+	const parentDir = nodePath.dirname(taskPath);
+	const grandParentDir = nodePath.basename(nodePath.dirname(parentDir));
+	const underWorktreesDir = nodePath.basename(parentDir) === "worktrees" && grandParentDir === ".pi";
+	if (!underWorktreesDir) return { recreated: false };
+	if (!isPendingDir) {
+		return { recreated: false, error: `settled ephemeral dir removed with no registry row to recover its pending branch: ${taskPath} (re-dispatch instead of restart)` };
 	}
-	const record = records.find((r) => r.path === taskPath);
-	if (!record || record.owner !== "task") return { recreated: false };
-	const repoRoot = repoRootFor(record.path);
+	const slug = dirName;
+	const repoRoot = repoRootFor(taskPath);
 	// Re-add the SAME path+branch. createEphemeralTree prunes stale
 	// metadata when the dir is gone (U2 rule) and refuses loud on branch
 	// collision — never silently run unisolated.
-	const created = await createEphemeralTree(runGit, repoRoot, record.slug, record.path);
+	const created = await createEphemeralTree(runGit, repoRoot, slug, taskPath);
 	if (!created.ok) return { recreated: false, error: created.error };
-	// Refresh BASE + keep the row alive under the same slug/path (the
-	// re-run's terminal rescue re-evaluates against the new BASE).
+	// Claim a fresh row (or refresh BASE on the surviving one) so the
+	// re-run's terminal rescue re-evaluates against the new BASE.
 	try {
 		const store = fileWorktreeRegistry(bgTasksTmpDir());
-		store.save(store.load().map((r) =>
-			r.path === record.path ? { ...r, baseSha: created.baseSha ?? r.baseSha, createdMs: Date.now() } : r,
-		));
+		const rows = store.load();
+		const ix = rows.findIndex((r) => r.path === taskPath);
+		const row: WorktreeRecord = ix >= 0
+			? { ...rows[ix]!, baseSha: created.baseSha ?? rows[ix]!.baseSha, createdMs: Date.now() }
+			: { slug, path: taskPath, branch: worktreeBranchName(slug), owner: "task", baseSha: created.baseSha, createdMs: Date.now() };
+		if (ix >= 0) rows[ix] = row;
+		else rows.push(row);
+		store.save(rows);
 	} catch (error) {
-		return { recreated: false, error: `registry refresh failed for ${record.path}: ${error instanceof Error ? error.message : String(error)}` };
+		return { recreated: false, error: `registry refresh failed for ${taskPath}: ${error instanceof Error ? error.message : String(error)}` };
 	}
 	return { recreated: true };
 }
