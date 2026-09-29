@@ -1006,6 +1006,18 @@ prune behavior, and opt-in scoping. Five changes, one live-verified:
   worktrees, human-confirmed force-remove, no supervisor semantics, no shared
   ignored dirs in v1.
 
+## CUT 2026-09-29: named/GC/ps worktree surface removed (ephemeral-only scope)
+
+Decision (user, minimal-extension rule): no `worktree create/ps/rm/gc` commands, no second tool, no schema growth. The only shipped value is the ephemeral lifecycle (dispatch → run → rescue → restart-recreate, all live-probed pueue:163–167) + holder block + Details line — that stays. Everything below is historical record of removed code, kept for the reasoning (rescue predicate, fail-closed rules, slug safety) but NOT for the API shapes.
+
+- CUT: `ensureNamedWorktree` / `removeNamedWorktree` (named path) → replaced by `removeEphemeralWorktree` (record path+branch, single `-f`, lock re-read). Named selectors still resolve to a dir for planning; no command ever creates them.
+- CUT: `worktreePsRows` / `formatWorktreeAge` (U3 R7 row model) → Details `Worktree:` line (registry lookup by daemon path) is the only surface.
+- CUT: `gcDecide` / `gcSweep` / `GC_EPHEMERAL_PATTERNS` / `GC_MAX_AGE_MS` (U7 R8), `sweepUnownedRecords`, `adoptRegistryRecords` (U5 helpers with no prod callers) → no GC trigger is wired; rescue-at-terminal is the only reaper.
+- CUT: `sandboxPreGate` (U7 R9) → nono allowlist stays a manual operator check, not code.
+- CUT: `isLockedWorktree` as a standalone export → folded into `removeEphemeralWorktree`.
+- KEPT: slug validation + flatten + branch naming, `defaultWorktreePaths`, file/memory registry stores, claim/create/removeEphemeral/settle, `hasWorktreeChanges` + merge note, `findCanonicalGitRoot`, `runGit`, `runningHoldersIn`, recreate hook.
+- Commits carrying the removed code (history, do not re-apply without re-scoping): `db29ff9` (U2), `439506d` (U3 ps rows), `4e832f6` (U5 registry), `616a863` (U4 rescue), `25e5629` (U7 GC+sandbox), `0b839c8` (U6 holder — the primitive + wiring STAYS, only the dead-subagent-stub context is gone), `fe4321a`–`1ce82ef` (U3 inspector wiring — Details line stays).
+
 ## Decided: `bg_task action=status` log tail — Option A (logLines param) — RESEARCHED 2026-09-27, NOT SHIPPED
 
 - **Decision: APPROVE Option A, DEFER Option B.** Default `15` unchanged, `logLines="all"|n` bounded `~50KB` via existing cap. B (`status` state-only + `logs` + `fullOutputPath`) stays deferred — cleaner but breaking; re-enter as additive if A proves insufficient.

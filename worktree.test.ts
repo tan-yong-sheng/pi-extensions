@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-	ensureNamedWorktree,
 	flattenWorktreeSlug,
-	isLockedWorktree,
-	removeNamedWorktree,
+	removeEphemeralWorktree,
 	validateWorktreeSlug,
 	worktreeBranchName,
 	type GitResult,
@@ -48,52 +46,20 @@ describe("validateWorktreeSlug", () => {
 	});
 });
 
-describe("ensureNamedWorktree", () => {
-	test("fresh name runs prune-check then -b add", async () => {
-		const g = scriptGit({
-			"worktree list --porcelain": { code: 0, stdout: "worktree /repo\nHEAD abc\nbranch refs/heads/main\n", stderr: "" },
-			"worktree add -b worktree-perf /repo/.pi/worktrees/perf HEAD": { code: 0, stdout: "", stderr: "" },
-		});
-		const r = await ensureNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
-		expect(r.ok).toBe(true);
-		if (!r.ok) return;
-		expect(r.tree).toEqual({ slug: "perf", path: "/repo/.pi/worktrees/perf", branch: "worktree-perf", existed: false });
-		expect(g.calls.map((c) => c.join(" "))).toEqual([
-			"worktree list --porcelain",
-			"worktree add -b worktree-perf /repo/.pi/worktrees/perf HEAD",
-		]);
-	});
-	test("invalid slug fails before any side effect", async () => {
-		const g = scriptGit({});
-		const r = await ensureNamedWorktree({ repoRoot: "/repo", slug: "../x", paths, git: g.git });
-		expect(r.ok).toBe(false);
-		expect(g.calls).toEqual([]);
-	});
-	test("-b collision fails closed (never -B reset)", async () => {
-		const g = scriptGit({
-			"worktree list --porcelain": { code: 0, stdout: "worktree /repo\n", stderr: "" },
-			"worktree add -b worktree-perf /repo/.pi/worktrees/perf HEAD": {
-				code: 128, stdout: "", stderr: "fatal: a branch named 'worktree-perf' already exists",
-			},
-		});
-		const r = await ensureNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
-		expect(r.ok).toBe(false);
-		if (r.ok) return;
-		expect(r.error).toContain("worktree add failed");
-		expect(g.calls.flat().join(" ")).not.toContain("-B");
-	});
-});
+// CUT 2026-09-29: `ensureNamedWorktree` + slug-derived `removeNamedWorktree`
+// removed as unwired (no prod creator for named trees). `removeEphemeralWorktree`
+// (record path+branch) is the only remove; history in git (db29ff9).
 
-describe("removeNamedWorktree", () => {
+describe("removeEphemeralWorktree", () => {
 	test("locked tree refused without remove", async () => {
 		const g = scriptGit({
 			"worktree list --porcelain": {
 				code: 0,
-				stdout: "worktree /repo/.pi/worktrees/perf\nHEAD abc\nlocked\nbranch refs/heads/worktree-perf\n",
+				stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\nHEAD abc\nlocked\nbranch refs/heads/worktree-ephemeral-pending-x\n",
 				stderr: "",
 			},
 		});
-		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "ephemeral-pending-x", path: "/repo/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", git: g.git });
 		expect(r.ok).toBe(false);
 		if (r.ok) return;
 		expect(r.error).toContain("locked");
@@ -103,43 +69,31 @@ describe("removeNamedWorktree", () => {
 		const g = scriptGit({
 			"worktree list --porcelain": {
 				code: 0,
-				stdout: "worktree /repo/.pi/worktrees/perf\nHEAD abc\nbranch refs/heads/worktree-perf\n",
+				stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\nHEAD abc\nbranch refs/heads/worktree-ephemeral-pending-x\n",
 				stderr: "",
 			},
-			"worktree remove -f /repo/.pi/worktrees/perf": { code: 0, stdout: "", stderr: "" },
-			"branch -D worktree-perf": { code: 0, stdout: "", stderr: "" },
+			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
 		});
-		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "ephemeral-pending-x", path: "/repo/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", git: g.git });
 		expect(r.ok).toBe(true);
 		const flat = g.calls.flat().join(" ");
 		expect(flat).not.toMatch(/-f -f|--force/);
 	});
 	test("branch delete refusal still succeeds (rescued work kept)", async () => {
 		const g = scriptGit({
-			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/perf\n", stderr: "" },
-			"worktree remove -f /repo/.pi/worktrees/perf": { code: 0, stdout: "", stderr: "" },
-			"branch -D worktree-perf": { code: 1, stdout: "", stderr: "not fully merged" },
-		});
-		const r = await removeNamedWorktree({ repoRoot: "/repo", slug: "perf", paths, git: g.git });
-		expect(r.ok).toBe(true);
-	});
-	test("record path+branch overrides delete settled ephemeral (pending dir under pi-agent slug)", async () => {
-		const g = scriptGit({
 			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\n", stderr: "" },
 			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
-			"branch -D worktree-ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-ephemeral-pending-x": { code: 1, stdout: "", stderr: "not fully merged" },
 		});
-		const r = await removeNamedWorktree({
-			repoRoot: "/repo", slug: "pi-agent-41", paths, git: g.git,
-			path: "/repo/.pi/worktrees/ephemeral-pending-x",
-			branch: "worktree-ephemeral-pending-x",
-		});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "ephemeral-pending-x", path: "/repo/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", git: g.git });
 		expect(r.ok).toBe(true);
-		expect(g.calls.map((c) => c.join(" "))).toEqual([
-			"worktree list --porcelain",
-			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x",
-			"branch -D worktree-ephemeral-pending-x",
-		]);
+	});
+	test("invalid slug fails before any side effect", async () => {
+		const g = scriptGit({});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "../x", path: "/repo/.pi/worktrees/x", branch: "worktree-x", git: g.git });
+		expect(r.ok).toBe(false);
+		expect(g.calls).toEqual([]);
 	});
 });
 
@@ -186,43 +140,10 @@ describe("worktree registry (U5 R4)", () => {
 		const store = fileWorktreeRegistry("/tmp", fs);
 		expect(() => store.save([rec()])).not.toThrow();
 	});
-	test("sweep keeps human records and live owners only", async () => {
-		const { sweepUnownedRecords } = await import("./worktree.ts");
-		const live = rec({ taskId: 41 });
-		const dead = rec({ slug: "old", taskId: 42 });
-		const human = rec({ slug: "keep", owner: "human", taskId: undefined });
-		const { kept, swept } = sweepUnownedRecords([live, dead, human], (r) => r.taskId === 41);
-		expect(kept.map((r) => r.slug).sort()).toEqual(["keep", "perf"]);
-		expect(swept.map((r) => r.slug)).toEqual(["old"]);
-	});
-	test("adopt returns loaded records for caller-side live verification", async () => {
-		const { adoptRegistryRecords, memoryWorktreeRegistry } = await import("./worktree.ts");
-		const store = memoryWorktreeRegistry([rec()]);
-		expect(adoptRegistryRecords(store)).toEqual([rec()]);
-	});
 });
 
-describe("worktree ps rows (U3 R7)", () => {
-	test("projects records with owner join, age, lock flag, slug sort", async () => {
-		const { worktreePsRows, formatWorktreeAge } = await import("./worktree.ts");
-		const rows = worktreePsRows([
-			{ slug: "b", path: "/r/.pi/worktrees/b", branch: "worktree-b", owner: "task", taskId: 42, createdMs: 1000 },
-			{ slug: "a", path: "/r/.pi/worktrees/a", branch: "worktree-a", owner: "human", createdMs: 0 },
-		], (p) => p.endsWith("/b"), 61_000);
-		expect(rows.map((r) => r.slug)).toEqual(["a", "b"]);
-		expect(rows[0]).toEqual({ slug: "a", path: "/r/.pi/worktrees/a", branch: "worktree-a", owner: "human", ageMs: 61_000, locked: false });
-		expect(rows[1]!.owner).toBe("pueue:42");
-		expect(rows[1]!.locked).toBe(true);
-		expect(formatWorktreeAge(30_000)).toBe("<1m");
-		expect(formatWorktreeAge(90_000)).toBe("1m");
-		expect(formatWorktreeAge(3_600_000)).toBe("1h");
-		expect(formatWorktreeAge(3_600_000 * 49)).toBe("2d");
-	});
-	test("empty registry renders no rows", async () => {
-		const { worktreePsRows } = await import("./worktree.ts");
-		expect(worktreePsRows([], () => false)).toEqual([]);
-	});
-});
+// CUT 2026-09-29: `worktreePsRows` row model removed as unwired —
+// the Details `Worktree:` line is the only surface. History in git (439506d).
 
 describe("rescue predicate (U4 R3+R5)", () => {
 	const script = (status: GitResult, revs: GitResult) => async (args: string[]) =>
@@ -272,98 +193,9 @@ describe("rescue predicate (U4 R3+R5)", () => {
 	});
 });
 
-describe("gc decide + sweep (U7 R8)", () => {
-	const OLD = Date.now() - 31 * 24 * 60 * 60 * 1000;
-	const rec = (over: Record<string, unknown> = {}) => ({
-		slug: "pi-agent-41",
-		path: "/r/.pi/worktrees/pi-agent-41",
-		branch: "pi-agent-41",
-		owner: "task" as const,
-		taskId: 41,
-		createdMs: OLD,
-		...over,
-	});
-	test("decide: human/pattern/fresh/active skip, stale ephemeral sweeps", async () => {
-		const { gcDecide } = await import("./worktree.ts");
-		const out = gcDecide([
-			rec(),
-			rec({ slug: "named", owner: "human", taskId: undefined }),
-			rec({ slug: "custom", owner: "task", taskId: 9 }),
-			rec({ slug: "pi-agent-42", owner: "task", taskId: 42, createdMs: Date.now() }),
-		], (r) => r.taskId === 99);
-		const by = Object.fromEntries(out.map((d) => [d.record.slug, d]));
-		expect(by["pi-agent-41"]).toMatchObject({ action: "sweep" });
-		expect(by["named"]).toMatchObject({ action: "skip", why: "human-owned" });
-		expect(by["custom"]).toMatchObject({ action: "skip", why: "pattern-mismatch" });
-		expect(by["pi-agent-42"]).toMatchObject({ action: "skip", why: "too-fresh" });
-	});
-	test("decide: live owner in ANY state exempts (KTD4)", async () => {
-		const { gcDecide } = await import("./worktree.ts");
-		const out = gcDecide([rec({ taskId: 7 })], (r) => r.taskId === 7);
-		expect(out[0]).toMatchObject({ action: "skip", why: "active-owner" });
-	});
-	test("sweep: locked/dirty/unpushed/failure all keep with reason", async () => {
-		const { gcDecide, gcSweep } = await import("./worktree.ts");
-		const at = (slug: string) => `/r/.pi/worktrees/${slug}`;
-		const decisions = gcDecide([rec(), rec({ slug: "pi-agent-43", path: at("pi-agent-43"), taskId: 43 }), rec({ slug: "pi-agent-44", path: at("pi-agent-44"), taskId: 44 }), rec({ slug: "pi-agent-45", path: at("pi-agent-45"), taskId: 45 })], () => false);
-		const probes = {
-			isLocked: async (p: string) => p.endsWith("/pi-agent-41"),
-			verdict: async (p: string) => p.endsWith("pi-agent-43")
-				? { keep: true as const, reason: "dirty" as const }
-				: { keep: false as const },
-			hasUnpushed: async (p: string) => p.endsWith("pi-agent-44"),
-			remove: async (p: string) => p.endsWith("pi-agent-45")
-				? { ok: false as const, error: "busy" }
-				: { ok: true as const },
-		};
-		const r = await gcSweep(decisions, probes);
-		expect(r.swept).toEqual([]);
-		expect(r.skipped.map((s) => `${s.slug}:${s.why}`).sort()).toEqual([
-			"pi-agent-41:locked",
-			"pi-agent-43:changed:dirty",
-			"pi-agent-44:unpushed",
-			]);
-		expect(r.warnings).toEqual(["pi-agent-45: busy (left in place)"]);
-	});
-	test("sweep: clean unlocked pushed tree removed", async () => {
-		const { gcDecide, gcSweep } = await import("./worktree.ts");
-		const decisions = gcDecide([rec()], () => false);
-		const r = await gcSweep(decisions, {
-			isLocked: async () => false,
-			verdict: async () => ({ keep: false as const }),
-			hasUnpushed: async () => false,
-			remove: async () => ({ ok: true as const }),
-		});
-		expect(r.swept).toEqual(["pi-agent-41"]);
-		expect(r.warnings).toEqual([]);
-	});
-	test("sandbox pre-gate: pass, block, and no-checker pass", async () => {
-		const { sandboxPreGate } = await import("./worktree.ts");
-		const ok = await sandboxPreGate("/r", async () => ({ code: 0, stdout: "allowed", stderr: "" }));
-		expect(ok.pass).toBe(true);
-		const blocked = await sandboxPreGate("/r", async () => ({ code: 1, stdout: "", stderr: "denied" }));
-		expect(blocked.pass).toBe(false);
-		expect(blocked.evidence).toContain("SHIP-BLOCKER");
-		const missing = await sandboxPreGate("/r", async () => { throw new Error("ENOENT"); });
-		expect(missing.pass).toBe(true);
-		expect(missing.evidence).toContain("no sandbox");
-	});
-	test("create prunes stale metadata when the dir is gone (U2 crash-residue rule)", async () => {
-		const { createEphemeralTree } = await import("./worktree.ts");
-		const calls: string[][] = [];
-		const git = async (args: string[]) => {
-			calls.push(args);
-			if (args[0] === "rev-parse") return { code: 0, stdout: "abc\n", stderr: "" };
-			return { code: 0, stdout: "", stderr: "" };
-		};
-		// /definitely-gone-... never exists → prune runs before add.
-		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-z", "/definitely-gone-u7b-prune-probe");
-		expect(out.ok).toBe(true);
-		expect(calls[0]).toEqual(["worktree", "prune"]);
-		expect(calls[1]![0]).toBe("worktree");
-		expect(calls[1]![1]).toBe("add");
-	});
-});
+// CUT 2026-09-29: `gcDecide`/`gcSweep` (U7 R8) + `sandboxPreGate` (U7 R9)
+// removed as unwired (no trigger, no caller). Rescue-at-terminal is the only
+// reaper; nono stays a manual operator check. History in git (25e5629).
 
 describe("canonical root (ephemeral wiring)", () => {
 	test("walks to toplevel from inside a worktree", async () => {
@@ -381,15 +213,6 @@ describe("canonical root (ephemeral wiring)", () => {
 		const { findCanonicalGitRoot } = await import("./worktree.ts");
 		const fs = { existsSync: () => false, dirname: (p: string) => p };
 		expect(findCanonicalGitRoot("/tmp", fs)).toBeNull();
-	});
-});
-
-describe("isLockedWorktree", () => {
-	test("parses porcelain locked flag per worktree block", () => {
-		const out = "worktree /a\nHEAD x\n\nworktree /b\nHEAD y\nlocked\n\n";
-		expect(isLockedWorktree(out, "/b")).toBe(true);
-		expect(isLockedWorktree(out, "/a")).toBe(false);
-		expect(isLockedWorktree(out, "/missing")).toBe(false);
 	});
 });
 
