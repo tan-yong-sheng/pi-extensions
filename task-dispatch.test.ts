@@ -527,30 +527,36 @@ describe("holder block (U6 R6)", () => {
 	});
 });
 
+const namedHooksShim = (over: Partial<DispatchRunners> = {}) => {
+	const claimed: string[] = [];
+	const settled: Array<{ slug: string; kept: unknown }> = [];
+	const holderDirs: string[] = [];
+	const live: Partial<DispatchRunners> = {
+		claimEphemeral: async (slug: string) => { claimed.push(slug); return { claimed: true as const, path: `/wt/${slug}` }; },
+		createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
+		removeEphemeral: async () => {},
+		settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
+		findHolderConflict: ({ directory, afterList }: { directory: string; afterList: number[] }, live: unknown[]) => {
+			holderDirs.push(directory);
+			const holders = runningHoldersIn(live as PueueTask[], directory);
+			const blocker = holders.find((t) => !afterList.includes(t.id));
+			return blocker ? { taskId: blocker.id } : undefined;
+		},
+	};
+	const rest = { ...over } as Record<string, unknown>;
+	for (const k of ["claimEphemeral", "createEphemeral", "removeEphemeral", "settleEphemeral", "findHolderConflict"] as const) delete rest[k];
+	const extra = over as Partial<typeof live>;
+	const r = runners({ ...live, ...extra, ...rest });
+	// Both keys: N1 tests use `base`, OCR tests use `r`.
+	return { r, base: r, claimed, settled, holderDirs };
+};
+
 describe("named create-or-resume (N1 dispatch)", () => {
 	// Named dispatches ride the stashed-shape runners with the stable
 	// slug: claim adopts (resume), holder blocks concurrent entry, the
 	// tree dir (not plan.worktreeDir — unknown until claimed) is the
 	// block key, settle keeps the stable slug.
-	const namedHooks = (over: Record<string, unknown> = {}) => {
-		const claimed: string[] = [];
-		const settled: Array<{ slug: string; kept: unknown }> = [];
-		const holderDirs: string[] = [];
-		const base = runners({
-			claimEphemeral: async (slug: string) => { claimed.push(slug); return { claimed: true as const, path: `/wt/${slug}` }; },
-			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
-			removeEphemeral: async () => {},
-			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
-			findHolderConflict: ({ directory, afterList }: { directory: string; afterList: number[] }, live: unknown[]) => {
-				holderDirs.push(directory);
-				const holders = runningHoldersIn(live as PueueTask[], directory);
-				const blocker = holders.find((t) => !afterList.includes(t.id));
-				return blocker ? { taskId: blocker.id } : undefined;
-			},
-			...over,
-		});
-		return { base, claimed, settled, holderDirs };
-	};
+	const namedHooks = (over: Record<string, unknown> = {}) => namedHooksShim(over as Partial<DispatchRunners>);
 	test("named happy path settles under the stable slug", async () => {
 		const { base, claimed, settled } = namedHooks();
 		// Named plan-time resolution probes the session cwd (must be a
@@ -597,6 +603,34 @@ describe("named create-or-resume (N1 dispatch)", () => {
 		expect(worktreeKindFor("team:x")).toBeUndefined();
 		expect(worktreeKindFor("/abs/path")).toBeUndefined();
 		expect(worktreeKindFor(undefined)).toBeUndefined();
+	});
+	test("OCR R2-A: traversal name still refused at plan time", async () => {
+		const { planDispatch } = await import("./task-dispatch.ts");
+		const plan = planDispatch({ ...label, worktree: "../foo" }, { command: "echo hi", groupName: "g", workingDirectory: process.cwd() }, "follow-up", undefined, {
+			claimEphemeral: async () => ({ claimed: true as const, path: "/wt/x" }),
+			createEphemeral: async () => ({ ok: true as const }),
+			removeEphemeral: async () => {},
+			settleEphemeral: () => {},
+		});
+		expect(plan.worktreeError).toBeDefined();
+	});
+	test("OCR R2: create/start throw routes through rollback+remove", async () => {
+		const removedIds: number[] = [];
+		const removed: string[] = [];
+		const throwing = async (): Promise<{ ok: true; baseSha: string }> => { throw new Error("spawn ENOENT"); };
+		const { r } = namedHooksShim({
+			createEphemeral: throwing,
+			removeEphemeral: async (_s: string, p: string) => { removed.push(p); },
+			pueueRemove: async (id: number) => { removedIds.push(id); return { code: 0, stdout: "", stderr: "" }; },
+		});
+		await expect(dispatchTask("echo hi", SID, ["g"], "/sess", r, { ...label, worktree: "ephemeral" }, {
+			duplicateReason: () => "dup",
+		})).rejects.toThrow("spawn ENOENT");
+		expect(removedIds).toEqual([41]);
+		// Rollback removes the actually-claimed pending path (the shim
+		// claims /wt/<pending-slug>, not /wt/claimed).
+		expect(removed.length).toBe(1);
+		expect(removed[0]!.startsWith("/wt/ephemeral-pending-")).toBe(true);
 	});
 });
 

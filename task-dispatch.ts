@@ -330,9 +330,16 @@ export function planDispatch(
 		runnersForCreate.settleEphemeral !== undefined
 	);
 	const worktreeRunnerMissing = worktreeNeedsCreate && !hooksPresent;
+	// OCR R2-A (HIGH security, true positive): the named exception must not
+	// swallow slug validation — `../foo` must still refuse at plan time.
+	// Tolerate ONLY the missing-dir-yet case: selector valid (wt.ok) OR
+	// (named + lifecycle present + slug itself valid). claimNamedDir's
+	// occupied-check + validateWorktreeSlug-backed path derivation remain
+	// the second gate at claim time.
+	const namedSlugValid = kind?.kind === "named" && validateWorktreeSlug(kind.slug) === undefined;
 	const worktreeError = worktreeRunnerMissing
 		? `worktree:${typeof input.worktree === "string" ? input.worktree : "ephemeral"} needs the worktree lifecycle (runners missing).`
-		: !wt.ok && kind?.kind !== "named"
+		: !wt.ok && !(kind?.kind === "named" && namedSlugValid)
 			? wt.error
 			: undefined;
 	// U4b-reorder: the plan-time tree dir for ephemeral is UNKNOWN (the
@@ -525,7 +532,9 @@ export async function dispatchTask(
 			}
 		const raced = runners.findDuplicate(command);
 		if (raced) {
-			if (managed && claimSlug !== undefined) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
+			// Resumed rows predate us — a duplicate submit must not
+			// unregister the adopted tree.
+			if (managed && claimSlug !== undefined && !pendingEphemeral?.resumed) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
 			return { raced } as const;
 		}
 		// U4b-reorder: swap the placeholder --working-directory for the
@@ -570,7 +579,7 @@ export async function dispatchTask(
 			if (pendingEphemeral !== undefined && !pendingEphemeral.resumed && runners.removeEphemeral && claimSlug !== undefined) {
 				await runners.removeEphemeral(claimSlug, pendingEphemeral.path);
 			}
-			if (claimSlug !== undefined) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
+			if (claimSlug !== undefined && !pendingEphemeral?.resumed) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
 			const what = ephemeral !== undefined ? "worktree:ephemeral" : `worktree:${named!.slug}`;
 			return { refused: `bg_task refused: ${what} cannot be combined with delay: (start would release the delayed task immediately).` } as const;
 		}
@@ -625,9 +634,14 @@ export async function dispatchTask(
 			const tail = await removeStranded(numericId);
 			throw new Error(`worktree missing claim state${tail} — never run unisolated`);
 		}
-		const created = runners.createEphemeral
-			? await runners.createEphemeral(createSlug, claimedPath, worktreeBranchName(createSlug), extra.signal)
-			: { ok: false as const, error: "worktree create hook missing" };
+		let created: Awaited<ReturnType<NonNullable<typeof runners.createEphemeral>>>;
+		try {
+			created = runners.createEphemeral
+				? await runners.createEphemeral(createSlug, claimedPath, worktreeBranchName(createSlug), extra.signal)
+				: { ok: false as const, error: "worktree create hook missing" };
+		} catch (error) {
+			created = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+		}
 		if (!created.ok) {
 			await rollbackEphemeral();
 			const tail = await removeStranded(numericId);
@@ -641,7 +655,14 @@ export async function dispatchTask(
 			const tail = await removeStranded(numericId);
 			throw new Error(`worktree start unsupported${tail} — never run unisolated`);
 		}
-		const started = await runners.pueueStart(numericId, extra.signal);
+		let started: Awaited<ReturnType<NonNullable<typeof runners.pueueStart>>>;
+		try {
+			started = await runners.pueueStart(numericId, extra.signal);
+		} catch (error) {
+			await rollbackEphemeral();
+			const tail = await removeStranded(numericId);
+			throw new Error(`worktree start threw: ${error instanceof Error ? error.message : String(error)}${tail} — never run unisolated`);
+		}
 		if (started.code !== 0) {
 			await rollbackEphemeral();
 			const tail = await removeStranded(numericId);

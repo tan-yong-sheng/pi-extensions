@@ -97,6 +97,37 @@ describe("removeEphemeralWorktree", () => {
 	});
 });
 
+describe("removeEphemeralTree rollback ownership (OCR R2)", () => {
+	test("unregistered path: rmdir only, branch untouched", async () => {
+		const { removeEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		let rmdirs: string[] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			// Add failed on branch collision: path NOT registered.
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /repo\n", stderr: "" };
+			throw new Error(`must not run: ${args.join(" ")}`);
+		};
+		await removeEphemeralTree(git, "/repo", "feat", "/repo/.pi/worktrees/feat", (p) => { rmdirs.push(p); });
+		expect(rmdirs).toEqual(["/repo/.pi/worktrees/feat"]);
+		expect(calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain"]);
+	});
+	test("registered path: remove + rmdir + branch -D (owned)", async () => {
+		const { removeEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		let rmdirs: string[] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			return { code: 0, stdout: "worktree /repo/.pi/worktrees/feat\n", stderr: "" };
+		};
+		await removeEphemeralTree(git, "/repo", "feat", "/repo/.pi/worktrees/feat", (p) => { rmdirs.push(p); });
+		expect(rmdirs).toEqual(["/repo/.pi/worktrees/feat"]);
+		const flat = calls.map((c) => c.join(" "));
+		expect(flat).toContain("worktree remove --force /repo/.pi/worktrees/feat");
+		expect(flat).toContain("branch -D worktree-feat");
+	});
+});
+
 describe("worktree registry (U5 R4)", () => {
 	const rec = (over: Partial<import("./worktree.ts").WorktreeRecord> = {}) => ({
 		slug: "perf",
@@ -274,13 +305,24 @@ describe("named create-or-resume (N1)", () => {
 		const calls: string[][] = [];
 		const git = async (args: string[]) => {
 			calls.push(args);
-			if (args[0] === "worktree") return { code: 0, stdout: "worktree /r/.pi/worktrees/feat\nHEAD abc\n", stderr: "" };
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /r/.pi/worktrees/feat\nHEAD abc\nbranch refs/heads/worktree-feat\n", stderr: "" };
 			if (args[0] === "rev-parse") return { code: 0, stdout: "newbase\n", stderr: "" };
 			throw new Error(`unstubbed: ${args.join(" ")}`);
 		};
 		const out = await createEphemeralTree(git, "/r", "feat", "/r/.pi/worktrees/feat");
 		expect(out).toEqual({ ok: true, baseSha: "newbase", existed: true });
 		expect(calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain", "rev-parse HEAD"]);
+	});
+	test("OCR R2: live tree on the wrong branch fails closed", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const git = async (args: string[]) => {
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /r/.pi/worktrees/feat\nHEAD abc\nbranch refs/heads/other\n", stderr: "" };
+			throw new Error(`must not proceed: ${args.join(" ")}`);
+		};
+		const out = await createEphemeralTree(git, "/r", "feat", "/r/.pi/worktrees/feat");
+		expect(out.ok).toBe(false);
+		if (out.ok) return;
+		expect(out.error).toContain("unexpected branch");
 	});
 	test("settle upserts under the stable slug (no pi-agent rename)", async () => {
 		const { settleNamedRecord, memoryWorktreeRegistry } = await import("./worktree.ts");

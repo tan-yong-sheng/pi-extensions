@@ -380,16 +380,31 @@ export async function createEphemeralTree(
 	try {
 		const listed = await git(["worktree", "list", "--porcelain"], repoRoot, signal);
 		if (listed.code === 0) {
+			// OCR R2 (high, true positive): verify the branch matches
+			// worktreeBranchName(slug) — a tree manually switched to an
+			// unrelated branch (or a reused path with stale registry
+			// data) must fail closed, never silently run the task on the
+			// wrong branch while settling the expected name.
 			const want = `worktree ${treePath}`;
-			const live = listed.stdout.split("\n").some((line) => line === want);
-			if (live) {
+			const expectedBranch = `branch refs/heads/${worktreeBranchName(slug)}`;
+			const lines = listed.stdout.split("\n");
+			const ix = lines.findIndex((line) => line === want);
+			if (ix >= 0) {
+				let branchOk = false;
+				for (let j = ix + 1; j < lines.length && lines[j] !== "" && !lines[j]!.startsWith("worktree "); j++) {
+					if (lines[j] === expectedBranch) { branchOk = true; break; }
+				}
+				if (!branchOk) {
+					return { ok: false, error: `worktree at ${treePath} is on an unexpected branch (expected ${worktreeBranchName(slug)} — refusing to run unisolated)` };
+				}
 				const base = await git(["rev-parse", "HEAD"], treePath, signal);
 				if (base.code !== 0 || !base.stdout.trim()) return { ok: true, baseSha: undefined, existed: true };
 				return { ok: true, baseSha: base.stdout.trim(), existed: true };
 			}
 		}
 	} catch {
-		// List probe is best-effort; the add below is the real gate.
+		// Probe throws fall through to the add gate below (the real gate).
+		// Branch mismatch returns a verdict above, never throws.
 	}
 	// U7b: recreate-tolerant — when the dir is gone but stale metadata
 	// lingers (U2 crash-residue rule), a plain `add` fails without a
@@ -425,6 +440,25 @@ export async function removeEphemeralTree(
 	rmdir: (path: string) => void,
 	signal?: AbortSignal,
 ): Promise<void> {
+	// OCR R2 (HIGH, true positive): the old shape ran `branch -D`
+	// unconditionally — when `git add -b` failed on a colliding branch, the
+	// branch pre-existed and we deleted user work. Gate on ownership: only
+	// when treePath is a REGISTERED tree did our add succeed (we own tree +
+	// branch). Otherwise the add failed/never ran — rmdir the mkdir'd dir
+	// only, never touch the branch.
+	let owned = false;
+	try {
+		const listed = await git(["worktree", "list", "--porcelain"], repoRoot, signal);
+		if (listed.code === 0) {
+			owned = listed.stdout.split("\n").some((line) => line === `worktree ${treePath}`);
+		}
+	} catch {}
+	if (!owned) {
+		try {
+			rmdir(treePath);
+		} catch {}
+		return;
+	}
 	try {
 		await git(["worktree", "remove", "--force", treePath], repoRoot, signal);
 	} catch {}
