@@ -97,6 +97,13 @@ export async function removeEphemeralWorktree(
 	if (listed.code !== 0) {
 		return { ok: false, error: `worktree list failed: ${(listed.stderr || listed.stdout).trim() || "unknown git error"}` };
 	}
+	// OCR R3 (HIGH security, true positive): verify the tree is on the
+	// expected branch before removing — a manually rebranched tree (or a
+	// stale record pointing at a reused path) must fail closed, never lose
+	// the unrelated branch's work alongside the directory.
+	if (!worktreeBranchMatches(listed.stdout, worktreePath, branch)) {
+		return { ok: false, error: `worktree at ${worktreePath} is not on ${branch} (refusing to remove — rebranched or stale record)` };
+	}
 	if (isLockedWorktree(listed.stdout, worktreePath)) {
 		return { ok: false, error: `worktree is locked, refusing remove: ${worktreePath}. Unlock explicitly first.` };
 	}
@@ -110,6 +117,20 @@ export async function removeEphemeralWorktree(
 		return { ok: true };
 	}
 	return { ok: true };
+}
+
+export function worktreeBranchMatches(porcelain: string, worktreePath: string, branch: string): boolean {
+	const expected = `branch refs/heads/${branch}`;
+	const lines = porcelain.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i] === `worktree ${worktreePath}`) {
+			for (let j = i + 1; j < lines.length && lines[j] !== "" && !lines[j]!.startsWith("worktree "); j++) {
+				if (lines[j] === expected) return true;
+			}
+			return false;
+		}
+	}
+	return false;
 }
 
 function isLockedWorktree(porcelain: string, worktreePath: string): boolean {
@@ -249,6 +270,10 @@ export async function claimNamedDir(
 	nowMs: number = Date.now(),
 	fs: { existsSync: (p: string) => boolean } = defaultClaimFs(),
 ): Promise<{ claimed: true; path: string; resumed: boolean } | { claimed: false }> {
+	// OCR R3 (HIGH security): validate BEFORE deriving the path — a raw
+	// slug reaching here (prod passes kind.slug straight through) must not
+	// traverse outside `.pi/worktrees` even if a plan-time gate is bypassed.
+	if (validateWorktreeSlug(slug) !== undefined) return { claimed: false };
 	const flat = flattenWorktreeSlug(slug);
 	const path = paths.worktreePathFor(repoRoot, slug);
 	try {
@@ -342,11 +367,23 @@ export async function claimEphemeralDir(
 	pendingSlug: string,
 	mkdir: (path: string) => void,
 	nowMs: number = Date.now(),
+	fs: { existsSync: (p: string) => boolean } = defaultClaimFs(),
 ): Promise<{ claimed: true; path: string } | { claimed: false }> {
 	const path = paths.worktreePathFor(repoRoot, pendingSlug);
 	try {
 		const records = store.load();
 		if (records.some((r) => r.slug === pendingSlug)) return { claimed: false };
+		// OCR R3 (HIGH security, same as claimNamedDir): refuse an
+		// occupied-but-unregistered path BEFORE the row is written —
+		// otherwise a create failure rolls back with rmdir over foreign
+		// files (same-ms slug collision landing on a stale dir).
+		let occupied = false;
+		try {
+			occupied = fs.existsSync(path);
+		} catch {
+			occupied = true;
+		}
+		if (occupied) return { claimed: false };
 		records.push({ slug: pendingSlug, path, branch: worktreeBranchName(pendingSlug), owner: "task", createdMs: nowMs });
 		store.save(records);
 		// Verify-after-write (OCR medium, same as claimNamedDir): a
@@ -459,9 +496,19 @@ export async function removeEphemeralTree(
 		} catch {}
 		return;
 	}
+	// OCR R3 (HIGH security, true positive): the old shape ignored the
+	// `worktree remove` result and ran rmdir + `branch -D` anyway — a
+	// locked tree (remove -f refuses) lost its files despite git's
+	// refusal. Stop on remove failure: leave tree + branch, let the
+	// caller report (rollback never throws; rescue warns fail-closed).
+	let removed = false;
 	try {
-		await git(["worktree", "remove", "--force", treePath], repoRoot, signal);
-	} catch {}
+		const out = await git(["worktree", "remove", "--force", treePath], repoRoot, signal);
+		removed = out.code === 0;
+	} catch {
+		removed = false;
+	}
+	if (!removed) return;
 	try {
 		rmdir(treePath);
 	} catch {}

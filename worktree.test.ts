@@ -82,7 +82,7 @@ describe("removeEphemeralWorktree", () => {
 	});
 	test("branch delete refusal still succeeds (rescued work kept)", async () => {
 		const g = scriptGit({
-			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\n", stderr: "" },
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\nHEAD abc\nbranch refs/heads/worktree-ephemeral-pending-x\n", stderr: "" },
 			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
 			"branch -D worktree-ephemeral-pending-x": { code: 1, stdout: "", stderr: "not fully merged" },
 		});
@@ -94,6 +94,20 @@ describe("removeEphemeralWorktree", () => {
 		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "../x", path: "/repo/.pi/worktrees/x", branch: "worktree-x", git: g.git });
 		expect(r.ok).toBe(false);
 		expect(g.calls).toEqual([]);
+	});
+	test("OCR R3: rebranched tree refuses (branch mismatch fail-closed)", async () => {
+		const { worktreeBranchMatches } = await import("./worktree.ts");
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/feat\nHEAD abc\nbranch refs/heads/other\n", stderr: "" },
+		});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "feat", path: "/repo/.pi/worktrees/feat", branch: "worktree-feat", git: g.git });
+		expect(r.ok).toBe(false);
+		if (r.ok) return;
+		expect(r.error).toContain("not on worktree-feat");
+		expect(g.calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain"]);
+		expect(worktreeBranchMatches("worktree /a\nbranch refs/heads/b\n", "/a", "b")).toBe(true);
+		expect(worktreeBranchMatches("worktree /a\nbranch refs/heads/b\n", "/a", "c")).toBe(false);
+		expect(worktreeBranchMatches("worktree /a\n", "/missing", "b")).toBe(false);
 	});
 });
 
@@ -125,6 +139,20 @@ describe("removeEphemeralTree rollback ownership (OCR R2)", () => {
 		const flat = calls.map((c) => c.join(" "));
 		expect(flat).toContain("worktree remove --force /repo/.pi/worktrees/feat");
 		expect(flat).toContain("branch -D worktree-feat");
+	});
+	test("OCR R3: refused remove stops (locked tree keeps files+branch)", async () => {
+		const { removeEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		let rmdirs: string[] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "branch") throw new Error(`must not run: ${args.join(" ")}`);
+				if (args[0] === "worktree" && args[1] === "list") return { code: 0, stdout: "worktree /repo/.pi/worktrees/feat\n", stderr: "" };
+				// git refuses (e.g. locked): rollback must stop here.
+				return { code: 128, stdout: "", stderr: "locked" };
+		};
+		await removeEphemeralTree(git, "/repo", "feat", "/repo/.pi/worktrees/feat", (p) => { rmdirs.push(p); });
+		expect(rmdirs).toEqual([]);
 	});
 });
 
