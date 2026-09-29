@@ -1018,6 +1018,60 @@ Decision (user, minimal-extension rule): no `worktree create/ps/rm/gc` commands,
 - KEPT: slug validation + flatten + branch naming, `defaultWorktreePaths`, file/memory registry stores, claim/create/removeEphemeral/settle, `hasWorktreeChanges` + merge note, `findCanonicalGitRoot`, `runGit`, `runningHoldersIn`, recreate hook.
 - Commits carrying the removed code (history, do not re-apply without re-scoping): `db29ff9` (U2), `439506d` (U3 ps rows), `4e832f6` (U5 registry), `616a863` (U4 rescue), `25e5629` (U7 GC+sandbox), `0b839c8` (U6 holder — the primitive + wiring STAYS, only the dead-subagent-stub context is gone), `fe4321a`–`1ce82ef` (U3 inspector wiring — Details line stays).
 
+## N1 named create-or-resume — SHIPPED 2026-09-29 (uncommitted at write time)
+
+`worktree:<name>` dispatches ride the stashed-shape lifecycle with the
+STABLE slug (no `pi-agent-<id>` rename): claim adopts the existing row
+(resume) instead of denying; create refreshes BASE over a live tree;
+settle upserts under the name; holder block keys on the claimed dir
+(plan-time dir is `""` — unknown until claimed); named KEEPS the block
+(ephemeral skips — pending claim is its control). Terminal rule unchanged
+(clean → remove by record + drop row; dirty → keep + merge note), so
+persistence = dirty trees survive across sessions. `restart -i` re-adds
+named trees by basename convention (same hook as ephemeral). Plan-time
+`resolveWorktreeSelector` tolerates a missing named dir when lifecycle
+runners are present (the tree is created at dispatch, like ephemeral).
+Probed via direct `dispatchTask` harness (extension host loads stale code
+until reload, so live `bg_task` probes can't test uncommitted changes):
+create (`smoke-named-n1` added + settled under stable slug) + resume
+(second dispatch adopted the row, `existed:true`, no re-add) — both PASS.
+
+## Location rule: `.pi/worktrees` only (DECIDED 2026-09-29, user)
+
+Both ephemeral and named trees hardcode `<root>/.pi/worktrees/<slug>`.
+
+1. One ignored root — `.pi/` already holds blobs, prompts, registry, trees.
+2. Every root assumption is hardcoded (`repoRootFor` splits on
+   `.pi/worktrees`; `defaultWorktreePaths` joins it; recreate gates on the
+   basename) — a configurable root threads a param through all three +
+   tests for a preference nobody expressed.
+3. Sandbox points inward — the nono gate checks the repo root; sibling/`~`
+   dirs escape it and need their own allowlisting.
+4. CC does the same (`.claude/worktrees/` fixed; custom placement only via
+   the `WorktreeCreate` hook hatch = leaving the managed path). Our hatch:
+   `worktree:/absolute/path` runs anywhere, zero management.
+
+Config stance (user): location preference, if one ever appears, belongs in
+env (`BG_TASKS_*`, the existing pattern — GROUP/PARALLEL/STALL_* all read
+env at import), NEVER an LLM-fillable param and NEVER `settings.json`.
+Rationale: `settings.json` is pi-core's file (model/theme/packages —
+user+agent shared surface); bg-tasks owns no key there today and adding
+one couples the extension to core's config schema, reload semantics, and
+per-project override story for a single path string. Env is process-scoped
+(no cross-session bleed), zero-parse (no JSON read/validate/watch),
+consistent with all 9 existing knobs, and trivially documented in the
+header comment. Bar for ANY new knob (env or otherwise): a real user asks
++ the default is wrong for them + no escape hatch covers it. The worktree
+root clears none of the three — hardcoded until then.
+
+OPEN RESEARCH (not decided): extension config surface. Env works for the
+9 scalar knobs today, but unanswered: where should non-scalar config live
+(paths, allowlists, per-project overrides)? Is `settings.json` (core-owned
+schema — coupling cost?) vs a dedicated `~/.pi/agent/bg-tasks.json` vs env
+(always stringly, no structure) the right home? How do per-project overrides
+compose, and who reloads what on change? Parked until the first knob that
+doesn't fit env forces the question — do not design it speculatively.
+
 ## Decided: `bg_task action=status` log tail — Option A (logLines param) — RESEARCHED 2026-09-27, NOT SHIPPED
 
 - **Decision: APPROVE Option A, DEFER Option B.** Default `15` unchanged, `logLines="all"|n` bounded `~50KB` via existing cap. B (`status` state-only + `logs` + `fullOutputPath`) stays deferred — cleaner but breaking; re-enter as additive if A proves insufficient.

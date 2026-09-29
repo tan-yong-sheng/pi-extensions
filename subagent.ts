@@ -31,12 +31,12 @@ import { getPueueBin, runPueue, parseJson, LOG_LINES } from "./pueue-process.ts"
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 import { filePendingStore } from "./delivery.ts";
 import type { CompletionMode } from "./task-label.ts";
-import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, worktreeKindFor, type DispatchRunners } from "./task-dispatch.ts";
 import { collectChainInput } from "./chain-inputs.ts";
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
 import { runningHoldersIn, scopedTasks } from "./task-state.ts";
-import { claimEphemeralDir, createEphemeralTree, defaultWorktreePaths, fileWorktreeRegistry, findCanonicalGitRoot, removeEphemeralTree, runGit, settleEphemeralRecord } from "./worktree.ts";
+import { claimEphemeralDir, claimNamedDir, createEphemeralTree, defaultWorktreePaths, fileWorktreeRegistry, findCanonicalGitRoot, removeEphemeralTree, runGit, settleEphemeralRecord, settleNamedRecord } from "./worktree.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
@@ -831,14 +831,24 @@ export async function runSingleAgentBackground(
 		// shape as the bg_task path, anchored at this dispatch's workDir.
 		// No index.ts edge (C3 cycle ban holds — worktree.ts + task-state
 		// statics only).
-		claimEphemeral: async (pendingSlug) => {
+		claimEphemeral: async (claimSlug) => {
 			const root = findCanonicalGitRoot(workDir);
 			if (root === null) return { claimed: false as const };
+			const kind = worktreeKindFor(options?.worktree);
+			if (kind?.kind === "named") {
+				return claimNamedDir(
+					fileWorktreeRegistry(bgTasksTmpDir()),
+					defaultWorktreePaths(path),
+					root,
+					kind.slug,
+					(dir) => fs.mkdirSync(dir, { recursive: true }),
+				);
+			}
 			return claimEphemeralDir(
 				fileWorktreeRegistry(bgTasksTmpDir()),
 				defaultWorktreePaths(path),
 				root,
-				pendingSlug,
+				claimSlug,
 				(dir) => fs.mkdirSync(dir, { recursive: true }),
 			);
 		},
@@ -852,8 +862,13 @@ export async function runSingleAgentBackground(
 			if (root === null) return;
 			await removeEphemeralTree(runGit, root, slug, treePath, (dir) => fs.rmSync(dir, { recursive: true, force: true }));
 		},
-		settleEphemeral: (pendingSlug, kept) => {
-			settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), pendingSlug, kept);
+		settleEphemeral: (settleSlug, kept, rollbackPath) => {
+			const kind = worktreeKindFor(options?.worktree);
+			if (kind?.kind === "named") {
+				settleNamedRecord(fileWorktreeRegistry(bgTasksTmpDir()), kind.slug, kept, rollbackPath);
+				return;
+			}
+			settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), settleSlug, kept);
 		},
 		syncPolicy: () => {},
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),

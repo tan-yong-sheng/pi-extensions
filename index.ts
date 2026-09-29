@@ -83,9 +83,10 @@ import {
 	parseCompletionMode,
 	type CompletionMode,
 } from "./task-label.ts";
-import { dispatchTask } from "./task-dispatch.ts";
+import { dispatchTask, worktreeKindFor } from "./task-dispatch.ts";
 import {
 	claimEphemeralDir,
+	claimNamedDir,
 	createEphemeralTree,
 	defaultWorktreePaths,
 	fileWorktreeRegistry,
@@ -96,7 +97,9 @@ import {
 	rescueMergeNote,
 	runGit,
 	settleEphemeralRecord,
+	settleNamedRecord,
 	type WorktreeRecord,
+	validateWorktreeSlug,
 	worktreeBranchName,
 } from "./worktree.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
@@ -549,36 +552,36 @@ function repoRootFor(worktreePath: string): string {
 	return worktreePath;
 }
 
-/** U7b: recreate hook for `pueue restart -i` on removed ephemeral trees.
- * PROBE pueue:165 VERDICT (2026-09-29): terminal rescue drops the registry
- * row by path, so by restart time NO row exists to look up — the hook
- * skipped and the daemon re-ran into the deleted cwd (failedtospawn).
- * Fix: derive path+branch from the task's OWN daemon path (the command's
- * `--working-directory`, immutable across `restart -i`) instead of the
- * registry. Basename rules: `ephemeral-pending-*` → same slug back
- * (branch `worktree-<slug>`); `pi-agent-<id>`-settled dirs were removed
- * under the pending name (dirs never move) — but without a row the
- * pending slug is unrecoverable, so refuse loud (never unisolated).
- * Registry rows, when present (kept-dirty trees, pre-terminal restarts),
- * are refreshed with the new BASE; otherwise a fresh row is claimed.
- * Registry + git only — never touches pueue state, so both restart paths
- * can share it. */
+/** Recreate hook for `pueue restart -i` on removed trees (U7b ephemeral,
+ * N1 named). PROBE pueue:165 VERDICT (2026-09-29): terminal rescue drops
+ * the registry row by path, so at restart time NO row exists — derive
+ * path+branch from the task's OWN daemon path (the command's
+ * `--working-directory`, immutable across `restart -i`) instead.
+ * Basename under .pi/worktrees/ IS the slug: `ephemeral-pending-*`
+ * re-adds the pending slug, named re-adds its stable slug (branch
+ * `worktree-<slug>` either way). `pi-agent-<id>`-settled dirs were
+ * removed under the pending name (dirs never move) — unrecoverable
+ * without a row, so refuse loud (never unisolated). Registry rows, when
+ * present (kept-dirty trees, pre-terminal restarts), refresh with the new
+ * BASE; otherwise a fresh row is claimed. Registry + git only — never
+ * touches pueue state, so both restart paths share it. */
 async function recreateWorktreeForRestart(task: PueueTask): Promise<{ recreated: true } | { recreated: false; error?: string }> {
 	const taskPath = typeof task.path === "string" ? task.path : undefined;
 	if (!taskPath) return { recreated: false };
-	// Only ephemeral dirs are this hook's business: anything else (named
-	// trees, absolute-path tasks, session cwd) → skip, daemon owns it.
+	// N1: named trees re-add by the same rule — basename under
+	// .pi/worktrees/ IS the slug (stable, never renamed), branch
+	// worktree-<slug>. Anything else (absolute-path tasks, session cwd)
+	// → skip, daemon owns it.
 	const { default: nodePath } = await import("node:path");
 	const dirName = nodePath.basename(taskPath);
-	const isPendingDir = dirName.startsWith("ephemeral-pending-");
 	const parentDir = nodePath.dirname(taskPath);
 	const grandParentDir = nodePath.basename(nodePath.dirname(parentDir));
 	const underWorktreesDir = nodePath.basename(parentDir) === "worktrees" && grandParentDir === ".pi";
 	if (!underWorktreesDir) return { recreated: false };
-	if (!isPendingDir) {
-		return { recreated: false, error: `settled ephemeral dir removed with no registry row to recover its pending branch: ${taskPath} (re-dispatch instead of restart)` };
-	}
 	const slug = dirName;
+	if (validateWorktreeSlug(slug) !== undefined && !slug.startsWith("ephemeral-pending-")) {
+		return { recreated: false, error: `removed dir has no recoverable worktree slug: ${taskPath} (re-dispatch instead of restart)` };
+	}
 	const repoRoot = repoRootFor(taskPath);
 	// Re-add the SAME path+branch. createEphemeralTree prunes stale
 	// metadata when the dir is gone (U2 rule) and refuses loud on branch
@@ -1269,20 +1272,32 @@ async function handleAction(
 			// cache clears on every dispatch. syncBackgroundPolicy reads
 			// status + original_command itself — give it the full task.
 			syncPolicy: (tasks) => syncBackgroundPolicy(tasks as PueueTask[]),
-			claimEphemeral: async (pendingSlug, _path, _branch) => {
-				// U4b prod wiring (stashed-shape): placeholder row +
-				// mkdir INSIDE the group lock (fast, no git). Anchored
-				// at the canonical root so trees never nest under a
-				// worktree. Returns the claimed dir for the Stashed add.
+			claimEphemeral: async (claimSlug, _path, _branch) => {
+				// Stashed-shape claim (ephemeral + N1 named): placeholder
+				// row + mkdir INSIDE the group lock (fast, no git).
+				// Anchored at the canonical root so trees never nest under
+				// a worktree. Named slugs adopt the existing row (resume);
+				// ephemeral pending slugs deny duplicates. Returns the
+				// claimed dir for the Stashed add.
 				const root = findCanonicalGitRoot(workingDirectory);
 				if (root === null) return { claimed: false as const };
 				const { mkdirSync } = await import("node:fs");
 				const { default: nodePath } = await import("node:path");
+				const kind = worktreeKindFor(worktree);
+				if (kind?.kind === "named") {
+					return claimNamedDir(
+						fileWorktreeRegistry(bgTasksTmpDir()),
+						defaultWorktreePaths(nodePath),
+						root,
+						kind.slug,
+						(path) => mkdirSync(path, { recursive: true }),
+					);
+				}
 				return claimEphemeralDir(
 					fileWorktreeRegistry(bgTasksTmpDir()),
 					defaultWorktreePaths(nodePath),
 					root,
-					pendingSlug,
+					claimSlug,
 					(path) => mkdirSync(path, { recursive: true }),
 				);
 			},
@@ -1301,10 +1316,16 @@ async function handleAction(
 				const { rmSync } = await import("node:fs");
 				await removeEphemeralTree(runGit, root, slug, treePath, (path) => rmSync(path, { recursive: true, force: true }));
 			},
-			settleEphemeral: (pendingSlug, kept) => {
-				// Post-start: rename placeholder → pi-agent-<id> with
-				// the taskId stamp. Undefined drops the row (rollback).
-				settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), pendingSlug, kept);
+			settleEphemeral: (settleSlug, kept, rollbackPath) => {
+				// Post-start: ephemeral renames placeholder → pi-agent-<id>
+				// with the taskId stamp; N1 named upserts under its stable
+				// slug. Undefined drops the row by explicit path (rollback).
+				const kind = worktreeKindFor(worktree);
+				if (kind?.kind === "named") {
+					settleNamedRecord(fileWorktreeRegistry(bgTasksTmpDir()), kind.slug, kept, rollbackPath);
+					return;
+				}
+				settleEphemeralRecord(fileWorktreeRegistry(bgTasksTmpDir()), settleSlug, kept);
 			},
 			findHolderConflict: ({ directory, afterList }, live) => {
 				// U6 (Phase 2c, R6): dep-aware holder check over the

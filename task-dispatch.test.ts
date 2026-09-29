@@ -280,7 +280,7 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 	};
 	test("ephemeral plan without hooks fails loud at plan time", () => {
 		const plan = planDispatch({ ...label, worktree: "ephemeral" }, { command: "echo hi", groupName: "g", workingDirectory: "/sess" });
-		expect(plan.worktreeError).toContain("not yet implemented");
+		expect(plan.worktreeError).toContain("needs the worktree lifecycle");
 	});
 	test("claim → create → settle happy path returns the ephemeral claim", async () => {
 		const { r, claimed, settled } = withHooks();
@@ -466,6 +466,79 @@ describe("holder block (U6 R6)", () => {
 		});
 		expect(outcome.ok).toBe(true);
 		expect(checked).toBe(false);
+	});
+});
+
+describe("named create-or-resume (N1 dispatch)", () => {
+	// Named dispatches ride the stashed-shape runners with the stable
+	// slug: claim adopts (resume), holder blocks concurrent entry, the
+	// tree dir (not plan.worktreeDir — unknown until claimed) is the
+	// block key, settle keeps the stable slug.
+	const namedHooks = (over: Record<string, unknown> = {}) => {
+		const claimed: string[] = [];
+		const settled: Array<{ slug: string; kept: unknown }> = [];
+		const holderDirs: string[] = [];
+		const base = runners({
+			claimEphemeral: async (slug: string) => { claimed.push(slug); return { claimed: true as const, path: `/wt/${slug}` }; },
+			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
+			removeEphemeral: async () => {},
+			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
+			findHolderConflict: ({ directory, afterList }: { directory: string; afterList: number[] }, live: unknown[]) => {
+				holderDirs.push(directory);
+				const holders = runningHoldersIn(live as PueueTask[], directory);
+				const blocker = holders.find((t) => !afterList.includes(t.id));
+				return blocker ? { taskId: blocker.id } : undefined;
+			},
+			...over,
+		});
+		return { base, claimed, settled, holderDirs };
+	};
+	test("named happy path settles under the stable slug", async () => {
+		const { base, claimed, settled } = namedHooks();
+		// Named plan-time resolution probes the session cwd (must be a
+		// real git dir) — claim/create/settle stay stubbed.
+		const outcome = await dispatchTask("echo hi", SID, ["g"], process.cwd(), base, { ...label, worktree: "feat" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.ephemeral?.slug).toBe("feat");
+		expect(outcome.ephemeral?.path).toBe("/wt/feat");
+		expect(outcome.ephemeral?.branch).toBe("worktree-feat");
+		expect(claimed).toEqual(["feat"]);
+		expect(settled.length).toBe(1);
+	});
+	test("named holder check keys on the claimed dir (not plan dir)", async () => {
+		const { base, holderDirs } = namedHooks();
+		const outcome = await dispatchTask("echo hi", SID, ["g"], process.cwd(), base, { ...label, worktree: "feat" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(outcome.ok).toBe(true);
+		// Plan-time dir is "" for named (tree unknown until claimed);
+		// the block must see the real claimed dir instead.
+		expect(holderDirs).toEqual(["/wt/feat"]);
+	});
+	test("second concurrent named holder refused; after-gated passes", async () => {
+		const running: PueueTask[] = [{ id: 41, path: "/wt/feat", status: { Running: {} } }];
+		const { base } = namedHooks({ listSessionTasks: async () => running });
+		const blocked = await dispatchTask("echo b", SID, ["g"], process.cwd(), base, { ...label, worktree: "feat" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(blocked.ok).toBe(false);
+		if (blocked.ok) return;
+		expect(blocked.duplicateReason).toContain("pueue:41");
+		const chained = await dispatchTask("echo c", SID, ["g"], process.cwd(), base, { ...label, worktree: "feat", after: "pueue:41" }, {
+			duplicateReason: () => "dup",
+		});
+		expect(chained.ok).toBe(true);
+	});
+	test("worktreeKindFor classifies ephemeral / named / other", async () => {
+		const { worktreeKindFor } = await import("./task-dispatch.ts");
+		expect(worktreeKindFor("ephemeral")).toMatchObject({ kind: "ephemeral" });
+		expect(worktreeKindFor("feat")).toMatchObject({ kind: "named", slug: "feat" });
+		expect(worktreeKindFor("team:x")).toBeUndefined();
+		expect(worktreeKindFor("/abs/path")).toBeUndefined();
+		expect(worktreeKindFor(undefined)).toBeUndefined();
 	});
 });
 

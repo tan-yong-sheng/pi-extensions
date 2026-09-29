@@ -230,6 +230,71 @@ export function memoryWorktreeRegistry(seed: WorktreeRecord[] = []): WorktreeReg
 // them (reload survival comes from the file store itself; `/new` kills
 // tasks via stopSessionTasks, not via the registry). History in git.
 
+/** Named create-or-resume (N1, 2026-09-29): the stable-name twin of the
+ * ephemeral claim. Same contract — fast registry + mkdir INSIDE the group
+ * lock, no git — but idempotent on the NAME: an existing row for the same
+ * path resumes (`{ resumed: true }`, no mkdir failure possible on an
+ * existing dir with recursive:true) instead of denying like the ephemeral
+ * claim does. The caller then runs the normal stashed-shape create, which
+ * is itself resume-tolerant (re-add over a live tree is a git no-op that
+ * refreshes BASE). `flat` is the already-flattened `user/feat` → `user+feat`
+ * slug; branch is always `worktree-<flat>`. Never throws — false means
+ * fail loud upstream, never run unisolated. */
+export async function claimNamedDir(
+	store: WorktreeRegistryStore,
+	paths: WorktreePaths,
+	repoRoot: string,
+	slug: string,
+	mkdir: (path: string) => void,
+	nowMs: number = Date.now(),
+): Promise<{ claimed: true; path: string; resumed: boolean } | { claimed: false }> {
+	const flat = flattenWorktreeSlug(slug);
+	const path = paths.worktreePathFor(repoRoot, slug);
+	try {
+		const records = store.load();
+		const existing = records.find((r) => r.path === path);
+		if (existing !== undefined) return { claimed: true, path, resumed: true };
+		records.push({ slug: flat, path, branch: worktreeBranchName(slug), owner: "task", createdMs: nowMs });
+		store.save(records);
+	} catch {
+		return { claimed: false };
+	}
+	try {
+		mkdir(path);
+	} catch {
+		try {
+			store.save(store.load().filter((r) => r.path !== path));
+		} catch {}
+		return { claimed: false };
+	}
+	return { claimed: true, path, resumed: false };
+}
+
+/** Settle a named record under its STABLE name (N1). Unlike
+ * `settleEphemeralRecord` (renames the placeholder to `pi-agent-<id>`),
+ * the named slug IS the identity — settle upserts `{ slug: flat, taskId,
+ * baseSha }` on the claimed path and drops no placeholder (claim and
+ * settle share the path key). Rollback drops by explicit path (undefined
+ * kept carries no path to key on — callers pass the claimed dir).
+ * Registry only. */
+export function settleNamedRecord(
+	store: WorktreeRegistryStore,
+	slug: string,
+	kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined,
+	rollbackPath?: string,
+	nowMs: number = Date.now(),
+): void {
+	try {
+		const flat = flattenWorktreeSlug(slug);
+		const dropPath = kept?.path ?? rollbackPath;
+		const rest = dropPath === undefined ? store.load() : store.load().filter((r) => r.path !== dropPath);
+		if (kept !== undefined) {
+			rest.push({ slug: flat, path: kept.path, branch: kept.branch, owner: "task", taskId: kept.taskId, baseSha: kept.baseSha, createdMs: nowMs });
+		}
+		store.save(rest);
+	} catch {}
+}
+
 /** U4b prod wiring (stashed-shape): the four lifecycle primitives
  * behind the DispatchRunners hooks. All git ops go through the injected
  * GitRunner (tests stub; prod wires runGit).
@@ -240,7 +305,9 @@ export function memoryWorktreeRegistry(seed: WorktreeRecord[] = []): WorktreeReg
  *   version control — create fills it after the Stashed add.
  * - `createEphemeralTree` (OUTSIDE the lock, task Stashed): the U2 add
  *   primitive against the claimed dir + branch, then captures BASE via
- *   rev-parse in the new tree for the U4 rescue predicate.
+ *   rev-parse in the new tree for the U4 rescue predicate. Resume-tolerant
+ *   (N1): a live tree at the path refreshes BASE instead of failing —
+ *   named resume rides this, so no second create path exists.
  * - `removeEphemeralTree` (rollback): force-remove when the dir is a
  *   registered tree, then remove the claimed dir (covers the
  *   mkdir-but-never-added window), then best-effort branch delete.
@@ -282,7 +349,25 @@ export async function createEphemeralTree(
 	slug: string,
 	treePath: string,
 	signal?: AbortSignal,
-): Promise<{ ok: true; baseSha?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; baseSha?: string; existed?: boolean } | { ok: false; error: string }> {
+	// Resume-tolerant (N1): a live tree at the path (named resume, or a
+	// kept-dirty tree re-entered) refreshes BASE instead of failing —
+	// `git worktree add` on an existing path errors, so probe `list` first.
+	// Branch-collision on a MISSING dir still fails closed `-b` (never `-B`).
+	try {
+		const listed = await git(["worktree", "list", "--porcelain"], repoRoot, signal);
+		if (listed.code === 0) {
+			const want = `worktree ${treePath}`;
+			const live = listed.stdout.split("\n").some((line) => line === want);
+			if (live) {
+				const base = await git(["rev-parse", "HEAD"], treePath, signal);
+				if (base.code !== 0 || !base.stdout.trim()) return { ok: true, baseSha: undefined, existed: true };
+				return { ok: true, baseSha: base.stdout.trim(), existed: true };
+			}
+		}
+	} catch {
+		// List probe is best-effort; the add below is the real gate.
+	}
 	// U7b: recreate-tolerant — when the dir is gone but stale metadata
 	// lingers (U2 crash-residue rule), a plain `add` fails without a
 	// prune first. Only then: normal fail-closed `-b` add (a colliding

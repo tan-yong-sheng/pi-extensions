@@ -216,6 +216,62 @@ describe("canonical root (ephemeral wiring)", () => {
 	});
 });
 
+describe("named create-or-resume (N1)", () => {
+	const paths = {
+		worktreesDir: (root: string) => `${root}/.pi/worktrees`,
+		worktreePathFor: (root: string, slug: string) => `${root}/.pi/worktrees/${slug.replaceAll("/", "+")}`,
+	};
+	test("claim adopts existing row (resume) instead of denying", async () => {
+		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 41, baseSha: "old", createdMs: 1,
+		}]);
+		const out = await claimNamedDir(store, paths, "/r", "feat", () => { throw new Error("mkdir must not run on resume"); });
+		expect(out).toEqual({ claimed: true, path: "/r/.pi/worktrees/feat", resumed: true });
+	});
+	test("claim fresh name reserves row + flattens nested slug", async () => {
+		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		const mkdirs: string[] = [];
+		const out = await claimNamedDir(store, paths, "/r", "user/feat", (p) => { mkdirs.push(p); });
+		expect(out).toEqual({ claimed: true, path: "/r/.pi/worktrees/user+feat", resumed: false });
+		expect(mkdirs).toEqual(["/r/.pi/worktrees/user+feat"]);
+		expect(store.load()[0]).toMatchObject({ slug: "user+feat", branch: "worktree-user+feat" });
+	});
+	test("create over live tree refreshes BASE (no add)", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /r/.pi/worktrees/feat\nHEAD abc\n", stderr: "" };
+			if (args[0] === "rev-parse") return { code: 0, stdout: "newbase\n", stderr: "" };
+			throw new Error(`unstubbed: ${args.join(" ")}`);
+		};
+		const out = await createEphemeralTree(git, "/r", "feat", "/r/.pi/worktrees/feat");
+		expect(out).toEqual({ ok: true, baseSha: "newbase", existed: true });
+		expect(calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain", "rev-parse HEAD"]);
+	});
+	test("settle upserts under the stable slug (no pi-agent rename)", async () => {
+		const { settleNamedRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 41, baseSha: "old", createdMs: 1,
+		}]);
+		settleNamedRecord(store, "feat", { path: "/r/.pi/worktrees/feat", branch: "worktree-feat", taskId: 42, baseSha: "new" });
+		expect(store.load()).toEqual([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 42, baseSha: "new", createdMs: expect.any(Number),
+		}]);
+		const store2 = memoryWorktreeRegistry([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 42, baseSha: "new", createdMs: 1,
+		}]);
+		settleNamedRecord(store2, "feat", undefined, "/r/.pi/worktrees/feat");
+		expect(store2.load()).toEqual([]);
+	});
+});
+
 describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
 	const paths = {
 		worktreesDir: (root: string) => `${root}/.pi/worktrees`,
@@ -246,13 +302,15 @@ describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
 			if (args[0] === "rev-parse") return { code: 0, stdout: "abc123\n", stderr: "" };
 			return { code: 0, stdout: "", stderr: "" };
 		};
-		// U7b: dir-gone (/r/... never exists on this machine) prunes
-		// stale metadata before the add — same -b gate, one extra call.
+		// N1: live-tree probe runs first (empty list → absent); then
+		// dir-gone (/r/... never exists) prunes stale metadata before the
+		// add — same -b gate, two extra calls.
 		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
 		expect(out).toEqual({ ok: true, baseSha: "abc123" });
-		expect(calls[0]).toEqual(["worktree", "prune"]);
-		expect(calls[1]).toEqual(["worktree", "add", "-b", "worktree-ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x", "HEAD"]);
-		expect(calls[2]).toEqual(["rev-parse", "HEAD"]);
+		expect(calls[0]).toEqual(["worktree", "list", "--porcelain"]);
+		expect(calls[1]).toEqual(["worktree", "prune"]);
+		expect(calls[2]).toEqual(["worktree", "add", "-b", "worktree-ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x", "HEAD"]);
+		expect(calls[3]).toEqual(["rev-parse", "HEAD"]);
 	});
 	test("create add failure is loud", async () => {
 		const { createEphemeralTree } = await import("./worktree.ts");
