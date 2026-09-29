@@ -11,7 +11,7 @@
 // spikes validated.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
@@ -542,6 +542,7 @@ export function findCanonicalGitRoot(
   fs: {
     existsSync: (p: string) => boolean;
     dirname: (p: string) => string;
+    isGitDir?: (p: string) => boolean;
   } = defaultPathFs(),
 ): string | null {
   // OCR review (high, true positive): the old walk `break`ed at the first
@@ -549,20 +550,48 @@ export function findCanonicalGitRoot(
   // null. Climb until a `.git` entry is found — the OUTERMOST such dir is
   // the canonical root (worktrees carry a `.git` FILE pointer, so the walk
   // passes through them to the toplevel). fs errors fail closed (null).
+  // R2 follow-up (2026-09-29, live-probe pueue:184/186): only a `.git`
+  // DIRECTORY counts as a hit (a stale `~/.git` FILE — worktree metadata
+  // residue, not a repo — must never count; git itself rejects it). Gaps
+  // are skipped (the normal subdir case). The outermost hit wins, EXCEPT
+  // the walk never ascends past the user's home dir into `/`: `$HOME` is
+  // never a sane worktree anchor (a `~/.git` dir there is dotfiles-scope
+  // at best, and climbing into `/` risks adopting `/` itself). Nested
+  // repos below home still anchor at the enclosing root (CC lesson).
+  const isGitDir = fs.isGitDir ?? ((p: string) => {
+    try {
+      return statSync(`${p}/.git`).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  // Never ascend past home: $HOME itself is not a worktree anchor even
+  // with a `.git` dir (dotfiles scope), and `/` must never be adopted.
   let cursor: string | null = startDir;
   let root: string | null = null;
+  const home = homeDir();
   while (cursor !== null) {
-    let hasGit = false;
+    if (cursor === "/" || (home !== null && cursor === home)) break;
+    let hasGitDir = false;
     try {
-      hasGit = fs.existsSync(`${cursor}/.git`);
+      hasGitDir = isGitDir(cursor);
     } catch {
       return null;
     }
-    if (hasGit) root = cursor;
+    if (hasGitDir) root = cursor;
     const parent = fs.dirname(cursor);
     cursor = parent === cursor ? null : parent;
   }
   return root;
+}
+
+function homeDir(): string | null {
+	try {
+		const home = process.env.HOME ?? process.env.USERPROFILE;
+		return typeof home === "string" && home.length > 0 ? home : null;
+	} catch {
+		return null;
+	}
 }
 
 function defaultPathFs(): {

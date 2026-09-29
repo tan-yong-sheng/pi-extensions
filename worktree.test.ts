@@ -228,30 +228,56 @@ describe("rescue predicate (U4 R3+R5)", () => {
 // removed as unwired (no trigger, no caller). Rescue-at-terminal is the only
 // reaper; nono stays a manual operator check. History in git (25e5629).
 
+// fs stub helper: .git DIRS (not files) count while climbing. Worktree
+// `.git` pointers live UNDER the root; stale residue files above it stop
+// the walk (live-probe pueue:184/186: stale `~/.git` file overshoot).
+const rootFs = (gitDirs: string[]) => ({
+	existsSync: (p: string) => gitDirs.some((d) => p === `${d}/.git` || p === d),
+	dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+	isGitDir: (p: string) => gitDirs.includes(p),
+});
+
 describe("canonical root (ephemeral wiring)", () => {
 	test("walks to toplevel from inside a worktree", async () => {
 		const { findCanonicalGitRoot } = await import("./worktree.ts");
-		// /r/.pi/worktrees/x/.git is a FILE (pointer); /r/.git is a dir.
-		// The walk treats any .git entry as repo membership (matches the
-		// U1 probe), so from inside a tree it climbs to the toplevel.
-		const fs = {
-			existsSync: (p: string) => p === "/r/.git" || p === "/r/.pi/worktrees/x/.git" || p === "/r/.pi/.git" || p === "/r/.pi/worktrees/.git",
-			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
-		};
-		expect(findCanonicalGitRoot("/r/.pi/worktrees/x", fs)).toBe("/r");
+		// /r/.git is a dir (root); the worktree's own `.git` FILE pointer
+		// is not on the climb path above it — only dirs count.
+		expect(findCanonicalGitRoot("/r/.pi/worktrees/x", rootFs(["/r"])) ).toBe("/r");
 	});
 	test("null outside any repo", async () => {
 		const { findCanonicalGitRoot } = await import("./worktree.ts");
-		const fs = { existsSync: () => false, dirname: (p: string) => p };
+		const fs = { existsSync: () => false, dirname: (p: string) => p, isGitDir: () => false };
 		expect(findCanonicalGitRoot("/tmp", fs)).toBeNull();
 	});
-	test("OCR high: climbs from a plain repo subdirectory (no .git there)", async () => {
+	test("climbs from a plain repo subdirectory (no .git there)", async () => {
 		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		expect(findCanonicalGitRoot("/r/src/deep", rootFs(["/r"]))).toBe("/r");
+	});
+	test("R2 follow-up: walk never ascends past $HOME (dotfiles scope is not an anchor)", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		// Even with a `.git` DIR at $HOME, the walk stops before it:
+		// home is never a worktree anchor, and `/` is never adopted.
 		const fs = {
-			existsSync: (p: string) => p === "/r/.git",
+			existsSync: () => true,
 			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isGitDir: (p: string) => p === process.env.HOME || p === "/home/u/vp",
 		};
-		expect(findCanonicalGitRoot("/r/src/deep", fs)).toBe("/r");
+		expect(findCanonicalGitRoot("/home/u/vp/src", fs)).toBe("/home/u/vp");
+		expect(findCanonicalGitRoot("/home/u/other", fs)).toBeNull();
+	});
+	test("R2 follow-up legacy: stale ~/.git FILE above a repo is ignored (no overshoot to $HOME)", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		// Mirrors live-probe pueue:184/186: repo at /home/u/vp (.git DIR),
+		// stale 0-byte FILE at /home/u/.git (worktree residue). Dirs-only
+		// hits pass the file by: root is the repo, never the file's dir.
+		// (Regression: the old existsSync walk treated the file as a hit
+		// and overshot to $HOME.)
+		const fs = {
+			existsSync: (p: string) => p === "/home/u/vp/.git" || p === "/home/u/.git",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isGitDir: (p: string) => p === "/home/u/vp",
+		};
+		expect(findCanonicalGitRoot("/home/u/vp/src", fs)).toBe("/home/u/vp");
 	});
 });
 
