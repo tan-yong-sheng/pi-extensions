@@ -106,7 +106,11 @@ function canonicalPath(path: string): string {
  * with the caller (after-gated successors of the holder pass). Queued /
  * stashed / paused tasks never block (grill Q7): the block fires on
  * actual concurrency, the proved hazard. Canonicalized both sides so a
- * symlinked cwd and a realpath'd daemon path still join. */
+ * symlinked cwd and a realpath'd daemon path still join.
+ *
+ * Accepts the DispatchListedTask structural subset (id/status/path) so
+ * both dispatch paths + tests call it without casts — the runner input
+ * type (task-dispatch.ts) is assignable to PueueTask as-is. */
 /** Canonical daemon `status` shape for tests and fixtures:
  * `{ Running: {} }`, `{ Queued: {} }`, `{ Done: { result: ... } }`.
  * `taskState` reads the FIRST entry key lowercased — flat

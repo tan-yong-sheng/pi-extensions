@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatchTask, planDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
-import { runningHoldersIn } from "./task-state.ts";
+import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
 
@@ -420,11 +420,11 @@ describe("holder block (U6 R6)", () => {
 	// a git repo. The checkout itself satisfies all three.
 	const WT = process.cwd();
 	test("second concurrent holder refused, sequential after: successor passes", async () => {
-		const running = [{ id: 41, path: WT, status: { Running: {} } }];
+		const running: PueueTask[] = [{ id: 41, path: WT, status: { Running: {} } }];
 		const r = runners({
 			listSessionTasks: async () => running,
 			findHolderConflict: ({ directory, afterList }, liveTasks) => {
-				const holders = runningHoldersIn(liveTasks as never[], directory);
+				const holders = runningHoldersIn(liveTasks as PueueTask[], directory);
 				const blocker = holders.find((t) => !afterList.includes(t.id));
 				return blocker ? { taskId: blocker.id } : undefined;
 			},
@@ -441,11 +441,11 @@ describe("holder block (U6 R6)", () => {
 		expect(chained.ok).toBe(true);
 	});
 	test("queued holder does not block (grill Q7)", async () => {
-		const queued = [{ id: 41, path: WT, status: { Queued: {} } }];
+		const queued: PueueTask[] = [{ id: 41, path: WT, status: { Queued: {} } }];
 		const r = runners({
 			listSessionTasks: async () => queued,
 			findHolderConflict: (_input, liveTasks) => {
-				const holders = runningHoldersIn(liveTasks as never[], WT);
+				const holders = runningHoldersIn(liveTasks as PueueTask[], WT);
 				return holders.length > 0 ? { taskId: holders[0]!.id } : undefined;
 			},
 		});
