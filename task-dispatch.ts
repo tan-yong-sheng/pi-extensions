@@ -507,7 +507,12 @@ export async function dispatchTask(
 	};
 	const rollbackEphemeral = async () => {
 		if (!managed || claimSlug === undefined) return;
-		if (pendingEphemeral !== undefined && !pendingEphemeral.resumed && runners.removeEphemeral) {
+		// Resumed rows predate us — leave the row AND the tree (the
+		// adopted registration must survive our failure; the next
+		// dispatch re-adopts it instead of hitting occupied-but-
+		// unregistered).
+		if (pendingEphemeral?.resumed) return;
+		if (pendingEphemeral !== undefined && runners.removeEphemeral) {
 			await runners.removeEphemeral(claimSlug, pendingEphemeral.path);
 		}
 		runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);

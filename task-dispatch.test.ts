@@ -378,9 +378,9 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		expect(settled.length).toBe(1);
 		expect(settled[0]!.kept).toBeUndefined();
 	});
-	test("OCR high: resumed named rollback keeps the adopted tree", async () => {
+	test("OCR high: resumed named rollback keeps the adopted tree+row", async () => {
 		const removed: string[] = [];
-		const { r } = withHooks({
+		const { r, settled } = withHooks({
 			claimEphemeral: async (slug: string) => ({ claimed: true as const, path: `/wt/${slug}`, resumed: true }),
 			createEphemeral: async () => ({ ok: false as const, error: "boom" }),
 			removeEphemeral: async (_slug: string, path: string) => { removed.push(path); },
@@ -388,8 +388,10 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 		await expect(dispatchTask("echo hi", SID, ["g"], process.cwd(), r, { ...label, worktree: "feat" }, {
 			duplicateReason: () => "dup",
 		})).rejects.toThrow("never run unisolated");
-		// Adopted dir/branch predate us — rollback must not rmdir.
+		// Adopted dir/branch AND adopted row predate us — rollback
+		// touches neither (no rmdir, no settle-drop).
 		expect(removed).toEqual([]);
+		expect(settled).toEqual([]);
 	});
 	test("withWorkingDirectory rewrites the dir, throws when the flag is missing (never unisolated)", async () => {
 		const { withWorkingDirectory } = await import("./task-dispatch.ts");
