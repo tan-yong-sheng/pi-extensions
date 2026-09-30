@@ -1,30 +1,6 @@
 {
-  "generatedAt": "2026-09-30T07:35:16.820Z",
+  "generatedAt": "2026-09-30T18:13:19.196Z",
   "sdkVersion": "0.99.1",
-  "total": 60,
-  "perFile": {
-    "bg-tasks/background-task-inspector.ts": 2,
-    "bg-tasks/index.ts": 4,
-    "bg-tasks/subagent.ts": 3,
-    "bg-tasks/task-dispatch.test.ts": 12,
-    "bg-tasks/task-dispatch.ts": 13,
-    "bg-tasks/worktree-lifecycle.ts": 2,
-    "bg-tasks/worktree.test.ts": 3,
-    "secret-guard/__tests__/fake-key.ts": 1,
-    "secret-guard/__tests__/image-policy.test.ts": 1,
-    "secret-guard/__tests__/input-cert.test.ts": 1,
-    "secret-guard/__tests__/integration.test.ts": 1,
-    "secret-guard/__tests__/notify.test.ts": 1,
-    "secret-guard/__tests__/pathless-sentinel.test.ts": 1,
-    "secret-guard/__tests__/pem.test.ts": 1,
-    "secret-guard/__tests__/policy.test.ts": 1,
-    "secret-guard/__tests__/scanner-env.test.ts": 2,
-    "secret-guard/__tests__/strict.test.ts": 1,
-    "secret-guard/__tests__/tool-output-p2.test.ts": 1,
-    "secret-guard/__tests__/tool-output-races.test.ts": 1,
-    "secret-guard/__tests__/window-precedence.test.ts": 1,
-    "secret-guard/src/adapters/tool-output-guard.ts": 1,
-    "web-browser/backends/agent-browser.ts": 3,
-    "web-browser/runtime/browser-paths.ts": 3
-  }
+  "total": 0,
+  "perFile": {}
 }
