@@ -18,15 +18,6 @@ export type BrowserCommandContext = {
   sessionId?: string;
 };
 
-export type BrowserTarget = {
-  session?: string;
-  workspace?: string;
-  worktree?: string;
-  page?: string;
-  profile?: string;
-  mode?: "headed" | "headless" | "managed";
-};
-
 export type BrowserCapabilities = {
   backend: string;
   tools: Partial<Record<BrowserToolName, "full" | "partial" | "unsupported">>;
@@ -43,8 +34,6 @@ export type BrowserCommandResult = {
   errorCode?: string;
   errorDetails?: Record<string, unknown>;
 };
-
-export type BrowserResult = BrowserCommandResult;
 
 export interface BrowserBackend {
   readonly name: string;

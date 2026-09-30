@@ -219,6 +219,9 @@ export class TaskInspector implements Component {
 		await this.runOp(null, () => this.backend.clean(successfulOnly), () => { this.selected = 0; });
 	}
 
+	// Host-invoked: pi-tui `Component.handleInput?`, called when the overlay has
+	// focus. No in-repo caller by design — deleting this kills keyboard input.
+	// fallow-ignore-next-line unused-class-member
 	handleInput(data: string): void {
 		// Inline clear confirm takes precedence over all other keys.
 		if (this.confirmClear !== null) {
@@ -1139,8 +1142,15 @@ export class TaskInspector implements Component {
 		return lines;
 	}
 
+	// Host-invoked: pi-tui `Component.invalidate()`, called on theme change.
+	// Empty on purpose — this class caches no theme or size state, and Pi's theme
+	// export is a Proxy that re-reads the live palette on every access.
+	// fallow-ignore-next-line unused-class-member
 	invalidate(): void {}
 
+	// Host-invoked: `ctx.ui.custom()` returns `Component & { dispose?(): void }`
+	// and calls this on overlay teardown. It does real work.
+	// fallow-ignore-next-line unused-class-member
 	dispose(): void {
 		this.stopFollow();
 		clearInterval(this.timer);

@@ -34,6 +34,9 @@ import { taskMetadata } from "./task-label.ts";
 import type { PendingEntry } from "./delivery.ts";
 import { boundedText } from "../lib/prompt-cache.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
+// Imported under an alias: the local `const escapeXml` below is the injectable,
+// and this is only its default value.
+import { escapeXml as sharedEscapeXml } from "./xml-escape.ts";
 // L1: per-link char budget for the push path — same 4000 default as the
 // input path's CHAIN_BLOCK_MAX_CHARS (chain-inputs.ts), named here so
 // this module stays cycle-free (chain-inputs imports buildGraph).
@@ -62,15 +65,6 @@ export const CHAIN_GRAPH_BLOCK_MAX_CHARS = 4_000;
 export function graphMaxLines(raw: unknown = process.env.BG_TASKS_LOG_LINES): number {
 	const n = typeof raw === "string" ? Number(raw) : Number(raw);
 	return Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : CHAIN_GRAPH_DEFAULT_MAX_LINES;
-}
-
-function defaultEscapeXml(value: unknown): string {
-	return String(value)
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&apos;");
 }
 
 type LinkView = {
@@ -242,7 +236,7 @@ export function buildGraph(
 	if (depIds.length === 0) return [];
 	const maxTasks = options.maxTasks ?? graphMaxTasks();
 	const maxLines = options.maxLines ?? graphMaxLines();
-	const escapeXml = options.escapeXml ?? defaultEscapeXml;
+	const escapeXml = options.escapeXml ?? sharedEscapeXml;
 
 	// Walk the ancestry (edges only — no rendering) via the shared
 	// traversal so dispatch-time input collection reuses it exactly.

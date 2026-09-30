@@ -12,7 +12,7 @@ import {
   strictStringArrayArg,
   stringArg,
 } from "../core/args.ts";
-import { MAX_IMAGE_BYTES, MAX_OUTPUT_CHARS } from "../core/limits.ts";
+import { MAX_OUTPUT_CHARS } from "../core/limits.ts";
 import { TIMEOUT_MS } from "../runtime/policy.ts";
 import {
   browserStateDirectory,
@@ -37,21 +37,17 @@ import {
 } from "../runtime/browser-paths.ts";
 import type { PathValidationError } from "../runtime/browser-paths.ts";
 export {
-  pathValidationResult,
   validateDownloadPath,
-  validateUploadFiles,
   validateUploadPath,
 } from "../runtime/browser-paths.ts";
 
-export { MAX_IMAGE_BYTES, MAX_OUTPUT_CHARS } from "../core/limits.ts";
-export { TIMEOUT_MS } from "../runtime/policy.ts";
+export { MAX_OUTPUT_CHARS } from "../core/limits.ts";
 export { browserStateDirectory } from "../lifecycle/state.ts";
-export type { BrowserFooterStatus, BrowserMode } from "../lifecycle/state.ts";
+export type { BrowserFooterStatus } from "../lifecycle/state.ts";
 export {
   booleanArg,
   flattenArguments,
   isRecord,
-  strictStringArrayArg,
   stringArg,
 } from "../core/args.ts";
 export const INSTALL_HINT =

@@ -280,15 +280,6 @@ export function worktreeKindFor(value: unknown): WorktreeKind | undefined {
 	return undefined;
 }
 
-/** U4b: derive the ephemeral slug for `worktree:ephemeral`. Undefined for
- * every other selector form (absolute path, named, team:, omitted). The
- * slug embeds no task id — the numeric id is unknown until `pueue add`
- * returns; the caller re-roots the placeholder onto the real id. */
-export function ephemeralSlugFor(value: unknown): string | undefined {
-	const kind = worktreeKindFor(value);
-	return kind?.kind === "ephemeral" ? "ephemeral" : undefined;
-}
-
 export function planDispatch(
 	input: DispatchLabelInput,
 	args: DispatchArgsInput,
