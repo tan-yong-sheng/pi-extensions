@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import {
   CERT_BEGIN_RE,
   PRIVATE_BEGIN_RE,
@@ -12,7 +12,7 @@ import {
 import { scanArgs, DEFAULT_CONFIDENCE } from "../src/core/scanner.js";
 import { MAX_SCAN_CHARS, TAIL_SCAN_CHARS, windowsForScan } from "../src/core/policy.js";
 
-const HEAD = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END";
+const HEAD = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END"; // gitleaks:allow
 const FULL = "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----";
 const TAIL = "remaining base64...\n-----END RSA PRIVATE KEY-----";
 const MIDDLE = "MIIE...more base64, no markers...";

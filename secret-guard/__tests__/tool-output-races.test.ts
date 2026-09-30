@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, vi } from "vitest";
+import { describe, expect, it, beforeEach, spyOn } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,7 +68,7 @@ function gatedUnavailableScanner() {
 const settle = () => new Promise((r) => setTimeout(r, 200));
 
 function silenceStderr() {
-  const spy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const spy = spyOn(process.stderr, "write").mockReturnValue(true);
   return () => spy.mockRestore();
 }
 

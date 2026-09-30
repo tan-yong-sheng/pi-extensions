@@ -1,11 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { strictEnabled } from "../src/core/config.js";
 import { notifyWarning } from "../src/core/notify.js";
 
 describe("notifyWarning", () => {
   it("uses the UI notification when a dialog-capable UI is bound", () => {
-    const notify = vi.fn();
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const notify = mock();
+    const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
 
     notifyWarning({ hasUI: true, ui: { notify } }, "leak detected");
 
@@ -15,13 +15,13 @@ describe("notifyWarning", () => {
   });
 
   it("writes to stderr when hasUI is false (headless binds a no-op UI)", () => {
-    const notify = vi.fn();
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const notify = mock();
+    const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
 
     notifyWarning({ hasUI: false, ui: { notify } }, "leak detected");
 
     expect(notify).not.toHaveBeenCalled();
-    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledTimes(1);
     expect(stderr.mock.calls[0]?.[0]).toContain("secret-guard: leak detected");
     stderr.mockRestore();
   });

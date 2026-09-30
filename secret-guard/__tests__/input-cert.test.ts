@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, mock, spyOn, beforeEach } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,21 +38,21 @@ const baseCtx = (ui: any, hasUI = true) => ({
 
 describe("input P2b CERT (prompt parity with tool-output)", () => {
   it("dialogs on CERT in TUI and restores on Cancel", async () => {
-    const setEditorText = vi.fn();
-    const notify = vi.fn();
-    const select = vi.fn(async () => "Cancel & edit");
+    const setEditorText = mock();
+    const notify = mock();
+    const select = mock(async () => "Cancel & edit");
     const { handler } = mockPi({ select, notify, setEditorText });
     const result = await handler(
       { text: CERT, source: "interactive" },
       baseCtx({ select, notify, setEditorText }, true),
     );
-    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledTimes(1);
     expect(setEditorText).toHaveBeenCalledWith(CERT);
     expect(result).toEqual({ action: "handled" });
   });
 
   it("Send anyway continues", async () => {
-    const select = vi.fn(async () => "Send anyway");
+    const select = mock(async () => "Send anyway");
     const ui = { select, notify: () => {}, setEditorText: () => {} };
     const { handler } = mockPi(ui);
     const result = await handler(
@@ -63,17 +63,17 @@ describe("input P2b CERT (prompt parity with tool-output)", () => {
   });
 
   it("headless warns on stderr and continues (fail-open, same as leaks)", async () => {
-    const notify = vi.fn();
-    const ui = { select: vi.fn(), notify, setEditorText: vi.fn() };
+    const notify = mock();
+    const ui = { select: mock(), notify, setEditorText: mock() };
     const { handler } = mockPi(ui);
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
     const result = await handler(
       { text: CERT, source: "interactive" },
       baseCtx(ui, false),
     );
     // Headless binds a no-op UI, so the warning goes to stderr, not notify.
     expect(notify).not.toHaveBeenCalled();
-    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ action: "continue" });
     stderr.mockRestore();
   });
@@ -108,24 +108,24 @@ describe("input F1/F2 scan windows (oversized + partial key)", () => {
 
   it("F1 scans the tail window: leak past 8KB is dialoged, not passed", async () => {
     const bin = fakeLeakScanner();
-    const select = vi.fn(async () => "Cancel & edit");
-    const setEditorText = vi.fn();
-    const notify = vi.fn();
+    const select = mock(async () => "Cancel & edit");
+    const setEditorText = mock();
+    const notify = mock();
     const { handler } = mockPiWithScanner(bin)({ select, notify, setEditorText });
     const text = "A".repeat(MAX_SCAN_CHARS + 100) + " MARKER ";
     const result = await handler(
       { text, source: "interactive" },
       baseCtx({ select, notify, setEditorText }, true),
     );
-    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledTimes(1);
     expect(setEditorText).toHaveBeenCalledWith(text);
     expect(result).toEqual({ action: "handled" });
   });
 
   it("F1 still passes oversized clean input without a dialog", async () => {
     const bin = fakeLeakScanner();
-    const select = vi.fn(async () => "Cancel & edit");
-    const notify = vi.fn();
+    const select = mock(async () => "Cancel & edit");
+    const notify = mock();
     const { handler } = mockPiWithScanner(bin)({ select, notify, setEditorText: () => {} });
     const text = "A".repeat(MAX_SCAN_CHARS + TAIL_SCAN_CHARS + 100);
     const result = await handler(
@@ -137,26 +137,26 @@ describe("input F1/F2 scan windows (oversized + partial key)", () => {
   });
 
   it("F2 dialogs on a partial private-key head in the prompt", async () => {
-    const select = vi.fn(async () => "Cancel & edit");
-    const setEditorText = vi.fn();
-    const notify = vi.fn();
+    const select = mock(async () => "Cancel & edit");
+    const setEditorText = mock();
+    const notify = mock();
     const ui = { select, notify, setEditorText };
     const { handler } = mockPi(ui);
-    const head = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END";
+    const head = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END"; // gitleaks:allow
     const result = await handler(
       { text: head, source: "interactive" },
       baseCtx(ui, true),
     );
-    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledTimes(1);
     expect(setEditorText).toHaveBeenCalledWith(head);
     expect(result).toEqual({ action: "handled" });
   });
 
   it("F2 warns headless on a partial private-key head", async () => {
-    const notify = vi.fn();
-    const ui = { select: vi.fn(), notify, setEditorText: vi.fn() };
+    const notify = mock();
+    const ui = { select: mock(), notify, setEditorText: mock() };
     const { handler } = mockPi(ui);
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
     const head = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END";
     const result = await handler(
       { text: head, source: "interactive" },
@@ -164,7 +164,7 @@ describe("input F1/F2 scan windows (oversized + partial key)", () => {
     );
     // Headless binds a no-op UI, so the warning goes to stderr, not notify.
     expect(notify).not.toHaveBeenCalled();
-    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledTimes(1);
     expect(stderr.mock.calls[0]?.[0]).toContain("partial private key");
     expect(result).toEqual({ action: "continue" });
     stderr.mockRestore();
