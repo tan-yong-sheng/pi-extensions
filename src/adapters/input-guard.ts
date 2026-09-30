@@ -27,7 +27,9 @@ async function confirmSecretDialog(ctx: { ui: any }, text: string) {
 
 function unavailableMessage(strict: boolean, hasUI: boolean): string {
   if (strict && !hasUI) {
-    return "Could not scan prompt safely (betterleaks error or missing) and PI_SECRET_GUARD_STRICT is set. Prompt withheld — install betterleaks, then send again.";
+    // Names the posture, not the source: strict can also arrive via opts.strict, and
+    // blaming the env var would misattribute a mode the user never turned on there.
+    return "Could not scan prompt safely (betterleaks error or missing) and strict mode is enabled. Prompt withheld — install betterleaks, then send again.";
   }
   return "Could not scan prompt safely (betterleaks error or missing). Prompt withheld — fix the betterleaks install, then send again.";
 }

@@ -90,7 +90,10 @@ describe("input guard: strict headless", () => {
     const result = await handler({ text: CLEAN_TEXT, source: "interactive" }, ctx(false));
 
     expect(result).toEqual({ action: "handled" });
-    expect(stderr.lines.join("")).toContain("PI_SECRET_GUARD_STRICT");
+    // strict came from opts here, so the message must name the posture and not
+    // blame PI_SECRET_GUARD_STRICT — a source the user never turned on.
+    expect(stderr.lines.join("")).toContain("strict mode is enabled");
+    expect(stderr.lines.join("")).not.toContain("PI_SECRET_GUARD_STRICT");
     stderr.restore();
   });
 

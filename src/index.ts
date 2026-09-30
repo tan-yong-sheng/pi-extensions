@@ -32,7 +32,7 @@ export default function (pi: ExtensionAPI, opts?: SecretGuardOptions): void {
     notifyWarning(
       ctx,
       strict
-        ? `betterleaks not found and PI_SECRET_GUARD_STRICT is set — unscannable prompts and tool output will be withheld. ${INSTALL_HINT}`
+        ? `betterleaks not found and strict mode is enabled — unscannable prompts and tool output will be withheld. ${INSTALL_HINT}`
         : `betterleaks not found — prompt and output scanning disabled. ${INSTALL_HINT}`,
     );
   });
