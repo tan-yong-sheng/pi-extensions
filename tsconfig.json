@@ -3,7 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "skipLibCheck": true,
-    "strict": false,
+    "strict": true,
     "module": "esnext",
     "moduleResolution": "bundler",
     "target": "es2022",

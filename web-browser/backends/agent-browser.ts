@@ -238,11 +238,14 @@ async function rememberBrowserSession(
   mode: BrowserMode | undefined,
 ): Promise<void> {
   if (!ownerSessionId) return;
+  // `managed.process` is optional — a managed browser with no live process has
+  // no pid to record. Optional-chain it before reading .pid.
+  const browserPid = managed?.process?.pid;
   const ownership: BrowserOwnership = {
     browserSession,
     ownerSessionId,
     ownerPid: process.pid,
-    ...(managed?.process.pid === undefined ? {} : { browserPid: managed.process.pid }),
+    ...(browserPid === undefined ? {} : { browserPid }),
     ...(managed ? { port: managed.port, userDataDir: managed.userDataDir, mode: managed.mode } : {}),
     ...(managed ? {} : mode ? { mode } : {}),
   };

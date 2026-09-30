@@ -819,7 +819,7 @@ const orcaBrowserBackendImplementation: BrowserBackend = {
       request = { ...request, args: { ...request.args, path: validated } };
     }
 
-    if (request.tool === "get" && stringArg(request.args.what) === "text" && !stringArg(request.args.selector)) {
+    if (request.tool === "get" && stringArg(request.args.what) === "text" && !stringArg(request.args.selector) && browserSession) {
       const owned = await loadOwnedOrcaTab(browserSession, context.sessionId);
       if (!owned) return unsupportedOrcaTool(request.tool, "an owned browser tab (call open first)");
       const pageTarget = targetWithPage(target, owned.page);
