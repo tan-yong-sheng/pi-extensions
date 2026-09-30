@@ -43,6 +43,7 @@ import { scopedTasks } from "./task-state.ts";
 import { makeWorktreeRunners } from "./worktree-lifecycle.ts";
 import { bgTasksTmpDir, displayId } from "./task-state.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
+import { escapeXml } from "./xml-escape.ts";
 
 // ── Inlined from agents.ts (single-file trim, per pi-token-trimmer) ──
 export type AgentScope = "user" | "project" | "both";
@@ -772,7 +773,7 @@ export async function runSingleAgentBackground(
 					return typeof out === "string" && out ? out : undefined;
 				} catch { return undefined; }
 			},
-			escapeXml: (v: unknown) => String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;"),
+			escapeXml,
 		});
 	} catch {
 		// Best-effort: no ancestry is "no context yet", never a dispatch failure.
