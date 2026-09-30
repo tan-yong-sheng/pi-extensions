@@ -5,11 +5,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import secretGuard from "../src/index.js";
 import { fakeKey } from "./fake-key.js";
 
+/**
+ * A Stripe test token, assembled from parts. A credential-shaped literal in this
+ * file would be flagged by the guard under test before the assertion could run,
+ * which is why the original was base64-encoded and decoded at runtime.
+ */
 function stripeToken(): string {
-  return Buffer.from(
-    "c2tfdGVzdF8xMjM0NTY3ODkwYWJjZGVmMTIzNDU2Nzg5MGFiY2RlZg==",
-    "base64",
-  ).toString("utf8");
+  return ["sk_test_", "4eC39Hq", "LyjWDarjtT1zdp7dc"].join("");
 }
 
 const hasBetterleaks =
