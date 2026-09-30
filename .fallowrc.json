@@ -19,9 +19,32 @@
   "ignorePatterns": [
     ".lavish/**",
     "lib/.probes/**",
-    "tsconfig.generated.json"
+    "tsconfig.generated.json",
+    "dcg-guard.ts",
+    "herdr-agent-state.ts",
+    "orca-agent-status.ts",
+    "orca-prefill.ts",
+    "orca-titlebar-spinner.ts",
+    "rtk.ts",
+    "vision-proxy_read.ts"
   ],
   "ignoreExportsUsedInFile": true,
+  "boundaries": {
+    "zones": [
+      { "name": "shared", "patterns": ["lib/**"] },
+      { "name": "bg-tasks", "patterns": ["bg-tasks/**"] },
+      { "name": "web-browser", "patterns": ["web-browser/**"] },
+      { "name": "secret-guard", "patterns": ["secret-guard/**"] },
+      { "name": "root-entries", "patterns": ["*.ts"] }
+    ],
+    "rules": [
+      { "from": "bg-tasks", "allow": ["shared"] },
+      { "from": "web-browser", "allow": ["shared"] },
+      { "from": "secret-guard", "allow": ["shared"] },
+      { "from": "root-entries", "allow": ["shared"] },
+      { "from": "shared", "allow": [] }
+    ]
+  },
   "rules": {
     "unused-files": "error",
     "unused-exports": "warn"

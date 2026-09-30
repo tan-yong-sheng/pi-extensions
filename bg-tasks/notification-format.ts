@@ -26,6 +26,11 @@ import {
 } from "./subagent-output.ts";
 import { LOG_LINES } from "./pueue-process.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
+// Escaping contract: five-entity replace, shared with chain-graph.ts and
+// index.ts. M1: callers pass task-derived strings through stripTerminalEscapes
+// FIRST (terminal-escapes.ts) — escapeXml leaves ESC/C0/C1/OSC/CSI intact, and
+// bodies reach a display:true sink plus the /tasks overlay.
+import { escapeXml } from "./xml-escape.ts";
 
 export type NotificationKind =
 	| "followUp"
@@ -53,19 +58,6 @@ export type NotificationData = {
 	/** Set for subagent tasks: switches the output-block gate. */
 	subagentAgent?: string;
 };
-
-// Same escaping contract as chain-graph.ts: five-entity replace.
-// M1: callers pass task-derived strings through stripTerminalEscapes
-// FIRST (terminal-escapes.ts) — escapeXml leaves ESC/C0/C1/OSC/CSI
-// intact, and bodies reach a display:true sink plus the /tasks overlay.
-function escapeXml(value: unknown): string {
-	return String(value)
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&apos;");
-}
 
 /** Static review directive emitted when a follow-up carries a subagent result. */
 export const REVIEW_SUBAGENT_DIRECTIVE = "Review the subagent result and continue the user's task.";

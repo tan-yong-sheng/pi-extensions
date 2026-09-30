@@ -172,6 +172,7 @@ export type { ChainInputOptions } from "./chain-inputs.ts";
 export { CHAIN_BLOCK_MAX_CHARS } from "./chain-inputs.ts";
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
 import { formatOutput, manualStopInspectClause } from "./notification-format.ts";
+import { escapeXml } from "./xml-escape.ts";
 import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery-sender.ts";
 
 // Delivery owns all terminal-state delivery state: observation registries,
@@ -255,15 +256,6 @@ function footerText(tasks: PueueTask[]): string | undefined {
 }
 
 let lastFooterText: string | undefined;
-
-function escapeXml(value: unknown): string {
-	return String(value)
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&apos;");
-}
 
 function toolInputRecord(input: unknown): Record<string, unknown> | undefined {
 	return input && typeof input === "object" ? input as Record<string, unknown> : undefined;
