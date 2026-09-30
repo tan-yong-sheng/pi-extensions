@@ -32,7 +32,7 @@ import {
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
 import type { PendingEntry } from "./delivery.ts";
-import { boundedText } from "../lib/prompt-cache.ts";
+import { boundedText } from "../lib/output-limits.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
 // Imported under an alias: the local `const escapeXml` below resolves
 // options.escapeXml, and this is only its default value.

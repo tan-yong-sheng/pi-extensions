@@ -12,7 +12,7 @@
 // Blob shape, ancestry walk, per-block bounds, and the one-call-per-id
 // daemon rule stay inside.
 
-import { boundedText } from "../lib/prompt-cache.ts";
+import { boundedText } from "../lib/output-limits.ts";
 import {
 	collectAncestors,
 	graphMaxLines,

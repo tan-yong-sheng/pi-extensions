@@ -1,4 +1,4 @@
-import { positiveLimit } from "../../lib/prompt-cache.ts";
+import { positiveLimit } from "../../lib/output-limits.ts";
 
 /**
  * Backend-neutral result bounding policy.

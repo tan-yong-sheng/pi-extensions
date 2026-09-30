@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boundedText, positiveLimit, stableNames } from "./prompt-cache.ts";
+import { boundedText, positiveLimit } from "./output-limits.ts";
 
 describe("boundedText", () => {
 	test("returns short text unchanged", () => {
@@ -60,27 +60,5 @@ describe("positiveLimit", () => {
 		["NaN", "NaN"],
 	])("falls back for %s", (_label, value) => {
 		expect(positiveLimit(value, 42)).toBe(42);
-	});
-});
-
-describe("stableNames", () => {
-	test("deduplicates", () => {
-		expect(stableNames(["a", "b", "a"])).toEqual(["a", "b"]);
-	});
-
-	test("sorts deterministically regardless of input order", () => {
-		expect(stableNames(["z", "a", "m"])).toEqual(["a", "m", "z"]);
-		expect(stableNames(["a", "m", "z"])).toEqual(["a", "m", "z"]);
-	});
-
-	test("returns a new array rather than mutating the input", () => {
-		const input = ["b", "a"];
-		const out = stableNames(input);
-		expect(input).toEqual(["b", "a"]);
-		expect(out).not.toBe(input);
-	});
-
-	test("handles an empty list", () => {
-		expect(stableNames([])).toEqual([]);
 	});
 });

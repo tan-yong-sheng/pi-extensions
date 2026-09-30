@@ -1,4 +1,4 @@
-import { boundedText } from "../lib/prompt-cache.ts";
+import { boundedText } from "../lib/output-limits.ts";
 import { LOG_LINES } from "./pueue-process.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
 
