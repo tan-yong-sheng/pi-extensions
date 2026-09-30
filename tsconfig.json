@@ -1,0 +1,19 @@
+{
+  "//": "Typecheck config for the Pi SDK seam gate. This file has NO runtime effect — Pi loads extensions through jiti, which transpiles without typechecking. It exists so SDK drift is reported instead of silently becoming a runtime `undefined` in a live session. See plan.md.",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": false,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "es2022",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": ["node", "bun"]
+  },
+  "include": ["**/*.ts"],
+  "//exclude": "NOT declared here on purpose. tsconfig.generated.json is written from lib/managed.ts and supplies the exclude list; a child's `exclude` REPLACES the parent's rather than merging, so declaring one here would silently discard the generated list.",
+  "extends": "./tsconfig.generated.json"
+}
