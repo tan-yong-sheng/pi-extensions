@@ -361,19 +361,21 @@ extended to the paths R3 did not cover.
 - **Stale note corrected:** T3's "`src/index.ts` install hint cites the dead
   URL — fix pending" no longer holds; `INSTALL_HINT` already points at
   `github.com/betterleaks/betterleaks`.
-- **Repo shape, for whoever picks this up:** standalone git repo, no remote,
-  and `~/.pi/agent/extensions` is not itself a repo — so `main` is a local
-  label, not a merge, and history has no second copy until a remote exists.
-  Loaded via `loader.js` subdirectory+`package.json#pi` rule; the root
-  `index.ts` shim is never reached (the manifest wins), so its "Pi loads this
-  shim" comment is wrong.
+- **Repo shape, for whoever picks this up:** standalone git repo, **no remote by
+  decision** (2026-09-30, user), and `~/.pi/agent/extensions` is not itself a
+  repo. `main` is therefore the only copy of this history on this disk — no
+  upstream, no off-machine backup. That is the accepted trade for keeping the
+  extension unpublished; revisit only if a machine-level backup or a private
+  remote is ever wanted. Loaded via `loader.js` subdirectory+`package.json#pi`
+  rule; the root `index.ts` shim is never reached (the manifest wins), so its
+  "Pi loads this shim" comment was wrong (corrected).
 
 ## Next steps (before calling done)
 
 1. ~~`/reload` to hot-load~~ — done 2026-09-27 (F1 `windowsForScan` + F2 `PATHLESS_KEY` confirmed on disk post-reload).
 2. TUI smoke — partial: ✅ Test 1 (F1 oversized paste → dialog) PASS live; ✅ Test 3 (F2 pathless `base64 -d … | head -c 200` → withheld) PASS live; ⬜ Test 2 (F2 partial-key prompt paste → dialog) pending-optional (unit-green). Still open: clean-prompt silence + `Send anyway` continue path.
 3. ~~Scratch cleanup (`/tmp/bl*.mjs`, `/tmp/check_leak.mjs`)~~ — verified absent 2026-09-27, nothing to do.
-4. ~~Commit (when you say so)~~ — done 2026-09-30; `main` branched off `chore/initial-import`. Still open: the repo has no remote, so nothing is backed up off this disk.
+4. ~~Commit (when you say so)~~ — done 2026-09-30. `main` created at the import tip and adopted as the trunk name; `chore/initial-import` retired (never diverged, so this was a label change, not a merge). No remote, by decision — see the R4 repo-shape note.
 5. ~~R4 findings~~ — fixed 2026-09-30 (fail-open pending-head recheck, strict-message attribution); 3 rejected as no-ops, same-path END left as an accepted residual. See OCR round 2026-09-30.
 
 ## References
