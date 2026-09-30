@@ -3,5 +3,6 @@ node_modules/
 *.log
 
 # Throwaway test keys are generated at runtime by __tests__/fake-key.ts, never
-# committed. Listed so a dropped-in fixture cannot reintroduce one silently.
-__tests__/fixtures/
+# committed. Matched narrowly so a legitimate fixture in that directory is still
+# tracked — ignore the directory itself and unrelated test data disappears.
+__tests__/fixtures/private-key*
