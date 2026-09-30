@@ -11,7 +11,9 @@ import {
   cleanupOrcaTabs,
   orcaBrowserBackend,
   orcaRuntimeAvailable,
+  parseOrcaResponse,
   resolveOrca,
+  runOrca,
 } from "./orca.ts";
 import {
   COMPATIBILITY_DOWNLOAD_BYTES,
@@ -29,10 +31,41 @@ const LIVE_TIMEOUT_MS = 30_000;
 
 const liveAvailable = Boolean(resolvedBrowser());
 
-async function orcaLiveAvailable(): Promise<boolean> {
+/**
+ * A worktree id Orca can actually target, or undefined when it has none.
+ *
+ * `resolveOrcaTarget` falls back to `path:<cwd>` when neither
+ * ORCA_WORKTREE_ID nor ORCA_WORKSPACE_ID is set, and Orca rejects any path
+ * it has not registered as a worktree with `selector_not_found`. This case
+ * runs in a fresh mkdtemp directory, so that fallback can never resolve --
+ * hence the explicit id below. Probing the *target* (rather than only
+ * `orca status`, which reports the runtime reachable regardless) keeps the
+ * skip tied to the real precondition, so a regression that breaks targeting
+ * for a registered worktree still fails loudly instead of skipping.
+ */
+async function orcaTargetWorktreeId(cwd: string): Promise<string | undefined> {
+  const result = await runOrca(["worktree", "list", "--json"], cwd, undefined);
+  if (result.error || result.code !== 0 || !result.stdout) return undefined;
+  if (!parseOrcaResponse(result.stdout).ok) return undefined;
+  try {
+    const parsed = JSON.parse(result.stdout) as unknown;
+    const worktrees = (parsed as { result?: { worktrees?: unknown } }).result?.worktrees;
+    if (!Array.isArray(worktrees)) return undefined;
+    for (const entry of worktrees) {
+      const id = (entry as { id?: unknown }).id;
+      if (typeof id === "string" && id) return id;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function orcaLiveAvailable(cwd: string): Promise<boolean> {
   if (!resolveOrca()) return false;
   try {
-    return await orcaRuntimeAvailable();
+    if (!(await orcaRuntimeAvailable())) return false;
+    return (await orcaTargetWorktreeId(cwd)) !== undefined;
   } catch {
     return false;
   }
@@ -135,50 +168,56 @@ describe("compatibility fixture (live, bounded)", () => {
   test(
     "drives real checkbox, select, and wait states through Orca",
     async () => {
-      if (!(await orcaLiveAvailable())) {
-        console.log("skip: Orca runtime unavailable");
+      const root = await mkdtemp(join(tmpdir(), "compat-orca-live-"));
+      const worktreeId = await orcaTargetWorktreeId(root);
+      if (!(await orcaLiveAvailable(root)) || worktreeId === undefined) {
+        console.log("skip: Orca runtime unavailable or has no targetable worktree");
+        await rm(root, { recursive: true, force: true });
         return;
       }
-      const root = await mkdtemp(join(tmpdir(), "compat-orca-live-"));
       const server = await serveCompatibilityFixture();
       const session = `compat-orca-live-${Date.now()}`;
       const context = { cwd: root, sessionId: `owner-${session}` };
-      try {
-        const open = await orcaBrowserBackend.execute(
-          { tool: "open", args: { session, url: `${server.baseUrl}/compatibility.html` } },
-          context,
-        );
-        expect(open.code).toBe(0);
+      // cwd stays the temp dir (download/upload path validation is rooted
+      // there); only Orca targeting moves to a worktree it has registered.
+      await withEnv({ ORCA_WORKTREE_ID: worktreeId }, async () => {
+        try {
+          const open = await orcaBrowserBackend.execute(
+            { tool: "open", args: { session, url: `${server.baseUrl}/compatibility.html` } },
+            context,
+          );
+          expect(open.code).toBe(0);
 
-        const snapshot = await orcaBrowserBackend.execute(
-          { tool: "snapshot", args: { session } },
-          context,
-        );
-        expect(snapshot.code).toBe(0);
-        expect(snapshot.stdout).toContain("Compatibility fixture");
+          const snapshot = await orcaBrowserBackend.execute(
+            { tool: "snapshot", args: { session } },
+            context,
+          );
+          expect(snapshot.code).toBe(0);
+          expect(snapshot.stdout).toContain("Compatibility fixture");
 
-        expect((await orcaBrowserBackend.execute(
-          { tool: "check", args: { session, selector: CONTROLS.checkbox } },
-          context,
-        )).code).toBe(0);
-        expect((await orcaBrowserBackend.execute(
-          { tool: "select", args: { session, selector: CONTROLS.select, values: ["CA"] } },
-          context,
-        )).code).toBe(0);
+          expect((await orcaBrowserBackend.execute(
+            { tool: "check", args: { session, selector: CONTROLS.checkbox } },
+            context,
+          )).code).toBe(0);
+          expect((await orcaBrowserBackend.execute(
+            { tool: "select", args: { session, selector: CONTROLS.select, values: ["CA"] } },
+            context,
+          )).code).toBe(0);
 
-        // Orca waits for a state transition, so the delayed marker (created
-        // ~300ms after load) must resolve the visible-state wait.
-        const wait = await orcaBrowserBackend.execute(
-          { tool: "wait", args: { session, selector: CONTROLS.delayedMarker, state: "visible", timeout: 10_000 } },
-          context,
-        );
-        expect(wait.code).toBe(0);
-      } finally {
-        server.close();
-        await orcaBrowserBackend.execute({ tool: "close", args: { session } }, context);
-        await cleanupOrcaTabs();
-        await rm(root, { recursive: true, force: true });
-      }
+          // Orca waits for a state transition, so the delayed marker (created
+          // ~300ms after load) must resolve the visible-state wait.
+          const wait = await orcaBrowserBackend.execute(
+            { tool: "wait", args: { session, selector: CONTROLS.delayedMarker, state: "visible", timeout: 10_000 } },
+            context,
+          );
+          expect(wait.code).toBe(0);
+        } finally {
+          server.close();
+          await orcaBrowserBackend.execute({ tool: "close", args: { session } }, context);
+          await cleanupOrcaTabs();
+          await rm(root, { recursive: true, force: true });
+        }
+      });
     },
     LIVE_TIMEOUT_MS,
   );
