@@ -16,8 +16,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Message } from "@earendil-works/pi-ai";
-import { StringEnum } from "@earendil-works/pi-ai";
+// The `/compat` entrypoint is the documented import path for extension sources
+// that typecheck against pi-ai's published types. The bare root works today only
+// because Pi's loader aliases it to `/compat`; the SDK states both the compat
+// entrypoint and that alias will be removed.
+import type { Message } from "@earendil-works/pi-ai/compat";
+import { StringEnum } from "@earendil-works/pi-ai/compat";
 import {
 	CONFIG_DIR_NAME,
 	getAgentDir,
