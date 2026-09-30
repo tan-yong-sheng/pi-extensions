@@ -18,7 +18,14 @@ pre-commit:
     # Secrets in staged changes, caught before they reach history.
     betterleaks:
       run: betterleaks git --staged --no-banner
-      glob: "*.{ts,js,mjs,json,yml,yaml,md}"
+      # Gate, not a filter: the command below takes no {staged_files}
+      # template, so this only decides whether betterleaks runs at all —
+      # once running, it scans the entire staged diff. A .env staged next
+      # to a .ts was therefore already covered. The gap was a commit whose
+      # only staged files were types absent from this list, which matched
+      # nothing and made lefthook skip the scanner:
+      #   [lefthook] betterleaks (skip) no matching staged files
+      glob: "*.{ts,js,mjs,json,yml,yaml,md,env,sh,toml,ini,conf,cfg,key,pem}"
       stage_fixed: false
       fail_text: >-
         Secrets detected in staged changes — remove them, or mark a known-good
