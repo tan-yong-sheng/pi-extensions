@@ -118,8 +118,12 @@ export function scan(
     child.on("error", () => finish(false, true));
     // stdio[0] is "pipe", so stdin is non-null in practice; guard anyway so a
     // platform that hands back null degrades to "unavailable" instead of throwing.
+    // The child is already spawned at this point, so it must be killed on the
+    // way out — the close handler below is not yet attached to reap it, and a
+    // scanner with no writable stdin can otherwise block and leak a process.
     const stdin = child.stdin;
     if (!stdin) {
+      child.kill();
       finish(false, true);
       return;
     }
