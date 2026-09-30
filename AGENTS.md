@@ -43,7 +43,7 @@ Pi supplies `@earendil-works/pi-{coding-agent,tui,ai,agent-core}` and `typebox`.
 
 Third-party-managed files live in exactly one place: `MANAGED_BY_THIRD_PARTY` in `lib/managed.ts`. Add a new managed extension there, never to a hard-coded list — `tsconfig.generated.json` is written from it by the gate, and hand-maintaining a second copy is how `dcg-guard.ts` and `rtk.ts` drifted out of the exclusion set. Do not add `exclude` to `tsconfig.json`; it extends the generated file and a child `exclude` replaces the parent's.
 
-`.fallowrc.json` also lists those paths in `ignorePatterns`, and fallow has no `extends` and no `include`, so the generate-and-extend trick cannot protect it. `bun run check-managed-sync` asserts the two lists agree and runs in the pre-push chain; it is a check, not a generator, so the config stays hand-editable.
+`.fallowrc.json` also lists those paths in `ignorePatterns`. fallow does have an `extends` field, but a child config's arrays replace the parent's rather than merging, so a generated parent cannot inject those entries while the child keeps its own array. `bun run check-managed-sync` therefore asserts the two lists agree and runs in the pre-push chain.
 
 `.fallowrc.json` lists Pi's extension entry points, because Pi loads them by convention rather than by import. Keep that list current when adding an extension — without it fallow reports working extensions as unused files and `fallow fix` would delete them. Note fallow rejects `//` comment keys in its config, unlike tsconfig.
 
