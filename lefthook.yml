@@ -58,8 +58,7 @@ pre-push:
     # per-file LLM judgment rather than deterministic checks.
     #
     # Costs, measured on a clean tree: typecheck 11s, gate 13s, test 9s, so
-    # ~33s serial against the push itself. check-managed-sync and watch-sdk add
-    # well under a second each.
+    # ~33s serial against the push itself. watch-sdk adds well under a second.
     #
     # One chained command, not five, and that is load-bearing: lefthook runs
     # commands in alphabetical key order regardless of how they are declared
@@ -84,8 +83,7 @@ pre-push:
         `bun run validate` to see which check: `typecheck` (a type error is a
         runtime `undefined` in a live session, since jiti never typechecks),
         `gate` (Tier 1 SDK surface must be 0; use --update-baseline only after
-        a deliberate fix), `check-managed-sync` (MANAGED_BY_THIRD_PARTY and
-        .fallowrc.json have drifted), `watch-sdk` (either the Pi SDK contract
+        a deliberate fix), `watch-sdk` (either the Pi SDK contract
         moved, or the running `pi` version could not be determined — check that
         `pi` is on PATH and that `npm install` has refreshed node_modules; if it
         really is drift, read the diff, then `bun run watch-sdk -- --accept` once
