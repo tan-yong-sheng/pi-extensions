@@ -1,0 +1,371 @@
+// task-backend.ts
+//
+// One TaskBackend interface behind the overlay seam (C2, Q3 + Q7).
+// The TaskInspector drove 7 shallow callbacks — closures in index.ts that
+// inlined daemon + delivery orchestration (overlay restart re-implemented
+// resetForRestart + noteDispatch + waiter + stamp; kill duplicated
+// stopTask + markSilent). Now N overlay ops cross one interface,
+// implemented once over task-ops + Delivery; the inspector takes
+// (theme, done, backend, requestRender). Tests drive the full inspector
+// (timer, follow, confirms) with a fake backend — no daemon required.
+//
+// Depth notes: callers learn TaskBackend. Restart semantics (single vs
+// bulk closure), kill-vs-remove selection, clean counting, and chain-input
+// shaping stay inside the pi implementation. The fake owns nothing.
+
+import { cliError, parseJson, LOG_LINES, type CliResult } from "./pueue-process.ts";
+import { stopTask } from "./task-ops.ts";
+import { taskMetadata, type CompletionMode } from "./task-label.ts";
+import {
+	isActiveTask,
+	isFailedTask,
+	isStoppedResult,
+	taskState,
+	taskSessionIdOf,
+	type PueueTask,
+} from "./task-state.ts";
+import { collectDescendants, graphMaxTasks } from "./chain-graph.ts";
+import { chainInputSummaries } from "./chain-inputs.ts";
+import type { NoteDispatchEntry } from "./dispatch-entry.ts";
+
+export type BulkRestartMode = "failed" | "all";
+
+/** One summary line per upstream link, topo order (see chain-inputs.ts). */
+export type ChainInputSummary = { id: number; line: string };
+
+/** Full 7-op overlay backend (Q3 verdict): list, log, kill, restart,
+// bulkRestart, clean, chainInputs. One interface, N overlay ops
+// (leverage); all daemon + delivery orchestration lives here
+// (locality). The inspector never imports pueue, Delivery, or labels. */
+export interface TaskBackend {
+	list(): Promise<PueueTask[]>;
+	log(task: PueueTask): Promise<string>;
+	kill(task: PueueTask, silent: boolean): Promise<void>;
+	restart(task: PueueTask): Promise<void>;
+	bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]>;
+	clean(successfulOnly: boolean): Promise<number>;
+	chainInputs(task: PueueTask): ChainInputSummary[];
+}
+
+/** Restart policy shared by the pi implementation and the fake: which
+ * restart entry points the inspector may offer for one task state. */
+export function restartOffer(state: string): "none" | "single" {
+	return state === "done" ? "single" : "none";
+}
+
+/** In-memory fake backend for inspector tests: scripted tasks + log,
+// recorded ops, programmable failures. Drives timer/follow/confirms
+// without a daemon. */
+export class FakeTaskBackend implements TaskBackend {
+	readonly calls: Array<{ op: string; id?: number; silent?: boolean; mode?: BulkRestartMode; successfulOnly?: boolean }> = [];
+	failOn: Partial<Record<"list" | "log" | "kill" | "restart" | "bulkRestart" | "clean", string>> = {};
+
+	constructor(
+		private tasks: PueueTask[] = [],
+		private logs: Record<number, string> = {},
+		private chains: Record<number, ChainInputSummary[]> = {},
+	) {}
+
+	setTasks(tasks: PueueTask[]): void {
+		this.tasks = tasks;
+	}
+
+	async list(): Promise<PueueTask[]> {
+		if (this.failOn.list) throw new Error(this.failOn.list);
+		this.calls.push({ op: "list" });
+		return this.tasks.map((t) => ({ ...t }));
+	}
+
+	async log(task: PueueTask): Promise<string> {
+		if (this.failOn.log) throw new Error(this.failOn.log);
+		this.calls.push({ op: "log", id: task.id });
+		return this.logs[task.id] ?? "";
+	}
+
+	async kill(task: PueueTask, silent: boolean): Promise<void> {
+		if (this.failOn.kill) throw new Error(this.failOn.kill);
+		this.calls.push({ op: "kill", id: task.id, silent });
+	}
+
+	async restart(task: PueueTask): Promise<void> {
+		if (this.failOn.restart) throw new Error(this.failOn.restart);
+		this.calls.push({ op: "restart", id: task.id });
+	}
+
+	async bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]> {
+		if (this.failOn.bulkRestart) throw new Error(this.failOn.bulkRestart);
+		this.calls.push({ op: "bulkRestart", id: task.id, mode });
+		return [task.id];
+	}
+
+	async clean(successfulOnly: boolean): Promise<number> {
+		if (this.failOn.clean) throw new Error(this.failOn.clean);
+		this.calls.push({ op: "clean", successfulOnly });
+		return 0;
+	}
+
+	chainInputs(task: PueueTask): ChainInputSummary[] {
+		this.calls.push({ op: "chainInputs", id: task.id });
+		return this.chains[task.id] ?? [];
+	}
+}
+
+export type { CompletionMode };
+
+/** Pi implementation over task-ops + Delivery + daemon CLI (Q7 verdict:
+ * interface + implementation live in task-backend.ts, not as closures in
+ * index.ts). Constructed per `/tasks` open with the session's group
+ * wiring; the inspector drives all 7 ops through it. */
+export type PiBackendDeps = {
+	sessionId: string | undefined;
+	groupNames: readonly string[];
+	groupName: string;
+	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[]) => Promise<PueueTask[]>;
+	markSilent: (sessionId: string, numericId: number) => void;
+	resetForRestart: (sessionId: string, numericId: number) => void;
+	noteDispatch: (
+		sessionId: string | undefined,
+		numericId: number,
+		entry: NoteDispatchEntry,
+	) => void;
+	stampCreatedAt: (groupName: string, numericId: number) => void;
+	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;
+	supersede: (sessionId: string, numericId: number, reason: string) => number;
+	sendSupersededNote: (sessionId: string, numericId: number, reason: string, commandPreview: string) => void;
+	recreateWorktree?: RestartRecreateHook;
+	markFinishedSeen: (sessionId: string | undefined, numericId: number) => void;
+	refreshFooter: () => void;
+	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
+	escapeXml: (value: unknown) => string;
+};
+
+export class PiTaskBackend implements TaskBackend {
+	constructor(
+		private readonly deps: PiBackendDeps,
+		private readonly pueueLog: (args: string[]) => Promise<CliResult> = (args) =>
+			import("./pueue-process.ts").then((m) => m.runPueue(args)),
+		private readonly pueueRestart: (args: string[], signal?: AbortSignal) => Promise<CliResult> = (args, signal) =>
+			import("./pueue-process.ts").then((m) => m.runPueue(args, signal)),
+		private readonly pueueClean: (args: string[]) => Promise<CliResult> = (args) =>
+			import("./pueue-process.ts").then((m) => m.runPueue(args)),
+	) {}
+
+	async list(): Promise<PueueTask[]> {
+		return this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
+	}
+
+	async log(task: PueueTask): Promise<string> {
+		const result = await this.pueueLog(["log", "--json", "--lines", String(LOG_LINES), String(task.id)]);
+		if (result.code !== 0) throw cliError(result, "pueue log");
+		if (!result.stdout.trim()) return "";
+		const logs = parseJson<Record<string, { output?: string }>>(result, "pueue log");
+		return logs[String(task.id)]?.output || "";
+	}
+
+	async kill(task: PueueTask, silent: boolean): Promise<void> {
+		const state = taskState(task);
+		if (!isActiveTask(task)) return;
+		if (silent && this.deps.sessionId) this.deps.markSilent(this.deps.sessionId, task.id);
+		const operation = state.state === "queued" || state.state === "stashed" ? "remove" : "kill";
+		const result = await stopTask(task.id, state.state, undefined, task.group || this.deps.groupName);
+		if (result.code !== 0) throw cliError(result, `pueue ${operation}`);
+	}
+
+	async restart(task: PueueTask): Promise<void> {
+		const current = taskState(task);
+		// Stopped (killed/removed/cancelled) is restartable: the daemon
+		// accepts `restart -i` on any done task and the label (chain
+		// edges included) is preserved. Single restart reuses the shared
+		// closure (supersede + coalesced note included) — one semantics.
+		if (current.state !== "done") return;
+		await restartLinks([task], this.deps.sessionId, task.group || this.deps.groupName, task.id, undefined, "all", {
+			resetForRestart: (sid, id) => this.deps.resetForRestart(sid, id),
+			blobDelay: (id) => this.deps.blob(id)?.delay,
+			noteDispatch: (sid, id, entry) => this.deps.noteDispatch(sid, id, entry),
+			stampCreatedAt: (group, id) => this.deps.stampCreatedAt(group, id),
+			spawnWaiter: (sid, id) => this.deps.spawnWaiter(sid, id),
+			supersede: (sid, id, reason) => this.deps.supersede(sid, id, reason),
+			sendSupersededNote: (sid, id, reason, preview) => this.deps.sendSupersededNote(sid, id, reason, preview),
+			pueueRestart: (args, signal) => this.pueueRestart(args, signal),
+			...(this.deps.recreateWorktree ? { recreateWorktree: this.deps.recreateWorktree } : {}),
+		});
+		this.deps.refreshFooter();
+	}
+
+	async bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]> {
+		const live = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
+		const restarted = await this.restartClosure(live, task.id, mode);
+		this.deps.refreshFooter();
+		return restarted;
+	}
+
+	async clean(successfulOnly: boolean): Promise<number> {
+		const before = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
+		const args = successfulOnly
+			? ["clean", "--successful-only", "--group", this.deps.groupName]
+			: ["clean", "--group", this.deps.groupName];
+		const result = await this.pueueClean(args);
+		if (result.code !== 0) throw cliError(result, "pueue clean");
+		// Pueue removes finished tasks, so mark the REMOVED ones seen:
+		// with --successful-only, failed/stopped tasks survive the clean
+		// and must keep their badges/notifies — only successful dones
+		// clear. Without the flag every done task is gone, so all mark.
+		const after = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
+		const afterIds = new Set(after.map((t) => t.id));
+		for (const t of before) {
+			if (taskState(t).state !== "done" || afterIds.has(t.id)) continue;
+			if (successfulOnly && taskState(t).result !== "success") continue;
+			this.deps.markFinishedSeen(this.deps.sessionId, t.id);
+		}
+		return after.filter((t) => taskState(t).state === "done").length;
+	}
+
+	chainInputs(task: PueueTask): ChainInputSummary[] {
+		const deps = this.deps;
+		return chainInputSummaries(task, deps.sessionId, {
+			blob: (id) => deps.blob(id) as never,
+			readLog: async () => undefined,
+			escapeXml: deps.escapeXml,
+		});
+	}
+
+	/** Forward closure restart (upstream-first) for the diamond case. */
+	private async restartClosure(live: PueueTask[], rootId: number, mode: BulkRestartMode): Promise<number[]> {
+		return restartLinks(live, this.deps.sessionId, this.deps.groupName, rootId, undefined, mode, {
+			resetForRestart: (sid, id) => this.deps.resetForRestart(sid, id),
+			blobDelay: (id) => this.deps.blob(id)?.delay,
+			noteDispatch: (sid, id, entry) => this.deps.noteDispatch(sid, id, entry),
+			stampCreatedAt: (group, id) => this.deps.stampCreatedAt(group, id),
+			spawnWaiter: (sid, id) => this.deps.spawnWaiter(sid, id),
+			supersede: (sid, id, reason) => this.deps.supersede(sid, id, reason),
+			sendSupersededNote: (sid, id, reason, preview) => this.deps.sendSupersededNote(sid, id, reason, preview),
+			pueueRestart: (args, signal) => this.pueueRestart(args, signal),
+			...(this.deps.recreateWorktree ? { recreateWorktree: this.deps.recreateWorktree } : {}),
+		});
+	}
+}
+
+
+
+/** Shared restart closure (C2 locality): upstream-first re-run of a root
+ * + its downstream closure. Single source of truth for the tool path
+ * (index.ts restartClosure) and the overlay path (PiTaskBackend) — both
+ * converge here. Each id reuses the single-restart path
+ * (label-preserving `-i`, resetForRestart + noteDispatch + stamp +
+ * waiter). Mode `failed`: only done failed/FailedDependency links —
+ * active/success/stopped skipped. Mode `all`: every done non-stopped
+ * link, success included. Reload mid-loop is crash-consistent: re-invoke
+ * re-derives the remainder.
+ *
+ * U7b: recreate hook for `pueue restart -i` on removed worktrees.
+ * The daemon re-runs the SAME command + `--working-directory` in place;
+ * when terminal rescue already removed that dir, the re-run would spawn
+ * with a deleted cwd. The hook runs BEFORE the daemon restart per link:
+ * return `{ recreated: true }` after re-adding the tree (caller drops the
+ * registry row on settle/terminal as usual), `{ recreated: false }` to
+ * skip (non-ephemeral tasks), or `{ recreated: false, error }` to abort
+ * the closure loud — never silently run unisolated. Optional so existing
+ * callers (tests, older wiring) keep working. */
+export type RestartRecreateHook = (
+	task: PueueTask,
+) => Promise<{ recreated: true } | { recreated: false; error?: string }>;
+
+export type RestartLinkDeps = {
+	recreateWorktree?: RestartRecreateHook;
+	pueueRestart: (args: string[], signal?: AbortSignal) => Promise<CliResult>;
+	blobDelay: (numericId: number) => string | undefined;
+	resetForRestart: (sessionId: string, numericId: number) => void;
+	noteDispatch: (
+		sessionId: string | undefined,
+		numericId: number,
+		entry: NoteDispatchEntry,
+	) => void;
+	stampCreatedAt: (groupName: string, numericId: number) => void;
+	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;
+	supersede: (sessionId: string, numericId: number, reason: string) => number;
+	sendSupersededNote: (sessionId: string, numericId: number, reason: string, commandPreview: string) => void;
+};
+
+export async function restartLinks(
+	tasks: PueueTask[],
+	sessionId: string | undefined,
+	groupName: string,
+	rootId: number,
+	signal: AbortSignal | undefined,
+	mode: BulkRestartMode = "failed",
+	deps: RestartLinkDeps,
+): Promise<number[]> {
+	const byId = new Map(tasks.map((task) => [task.id, task]));
+	const readers = {
+		scanSession: () => tasks.map((task) => task.id),
+		readDeps: (id: number) => {
+			const found = byId.get(id);
+			if (!found) return undefined;
+			if (!sessionId || taskSessionIdOf(found) !== sessionId) return undefined;
+			return taskMetadata(found).chainAfter;
+		},
+	};
+	const { ordered } = collectDescendants(rootId, readers, graphMaxTasks());
+	const restarted: number[] = [];
+	for (const id of [rootId, ...ordered]) {
+		const found = byId.get(id);
+		if (!found) continue;
+		if (!sessionId || taskSessionIdOf(found) !== sessionId) continue;
+		const current = taskState(found);
+		if (current.state !== "done") continue;
+		// `failed` mode: success downstream stays valid until the human
+		// asks (re-run-success is single `restart`, never bulk).
+		// FailedDependency is a real member of the failed closure — pueue
+		// maps it to `Failed(_)`, so isFailedTask already covers it.
+		// Stopped links re-run in both modes (daemon accepts `restart -i`
+		// on any done task). `all` mode: every done link.
+		if (id !== rootId && mode === "failed" && !isFailedTask(found) && !isStoppedResult(current.result)) continue;
+		// U7b: recreate-before-restart — a removed ephemeral tree must
+		// exist again before the daemon re-runs the same
+		// `--working-directory` in place. Hook failure aborts the closure
+		// loud (never run unisolated); skip keeps non-ephemeral flow.
+		if (deps.recreateWorktree) {
+			const recreated = await deps.recreateWorktree(found);
+			if (recreated.recreated === false && recreated.error !== undefined) {
+				throw new Error(`pueue restart refused: worktree recreate failed for pueue:${id}: ${recreated.error}`);
+			}
+		}
+		const restart = await deps.pueueRestart(["restart", "-i", String(id)], signal);
+		if (restart.code !== 0) throw cliError(restart, "pueue restart");
+		// Delay must be read BEFORE resetForRestart removes the blob —
+		// after the reset blobDelay(id) is always undefined and the
+		// re-run would lose --delay (and spawn a hanging waiter).
+		const delayPreReset = deps.blobDelay(id);
+		// Supersede-instead-of-drop (plan row 7): a queued-but-unflushed
+		// note for this id becomes one coalesced note on the new run.
+		// File-backed truth still moves via resetForRestart; receipts
+		// are trace only.
+		const superseded = deps.supersede(sessionId ?? "", id, "restarted");
+		deps.resetForRestart(sessionId ?? "", id);
+		if (superseded > 0 && sessionId) {
+			deps.sendSupersededNote(sessionId, id, "superseded by restart", String(found.command || ""));
+		}
+		const meta = taskMetadata(found);
+		// delayPreReset (read before the reset above): re-stamp it on
+		// the fresh blob. A delayed re-run sits Stashed — `pueue wait
+		// -q` blocks forever on it (rc=124) — so skip the waiter and
+		// let the poll/settle flush deliver, same as the dispatch path.
+		const delay = delayPreReset;
+		deps.noteDispatch(sessionId, id, {
+			group: found.group || groupName,
+			onCompletion: meta.onCompletion,
+			command: String(found.command || "").slice(0, 200),
+			queuedAt: Date.now(),
+			chainAfter: meta.chainAfter,
+			chainId: meta.chainId,
+			isTail: meta.isTail,
+			completionInstruction: meta.completionInstruction,
+			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
+			...(delay !== undefined ? { delay } : {}),
+		});
+		deps.stampCreatedAt(found.group || groupName, id);
+		if (delay === undefined) deps.spawnWaiter(sessionId, id);
+		restarted.push(id);
+	}
+	return restarted;
+}

@@ -1,0 +1,467 @@
+import { describe, expect, test } from "bun:test";
+import {
+	flattenWorktreeSlug,
+	removeEphemeralWorktree,
+	validateWorktreeSlug,
+	worktreeBranchName,
+	type GitResult,
+} from "./worktree.ts";
+
+function scriptGit(script: Record<string, GitResult> | ((args: string[]) => GitResult)) {
+	const calls: string[][] = [];
+	return {
+		calls,
+		git: async (args: string[]) => {
+			calls.push(args);
+			if (typeof script === "function") return script(args);
+			const key = args.join(" ");
+			const hit = script[key];
+			if (!hit) throw new Error(`unstubbed git call: ${key}`);
+			return hit;
+		},
+	};
+}
+
+const paths = {
+	worktreesDir: (r: string) => `${r}/.pi/worktrees`,
+	worktreePathFor: (r: string, slug: string) => `${r}/.pi/worktrees/${flattenWorktreeSlug(slug)}`,
+};
+
+describe("validateWorktreeSlug", () => {
+	test("accepts simple and nested slugs", () => {
+		expect(validateWorktreeSlug("perf-fix")).toBeUndefined();
+		expect(validateWorktreeSlug("user/feature_2.0")).toBeUndefined();
+	});
+	test("rejects empty, traversal, bad chars, overlong", () => {
+		expect(validateWorktreeSlug("")).toContain("empty");
+		expect(validateWorktreeSlug("../x")).toContain('"." or ".."');
+		expect(validateWorktreeSlug("a/b/../../c")).toContain('"." or ".."');
+		expect(validateWorktreeSlug("has space")).toContain("letters");
+		expect(validateWorktreeSlug("semi;colon")).toContain("letters");
+		expect(validateWorktreeSlug("x".repeat(65))).toContain("64");
+	});
+	test("flatten avoids nesting for branch and dir", () => {
+		expect(flattenWorktreeSlug("user/feature")).toBe("user+feature");
+		expect(worktreeBranchName("user/feature")).toBe("worktree-user+feature");
+	});
+});
+
+// CUT 2026-09-29: `ensureNamedWorktree` + slug-derived `removeNamedWorktree`
+// removed as unwired (no prod creator for named trees). `removeEphemeralWorktree`
+// (record path+branch) is the only remove; history in git (db29ff9).
+
+describe("removeEphemeralWorktree", () => {
+	test("locked tree refused without remove", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": {
+				code: 0,
+				stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\nHEAD abc\nlocked\nbranch refs/heads/worktree-ephemeral-pending-x\n",
+				stderr: "",
+			},
+		});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "ephemeral-pending-x", path: "/repo/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", git: g.git });
+		expect(r.ok).toBe(false);
+		if (r.ok) return;
+		expect(r.error).toContain("locked");
+		expect(g.calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain"]);
+	});
+	test("clean remove plus branch delete, single -f only", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": {
+				code: 0,
+				stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\nHEAD abc\nbranch refs/heads/worktree-ephemeral-pending-x\n",
+				stderr: "",
+			},
+			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+		});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "ephemeral-pending-x", path: "/repo/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", git: g.git });
+		expect(r.ok).toBe(true);
+		const flat = g.calls.flat().join(" ");
+		expect(flat).not.toMatch(/-f -f|--force/);
+	});
+	test("branch delete refusal still succeeds (rescued work kept)", async () => {
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/ephemeral-pending-x\nHEAD abc\nbranch refs/heads/worktree-ephemeral-pending-x\n", stderr: "" },
+			"worktree remove -f /repo/.pi/worktrees/ephemeral-pending-x": { code: 0, stdout: "", stderr: "" },
+			"branch -D worktree-ephemeral-pending-x": { code: 1, stdout: "", stderr: "not fully merged" },
+		});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "ephemeral-pending-x", path: "/repo/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", git: g.git });
+		expect(r.ok).toBe(true);
+	});
+	test("invalid slug fails before any side effect", async () => {
+		const g = scriptGit({});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "../x", path: "/repo/.pi/worktrees/x", branch: "worktree-x", git: g.git });
+		expect(r.ok).toBe(false);
+		expect(g.calls).toEqual([]);
+	});
+	test("OCR R3: rebranched tree refuses (branch mismatch fail-closed)", async () => {
+		const { worktreeBranchMatches } = await import("./worktree.ts");
+		const g = scriptGit({
+			"worktree list --porcelain": { code: 0, stdout: "worktree /repo/.pi/worktrees/feat\nHEAD abc\nbranch refs/heads/other\n", stderr: "" },
+		});
+		const r = await removeEphemeralWorktree({ repoRoot: "/repo", slug: "feat", path: "/repo/.pi/worktrees/feat", branch: "worktree-feat", git: g.git });
+		expect(r.ok).toBe(false);
+		if (r.ok) return;
+		expect(r.error).toContain("not on worktree-feat");
+		expect(g.calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain"]);
+		expect(worktreeBranchMatches("worktree /a\nbranch refs/heads/b\n", "/a", "b")).toBe(true);
+		expect(worktreeBranchMatches("worktree /a\nbranch refs/heads/b\n", "/a", "c")).toBe(false);
+		expect(worktreeBranchMatches("worktree /a\n", "/missing", "b")).toBe(false);
+	});
+});
+
+describe("removeEphemeralTree rollback ownership (OCR R2)", () => {
+	test("unregistered path: rmdir only, branch untouched", async () => {
+		const { removeEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		let rmdirs: string[] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			// Add failed on branch collision: path NOT registered.
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /repo\n", stderr: "" };
+			throw new Error(`must not run: ${args.join(" ")}`);
+		};
+		await removeEphemeralTree(git, "/repo", "feat", "/repo/.pi/worktrees/feat", (p) => { rmdirs.push(p); });
+		expect(rmdirs).toEqual(["/repo/.pi/worktrees/feat"]);
+		expect(calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain"]);
+	});
+	test("registered path: remove + rmdir + branch -D (owned)", async () => {
+		const { removeEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		let rmdirs: string[] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			return { code: 0, stdout: "worktree /repo/.pi/worktrees/feat\n", stderr: "" };
+		};
+		await removeEphemeralTree(git, "/repo", "feat", "/repo/.pi/worktrees/feat", (p) => { rmdirs.push(p); });
+		expect(rmdirs).toEqual(["/repo/.pi/worktrees/feat"]);
+		const flat = calls.map((c) => c.join(" "));
+		expect(flat).toContain("worktree remove --force /repo/.pi/worktrees/feat");
+		expect(flat).toContain("branch -D worktree-feat");
+	});
+	test("OCR R3: refused remove stops (locked tree keeps files+branch)", async () => {
+		const { removeEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		let rmdirs: string[] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "branch") throw new Error(`must not run: ${args.join(" ")}`);
+				if (args[0] === "worktree" && args[1] === "list") return { code: 0, stdout: "worktree /repo/.pi/worktrees/feat\n", stderr: "" };
+				// git refuses (e.g. locked): rollback must stop here.
+				return { code: 128, stdout: "", stderr: "locked" };
+		};
+		await removeEphemeralTree(git, "/repo", "feat", "/repo/.pi/worktrees/feat", (p) => { rmdirs.push(p); });
+		expect(rmdirs).toEqual([]);
+	});
+});
+
+describe("worktree registry (U5 R4)", () => {
+	const rec = (over: Partial<import("./worktree.ts").WorktreeRecord> = {}) => ({
+		slug: "perf",
+		path: "/repo/.pi/worktrees/perf",
+		branch: "worktree-perf",
+		owner: "task" as const,
+		taskId: 41,
+		createdAt: 1000,
+		createdMs: 2000,
+		...over,
+	});
+	test("memory store round-trips and copies defensively", async () => {
+		const { memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([rec()]);
+		const loaded = store.load();
+		expect(loaded).toEqual([rec()]);
+		loaded[0]!.slug = "mutated";
+		expect(store.load()[0]!.slug).toBe("perf");
+	});
+	test("file store filters invalid rows, survives missing file", async () => {
+		const { fileWorktreeRegistry } = await import("./worktree.ts");
+		const files = new Map<string, string>();
+		const fs = {
+			readFileSync: (p: string) => {
+				if (!files.has(p)) throw new Error("ENOENT");
+				return files.get(p)!;
+			},
+			writeFileSync: (p: string, data: string) => { files.set(p, data); },
+		};
+		const store = fileWorktreeRegistry("/tmp", fs);
+		expect(store.load()).toEqual([]);
+		store.save([rec(), { bogus: true } as unknown as import("./worktree.ts").WorktreeRecord]);
+		expect(store.load()).toEqual([rec()]);
+	});
+	test("save failure never throws (best-effort)", async () => {
+		const { fileWorktreeRegistry } = await import("./worktree.ts");
+		const fs = {
+			readFileSync: () => "[]",
+			writeFileSync: () => { throw new Error("EROFS"); },
+		};
+		const store = fileWorktreeRegistry("/tmp", fs);
+		expect(() => store.save([rec()])).not.toThrow();
+	});
+});
+
+// CUT 2026-09-29: `worktreePsRows` row model removed as unwired —
+// the Details `Worktree:` line is the only surface. History in git (439506d).
+
+describe("rescue predicate (U4 R3+R5)", () => {
+	const script = (status: GitResult, revs: GitResult) => async (args: string[]) =>
+		args[0] === "status" ? status : revs;
+	test("clean tree with no new commits removes", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: "", stderr: "" },
+			{ code: 0, stdout: "0\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: false });
+	});
+	test("dirty status keeps (dirty)", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: " M file\n", stderr: "" },
+			{ code: 0, stdout: "0\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "dirty" });
+	});
+	test("clean status with new commits keeps (commits)", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: "", stderr: "" },
+			{ code: 0, stdout: "2\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "commits" });
+	});
+	test("git failure keeps (unknown) — fail closed", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		expect(await hasWorktreeChanges(script(
+			{ code: 128, stdout: "", stderr: "fatal" },
+			{ code: 0, stdout: "0\n", stderr: "" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "unknown" });
+		expect(await hasWorktreeChanges(script(
+			{ code: 0, stdout: "", stderr: "" },
+			{ code: 128, stdout: "", stderr: "fatal" },
+		), "/wt", "base")).toEqual({ keep: true, reason: "unknown" });
+	});
+	test("missing BASE keeps (no-base) — untrusted terminals never remove", async () => {
+		const { hasWorktreeChanges } = await import("./worktree.ts");
+		const git = script({ code: 0, stdout: "", stderr: "" }, { code: 0, stdout: "0\n", stderr: "" });
+		expect(await hasWorktreeChanges(git, "/wt", undefined)).toEqual({ keep: true, reason: "no-base" });
+	});
+	test("merge note names path and branch", async () => {
+		const { rescueMergeNote } = await import("./worktree.ts");
+		const note = rescueMergeNote("perf", "worktree-perf", "/r/.pi/worktrees/perf");
+		expect(note).toContain("/r/.pi/worktrees/perf");
+		expect(note).toContain("git merge worktree-perf");
+	});
+});
+
+// CUT 2026-09-29: `gcDecide`/`gcSweep` (U7 R8) + `sandboxPreGate` (U7 R9)
+// removed as unwired (no trigger, no caller). Rescue-at-terminal is the only
+// reaper; nono stays a manual operator check. History in git (25e5629).
+
+// fs stub helper: .git DIRS (not files) count while climbing. Worktree
+// `.git` pointers live UNDER the root; stale residue files above it stop
+// the walk (live-probe pueue:184/186: stale `~/.git` file overshoot).
+const rootFs = (gitDirs: string[]) => ({
+	existsSync: (p: string) => gitDirs.some((d) => p === `${d}/.git` || p === d),
+	dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+	isGitDir: (p: string) => gitDirs.includes(p),
+});
+
+describe("canonical root (ephemeral wiring)", () => {
+	test("walks to toplevel from inside a worktree", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		// /r/.git is a dir (root); the worktree's own `.git` FILE pointer
+		// is not on the climb path above it — only dirs count.
+		expect(findCanonicalGitRoot("/r/.pi/worktrees/x", rootFs(["/r"])) ).toBe("/r");
+	});
+	test("null outside any repo", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		const fs = { existsSync: () => false, dirname: (p: string) => p, isGitDir: () => false };
+		expect(findCanonicalGitRoot("/tmp", fs)).toBeNull();
+	});
+	test("climbs from a plain repo subdirectory (no .git there)", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		expect(findCanonicalGitRoot("/r/src/deep", rootFs(["/r"]))).toBe("/r");
+	});
+	test("R2 follow-up: walk never ascends past $HOME (dotfiles scope is not an anchor)", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		// Even with a `.git` DIR at $HOME, the walk stops before it:
+		// home is never a worktree anchor, and `/` is never adopted.
+		const fs = {
+			existsSync: () => true,
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isGitDir: (p: string) => p === process.env.HOME || p === "/home/u/vp",
+		};
+		expect(findCanonicalGitRoot("/home/u/vp/src", fs)).toBe("/home/u/vp");
+		expect(findCanonicalGitRoot("/home/u/other", fs)).toBeNull();
+	});
+	test("R2 follow-up legacy: stale ~/.git FILE above a repo is ignored (no overshoot to $HOME)", async () => {
+		const { findCanonicalGitRoot } = await import("./worktree.ts");
+		// Mirrors live-probe pueue:184/186: repo at /home/u/vp (.git DIR),
+		// stale 0-byte FILE at /home/u/.git (worktree residue). Dirs-only
+		// hits pass the file by: root is the repo, never the file's dir.
+		// (Regression: the old existsSync walk treated the file as a hit
+		// and overshot to $HOME.)
+		const fs = {
+			existsSync: (p: string) => p === "/home/u/vp/.git" || p === "/home/u/.git",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isGitDir: (p: string) => p === "/home/u/vp",
+		};
+		expect(findCanonicalGitRoot("/home/u/vp/src", fs)).toBe("/home/u/vp");
+	});
+});
+
+describe("named create-or-resume (N1)", () => {
+	const paths = {
+		worktreesDir: (root: string) => `${root}/.pi/worktrees`,
+		worktreePathFor: (root: string, slug: string) => `${root}/.pi/worktrees/${slug.replaceAll("/", "+")}`,
+	};
+	test("claim adopts existing row (resume) instead of denying", async () => {
+		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 41, baseSha: "old", createdMs: 1,
+		}]);
+		const out = await claimNamedDir(store, paths, "/r", "feat", () => { throw new Error("mkdir must not run on resume"); });
+		expect(out).toEqual({ claimed: true, path: "/r/.pi/worktrees/feat", resumed: true });
+	});
+	test("OCR high: occupied unregistered dir refused before row write", async () => {
+		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		let mkdirs = 0;
+		const out = await claimNamedDir(store, paths, "/r", "taken", () => { mkdirs++; }, Date.now(), {
+			existsSync: () => true,
+		});
+		expect(out).toEqual({ claimed: false });
+		expect(mkdirs).toBe(0);
+		expect(store.load()).toEqual([]);
+	});
+	test("OCR medium: suppressed save failure reports claim denied", async () => {
+		const { claimNamedDir, fileWorktreeRegistry } = await import("./worktree.ts");
+		const store = fileWorktreeRegistry("/tmp", {
+			readFileSync: () => "[]",
+			writeFileSync: () => { throw new Error("EROFS"); },
+		});
+		const out = await claimNamedDir(store, paths, "/r", "nosave", () => {}, Date.now(), {
+			existsSync: () => false,
+		});
+		expect(out).toEqual({ claimed: false });
+	});
+	test("claim fresh name reserves row + flattens nested slug", async () => {
+		const { claimNamedDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		const mkdirs: string[] = [];
+		const out = await claimNamedDir(store, paths, "/r", "user/feat", (p) => { mkdirs.push(p); });
+		expect(out).toEqual({ claimed: true, path: "/r/.pi/worktrees/user+feat", resumed: false });
+		expect(mkdirs).toEqual(["/r/.pi/worktrees/user+feat"]);
+		expect(store.load()[0]).toMatchObject({ slug: "user+feat", branch: "worktree-user+feat" });
+	});
+	test("create over live tree refreshes BASE (no add)", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /r/.pi/worktrees/feat\nHEAD abc\nbranch refs/heads/worktree-feat\n", stderr: "" };
+			if (args[0] === "rev-parse") return { code: 0, stdout: "newbase\n", stderr: "" };
+			throw new Error(`unstubbed: ${args.join(" ")}`);
+		};
+		const out = await createEphemeralTree(git, "/r", "feat", "/r/.pi/worktrees/feat");
+		expect(out).toEqual({ ok: true, baseSha: "newbase", existed: true });
+		expect(calls.map((c) => c.join(" "))).toEqual(["worktree list --porcelain", "rev-parse HEAD"]);
+	});
+	test("OCR R2: live tree on the wrong branch fails closed", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const git = async (args: string[]) => {
+			if (args[0] === "worktree") return { code: 0, stdout: "worktree /r/.pi/worktrees/feat\nHEAD abc\nbranch refs/heads/other\n", stderr: "" };
+			throw new Error(`must not proceed: ${args.join(" ")}`);
+		};
+		const out = await createEphemeralTree(git, "/r", "feat", "/r/.pi/worktrees/feat");
+		expect(out.ok).toBe(false);
+		if (out.ok) return;
+		expect(out.error).toContain("unexpected branch");
+	});
+	test("settle upserts under the stable slug (no pi-agent rename)", async () => {
+		const { settleNamedRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 41, baseSha: "old", createdMs: 1,
+		}]);
+		settleNamedRecord(store, "feat", { path: "/r/.pi/worktrees/feat", branch: "worktree-feat", taskId: 42, baseSha: "new" });
+		expect(store.load()).toEqual([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 42, baseSha: "new", createdMs: expect.any(Number),
+		}]);
+		const store2 = memoryWorktreeRegistry([{
+			slug: "feat", path: "/r/.pi/worktrees/feat", branch: "worktree-feat",
+			owner: "task", taskId: 42, baseSha: "new", createdMs: 1,
+		}]);
+		settleNamedRecord(store2, "feat", undefined, "/r/.pi/worktrees/feat");
+		expect(store2.load()).toEqual([]);
+	});
+});
+
+describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
+	const paths = {
+		worktreesDir: (root: string) => `${root}/.pi/worktrees`,
+		worktreePathFor: (root: string, slug: string) => `${root}/.pi/worktrees/${slug.replaceAll("/", "+")}`,
+	};
+	test("claim reserves row + mkdirs; duplicate claim denied", async () => {
+		const { claimEphemeralDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		const mkdirs: string[] = [];
+		const first = await claimEphemeralDir(store, paths, "/r", "ephemeral-pending-x", (p) => { mkdirs.push(p); });
+		expect(first).toEqual({ claimed: true, path: "/r/.pi/worktrees/ephemeral-pending-x" });
+		expect(mkdirs).toEqual(["/r/.pi/worktrees/ephemeral-pending-x"]);
+		const second = await claimEphemeralDir(store, paths, "/r", "ephemeral-pending-x", () => {});
+		expect(second).toEqual({ claimed: false });
+	});
+	test("claim mkdir failure rolls back the row", async () => {
+		const { claimEphemeralDir, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry();
+		const out = await claimEphemeralDir(store, paths, "/r", "ephemeral-pending-y", () => { throw new Error("EACCES"); });
+		expect(out).toEqual({ claimed: false });
+		expect(store.load()).toEqual([]);
+	});
+	test("create runs add -b + rev-parse BASE", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const calls: string[][] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "rev-parse") return { code: 0, stdout: "abc123\n", stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		// N1: live-tree probe runs first (empty list → absent); then
+		// dir-gone (/r/... never exists) prunes stale metadata before the
+		// add — same -b gate, two extra calls.
+		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
+		expect(out).toEqual({ ok: true, baseSha: "abc123" });
+		expect(calls[0]).toEqual(["worktree", "list", "--porcelain"]);
+		expect(calls[1]).toEqual(["worktree", "prune"]);
+		expect(calls[2]).toEqual(["worktree", "add", "-b", "worktree-ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x", "HEAD"]);
+		expect(calls[3]).toEqual(["rev-parse", "HEAD"]);
+	});
+	test("create add failure is loud", async () => {
+		const { createEphemeralTree } = await import("./worktree.ts");
+		const git = async () => ({ code: 1, stdout: "", stderr: "branch exists" });
+		const out = await createEphemeralTree(git, "/r", "ephemeral-pending-x", "/r/.pi/worktrees/ephemeral-pending-x");
+		expect(out.ok).toBe(false);
+	});
+	test("settle renames slug to pi-agent-<id>, keeps real path+branch", async () => {
+		const { settleEphemeralRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([
+			{ slug: "ephemeral-pending-x", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", createdMs: 1 },
+		]);
+		// U4b fix: the caller passes the REAL branch create made (pending
+		// slug) — dirs are never moved. Only the slug becomes pi-agent-<id>.
+		settleEphemeralRecord(store, "ephemeral-pending-x", { path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", taskId: 41, baseSha: "abc" });
+		expect(store.load()).toEqual([
+			{ slug: "pi-agent-41", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", taskId: 41, baseSha: "abc", createdMs: expect.any(Number) },
+		]);
+	});
+	test("settle undefined drops the placeholder (rollback)", async () => {
+		const { settleEphemeralRecord, memoryWorktreeRegistry } = await import("./worktree.ts");
+		const store = memoryWorktreeRegistry([
+			{ slug: "ephemeral-pending-x", path: "/r/.pi/worktrees/ephemeral-pending-x", branch: "worktree-ephemeral-pending-x", owner: "task", createdMs: 1 },
+		]);
+		settleEphemeralRecord(store, "ephemeral-pending-x", undefined);
+		expect(store.load()).toEqual([]);
+	});
+});
