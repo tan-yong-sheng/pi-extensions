@@ -17,6 +17,12 @@ import {
 } from "./tools/catalog.ts";
 import { deriveBrowserSession } from "./tools/session.ts";
 import {
+  ACTIVE_TOOLS_ENTRY,
+  matchingTools,
+  renderArguments,
+  restoreActiveTools,
+} from "./tools/search.ts";
+import {
   selectBrowserBackend,
   configuredBrowserBackend,
   hasOrcaContext,
@@ -46,7 +52,6 @@ import { imageContent, resultText, screenshotPath } from "./tools/results.ts";
 
 const LOADER_TOOL_NAME = "web_browser";
 const TOOL_PREFIX = "web_browser_";
-const ACTIVE_TOOLS_ENTRY = "web-browser-active-tools";
 const EXTENSION_VERSION = "web-browser-v4";
 const NATIVE_TOOL_NAME_SET = new Set(
   TOOL_NAMES.map((name) => `${TOOL_PREFIX}${name}`),
@@ -87,18 +92,6 @@ let browserFooterContext: BrowserFooterContext | null = null;
 let browserFooterSessionId: string | null = null;
 let browserFooterPollInFlight = false;
 
-function renderArguments(args: Record<string, unknown>): string {
-  return Object.entries(args)
-    .filter(
-      ([, value]) => value !== undefined && value !== null && value !== "",
-    )
-    .map(([key, value]) => {
-      let text = typeof value === "string" ? value : JSON.stringify(value);
-      if (text.length > 60) text = `${text.slice(0, 57)}...`;
-      return `${key}=${/\s|["\\]/.test(text) ? JSON.stringify(text) : text}`;
-    })
-    .join(" ");
-}
 function nativeName(tool: BrowserToolName): string {
   return `${TOOL_PREFIX}${tool}`;
 }
@@ -150,51 +143,6 @@ function startBrowserFooter(context: BrowserFooterContext): void {
   browserFooterTimer = setInterval(() => void refreshBrowserFooter(), BROWSER_FOOTER_POLL_MS);
 }
 
-function restoreActiveTools(ctx: {
-  sessionManager: { getBranch(): readonly unknown[] };
-}): BrowserToolName[] {
-  const branch = ctx.sessionManager.getBranch();
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (
-      !isRecord(entry) ||
-      entry.type !== "custom" ||
-      entry.customType !== ACTIVE_TOOLS_ENTRY
-    )
-      continue;
-    if (!isRecord(entry.data) || !Array.isArray(entry.data.tools)) continue;
-    return entry.data.tools.filter(
-      (name: unknown): name is BrowserToolName =>
-        typeof name === "string" &&
-        TOOL_NAMES.includes(name as BrowserToolName),
-    );
-  }
-  return [];
-}
-
-function matchingTools(query: string): BrowserToolName[] {
-  const terms = query
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  return TOOL_NAMES.map((name) => {
-    const definition = TOOL_DEFINITIONS[name];
-    const haystack =
-      `${name} ${definition.title} ${definition.description}`.toLowerCase();
-    const score = terms.reduce(
-      (total, term) => total + (haystack.includes(term) ? 1 : 0),
-      0,
-    );
-    return { name, score };
-  })
-    .filter(({ score }) => score > 0)
-    .sort(
-      (left, right) =>
-        right.score - left.score || left.name.localeCompare(right.name),
-    )
-    .slice(0, 3)
-    .map(({ name }) => name);
-}
 
 export default function webBrowserExtension(pi: ExtensionAPI) {
   let enabledTools = new Set<BrowserToolName>();
