@@ -15,6 +15,7 @@ import {
 	getPueueBin,
 	parseJson,
 	runPueue,
+	sleep,
 	statusSnapshot,
 	type CliResult,
 } from "./pueue-process.ts";
@@ -104,22 +105,7 @@ async function waitForSessionTasksToStop(
 ): Promise<void> {
 	while (true) {
 		if (!(await sessionTasks(sessionId, groupNames, signal)).some(isActiveTask)) return;
-		await new Promise<void>((resolve, reject) => {
-			if (signal.aborted) {
-				reject(new Error("cancelled"));
-				return;
-			}
-			const timer = setTimeout(() => {
-				signal.removeEventListener("abort", onAbort);
-				resolve();
-			}, 100);
-			const onAbort = () => {
-				clearTimeout(timer);
-				signal.removeEventListener("abort", onAbort);
-				reject(new Error("cancelled"));
-			};
-			signal.addEventListener("abort", onAbort, { once: true });
-		});
+		await sleep(100, signal);
 	}
 }
 
