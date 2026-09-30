@@ -30,6 +30,10 @@
     "gate:baseline": "bun run lib/sdk-gate.ts --update-baseline",
     "gate:sdk": "bun run lib/sdk-gate.ts --tier sdk",
     "watch-sdk": "bun run lib/sdk-watch.ts",
+    "//check-managed-sync": "Fallow has no extends/include — it reads one config file — so the tsconfig generate-and-extend trick cannot protect .fallowrc.json. This asserts instead of generating, keeping the config hand-editable. It has already been seen to go red: it caught the dcg-guard.ts and rtk.ts drift AGENTS.md records.",
+    "check-managed-sync": "bun run lib/check-managed-sync.ts",
+    "//validate": "The pre-push chain. watch-sdk was manual until this commit — plan.md recorded that gap as unanswered. A plain run is read-only (only --accept writes) and exits 1 on contract drift, so after `pi update` the first push fails until the drift is reviewed and --accept is run deliberately.",
+    "validate": "bun run typecheck && bun run gate && bun run check-managed-sync && bun run watch-sdk && bun test",
     "//test": "One runner for the whole tree. secret-guard/ was ported off vitest onto bun:test, so its suite executes here instead of sitting unrunnable behind a missing dependency.",
     "test": "bun test"
   }

@@ -58,23 +58,34 @@ pre-push:
     # per-file LLM judgment rather than deterministic checks.
     #
     # Costs, measured on a clean tree: typecheck 11s, gate 13s, test 9s, so
-    # ~33s serial against the push itself.
+    # ~33s serial against the push itself. check-managed-sync and watch-sdk add
+    # well under a second each.
     #
-    # One chained command, not three, and that is load-bearing: lefthook runs
+    # One chained command, not five, and that is load-bearing: lefthook runs
     # commands in alphabetical key order regardless of how they are declared
     # here (verified with `lefthook dump`), so declaring typecheck before gate
     # buys nothing. `&&` is what actually pins the order and short-circuits on
     # the first failure.
     #
+    # `watch-sdk` was manual until this commit. plan.md recorded that gap as
+    # "raised three times and never answered", and AGENTS.md carried it as a doc
+    # instruction nobody runs — a guard nobody invokes repeats the failure mode
+    # that started the work. A plain run is read-only (only --accept writes the
+    # snapshot) and exits 1 on contract drift, so after `pi update` the first
+    # push fails until the drift is read and `--accept` is run deliberately.
+    #
     # These resolve `bun` from PATH. An interactive shell has it, but a push
     # launched from an IDE or another non-login context may not, and the hook
     # then fails for the wrong reason. `LEFTHOOK=0 git push` skips all of it.
     validate:
-      run: bun run typecheck && bun run gate && bun test
+      run: bun run validate
       fail_text: >-
-        Working-tree validation failed before the push. Re-run the three
-        checks to see which one: `bun run typecheck` (a type error is a
+        Working-tree validation failed before the push. Re-run
+        `bun run validate` to see which check: `typecheck` (a type error is a
         runtime `undefined` in a live session, since jiti never typechecks),
-        `bun run gate` (Tier 1 SDK surface must be 0; use --update-baseline
-        only after a deliberate fix), `bun test`. Fix the cause rather than
-        skipping the push; `LEFTHOOK=0 git push` is the escape hatch.
+        `gate` (Tier 1 SDK surface must be 0; use --update-baseline only after
+        a deliberate fix), `check-managed-sync` (MANAGED_BY_THIRD_PARTY and
+        .fallowrc.json have drifted), `watch-sdk` (the Pi SDK contract moved —
+        read the diff, then `bun run watch-sdk -- --accept` once the gate is
+        clean), `test`. Fix the cause rather than skipping the push;
+        `LEFTHOOK=0 git push` is the escape hatch.

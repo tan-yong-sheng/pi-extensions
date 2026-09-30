@@ -34,8 +34,8 @@ import { taskMetadata } from "./task-label.ts";
 import type { PendingEntry } from "./delivery.ts";
 import { boundedText } from "../lib/prompt-cache.ts";
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
-// Imported under an alias: the local `const escapeXml` below is the injectable,
-// and this is only its default value.
+// Imported under an alias: the local `const escapeXml` below resolves
+// options.escapeXml, and this is only its default value.
 import { escapeXml as sharedEscapeXml } from "./xml-escape.ts";
 // L1: per-link char budget for the push path — same 4000 default as the
 // input path's CHAIN_BLOCK_MAX_CHARS (chain-inputs.ts), named here so
