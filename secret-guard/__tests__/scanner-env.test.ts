@@ -52,6 +52,11 @@ describe.if(hasBetterleaks)("betterleaks still reaches a verdict with the stripp
   beforeAll(() => {
     key = generateKeyPairSync("rsa", {
       modulusLength: 2048,
+      // Both encodings are required: every overload takes an
+      // RSAKeyPairOptions<PubF, PrivF>, which declares publicKeyEncoding as
+      // mandatory. Node itself tolerates omitting it, but that asymmetric
+      // shape is not modelled, so the call matched no overload.
+      publicKeyEncoding: { type: "spki", format: "pem" },
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
     }).privateKey;
   });

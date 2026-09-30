@@ -26,7 +26,10 @@ export function pathValidationResult(
 }
 
 async function canonicalPath(path: string): Promise<string | undefined> {
-  let current = sep;
+  // Annotated: `sep` is typed `"\\" | "/"`, so an inferred `current` would
+  // wrongly keep that literal union and reject every dirname/join/realpath
+  // result. It only ever holds a full path.
+  let current: string = sep;
   for (const segment of path.split(sep)) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
