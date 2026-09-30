@@ -20,3 +20,9 @@ tsconfig.generated.json
 # Editor / OS noise
 .DS_Store
 *.swp
+
+# Coding agents
+.pi/
+.claude/
+.codex/
+
