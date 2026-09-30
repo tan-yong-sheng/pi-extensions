@@ -122,6 +122,11 @@ export function registerToolOutputGuard(
     } catch {
       // getBin/scan threw (fail-closed TUI, fail-open headless unless strict).
       if (!ctx.hasUI && !strict) {
+        // Never fail open past a head that appeared while this scan was in flight;
+        // withhold without resolving, the counter is not ours to spend. Defensive
+        // today, since getBin() runs before the await and cannot have raced — but
+        // the invariant belongs to the fail-open, not to the line that awaits.
+        if (hasPendingHead(headKey)) return blockedResult(nonTextBlocks);
         notifyWarning(
           ctx,
           "could not scan tool output (betterleaks unavailable or interrupted) — passing it through (headless).",
@@ -140,6 +145,9 @@ export function registerToolOutputGuard(
       return;
     }
     if (result.unavailable && !ctx.hasUI && !strict) {
+      // An unavailable scan is not a clean bill of health, and this result waited on a
+      // process: a head may have appeared meanwhile, making this its tail.
+      if (hasPendingHead(headKey)) return blockedResult(nonTextBlocks);
       notifyWarning(
         ctx,
         "could not scan tool output (betterleaks unavailable or interrupted) — passing it through (headless).",

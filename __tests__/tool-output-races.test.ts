@@ -50,6 +50,21 @@ function gatedScanner(marker: string) {
   return { bin, release: () => writeFileSync(open, "") };
 }
 
+/** Holds every scan until `release()`, then exits 2 — a scanner failure, not a verdict. */
+function gatedUnavailableScanner() {
+  const dir = mkdtempSync(join(tmpdir(), "sg-race-"));
+  const bin = join(dir, "unavailable.sh");
+  const open = join(dir, "open");
+  writeFileSync(
+    bin,
+    "#!/bin/sh\n" +
+      `while [ ! -f ${open} ]; do sleep 0.01; done\n` +
+      "exit 2\n",
+  );
+  chmodSync(bin, 0o755);
+  return { bin, release: () => writeFileSync(open, "") };
+}
+
 const settle = () => new Promise((r) => setTimeout(r, 200));
 
 function silenceStderr() {
@@ -95,6 +110,32 @@ describe("a pending head is not stolen by a result that started before it", () =
     // A is clean of key markers and carries no END of its own, so only the surviving
     // counter can withhold it. If A consumed the head, this passes through.
     expect((await handler(result("plain content", "/tmp/race.pem"), CTX))?.isError).toBe(true);
+
+    restore();
+  });
+});
+
+describe("a head registered mid-scan also survives a fail-open", () => {
+  beforeEach(() => resetPartialPrivateKeyPaths());
+
+  it("withholds a result whose scanner failed while a same-path head appeared", async () => {
+    const gate = gatedUnavailableScanner();
+    const handler = mockPi(gate.bin);
+    const restore = silenceStderr();
+
+    // A carries no key marker and will come back unavailable, which fails open headless.
+    const aPromise = handler(result("plain content", "/tmp/unavailable.pem"), HEADLESS_CTX);
+    await settle();
+
+    // B registers a head for the same path while A is in flight.
+    expect((await handler(result(HEAD, "/tmp/unavailable.pem"), HEADLESS_CTX))?.isError).toBe(true);
+
+    gate.release();
+    // Nothing about A is a fragment on its own, so only the mid-scan head can withhold it.
+    expect((await aPromise)?.isError).toBe(true);
+
+    // A must not have consumed a head it never saw: the counter outlives the fail-open.
+    expect((await handler(result("plain content", "/tmp/unavailable.pem"), HEADLESS_CTX))?.isError).toBe(true);
 
     restore();
   });
