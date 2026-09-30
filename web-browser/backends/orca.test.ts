@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { BrowserCommand } from "../core/protocol.ts";
+import { TOOL_DEFINITIONS } from "../tools/catalog.ts";
 import {
   buildOrcaArgs,
   orcaCapabilities,
@@ -463,5 +464,117 @@ esac
       "--page", "page-1",
       "--json",
     ]);
+  });
+});
+
+// ── the no-silent-drop invariant ──────────────────────────────────────────────
+//
+// Orca's contract is that an option it cannot honour is *reported*, never
+// silently dropped. That contract is written down in three places
+// (orcaCapabilities, buildOrcaArgs, and the guard chain in execute) and none
+// of them owns it, so it held only by coincidence: `type` drops `selector`
+// when building argv, and execute patches it back afterwards — but only when
+// a session exists, and a session exists only because index.ts injects one for
+// session-scoped tools. Three files, none owning the invariant.
+//
+// The property below is the part that is mechanically checkable: a tool
+// advertised `full` must not drop a schema parameter. A drop on a `partial`
+// tool is disclosed by the capability itself, so this cannot flag those — and
+// it must not, or the fix is a config edit rather than a decision. What it
+// does stop is someone promoting a tool to `full` without teaching
+// buildOrcaArgs to honour the rest.
+//
+// Canaries are distinct PER PARAMETER on purpose: a single shared sentinel
+// lets one emitted parameter mask another that was dropped.
+
+const NOT_CLI_ARGUMENTS = new Set(["session", "allowedDomains"]);
+const canary = (param: string) => `ZZ<${param}>ZZ`;
+
+type DropReport = { tool: string; capability: string; dropped: string[] };
+
+// TOOL_DEFINITIONS types `parameters` as Record<string, unknown> on purpose —
+// each tool authors its own JSON Schema inline. Narrow it here rather than
+// loosening the shared type for the sake of one test.
+type SchemaParams = { properties?: Record<string, unknown>; required?: string[] };
+
+function schemaParams(parameters: Record<string, unknown>): SchemaParams {
+  return parameters as SchemaParams;
+}
+
+function silentlyDroppedParams(): DropReport[] {
+  const target = { worktree: "path:/worktrees/project", page: "page-1" };
+  const report: DropReport[] = [];
+  for (const tool of Object.keys(orcaCapabilities.tools) as (keyof typeof TOOL_DEFINITIONS)[]) {
+    const params = schemaParams(TOOL_DEFINITIONS[tool].parameters);
+    const dropped: string[] = [];
+    for (const param of Object.keys(params.properties ?? {})) {
+      if (NOT_CLI_ARGUMENTS.has(param)) continue;
+      const args: Record<string, unknown> = { [param]: canary(param) };
+      for (const required of params.required ?? []) {
+        if (!(required in args)) args[required] = canary(required);
+      }
+      let argv: string[];
+      try {
+        argv = buildOrcaArgs(tool, args, target);
+      } catch {
+        continue; // throwing is reporting, not dropping.
+      }
+      const reported = argv[0] === "unsupported";
+      const emitted = argv.some((arg) => String(arg).includes(canary(param)));
+      if (!reported && !emitted) dropped.push(param);
+    }
+    if (dropped.length > 0) {
+      report.push({ tool, capability: orcaCapabilities.tools[tool] ?? "unknown", dropped });
+    }
+  }
+  return report;
+}
+
+describe("Orca capability honesty", () => {
+  test("no tool advertised full silently drops a parameter", () => {
+    const overclaimed = silentlyDroppedParams().filter((r) => r.capability === "full");
+    expect(overclaimed).toEqual([]);
+  });
+
+  test("every silent drop is on a known tool, so a new one cannot slip in silently", () => {
+    // Snapshot tripwire, deliberately brittle. Adding a parameter to a
+    // partial tool's schema without teaching buildOrcaArgs to emit it — or
+    // execute to reject it — fails here. The fix is to classify the drop, not
+    // to extend this list: that is the whole point.
+    expect(
+      Object.fromEntries(
+        silentlyDroppedParams().map((r) => [r.tool, [...r.dropped].sort()]),
+      ),
+    ).toEqual({
+      open: ["enableReactDevtools", "headed", "headers", "initScript", "restore"],
+      snapshot: ["compact", "depth", "interactive", "selector", "urls"],
+      click: ["newTab"],
+      type: ["clear", "delay", "selector"],
+      wait: ["download", "downloadPath", "milliseconds", "state", "timeout"],
+      scroll: ["amount", "selector"],
+      screenshot: ["annotate", "full", "path", "screenshotDir", "screenshotQuality", "selector"],
+      get: ["name"],
+      close: ["all"],
+      doctor: ["debug", "fix", "headed", "offline", "quick", "webgpu"],
+    });
+  });
+
+  test("the type selector is dropped by argv construction, so type stays partial", () => {
+    // Pins the fragile link. If buildOrcaArgs is ever taught to emit the
+    // selector, this assertion fails and the test above starts covering it
+    // directly — update it deliberately rather than deleting it.
+    const target = { worktree: "path:/worktrees/project", page: "page-1" };
+    const argv = buildOrcaArgs("type", { selector: "#e1", text: "hi" }, target);
+    expect(argv).not.toContain("#e1");
+    expect(argv.some((arg) => String(arg).includes("#e1"))).toBe(false);
+    // The drop is only safe because the capability discloses it.
+    expect(orcaCapabilities.tools.type).toBe("partial");
+  });
+
+  test("tools advertised unsupported reject rather than accept-and-ignore", () => {
+    const target = { worktree: "path:/worktrees/project", page: "page-1" };
+    for (const tool of ["read", "state"] as const) {
+      expect(buildOrcaArgs(tool, { url: "https://example.com" }, target)[0]).toBe("unsupported");
+    }
   });
 });
