@@ -1,7 +1,10 @@
 // Native Pi integration for web browser automation.
 // The loader remains active while action tools are enabled lazily.
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentToolResult,
+  ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
 import { isAbsolute, resolve } from "node:path";
 import { Text } from "@earendil-works/pi-tui";
 import { boundedText, stableNames } from "../lib/prompt-cache.ts";
@@ -231,7 +234,12 @@ export default function webBrowserExtension(pi: ExtensionAPI) {
         const body = result.error
           ? `${result.error}${result.stderr ? `\n${result.stderr.trim()}` : ""}`
           : result.stdout || result.stderr;
-        const content: Array<Record<string, unknown>> = [
+        // Typed from the SDK's own result shape rather than a hand-written
+        // `Record<string, unknown>`, which is too loose to satisfy
+        // AgentToolResult: `content` must be (TextContent | ImageContent)[].
+        // Deriving it here means a future SDK change to that union surfaces
+        // here instead of silently passing through jiti.
+        const content: AgentToolResult<unknown>["content"] = [
           {
             type: "text",
             text: boundedText(
