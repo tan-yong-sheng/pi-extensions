@@ -49,6 +49,15 @@ Third-party-managed files live in exactly one place: `MANAGED_BY_THIRD_PARTY` in
 
 Traps that cost real time here: `pi.exec(command, args, options)` takes an args array with `cwd` in options, and `ExecResult` has `code`, not `exitCode` — `lib/bash-tool-call.ts` owns that shape. `bun run` prepends `node_modules/.bin` to PATH, where `npm install` leaves a `pi` shim pointing at the local devDependency — so shell out to the host `pi` only via `lib/sdk-version.ts`, which skips those segments. Reading an import's type without `getAliasedSymbol` first yields `any` for type-only imports. `paths` in tsconfig is typecheck-only and never affects runtime. Keep script output plain text.
 
+## Naming things so they survive a rename
+
+This repo renames and deletes files. A doc that names a file the reader must go find goes stale the moment that file is renamed or removed, and nobody notices until the doc is wrong.
+
+- In this file and in `.opencodereview/rule.json`, refer to helpers by **role or symbol**, not by path: "the shared output-limit helpers in `lib/`", "the `boundedText` helper". A directory survives its contents changing; a filename does not.
+- Prefer a function or type name over a filename even for a symbol, because a symbol that is deleted takes its own references down with it and the surrounding sentence still reads.
+- Naming `.opencodereview/rule.json` and `lib/` is fine. Those are the stable addresses — a config file and a directory — and a rule about a config file has to be findable.
+- The exception is a path that documents a **convention** rather than a lookup, e.g. "helpers live in `lib/`". Conventions outlive their individual files; individual files do not.
+
 ## Token efficiency
 
 - Every registered tool schema is sent every turn whether used or not — prefer hook-only (`pi.on`), then command (`registerCommand`), then one minimal tool (`registerTool`).
@@ -63,9 +72,9 @@ Traps that cost real time here: `pi.exec(command, args, options)` takes an args 
 
 ## Prompt-output safety
 
-For extensions that add or modify model-visible tool definitions, active-tool lists, or tool results, import the relevant helpers from `./lib/prompt-cache.ts`.
+For extensions that add or modify model-visible tool definitions, active-tool lists, or tool results, use the shared output-limit helpers in `lib/`.
 
-- Use `boundedText` to cap variable model-visible tool output, and `stableNames` for active-tool ordering.
+- Use `boundedText` to cap variable model-visible tool output, and `positiveLimit` to read a bounded value from the environment. Keep a helper local to its sole consumer until a second extension needs it.
 - Do not import the library solely for its side effects. Static extensions with no variable model-visible content do not need it.
 - Preserve full raw data in non-model-visible details when practical, while bounding the content sent to the model.
 

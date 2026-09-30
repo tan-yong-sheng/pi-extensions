@@ -7,11 +7,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { isAbsolute, resolve } from "node:path";
 import { Text } from "@earendil-works/pi-tui";
-import { boundedText, stableNames } from "../lib/prompt-cache.ts";
+import { boundedText } from "../lib/output-limits.ts";
 import {
   TOOL_NAMES,
   TOOL_DEFINITIONS,
   isSessionScopedTool,
+  stableToolNames,
   type BrowserToolName,
 } from "./tools/catalog.ts";
 import { deriveBrowserSession } from "./tools/session.ts";
@@ -423,10 +424,10 @@ export default function webBrowserExtension(pi: ExtensionAPI) {
         .filter((name) => !active.includes(name));
       enabledTools = new Set([...enabledTools, ...selected]);
       pi.setActiveTools(
-        stableNames([...active, LOADER_TOOL_NAME, ...additions]),
+        stableToolNames([...active, LOADER_TOOL_NAME, ...additions]),
       );
       pi.appendEntry(ACTIVE_TOOLS_ENTRY, {
-        tools: stableNames([...enabledTools]),
+        tools: stableToolNames([...enabledTools]),
       });
       return {
         content: [
@@ -492,7 +493,7 @@ export default function webBrowserExtension(pi: ExtensionAPI) {
       .getActiveTools()
       .filter((name) => !NATIVE_TOOL_NAME_SET.has(name));
     pi.setActiveTools(
-      stableNames([
+      stableToolNames([
         ...active,
         LOADER_TOOL_NAME,
         ...[...enabledTools].map(nativeName),

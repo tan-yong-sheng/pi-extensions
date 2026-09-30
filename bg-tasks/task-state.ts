@@ -15,7 +15,7 @@
 import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { positiveLimit } from "../lib/prompt-cache.ts";
+import { positiveLimit } from "../lib/output-limits.ts";
 import { decode, LABEL_PREFIX } from "./task-label.ts";
 
 export const GROUP = process.env.BG_TASKS_GROUP?.trim() || "bg-tasks";

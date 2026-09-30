@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
-import { boundedText } from "../lib/prompt-cache.ts";
+import { boundedText } from "../lib/output-limits.ts";
 import { getPueueBin, spawnFollow } from "./pueue-process.ts";
 import {
 	formatAge,

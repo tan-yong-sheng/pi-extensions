@@ -9,7 +9,7 @@
 // about sessions, groups, labels, or task state.
 
 import { spawn } from "node:child_process";
-import { boundedText, positiveLimit } from "../lib/prompt-cache.ts";
+import { boundedText, positiveLimit } from "../lib/output-limits.ts";
 import { resolveExecutable } from "../lib/resolve-bin.ts";
 
 export const MAX_MODEL_OUTPUT_CHARS = positiveLimit(

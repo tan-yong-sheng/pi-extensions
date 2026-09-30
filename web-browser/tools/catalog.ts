@@ -500,3 +500,17 @@ export const TOOL_DEFINITIONS: Record<BrowserToolName, ToolDefinition> = {
 export function isSessionScopedTool(tool: BrowserToolName): boolean {
   return TOOL_DEFINITIONS[tool].sessionScoped !== false;
 }
+
+/**
+ * Dedupe and sort a prompt-visible tool list.
+ *
+ * Local rather than shared in lib/: web-browser is the only consumer. Stable
+ * ordering keeps the tool-list block byte-identical across turns, which is a
+ * necessary-but-not-sufficient precondition for a provider prefix-cache hit —
+ * the provider still has to hit, and nothing here measures that.
+ */
+export function stableToolNames(names: readonly string[]): string[] {
+  return [...new Set(names)].sort((left, right) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+}

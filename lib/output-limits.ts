@@ -8,17 +8,9 @@
  * What they do is bounded and verifiable:
  *   - boundedText caps how much model-visible text an extension can emit, which
  *     is context-overflow insurance, not a cache optimisation.
- *   - stableNames makes a prompt-visible list deterministic, which is a
- *     necessary-but-not-sufficient precondition for prefix caching. The
- *     provider still has to hit.
+ *   - positiveLimit reads a positive int from the environment with a safe
+ *     fallback, so a bad or absent value degrades instead of throwing.
  */
-
-/** Deduplicate and sort names used in a prompt-visible tool list. */
-export function stableNames(names: readonly string[]): string[] {
-	return [...new Set(names)].sort((left, right) =>
-		left < right ? -1 : left > right ? 1 : 0,
-	);
-}
 
 /** Parse a positive environment-configured limit with a safe fallback. */
 export function positiveLimit(
