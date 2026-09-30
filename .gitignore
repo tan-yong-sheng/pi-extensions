@@ -1,0 +1,7 @@
+node_modules/
+.fallow/
+*.log
+
+# Throwaway test keys are generated at runtime by __tests__/fake-key.ts, never
+# committed. Listed so a dropped-in fixture cannot reintroduce one silently.
+__tests__/fixtures/
