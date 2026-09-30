@@ -1,0 +1,65 @@
+{
+  "include": ["**/*.{md}", "**/*.test.ts", "**/__tests__/**"],
+  "exclude": ["package-lock.json"],
+  "rules": [
+    {
+      "path": "{vision-proxy_read.ts,orca-*.ts,herdr-agent-state.ts}",
+      "rule": "Generated or third-party-managed file — do not hand-edit. `vision-proxy_read.ts` is written by `vp integration install pi`, `orca-*.ts` by the Orca runtime, `herdr-agent-state.ts` by the herdr integration on reinstall; a hand edit is silently lost on the next install. If the behavior must change, change the generator or its source and say so in the comment.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "lib/managed.ts",
+      "rule": "`MANAGED_BY_THIRD_PARTY` here is the single source of truth for third-party-managed extensions; `tsconfig.generated.json` is written from it by `lib/sdk-gate.ts`. Flag any managed extension added to a second hard-coded list elsewhere (tsconfig `exclude`, the gate baseline, docs) instead of here — a duplicate copy is how `dcg-guard.ts` and `rtk.ts` drifted out of the exclusion set.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "package.json",
+      "rule": "The five Pi host packages (`@earendil-works/pi-{ai,agent-core,coding-agent,tui}`, `typebox`) belong in `peerDependencies` AND `devDependencies` with the exact range `\"*\"`, and must never appear in `dependencies` — a physical copy can bypass Pi's extension module mapping and create a duplicate registry. A caret range is also wrong: on 0.x it resolves to a different minor than the Pi actually running. Keep the `pretypecheck` script that regenerates `tsconfig.generated.json`; without it tsc fails with TS5083 and the managed-file exclusions silently stop applying.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "tsconfig.json",
+      "rule": "Do not add `exclude` here — this file extends `tsconfig.generated.json` and a child `exclude` replaces the parent's, silently dropping every MANAGED_BY_THIRD_PARTY exclusion. `paths` is typecheck-only and never affects runtime; flag any code or comment that relies on it to resolve a module at load time.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "*.ts",
+      "rule": "New or changed top-level extension entry point. Verify: (a) `.fallowrc.json` `entry` lists it — Pi loads extensions by convention, not by import, so an unlisted working extension is reported as an unused file and `fallow fix` would delete it; (b) every external CLI/binary this file spawns has a `DEPENDENCIES.md` quick-reference row (file/directory, dependency, source, install) plus an env-var override row when the binary is overridable, added in the same change; (c) shape: a small plugin stays one file here, reusable helpers go in `lib/`, a subdirectory only for multiple inseparable files, tests, assets, or package metadata. For any external executable: resolve it through `lib/resolve-bin.ts`, never a hardcoded installation path; check availability at `session_start` and alert with `ctx.ui.notify(..., \"warning\")`; keep the real process start lazy and do not repeat the same missing-binary warning on every tool call.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.test.ts",
+      "rule": "The test must fail without the production change. Flag tautological assertions (asserting a literal, a mock echoing back its own input, or a value the test just recomputed) and snapshots re-recorded in the same diff with no behavioral justification. The edge cases the diff introduces — empty input, missing field, error path, boundary value — need coverage, not just the happy path. If this touches `SCANNER_ENV_KEYS` or the scanner environment, `secret-guard/__tests__/scanner-env.test.ts` must exercise the real binary with the stripped environment in the same change. Preserve existing tests; do not weaken or delete an assertion to make a run pass.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "secret-guard/**",
+      "rule": "Security boundary — treat every change as fail-safe. The `betterleaks` child process receives an allowlisted environment (`SCANNER_ENV_KEYS` in `secret-guard/src/core/scanner.ts`: `PATH`, `HOME`, temp dirs, locale, Windows `SystemRoot`/`ComSpec`), never the parent environment, so no credential in Pi's env is visible to the scanner. Never widen this to inherit the parent env; add the one specific variable to the allowlist instead, and report a scan failure as such. Do not cache a missing-binary decision: an install performed mid-session must recover on the next scan. A missing `betterleaks` fails open headless but fails closed in TUI/RPC — never let a new execution mode silently succeed where scanning is unavailable; `PI_SECRET_GUARD_STRICT=1` withholds unscannable prompts and tool results. Headless warnings go to stderr, never `ctx.ui.notify` (print/json modes bind a no-op UI that discards them). Never log, export, embed, or quote a matched secret value; report the non-sensitive location only.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "bg-tasks/**",
+      "rule": "Pueue-backed process supervision. Every spawn must be cancellable and must clean up its whole process group on kill or restart, and stdout/stderr must be bounded — a detached or daemonized child that outlives the session is a leak, not a feature. Subagent re-invocation re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` only under a generic node/bun runtime; do not hardcode a `pi` path (`bun run` prepends a `node_modules/.bin` shim that points at the local devDependency). Keep output plain text, no ANSI escapes.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "web-browser/**",
+      "rule": "External browser/CLI wrapper. Resolve backends lazily through `lib/resolve-bin.ts` and their env overrides (`agent-browser` → `WEB_BROWSER_TOOL_BIN`, Chrome → `WEB_BROWSER_TOOL_CHROME_BIN`, `orca-ide` → `WEB_BROWSER_TOOL_ORCA_BIN`); never hardcode `/opt/Orca/resources/bin/orca-ide` or any other installation path. Backend selection is `WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca` with `auto` the default (Orca when its runtime is healthy, else agent-browser) — flag a hardcoded default. If this exposes a facade over backends, its interface must be the intersection of what every reachable backend supports: promote a partially-supported operation to its own tool rather than widening the shared one, and register backends via `pi.registerMcpServer` so none spawns before first use. Keep tool output bounded.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "lib/**",
+      "rule": "Shared helper. `lib/resolve-bin.ts` is the only sanctioned way to resolve an external executable (env override, then known bin directories, then `PATH`). Model-visible output must go through `./prompt-cache.ts` — `stableJson`, `stableNames`, `boundedText`, `boundedJson` — never an ad-hoc `JSON.stringify` of a tool result or a raw unbounded string; import it for its helpers, not for side effects. `lib/bash-tool-call.ts` owns the `pi.exec(command, args, options)` shape: `args` is an array, `cwd` lives in `options`, and `ExecResult` exposes `code`, not `exitCode`. Shell out to the host `pi` only via `lib/sdk-version.ts`, which skips the `node_modules/.bin` segments. Reading an import's type without `getAliasedSymbol` yields `any` for type-only imports. Keep script output plain text with no ANSI or control characters.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.ts",
+      "rule": "Pi extension, loaded through jiti, which never typechecks — an SDK type error is erased at load and surfaces in a live session as `undefined`. New imports from `@earendil-works/pi-*` or `typebox` are already covered: `lib/sdk-gate.ts` and `lib/sdk-watch.ts` derive the watched surface from the code's own import specifiers, so no extra bookkeeping is needed (run `bun run gate` after editing). Token discipline: every registered tool schema is sent every turn whether used or not — prefer hook-only (`pi.on`), then `registerCommand`, then one minimal `registerTool`; expose one tool with the smallest viable schema rather than several. Process spawning, protocol handling, cancellation, output bounds, and cleanup must be explicit in the owning plugin, with actionable install/configuration guidance for a missing executable. Keep core logic free of SDK types via plain data and narrow injected seams (gateway, backend, runner interfaces); add a facade only with a second concrete implementation. Never embed a credential, and keep user-visible text plain ASCII.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.{md}",
+      "rule": "Technical documentation must match the code it describes. Verify every command, file path, env-var name, and config key mentioned actually exists in the tree; flag commands that would fail and references to files that were renamed, moved, or removed. For `DEPENDENCIES.md` specifically: every external CLI or binary spawned anywhere in the tree needs a quick-reference row (file/directory, dependency, source, install) and, when it has an env-var override, a row in the env-var override table — in the same change that introduces it — and rows for dependencies no longer used must be pruned. For `AGENTS.md`: a stated rule the code violates, or a real convention the guide omits, is an actionable finding. Report only actionable mismatches, not writing style or subjective preferences."
+    }
+  ]
+}
