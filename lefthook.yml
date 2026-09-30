@@ -25,6 +25,10 @@ pre-commit:
         fixture inline with `# gitleaks:allow` (see secret-guard/__tests__).
 
 pre-push:
+  # Explicit, though it is lefthook's default: the validation below is
+  # CPU-bound and running it concurrently inflated tsc from 11s to 16s on
+  # contention, so keep it serial.
+  parallel: false
   commands:
     # Working-tree sweep, not history. secret-guard's test fixtures hold
     # deliberate credential-shaped strings, annotated with `# gitleaks:allow`
@@ -37,3 +41,33 @@ pre-push:
         Secrets detected in the working tree — remove before pushing. If a
         finding is a known-good fixture, annotate it inline with
         `# gitleaks:allow`.
+
+    # Working-tree validation, before an irreversible push. There is no CI in
+    # this repo and no remote, so these hooks are the only automated gate that
+    # will ever run here — and they cover the failure class nothing else sees.
+    # jiti never typechecks, so an SDK type error reaches a live session as
+    # `undefined`; a child `exclude` in tsconfig.json silently drops every
+    # MANAGED_BY_THIRD_PARTY exclusion. `ocr` rules cannot catch either, being
+    # per-file LLM judgment rather than deterministic checks.
+    #
+    # Costs, measured on a clean tree: typecheck 11s, gate 13s, test 9s, so
+    # ~33s serial against the push itself.
+    #
+    # One chained command, not three, and that is load-bearing: lefthook runs
+    # commands in alphabetical key order regardless of how they are declared
+    # here (verified with `lefthook dump`), so declaring typecheck before gate
+    # buys nothing. `&&` is what actually pins the order and short-circuits on
+    # the first failure.
+    #
+    # These resolve `bun` from PATH. An interactive shell has it, but a push
+    # launched from an IDE or another non-login context may not, and the hook
+    # then fails for the wrong reason. `LEFTHOOK=0 git push` skips all of it.
+    validate:
+      run: bun run typecheck && bun run gate && bun test
+      fail_text: >-
+        Working-tree validation failed before the push. Re-run the three
+        checks to see which one: `bun run typecheck` (a type error is a
+        runtime `undefined` in a live session, since jiti never typechecks),
+        `bun run gate` (Tier 1 SDK surface must be 0; use --update-baseline
+        only after a deliberate fix), `bun test`. Fix the cause rather than
+        skipping the push; `LEFTHOOK=0 git push` is the escape hatch.
