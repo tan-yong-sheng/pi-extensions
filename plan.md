@@ -319,12 +319,62 @@ Three `ocr scan` rounds over `src/` (10→11 files), each verified with
   `isPrivateTailOnly`; antislop comment pass (comments only, code
   untouched). Suite: 30 pass / 0 fail, 78 expects.
 
+## OCR round 2026-09-30 (R4) — pre-merge review of the initial import
+
+`ocr scan` over the full tree (14 files) ahead of branching `main`. Every
+finding was re-read against the code before acting; 5 of 9 did not survive
+that check, and the 2 that became fixes are the same invariant R3 established,
+extended to the paths R3 did not cover.
+
+- **Fixed — fail-open skipped the R3 pending-head recheck.** R3 taught the
+  `result.clean` path to re-read `partialPrivateKeyPaths` after `await scan()`
+  ("a head registered while this scan awaited belongs to another read"). The
+  two headless non-strict fail-open returns did not: a same-path head
+  registered mid-scan let its own tail through, and the counter was spent
+  without the head being seen. Both now withhold without resolving — the
+  counter is not that result's to spend (`tool-output-guard.ts`). The
+  `result.unavailable` branch is the reachable one; the `catch` branch is
+  defensive only, since `getBin()` runs before the await and cannot have
+  raced. Regression test: gated child exiting 2, released after a concurrent
+  head lands (57 pass, was 56).
+- **Fixed — strict warnings named a source that may not be it.** Both
+  `session_start` and the input guard's withhold message claimed
+  `PI_SECRET_GUARD_STRICT` is set, but `strict` can arrive via `opts.strict`;
+  with `opts.strict: true` the message credited an env var the user never
+  set. Both now name the posture ("strict mode is enabled"). `strict.test.ts`
+  was asserting the env-var name for an `opts.strict` handler — it was pinning
+  the misattribution; it now asserts the posture *and* that the env var is
+  absent.
+- **Deferred (accepted, unchanged): same-path unrelated END consumes a
+  pending head.** A complete key on the same path resolves a head that
+  belonged to another read. The suggested fix (`hasPrivateEnd && !hasPrivateBegin`)
+  keeps the head pending, which is the stale-head lifecycle already declined
+  at F6 — trading strictness for convenience on a security path. Stands as an
+  accepted residual, not a new bug.
+- **Rejected — 3 findings had no effect.** `ctx.ui.setEditorText` in headless
+  cannot throw: Pi binds `noOpUIContext` (`runner.js`), so the "high" rating
+  was wrong. `isPrivateTailOnly` misclassifies a truncated-BEGIN-plus-END chunk,
+  but its only call site blocks on both outcomes. A `-----BEGIN RSA ` prefix
+  without `PRIV` is skipped by `hasUnmatchedPrivateBegin`, but the next chunk
+  carries the full BEGIN and is still caught. Nested ternary in the window
+  aggregation: style, precedence already covered by tests (R2 dropped it too).
+- **Stale note corrected:** T3's "`src/index.ts` install hint cites the dead
+  URL — fix pending" no longer holds; `INSTALL_HINT` already points at
+  `github.com/betterleaks/betterleaks`.
+- **Repo shape, for whoever picks this up:** standalone git repo, no remote,
+  and `~/.pi/agent/extensions` is not itself a repo — so `main` is a local
+  label, not a merge, and history has no second copy until a remote exists.
+  Loaded via `loader.js` subdirectory+`package.json#pi` rule; the root
+  `index.ts` shim is never reached (the manifest wins), so its "Pi loads this
+  shim" comment is wrong.
+
 ## Next steps (before calling done)
 
 1. ~~`/reload` to hot-load~~ — done 2026-09-27 (F1 `windowsForScan` + F2 `PATHLESS_KEY` confirmed on disk post-reload).
 2. TUI smoke — partial: ✅ Test 1 (F1 oversized paste → dialog) PASS live; ✅ Test 3 (F2 pathless `base64 -d … | head -c 200` → withheld) PASS live; ⬜ Test 2 (F2 partial-key prompt paste → dialog) pending-optional (unit-green). Still open: clean-prompt silence + `Send anyway` continue path.
 3. ~~Scratch cleanup (`/tmp/bl*.mjs`, `/tmp/check_leak.mjs`)~~ — verified absent 2026-09-27, nothing to do.
-4. Commit (when you say so) — `src/`, `__tests__/`, `index.ts`, `plan.md`, `RESEARCH.md`.
+4. ~~Commit (when you say so)~~ — done 2026-09-30; `main` branched off `chore/initial-import`. Still open: the repo has no remote, so nothing is backed up off this disk.
+5. ~~R4 findings~~ — fixed 2026-09-30 (fail-open pending-head recheck, strict-message attribution); 3 rejected as no-ops, same-path END left as an accepted residual. See OCR round 2026-09-30.
 
 ## References
 
