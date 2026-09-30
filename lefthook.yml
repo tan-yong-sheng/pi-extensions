@@ -1,0 +1,39 @@
+# Lefthook configuration for ~/.pi/agent/extensions.
+#
+# Install once:  lefthook install
+# Deliberately NOT a `prepare` script — installing a blocking hook as a side
+# effect of `npm install` is surprising.
+#
+# Why lefthook at all: the hook *logic* lives here, versioned and reviewable in
+# a diff, while the generated .git/hooks layer stays untracked — which is the
+# convention for this repo. Same pattern as vision-proxy/lefthook.yml.
+#
+# Docs: https://lefthook.dev
+min_version: "2.0.0"
+colors: true
+
+pre-commit:
+  parallel: false
+  commands:
+    # Secrets in staged changes, caught before they reach history.
+    betterleaks:
+      run: betterleaks git --staged --no-banner
+      glob: "*.{ts,js,mjs,json,yml,yaml,md}"
+      stage_fixed: false
+      fail_text: >-
+        Secrets detected in staged changes — remove them, or mark a known-good
+        fixture inline with `# gitleaks:allow` (see secret-guard/__tests__).
+
+pre-push:
+  commands:
+    # Working-tree sweep, not history. secret-guard's test fixtures hold
+    # deliberate credential-shaped strings, annotated with `# gitleaks:allow`
+    # on the exact line. Scanning the tree honours those markers; scanning
+    # history would re-flag the pre-annotation blobs forever, which is why this
+    # is `dir` and not `git` — same choice as vision-proxy.
+    betterleaks:
+      run: betterleaks dir --no-banner
+      fail_text: >-
+        Secrets detected in the working tree — remove before pushing. If a
+        finding is a known-good fixture, annotate it inline with
+        `# gitleaks:allow`.
