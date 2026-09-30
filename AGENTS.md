@@ -12,6 +12,7 @@
 - Handle missing executables with actionable installation or configuration guidance.
 - Keep process spawning, protocol handling, cancellation, output bounds, and cleanup explicit in the owning plugin.
 - Prefer focused validation with formatting, type checking, reload checks, and a small runtime smoke test.
+- After editing `.opencodereview/rule.json`, run `ocr rules check <path>` to confirm which rule actually applies. OCR resolves the **first** matching glob in array order, so a reordered or renamed entry silently stops applying, and it only ever reads `rule.json` — a `rules.json` is ignored without a warning.
 - For extensions that grow beyond a single module, keep core/domain logic free of SDK types via plain data and narrow injected seams (e.g., gateway, backend, runner interfaces). Add a facade only with a second concrete implementation; reject pass-through layers that move code without removing duplication — see **Pi SDK seam** below for why a shared SDK module is specifically the wrong answer here.
 
 ## Choosing the mechanism
