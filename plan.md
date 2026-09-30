@@ -218,10 +218,15 @@ correction. Unverified claims are deferred, not built against.
   named policy, and no test could express a mixed set — every unavailable
   test made *all* windows unavailable. Both are candidate-1 arguments
   (aggregate the windows in core, own the verdict in one place).
-- **Also noted, not fixed:** `partialPrivateKeyPaths` only grows. A path whose
-  tail never arrives keeps its entry until the next session start, so a later
-  read of that path stays withheld. This is the deferred "stale-head
-  lifecycle" from T1/T2, now with a concrete trigger.
+- **Also noted, not fixed — accepted fail-safe:** `partialPrivateKeyPaths` only
+  grows. A path whose tail never arrives keeps its entry until the next session
+  start, so a later read of that path stays withheld (the deferred "stale-head
+  lifecycle" from T1/T2, now with a concrete trigger). Reviewed 2026-09-30 and
+  deliberately left alone: the failure mode is fail-safe — the guard withholds
+  rather than leaks — the cost is that the agent cannot re-read one file until
+  `/reload`, and expiring the head would make the guard *less* strict on a
+  security path to buy a rare convenience with an existing cheap recovery.
+  Revisit only if it shows up as a real workflow problem.
 
 ### F5 (Informational, accepted): user `!` / `!!` output never scanned
 
