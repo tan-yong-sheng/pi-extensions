@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
+	cliError,
 	ensureReady,
 	parseJson,
 	runPueue,
@@ -211,7 +212,7 @@ export async function withGroupMutationLock<T>(operation: () => Promise<T>, sign
 
 async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Promise<void> {
 	const result = await runPueue(["group", "--json"], signal);
-	if (result.code !== 0) throw cliErrorOf(result, "pueue group");
+	if (result.code !== 0) throw cliError(result, "pueue group");
 	const groups = parseJson<Record<string, unknown>>(result, "pueue group");
 	if (groups[groupName] !== undefined) {
 		// Migrate only the stale 4-slot default (bumped to 16): intentional
@@ -224,7 +225,7 @@ async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Pro
 		if (current === 4 && current !== PARALLEL && process.env.BG_TASKS_MIGRATE_PARALLEL !== "false") {
 			try {
 				const update = await runPueue(["parallel", String(PARALLEL), "--group", groupName], signal);
-				if (update.code !== 0) throw cliErrorOf(update, "pueue parallel");
+				if (update.code !== 0) throw cliError(update, "pueue parallel");
 			} catch (error) {
 				if (signal?.aborted) throw error;
 				// Best-effort migration; group remains usable at old limit.
@@ -235,9 +236,9 @@ async function ensureGroupUnlocked(groupName: string, signal?: AbortSignal): Pro
 	const create = await runPueue(["group", "add", groupName, "--parallel", String(PARALLEL)], signal);
 	if (create.code !== 0) {
 		const verify = await runPueue(["group", "--json"], signal);
-		if (verify.code !== 0) throw cliErrorOf(create, "pueue group add");
+		if (verify.code !== 0) throw cliError(create, "pueue group add");
 		const current = parseJson<Record<string, unknown>>(verify, "pueue group");
-		if (current[groupName] === undefined) throw cliErrorOf(create, "pueue group add");
+		if (current[groupName] === undefined) throw cliError(create, "pueue group add");
 	}
 }
 
@@ -252,13 +253,5 @@ export async function ensureGroupAndRun<T>(
 		await ensureGroupUnlocked(groupName, signal);
 		return operation();
 	}, signal);
-}
-
-// Local error helper (kept local so the seam stays one-directional:
-// module's seam one-directional: session-groups → {pueue-process,
-// task-state}, never the reverse).
-function cliErrorOf(result: CliResult, operation: string): Error {
-	const detail = result.stderr.trim() || result.stdout.trim();
-	return new Error(`${operation} failed${result.code === null ? "" : ` (exit ${result.code})`}: ${detail || "unknown Pueue error"}`);
 }
 
