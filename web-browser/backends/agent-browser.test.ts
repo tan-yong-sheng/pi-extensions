@@ -514,7 +514,13 @@ describe("agent-browser command translation", () => {
     try {
       process.env.WEB_BROWSER_TOOL_STATE_DIR = root;
       process.env.WEB_BROWSER_TOOL_BIN = fakeBrowser;
-      process.env.WEB_BROWSER_TOOL_CDP_MODE = "daemon";
+      // Stale lock recovery only happens on the fixed-CDP path: `open` takes the
+      // session lock through ensureManagedBrowser, which is gated on
+      // usesFixedCdpMode(). Only the literal "daemon" opts out, so pinning a
+      // non-"daemon" mode makes the path below deterministic inside and outside
+      // a nono sandbox. NONO_CAP_FILE is deliberately left alone: clearing it
+      // changes browser child env and stalls the CDP probe under the sandbox.
+      process.env.WEB_BROWSER_TOOL_CDP_MODE = "fixed";
       await mkdir(lock, { recursive: true });
       await writeFile(join(lock, "owner.json"), "{\"pid\":999999999}\n");
 
