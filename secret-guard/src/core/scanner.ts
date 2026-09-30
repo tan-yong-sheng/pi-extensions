@@ -116,6 +116,13 @@ export function scan(
     }
 
     child.on("error", () => finish(false, true));
+    // stdio[0] is "pipe", so stdin is non-null in practice; guard anyway so a
+    // platform that hands back null degrades to "unavailable" instead of throwing.
+    const stdin = child.stdin;
+    if (!stdin) {
+      finish(false, true);
+      return;
+    }
     child.on("close", (code, closeSignal) => {
       if (closeSignal !== null) {
         finish(false, true);
@@ -126,10 +133,10 @@ export function scan(
       else if (code === 1) finish(false);
       else finish(false, true);
     });
-    child.stdin.on("error", () => {
+    stdin.on("error", () => {
       child.kill();
       finish(false, true);
     });
-    child.stdin.end(text);
+    stdin.end(text);
   });
 }

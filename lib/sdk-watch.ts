@@ -320,7 +320,7 @@ if (accept) {
   process.exit(0);
 }
 
-let prev: Snapshot | null = null;
+let prev: Snapshot;
 try {
   prev = JSON.parse(readFileSync(SNAPSHOT, "utf8"));
 } catch {
@@ -328,9 +328,9 @@ try {
   process.exit(0);
 }
 
-if ((prev as Snapshot).format !== FORMAT) {
+if (prev.format !== FORMAT) {
   console.log(
-    `Snapshot format changed (v${(prev as Snapshot).format ?? 1} -> v${FORMAT}): ` +
+    `Snapshot format changed (v${prev.format ?? 1} -> v${FORMAT}): ` +
       "the watched surface is now derived from the code. Run --accept to re-baseline.",
   );
   process.exit(1);
