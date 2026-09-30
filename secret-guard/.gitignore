@@ -1,0 +1,8 @@
+node_modules/
+.fallow/
+*.log
+
+# Throwaway test keys are generated at runtime by __tests__/fake-key.ts, never
+# committed. Matched narrowly so a legitimate fixture in that directory is still
+# tracked — ignore the directory itself and unrelated test data disappears.
+__tests__/fixtures/private-key*
