@@ -2,6 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
     "bash-timeout.ts",
+    "bg-tasks/index.ts",
     "dcg-guard.ts",
     "dirty-repo-guard.ts",
     "git-repo-guard.ts",
@@ -12,8 +13,8 @@
     "pi-perf.ts",
     "protected-paths.ts",
     "rtk.ts",
+    "sdk-presence.ts",
     "vision-proxy_read.ts",
-    "bg-tasks/index.ts",
     "web-browser/index.ts"
   ],
   "ignorePatterns": [
@@ -31,18 +32,66 @@
   "ignoreExportsUsedInFile": true,
   "boundaries": {
     "zones": [
-      { "name": "shared", "patterns": ["lib/**"] },
-      { "name": "bg-tasks", "patterns": ["bg-tasks/**"] },
-      { "name": "web-browser", "patterns": ["web-browser/**"] },
-      { "name": "secret-guard", "patterns": ["secret-guard/**"] },
-      { "name": "root-entries", "patterns": ["*.ts"] }
+      {
+        "name": "shared",
+        "patterns": [
+          "lib/**"
+        ]
+      },
+      {
+        "name": "bg-tasks",
+        "patterns": [
+          "bg-tasks/**"
+        ]
+      },
+      {
+        "name": "web-browser",
+        "patterns": [
+          "web-browser/**"
+        ]
+      },
+      {
+        "name": "secret-guard",
+        "patterns": [
+          "secret-guard/**"
+        ]
+      },
+      {
+        "name": "root-entries",
+        "patterns": [
+          "*.ts"
+        ]
+      }
     ],
     "rules": [
-      { "from": "bg-tasks", "allow": ["shared"] },
-      { "from": "web-browser", "allow": ["shared"] },
-      { "from": "secret-guard", "allow": ["shared"] },
-      { "from": "root-entries", "allow": ["shared"] },
-      { "from": "shared", "allow": [] }
+      {
+        "from": "bg-tasks",
+        "allow": [
+          "shared"
+        ]
+      },
+      {
+        "from": "web-browser",
+        "allow": [
+          "shared"
+        ]
+      },
+      {
+        "from": "secret-guard",
+        "allow": [
+          "shared"
+        ]
+      },
+      {
+        "from": "root-entries",
+        "allow": [
+          "shared"
+        ]
+      },
+      {
+        "from": "shared",
+        "allow": []
+      }
     ]
   },
   "rules": {

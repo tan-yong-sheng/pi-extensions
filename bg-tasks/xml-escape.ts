@@ -7,8 +7,8 @@
  * fixed at some point and two did not, which is exactly how a divergence bug
  * starts.
  *
- * Consumers take it as an injectable parameter where they already did, so a
- * caller can still supply its own; chain-graph.ts defaults to this one.
+ * chain-graph.ts takes it as an injectable parameter and defaults to this one;
+ * index.ts and notification-format.ts call it directly.
  */
 export function escapeXml(value: unknown): string {
 	return String(value)

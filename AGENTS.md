@@ -34,13 +34,16 @@ A facade — one tool over several similar backends — pays off when the backen
 Pi loads extensions through jiti, which never typechecks, so an SDK type error is erased at load and surfaces in a live session as `undefined`. `lib/sdk-gate.ts` and `lib/sdk-watch.ts` turn that silence into a report.
 
 - After editing an extension: `bun run gate`. Tier 1 (SDK surface) must be 0; Tier 2 is a per-file ratchet. Use `--update-baseline` only after a deliberate fix.
-- After `pi update`: `bun run watch-sdk`, then `--accept` once the gate is clean.
+- `bun run validate` is the full pre-push chain and now includes `watch-sdk`, so contract drift fails the push rather than waiting to be noticed.
+- After `pi update`: the first push fails on `watch-sdk` by design. Read the diff, then `bun run watch-sdk -- --accept` once the gate is clean.
 - **New SDK import?** Nothing to do. `lib/sdk-watch.ts` derives the watched surface from the code's own imports, so a new import is covered automatically. The gate likewise finds SDK-touching files from their import specifiers.
 - **Never trust a gate you have not seen go red.** After changing either tool, break something deliberately and confirm it fails.
 
 Pi supplies `@earendil-works/pi-{coding-agent,tui,ai,agent-core}` and `typebox`. Declare them in `peerDependencies` *and* `devDependencies` as `"*"`, never `dependencies` — a bundled copy can bypass Pi's module mapping.
 
 Third-party-managed files live in exactly one place: `MANAGED_BY_THIRD_PARTY` in `lib/managed.ts`. Add a new managed extension there, never to a hard-coded list — `tsconfig.generated.json` is written from it by the gate, and hand-maintaining a second copy is how `dcg-guard.ts` and `rtk.ts` drifted out of the exclusion set. Do not add `exclude` to `tsconfig.json`; it extends the generated file and a child `exclude` replaces the parent's.
+
+`.fallowrc.json` also lists those paths in `ignorePatterns`, and fallow has no `extends` and no `include`, so the generate-and-extend trick cannot protect it. `bun run check-managed-sync` asserts the two lists agree and runs in the pre-push chain; it is a check, not a generator, so the config stays hand-editable.
 
 `.fallowrc.json` lists Pi's extension entry points, because Pi loads them by convention rather than by import. Keep that list current when adding an extension — without it fallow reports working extensions as unused files and `fallow fix` would delete them. Note fallow rejects `//` comment keys in its config, unlike tsconfig.
 
@@ -58,11 +61,16 @@ Traps that cost real time here: `pi.exec(command, args, options)` takes an args 
 - Research broad first, then narrow — weigh usefulness vs complexity before adding/removing.
 - Prefer minimal code; default to rejecting/deferring features that don't clearly pull their weight.
 
-## Prompt-cache stability
+## Prompt-output safety
 
-- For extensions that add or modify model-visible tool definitions, active-tool lists, or tool results, import the relevant helpers from `./lib/prompt-cache.ts`.
-- Use `stableJson` for structured model-visible results, `stableNames` for active-tool ordering, and `boundedText` or `boundedJson` for variable tool output.
-- Use `prefixMissTokens` for cache diagnostics so newly appended content is not misreported as a prefix miss.
+For extensions that add or modify model-visible tool definitions, active-tool lists, or tool results, import the relevant helpers from `./lib/prompt-cache.ts`.
+
+- Use `boundedText` to cap variable model-visible tool output, and `stableNames` for active-tool ordering.
 - Do not import the library solely for its side effects. Static extensions with no variable model-visible content do not need it.
 - Preserve full raw data in non-model-visible details when practical, while bounding the content sent to the model.
-- Keep provider and Pi request construction authoritative: these helpers improve determinism and bound growth but cannot guarantee provider cache reuse.
+
+State this accurately, because the previous version of this section overclaimed:
+
+- **These helpers do NOT control provider caching.** Bounding is context-overflow insurance; determinism is a necessary-but-not-sufficient precondition for a prefix-cache hit. The provider still has to hit.
+- **Cache effectiveness is unmeasured in this repo.** Cache metrics are not exposed to extensions on `ExtensionAPI`, so no extension can observe a cache read. Do not assert or imply a cache benefit without a measurement, and do not reintroduce a cache-diagnostic helper to imply one is possible.
+- Keep provider and Pi request construction authoritative.
