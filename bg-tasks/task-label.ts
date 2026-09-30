@@ -26,6 +26,12 @@ import type { PueueTask } from "./task-state.ts";
 // New dispatches can never emit it (parseCompletionMode rejects it).
 export type CompletionMode = "silent" | "notify" | "follow-up" | "hold";
 
+/** The modes a new dispatch can actually request: CompletionMode minus the
+ * decode-only `hold`. `parseCompletionMode` throws on `hold`, so nothing that
+ * passes through it can ever be one — typing its result as the wide union
+ * only invited callers to widen and hand `hold` back to dispatch. */
+export type DispatchWake = "silent" | "notify" | "follow-up";
+
 export type TaskTag = {
 	sessionId?: string;
 	completion?: CompletionMode;
@@ -212,7 +218,7 @@ export function parseChainParam(value: string | undefined): { kind: "new" } | { 
 /** Wake-mode parser for tool params (defaults to follow-up).
  * U5-removed: `hold` is gone (use forward chains: chain:"new" + tail:true).
  * Decode still preserves old `hold` labels (U6 migration) but dispatch rejects it. */
-export function parseCompletionMode(value: unknown): CompletionMode {
+export function parseCompletionMode(value: unknown): DispatchWake {
 	if (value === undefined) return "follow-up";
 	if (value === "hold") throw new Error('onCompletion "hold" was removed — use forward chains: chain:"new" on the first link and chain:"<id>" + tail:true on the tail; non-tail links are forced silent by construction');
 	if (value === "silent" || value === "notify" || value === "follow-up") return value;

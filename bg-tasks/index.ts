@@ -81,6 +81,7 @@ import {
 	taskMetadata,
 	parseCompletionMode,
 	type CompletionMode,
+	type DispatchWake,
 } from "./task-label.ts";
 import { dispatchTask } from "./task-dispatch.ts";
 import {
@@ -1018,7 +1019,7 @@ function manualStopNote(task: PueueTask, meta: { subagentAgent?: string }, norma
 		? `${String(id)} (subagent ${meta.subagentAgent})`
 		: `${String(id)} (${String(command ?? "").slice(0, 80)})`;
 	const ageSuffix = typeof age === "string" && age ? ` after ${age}` : "";
-	return `${target} was manually stopped by the user${ageSuffix}. It may be incomplete or no longer needed. ${manualStopInspectClause(id)}. Do not auto-restart unless asked.`;
+	return `${target} was manually stopped by the user${ageSuffix}. It may be incomplete or no longer needed. ${manualStopInspectClause(String(id))}. Do not auto-restart unless asked.`;
 }
 
 function configureCompletionNotifier(): void {
@@ -1103,7 +1104,7 @@ async function handleAction(
 	scope: Scope | undefined,
 	sessionId: string | undefined,
 	workingDirectory: string,
-	onCompletion: CompletionMode,
+	onCompletion: DispatchWake,
 	completionInstruction: string | undefined,
 	afterIds: string | undefined,
 	chainParam: string | undefined,

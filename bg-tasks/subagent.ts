@@ -34,7 +34,7 @@ import { Type } from "typebox";
 import { getPueueBin, runPueue, parseJson, LOG_LINES } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 import { filePendingStore } from "./delivery.ts";
-import type { CompletionMode } from "./task-label.ts";
+import { parseCompletionMode, type DispatchWake } from "./task-label.ts";
 import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
 import { collectChainInput } from "./chain-inputs.ts";
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
@@ -706,7 +706,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: CompletionMode; completionInstruction?: string; after?: string; chain?: string; tail?: boolean; priority?: number; delay?: string; worktree?: string },
+	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; chain?: string; tail?: boolean; priority?: number; delay?: string; worktree?: string },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; chainId?: string; chainNote?: string }
 	| { background: false; fallbackReason: string }
@@ -1019,7 +1019,7 @@ export function registerSubagent(pi: any) {
 			const wantsBackground = params.background !== false;
 			if (wantsBackground) {
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
-					onCompletion: typeof params.onCompletion === "string" ? (params.onCompletion as CompletionMode) : undefined,
+					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
 					completionInstruction: typeof params.completionInstruction === "string" ? params.completionInstruction : undefined,
 					after: typeof params.after === "string" ? params.after : undefined,

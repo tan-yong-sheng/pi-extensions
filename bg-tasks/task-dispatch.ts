@@ -25,15 +25,19 @@ import {
 	parseDelay,
 	delayArgs,
 	type CompletionMode,
+	type DispatchWake,
 } from "./task-label.ts";
 import { displayId } from "./task-state.ts";
 import type { CliResult } from "./pueue-process.ts";
 import type { NoteDispatchEntry } from "./dispatch-entry.ts";
+import type { ExecutionConflict } from "./execution-policy.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
 
-export type DispatchWake = "silent" | "notify" | "follow-up";
+// DispatchWake lives in task-label.ts beside CompletionMode, so the wide and
+// narrow unions cannot drift; re-exported here for existing importers.
+export type { DispatchWake };
 
 /** Label fields shared by both dispatch paths. `extra` carries the
  * path-specific segments (subagent agent/model/task markers); the shell
@@ -231,7 +235,7 @@ export type DispatchRunners = {
 	removeEphemeral?: (slug: string, path: string) => Promise<void>;
 	settleEphemeral?: (slug: string, kept: { path: string; branch: string; taskId: number; baseSha?: string } | undefined, rollbackPath?: string) => void;
 	listSessionTasks: (sessionId: string | undefined, groupNames: readonly string[], signal?: AbortSignal) => Promise<DispatchListedTask[]>;
-	findDuplicate: (command: string) => { taskId?: number } | undefined;
+	findDuplicate: (command: string) => ExecutionConflict | undefined;
 	findHolderConflict: (input: HolderCheckInput, live: DispatchListedTask[]) => { taskId: number } | undefined;
 	syncPolicy: (tasks: DispatchListedTask[]) => void;
 	markQueued: (sessionId: string, numericId: number) => void;
@@ -396,6 +400,18 @@ export function defaultWorktreeProbe(dir: string): { canonical: string; isDir: b
 
 
 
+/** The four outcomes of the in-lock add step, discriminated by `in`.
+ *
+ * Spelled out rather than derived with
+ * `Awaited<ReturnType<typeof runners.groupRun>>`: `groupRun` is generic, and
+ * ReturnType instantiates its type parameter as `unknown`, which erased the
+ * whole union and left every `add.refused` / `add.added` read untyped. */
+type DispatchAddOutcome =
+	| { refused: string }
+	| { raced: ExecutionConflict }
+	| { held: { taskId: number } }
+	| { added: CliResult };
+
 /**
  * Shared dispatch: in-lock duplicate close, pueue add, delivery post-add
  * sequence (markQueued → noteDispatched → noteDispatch → stamp →
@@ -411,7 +427,7 @@ export async function dispatchTask(
 	labelInput: DispatchLabelInput,
 	extra: {
 		priority?: number;
-		duplicateReason: (conflict: { taskId?: number }) => string;
+		duplicateReason: (conflict: ExecutionConflict) => string;
 		commandPreview?: string;
 		subagentAgent?: string;
 		signal?: AbortSignal;
@@ -524,7 +540,7 @@ export async function dispatchTask(
 	// while waiting, daemon/list failure) skips rollbackEphemeral below
 	// and leaks the claimed row + dir. Catch, roll back, rethrow.
 	let liveSnapshot: DispatchListedTask[] = [];
-	let add: Awaited<ReturnType<typeof runners.groupRun>>;
+	let add: DispatchAddOutcome;
 	try {
 		add = await runners.groupRun(groupName, async () => {
 			try {
