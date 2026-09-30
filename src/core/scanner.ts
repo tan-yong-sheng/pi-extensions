@@ -26,14 +26,31 @@ export function scanArgs(
   return [...BASE_SCAN_ARGS, "--confidence", confidence];
 }
 
-const CONFIG_ENV_KEYS = [
-  "BETTERLEAKS_CONFIG",
-  "GITLEAKS_CONFIG",
-  "BETTERLEAKS_CONFIG_TOML",
-  "GITLEAKS_CONFIG_TOML",
+/**
+ * Everything the scanner child needs, and nothing else. An allowlist rather than a
+ * denylist of known secret names: a blocklist always misses one, and this also makes
+ * the "gitleaks config is not respected" rule structural instead of remembered — a
+ * stray BETTERLEAKS_CONFIG or GITLEAKS_CONFIG in the environment cannot reach the
+ * child, so it cannot weaken or disable detection.
+ *
+ * Anything omitted here that betterleaks turns out to need shows up as a scan failure,
+ * which is `unavailable` and therefore fail-closed in the TUI. Add the variable, do
+ * not fall back to passing the parent environment.
+ */
+const SCANNER_ENV_KEYS = [
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "ComSpec",
 ] as const;
 
-function scanEnv(): NodeJS.ProcessEnv {
+export function scanEnv(): NodeJS.ProcessEnv {
   const home = homedir();
   const extra = [
     "/opt/homebrew/bin",
@@ -45,10 +62,12 @@ function scanEnv(): NodeJS.ProcessEnv {
     .split(delimiter)
     .filter((entry) => entry.length > 0);
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
     PATH: [...extra, ...existing].join(delimiter),
   };
-  for (const key of CONFIG_ENV_KEYS) delete env[key];
+  for (const key of SCANNER_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
   return env;
 }
 
