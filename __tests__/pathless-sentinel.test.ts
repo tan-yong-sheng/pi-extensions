@@ -4,8 +4,8 @@ import { registerToolOutputGuard } from "../src/adapters/tool-output-guard.js";
 
 // Assembled from parts so this file holds no PEM marker: a literal one would make the
 // file permanently unreadable through path-keyed tools in a session (see PATHLESS_KEY).
-const HEAD = ["-----BEGIN", "RSA PRIVATE KEY", "-----"].join(" ");
-const END = ["-----END", "RSA PRIVATE KEY", "-----"].join(" ");
+const HEAD = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+const END = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
 
 function mockPi(opts?: any) {
   const handlers = new Map<string, (...args: any[]) => any>();

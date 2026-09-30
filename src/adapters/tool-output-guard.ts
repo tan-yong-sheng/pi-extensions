@@ -95,19 +95,23 @@ export function registerToolOutputGuard(
     // one block would otherwise race (a tail resolving first sees an empty set),
     // and a second head for the same path must still increment the counter.
     const headKey = path ?? PATHLESS_KEY;
+    // Snapshot before the early returns below, or it is always false: a result with a
+    // pending head has already returned by the time it would be read. Only a head that
+    // predates this result may pair with its END — one registered mid-scan is another
+    // read's, and resolving it would unblock that read's real tail.
+    const pendingAtStart = hasPendingHead(headKey);
     if (isPartialPrivateKey(text)) {
       addPendingHead(headKey);
       return blockedResult(nonTextBlocks);
     }
-    if (hasPendingHead(headKey)) {
+    if (pendingAtStart) {
       resolveHeadForResult(headKey, text);
       return blockedResult(nonTextBlocks);
     }
+    // An END without its BEGIN is a key fragment too, and this check needs no scanner.
+    // Before the scan so an unavailable scanner cannot pass the fragment through.
+    if (isPrivateTailOnly(text)) return blockedResult(nonTextBlocks);
 
-    // Snapshot pending state before the async scan: a head registered while
-    // this result awaits belongs to another read, so only a head that was
-    // already pending may pair with this result's END.
-    const pendingAtStart = hasPendingHead(headKey);
     let result;
     try {
       result = await scan(text, {
@@ -127,14 +131,10 @@ export function registerToolOutputGuard(
       return blockedResult(nonTextBlocks);
     }
     if (result.clean) {
-      // Re-check after the scan: the head chunk may have recorded a pending head while this chunk awaited.
-      if (pendingAtStart && hasPendingHead(headKey)) {
-        resolveHeadForResult(headKey, text);
-        return blockedResult(nonTextBlocks);
-      }
-      if (pendingAtStart) resolveHeadForResult(headKey, text);
-      // An END without BEGIN is still a key fragment — keep blocked with or without a path.
-      if (isPrivateTailOnly(text)) {
+      // A head registered while this scan awaited belongs to another read, so this
+      // result may be its tail: withhold, and leave its counter alone.
+      if (hasPendingHead(headKey)) {
+        if (pendingAtStart) resolveHeadForResult(headKey, text);
         return blockedResult(nonTextBlocks);
       }
       return;
@@ -146,7 +146,8 @@ export function registerToolOutputGuard(
       );
       return;
     }
-    if (hasPrivateEnd(text)) resolveTail(headKey);
+    // Same rule as the clean path: only a head that predates this scan may be resolved.
+    if (pendingAtStart && hasPrivateEnd(text)) resolveTail(headKey);
     return blockedResult(nonTextBlocks);
   });
 }

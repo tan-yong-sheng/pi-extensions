@@ -220,12 +220,14 @@ describe("tool-output P2a/P2b (betterleaks-clean proves JS shim)", () => {
     registerToolOutputGuard(pi, { getBin: () => gateBin });
     const handler = handlers.get("tool_result")!;
     const { writeFileSync: touch } = await import("node:fs");
-    // A: clean END-bearing result for a path starts scanning (blocks on gate).
+    // A: a complete key for this path, so it is neither a head nor a tail-only
+    // fragment and actually reaches the scan. It carries an END, so if the
+    // post-scan path resolved unconditionally it would consume B's head.
     const aPromise = handler(
       {
         toolName: "read",
         input: { path: "/tmp/race-key" },
-        content: [textBlock("trailing bytes\n" + TAIL)],
+        content: [textBlock(HEAD + "\n" + TAIL)],
       },
       CTX,
     );
@@ -241,7 +243,8 @@ describe("tool-output P2a/P2b (betterleaks-clean proves JS shim)", () => {
       CTX,
     );
     expect(bHead?.isError).toBe(true);
-    // Release A's scan; A has an END but must not consume B's head.
+    // Release A's scan; A scans clean but B's head appeared mid-flight, so A is
+    // withheld as a possible tail and must leave B's counter alone.
     touch(join(dir, "open"), "");
     const aResult = await aPromise;
     expect(aResult?.isError).toBe(true);
