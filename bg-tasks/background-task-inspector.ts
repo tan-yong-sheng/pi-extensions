@@ -314,12 +314,12 @@ export class TaskInspector implements Component {
 				this.requestRender();
 				return;
 			}
-			if (matchesKey(data, "pageup")) {
+			if (matchesKey(data, "pageUp")) {
 				this.detailsScroll = Math.max(0, this.detailsScroll - 8);
 				this.requestRender();
 				return;
 			}
-			if (matchesKey(data, "pagedown")) {
+			if (matchesKey(data, "pageDown")) {
 				this.detailsScroll += 8;
 				this.requestRender();
 				return;

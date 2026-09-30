@@ -147,7 +147,7 @@ describe("dispatchTask", () => {
 	});
 
 	test("in-lock duplicate returns duplicateReason without add", async () => {
-		const r = runners({ findDuplicate: () => ({ taskId: 7 }) });
+		const r = runners({ findDuplicate: () => ({ owner: "background" as const, command: "echo hi", taskId: 7 }) });
 		const outcome = await dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
 			duplicateReason: (c) => `already running as pueue:${c.taskId}`,
 		});
@@ -166,7 +166,7 @@ describe("dispatchTask", () => {
 		const r = runners({
 			listSessionTasks: async () => live,
 			syncPolicy: (tasks) => { seen.push(tasks); },
-			findDuplicate: (cmd) => seen.flat().some((t) => t.command === cmd) ? { taskId: 7 } : undefined,
+			findDuplicate: (cmd) => seen.flat().some((t) => t.command === cmd) ? { owner: "background" as const, command: cmd, taskId: 7 } : undefined,
 		});
 		const outcome = await dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
 			duplicateReason: () => "dup: echo hi already running",
@@ -362,7 +362,7 @@ describe("ephemeral lifecycle hooks (U4b)", () => {
 			createEphemeral: async () => ({ ok: true as const, baseSha: "base" }),
 			removeEphemeral: async (_slug: string, path: string) => { removed.push(path); },
 			settleEphemeral: (slug: string, kept: unknown) => { settled.push({ slug, kept }); },
-			groupRun: async (_group: string, op: () => Promise<unknown>, _sig?: AbortSignal) => {
+			groupRun: async (_group, op, _sig) => {
 				calls++;
 				const out = await op();
 				// Throw only on the lock/add section (2nd groupRun): the
