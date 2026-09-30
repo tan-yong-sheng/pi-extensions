@@ -83,10 +83,11 @@ export function registerToolOutputGuard(
     if (blocks.length === 0) return;
     const text = blocks.map((b) => b.text).join("\n");
     if (!text.trim()) return;
-    const path =
-      typeof (event as { input?: { path?: unknown } }).input?.path === "string"
-        ? (event as { input: { path: string } }).input.path
-        : undefined;
+    // Narrow once off a single cast. The second cast to `{ input: { path:
+    // string } }` does not overlap `ToolResultEvent`, and re-casting threw
+    // away the narrowing the typeof check had already established.
+    const input = (event as { input?: { path?: unknown } }).input;
+    const path = typeof input?.path === "string" ? input.path : undefined;
 
     // CERT has no betterleaks rule, so check it in JS.
     if (hasCertBegin(text)) return blockedResult(nonTextBlocks);

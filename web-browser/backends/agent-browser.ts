@@ -180,14 +180,21 @@ function parseOwnership(value: unknown): BrowserOwnership | undefined {
   if (
     typeof value.browserSession !== "string" ||
     typeof value.ownerSessionId !== "string" ||
+    typeof value.ownerPid !== "number" ||
     !Number.isSafeInteger(value.ownerPid)
   ) return undefined;
   return {
     browserSession: value.browserSession,
     ownerSessionId: value.ownerSessionId,
     ownerPid: value.ownerPid,
-    ...(Number.isSafeInteger(value.browserPid) ? { browserPid: value.browserPid } : {}),
-    ...(Number.isSafeInteger(value.port) ? { port: value.port } : {}),
+    // `Number.isSafeInteger` is not a type predicate, so narrow first or
+    // `value.<field>` stays `unknown` through the spread.
+    ...(typeof value.browserPid === "number" && Number.isSafeInteger(value.browserPid)
+      ? { browserPid: value.browserPid }
+      : {}),
+    ...(typeof value.port === "number" && Number.isSafeInteger(value.port)
+      ? { port: value.port }
+      : {}),
     ...(typeof value.userDataDir === "string" ? { userDataDir: value.userDataDir } : {}),
     ...(value.mode === "headed" || value.mode === "headless"
       ? { mode: value.mode }
@@ -509,7 +516,15 @@ async function launchManagedBrowser(
       launchStderr.trim() ? `${message}\n${launchStderr.trim()}` : message,
     );
   }
-  const managed = { session, port, userDataDir, mode: headed ? "headed" : "headless", process: child };
+  // Annotated so `mode` keeps the BrowserMode literal union; left to infer,
+  // the ternary widens to `string`.
+  const managed: ManagedBrowser = {
+    session,
+    port,
+    userDataDir,
+    mode: headed ? "headed" : "headless",
+    process: child,
+  };
   managedBrowsers.set(session, managed);
   child.once("exit", () => {
     if (managedBrowsers.get(session)?.process === child)
