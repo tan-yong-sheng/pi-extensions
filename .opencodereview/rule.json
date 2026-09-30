@@ -1,17 +1,14 @@
 {
   "include": ["**/*.{md}", "**/*.test.ts", "**/__tests__/**"],
-  "exclude": ["package-lock.json"],
+  "exclude": [
+    "package-lock.json",
+    "vision-proxy_read.ts",
+    "orca-*.ts",
+    "herdr-agent-state.ts",
+    "dcg-guard.ts",
+    "rtk.ts"
+  ],
   "rules": [
-    {
-      "path": "{vision-proxy_read.ts,orca-*.ts,herdr-agent-state.ts}",
-      "rule": "Generated or third-party-managed file — do not hand-edit. `vision-proxy_read.ts` is written by `vp integration install pi`, `orca-*.ts` by the Orca runtime, `herdr-agent-state.ts` by the herdr integration on reinstall; a hand edit is silently lost on the next install. If the behavior must change, change the generator or its source and say so in the comment.",
-      "merge_system_rule": true
-    },
-    {
-      "path": "lib/managed.ts",
-      "rule": "`MANAGED_BY_THIRD_PARTY` here is the single source of truth for third-party-managed extensions; `tsconfig.generated.json` is written from it by `lib/sdk-gate.ts`. Flag any managed extension added to a second hard-coded list elsewhere (tsconfig `exclude`, the gate baseline, docs) instead of here — a duplicate copy is how `dcg-guard.ts` and `rtk.ts` drifted out of the exclusion set.",
-      "merge_system_rule": true
-    },
     {
       "path": "package.json",
       "rule": "The five Pi host packages (`@earendil-works/pi-{ai,agent-core,coding-agent,tui}`, `typebox`) belong in `peerDependencies` AND `devDependencies` with the exact range `\"*\"`, and must never appear in `dependencies` — a physical copy can bypass Pi's extension module mapping and create a duplicate registry. A caret range is also wrong: on 0.x it resolves to a different minor than the Pi actually running. Keep the `pretypecheck` script that regenerates `tsconfig.generated.json`; without it tsc fails with TS5083 and the managed-file exclusions silently stop applying.",
@@ -29,12 +26,12 @@
     },
     {
       "path": "**/*.test.ts",
-      "rule": "The test must fail without the production change. Flag tautological assertions (asserting a literal, a mock echoing back its own input, or a value the test just recomputed) and snapshots re-recorded in the same diff with no behavioral justification. The edge cases the diff introduces — empty input, missing field, error path, boundary value — need coverage, not just the happy path. If this touches `SCANNER_ENV_KEYS` or the scanner environment, `secret-guard/__tests__/scanner-env.test.ts` must exercise the real binary with the stripped environment in the same change. Preserve existing tests; do not weaken or delete an assertion to make a run pass.",
+      "rule": "The test must fail without the production change. Flag tautological assertions (asserting a literal, a mock echoing back its own input, or a value the test just recomputed) and snapshots re-recorded in the same diff with no behavioral justification. The edge cases the diff introduces — empty input, missing field, error path, boundary value — need coverage, not just the happy path. If this touches `SCANNER_ENV_KEYS` or the scanner environment, the secret-guard scanner-env test must exercise the real binary with the stripped environment in the same change. Preserve existing tests; do not weaken or delete an assertion to make a run pass.",
       "merge_system_rule": true
     },
     {
       "path": "secret-guard/**",
-      "rule": "Security boundary — treat every change as fail-safe. The `betterleaks` child process receives an allowlisted environment (`SCANNER_ENV_KEYS` in `secret-guard/src/core/scanner.ts`: `PATH`, `HOME`, temp dirs, locale, Windows `SystemRoot`/`ComSpec`), never the parent environment, so no credential in Pi's env is visible to the scanner. Never widen this to inherit the parent env; add the one specific variable to the allowlist instead, and report a scan failure as such. Do not cache a missing-binary decision: an install performed mid-session must recover on the next scan. A missing `betterleaks` fails open headless but fails closed in TUI/RPC — never let a new execution mode silently succeed where scanning is unavailable; `PI_SECRET_GUARD_STRICT=1` withholds unscannable prompts and tool results. Headless warnings go to stderr, never `ctx.ui.notify` (print/json modes bind a no-op UI that discards them). Never log, export, embed, or quote a matched secret value; report the non-sensitive location only.",
+      "rule": "Security boundary — treat every change as fail-safe. The `betterleaks` child process receives an allowlisted environment (`SCANNER_ENV_KEYS`: `PATH`, `HOME`, temp dirs, locale, Windows `SystemRoot`/`ComSpec`), never the parent environment, so no credential in Pi's env is visible to the scanner. Never widen this to inherit the parent env; add the one specific variable to the allowlist instead, and report a scan failure as such. Do not cache a missing-binary decision: an install performed mid-session must recover on the next scan. A missing `betterleaks` fails open headless but fails closed in TUI/RPC — never let a new execution mode silently succeed where scanning is unavailable; `PI_SECRET_GUARD_STRICT=1` withholds unscannable prompts and tool results. Headless warnings go to stderr, never `ctx.ui.notify` (print/json modes bind a no-op UI that discards them). Never log, export, embed, or quote a matched secret value; report the non-sensitive location only.",
       "merge_system_rule": true
     },
     {
@@ -49,12 +46,12 @@
     },
     {
       "path": "lib/**",
-      "rule": "Shared helper. `lib/resolve-bin.ts` is the only sanctioned way to resolve an external executable (env override, then known bin directories, then `PATH`). Model-visible output must be bounded through `./prompt-cache.ts` — `boundedText` for variable text, `stableNames` for prompt-visible lists, `positiveLimit` for env-configured caps — never an ad-hoc `JSON.stringify` of a tool result or a raw unbounded string; import it for its helpers, not for side effects. These helpers bound output and stabilise bytes; they do NOT control provider caching. `lib/bash-tool-call.ts` owns the `pi.exec(command, args, options)` shape: `args` is an array, `cwd` lives in `options`, and `ExecResult` exposes `code`, not `exitCode`. Shell out to the host `pi` only via `lib/sdk-version.ts`, which skips the `node_modules/.bin` segments. Reading an import's type without `getAliasedSymbol` yields `any` for type-only imports. Keep script output plain text with no ANSI or control characters, and keep source files free of NUL or other control bytes — a single one makes git treat the file as binary and it becomes unreviewable.",
+      "rule": "Shared helper. `MANAGED_BY_THIRD_PARTY` is the only place a third-party-managed path is registered; the generated tsconfig is written from it, and a copy in a hand-maintained list (a second hard-coded array, an exclusion set, docs) is how managed files fall out of sync — add the path to that list and nowhere else. `resolveExecutable` is the only sanctioned way to resolve an external executable (env override, then known bin directories, then `PATH`); flag any new resolver that duplicates it. Model-visible output must be bounded through the prompt-cache helpers — `boundedText` for variable text, `stableNames` for prompt-visible lists, `positiveLimit` for env-configured caps — never an ad-hoc `JSON.stringify` of a tool result or a raw unbounded string; import them for their helpers, not for side effects. These helpers bound output and stabilise bytes; they do NOT control provider caching. The exec helpers (`execGit`) own the `pi.exec(command, args, options)` shape: `args` is an array, `cwd` lives in `options`, and `ExecResult` exposes `code`, not `exitCode`. Shell out to the host `pi` only via the SDK-version helpers (`runningPiVersion`), which skip the `node_modules/.bin` segments. Reading an import's type without `getAliasedSymbol` yields `any` for type-only imports. Keep script output plain text with no ANSI or control characters, and keep source files free of NUL or other control bytes — a single one makes git treat the file as binary and it becomes unreviewable.",
       "merge_system_rule": true
     },
     {
       "path": "**/*.ts",
-      "rule": "Pi extension, loaded through jiti, which never typechecks — an SDK type error is erased at load and surfaces in a live session as `undefined`. New imports from `@earendil-works/pi-*` or `typebox` are already covered: `lib/sdk-gate.ts` and `lib/sdk-watch.ts` derive the watched surface from the code's own import specifiers, so no extra bookkeeping is needed (run `bun run gate` after editing). Token discipline: every registered tool schema is sent every turn whether used or not — prefer hook-only (`pi.on`), then `registerCommand`, then one minimal `registerTool`; expose one tool with the smallest viable schema rather than several. Process spawning, protocol handling, cancellation, output bounds, and cleanup must be explicit in the owning plugin, with actionable install/configuration guidance for a missing executable. Keep core logic free of SDK types via plain data and narrow injected seams (gateway, backend, runner interfaces); add a facade only with a second concrete implementation. Never embed a credential, and keep user-visible text plain ASCII.",
+      "rule": "Pi extension, loaded through jiti, which never typechecks — an SDK type error is erased at load and surfaces in a live session as `undefined`. New imports from `@earendil-works/pi-*` or `typebox` are already covered: the `gate` and `watch-sdk` scripts derive the watched surface from the code's own import specifiers, so no extra bookkeeping is needed (run `bun run gate` after editing). Token discipline: every registered tool schema is sent every turn whether used or not — prefer hook-only (`pi.on`), then `registerCommand`, then one minimal `registerTool`; expose one tool with the smallest viable schema rather than several. Process spawning, protocol handling, cancellation, output bounds, and cleanup must be explicit in the owning plugin, with actionable install/configuration guidance for a missing executable. Keep core logic free of SDK types via plain data and narrow injected seams (gateway, backend, runner interfaces); add a facade only with a second concrete implementation. Never embed a credential, and keep user-visible text plain ASCII.",
       "merge_system_rule": true
     },
     {
