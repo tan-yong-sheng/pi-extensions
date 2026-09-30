@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerInputGuard } from "../src/adapters/input-guard.js";
 import { registerToolOutputGuard } from "../src/adapters/tool-output-guard.js";
@@ -23,16 +23,15 @@ const ctx = (hasUI: boolean) =>
     signal: undefined,
     hasUI,
     ui: {
-      select: vi.fn(async () => "Cancel & edit"),
-      notify: vi.fn(),
-      setEditorText: vi.fn(),
+      select: mock(async () => "Cancel & edit"),
+      notify: mock(),
+      setEditorText: mock(),
     },
   }) as any;
 
 function captureStderr() {
   const lines: string[] = [];
-  const spy = vi
-    .spyOn(process.stderr, "write")
+  const spy = spyOn(process.stderr, "write")
     .mockImplementation((chunk: any) => {
       lines.push(String(chunk));
       return true;

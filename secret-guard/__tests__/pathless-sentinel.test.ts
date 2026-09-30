@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerToolOutputGuard } from "../src/adapters/tool-output-guard.js";
 
@@ -33,7 +33,7 @@ const result = (text: string, input: Record<string, unknown> = {}) => ({
 });
 
 function silenceStderr() {
-  const spy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const spy = spyOn(process.stderr, "write").mockReturnValue(true);
   return () => spy.mockRestore();
 }
 

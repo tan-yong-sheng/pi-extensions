@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,9 +36,9 @@ const oversized = (): string => "A".repeat(MAX_SCAN_CHARS + 512) + " " + MARKER;
 
 function mockPi(bin: string) {
   const handlers = new Map<string, (...args: any[]) => any>();
-  const select = vi.fn(async () => "Cancel & edit");
-  const notify = vi.fn();
-  const setEditorText = vi.fn();
+  const select = mock(async () => "Cancel & edit");
+  const notify = mock();
+  const setEditorText = mock();
   const pi = {
     on(event: string, handler: (...args: any[]) => any) {
       handlers.set(event, handler);
@@ -58,8 +58,7 @@ const ctx = (ui: unknown, hasUI: boolean) =>
 
 function captureStderr() {
   const lines: string[] = [];
-  const spy = vi
-    .spyOn(process.stderr, "write")
+  const spy = spyOn(process.stderr, "write")
     .mockImplementation((chunk: any) => {
       lines.push(String(chunk));
       return true;
@@ -77,8 +76,8 @@ describe("window aggregation: a leak outranks an unavailable window", () => {
     );
 
     // The dialog is the whole point: the unavailable path would withhold silently.
-    expect(select).toHaveBeenCalledOnce();
-    expect(setEditorText).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(setEditorText).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ action: "handled" });
   });
 

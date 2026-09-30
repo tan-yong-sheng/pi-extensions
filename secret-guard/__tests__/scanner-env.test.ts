@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeAll } from "vitest";
+import { describe, expect, it, beforeAll } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -46,7 +46,7 @@ describe("scanEnv is an allowlist", () => {
   });
 });
 
-describe.runIf(hasBetterleaks)("betterleaks still reaches a verdict with the stripped env", () => {
+describe.if(hasBetterleaks)("betterleaks still reaches a verdict with the stripped env", () => {
   let key: string;
 
   beforeAll(() => {

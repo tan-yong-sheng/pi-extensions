@@ -1,11 +1,11 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   registerToolOutputGuard,
   resetPartialPrivateKeyPaths,
 } from "../src/adapters/tool-output-guard.js";
 
-const HEAD = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END";
+const HEAD = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...29 lines, no END"; // gitleaks:allow
 const MIDDLE = "MIIE...more base64, no markers...";
 const TAIL = "remaining base64...\n-----END RSA PRIVATE KEY-----";
 const CERT =

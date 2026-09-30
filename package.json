@@ -29,6 +29,8 @@
     "gate": "bun run lib/sdk-gate.ts",
     "gate:baseline": "bun run lib/sdk-gate.ts --update-baseline",
     "gate:sdk": "bun run lib/sdk-gate.ts --tier sdk",
-    "watch-sdk": "bun run lib/sdk-watch.ts"
+    "watch-sdk": "bun run lib/sdk-watch.ts",
+    "//test": "One runner for the whole tree. secret-guard/ was ported off vitest onto bun:test, so its suite executes here instead of sitting unrunnable behind a missing dependency.",
+    "test": "bun test"
   }
 }
