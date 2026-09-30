@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "entry": [
+    "bash-timeout.ts",
+    "dcg-guard.ts",
+    "dirty-repo-guard.ts",
+    "git-repo-guard.ts",
+    "herdr-agent-state.ts",
+    "orca-agent-status.ts",
+    "orca-prefill.ts",
+    "orca-titlebar-spinner.ts",
+    "pi-perf.ts",
+    "protected-paths.ts",
+    "rtk.ts",
+    "vision-proxy_read.ts",
+    "bg-tasks/index.ts",
+    "web-browser/index.ts"
+  ],
+  "ignorePatterns": [
+    ".lavish/**",
+    "lib/.probes/**",
+    "tsconfig.generated.json"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "rules": {
+    "unused-files": "error",
+    "unused-exports": "warn"
+  }
+}

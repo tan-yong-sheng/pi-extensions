@@ -1,0 +1,22 @@
+# Dependencies — 608 MB against a ~14 MB commit candidate. Without this line
+# a `git add -A` stages the entire install.
+node_modules/
+**/node_modules/
+
+# Lavish review artifacts — transient collaboration surfaces, not source.
+.lavish/
+
+# Scratch space for sdk-watch's generated probe files. Written and deleted
+# within a single run; never committed.
+lib/.probes/
+
+# Written from lib/managed.ts by the gate, and rebuilt by `pretypecheck`.
+# Derived state, so it is not history. The baseline files beside it
+# (lib/.sdk-gate-baseline.json, lib/.sdk-contract.json) ARE committed:
+# they record the agreed starting point, and a ratchet change is worth
+# reviewing in a diff.
+tsconfig.generated.json
+
+# Editor / OS noise
+.DS_Store
+*.swp
