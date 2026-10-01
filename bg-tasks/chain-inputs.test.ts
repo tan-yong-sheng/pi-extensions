@@ -40,6 +40,23 @@ describe("chainInputSummaries", () => {
 		expect(out[1]!.line).toContain("OUT6");
 	});
 
+	test("multi-line command and output are summarized, marked, never torn", () => {
+		const b = backend([
+			blob(6, {
+				result: "success",
+				command: "cd /app\ndeploy.sh --env prod",
+				output: "OK\nwarn: deprecated\nand more",
+			}),
+		]);
+		const line = chainInputSummaries(tailTask([6]), SID, b)[0]!.line;
+		expect(line).not.toContain("\n");
+		// Command: first line only, dropped line counted.
+		expect(line).toContain("cd /app (+1 lines)");
+		expect(line).not.toContain("deploy.sh");
+		// Output: first non-empty line + count of the rest, cut never silent.
+		expect(line).toContain("OK (+2 lines)");
+	});
+
 	test("plain silent excluded, chainId non-tail included", () => {
 		const b = backend([
 			blob(6, { onCompletion: "silent", result: "success", output: "S" }),
