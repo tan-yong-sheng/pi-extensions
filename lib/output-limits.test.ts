@@ -30,15 +30,30 @@ describe("boundedText", () => {
 		expect(out.length).toBeLessThanOrEqual(50);
 	});
 
-	test("is idempotent in the sense that re-bounding does not grow the text", () => {
+	test("is idempotent in the sense that re-bounding does not change the text", () => {
 		const once = boundedText("q".repeat(4000), 500, "overlay log");
 		const twice = boundedText(once, 500, "overlay log");
+		// Content equality, not just the length cap: the old assertion passed
+		// even if the second call truncated `once` again.
+		expect(twice).toBe(once);
 		expect(twice.length).toBeLessThanOrEqual(500);
 	});
 
 	test("handles multi-byte characters without splitting the budget", () => {
 		const out = boundedText("é".repeat(400), 101);
 		expect(out.length).toBeLessThanOrEqual(101);
+	});
+
+	test("never ends the retained prefix on a lone surrogate from an astral character", () => {
+		// é is one UTF-16 code unit, so the case above cannot reach this. An
+		// emoji is a surrogate pair, and an odd cut offset lands between the
+		// halves — which used to emit a broken code unit to the model.
+		for (const maxChars of [59, 61, 63]) {
+			const out = boundedText("😀".repeat(40), maxChars, "x");
+			const prefix = out.split("\n\n[")[0] ?? "";
+			expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(prefix)).toBe(false);
+			expect(out.length).toBeLessThanOrEqual(maxChars);
+		}
 	});
 });
 
