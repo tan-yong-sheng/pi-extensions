@@ -30,13 +30,24 @@ describe("boundedText", () => {
 		expect(out.length).toBeLessThanOrEqual(50);
 	});
 
-	test("is idempotent in the sense that re-bounding does not change the text", () => {
+	test("re-bounding already-bounded text is a no-op", () => {
 		const once = boundedText("q".repeat(4000), 500, "overlay log");
 		const twice = boundedText(once, 500, "overlay log");
-		// Content equality, not just the length cap: the old assertion passed
-		// even if the second call truncated `once` again.
+		// `once` is already within the budget, so this takes the early return.
+		// That is the property worth pinning: bounding must not re-truncate
+		// its own output and stack a second marker on it.
 		expect(twice).toBe(once);
-		expect(twice.length).toBeLessThanOrEqual(500);
+	});
+
+	test("truncates again when re-bounded under a smaller budget", () => {
+		// The companion the previous test could not be: a second call with a
+		// tighter cap does reach the truncation branch, and must re-truncate
+		// rather than pass the first marker through unchanged.
+		const once = boundedText("q".repeat(4000), 500, "overlay log");
+		const twice = boundedText(once, 200, "overlay log");
+		expect(twice.length).toBeLessThanOrEqual(200);
+		expect(twice).not.toBe(once);
+		expect(twice).toContain("truncated");
 	});
 
 	test("handles multi-byte characters without splitting the budget", () => {
@@ -52,6 +63,18 @@ describe("boundedText", () => {
 			const out = boundedText("😀".repeat(40), maxChars, "x");
 			const prefix = out.split("\n\n[")[0] ?? "";
 			expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(prefix)).toBe(false);
+			expect(out.length).toBeLessThanOrEqual(maxChars);
+		}
+	});
+
+	test("never ends on a lone surrogate when the label is the astral character", () => {
+		// The marker branch cuts `marker`, not the source text, so a
+		// caller-supplied label can split just as easily. This path was the
+		// one the first fix missed: boundedText("long text here", 4, "😀")
+		// returned "\n\n[\ud83d".
+		for (const maxChars of [4, 5, 6]) {
+			const out = boundedText("long text here", maxChars, "😀");
+			expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false);
 			expect(out.length).toBeLessThanOrEqual(maxChars);
 		}
 	});
