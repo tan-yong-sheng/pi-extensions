@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import { fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
@@ -245,5 +246,236 @@ describe("pre-start log short-circuit", () => {
 		expect(taskState(paused).state).toBe("paused");
 		expect(taskState(running).state).toBe("running");
 		expect(taskState(done).state).toBe("done");
+	});
+});
+
+// ---------------------------------------------------------------------------
+// /tasks overlay width invariant (fix/bg-tasks-overlay-width regression)
+//
+// pi-tui's `resolveOverlayLayout` reserves and centers a region of exactly
+// `overlayOptions.width` columns, then pads the component's rendered line out
+// to that full width. TaskInspector.render() caps itself at 120 columns:
+//   const outerWidth = Math.max(50, Math.min(width, 120));
+// When the reserved width exceeds that cap the box is drawn at the reserved
+// region's left edge and the leftover columns read as a one-sided gutter — the
+// original bug (`width: "85%"` reserved ~146 cols for a 120-col box).
+//
+// Invariant pinned here: the reserved width must equal the component's own
+// cap, and the region must stay centered. These tests run the real pi-tui
+// layout math, and the overlayOptions literal is parsed out of the extension
+// entry point rather than duplicated.
+// ---------------------------------------------------------------------------
+
+// Mirrors the inline expression in background-task-inspector.ts render().
+const INSPECTOR_WIDTH_FLOOR = 50;
+const INSPECTOR_WIDTH_CAP = 120;
+const SWEEP_MIN_TERM_WIDTH = 60;
+const SWEEP_MAX_TERM_WIDTH = 300;
+// Height only feeds the row math, which is not under test here.
+const OVERLAY_HEIGHT = 20;
+const TERM_HEIGHT = 50;
+
+/** Columns TaskInspector actually draws inside a `reservedWidth`-wide region. */
+function inspectorDrawnWidth(reservedWidth: number): number {
+	return Math.max(INSPECTOR_WIDTH_FLOOR, Math.min(reservedWidth, INSPECTOR_WIDTH_CAP));
+}
+
+type ParsedOverlayOptions = Record<string, unknown> & { visible: (termWidth: number) => boolean };
+
+// pi-tui is host-provided and its package entry does not export TuiBase, so
+// load the real dist module instead. Resolve through the package the repo
+// compiles against first; fall back to the host install path.
+let tuiBasePromise: Promise<any> | undefined;
+function tuiBase(): Promise<any> {
+	tuiBasePromise ??= (async () => {
+		try {
+			const entry = import.meta.resolve("@earendil-works/pi-tui");
+			const mod = await import(new URL("./tui.js", entry).href);
+			if (typeof mod.TuiBase === "function") return mod.TuiBase;
+		} catch {
+			// Fall through to the host install path below.
+		}
+		const hostDist = "/home/linuxbrew/.linuxbrew/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-tui/dist/tui.js";
+		return (await import(hostDist)).TuiBase;
+	})();
+	return tuiBasePromise;
+}
+
+/**
+ * Slice the `overlayOptions` object literal out of bg-tasks/index.ts by brace
+ * matching. Fails loudly (never silently returns nothing) if the marker or the
+ * closing brace is missing. A `{` inside a string literal in that object would
+ * unbalance the scan and fail the test — it does not make the check pass.
+ */
+function overlayOptionsBody(): string {
+	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	const marker = source.indexOf("overlayOptions:");
+	if (marker < 0) throw new Error("bg-tasks/index.ts: no overlayOptions found");
+	const open = source.indexOf("{", marker);
+	if (open < 0) throw new Error("bg-tasks/index.ts: overlayOptions has no object literal");
+	let depth = 0;
+	for (let i = open; i < source.length; i++) {
+		if (source[i] === "{") depth++;
+		else if (source[i] === "}" && --depth === 0) return source.slice(open + 1, i);
+	}
+	throw new Error("bg-tasks/index.ts: unbalanced overlayOptions literal");
+}
+
+/**
+ * Read one `name: <value>` field from the sliced literal. Handles both a
+ * balanced `{ … }` value and a scalar up to the next top-level comma. Returns
+ * undefined when the field is absent (that is how the dropped `minWidth` is
+ * handled); the returned value is raw source text.
+ */
+function literalField(body: string, name: string): string | undefined {
+	const match = new RegExp(`(?:^|[,{])\\s*${name}\\s*:\\s*`).exec(body);
+	if (!match) return undefined;
+	let end = match.index + match[0].length;
+	if (body[end] === "{") {
+		let depth = 0;
+		for (; end < body.length; end++) {
+			if (body[end] === "{") depth++;
+			else if (body[end] === "}" && --depth === 0) {
+				end++;
+				break;
+			}
+		}
+	} else {
+		for (; end < body.length && body[end] !== "," && body[end] !== "}"; end++);
+	}
+	return body.slice(match.index + match[0].length, end).trim();
+}
+
+function literalSize(raw: string): number | string {
+	const quoted = /^"(.*)"$/.exec(raw);
+	if (quoted) return quoted[1]!;
+	const numeric = Number(raw);
+	if (!Number.isNaN(numeric)) return numeric;
+	throw new Error(`overlayOptions: not a size literal: ${raw}`);
+}
+
+function requireLiteralField(body: string, name: string): string {
+	const raw = literalField(body, name);
+	if (raw === undefined) throw new Error(`bg-tasks/index.ts: overlayOptions is missing ${name}`);
+	return raw;
+}
+
+function parseMargin(raw: string): number | Record<string, number> {
+	if (!raw.startsWith("{")) return literalSize(raw) as number;
+	const edge = (key: string) => {
+		const value = literalField(raw, key);
+		return value === undefined ? undefined : (literalSize(value) as number);
+	};
+	const margin = {
+		top: edge("top"),
+		right: edge("right"),
+		bottom: edge("bottom"),
+		left: edge("left"),
+	};
+	return margin as Record<string, number>;
+}
+
+/** The live `/tasks` overlayOptions, parsed from bg-tasks/index.ts. */
+function tasksOverlayOptions(): ParsedOverlayOptions {
+	const body = overlayOptionsBody();
+	const options: ParsedOverlayOptions = {
+		anchor: requireLiteralField(body, "anchor").replace(/^"|"$/g, "") || "center",
+		width: literalSize(requireLiteralField(body, "width")),
+		margin: parseMargin(requireLiteralField(body, "margin")),
+		visible: new Function(`"use strict"; return (${requireLiteralField(body, "visible")});`)() as (termWidth: number) => boolean,
+	};
+	// Optional fields pi-tui honours if they are ever added back. Parsed rather
+	// than ignored so a reintroduced `minWidth`/`offsetX` is exercised here.
+	for (const optional of ["minWidth", "maxHeight", "row", "col", "offsetX", "offsetY"]) {
+		const raw = literalField(body, optional);
+		if (raw === undefined) continue;
+		options[optional] = raw.startsWith("{") || raw.startsWith("(") ? raw : literalSize(raw);
+	}
+	return options;
+}
+
+function marginEdges(options: ParsedOverlayOptions): { left: number; right: number } {
+	const raw = options.margin;
+	if (typeof raw === "number") return { left: Math.max(0, raw), right: Math.max(0, raw) };
+	const record = (raw ?? {}) as Record<string, number | undefined>;
+	return { left: Math.max(0, record.left ?? 0), right: Math.max(0, record.right ?? 0) };
+}
+
+type Region = { reservedWidth: number; leftGap: number; rightGap: number; gutter: number };
+
+/** Run the real pi-tui layout math for one terminal width. */
+async function reservedRegion(options: ParsedOverlayOptions, termWidth: number): Promise<Region> {
+	const proto = (await tuiBase()).prototype;
+	const host = { resolveAnchorRow: proto.resolveAnchorRow, resolveAnchorCol: proto.resolveAnchorCol };
+	const { width, col } = proto.resolveOverlayLayout.call(host, options as never, OVERLAY_HEIGHT, termWidth, TERM_HEIGHT) as { width: number; col: number };
+	const { left, right } = marginEdges(options);
+	const drawn = inspectorDrawnWidth(width);
+	return {
+		reservedWidth: width,
+		leftGap: col - left,
+		rightGap: termWidth - right - (col + width),
+		// Columns reserved but never drawn — the one-sided gutter the bug showed.
+		gutter: width - drawn,
+	};
+}
+
+function sweptWidths(options: ParsedOverlayOptions): number[] {
+	const widths: number[] = [];
+	for (let termWidth = SWEEP_MIN_TERM_WIDTH; termWidth <= SWEEP_MAX_TERM_WIDTH; termWidth++) {
+		if (options.visible(termWidth)) widths.push(termWidth);
+	}
+	return widths;
+}
+
+describe("tasks overlay width invariant", () => {
+	test("reserved region equals the inspector's own cap and stays centered", async () => {
+		const options = tasksOverlayOptions();
+		const widths = sweptWidths(options);
+		// The sweep must not silently no-op if `visible` ever tightens.
+		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - SWEEP_MIN_TERM_WIDTH + 1);
+
+		const widthViolations: string[] = [];
+		const centerViolations: string[] = [];
+		for (const termWidth of widths) {
+			const region = await reservedRegion(options, termWidth);
+			const drawn = inspectorDrawnWidth(region.reservedWidth);
+			if (region.reservedWidth !== drawn) {
+				widthViolations.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
+			}
+			if (Math.abs(region.leftGap - region.rightGap) > 1) {
+				centerViolations.push(`term ${termWidth}: left gap ${region.leftGap}, right gap ${region.rightGap}`);
+			}
+		}
+		expect(widthViolations).toEqual([]);
+		expect(centerViolations).toEqual([]);
+	});
+
+	test("the pre-fix percentage width is detected as a mismatch", async () => {
+		// Literal of the config this test guards against, kept here on purpose
+		// as the counter-example. It is not the config under test — the config
+		// under test is parsed out of bg-tasks/index.ts.
+		const preFix = {
+			anchor: "center",
+			width: "85%",
+			minWidth: 60,
+			maxHeight: "80%",
+			margin: 1,
+			visible: (termWidth: number) => termWidth >= 60,
+		} as unknown as ParsedOverlayOptions;
+
+		const mismatches: string[] = [];
+		let worstGutter = 0;
+		for (const termWidth of sweptWidths(preFix)) {
+			const region = await reservedRegion(preFix, termWidth);
+			const drawn = inspectorDrawnWidth(region.reservedWidth);
+			if (region.reservedWidth !== drawn) {
+				mismatches.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
+			}
+			worstGutter = Math.max(worstGutter, region.gutter);
+		}
+		// Proves the check above is not a tautology: the pre-fix config fails
+		// it, and the failure is a real empty gutter beside the drawn box.
+		expect(worstGutter).toBeGreaterThan(0);
+		expect(mismatches.length).toBeGreaterThan(0);
 	});
 });
