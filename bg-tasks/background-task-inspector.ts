@@ -26,8 +26,20 @@ export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined
 	return records.find((r) => r.path === taskPath);
 }
 import { POLL_MS } from "./pueue-process.ts";
-import { chainDepths, chainGroups, chainRowPrefix, chainSiblingLast, downstreamIds, fitChainRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
-import { stripTerminalEscapes } from "./terminal-escapes.ts";
+import {
+	chainDepths,
+	chainGroups,
+	chainRowPrefix,
+	chainSiblingLast,
+	downstreamIds,
+	fitBody,
+	fitChainRow,
+	fitField,
+	fitRow,
+	fitTaskSummary,
+	padOverlayRow,
+	type OverlayTextMetrics,
+} from "./overlay-layout.ts";
 
 // Overlay backend seam (C2, Q7): the 7 shallow callbacks collapsed into
 // one TaskBackend interface (see task-backend.ts). The inspector takes
@@ -40,24 +52,24 @@ import type { BulkRestartMode, ChainInputSummary } from "./task-backend.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
-const LONG_SHELL_COMMAND_THRESHOLD = 120;
 function agentThinkingSuffix(meta: { subagentThinking?: string }): string {
 	return meta.subagentThinking ? ` (${meta.subagentThinking})` : "";
 }
+/** The command as the daemon holds it. Deliberately un-truncated: fitting is
+ * the renderer's job (grill Q2), so the width budget lives in one place.
+ *
+ * This previously sliced long commands to 80 chars + "..." here, which is how a
+ * wrap-capable field ended up wrapping an already-truncated string. The slice
+ * was also a raw JS index, not `visibleWidth`: a 72-code-unit CJK command
+ * measures 132 columns and `.slice(0, 80)` returned it whole, 52 columns over
+ * budget. */
 function commandFor(task: PueueTask): string {
 	const meta = taskMetadata(task);
 	if (meta.subagentAgent) {
 		const modelSuffix = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
 		return `subagent ${meta.subagentAgent}${modelSuffix}${agentThinkingSuffix(meta)}`;
 	}
-	const raw = String(task.original_command ?? task.command ?? "");
-	const display = raw.length > LONG_SHELL_COMMAND_THRESHOLD
-		? (() => {
-			const firstLine = raw.split("\n")[0]!.trim();
-			return firstLine.length > 80 ? `${firstLine.slice(0, 80)}...` : firstLine;
-		})()
-		: raw;
-	return display;
+	return String(task.original_command ?? task.command ?? "");
 }
 function subagentLabel(task: PueueTask): string | undefined {
 	const meta = taskMetadata(task);
@@ -66,16 +78,19 @@ function subagentLabel(task: PueueTask): string | undefined {
 	return `${meta.subagentAgent}${model}${agentThinkingSuffix(meta)}`;
 }
 
-function shortPath(value: unknown, availableWidth: number): string {
+/** Display transform only: `~` for $HOME, else the last 3 segments. The final
+ * column clamp is a fitting concern, so it delegates to the seam (grill Q11) —
+ * which is also what makes it newline-safe. */
+function shortPath(value: unknown, availableWidth: number, metrics: OverlayTextMetrics): string {
 	if (typeof value !== "string" || !value) return "Unknown directory";
 	const home = process.env.HOME || process.env.USERPROFILE;
 	const display = home && (value === home || value.startsWith(`${home}/`) || value.startsWith(`${home}\\`))
 		? `~${value.slice(home.length)}`
 		: value;
-	if (visibleWidth(display) <= availableWidth) return display;
+	if (metrics.visibleWidth(display) <= availableWidth) return display;
 	const parts = display.split(/[\\/]/).filter(Boolean);
 	const tail = parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : `…${display.slice(-Math.max(0, availableWidth - 1))}`;
-	return truncateToWidth(tail || display, availableWidth, "…");
+	return fitRow(tail || display, availableWidth, metrics);
 }
 
 function statusPresentation(task: PueueTask): StatusPresentation {
@@ -829,6 +844,7 @@ export class TaskInspector implements Component {
 		const metrics = {
 			visibleWidth,
 			truncate: (value: string, width: number, ellipsis: string) => truncateToWidth(value, width, ellipsis),
+			wrap: (value: string, width: number) => wrapTextWithAnsi(value, width),
 		};
 		const pad = (value: string): string => padOverlayRow(value, innerWidth, rightPadding, metrics);
 		const row = (value: string): string =>
@@ -987,16 +1003,11 @@ export class TaskInspector implements Component {
 			lines.push(row(""));
 			lines.push(row(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`));
 			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
+			// Label, escape-strip, width budget, hanging indent and the row cap all
+			// live in `fitField` (grill Q1/Q10); this call site supplies only the
+			// label, the value, and the total width it has to work with.
 			const addWrappedField = (label: string, value: string) => {
-				const prefix = ` ${label}`;
-				const avail = Math.max(10, contentWidth - visibleWidth(prefix) - 1);
-				// M1: strip terminal escapes before wrap — task-derived
-				// command/dir/completion text must not drive the terminal.
-				const wrapped = wrapTextWithAnsi(stripTerminalEscapes(value || ""), avail);
-				for (let i = 0; i < wrapped.length; i++) {
-					if (i === 0) detailLines.push(drow(`${prefix} ${wrapped[i]}`));
-					else detailLines.push(drow(`${" ".repeat(visibleWidth(prefix) + 1)}${wrapped[i]}`));
-				}
+				for (const line of fitField(label, value, contentWidth, metrics)) detailLines.push(drow(line));
 			};
 			const meta = taskMetadata(task);
 			if (meta.chainAfter && meta.chainAfter.length > 0) {
@@ -1043,7 +1054,7 @@ export class TaskInspector implements Component {
 			// Subagent display-command is identical to the Agent line above;
 			// show the raw pueue command instead (truthful + copy-pasteable).
 			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
-			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14)));
+			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14), metrics));
 			// Worktree line (U3 R7, details-not-rows): shown only when the
 			// task's canonical daemon path matches a registry record.
 			// Places live in Details, not in the task list — the list
@@ -1064,13 +1075,9 @@ export class TaskInspector implements Component {
 			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
 			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
-				// M1: strip terminal escapes from task output before wrap.
-				const logLines = boundedText(stripTerminalEscapes(this.output), 4_000, "overlay log").split("\n");
-				const logWidth = Math.max(10, contentWidth - 1);
-				for (const raw of logLines) {
-					if (raw === "") detailLines.push(drow(" "));
-					else for (const w of wrapTextWithAnsi(raw, logWidth)) detailLines.push(row(` ${w}`));
-				}
+				// Byte bound first, then the seam (which strips escapes). Both are
+				// needed: `boundedText` caps context, `fitBody` paints columns.
+				for (const line of fitBody(boundedText(this.output, 4_000, "overlay log"), contentWidth, metrics)) detailLines.push(row(line));
 			}
 			// Single window over fields + logs (header stays pinned above).
 			{
@@ -1091,9 +1098,7 @@ export class TaskInspector implements Component {
 			}
 		}
 		if (this.error) {
-			// M1: strip terminal escapes from error text before wrap.
-			const avail = Math.max(10, innerWidth - 2);
-			for (const w of wrapTextWithAnsi(stripTerminalEscapes(this.error), avail)) lines.push(row(` ${theme.fg("error", w)}`));
+			for (const line of fitBody(this.error, innerWidth, metrics)) lines.push(row(theme.fg("error", line)));
 		}
 		if (this.confirmClear !== null) {
 			const n = this.finishedCount(this.confirmClear === 'successful');

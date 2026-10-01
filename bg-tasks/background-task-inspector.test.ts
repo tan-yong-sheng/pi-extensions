@@ -1,13 +1,28 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
+import { DETAIL_FIELD_MAX_ROWS, fitBody, fitChainRow, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
+/** Test adapter for the injected metrics seam (grill Q9). Mirrors pi-tui's
+ * documented behaviour: split on `\n`, then wrap each line independently, and
+ * never emit a literal newline inside a returned line. */
 const metrics = {
 	visibleWidth: (value: string) => value.length,
 	truncate: (value: string, width: number, ellipsis: string) => {
 		if (width <= 0) return "";
 		if (value.length <= width) return value;
 		return ellipsis ? `${value.slice(0, Math.max(0, width - ellipsis.length))}${ellipsis}` : value.slice(0, width);
+	},
+	wrap: (value: string, width: number) => {
+		if (width <= 0) return [];
+		const out: string[] = [];
+		for (const line of value.split("\n")) {
+			if (line.length <= width) {
+				out.push(line);
+				continue;
+			}
+			for (let i = 0; i < line.length; i += width) out.push(line.slice(i, i + width));
+		}
+		return out;
 	},
 };
 
@@ -96,15 +111,7 @@ describe("chain inputs summary", () => {
 
 describe("chain sequence prefix", () => {
 	test("depth, sibling branch, and row prefix shape", async () => {
-		const { chainDepths, chainSiblingLast, chainRowPrefix, fitChainRow } = await import("./overlay-layout.ts");
-		const metrics = {
-			visibleWidth: (value: string) => value.length,
-			truncate: (value: string, width: number, ellipsis: string) => {
-				if (width <= 0) return "";
-				if (value.length <= width) return value;
-				return ellipsis ? `${value.slice(0, Math.max(0, width - ellipsis.length))}${ellipsis}` : value.slice(0, width);
-			},
-		};
+		const { chainDepths, chainSiblingLast, chainRowPrefix } = await import("./overlay-layout.ts");
 		// Diamond 18 → 19,20 → 21: depths + sibling branches + fan-in.
 		const nodes = [
 			{ id: 18, chainAfter: [] },
@@ -477,5 +484,107 @@ describe("tasks overlay width invariant", () => {
 		// it, and the failure is a real empty gutter beside the drawn box.
 		expect(worstGutter).toBeGreaterThan(0);
 		expect(mismatches.length).toBeGreaterThan(0);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Overlay text-fitting seam (grill round 2026-10-01, Q1-Q11).
+//
+// Three policies behind one seam. `fitRow` is the one-row policy, `fitField` the
+// labelled Details block, `fitBody` the unlabelled log/error block. The
+// newline test below is the regression that motivated the whole exercise.
+// ---------------------------------------------------------------------------
+
+describe("overlay fit policies", () => {
+	test("fitRow never returns a newline, even when the value has one", () => {
+		// The bug: `truncate` measures with visibleWidth, which passes a literal
+		// \n straight through, so a multi-line command reaching a one-row cell
+		// returned a string containing a newline. A raw newline inside a single
+		// TUI row tears the border box and the column grid.
+		const multi = "cd /x && for i in 1 2 3; do\n  echo line two\ndone";
+		const row = fitRow(multi, 40, metrics);
+
+		expect(row).not.toContain("\n");
+		expect(row).toBe("cd /x && for i in 1 2 3; do");
+		// Every width, not just the one that happens to be wide enough.
+		for (let width = 0; width <= 60; width++) {
+			expect(fitRow(multi, width, metrics)).not.toContain("\n");
+		}
+	});
+
+	test("fitRow takes the first line rather than inventing a one-line command", () => {
+		// Collapsing newlines to spaces would read "do echo line two done" — a
+		// command that does not exist on disk.
+		expect(fitRow("first\nsecond", 80, metrics)).toBe("first");
+	});
+
+	test("fitRow still truncates a first line that overflows the column budget", () => {
+		expect(fitRow("x".repeat(50), 10, metrics)).toHaveLength(10);
+		expect(fitRow("x".repeat(50), 10, metrics).endsWith("…")).toBe(true);
+		expect(fitRow("short", 10, metrics)).toBe("short");
+	});
+
+	test("fitChainRow and fitTaskSummary inherit the newline policy", () => {
+		const multi = "alpha\nbeta\ngamma";
+		expect(fitChainRow(multi, "  └─✓ #19 ", 80, metrics)).not.toContain("\n");
+		expect(fitTaskSummary(multi, undefined, 80, metrics)).not.toContain("\n");
+		// And at a width where truncation engages.
+		expect(fitChainRow(multi, "  └─✓ #19 ", 8, metrics)).not.toContain("\n");
+	});
+
+	test("fitField wraps every line and hangs continuations under the value column", () => {
+		const rows = fitField("Command     ", "a".repeat(30), 20, metrics, 10);
+
+		expect(rows.length).toBeGreaterThan(1);
+		expect(rows[0]).toStartWith(" Command      ");
+		// Continuations align to the value column, not the label.
+		const indent = " ".repeat(" Command     ".length + 1);
+		for (const row of rows.slice(1)) expect(row.startsWith(indent)).toBe(true);
+	});
+
+	test("fitField caps rows and ellipsises the last row it keeps", () => {
+		const rows = fitField("Command     ", "a".repeat(400), 20, metrics);
+
+		expect(rows.length).toBe(DETAIL_FIELD_MAX_ROWS);
+		expect(rows[DETAIL_FIELD_MAX_ROWS - 1]).toContain("…");
+		// Never exceeds the column budget, even with the ellipsis appended.
+		for (const row of rows) expect(row.length).toBeLessThanOrEqual(20);
+	});
+
+	test("fitField shows all lines when they fit under the cap", () => {
+		const rows = fitField("Command     ", "one\ntwo\nthree", 80, metrics);
+
+		expect(rows.length).toBe(3);
+		expect(rows[0]).toContain("one");
+		expect(rows[1].trim()).toBe("two");
+		expect(rows[2].trim()).toBe("three");
+	});
+
+	test("fitBody wraps without a row cap", () => {
+		// fitBody reserves one column for its leading space, so 200 chars at a
+		// total width of 20 wraps into 19-column lines.
+		const rows = fitBody("b".repeat(200), 20, metrics);
+
+		expect(rows.length).toBe(Math.ceil(200 / 19));
+		for (const row of rows) {
+			expect(row).toStartWith(" ");
+			expect(row.length).toBeLessThanOrEqual(20);
+		}
+	});
+
+	test("every policy strips terminal escapes before returning text", () => {
+		// M1: task-derived text reaches a display:true sink and must not be able
+		// to drive the terminal (OSC-8 link forgery, cursor movement, title).
+		const hostile = "safe[2J[31mred";
+
+		expect(fitRow(hostile, 40, metrics)).not.toContain("");
+		expect(fitBody(hostile, 40, metrics).join("")).not.toContain("");
+		expect(fitField("Command     ", hostile, 40, metrics).join("")).not.toContain("");
+	});
+
+	test("zero or negative width yields no output rather than throwing", () => {
+		expect(fitRow("anything", 0, metrics)).toBe("");
+		expect(fitField("Command     ", "anything", 0, metrics)).toEqual([]);
+		expect(fitBody("anything", 0, metrics)).toEqual([]);
 	});
 });
