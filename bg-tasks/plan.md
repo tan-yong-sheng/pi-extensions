@@ -92,6 +92,113 @@
 - Q5 convention-only ✓ (shipped as guidelines) · Q6 per-tool thresholds
   (folds into Q2) · Q7 all-must-succeed ✓ · Q8 keep `chain:` ✓
 
+## Grill round 2026-10-01 — overlay text-fitting seam (10/11 settled; Q7 BLOCKING)
+
+Artifact: `.lavish/bg-tasks-overlay-fit-grilling.html`. **No code has been written for
+this work.** Two live defects are already fixed and uncommitted on
+`fix/bg-tasks-overlay-width` (see width fix below); this round is a *separate*
+deepening of the seam that the Command truncation bug exposes.
+
+### Settled
+
+| Q | Decision | Answer |
+|---|---|---|
+| Q1 | Scope behind the seam | **b** — Details fields + log/error body |
+| Q2 | `commandFor` 80-char slice | **a** — delete it, return raw |
+| Q3 | Multi-line commands in Details | **a** — show every line |
+| Q4 | Bound on a wrapped field | **b** — cap rows, ellipsis on last |
+| Q5 | Module placement | **a** — extend `overlay-layout.ts` |
+| Q6 | Interface shape | **a** — one named function per policy |
+| Q8 | Row cap value | **a** — 4 rows, fields only |
+| Q9 | `OverlayTextMetrics` injection | **a** — keep it; module stays pi-tui-free and pure |
+| Q10 | Who owns escape-stripping | **a** — the seam strips (`terminal-escapes.ts` stays the single implementation) |
+| Q11 | `shortPath` | **a** — split; only its trailing truncation delegates |
+
+### Q7 — SETTLED: **(b) take the first line, then truncate**
+
+**What may a one-row list cell contain?** Q2(a) + Q3(a) together mean a *multi-line*
+command reaches the *one-row* list cell. Measured against real pi-tui 2026-10-01:
+
+    truncateToWidth("cd /x && for i in 1 2 3; do\n  echo two\ndone", 40, "…")
+      -> "cd /x && for i in 1 2 3; do\n  echo \u001b[0m…"   <-- literal \n SURVIVES
+
+A raw newline inside a single TUI row tears the border box and the column grid.
+**(b) — take the first line, then truncate.** Honest: a one-row summary must not
+present a three-line script as a single command. This also matches today's list
+semantics, so the list is unchanged while Details becomes complete.
+
+Consequence: Q6(a)'s "one named function per policy" needs **three** entry points, not
+two — `fitRow()`, `fitField()`, `fitBody()`.
+
+### Plan
+
+1. Answer Q7 (or be told to assume (b)). Nothing is implemented before this.
+2. Extend `overlay-layout.ts` with `fitRow()`, `fitField()`, `fitBody()` — one named
+   entry point per policy (Q6a). Keep the injected `OverlayTextMetrics` seam (Q9a);
+   the strip/wrap/row-cap live behind it.
+3. Delete the `.slice(0, 80)` slice in `commandFor` (Q2a). This also removes a **live
+   latent bug**: `.slice(0,n)` is not `visibleWidth`-aware and is not ANSI-safe. A
+   72-code-unit CJK banner measures 132 columns and `.slice(0,80)` returns it
+   *whole* — 52 columns over budget. `truncateToWidth` returns exactly 80.
+4. Rewire the 9 `addWrappedField` call sites and the 2 log/error wrap sites onto the
+   seam (Q1b, Q10a). Call sites stop calling `stripTerminalEscapes` themselves.
+5. Tests: the seam is pure and directly testable — this is the whole point, because
+   the Command bug lives in code that today cannot be reached by a test at all.
+
+### Carried-forward constraints
+
+- `truncateToWidth` is a **fitting** guarantee, not an **exact-fill** one:
+  `truncateToWidth("日本語", 4, "…")` returns 3 columns. It never exceeds `n`.
+  **Do not assert `visibleWidth(result) === n`.**
+- `wrapTextWithAnsi` splits on `\n` into separate array entries, wraps each line
+  independently, and preserves empty lines. Lines under the width round-trip
+  byte-identically. Verified by execution, not by reading source.
+
+### Also parked, unrelated to this round
+
+- Width fix (`width: "85%"` → `width: 120`, dead `minWidth: 60` removed): live-verified
+  in a real 172-col PTY — box 120 cols, gaps 26/26. **Uncommitted.**
+- Subagent regression test in `background-task-inspector.test.ts`: green (15 pass) and
+  proven non-tautological, but **not reviewed by hand**.
+
+### Investigation 2026-10-01 — was Q7 lost? ANSWER: no. It was sent one poll cycle later.
+
+**Correction.** The first version of this section concluded "Q7 was never sent; the
+Queue button was not pressed." **That was wrong.** Q7 arrived, carrying
+`prompts[1]{… "q7: b" …}`, on the *following* poll task. No feedback was lost anywhere.
+
+The real explanation is simpler than any of the four hypotheses tested: **queueing is
+per-send, not cumulative.** q8–q11 had been queued and drained by one send; Q7 was
+queued after that send had already been consumed, so it waited for the next poll. A
+later poll returning a *smaller* `prompts[N]` than the number of cards on the page is
+**not evidence of loss** — it only means the remaining answers had not been queued yet.
+
+Revised findings:
+
+- [x] **`bg_task action=status` truncates to the last 15 physical lines.** True, and
+      independently demonstrated (a 40-line task surfaced only `line-26`…`line-40`).
+      **But it did not touch the poll payload**, which is a few enormous lines and whose
+      `prompts` rollup is emitted last and arrived complete every time.
+- [x] **`lib/output-limits.ts` is not in this path.** Importers are exactly
+      `bg-tasks/{task-state,background-task-inspector,chain-graph,subagent-output,
+      pueue-process,chain-inputs}.ts`, `web-browser/index.ts`,
+      `web-browser/core/limits.ts` and its own test. Nothing in the lavish CLI, the
+      browser client, or the `<form>` handlers imports it.
+- [x] **Q7's form was wired identically** to the four that arrived first: unique radio
+      `name`, `queueKey`, `question` key, pre-checked default (`b`).
+- [x] **No Lavish per-send cap.** `lavish-axi/dist/cli.mjs` returns
+      `prompts: response.prompts || []` verbatim; the only `slice(0, N)` in that file is
+      unrelated HTML/CSS comment scrubbing.
+
+**Method lesson worth keeping:** the premature move was treating "the poll returned 4
+of 5" as a defect before establishing that the 5th had been queued at all. The correct
+check is *when was each answer queued*, not *how many came back*. A future round that
+looks short should first be re-polled before being investigated as a loss.
+
+**Standing hazard (still true, unrelated to this):** anything relying on `bg_task
+action=status` for multi-line output is reading a 15-line tail. Where a complete
+payload matters, say so rather than trusting the status view.
+
 ## Next (chain context inheritance + orphan-adoption — DONE; agent catalog Phase 2 is the current build target)
 
 > Status 2026-09-26: MVP chain items §1, §2, §4 all SHIPPED and LIVE-VERIFIED. §3 (Lavish HTML refresh) is optional and not yet done. §5 (chain inputs overlay) code is shipped; human-eye verification pending (V2 in Open verifications). §6 (--delay passthrough) SHIPPED 2026-09-26, Approach B — `task-label.ts`/`delivery.ts:PendingEntry.delay`/`index.ts`/`subagent.ts` + tests, live `Stashed{enqueue_at}`. `--priority` SHIPPED 2026-09-26 (both dispatch paths via `task-label.ts`). Current build target: agent catalog Phase 2 below.
@@ -286,6 +393,7 @@
 ## Known issues
 
 - **Wake-seam turn half** (see Open live verifications V1 below): follow-ups arrive as terminal notifications, never as resumed turns, even with the idle re-arm fix. The queue drains only via settle flushes. Pi does not resume the agent to reply to a delivered follow-up — it sends a notification and waits for the next `agent_settled`. Content path is verified (output intact, blob cleaned); the turn-resume path is unverified. Manual verification protocol: V1 in Open live verifications below. This is a Pi-runtime behavior question, not a bg-tasks bug. No code change in this extension resolves it; it may require a change in Pi's core follow-up delivery.
+- **`bg_task action=list` renders a multi-line `command` across rows — SUSPECTED, NOT yet observed live.** The `list` row template interpolates `normalizeTask`'s verbatim `original_command` (`task-state.ts:336`) through a bare `.slice(0, 100)`. A 3-line script therefore embeds literal newlines into a format that promises one row per task, and an over-long command is cut with no ellipsis and no truncation marker. Same `.slice`-is-not-`visibleWidth`-aware / not ANSI-safe class as the `commandFor` `.slice(0, 80)` defect in the 2026-10-01 round (its step 3) — and the model-visible path does not strip escapes; `modelText` only bounds length (`pueue-process.ts:53`). **Evidence bar (≈30s, not research):** dispatch one multi-line command, call `bg_task action=list`, check whether the row tears. **Scope is separate from that round** — Q1b scoped the seam to Details fields + log/error body, so the model-visible list row was never examined; the overlay's own one-row cell already takes a first line (see `commandFor`, gated behind its 120-char threshold). If confirmed: one shared first-line-then-truncate helper for both surfaces, per Q7(b), with an `(+N lines)` marker. Recorded 2026-10-01 from a code read; the concurrent seam work in this tree is not affected.
 
 ## Open live verifications — human-eyes only (0 LoC, opportunistic, no delegation)
 
@@ -1134,6 +1242,24 @@ explicit diagnostic use.
 - Non-breaking. `index.ts:1533` `["log","--json","--lines",LOG_LINES]` default 15 (`pueue-process.ts:19` `BG_TASKS_LOG_LINES`). A keeps default 15, adds `Type.Optional(logLines: "all"|1..)` → plug `n` into `--lines` or omit for `--full`, still `boundedText` → `BG_TASKS_MAX_OUTPUT_CHARS=100k`. ~10 LoC, no new action/state/timers — keeps stateless single-file invariant (`docs/extensions.md: session_start is lifetime`). B removes tail from `status` (breaks `state+tail` contract `index.ts:1548` `--- tail (15 lines) ---`) or needs compat shim + new `logs` action + `fullOutputPath` resolution (pueue log path not stable API).
 - ROI. 80% of `status` is `fail→tail→restart`; `all` is rare deep diagnose. Chain graph already separate cap `15/link` `chain-graph.ts:51`/`graphMaxLines` + `10` blocks `graphMaxTasks` — B's separation doesn't help tail.
 - Reversible. B can be added additively on top of A later (`logLines` moves to `logs` param); choosing A now doesn't foreclose B. Choosing B now forecloses incremental path.
+
+### Reopened 2026-10-01 (same day) — shape questioned, verdict UNCHANGED, zero LoC
+
+Verdict still **Option A**; nothing shipped. What follows is evidence recorded *after* the 2026-09-27 research that bears on the **shape**, not the goal, and the ship gate above stands unchanged. Per the `Research backlog` gate ("one concrete live probe + code sketch in this table before any LoC"), the two open questions at the bottom block any code. Doc-only amendment made while another agent works this tree; no source file was touched.
+
+1. **No offset exists in pueue.** `pueue log` (verified against 4.0.4 on this host) exposes only `-l/--lines`, `-f/--full`, `-g/--group`, `-a/--all`, `-j/--json` — no `--from`/`--since`/`--head`. The 2026-09-27 research never probed this, so a paging variant was implicitly assumed available. Offset would have to be simulated by fetching a large log and slicing locally: full fetch cost per call, plus a multi-round-trip read loop that the tool copy explicitly suppresses. Do not build paging in either shape.
+2. **`tail` is already taken.** The `bg_task` schema defines `tail` as the chain-tail marker (`index.ts:1543`). The natural "more lines" param name is therefore unavailable, and a `"all" | n` union beside an existing boolean `tail` is a schema smell. This is the strongest new argument for B's shape (separate `logs` action) over growing `status` again.
+3. **No test seam on the tool body.** `handleAction` takes 16 positional params with no unit-test entry point (`index.ts:1092`) — which is why the recorded ship gate is a manual live probe rather than a test. Whichever shape ships should put its read + note composition in a pure module so that gate becomes executable.
+4. **Two strings would become self-referential.** `notification-format.ts:73` and `subagent-output.ts:53` both point at `status` as the destination for "more log". Any truncation note added to `status` makes those circular; they are a required edit in either shape and appear in neither the recorded plan nor the `Research backlog`.
+
+**Corrected — `all` must not map to `--full`.** The recorded design maps `all` → omit `--lines` and use `pueue log --full`. pueue's own long help warns against that: *"the json cannot be streamed! If your logs are really huge, using --full can use all of your machine's RAM."* Use a large `--lines` value plus the existing `boundedText` cap instead: same practical result, bounded daemon-side allocation.
+
+**Drifted line refs in "Why A over B now"** (recorded against 2026-09-27 code; left as-written there so the original reasoning stays readable, corrected here): the log call cited as `index.ts:1533` is now `index.ts:1294`; the `--- tail (15 lines) ---` contract cited as `:1548` is now `:1309`.
+
+**Open questions — blocking any LoC:**
+
+- **Q-A. Default `lines` for the deep read: 200 or 500?** Lean **200** — stays inside the 100k char cap on typical logs; 500 saves one round trip on very chatty tasks at similar token cost.
+- **Q-B. Does the truncation note fire on running tasks, or terminal only?** Lean **terminal only** — a running task showing 15 lines is a live tail, not a truncation, and prompting there invites exactly the polling `index.ts:1519` forbids. The firing gate can only be "returned tail length === cap", the sole signal pueue exposes; accept the false positive on an exactly-15-line log (cost: one wasted call) rather than spend ~10 tokens on every `status` call.
 
 ## Lavish report drift (SUPERSEDED 2026-09-27 — kept as drift log + grill Q&A only)
 

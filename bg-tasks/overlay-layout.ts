@@ -1,7 +1,93 @@
+import { stripTerminalEscapes } from "./terminal-escapes.ts";
+
 export type OverlayTextMetrics = {
 	visibleWidth: (value: string) => number;
 	truncate: (value: string, width: number, ellipsis: string) => string;
+	/** Split `value` into display lines of at most `width` columns. Injected
+	 * like the other two so this module stays free of any pi-tui import. */
+	wrap: (value: string, width: number) => string[];
 };
+
+/** Rows one wrapped Details field may occupy (grill Q4/Q8). Details shares a
+ * single 24-row window with the log output, so an unbounded field would push
+ * `Status` out of view. */
+export const DETAIL_FIELD_MAX_ROWS = 4;
+
+/** The three fit policies behind the seam. Each owns its own rules so a caller
+ * cannot apply the wrong one:
+ *
+ * - `fitRow`   — one line. A list row cannot hold a newline.
+ * - `fitField` — a labelled block, wrapped, capped, hanging-indented.
+ * - `fitBody`  — an unlabelled block, wrapped, uncapped.
+ *
+ * All three strip terminal escapes first (grill Q10): task-derived text reaches
+ * a display:true sink and must not drive the terminal.
+ *
+ * All three take `availableWidth` as the TOTAL columns the returned row(s) may
+ * occupy, and each reserves its own prefix out of that budget. Callers pass the
+ * content width they have, not a pre-reduced one.
+ */
+
+/** One-line policy (grill Q7): take the FIRST line, then truncate.
+ *
+ * The first-line step is load-bearing, not cosmetic. `truncate` measures with
+ * `visibleWidth`, which passes a literal `\n` straight through — so a
+ * multi-line command reaching a one-row cell returns a string containing a
+ * newline, and a raw newline inside a single TUI row tears the border box and
+ * the column grid. Taking the first line also keeps the row honest: it never
+ * presents a three-line script as a single command.
+ *
+ * First line only, never joined with spaces: collapsing to one line would
+ * invent a command that does not exist on disk. */
+export function fitRow(value: string, availableWidth: number, metrics: OverlayTextMetrics): string {
+	if (availableWidth <= 0) return "";
+	const firstLine = stripTerminalEscapes(value).split("\n")[0]!.trim();
+	return metrics.visibleWidth(firstLine) > availableWidth
+		? metrics.truncate(firstLine, availableWidth, "…")
+		: firstLine;
+}
+
+/** Labelled field: wraps every line, hangs continuations under the value
+ * column, and caps at `maxRows` with an ellipsis on the last row it keeps. */
+export function fitField(
+	label: string,
+	value: string,
+	availableWidth: number,
+	metrics: OverlayTextMetrics,
+	maxRows: number = DETAIL_FIELD_MAX_ROWS,
+): string[] {
+	if (availableWidth <= 0) return [];
+	const prefix = ` ${label}`;
+	// Row = prefix + one space + value, so the value gets what is left. Getting
+	// this wrong is what made the original hand-rolled version overflow.
+	const valueWidth = Math.max(1, availableWidth - metrics.visibleWidth(prefix) - 1);
+	const continuation = " ".repeat(metrics.visibleWidth(prefix) + 1);
+	const wrapped = metrics.wrap(stripTerminalEscapes(value ?? ""), valueWidth);
+	if (wrapped.length === 0) return [];
+	const rows = wrapped.length > maxRows ? wrapped.slice(0, maxRows) : wrapped;
+	if (wrapped.length > maxRows) {
+		// Cap is on ROWS, not characters, because the constraint is the shared
+		// row window. Ellipsise the last kept row rather than the whole value,
+		// reserving a column for the marker: appending first and truncating to
+		// `valueWidth` drops the ellipsis entirely when the row is already full,
+		// which silently removes the only signal that the field was cut.
+		const last = rows[maxRows - 1]!;
+		rows[maxRows - 1] = metrics.visibleWidth(last) + 1 > valueWidth
+			? `${metrics.truncate(last, valueWidth - 1, "")}…`
+			: `${last}…`;
+	}
+	return rows.map((line, i) => (i === 0 ? `${prefix} ${line}` : `${continuation}${line}`));
+}
+
+/** Unlabelled body (log output, error banner): wraps, no row cap. Callers that
+ * need a byte bound apply their own before calling — the log path already
+ * bounds with `boundedText`. */
+export function fitBody(value: string, availableWidth: number, metrics: OverlayTextMetrics): string[] {
+	if (availableWidth <= 0) return [];
+	// One column goes to the leading space this policy owns.
+	const valueWidth = Math.max(1, availableWidth - 1);
+	return metrics.wrap(stripTerminalEscapes(value ?? ""), valueWidth).map((line) => ` ${line}`);
+}
 
 /** Chain depth + first-glance prefix (plan: chain-sequence prefix).
  * Depth from `chainAfter` walk (caller supplies nodes), cycle-safe,
@@ -83,11 +169,7 @@ export function fitChainRow(
 	if (availableWidth <= 0) return "";
 	const prefixWidth = metrics.visibleWidth(prefix);
 	if (prefixWidth >= availableWidth) return metrics.truncate(prefix, availableWidth, "…");
-	const commandWidth = availableWidth - prefixWidth;
-	const visibleCommand = metrics.visibleWidth(command) > commandWidth
-		? metrics.truncate(command, commandWidth, "…")
-		: command;
-	return `${prefix}${visibleCommand}`;
+	return `${prefix}${fitRow(command, availableWidth - prefixWidth, metrics)}`;
 }
 
 /** Keep the summary single-line while reserving space for dependency context. */
@@ -110,10 +192,7 @@ export function fitTaskSummary(
 		}
 	}
 	const commandWidth = Math.max(0, availableWidth - metrics.visibleWidth(relation));
-	const visibleCommand = metrics.visibleWidth(command) > commandWidth
-		? metrics.truncate(command, commandWidth, "…")
-		: command;
-	return `${visibleCommand}${relation}`;
+	return `${fitRow(command, commandWidth, metrics)}${relation}`;
 }
 
 /** Group chain members (plan row 4): `chainId`, else `chainAfter`,
