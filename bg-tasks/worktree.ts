@@ -30,6 +30,23 @@ const GIT_NO_PROMPT_ENV: Record<string, string> = {
 	GIT_ASKPASS: "",
 };
 
+/** Layer 2: config keys that make git run an external program. `-c` overrides
+ * repository config, so a background `git worktree add` can never execute the
+ * target repo's hooks or spawn an fsmonitor daemon.
+ *
+ * Why this is a bug fix and not just hardening: a `post-checkout` hook that
+ * exits non-zero makes `git worktree add` return 1 **even though the worktree
+ * was created successfully** (measured: exit=1 with the tree registered), and
+ * `createEphemeralTree` treats non-zero as failure and rolls back a healthy
+ * tree. Hooks are the only mechanism in that path; fsmonitor is a background
+ * daemon we never want spawned for an ephemeral tree. Attribute sources and
+ * `GIT_LFS_SKIP_SMUDGE` are deliberately absent: those are filter-adjacent
+ * (the rejected layer 3) and would change file content semantics. */
+const GIT_HARDENING_FLAGS: readonly string[] = ["core.hooksPath=/dev/null", "core.fsmonitor="];
+
+/** `-c` is a global option and must precede the subcommand, so build it once. */
+const GIT_HARDENING_ARGS: string[] = GIT_HARDENING_FLAGS.flatMap((flag) => ["-c", flag]);
+
 const MAX_SLUG_LENGTH = 64;
 const SLUG_SEGMENT = /^[a-zA-Z0-9._-]+$/;
 
@@ -648,10 +665,11 @@ function defaultPathFs(): {
   return { existsSync, dirname };
 }
 
-/** Prod git runner: no-prompt env, ignored stdin, bounded output. */
+/** Prod git runner: no-prompt env, ignored stdin, bounded output, hooks
+ * disabled (see GIT_HARDENING_FLAGS). */
 export function runGit(args: string[], cwd: string, signal?: AbortSignal): Promise<GitResult> {
 	return new Promise((resolve) => {
-		const proc = spawn("git", args, {
+		const proc = spawn("git", [...GIT_HARDENING_ARGS, ...args], {
 			cwd,
 			shell: false,
 			stdio: ["ignore", "pipe", "pipe"],

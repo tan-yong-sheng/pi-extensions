@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+	createEphemeralTree,
 	flattenWorktreeSlug,
 	removeEphemeralWorktree,
+	runGit,
 	validateWorktreeSlug,
 	worktreeBranchName,
 	type GitResult,
@@ -463,5 +469,43 @@ describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
 		]);
 		settleEphemeralRecord(store, "ephemeral-pending-x", undefined);
 		expect(store.load()).toEqual([]);
+	});
+});
+
+describe("runGit hardening (layer 2: hooks)", () => {
+	const hasGit = (() => {
+		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
+	})();
+
+	// Regression for a demonstrated bug: a post-checkout hook that exits 1 makes
+	// `git worktree add` return non-zero EVEN THOUGH the tree was created, and
+	// createEphemeralTree read that as failure -> rollback of a healthy tree.
+	test.skipIf(!hasGit)("a failing post-checkout hook cannot make createEphemeralTree roll back", async () => {
+		const root = mkdtempSync(join(tmpdir(), "wt-hook-"));
+		const marker = join(root, "hook-ran");
+		try {
+			execFileSync("git", ["init", "-q", root]);
+			execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+			const hook = join(root, ".git", "hooks", "post-checkout");
+			writeFileSync(hook, `#!/bin/sh\ntouch ${marker}\nexit 1\n`);
+			chmodSync(hook, 0o755);
+			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });
+
+			// CONTROL: unhardened git must fail here. Without this the test would
+			// pass even if our hardening did nothing.
+			expect(() =>
+				execFileSync("git", ["worktree", "add", "-b", "control-branch", join(root, "ctl"), "HEAD"], { cwd: root, stdio: "pipe" }),
+			).toThrow();
+			expect(existsSync(marker)).toBe(true); // the hostile hook really did run
+			rmSync(marker, { force: true });
+
+			// The fix: our runner suppresses hooks, so this must succeed cleanly.
+			const res = await createEphemeralTree(runGit, root, "hooktest", join(root, ".pi", "worktrees", "hooktest"));
+			expect(res.ok).toBe(true);
+			expect(existsSync(join(root, ".pi", "worktrees", "hooktest", ".git"))).toBe(true);
+			expect(existsSync(marker)).toBe(false); // hooks never ran
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

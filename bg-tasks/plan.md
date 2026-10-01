@@ -1567,3 +1567,84 @@ a `core.git:branch-force-delete` guard and `git worktree remove` by
 `git worktree remove --force` + `git branch -D` for both
 `ephemeral-pending-mullcnuk` and `pi-agent-153`. Both verified
 `git status`-clean (no unique work) before the attempt.
+
+## Git invocation hardening (`runGit`) — LAYER 2 SHIPPED 2026-10-01, LAYERS 1+3 DEFERRED
+
+Reviewed against openai/codex (`worktree/src/git.rs`) and worktrunk
+(`shell_exec.rs`) after an explicit cost/benefit pass. Context that demoted this
+from security work to hygiene work: this repo is `private`, 0 stars, 0 forks,
+no licence, "not a distributable pi-package" — blast radius of the whole subsystem is
+one person. Full scorecard + measurements: `.lavish/git-invocation-hardening.html`.
+
+All three layers do the same kind of thing — stop git from running something its
+config asked for. They differ only in where the instruction came from:
+
+| Layer | Instruction comes from | Technique |
+|---|---|---|
+| 1 | environment (`GIT_DIR`, …) | delete the vars from the child process |
+| 2 | machine config (hooks, fsmonitor) | `-c` overrides on the command line |
+| 3 | the repo's own `.git/config` (`filter.*`) | read it, blank each filter found |
+
+### LAYER 2 — SHIPPED 2026-10-01 (bug fix, not just hardening)
+
+`worktree.ts`: `GIT_HARDENING_FLAGS = ["core.hooksPath=/dev/null", "core.fsmonitor="]`,
+prepended to every spawn in `runGit` (20 LoC, 8 of them code).
+
+- **The bug it closes (measured):** a `post-checkout` hook that exits 1 makes
+  `git worktree add` return non-zero **even though the worktree was created**
+  (exit=1, tree still registered). `createEphemeralTree` (worktree.ts:463-465)
+  treats non-zero as failure → **rollback of a healthy tree**.
+- **Honest scope correction (added on self-review):** this needs a `post-checkout`
+  hook, *not* `pre-commit`/`pre-push`. This repo's 3 active hooks are
+  `pre-commit`/`pre-push`, which `git worktree add` never triggers, and no
+  `post-checkout` exists in any repo checked on this machine. So this is a
+  **latent** defect, not a live one — it bites only when a session runs in a repo
+  that defines `post-checkout` (husky-style projects, repos that rebuild
+  artifacts on checkout). An earlier draft of this entry said "not hypothetical"
+  off the raw hook count; that was wrong.
+- **Same conditionality applies to the 8s→0s gain** — a *slow* hook is also a
+  slow `post-checkout`.
+- **Scope safety:** `runGit`'s only callers are worktree-lifecycle ops (`rev-parse`,
+  `status`, `rev-list`, `worktree add/remove`, `branch -D`, `prune`) — none trigger
+  `pre-commit`/`pre-push`, so this repo's lefthook config is unaffected. Verified
+  before shipping, not assumed.
+- **Interacts with the planned `--no-verify` retry** (see the worktree deferred
+  block above: "hook rejects → retry once `--no-verify` + note"). No `git commit`
+  exists in bg-tasks yet, so nothing regressed. When that path lands, layer 2 makes
+  the retry unnecessary — hooks simply never run in an ephemeral tree. Decide then
+  whether agent-side commits *should* get pre-commit validation; today they would not.
+- **Deliberately NOT shipped:** `attr.tree`, `core.attributesFile`,
+  `GIT_LFS_SKIP_SMUDGE`. All three are filter-adjacent (= layer 3) and the LFS one
+  changes file content semantics. Matches the layer 3 deferral below.
+- **Test:** `worktree.test.ts` → "runGit hardening (layer 2: hooks)". Real git, with
+  a **control step** asserting unhardened `git worktree add` throws, so it cannot
+  pass vacuously. Verified red: removing `GIT_HARDENING_ARGS` fails it at
+  `expect(res.ok).toBe(true)`.
+- **Validation:** `bun run validate` → typecheck 0, gate PASS (Tier 1 0 / Tier 2
+  0→0), watch-sdk PASS (29 symbols, 5 modules), `bun test` 495/0.
+- No new dependency (`git` was already listed), so no `DEPENDENCIES.md` row.
+
+### LAYER 1 — DEFERRED (genuinely deferred, not rejected)
+
+- **Measured real:** a stray `GIT_DIR` produces a **three-way split**, not a clean
+  redirect — git-dir from one repo, toplevel from another, index from a third.
+  `GIT_INDEX_FILE` provably stages repoA's `marker.txt` into repoB's index.
+- **Why deferred:** nothing in our stack exports `GIT_*`, so there is no current
+  trigger. Correctness nicety, no user-visible benefit.
+- Already solved as routine issue-numbered hygiene elsewhere: worktrunk
+  `scrub_git_discovery_env_vars` (`shell_exec.rs:684`, issue #3373, 5 vars),
+  codex `base_git_command` (16 vars). Not novel, not urgent.
+- **Re-entry trigger:** any wrapper/harness that exports `GIT_*` around pi (running
+  pi inside another git tool, a container entrypoint, a CI shim). ~12 LoC to add.
+
+### LAYER 3 — DEFERRED (closer to rejected than layer 1)
+
+- **Mechanism verified working:** probe + blank does stop a hostile `filter.evil`
+  on checkout (marker file absent when hardened, present when not).
+- **Why deferred:** the smudge/hook trap **fires at `git clone` time**. By the time
+  we run `git worktree add`, the repo has already been cloned and that config has
+  already executed once. Re-firing it on an already-accepted repo buys ≈ zero
+  marginal security, for ~95 LoC of probe/parsing/escaping, plus trust-boundary
+  logic that can misfire, plus **breaking LFS**.
+- **Re-entry triggers:** (a) bg-tasks routinely dispatching into third-party clones,
+  or (b) this repo becoming distributable to users other than its author.
