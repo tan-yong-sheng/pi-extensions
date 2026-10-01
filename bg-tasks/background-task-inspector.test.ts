@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { DETAIL_FIELD_MAX_ROWS, fitBody, fitChainRow, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
+import { DETAIL_FIELD_MAX_ROWS, firstLineSummary, fitBody, fitChainRow, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
 /** Test adapter for the injected metrics seam (grill Q9). Mirrors pi-tui's
  * documented behaviour: split on `\n`, then wrap each line independently, and
@@ -586,5 +586,39 @@ describe("overlay fit policies", () => {
 		expect(fitRow("anything", 0, metrics)).toBe("");
 		expect(fitField("Command     ", "anything", 0, metrics)).toEqual([]);
 		expect(fitBody("anything", 0, metrics)).toEqual([]);
+	});
+});
+
+// The model-visible sibling: char-budget one-row formats with no display
+// width to fit against. Regression for the confirmed `bg_task action=list`
+// tear — a raw `.slice(0, 100)` let an embedded newline start an
+// un-prefixed second row and cut mid-word with no mark.
+describe("firstLineSummary (one-row char budgets)", () => {
+	test("multi-line input yields one line, counted, never a newline", () => {
+		const out = firstLineSummary("echo A\necho B\necho C", 100);
+		expect(out).not.toContain("\n");
+		expect(out).toBe("echo A (+2 lines)");
+	});
+
+	test("a cut lands inside the budget, marked, and never mid-pair", () => {
+		const out = firstLineSummary("x".repeat(50) + "\nsecond", 20);
+		expect(out.length).toBeLessThanOrEqual(20);
+		expect(out.endsWith("… (+1 lines)")).toBe(true);
+
+		// Surrogate guard: a budget landing inside an astral pair drops the
+		// orphan high surrogate instead of emitting a replacement char.
+		const cut = firstLineSummary("😀".repeat(30), 10);
+		expect(cut.length).toBeLessThanOrEqual(10);
+		expect(/[\uD800-\uDBFF]$/.test(cut)).toBe(false);
+	});
+
+	test("trailing newline does not invent a dropped line", () => {
+		expect(firstLineSummary("echo hi\n", 50)).toBe("echo hi");
+	});
+
+	test("short single-line text passes through unchanged", () => {
+		expect(firstLineSummary("echo hi", 50)).toBe("echo hi");
+		expect(firstLineSummary("", 50)).toBe("");
+		expect(firstLineSummary("anything", 0)).toBe("");
 	});
 });

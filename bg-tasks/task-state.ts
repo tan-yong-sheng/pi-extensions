@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { positiveLimit } from "../lib/output-limits.ts";
 import { decode, LABEL_PREFIX } from "./task-label.ts";
+import { firstLineSummary } from "./overlay-layout.ts";
 
 export const GROUP = process.env.BG_TASKS_GROUP?.trim() || "bg-tasks";
 // Unified parallel slots per per-session group (plan: unified parallel 16,
@@ -336,6 +337,18 @@ export function normalizeTask(task: PueueTask, sessionId?: string): Record<strin
 		command: task.original_command ?? task.command ?? "", ...(label ? { label } : {}),
 		path: task.path ?? undefined, createdAt: task.created_at ?? undefined, ...(age ? { age } : {}),
 	};
+}
+
+/** One physical line per task for `bg_task action=list` — the row template
+ * must never tear. The command contributes its first line only, cut with a
+ * mark and dropped lines counted (Q7(b) via `firstLineSummary`); this was the
+ * confirmed `.slice(0, 100)` defect that let an embedded newline start a
+ * second, un-prefixed row. */
+export function listRowLine(task: Record<string, unknown>): string {
+	const age = task.age ? ` age=${task.age}` : "";
+	const exit = task.exitCode === undefined ? "" : ` exit=${task.exitCode}`;
+	const state = `${task.state}${task.result ? `/${task.result}` : ""}`;
+	return `  ${task.id} [${state}]${age}${exit} :: ${firstLineSummary(String(task.command), 100)}`;
 }
 
 export function groupTasks(state: PueueState, groupName?: string): PueueTask[] {

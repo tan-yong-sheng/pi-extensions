@@ -22,6 +22,7 @@ import {
 	type GraphReaders,
 } from "./chain-graph.ts";
 import type { PendingEntry } from "./delivery.ts";
+import { firstLineSummary } from "./overlay-layout.ts";
 import { extractSubagentFinalOutput } from "./subagent-output.ts";
 import type { PueueTask } from "./task-state.ts";
 
@@ -88,9 +89,9 @@ export function chainInputSummaries(
 		const terminal = blob.result !== undefined;
 		if (terminal && blob.result !== "success") continue;
 		if (blob.onCompletion === "silent" && !blob.chainId) continue;
-		const cmd = (blob.command ?? "").split("\n")[0]!.slice(0, 60);
+		const cmd = firstLineSummary(blob.command ?? "", 60);
 		const usable = typeof blob.output === "string" ? blob.output.split("\n").filter((line) => line.trim() !== "") : [];
-		const firstLine = usable[0]?.slice(0, 80) ?? (terminal ? "(no output)" : "output pending");
+		const firstLine = usable.length > 0 ? firstLineSummary(usable.join("\n"), 80) : terminal ? "(no output)" : "output pending";
 		const status = blob.result ?? "pending";
 		const note = blob.completionInstruction ? ` · ${blob.completionInstruction.slice(0, 60)}` : "";
 		out.push({ id, line: `#${id} ${status} · ${cmd} → ${firstLine}${note}` });

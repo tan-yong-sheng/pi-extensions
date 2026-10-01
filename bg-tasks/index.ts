@@ -69,6 +69,7 @@ import {
 	displayId,
 	isActiveTask,
 	isFailedTask,
+	listRowLine,
 	normalizeTask,
 	scopedTasks,
 	stallSummary,
@@ -90,6 +91,7 @@ import {
 	makeWorktreeRunners,
 } from "./worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
+import { firstLineSummary } from "./overlay-layout.ts";
 import {
 	cleanupInactiveGroups,
 	sessionTasks,
@@ -1226,12 +1228,7 @@ async function handleAction(
 		}
 		const normalized = tasks.map((task) => normalizeTask(task, sessionId));
 		await refreshFooter();
-		const lines = normalized.map((task) => {
-			const age = task.age ? ` age=${task.age}` : "";
-			const exit = task.exitCode === undefined ? "" : ` exit=${task.exitCode}`;
-			const state = `${task.state}${task.result ? `/${task.result}` : ""}`;
-			return `  ${task.id} [${state}]${age}${exit} :: ${String(task.command).slice(0, 100)}`;
-		});
+		const lines = normalized.map(listRowLine);
 		// Pending-ack visibility (deterministic-delivery fix): how many
 		// queued notifies are still unacked. If this stays >0 across
 		// settles, the flush path (not delivery) is stuck — observable
@@ -1550,7 +1547,7 @@ export default function (pi: ExtensionAPI) {
 			const after = typeof args?.after === "string" && args.after ? ` after=${args.after.slice(0, 60)}` : "";
 			const chain = typeof args?.chain === "string" && args.chain ? ` chain=${args.chain.slice(0, 24)}${args.tail === true ? " (tail)" : ""}` : "";
 			const instruction = typeof args?.completionInstruction === "string" && args.completionInstruction ? ` instruction=${args.completionInstruction.slice(0, 50)}` : "";
-			const command = typeof args?.command === "string" ? ` ${args.command.slice(0, 80)}` : "";
+			const command = typeof args?.command === "string" ? ` ${firstLineSummary(args.command, 80)}` : "";
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", id + scope + completion + instruction + after + chain + command));
 			return text;

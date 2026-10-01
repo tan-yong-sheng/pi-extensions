@@ -47,6 +47,31 @@ export function fitRow(value: string, availableWidth: number, metrics: OverlayTe
 		: firstLine;
 }
 
+/** One-line summary of possibly multi-line text, for char-budget row formats
+ * that promise one physical line (the model-visible sibling of `fitRow`, same
+ * Q7(b) policy, no display width available to fit against):
+ * - first line only, never joined — collapsing would invent a command;
+ * - a cut lands *inside* `maxChars` (ellipsis + dropped-line suffix included)
+ *   and never mid-surrogate-pair;
+ * - dropped lines are counted: ` (+N lines)` — the cut is never silent.
+ *
+ * Does not strip escapes: model-visible paths keep raw text today (the
+ * recorded escape gap), and stripping is scoped separately. */
+export function firstLineSummary(value: string, maxChars: number): string {
+	if (maxChars <= 0) return "";
+	const lines = value.split("\n");
+	if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+	const dropped = Math.max(0, lines.length - 1);
+	const suffix = dropped > 0 ? ` (+${dropped} lines)` : "";
+	const first = lines[0] ?? "";
+	const budget = Math.max(1, maxChars - suffix.length);
+	if (first.length <= budget) return first + suffix;
+	const cut = first.slice(0, budget - 1);
+	// Never split an astral pair — same guard class as cutSafely in lib/.
+	const safe = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+	return safe + "…" + suffix;
+}
+
 /** Labelled field: wraps every line, hangs continuations under the value
  * column, and caps at `maxRows` with an ellipsis on the last row it keeps. */
 export function fitField(
