@@ -486,13 +486,23 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		try {
 			execFileSync("git", ["init", "-q", root]);
 			execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
-			const hook = join(root, ".git", "hooks", "post-checkout");
+			// A fixture hook dir selected by REPO-LOCAL config, so it runs
+			// regardless of the operator's global core.hooksPath or git's init
+			// template. Without this the control below depends on ambient config:
+			// a machine-wide core.hooksPath would skip this fixture and the
+			// expect(...).toThrow() assertion would fail.
+			const hookDir = join(root, ".git", "fixture-hooks");
+			mkdirSync(hookDir, { recursive: true });
+			const hook = join(hookDir, "post-checkout");
 			writeFileSync(hook, `#!/bin/sh\ntouch ${marker}\nexit 1\n`);
 			chmodSync(hook, 0o755);
+			execFileSync("git", ["-C", root, "config", "core.hooksPath", hookDir]);
 			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });
 
 			// CONTROL: unhardened git must fail here. Without this the test would
-			// pass even if our hardening did nothing.
+			// pass even if our hardening did nothing. (command-line -c from
+			// runGit outranks this repo-local core.hooksPath, so the hardened
+			// run below still suppresses hooks.)
 			expect(() =>
 				execFileSync("git", ["worktree", "add", "-b", "control-branch", join(root, "ctl"), "HEAD"], { cwd: root, stdio: "pipe" }),
 			).toThrow();
