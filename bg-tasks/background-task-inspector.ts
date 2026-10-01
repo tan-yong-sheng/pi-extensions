@@ -819,6 +819,9 @@ export class TaskInspector implements Component {
 
 	render(width: number): string[] {
 		const theme = this.theme;
+		// 120 is a cap, not a target: pi-tui centers and pads a region of exactly
+		// `width` columns, so a narrower box leaves a dead gutter beside it. Keep
+		// the /tasks overlayOptions `width` at 120 (OverlayOptions has no maxWidth).
 		const outerWidth = Math.max(50, Math.min(width, 120));
 		const innerWidth = outerWidth - 2;
 		const rightPadding = 1;
