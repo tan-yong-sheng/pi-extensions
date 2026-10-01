@@ -112,8 +112,12 @@ export function reportSdkMismatch(m: SdkMatch, tool: string): void {
   }
   if (m.reason === "not-installed") {
     console.log("  The SDK is not installed. Run `npm install` in the extensions directory.");
+  } else if (m.reason === "mismatch" && m.running) {
+    console.log("  Update the local SDK to match the running Pi:");
+    console.log(`    npm install --save-dev @earendil-works/pi-coding-agent@${m.running} at ~/.pi/agent/extensions folder`);
+    console.log("  Then verify with `bun run gate`.");
   } else {
-    console.log("  Run `npm install` in the extensions directory to refresh the types.");
+    console.log("  Resolve the SDK version mismatch, then verify with `bun run gate`.");
   }
   console.log("  The typecheck is reading .d.ts files from a different SDK than the one executing.");
 }
