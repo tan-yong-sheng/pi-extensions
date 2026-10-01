@@ -12,7 +12,8 @@
  *     fallback, so a bad or absent value degrades instead of throwing.
  */
 
-/** Parse a positive environment-configured limit with a safe fallback. */export function positiveLimit(
+/** Parse a positive environment-configured limit with a safe fallback. */
+export function positiveLimit(
 	value: string | undefined,
 	fallback: number,
 ): number {
@@ -21,8 +22,14 @@
 	return Number.isFinite(floored) && floored > 0 ? floored : fallback;
 }
 
-/** A UTF-16 high surrogate sitting at the end of a truncated prefix. */
+/** A UTF-16 high surrogate sitting at the end of a truncated string. */
 const HIGH_SURROGATE_AT_END = /[\uD800-\uDBFF]$/;
+
+/** Cut at `max` code units without ever ending on half an astral character. */
+function cutSafely(value: string, max: number): string {
+	const cut = value.slice(0, max);
+	return HIGH_SURROGATE_AT_END.test(cut) ? cut.slice(0, -1) : cut;
+}
 
 /** Bound plain text while preserving a useful, explicit truncation marker. */
 export function boundedText(
@@ -33,12 +40,10 @@ export function boundedText(
 	if (maxChars <= 0) return "";
 	if (text.length <= maxChars) return text;
 	const marker = `\n\n[${label} truncated: ${text.length} characters total]`;
-	if (marker.length >= maxChars) return marker.slice(0, maxChars);
-	// maxChars counts UTF-16 code units, so the cut can land between the two
-	// halves of an astral character and leave a lone high surrogate in
-	// model-visible output. Drop it; the character is already being truncated
-	// anyway, and a broken code unit is worse than a missing emoji.
-	const prefix = text.slice(0, maxChars - marker.length);
-	const safePrefix = HIGH_SURROGATE_AT_END.test(prefix) ? prefix.slice(0, -1) : prefix;
-	return safePrefix + marker;
+	// Both branches cut code units, and a caller-supplied label can contain an
+	// astral character just as easily as the text can. The marker branch was
+	// the one originally missed: boundedText("long text here", 4, "😀")
+	// returned "\n\n[\ud83d".
+	if (marker.length >= maxChars) return cutSafely(marker, maxChars);
+	return cutSafely(text, maxChars - marker.length) + marker;
 }
