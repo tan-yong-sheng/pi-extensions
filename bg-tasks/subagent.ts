@@ -616,7 +616,18 @@ export async function runSingleAgent(
 			}
 		});
 		currentResult.exitCode = exitCode;
-		if (wasAborted) throw new Error("Subagent was aborted");
+		if (wasAborted) {
+			// Abort is a failure, not an exception. The one caller has no
+			// try/catch, so throwing here escaped execute() entirely while every
+			// other failure returns { isError: true }.
+			//
+			// The stamp is required, not decoration: a SIGTERM'd process closes
+			// with a null code, so `resolve(code ?? 0)` reports exitCode 0, and a
+			// process killed mid-stream never emits a stopReason. Without both,
+			// isFailedResult() would report an aborted subagent as a success.
+			currentResult.stopReason = "aborted";
+			currentResult.exitCode = exitCode === 0 ? 1 : exitCode;
+		}
 		return currentResult;
 	} finally {
 		if (tmpPromptPath)
