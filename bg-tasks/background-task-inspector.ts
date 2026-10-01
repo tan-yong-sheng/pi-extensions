@@ -1098,7 +1098,7 @@ export class TaskInspector implements Component {
 			}
 		}
 		if (this.error) {
-			for (const line of fitBody(this.error, innerWidth, metrics)) lines.push(row(theme.fg("error", line)));
+			for (const line of fitBody(this.error, contentWidth, metrics)) lines.push(row(theme.fg("error", line)));
 		}
 		if (this.confirmClear !== null) {
 			const n = this.finishedCount(this.confirmClear === 'successful');
