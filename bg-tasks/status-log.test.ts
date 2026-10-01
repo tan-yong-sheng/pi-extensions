@@ -1,0 +1,110 @@
+import { describe, expect, test } from "bun:test";
+import {
+	DEEP_READ_LINES,
+	composeStatusTail,
+	countTailLines,
+	logLinesArg,
+	parseLogLines,
+	statusTruncationNote,
+} from "./status-log.ts";
+
+describe("parseLogLines", () => {
+	test("accepts the two legal shapes", () => {
+		expect(parseLogLines("all")).toBe("all");
+		expect(parseLogLines(1)).toBe(1);
+		expect(parseLogLines(200)).toBe(200);
+		expect(parseLogLines(10_000)).toBe(10_000);
+	});
+
+	test("garbage drops to the default tail (fail-open, like parsePriority)", () => {
+		expect(parseLogLines(undefined)).toBeUndefined();
+		expect(parseLogLines(null)).toBeUndefined();
+		expect(parseLogLines(0)).toBeUndefined();
+		expect(parseLogLines(-5)).toBeUndefined();
+		expect(parseLogLines(1.5)).toBeUndefined();
+		expect(parseLogLines("50")).toBeUndefined();
+		expect(parseLogLines(true)).toBeUndefined();
+		expect(parseLogLines({ lines: 50 })).toBeUndefined();
+	});
+});
+
+describe("logLinesArg", () => {
+	test("default path is byte-identical to pre-Option-A behavior", () => {
+		expect(logLinesArg(undefined, 15)).toBe(15);
+		expect(logLinesArg(undefined, 99)).toBe(99);
+	});
+
+	test("all maps to DEEP_READ_LINES (200), never --full", () => {
+		expect(DEEP_READ_LINES).toBe(200);
+		expect(logLinesArg("all", 15)).toBe(200);
+	});
+
+	test("an explicit integer passes through", () => {
+		expect(logLinesArg(1, 15)).toBe(1);
+		expect(logLinesArg(500, 15)).toBe(500);
+	});
+});
+
+describe("countTailLines", () => {
+	test("trailing newline is a terminator, not a line", () => {
+		expect(countTailLines("")).toBe(0);
+		expect(countTailLines("a")).toBe(1);
+		expect(countTailLines("a\nb\n")).toBe(2);
+		expect(countTailLines("a\nb")).toBe(2);
+		expect(countTailLines("\n")).toBe(1);
+	});
+});
+
+describe("composeStatusTail", () => {
+	test("header names the cap actually requested", () => {
+		expect(composeStatusTail(15, "x\n")).toBe("--- tail (15 lines) ---\nx\n");
+		expect(composeStatusTail(200, "x\n")).toBe("--- tail (200 lines) ---\nx\n");
+	});
+
+	test("empty output keeps the historical placeholder", () => {
+		expect(composeStatusTail(15, "")).toBe("--- tail (15 lines) ---\n(no output yet)");
+	});
+});
+
+describe("statusTruncationNote (Q-B: terminal only)", () => {
+	const base = { requested: undefined, cap: 15, fetchedLines: 15, terminal: true };
+
+	test("never fires on a running task — a live tail is not a truncation", () => {
+		expect(statusTruncationNote({ ...base, terminal: false })).toBeUndefined();
+	});
+
+	test("never fires when the tail did not fill the cap", () => {
+		expect(statusTruncationNote({ ...base, fetchedLines: 14 })).toBeUndefined();
+	});
+
+	test("default tail that filled the cap points at logLines", () => {
+		const note = statusTruncationNote(base);
+		expect(note).toContain("showing the last 15 lines");
+		expect(note).toContain(`logLines=${DEEP_READ_LINES}`);
+		expect(note).toContain("logLines=all");
+	});
+
+	test("accepted false positive: an exactly-cap-line terminal log still notes", () => {
+		// Recorded decision (plan Q-B): the gate can only be "tail length ===
+		// cap"; one wasted call beats bookkeeping on every status call.
+		expect(statusTruncationNote(base)).toBeDefined();
+	});
+
+	test("an explicit mid-depth read that filled its cap offers the deep read", () => {
+		const note = statusTruncationNote({ requested: 50, cap: 50, fetchedLines: 50, terminal: true });
+		expect(note).toContain("showing the last 50 lines");
+		expect(note).toContain(`logLines=${DEEP_READ_LINES}`);
+	});
+
+	test("the deep read itself does not offer something shallower", () => {
+		const note = statusTruncationNote({ requested: "all", cap: DEEP_READ_LINES, fetchedLines: DEEP_READ_LINES, terminal: true });
+		expect(note).toContain(`showing the last ${DEEP_READ_LINES} lines`);
+		expect(note).not.toContain("Deeper read");
+	});
+
+	test("a read deeper than the deep read names only its own cap", () => {
+		const note = statusTruncationNote({ requested: 500, cap: 500, fetchedLines: 500, terminal: true });
+		expect(note).toContain("showing the last 500 lines");
+		expect(note).not.toContain("Deeper read");
+	});
+});

@@ -64,13 +64,14 @@ export const REVIEW_SUBAGENT_DIRECTIVE = "Review the subagent result and continu
 
 /** Static footer instruction (followUp + immediate bodies) — two-tier
  * honesty (settled R2-Q2): shell tasks get the concrete tail length
- * `bg_task action=status` actually returns (LOG_LINES); subagent bodies
+ * `bg_task action=status` returns by default (LOG_LINES) plus the
+ * `logLines` deep-read param (Option A); subagent bodies
  * carry no <recent-output>, so point at state, never at output that was
  * never shown. */
 function footerInstruction(data: NotificationData): string {
 	const guidance = data.subagentAgent
 		? `Use bg_task action=status id=${escapeXml(data.id)} to check its state.`
-		: `Use bg_task action=status id=${escapeXml(data.id)} to see its last ${LOG_LINES} log lines.`;
+		: `Use bg_task action=status id=${escapeXml(data.id)} to see its last ${LOG_LINES} log lines (logLines param for deeper tails).`;
 	return `  <directive>${guidance}</directive>`;
 }
 
