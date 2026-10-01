@@ -114,7 +114,9 @@ export function reportSdkMismatch(m: SdkMatch, tool: string): void {
     console.log("  The SDK is not installed. Run `npm install` in the extensions directory.");
   } else if (m.reason === "mismatch" && m.running) {
     console.log("  Update the local SDK to match the running Pi:");
-    console.log(`    npm install --save-dev @earendil-works/pi-coding-agent@${m.running} at ~/.pi/agent/extensions folder`);
+    console.log(
+      `    cd ~/.pi/agent/extensions && npm install --save-dev @earendil-works/pi-coding-agent@${m.running}`,
+    );
     console.log("  Then verify with `bun run gate`.");
   } else {
     console.log("  Resolve the SDK version mismatch, then verify with `bun run gate`.");
