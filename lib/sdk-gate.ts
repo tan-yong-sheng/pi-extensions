@@ -24,22 +24,10 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkSdkMatch, reportSdkMismatch } from "./sdk-version.ts";
-import { PROBE_DIR, isManaged, syncGeneratedTsconfig } from "./managed.ts";
+import { PROBE_DIR, HOST_PACKAGES, isManaged, syncGeneratedTsconfig } from "./managed.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE_PATH = join(ROOT, "lib", ".sdk-gate-baseline.json");
-
-/**
- * The five packages Pi supplies to extensions at runtime (Pi docs/packages.md).
- * They must be declared in peerDependencies and never bundled.
- */
-const HOST_PACKAGES = [
-  "@earendil-works/pi-coding-agent",
-  "@earendil-works/pi-tui",
-  "@earendil-works/pi-ai",
-  "@earendil-works/pi-agent-core",
-  "typebox",
-] as const;
 
 /** Tool-generated files: never edited, never ratcheted, never blamed. */
 const args = new Set(process.argv.slice(2));
