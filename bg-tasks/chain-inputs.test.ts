@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { collectChainInput, chainInputSummaries, type ChainInputsBackend } from "./chain-inputs.ts";
 import type { PendingEntry } from "./delivery.ts";
+import { escapeXml } from "./xml-escape.ts";
 
 const SID = "test-session";
 
@@ -13,7 +14,10 @@ function backend(blobs: PendingEntry[], logs: Record<number, string> = {}): Chai
 	return {
 		blob: (id) => byId.get(id),
 		readLog: async (id) => logs[id],
-		escapeXml: (v: unknown) => String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+		// The real escaper, not a hand-rolled subset: a fixture that escapes
+		// less than production would let these tests pass while the shipped
+		// behaviour differs on quotes and apostrophes.
+		escapeXml,
 	};
 }
 
