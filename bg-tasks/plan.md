@@ -92,12 +92,14 @@
 - Q5 convention-only ✓ (shipped as guidelines) · Q6 per-tool thresholds
   (folds into Q2) · Q7 all-must-succeed ✓ · Q8 keep `chain:` ✓
 
-## Grill round 2026-10-01 — overlay text-fitting seam (10/11 settled; Q7 BLOCKING)
+## Grill round 2026-10-01 — overlay text-fitting seam (11/11 settled; SHIPPED 2026-10-01)
 
-Artifact: `.lavish/bg-tasks-overlay-fit-grilling.html`. **No code has been written for
-this work.** Two live defects are already fixed and uncommitted on
-`fix/bg-tasks-overlay-width` (see width fix below); this round is a *separate*
-deepening of the seam that the Command truncation bug exposes.
+Artifact: `.lavish/bg-tasks-overlay-fit-grilling.html`. **All five plan steps landed
+2026-10-01** — seam + `commandFor` slice removal (`e06e7fa`), error-text fit
+(`9876620`), and the two previously parked defects: width fix (`32ede0e`) and the
+model-visible row-tear fix (`8cd8179`). Q7 was answered as (b) before any code was
+written, per plan step 1. Post-landing verification (2026-10-01): `bun test` 503/0
+(bg-tasks 315/0), working tree clean on `fix/model-visible-rows`.
 
 ### Settled
 
@@ -130,20 +132,20 @@ semantics, so the list is unchanged while Details becomes complete.
 Consequence: Q6(a)'s "one named function per policy" needs **three** entry points, not
 two — `fitRow()`, `fitField()`, `fitBody()`.
 
-### Plan
+### Plan — all five steps DONE 2026-10-01
 
-1. Answer Q7 (or be told to assume (b)). Nothing is implemented before this.
-2. Extend `overlay-layout.ts` with `fitRow()`, `fitField()`, `fitBody()` — one named
-   entry point per policy (Q6a). Keep the injected `OverlayTextMetrics` seam (Q9a);
-   the strip/wrap/row-cap live behind it.
-3. Delete the `.slice(0, 80)` slice in `commandFor` (Q2a). This also removes a **live
-   latent bug**: `.slice(0,n)` is not `visibleWidth`-aware and is not ANSI-safe. A
-   72-code-unit CJK banner measures 132 columns and `.slice(0,80)` returns it
-   *whole* — 52 columns over budget. `truncateToWidth` returns exactly 80.
-4. Rewire the 9 `addWrappedField` call sites and the 2 log/error wrap sites onto the
-   seam (Q1b, Q10a). Call sites stop calling `stripTerminalEscapes` themselves.
-5. Tests: the seam is pure and directly testable — this is the whole point, because
-   the Command bug lives in code that today cannot be reached by a test at all.
+1. ✅ Answer Q7 — settled (b) before any code, as the step required.
+2. ✅ `fitRow()`, `fitField()`, `fitBody()` in `overlay-layout.ts` (`e06e7fa`) —
+   injected `OverlayTextMetrics` seam kept (Q9a); strip/wrap/row-cap live behind it.
+3. ✅ `.slice(0, 80)` deleted from `commandFor` (`e06e7fa`), returns raw; the header
+   comment records the latent bug (72-code-unit CJK banner measures 132 columns and
+   the old slice returned it whole — 52 over budget).
+4. ✅ All 9 `addWrappedField` sites go through `fitField`; log and error bodies
+   through `fitBody` (`background-task-inspector.ts:1080`/`:1101`, error fit
+   `9876620`); call sites no longer call `stripTerminalEscapes` themselves
+   (grep: 0 hits outside the seam).
+5. ✅ Tests landed: `overlay fit policies`, `firstLineSummary (one-row char budgets)`,
+   `tasks overlay width invariant` describes; 35 seam references across 3 test files.
 
 ### Carried-forward constraints
 
@@ -157,9 +159,10 @@ two — `fitRow()`, `fitField()`, `fitBody()`.
 ### Also parked, unrelated to this round
 
 - Width fix (`width: "85%"` → `width: 120`, dead `minWidth: 60` removed): live-verified
-  in a real 172-col PTY — box 120 cols, gaps 26/26. **Uncommitted.**
-- Subagent regression test in `background-task-inspector.test.ts`: green (15 pass) and
-  proven non-tautological, but **not reviewed by hand**.
+  in a real 172-col PTY — box 120 cols, gaps 26/26. **Committed `32ede0e` 2026-10-01.**
+- Subagent regression test in `background-task-inspector.test.ts`: committed with the
+  fix batch; suite green (503/0). **Hand-review still not recorded** — the one
+  remaining caveat on this round.
 
 ### Investigation 2026-10-01 — was Q7 lost? ANSWER: no. It was sent one poll cycle later.
 
@@ -393,7 +396,7 @@ payload matters, say so rather than trusting the status view.
 ## Known issues
 
 - **Wake-seam turn half** (see Open live verifications V1 below): follow-ups arrive as terminal notifications, never as resumed turns, even with the idle re-arm fix. The queue drains only via settle flushes. Pi does not resume the agent to reply to a delivered follow-up — it sends a notification and waits for the next `agent_settled`. Content path is verified (output intact, blob cleaned); the turn-resume path is unverified. Manual verification protocol: V1 in Open live verifications below. This is a Pi-runtime behavior question, not a bg-tasks bug. No code change in this extension resolves it; it may require a change in Pi's core follow-up delivery.
-- **`bg_task action=list` multi-line row tear — CONFIRMED live 2026-10-01, FIXED (uncommitted on `fix/model-visible-rows`).** Evidence bar met as prescribed: a 3-line command dispatched, `action=list` returned row 2 at column 0 with no `pueue:21 ::` prefix (template torn) and the command cut mid-word (`…original_command thr`) with no marker. The row builder is `index.ts:1233` (the earlier citation to `task-state.ts:336` was stale — `normalizeTask` passes the command raw). Fix, per Q7(b): `firstLineSummary()` in `overlay-layout.ts` (model-visible sibling of `fitRow` — first line, cut inside the budget with `…`, dropped lines counted `(+N lines)`, surrogate-safe) wired into three sites: the list row (extracted as `listRowLine` in `task-state.ts` so it is testable), the `bg_task` tool title (`index.ts:1553`), and the chain-inputs summaries (marker only — first-line policy unchanged). Live re-probe on restarted pi: `pueue:10 [running] age=2s :: echo PROBE_L1 (+2 lines)` — one physical row, counted. Suite 503/0, typecheck, gate clean. NOT fixed, by explicit decision (payload precedes the cut / freeform / storage-or-security bound): stall summary `:1190`, manual-stop `:1012`, commandPreview sites, worktree error echoes, forged-label warning `:530`, `task-label.ts` bounds. Still open: model-visible paths do not strip escapes (`modelText` only bounds length, `pueue-process.ts:53`) — recorded gap, scoped separately.
+- **`bg_task action=list` multi-line row tear — CONFIRMED live 2026-10-01, FIXED (committed `8cd8179` on `fix/model-visible-rows`).** Evidence bar met as prescribed: a 3-line command dispatched, `action=list` returned row 2 at column 0 with no `pueue:21 ::` prefix (template torn) and the command cut mid-word (`…original_command thr`) with no marker. The row builder is `index.ts:1233` (the earlier citation to `task-state.ts:336` was stale — `normalizeTask` passes the command raw). Fix, per Q7(b): `firstLineSummary()` in `overlay-layout.ts` (model-visible sibling of `fitRow` — first line, cut inside the budget with `…`, dropped lines counted `(+N lines)`, surrogate-safe) wired into three sites: the list row (extracted as `listRowLine` in `task-state.ts` so it is testable), the `bg_task` tool title (`index.ts:1553`), and the chain-inputs summaries (marker only — first-line policy unchanged). Live re-probe on restarted pi: `pueue:10 [running] age=2s :: echo PROBE_L1 (+2 lines)` — one physical row, counted. Suite 503/0, typecheck, gate clean. NOT fixed, by explicit decision (payload precedes the cut / freeform / storage-or-security bound): stall summary `:1190`, manual-stop `:1012`, commandPreview sites, worktree error echoes, forged-label warning `:530`, `task-label.ts` bounds. Still open: model-visible paths do not strip escapes (`modelText` only bounds length, `pueue-process.ts:53`) — recorded gap, scoped separately.
 
 ## Open live verifications — human-eyes only (0 LoC, opportunistic, no delegation)
 
@@ -1180,10 +1183,46 @@ schema — coupling cost?) vs a dedicated `~/.pi/agent/bg-tasks.json` vs env
 compose, and who reloads what on change? Parked until the first knob that
 doesn't fit env forces the question — do not design it speculatively.
 
-## Decided: `bg_task action=status` log tail — Option A (logLines param) — RESEARCHED 2026-09-27, NOT SHIPPED
+## Decided: `bg_task action=status` log tail — Option A (logLines param) — SHIPPED 2026-10-01
 
 - **Decision: APPROVE Option A, DEFER Option B.** Default `15` unchanged, `logLines="all"|n` bounded `~50KB` via existing cap. B (`status` state-only + `logs` + `fullOutputPath`) stays deferred — cleaner but breaking; re-enter as additive if A proves insufficient.
-- Gate to ship: `status id=pueue:N logLines=all` returns `>15` bounded + truncation note, live probe on `>15`-line task.
+- Gate to ship: `status id=pueue:N logLines=all` returns `>15` bounded + truncation note, live probe on `>15`-line task. **MET 2026-10-01** (evidence in the SHIPPED block below).
+- **SHIPPED 2026-10-01** — Q-A/Q-B answered via the Lavish decision form on
+  `.lavish/bg-tasks-plan-status-20261001.html` (build A · Q-A=200 · Q-B=terminal only):
+  - Pure module `status-log.ts` — `parseLogLines` / `logLinesArg` / `countTailLines` /
+    `composeStatusTail` / `statusTruncationNote`, `DEEP_READ_LINES=200` — plus
+    `status-log.test.ts` (15 tests). This is the reopened section's own requirement:
+    read + note composition live where a test can reach them, despite `handleAction`'s
+    positional params.
+  - `index.ts`: schema `logLines: "all" | integer ≥1`; 17th `handleAction` param
+    (`parseLogLines` at the execute boundary, fail-open like `parsePriority`); status
+    branch resolves the cap, composes tail + note; TOOL_DESCRIPTION + env header note
+    the param.
+  - Required guidance edits (the reopened section's circularity fix): `notification-format.ts`
+    footer → "…last 15 log lines (logLines param for deeper tails)"; `subagent-output.ts`
+    recent-output note → "default last 15 lines; logLines for deeper tails". Both
+    byte-pinned tests updated in the same change.
+  - Validation: `bun test` **518/0** (+15); `bun run validate` → typecheck 0, gate Tier 1
+    0 / Tier 2 0→0, watch-sdk PASS (29 symbols; notes sdk 0.99.1→0.99.2, no contract drift).
+  - Ship-gate probes (real daemon, sessions cleaned after): pueue:10 (40 lines) + pueue:11
+    (250 lines) — default → 15-line tail + "Deeper read: logLines=200 or logLines=all" note;
+    `logLines=all` on 250 → **200 lines + "showing the last 200 lines" note** (the gate);
+    `logLines=all` on 40 → 40 lines, no note; `logLines=50` → 50 + deeper-read note.
+  - Full tool-path e2e in a fresh process (host session runs pre-reload code): nested
+    `pi -p -t bg_task` → start `seq 1 250` → `status logLines=all` returned >15 consecutive
+    lines (223…250 visible) + the cap-200 note verbatim — schema → execute → handleAction →
+    pueue → composition all live.
+  - Residual: the current session's own `bg_task` tool shows the old schema until `/reload`
+    (stale-load behavior, not a defect).
+  - **Offset/paging: DECIDED NOT TO ADD (post-ship review 2026-10-01, user + agent).**
+    Node-side simulation (fetch `--lines offset+count`, slice locally) was re-evaluated
+    after shipping and rejected: pueue 4.0.4 has no daemon-side offset, so every page
+    pays the full-prefix fetch (O(offset) bytes), `--full` stays forbidden (daemon RAM),
+    and deep slices collide with the 100k model-visible cap. `logLines` deeper-tail is
+    the sanctioned answer to "show me more". **Re-entry trigger:** a concrete demand for
+    *line-window* reads ("lines 100–150 of a finished log") that a deeper tail cannot
+    answer cheaply — then add optional `offset` as one fetch + slice in `status-log.ts`,
+    never a paging loop.
 
 Researched 2026-09-27 against two reference implementations:
 
@@ -1245,7 +1284,7 @@ explicit diagnostic use.
 
 ### Reopened 2026-10-01 (same day) — shape questioned, verdict UNCHANGED, zero LoC
 
-Verdict still **Option A**; nothing shipped. What follows is evidence recorded *after* the 2026-09-27 research that bears on the **shape**, not the goal, and the ship gate above stands unchanged. Per the `Research backlog` gate ("one concrete live probe + code sketch in this table before any LoC"), the two open questions at the bottom block any code. Doc-only amendment made while another agent works this tree; no source file was touched.
+Verdict still **Option A**; shipped 2026-10-01 (see the SHIPPED block at the top of this section — the two open questions below were the last blockers and are answered). What follows is evidence recorded *after* the 2026-09-27 research that bears on the **shape**, not the goal; the corrections below (no offset in pueue, `tail` name taken, no test seam, `--full` forbidden) all shaped the shipped code. Doc-only amendment made while another agent works this tree; no source file was touched.
 
 1. **No offset exists in pueue.** `pueue log` (verified against 4.0.4 on this host) exposes only `-l/--lines`, `-f/--full`, `-g/--group`, `-a/--all`, `-j/--json` — no `--from`/`--since`/`--head`. The 2026-09-27 research never probed this, so a paging variant was implicitly assumed available. Offset would have to be simulated by fetching a large log and slicing locally: full fetch cost per call, plus a multi-round-trip read loop that the tool copy explicitly suppresses. Do not build paging in either shape.
 2. **`tail` is already taken.** The `bg_task` schema defines `tail` as the chain-tail marker (`index.ts:1543`). The natural "more lines" param name is therefore unavailable, and a `"all" | n` union beside an existing boolean `tail` is a schema smell. This is the strongest new argument for B's shape (separate `logs` action) over growing `status` again.
@@ -1256,10 +1295,10 @@ Verdict still **Option A**; nothing shipped. What follows is evidence recorded *
 
 **Drifted line refs in "Why A over B now"** (recorded against 2026-09-27 code; left as-written there so the original reasoning stays readable, corrected here): the log call cited as `index.ts:1533` is now `index.ts:1294`; the `--- tail (15 lines) ---` contract cited as `:1548` is now `:1309`.
 
-**Open questions — blocking any LoC:**
+**Questions — ANSWERED 2026-10-01 (Lavish decision form; blocks cleared):**
 
-- **Q-A. Default `lines` for the deep read: 200 or 500?** Lean **200** — stays inside the 100k char cap on typical logs; 500 saves one round trip on very chatty tasks at similar token cost.
-- **Q-B. Does the truncation note fire on running tasks, or terminal only?** Lean **terminal only** — a running task showing 15 lines is a live tail, not a truncation, and prompting there invites exactly the polling `index.ts:1519` forbids. The firing gate can only be "returned tail length === cap", the sole signal pueue exposes; accept the false positive on an exactly-15-line log (cost: one wasted call) rather than spend ~10 tokens on every `status` call.
+- **Q-A. Default `lines` for the deep read: 200 or 500?** → **200** (user-confirmed). Stays inside the 100k char cap on typical logs; 500 saves one round trip on very chatty tasks at similar token cost.
+- **Q-B. Does the truncation note fire on running tasks, or terminal only?** → **terminal only** (user-confirmed). A running task showing 15 lines is a live tail, not a truncation, and prompting there invites exactly the polling `index.ts:1519` forbids. The firing gate can only be "returned tail length === cap", the sole signal pueue exposes; accept the false positive on an exactly-15-line log (cost: one wasted call) rather than spend ~10 tokens on every `status` call.
 
 ## Lavish report drift (SUPERSEDED 2026-09-27 — kept as drift log + grill Q&A only)
 
@@ -1394,12 +1433,13 @@ record). Supersedes the "C5 notification-renderer" deferral above.
   `chain-graph.ts` feeds both `<task-N>` surfaces (tail push and
   dispatch-time prompt prefix via `chain-inputs`) — tag drift impossible,
   no new dependency edge.
-- **Footer honesty:** `action=status` returns a `LOG_LINES` tail
-  (default 15; no full-log path — Option A above NOT SHIPPED), so the
-  footer says "to see its last 15 log lines" for shell tasks; subagent
+- **Footer honesty:** `action=status` returns a `LOG_LINES` tail by default
+  (15; deep read via the `logLines` param, Option A SHIPPED 2026-10-01 — still
+  no full-log path, `--full` is never used), so the
+  footer says "to see its last 15 log lines (logLines param for deeper tails)" for shell tasks; subagent
   bodies (no `<recent-output>`) say "to check its state". The
-  `<recent-output>` note dropped its false "full log" claim → "more via
-  bg_task action=status (last 15 lines)".
+  `<recent-output>` note reads "more via bg_task action=status (default last
+  15 lines; logLines for deeper tails)".
 - **Tests:** `notification-format.test.ts` table (5 kinds × optional
   presence, byte-pinned bodies) + full suite: `bun test` 170/170.
 - **Rename:** the static guidance tag `<instruction>` → `<directive>`
