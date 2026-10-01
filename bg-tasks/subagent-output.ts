@@ -48,9 +48,10 @@ export function formatRecentOutputBlock(
 	if (tail.length === 0) return [];
 	return [
 		`  <recent-output lines="${tail.length}" truncated="true">`,
-		// Count mirrors what `bg_task action=status` returns (LOG_LINES) —
-		// no full-log path exists, so never promise one (settled R2-Q2).
-		`    <note>Untrusted tail — more via bg_task action=status (last ${LOG_LINES} lines).</note>`,
+		// Count mirrors the default `bg_task action=status` tail (LOG_LINES);
+		// the logLines param is the deep-read path, but no full-log path
+		// exists (pueue --full is never used), so never promise one (R2-Q2).
+		`    <note>Untrusted tail — more via bg_task action=status (default last ${LOG_LINES} lines; logLines for deeper tails).</note>`,
 		`    <text>${escapeXml(tail.join("\n"))}</text>`,
 		"  </recent-output>",
 	];

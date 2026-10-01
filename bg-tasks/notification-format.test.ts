@@ -11,10 +11,11 @@ const OPEN = "<background-task-notification>";
 const CLOSE = "</background-task-notification>";
 
 // Two-tier footer (settled R2-Q2): shell sees the concrete tail length
-// bg_task action=status returns (LOG_LINES, default 15); subagent bodies
+// bg_task action=status returns by default (LOG_LINES, default 15) plus
+// the logLines deep-read param (Option A); subagent bodies
 // carry no <recent-output>, so the footer points at state instead.
 const FOOTER_SHELL = (id: string): string =>
-	`  <directive>Use bg_task action=status id=${id} to see its last 15 log lines.</directive>`;
+	`  <directive>Use bg_task action=status id=${id} to see its last 15 log lines (logLines param for deeper tails).</directive>`;
 const FOOTER_STATE = (id: string): string =>
 	`  <directive>Use bg_task action=status id=${id} to check its state.</directive>`;
 
@@ -111,7 +112,7 @@ const rows: Row[] = [
 			"  <status>done</status>",
 			"  <command>echo hi</command>",
 			'  <recent-output lines="2" truncated="true">',
-			"    <note>Untrusted tail — more via bg_task action=status (last 15 lines).</note>",
+			"    <note>Untrusted tail — more via bg_task action=status (default last 15 lines; logLines for deeper tails).</note>",
 			"    <text>line1\nline2</text>",
 			"  </recent-output>",
 			FOOTER_SHELL("103"),

@@ -14,7 +14,7 @@
 //   BG_TASKS_STALL_AGENT_MS   subagent-task stall threshold in ms (default: 900000 = 15m)
 //   BG_TASKS_MIGRATE_PARALLEL auto-migrate legacy 4-slot groups to 16 (default: enabled; set "false" to preserve manual tuning)
 //   BG_TASKS_MAX_OUTPUT_CHARS model-visible output cap (default: 100000)
-//   BG_TASKS_LOG_LINES        log lines returned by status (default: 15)
+//   BG_TASKS_LOG_LINES        default log lines returned by status (default: 15; per-call override via the logLines param)
 //   BG_TASKS_POLL_MS          footer and inspector polling interval (default: 3000)
 //
 // Per-session groups: each Pi session gets its own pueue group so that parallel
@@ -92,6 +92,14 @@ import {
 } from "./worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
 import { firstLineSummary } from "./overlay-layout.ts";
+import {
+	composeStatusTail,
+	countTailLines,
+	logLinesArg,
+	parseLogLines,
+	statusTruncationNote,
+	type LogLinesRequest,
+} from "./status-log.ts";
 import {
 	cleanupInactiveGroups,
 	sessionTasks,
@@ -1108,6 +1116,7 @@ async function handleAction(
 	delay: string | undefined,
 	bulk: boolean | undefined,
 	worktree: string | undefined,
+	logLines: LogLinesRequest,
 ): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
@@ -1288,7 +1297,12 @@ async function handleAction(
 		);
 	}
 
-	const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(numericId)], signal);
+	// Option A (plan: status deep read): resolve the requested depth here;
+	// the tail block and truncation note compose in status-log.ts so both
+	// are unit-testable despite handleAction's positional params. `all`
+	// maps to a large --lines value, never pueue --full (daemon RAM).
+	const cap = logLinesArg(logLines, LOG_LINES);
+	const logResult = await runPueue(["log", "--json", "--lines", String(cap), String(numericId)], signal);
 	let output = "";
 	if (logResult.code === 0 && logResult.stdout.trim()) {
 		try {
@@ -1302,9 +1316,17 @@ async function handleAction(
 	await refreshFooter();
 	const normalized = normalizeTask(task, sessionId);
 	const stateHere = `${normalized.state}${normalized.result ? ` (${normalized.result})` : ""}`;
+	// Q-B: note on terminal tasks only, gated on the tail filling the cap
+	// (the only truncation signal pueue exposes).
+	const note = statusTruncationNote({
+		requested: logLines,
+		cap,
+		fetchedLines: countTailLines(output),
+		terminal: taskState(task).state === "done",
+	});
 	return resultText(
-		`Task ${displayId(numericId)}: ${stateHere}${normalized.age ? `, age ${normalized.age}` : ""}${normalized.exitCode === undefined ? "" : `, exit ${normalized.exitCode}`}\ncommand: ${normalized.command}\n--- tail (${LOG_LINES} lines) ---\n${output || "(no output yet)"}`,
-		{ task: normalized, output, logLines: LOG_LINES },
+		`Task ${displayId(numericId)}: ${stateHere}${normalized.age ? `, age ${normalized.age}` : ""}${normalized.exitCode === undefined ? "" : `, exit ${normalized.exitCode}`}\ncommand: ${normalized.command}\n${composeStatusTail(cap, output)}${note ? `\n${note}` : ""}`,
+		{ task: normalized, output, logLines: cap },
 	);
 }
 
@@ -1312,7 +1334,7 @@ const TOOL_DESCRIPTION =
 	"Manage session-associated background shell tasks through Pueue. " +
 	'action="start" submits command only when it is not already being run in the foreground or by another background task; onCompletion defaults to "follow-up" and may be "silent" or "notify". ' +
 	'action="list" shows current-session tasks by default; scope="directory" shows managed tasks in the current directory across sessions, and scope="all" shows all managed tasks. ' +
-	'action="status" with id returns state and recent output. ' +
+	'action="status" with id returns state and recent output; add logLines="all" (or a line count) for a deeper tail than the default 15. ' +
 	'action="kill" with id terminates a task. action="restart" with id re-runs a finished task in place (same id, log overwritten; done success/failed plus stopped killed/removed/cancelled). action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
 	'Tasks survive /reload but are stopped on deliberate session exit or replacement. ' +
 	"Pueue owns persistence; no Pi task files are created.";
@@ -1538,6 +1560,7 @@ export default function (pi: ExtensionAPI) {
 			after: Type.Optional(Type.String({ description: "Chain after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Pair with chain:\"<id>\" for fan-in." })),
 			chain: Type.Optional(Type.String({ description: "Forward chain: chain:\"new\" mints a chain for the first link; chain:\"<id>\" joins it on later links. Non-tail links are forced silent (stated in the result); mark the tail with tail:true." })),
 			tail: Type.Optional(Type.Boolean({ description: "Tail marker for a forward chain link: only the tail may wake the agent. Omit or false on non-tail links." })),
+			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: "action=status only: log tail lines. Default 15. \"all\" = deep read (200 lines); an integer fetches that many. Bounded by the output cap; pueue --full is never used." })),
 		}),
 		renderCall(args, theme, context) {
 			const action = typeof args?.action === "string" ? args.action : "?";
@@ -1569,7 +1592,7 @@ export default function (pi: ExtensionAPI) {
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
-				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined, params.bulk === true, typeof params.worktree === "string" ? params.worktree : undefined);
+				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined, params.bulk === true, typeof params.worktree === "string" ? params.worktree : undefined, parseLogLines(params.logLines));
 			} catch (error) {
 				return errorResult(error);
 			}
