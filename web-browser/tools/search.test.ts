@@ -24,7 +24,6 @@ describe("matchingTools", () => {
     // whatever the sort happened to produce, and the loader would return a
     // different set run to run for the same question.
     expect(matchingTools("navigate")).toEqual(["back", "forward", "open"]);
-    expect(matchingTools("navigate")).toEqual(matchingTools("navigate"));
   });
 
   test("caps the result at three", () => {
@@ -99,5 +98,29 @@ describe("restoreActiveTools", () => {
 
   test("drops names that are not strings or not real tools", () => {
     expect(restoreActiveTools(withBranch([entry(["click", "nope", 42, null])]))).toEqual(["click"]);
+  });
+
+  test("a malformed newest entry fails closed instead of restoring an older selection", () => {
+    // Continuing the scan here would re-enable tools the newest entry had
+    // turned off, which is the opposite of what the newest state says.
+    expect(
+      restoreActiveTools(
+        withBranch([
+          entry(["click"]),
+          { type: "custom", customType: ACTIVE_TOOLS_ENTRY, data: { tools: "corrupt" } },
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a newest entry whose payload is missing entirely also fails closed", () => {
+    expect(
+      restoreActiveTools(
+        withBranch([
+          entry(["click"]),
+          { type: "custom", customType: ACTIVE_TOOLS_ENTRY },
+        ]),
+      ),
+    ).toEqual([]);
   });
 });

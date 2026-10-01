@@ -50,7 +50,10 @@ export function restoreActiveTools(ctx: {
       entry.customType !== ACTIVE_TOOLS_ENTRY
     )
       continue;
-    if (!isRecord(entry.data) || !Array.isArray(entry.data.tools)) continue;
+    // A matching entry is authoritative even when its payload is unusable.
+    // Continuing the scan instead would resurrect an older, stale selection —
+    // re-enabling tools the newest entry had turned off. Fail closed.
+    if (!isRecord(entry.data) || !Array.isArray(entry.data.tools)) return [];
     return entry.data.tools.filter(
       (name: unknown): name is BrowserToolName =>
         typeof name === "string" &&
