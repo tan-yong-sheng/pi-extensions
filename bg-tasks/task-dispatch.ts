@@ -595,8 +595,21 @@ export async function dispatchTask(
 			const what = ephemeral !== undefined ? "worktree:ephemeral" : `worktree:${named!.slug}`;
 			return { refused: `bg_task refused: ${what} cannot be combined with delay: (start would release the delayed task immediately).` } as const;
 		}
-		const addArgs = managed && pendingEphemeral
-			? withStashed(withWorkingDirectory(plan.addArgs, pendingEphemeral.path))
+		// `managed` and the claimed tree are assigned together in the claim
+		// block above, so the pairing is an invariant, not a coincidence.
+		// Narrow it instead of re-testing it: the old guard read
+		// `managed && pendingEphemeral`, which implied a managed dispatch
+		// could fall through to bare addArgs and queue the task in the
+		// session cwd — the exact outcome withWorkingDirectory refuses to
+		// allow. Unreachable today; this makes it loud if that ever changes.
+		const claimedTree = managed ? pendingEphemeral : undefined;
+		if (managed && claimedTree === undefined) {
+			throw new Error(
+				"bg_task internal: managed dispatch reached add without a claimed worktree (refusing to run unisolated)",
+			);
+		}
+		const addArgs = claimedTree
+			? withStashed(withWorkingDirectory(plan.addArgs, claimedTree.path))
 			: plan.addArgs;
 		return { added: await runners.pueueAdd(addArgs, extra.signal) } as const;
 	}, extra.signal);
