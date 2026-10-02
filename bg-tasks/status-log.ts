@@ -13,6 +13,17 @@
  * streamed" and huge logs "can use all of your machine's RAM". */
 export const DEEP_READ_LINES = 200;
 
+/** Ceiling for an explicit `logLines` integer. `all` means DEEP_READ_LINES; an
+ * integer means exactly N, up to this cap.
+ *
+ * The bound is not about what this extension keeps — MAX_CLI_OUTPUT_CHARS
+ * already caps that, after the fact. It is about the daemon: `pueue log
+ * --json --lines N` makes pueued materialize a non-streamable JSON blob, and
+ * its own help warns that huge logs "can use all of your machine's RAM". An
+ * uncapped integer lets a caller hand the daemon an unbounded job, so the
+ * ceiling is applied where the request becomes a `--lines` value. */
+export const MAX_LOG_LINES = 1000;
+
 export type LogLinesRequest = "all" | number | undefined;
 
 /** Validate the raw `logLines` tool param. Garbage drops to `undefined`
@@ -26,11 +37,24 @@ export function parseLogLines(raw: unknown): LogLinesRequest {
 }
 
 /** The `pueue log --lines N` value for a request. Default path is
- * byte-identical to pre-Option-A behavior (`--lines LOG_LINES`). */
+ * byte-identical to pre-Option-A behavior (`--lines LOG_LINES`). An explicit
+ * integer is honoured exactly, then clamped to MAX_LOG_LINES so the daemon
+ * never receives an unbounded `--lines`. `parseLogLines` stays a pure
+ * validator: clamping lives here, where the request becomes a CLI argument,
+ * which also keeps the original request available for `logLinesClampNote`. */
 export function logLinesArg(requested: LogLinesRequest, defaultLines: number): number {
 	if (requested === "all") return DEEP_READ_LINES;
-	if (requested !== undefined) return requested;
+	if (requested !== undefined) return Math.min(requested, MAX_LOG_LINES);
 	return defaultLines;
+}
+
+/** Disclose a clamped request. Fires on the request, not the output, so it
+ * appears even when the tail never filled the cap — otherwise a running task
+ * read at a clamped depth would silently answer a different question than
+ * the one asked. Undefined when nothing was clamped, including `all`. */
+export function logLinesClampNote(requested: LogLinesRequest, cap: number): string | undefined {
+	if (typeof requested !== "number" || requested <= cap) return undefined;
+	return `Requested ${requested} lines, above the ${cap}-line ceiling \u2014 showing the last ${cap}.`;
 }
 
 /** Physical line count of a returned tail. A trailing newline is a line

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
 	DEEP_READ_LINES,
+	MAX_LOG_LINES,
 	composeStatusTail,
 	countTailLines,
 	logLinesArg,
+	logLinesClampNote,
 	parseLogLines,
 	statusTruncationNote,
 } from "./status-log.ts";
@@ -42,6 +44,40 @@ describe("logLinesArg", () => {
 	test("an explicit integer passes through", () => {
 		expect(logLinesArg(1, 15)).toBe(1);
 		expect(logLinesArg(500, 15)).toBe(500);
+	});
+
+	test("an explicit integer is clamped to MAX_LOG_LINES (1000)", () => {
+		expect(MAX_LOG_LINES).toBe(1000);
+		expect(logLinesArg(1000, 15)).toBe(1000); // at the ceiling: exact
+		expect(logLinesArg(1001, 15)).toBe(1000);
+		expect(logLinesArg(100_000, 15)).toBe(1000);
+		expect(logLinesArg(Number.MAX_SAFE_INTEGER, 15)).toBe(1000);
+	});
+
+	test("the ceiling never lowers `all` or the default tail", () => {
+		expect(logLinesArg("all", 15)).toBe(DEEP_READ_LINES);
+		expect(logLinesArg(undefined, 15)).toBe(15);
+	});
+});
+
+describe("logLinesClampNote", () => {
+	test("discloses a clamped request, naming both numbers", () => {
+		const note = logLinesClampNote(100_000, 1000);
+		expect(note).toContain("Requested 100000");
+		expect(note).toContain("1000-line ceiling");
+	});
+
+	test("silent when the request was honoured", () => {
+		expect(logLinesClampNote(500, 500)).toBeUndefined();
+		expect(logLinesClampNote(1000, 1000)).toBeUndefined();
+		expect(logLinesClampNote(undefined, 1000)).toBeUndefined();
+		expect(logLinesClampNote("all", DEEP_READ_LINES)).toBeUndefined();
+	});
+
+	test("fires on a clamped request even when the tail never filled the cap", () => {
+		// Disclosure is about the request, not the output: a running task read
+		// at a clamped depth must still learn the depth it got.
+		expect(logLinesClampNote(5_000, 1000)).toBeDefined();
 	});
 });
 

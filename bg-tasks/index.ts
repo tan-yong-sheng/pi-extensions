@@ -96,8 +96,11 @@ import {
 	composeStatusTail,
 	countTailLines,
 	logLinesArg,
+	logLinesClampNote,
 	parseLogLines,
 	statusTruncationNote,
+	DEEP_READ_LINES,
+	MAX_LOG_LINES,
 	type LogLinesRequest,
 } from "./status-log.ts";
 import {
@@ -1327,8 +1330,9 @@ async function handleAction(
 		fetchedLines: countTailLines(output),
 		terminal: taskState(task).state === "done",
 	});
+	const clampNote = logLinesClampNote(logLines, cap);
 	return resultText(
-		`Task ${displayId(numericId)}: ${stateHere}${normalized.age ? `, age ${normalized.age}` : ""}${normalized.exitCode === undefined ? "" : `, exit ${normalized.exitCode}`}\ncommand: ${normalized.command}\n${composeStatusTail(cap, output)}${note ? `\n${note}` : ""}`,
+		`Task ${displayId(numericId)}: ${stateHere}${normalized.age ? `, age ${normalized.age}` : ""}${normalized.exitCode === undefined ? "" : `, exit ${normalized.exitCode}`}\ncommand: ${normalized.command}\n${composeStatusTail(cap, output)}${note ? `\n${note}` : ""}${clampNote ? `\n${clampNote}` : ""}`,
 		{ task: normalized, output, logLines: cap },
 	);
 }
@@ -1594,7 +1598,7 @@ export default function (pi: ExtensionAPI) {
 			after: Type.Optional(Type.String({ description: "Chain after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Pair with chain:\"<id>\" for fan-in." })),
 			chain: Type.Optional(Type.String({ description: "Forward chain: chain:\"new\" mints a chain for the first link; chain:\"<id>\" joins it on later links. Non-tail links are forced silent (stated in the result); mark the tail with tail:true." })),
 			tail: Type.Optional(Type.Boolean({ description: "Tail marker for a forward chain link: only the tail may wake the agent. Omit or false on non-tail links." })),
-			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: "action=status only: log tail lines. Default 15. \"all\" = deep read (200 lines); an integer fetches that many. Bounded by the output cap; pueue --full is never used." })),
+			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: `action=status only: log tail lines. Default 15. "all" = deep read (${DEEP_READ_LINES} lines); an integer fetches that many, capped at ${MAX_LOG_LINES}. Bounded by the output cap; pueue --full is never used.` })),
 		}),
 		renderCall(args, theme, context) {
 			const action = typeof args?.action === "string" ? args.action : "?";
