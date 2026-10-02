@@ -144,6 +144,44 @@ describe("runExpiryBatch", () => {
 		expect(result.removed).toEqual([]);
 	});
 
+	test("an AbortError aborts even though its message never says cancelled", async () => {
+		// fetch/DOM aborts read "This operation was aborted" — message-only
+		// matching would misfile that as a per-group failure.
+		const abort = Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+		const { close } = recorder((call, index) => {
+			if (index === 0) throw abort;
+			return { error: null, aborted: false };
+		});
+		const result = await runExpiryBatch(candidates(3), close, {});
+		expect(result.aborted).toBe(true);
+		expect(result.errors).toEqual([]);
+		expect(result.removed).toEqual([]);
+	});
+
+	test("an aborted caller signal classifies a plain throw as an abort", async () => {
+		const controller = new AbortController();
+		const { close } = recorder((call, index) => {
+			if (index === 0) {
+				controller.abort();
+				throw new Error("socket hang up");
+			}
+			return { error: null, aborted: false };
+		});
+		const result = await runExpiryBatch(candidates(3), close, { signal: controller.signal });
+		expect(result.aborted).toBe(true);
+		expect(result.errors).toEqual([]);
+	});
+
+	test("a genuine failure is still collected, not masked as an abort", async () => {
+		const { close } = recorder(() => {
+			throw new Error("pueue group returned exit 1");
+		});
+		const result = await runExpiryBatch(candidates(2), close, {});
+		expect(result.aborted).toBe(false);
+		expect(result.errors).toHaveLength(2);
+		expect(result.errors[0]).toContain("exit 1");
+	});
+
 	test("an empty candidate list is a no-op, not an error", async () => {
 		const { calls, close } = recorder();
 		const result = await runExpiryBatch([], close, {});
