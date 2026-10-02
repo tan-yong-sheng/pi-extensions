@@ -90,8 +90,11 @@ export function chainInputSummaries(
 		if (terminal && blob.result !== "success") continue;
 		if (blob.onCompletion === "silent" && !blob.chainId) continue;
 		const cmd = firstLineSummary(blob.command ?? "", 60);
-		const usable = typeof blob.output === "string" ? blob.output.split("\n").filter((line) => line.trim() !== "") : [];
-		const firstLine = usable.length > 0 ? firstLineSummary(usable.join("\n"), 80) : terminal ? "(no output)" : "output pending";
+		// Summarise the RAW output: filtering blank lines first made the
+		// "(+N lines)" suffix count non-empty lines, so "OK\n\nmore" claimed
+		// one dropped line when two source lines were omitted.
+		const rawOutput = typeof blob.output === "string" ? blob.output : "";
+		const firstLine = rawOutput.trim() !== "" ? firstLineSummary(rawOutput, 80) : terminal ? "(no output)" : "output pending";
 		const status = blob.result ?? "pending";
 		const note = blob.completionInstruction ? ` · ${blob.completionInstruction.slice(0, 60)}` : "";
 		out.push({ id, line: `#${id} ${status} · ${cmd} → ${firstLine}${note}` });

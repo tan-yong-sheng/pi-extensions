@@ -6,6 +6,7 @@ import {
 	countTailLines,
 	logLinesArg,
 	logLinesClampNote,
+	logReadShape,
 	parseLogLines,
 	statusTruncationNote,
 } from "./status-log.ts";
@@ -91,6 +92,27 @@ describe("countTailLines", () => {
 	});
 });
 
+describe("logReadShape", () => {
+	// The capped read is the case that used to report an empty log: runPueue
+	// terminates the child at the 8 MB stdout cap, so the partial body arrives
+	// under a non-zero (or null) exit and never reached the parser.
+	test("a payload under a non-zero exit is undecodable, not empty", () => {
+		expect(logReadShape({ code: null, stdout: '{"1":{"output":"partial' })).toBe("undecodable");
+		expect(logReadShape({ code: 1, stdout: '{"1":{"output":"partial' })).toBe("undecodable");
+		expect(logReadShape({ code: 143, stdout: "x".repeat(1000) })).toBe("undecodable");
+	});
+
+	test("a clean read with a payload goes to the parser", () => {
+		expect(logReadShape({ code: 0, stdout: '{"1":{"output":"hello"}}' })).toBe("decode-attempt");
+	});
+
+	test("nothing to decode stays empty, whatever the exit", () => {
+		expect(logReadShape({ code: 0, stdout: "" })).toBe("empty");
+		expect(logReadShape({ code: 0, stdout: "   \n " })).toBe("empty");
+		expect(logReadShape({ code: 1, stdout: "" })).toBe("empty");
+	});
+});
+
 describe("composeStatusTail", () => {
 	test("decodeNote replaces the empty placeholder", () => {
 		// A truncated read is not an empty log; saying "no output yet" would be
@@ -114,7 +136,7 @@ describe("composeStatusTail", () => {
 });
 
 describe("statusTruncationNote (Q-B: terminal only)", () => {
-	const base = { requested: undefined, cap: 15, fetchedLines: 15, terminal: true };
+	const base = { cap: 15, fetchedLines: 15, terminal: true };
 
 	test("never fires on a running task — a live tail is not a truncation", () => {
 		expect(statusTruncationNote({ ...base, terminal: false })).toBeUndefined();
@@ -138,19 +160,19 @@ describe("statusTruncationNote (Q-B: terminal only)", () => {
 	});
 
 	test("an explicit mid-depth read that filled its cap offers the deep read", () => {
-		const note = statusTruncationNote({ requested: 50, cap: 50, fetchedLines: 50, terminal: true });
+		const note = statusTruncationNote({ cap: 50, fetchedLines: 50, terminal: true });
 		expect(note).toContain("showing the last 50 lines");
 		expect(note).toContain(`logLines=${DEEP_READ_LINES}`);
 	});
 
 	test("the deep read itself does not offer something shallower", () => {
-		const note = statusTruncationNote({ requested: "all", cap: DEEP_READ_LINES, fetchedLines: DEEP_READ_LINES, terminal: true });
+		const note = statusTruncationNote({ cap: DEEP_READ_LINES, fetchedLines: DEEP_READ_LINES, terminal: true });
 		expect(note).toContain(`showing the last ${DEEP_READ_LINES} lines`);
 		expect(note).not.toContain("Deeper read");
 	});
 
 	test("a read deeper than the deep read names only its own cap", () => {
-		const note = statusTruncationNote({ requested: 500, cap: 500, fetchedLines: 500, terminal: true });
+		const note = statusTruncationNote({ cap: 500, fetchedLines: 500, terminal: true });
 		expect(note).toContain("showing the last 500 lines");
 		expect(note).not.toContain("Deeper read");
 	});

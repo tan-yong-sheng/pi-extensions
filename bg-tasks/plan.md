@@ -564,7 +564,8 @@ payload matters, say so rather than trusting the status view.
 > tables for the gates themselves.
 
 `DEFERRED` DAG engine, daemon-side output piping, dynamic mid-run enqueue,
-array-command chains, timeout params, `onFailure`/`onManualStop` params.
+array-command chains, timeout params, `onFailure`/`onManualStop` params
+(DEFERRED per the Status index; no re-entry gate recorded).
 `REJECTED` Cron / recurring scheduling — stateful by nature, breaks the stateless
 single-file invariant. `DEFERRED` (gate: shipped under another name) One-shot
 `--delay` moved to Next (Approach B); `--stashed`/`enqueue` deferred as a
@@ -690,13 +691,13 @@ Sweep at `session_start`, inside `withGroupMutationLock`, behind `BG_TASKS_JANIT
    - **zero task rows of any state** → eligible immediately (the ~2/day growth), **or**
    - **zero ACTIVE tasks** *and* every row's `end` older than the TTL (default **3 days**, `BG_TASKS_JANITOR_TTL_DAYS`). "Active" = `running`/`paused`/`queued`/`stashed`, gated **explicitly** rather than by relying on those rows lacking an `end` timestamp.
 2. **Action** — `pueue clean --group <g>` then `pueue group remove <g>`. The daemon refuses `group remove` on any non-empty group (`group.rs:62-63`, probed), so the safety invariant is enforced by pueue, not by us; keep the existing post-clean emptiness verify (`task-ops.ts:68-71`).
-3. **Preserve set** — the current session's preferred **and** legacy groups (`resolveSessionGroups`), passed as a non-empty set (the falsy-`sessionId` edge at `index.ts:1216` currently passes an empty set).
+3. **Preserve set** — the current session's preferred **and** legacy groups (`resolveSessionGroups` unioned with `preferredSessionGroup` + `legacySessionGroup`), and the `session_start` caller guards on `if (sessionId)` — so the janitor cannot run with an empty preserve set.
 4. **Races** — tolerate refusal and "already gone" as outcomes, never as errors; hold the cross-process group lock so a concurrent dispatch cannot slip a task in between.
 5. **Cost** — one machine-wide `pueue status --json` (already returns each task's `group` + `end`), age computed locally. ~40-60 LoC. No label codec, no `/proc` reads, no new state, no claim file.
 
 **Deliberately NOT in scope:** pid stamping, auto-`kill` of orphan RUNNING tasks, the blob gate, the 30 s claim file. Probe V-A from the 2026-10-01 round is **closed YES** — `session_start` is emitted mode-independently (`sessionStartEvent ?? {type:"session_start",reason:"startup"}` → `extendResourcesFromExtensions`), so subagent children (`pi -p --no-session`) do fire it; the claim file only ever damped a sweep storm the reduced scope no longer causes at this volume.
 
-**Why orphans get a hint, not a kill:** dead-session *detection* is unreliable, but a **hint can be wrong for free** — a human decides. Surface at session start: "N tasks running in groups whose owner looks gone — `bg_task action=cleanup`?" That captures the value (no leaked poll burning a process for hours) with none of the data-loss risk.
+**Why orphans get a hint, not a kill** — considered and **not proposed**: dead-session *detection* is unreliable, and this design has no trustworthy signal for it. A hint can be wrong for free, but only if there is something to warn *about*; the value would have to come from a detection heuristic that does not exist. If one is ever added (see the OPEN section), this is where the copy would live: "N tasks running in groups whose owner looks gone — `bg_task action=cleanup`?"
 
 ### OPEN (evidence-blocked, no build proposed)
 
