@@ -102,6 +102,7 @@ import {
 } from "./status-log.ts";
 import {
 	cleanupInactiveGroups,
+	expireStaleGroups,
 	sessionTasks,
 	stopSessionTasks,
 	stopTask,
@@ -110,6 +111,8 @@ import {
 	ensureGroupAndRun,
 	sessionGroups,
 	resolveSessionGroups,
+	legacySessionGroup,
+	preferredSessionGroup,
 	withGroupMutationLock,
 	forgetSessionGroup,
 } from "./session-groups.ts";
@@ -1444,6 +1447,37 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`bg-tasks: missing ${missing.join(" and ")}. Install Pueue and ensure both binaries are on PATH.`, "warning");
 		} else {
 			void reconcileSession(ctx as FooterContext, sessionId, event.reason !== "reload");
+			// Age-TTL janitor (plan: "Stale session cleanup"): close session
+			// groups that are provably idle — no rows, or no active task and
+			// every row finished beyond the TTL. Fire-and-forget: daemon
+			// housekeeping must never delay session start, and a failed sweep
+			// is opportunistic by design (the manual action=cleanup remains).
+			if (sessionId) {
+				void (async () => {
+					try {
+						const ownGroups = await resolveSessionGroups(sessionId, undefined, { startDaemon: false });
+						// resolveSessionGroups degrades to the preferred name alone when
+						// it cannot inspect the daemon, so the sweep may still run
+						// afterwards against an incomplete preserve set. Union both of
+						// this session's group names in so a transient lookup failure
+						// can never expose its own legacy group to expiry.
+						const preserve = new Set([
+							...ownGroups,
+							preferredSessionGroup(sessionId),
+							legacySessionGroup(sessionId),
+						]);
+						// Re-checked before every destructive step: `/new` and `/resume`
+						// replace the current session mid-flight, and a preserve set
+						// built for the old one no longer covers the new session's
+						// group — the same guard the waiter and poll loops use.
+						await expireStaleGroups(preserve, {
+							shouldAbort: () => footerSessionId !== sessionId,
+						});
+					} catch {
+						// Best effort; expiry is idempotent and re-runs next session.
+					}
+				})();
+			}
 		}
 	});
 
