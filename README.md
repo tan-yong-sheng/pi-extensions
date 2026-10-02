@@ -212,6 +212,7 @@ Contributor-facing; skip if you are only copying extensions.
 bun install            # deps for typecheck + tests (host Pi packages are peerDeps "*": never put them in dependencies)
 bun run typecheck
 bun run gate           # SDK-surface check; Tier 1 must be 0
+bun run sync-sdk       # after `pi update`: align node_modules to the running Pi, then re-run gate
 bun run watch-sdk      # contract drift check (read-only unless --accept)
 bun test
 bun run validate       # all of the above, the pre-push chain

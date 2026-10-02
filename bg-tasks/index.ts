@@ -1109,7 +1109,11 @@ function configureCompletionNotifier(): void {
 
 /** The tool-call surface behind `handleAction`, as one named interface
  * (Track C1): seventeen positional params made the call site a single
- * 758-char line where an adjacent `undefined` swap compiles silently.
+ * 758-char line that was unreadable on sight. The record restores
+ * readability — a same-type adjacent swap still compiles (all optional
+ * fields are flat `T | undefined`, no per-action discrimination), so this
+ * is a legibility win, not a type-safety one; a `Record<Action, ...>`
+ * union is what would make the swap a compile error.
  * The record carries the parsed/narrowed values — parsing stays at the
  * call site so this module keeps owning the params schema. */
 export type ActionRequest = {

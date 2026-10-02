@@ -7,9 +7,10 @@
 // pure string assembly over already-shaped inputs, so they live here where
 // a test can reach them without the tool body.
 //
-// Pure and import-safe: no pi, no pueue spawn, no fs. `handleAction` takes
-// 17 positional params and has no unit-test entry point, so everything that
-// decides *what the status read says* lives here, where a test can reach it.
+// Pure and import-safe: no pi, no pueue spawn, no fs. `handleAction` has
+// no unit-test entry point (a single call site behind one named
+// `ActionRequest` interface since Track C1), so everything that decides
+// *what the status read says* lives here, where a test can reach it.
 // The tool body only fetches (with the resolved cap) and concatenates.
 
 /** Q-A decision: `logLines="all"` fetches this many lines. Never maps to
@@ -120,7 +121,9 @@ export function statusTruncationNote(input: {
 /** One receipt as rendered on the list trace line: `id=state`, plus the
  * content hash (resend vs rerun) and the drop reason when present. Takes
  * the sender's `Receipt` shape directly (taskId is the `pueue:N` display
- * string) so no adapter layer sits between the ledger and the composer. */
+ * string) so no adapter layer sits between the ledger and the composer.
+ * (Import sits with the type, not the header: status-log.ts is otherwise
+ * import-free, and the single type-only import is clearest at its use.) */
 import type { Receipt } from "./delivery-sender.ts";
 export type ListReceipt = Pick<Receipt, "taskId" | "state" | "hash" | "reason">;
 

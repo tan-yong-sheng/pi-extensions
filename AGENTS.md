@@ -35,7 +35,7 @@ Pi loads extensions through jiti, which never typechecks, so an SDK type error i
 
 - After editing an extension: `bun run gate`. Tier 1 (SDK surface) must be 0; Tier 2 is a per-file ratchet. Use `--update-baseline` only after a deliberate fix.
 - `bun run validate` is the full pre-push chain and now includes `watch-sdk`, so contract drift fails the push rather than waiting to be noticed.
-- After `pi update`: the first push fails on `watch-sdk` by design. Read the diff, then `bun run watch-sdk -- --accept` once the gate is clean.
+- After `pi update`: the SDK in node_modules no longer matches the running Pi, so the gate fails closed. Run `bun run sync-sdk` — it installs the running version (`--no-save`, manifest untouched) and re-runs the gate. Then, if the new SDK moved the surface, the first push fails on `watch-sdk` by design: read the diff, then `bun run watch-sdk -- --accept` once the gate is clean.
 - **New SDK import?** Nothing to do. `lib/sdk-watch.ts` derives the watched surface from the code's own imports, so a new import is covered automatically. The gate likewise finds SDK-touching files from their import specifiers.
 - **Never trust a gate you have not seen go red.** After changing either tool, break something deliberately and confirm it fails.
 
