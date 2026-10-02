@@ -90,7 +90,7 @@ export async function cleanupInactiveGroups(
 }
 
 /**
- * Clean a group's finished rows and drop the group itself.
+ * Drop a group after its finished rows are cleaned.
  *
  * Shared by the manual `action=cleanup` path and the age-TTL sweep so both
  * keep the same post-clean verification: `pueue group remove` refuses any
@@ -98,47 +98,35 @@ export async function cleanupInactiveGroups(
  * row that an unfinished task depends on — so a group can survive its own
  * clean, and removing it anyway would be the unsafe step. Returns an error
  * string, or null on success.
- */
-async function closeSessionGroup(
-	groupName: string,
-	signal?: AbortSignal,
-	shouldAbort?: () => boolean,
-): Promise<{ error: string | null; aborted: boolean }> {
-	// Checked before the destructive call AND between clean and remove. A
-	// session switch mid-batch invalidates the preserve set this group was
-	// selected against, so the cheaper of the two steps is given up rather
-	// than completing the pair under a stale decision.
-	if (shouldAbort?.()) return { error: null, aborted: true };
-	const clean = await runPueue(["clean", "--group", groupName], signal);
-	if (clean.code !== 0) return { error: `${groupName}: ${cliError(clean, "pueue clean").message}`, aborted: false };
-	if (shouldAbort?.()) return { error: null, aborted: true };
-	const afterClean = await statusSnapshot(signal, groupName);
-	if (groupTasks(afterClean, groupName).length > 0) {
-		return { error: `${groupName}: finished tasks remained after pueue clean`, aborted: false };
-	}
-	// One more await boundary between the snapshot and the remove.
-	if (shouldAbort?.()) return { error: null, aborted: true };
-	const remove = await runPueue(["group", "remove", groupName], signal);
-	return {
-		error: remove.code === 0 ? null : `${groupName}: ${cliError(remove, "pueue group remove").message}`,
-		aborted: false,
-	};
-}
-
-/**
- * Drop a group we already know holds no rows.
  *
+ * `skipClean` takes the cheap path for a group already known to hold no rows:
  * `pueue clean` against an empty group is a no-op and the post-clean
  * verification always passes, so the single `group remove` is equivalent — and
  * the daemon still refuses if a task landed in the group meanwhile. This is
  * the path the steady ~2/day growth takes, so it is the one worth making cheap.
  */
-async function removeEmptySessionGroup(
+async function closeSessionGroup(
 	groupName: string,
 	signal?: AbortSignal,
 	shouldAbort?: () => boolean,
-): Promise<{ error: string | null; aborted: boolean }> {
+	options: { skipClean?: boolean } = {},
+): Promise<CloseGroupResult> {
+	// Checked before the destructive call AND between clean and remove. A
+	// session switch mid-batch invalidates the preserve set this group was
+	// selected against, so the cheaper of the two steps is given up rather
+	// than completing the pair under a stale decision.
 	if (shouldAbort?.()) return { error: null, aborted: true };
+	if (!options.skipClean) {
+		const clean = await runPueue(["clean", "--group", groupName], signal);
+		if (clean.code !== 0) return { error: `${groupName}: ${cliError(clean, "pueue clean").message}`, aborted: false };
+		if (shouldAbort?.()) return { error: null, aborted: true };
+		const afterClean = await statusSnapshot(signal, groupName);
+		if (groupTasks(afterClean, groupName).length > 0) {
+			return { error: `${groupName}: finished tasks remained after pueue clean`, aborted: false };
+		}
+		// One more await boundary between the snapshot and the remove.
+		if (shouldAbort?.()) return { error: null, aborted: true };
+	}
 	const remove = await runPueue(["group", "remove", groupName], signal);
 	return {
 		error: remove.code === 0 ? null : `${groupName}: ${cliError(remove, "pueue group remove").message}`,
@@ -289,7 +277,7 @@ export async function expireStaleGroups(
 			eligible,
 			(group, rows) =>
 				rows === 0
-					? removeEmptySessionGroup(group, signal, options.shouldAbort)
+					? closeSessionGroup(group, signal, options.shouldAbort, { skipClean: true })
 					: closeSessionGroup(group, signal, options.shouldAbort),
 			{ maxGroups: limit, shouldAbort: options.shouldAbort, signal },
 		);

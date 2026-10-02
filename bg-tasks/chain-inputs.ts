@@ -58,6 +58,17 @@ function labelView(blob: PendingEntry | undefined, sessionId: string) {
 	};
 }
 
+function makeReaders(backend: ChainInputsBackend, sessionId: string): GraphReaders {
+	return {
+		readLabel: (numericId: number) => labelView(backend.blob(numericId), sessionId),
+		readPending: (numericId: number) => {
+			const blob = backend.blob(numericId);
+			return blob?.sessionId === sessionId ? blob : undefined;
+		},
+		readSnapshot: (_numericId: number) => undefined,
+	};
+}
+
 // Scoped Details "Chain inputs" row (plan Next §5): one summary line per
 // upstream link in topo order — `#id status · command preview → output
 // first line` + instruction. Blob-only (Delivery-owned stamped output);
@@ -71,15 +82,7 @@ export function chainInputSummaries(
 	maxTasks: number = graphMaxTasks(),
 ): Array<{ id: number; line: string }> {
 	if (!sessionId) return [];
-	const readers = {
-		readLabel: (numericId: number) => labelView(backend.blob(numericId), sessionId),
-		readPending: (numericId: number) => {
-			const blob = backend.blob(numericId);
-			return blob?.sessionId === sessionId ? blob : undefined;
-		},
-		readSnapshot: (_numericId: number) => undefined,
-	};
-	const { ordered } = collectAncestors(task, readers, maxTasks);
+	const { ordered } = collectAncestors(task, makeReaders(backend, sessionId), maxTasks);
 	const out: Array<{ id: number; line: string }> = [];
 	for (const id of ordered) {
 		const blob = backend.blob(id);
@@ -127,15 +130,7 @@ export async function collectChainInput(
 	const maxTasks = options.maxTasks ?? graphMaxTasks();
 	const maxLines = options.maxLines ?? graphMaxLines();
 	const pseudoTail = { id: -1, label: `pi-session:${sessionId};completion:follow-up;chain:${afterList.join(",")}${chainId ? `;chainid:${chainId}` : ""}` } as PueueTask;
-	const readers = {
-		readLabel: (numericId: number) => labelView(backend.blob(numericId), sessionId),
-		readPending: (numericId: number) => {
-			const blob = backend.blob(numericId);
-			return blob?.sessionId === sessionId ? blob : undefined;
-		},
-		readSnapshot: (_numericId: number) => undefined,
-	};
-	const { ordered, truncated } = collectAncestors(pseudoTail, readers, maxTasks);
+	const { ordered, truncated } = collectAncestors(pseudoTail, makeReaders(backend, sessionId), maxTasks);
 	if (ordered.length === 0) return [];
 	// One daemon read per id (multi-id batching is poisoned — see above).
 	// Blobs are ALSO consulted: a predecessor that already delivered has a
