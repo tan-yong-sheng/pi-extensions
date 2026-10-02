@@ -84,6 +84,18 @@ function notificationOpen(): string[] {
 	return ["<background-task-notification>"];
 }
 
+function notificationHeader(data: NotificationData, strip: (value: string) => string): string[] {
+	return [
+		`  <task-id>${escapeXml(data.id)}</task-id>`,
+		`  <status>${escapeXml(data.status)}</status>`,
+		...(data.result ? [`  <result>${escapeXml(strip(String(data.result)))}</result>`] : []),
+		...(data.exitCode === undefined ? [] : [`  <exit-code>${data.exitCode}</exit-code>`]),
+		...(data.age ? [`  <age>${escapeXml(strip(data.age))}</age>`] : []),
+		`  <command>${escapeXml(strip(String(data.command ?? "")))}</command>`,
+		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(strip(data.completionInstruction))}</completion-instruction>`] : []),
+	];
+}
+
 function followUpLines(data: NotificationData): string[] {
 	// M1: strip terminal escapes before XML-escaping — command,
 	// completionInstruction, and the output blocks below can all carry
@@ -101,13 +113,7 @@ function followUpLines(data: NotificationData): string[] {
 		: [];
 	return [
 		...notificationOpen(),
-		`  <task-id>${escapeXml(data.id)}</task-id>`,
-		`  <status>${escapeXml(data.status)}</status>`,
-		...(data.result ? [`  <result>${escapeXml(strip(String(data.result)))}</result>`] : []),
-		...(data.exitCode === undefined ? [] : [`  <exit-code>${data.exitCode}</exit-code>`]),
-		...(data.age ? [`  <age>${escapeXml(strip(data.age))}</age>`] : []),
-		`  <command>${escapeXml(strip(String(data.command ?? "")))}</command>`,
-		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(strip(data.completionInstruction))}</completion-instruction>`] : []),
+		...notificationHeader(data, strip),
 		...(data.graphLines ?? []),
 		...recentOutput,
 		...formatSubagentResultBlock(subagentResult, escapeXml),
@@ -125,13 +131,7 @@ function immediateLines(data: NotificationData): string[] {
 	// the untrusted note rides the data-framed <note> below instead.
 	return [
 		...notificationOpen(),
-		`  <task-id>${escapeXml(data.id)}</task-id>`,
-		`  <status>${escapeXml(data.status)}</status>`,
-		...(data.result ? [`  <result>${escapeXml(strip(String(data.result)))}</result>`] : []),
-		...(data.exitCode === undefined ? [] : [`  <exit-code>${data.exitCode}</exit-code>`]),
-		...(data.age ? [`  <age>${escapeXml(strip(data.age))}</age>`] : []),
-		`  <command>${escapeXml(strip(String(data.command ?? "")))}</command>`,
-		...(data.completionInstruction ? [`  <completion-instruction>${escapeXml(strip(data.completionInstruction))}</completion-instruction>`] : []),
+		...notificationHeader(data, strip),
 		...(data.note ? [`  <note>${escapeXml(strip(data.note))}</note>`] : []),
 		footerInstruction(data),
 		"</background-task-notification>",

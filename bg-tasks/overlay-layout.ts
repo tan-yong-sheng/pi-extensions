@@ -237,10 +237,8 @@ export function chainGroups(
 ): { groups: ChainGroup[]; memberIds: Set<number> } {
 	const byId = new Map(nodes.map((n) => [n.id, n]));
 	const memberIds = new Set<number>();
-	const direct = new Set<number>();
 	for (const n of nodes) {
 		if (n.chainId || (n.chainAfter && n.chainAfter.length > 0)) {
-			direct.add(n.id);
 			memberIds.add(n.id);
 		}
 	}
@@ -268,7 +266,7 @@ export function chainGroups(
 	const buckets = new Map<string, number[]>();
 	for (const id of memberIds) {
 		const node = byId.get(id)!;
-		const key = node.chainId ? `id:${node.chainId}` : direct.has(id) ? rootOf(id) : rootOf(id);
+		const key = node.chainId ? `id:${node.chainId}` : rootOf(id);
 		const list = buckets.get(key) ?? [];
 		list.push(id);
 		buckets.set(key, list);

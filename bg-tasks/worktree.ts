@@ -136,31 +136,33 @@ export async function removeEphemeralWorktree(
 	return { ok: true };
 }
 
-export function worktreeBranchMatches(porcelain: string, worktreePath: string, branch: string): boolean {
-	const expected = `branch refs/heads/${branch}`;
+/** Lines of the `git worktree list --porcelain` section for one path: the
+ * rows after `worktree <path>` up to the blank line or the next section.
+ * Shared by the branch-match and lock predicates (fallow dupes). */
+function worktreeSectionLines(porcelain: string, worktreePath: string): string[] | undefined {
 	const lines = porcelain.split("\n");
 	for (let i = 0; i < lines.length; i++) {
 		if (lines[i] === `worktree ${worktreePath}`) {
+			const section: string[] = [];
 			for (let j = i + 1; j < lines.length && lines[j] !== "" && !lines[j]!.startsWith("worktree "); j++) {
-				if (lines[j] === expected) return true;
+				section.push(lines[j]!);
 			}
-			return false;
+			return section;
 		}
 	}
-	return false;
+	return undefined;
+}
+
+export function worktreeBranchMatches(porcelain: string, worktreePath: string, branch: string): boolean {
+	const section = worktreeSectionLines(porcelain, worktreePath);
+	if (!section) return false;
+	return section.includes(`branch refs/heads/${branch}`);
 }
 
 function isLockedWorktree(porcelain: string, worktreePath: string): boolean {
-	const lines = porcelain.split("\n");
-	for (let i = 0; i < lines.length; i++) {
-		if (lines[i] === `worktree ${worktreePath}`) {
-			for (let j = i + 1; j < lines.length && lines[j] !== "" && !lines[j]!.startsWith("worktree "); j++) {
-				if (lines[j] === "locked") return true;
-			}
-			return false;
-		}
-	}
-	return false;
+	const section = worktreeSectionLines(porcelain, worktreePath);
+	if (!section) return false;
+	return section.includes("locked");
 }
 
 /** U5 (Phase 2b, R4): file-backed owner registry.
@@ -308,21 +310,15 @@ export async function claimNamedDir(
 			occupied = true;
 		}
 		if (occupied) return { claimed: false };
-		records.push({ slug: flat, path, branch: worktreeBranchName(slug), owner: "task", createdMs: nowMs });
-		store.save(records);
-		// Verify-after-write (OCR medium): a suppressed save failure
-		// must not report a successful claim — rescue would later find
-		// no row and mishandle the tree.
-		if (!store.load().some((r) => r.path === path)) return { claimed: false };
+		const ok = commitClaim(
+			store,
+			{ slug: flat, path, branch: worktreeBranchName(slug), owner: "task", createdMs: nowMs },
+			mkdir,
+			(rows) => rows.some((r) => r.path === path),
+			(rows) => rows.filter((r) => r.path !== path),
+		);
+		if (!ok) return { claimed: false };
 	} catch {
-		return { claimed: false };
-	}
-	try {
-		mkdir(path);
-	} catch {
-		try {
-			store.save(store.load().filter((r) => r.path !== path));
-		} catch {}
 		return { claimed: false };
 	}
 	return { claimed: true, path, resumed: false };
@@ -330,6 +326,43 @@ export async function claimNamedDir(
 
 function defaultClaimFs(): { existsSync: (p: string) => boolean } {
 	return { existsSync };
+}
+
+/**
+ * Commit one claimed record: persist, verify the write landed, then create
+ * the dir — rolling the row back if mkdir fails.
+ *
+ * Shared by claimNamedDir and claimEphemeralDir (fallow dupes): both do
+ * save → verify → mkdir → rollback-on-mkdir-failure. The only differences
+ * are the row identity and the predicate that proves the write landed.
+ */
+function commitClaim(
+	store: WorktreeRegistryStore,
+	record: WorktreeRecord,
+	mkdir: (path: string) => void,
+	verify: (rows: WorktreeRecord[]) => boolean,
+	rollback: (rows: WorktreeRecord[]) => WorktreeRecord[],
+): boolean {
+	try {
+		const records = store.load();
+		records.push(record);
+		store.save(records);
+		// Verify-after-write (OCR medium): a suppressed save failure
+		// must not report a successful claim — rescue would later find
+		// no row and mishandle the tree.
+		if (!verify(store.load())) return false;
+	} catch {
+		return false;
+	}
+	try {
+		mkdir(record.path);
+	} catch {
+		try {
+			store.save(rollback(store.load()));
+		} catch {}
+		return false;
+	}
+	return true;
 }
 
 /** Settle a named record under its STABLE name (N1). Unlike
@@ -401,20 +434,15 @@ export async function claimEphemeralDir(
 			occupied = true;
 		}
 		if (occupied) return { claimed: false };
-		records.push({ slug: pendingSlug, path, branch: worktreeBranchName(pendingSlug), owner: "task", createdMs: nowMs });
-		store.save(records);
-		// Verify-after-write (OCR medium, same as claimNamedDir): a
-		// suppressed save failure must not report a successful claim.
-		if (!store.load().some((r) => r.slug === pendingSlug)) return { claimed: false };
+		const ok = commitClaim(
+			store,
+			{ slug: pendingSlug, path, branch: worktreeBranchName(pendingSlug), owner: "task", createdMs: nowMs },
+			mkdir,
+			(rows) => rows.some((r) => r.slug === pendingSlug),
+			(rows) => rows.filter((r) => r.slug !== pendingSlug),
+		);
+		if (!ok) return { claimed: false };
 	} catch {
-		return { claimed: false };
-	}
-	try {
-		mkdir(path);
-	} catch {
-		try {
-			store.save(store.load().filter((r) => r.slug !== pendingSlug));
-		} catch {}
 		return { claimed: false };
 	}
 	return { claimed: true, path };

@@ -1478,9 +1478,21 @@ export default function (pi: ExtensionAPI) {
 						// replace the current session mid-flight, and a preserve set
 						// built for the old one no longer covers the new session's
 						// group — the same guard the waiter and poll loops use.
-						await expireStaleGroups(preserve, {
+						const outcome = await expireStaleGroups(preserve, {
 							shouldAbort: () => footerSessionId !== sessionId,
 						});
+						// Sweep outcome is observability, not noise: log only when it
+						// did something (closed groups, deferred work, errors) so a
+						// silent no-op stays silent and a wrong sweep is visible.
+						if (outcome.removed.length > 0 || outcome.deferred > 0 || outcome.errors.length > 0 || outcome.aborted) {
+							footerDebug("janitor sweep", {
+								removed: outcome.removed,
+								deferred: outcome.deferred,
+								heldActive: outcome.heldActive,
+								aborted: outcome.aborted,
+								errors: outcome.errors,
+							});
+						}
 					} catch {
 						// Best effort; expiry is idempotent and re-runs next session.
 					}
