@@ -1106,25 +1106,50 @@ function configureCompletionNotifier(): void {
 	};
 }
 
-async function handleAction(
-	action: Action,
-	command: string | undefined,
-	idText: string | undefined,
-	scope: Scope | undefined,
-	sessionId: string | undefined,
-	workingDirectory: string,
-	onCompletion: DispatchWake,
-	completionInstruction: string | undefined,
-	afterIds: string | undefined,
-	chainParam: string | undefined,
-	tailMarked: boolean | undefined,
-	signal: AbortSignal | undefined,
-	priority: number | undefined,
-	delay: string | undefined,
-	bulk: boolean | undefined,
-	worktree: string | undefined,
-	logLines: LogLinesRequest,
-): Promise<ToolResult> {
+/** The tool-call surface behind `handleAction`, as one named interface
+ * (Track C1): seventeen positional params made the call site a single
+ * 758-char line where an adjacent `undefined` swap compiles silently.
+ * The record carries the parsed/narrowed values — parsing stays at the
+ * call site so this module keeps owning the params schema. */
+export type ActionRequest = {
+	action: Action;
+	command: string | undefined;
+	idText: string | undefined;
+	scope: Scope | undefined;
+	sessionId: string | undefined;
+	workingDirectory: string;
+	onCompletion: DispatchWake;
+	completionInstruction: string | undefined;
+	afterIds: string | undefined;
+	chainParam: string | undefined;
+	tailMarked: boolean | undefined;
+	signal: AbortSignal | undefined;
+	priority: number | undefined;
+	delay: string | undefined;
+	bulk: boolean | undefined;
+	worktree: string | undefined;
+	logLines: LogLinesRequest;
+};
+
+async function handleAction({
+	action,
+	command,
+	idText,
+	scope,
+	sessionId,
+	workingDirectory,
+	onCompletion,
+	completionInstruction,
+	afterIds,
+	chainParam,
+	tailMarked,
+	signal,
+	priority,
+	delay,
+	bulk,
+	worktree,
+	logLines,
+}: ActionRequest): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
 	if (action === "start") {
@@ -1646,7 +1671,25 @@ export default function (pi: ExtensionAPI) {
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
-				return await handleAction(action, params.command as string | undefined, params.id as string | undefined, params.scope as Scope | undefined, sessionId, ctx.sessionManager.getCwd(), parseCompletionMode(params.onCompletion), typeof params.completionInstruction === "string" ? params.completionInstruction : undefined, typeof params.after === "string" ? params.after : undefined, typeof params.chain === "string" ? params.chain : undefined, typeof params.tail === "boolean" ? params.tail : undefined, signal, typeof params.priority === "number" ? params.priority : undefined, typeof params.delay === "string" ? params.delay : undefined, params.bulk === true, typeof params.worktree === "string" ? params.worktree : undefined, parseLogLines(params.logLines));
+				return await handleAction({
+					action,
+					command: params.command as string | undefined,
+					idText: params.id as string | undefined,
+					scope: params.scope as Scope | undefined,
+					sessionId,
+					workingDirectory: ctx.sessionManager.getCwd(),
+					onCompletion: parseCompletionMode(params.onCompletion),
+					completionInstruction: typeof params.completionInstruction === "string" ? params.completionInstruction : undefined,
+					afterIds: typeof params.after === "string" ? params.after : undefined,
+					chainParam: typeof params.chain === "string" ? params.chain : undefined,
+					tailMarked: typeof params.tail === "boolean" ? params.tail : undefined,
+					signal,
+					priority: typeof params.priority === "number" ? params.priority : undefined,
+					delay: typeof params.delay === "string" ? params.delay : undefined,
+					bulk: params.bulk === true,
+					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
+					logLines: parseLogLines(params.logLines),
+				});
 			} catch (error) {
 				return errorResult(error);
 			}
