@@ -1,7 +1,11 @@
 // status-log.ts
 //
 // Deep-read composition for `bg_task action=status` (plan Option A,
-// approved 2026-09-27; blocking questions Q-A/Q-B answered 2026-10-01).
+// approved 2026-09-27; blocking questions Q-A/Q-B answered 2026-10-01)
+// plus the `action=list` text assembly (Track C2-lite, 2026-10-02): the
+// list arm's scope label, empty-state, pending-ack and receipt lines are
+// pure string assembly over already-shaped inputs, so they live here where
+// a test can reach them without the tool body.
 //
 // Pure and import-safe: no pi, no pueue spawn, no fs. `handleAction` takes
 // 17 positional params and has no unit-test entry point, so everything that
@@ -111,4 +115,46 @@ export function statusTruncationNote(input: {
 	if (input.fetchedLines < input.cap) return undefined;
 	const base = `\u2026 earlier output truncated \u2014 showing the last ${input.cap} lines.`;
 	return input.cap < DEEP_READ_LINES ? `${base} Deeper read: logLines=${DEEP_READ_LINES} or logLines=all.` : base;
+}
+
+/** One receipt as rendered on the list trace line: `id=state`, plus the
+ * content hash (resend vs rerun) and the drop reason when present. Takes
+ * the sender's `Receipt` shape directly (taskId is the `pueue:N` display
+ * string) so no adapter layer sits between the ledger and the composer. */
+import type { Receipt } from "./delivery-sender.ts";
+export type ListReceipt = Pick<Receipt, "taskId" | "state" | "hash" | "reason">;
+
+/** Human label for a list scope. The mapping is a UI decision, so it sits
+ * with the other composition — the tool passes the scope through. */
+export function listScopeLabel(scope: "session" | "directory" | "all"): string {
+	return scope === "session" ? "current session" : scope === "directory" ? "current directory" : "all bg-tasks tasks";
+}
+
+/** The full `action=list` body text (Track C2-lite): row lines plus the
+ * pending-ack and receipt trace lines. All inputs are pre-shaped plain
+ * data — the tool body fetches (snapshots, delivery stats, sender
+ * receipts) and this decides what the list says. Empty task list renders
+ * the honest empty-state, never a bare header. */
+export function composeListBody(input: {
+	scope: "session" | "directory" | "all";
+	rowLines: string[];
+	delivery: { sends: number; confirms: number; flushes: number; queued: number };
+	receipts: ListReceipt[];
+	dupeSummary: string;
+}): string {
+	const scopeLabel = listScopeLabel(input.scope);
+	if (input.rowLines.length === 0) return `No background tasks in the ${scopeLabel}.`;
+	// Pending-ack visibility (deterministic-delivery fix): how many
+	// queued notifies are still unacked. If this stays >0 across
+	// settles, the flush path (not delivery) is stuck — observable
+	// without guessing.
+	const ackLine = input.delivery.queued > 0
+		? `\npending-ack: ${input.delivery.queued} queued notify(ies) unacked (sent=${input.delivery.sends} confirmed=${input.delivery.confirms} flushes=${input.delivery.flushes})`
+		: "";
+	// Receipt trace (plan row 7): per-id last state so "where did my
+	// reply go" is a lookup, not a five-file hunt. Session-scoped.
+	const receiptLine = input.receipts.length > 0
+		? `\nreceipts: ${input.receipts.map((r) => `${r.taskId}=${r.state}${r.hash ? `#${r.hash}` : ""}${r.reason ? `(${r.reason})` : ""}`).join(", ")}${input.dupeSummary ? `\n${input.dupeSummary}` : ""}`
+		: "";
+	return `Background tasks (${input.rowLines.length}, ${scopeLabel}):\n${input.rowLines.join("\n")}${ackLine}${receiptLine}`;
 }
