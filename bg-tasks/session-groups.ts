@@ -60,7 +60,7 @@ export function wasReadinessSeen(): boolean {
 	return readinessSeen;
 }
 
-function preferredSessionGroup(sessionId: string): string {
+export function preferredSessionGroup(sessionId: string): string {
 	const digest = createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
 	return `${SESSION_GROUP_PREFIX}${GROUP}-s-${digest}`;
 }

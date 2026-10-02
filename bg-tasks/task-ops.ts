@@ -16,6 +16,7 @@ import {
 	parseJson,
 	runPueue,
 	sleep,
+	allStatusSnapshot,
 	statusSnapshot,
 	type CliResult,
 } from "./pueue-process.ts";
@@ -29,9 +30,23 @@ import {
 	type PueueTask,
 } from "./task-state.ts";
 import { wasReadinessSeen, withGroupMutationLock } from "./session-groups.ts";
+import { expiredGroups, type ExpiredGroup } from "./group-expiry.ts";
+import { positiveLimit } from "../lib/output-limits.ts";
 
 const SESSION_GROUP_PREFIX = "pi-";
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 10_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Kill-switch: `BG_TASKS_JANITOR=0` disables the age-TTL sweep entirely. */
+export const JANITOR_ENABLED = process.env.BG_TASKS_JANITOR !== "0";
+/** Default age after which a fully idle session group is closed (days). */
+export const JANITOR_TTL_DAYS = positiveLimit(process.env.BG_TASKS_JANITOR_TTL_DAYS, 3);
+/**
+ * Groups closed per sweep. The sweep holds the cross-process group lock, and
+ * every group costs at least one daemon round-trip, so an unbounded backlog
+ * would block dispatch proportionally. The remainder drains on later sessions.
+ */
+export const JANITOR_MAX_GROUPS = positiveLimit(process.env.BG_TASKS_JANITOR_MAX_GROUPS, 25);
 
 export type InactiveGroupCleanupResult = {
 	removed: string[];
@@ -63,23 +78,209 @@ export async function cleanupInactiveGroups(
 					result.preserved.push({ group: groupName, activeTasks });
 					continue;
 				}
-				const clean = await runPueue(["clean", "--group", groupName], signal);
-				if (clean.code !== 0) {
-					result.errors.push(`${groupName}: ${cliError(clean, "pueue clean").message}`);
-					continue;
-				}
-				const afterClean = await statusSnapshot(signal, groupName);
-				if (groupTasks(afterClean, groupName).length > 0) {
-					result.errors.push(`${groupName}: finished tasks remained after pueue clean`);
-					continue;
-				}
-				const remove = await runPueue(["group", "remove", groupName], signal);
-				if (remove.code === 0) result.removed.push(groupName);
-				else result.errors.push(`${groupName}: ${cliError(remove, "pueue group remove").message}`);
+				const { error } = await closeSessionGroup(groupName, signal);
+				if (error) result.errors.push(error);
+				else result.removed.push(groupName);
 			} catch (error) {
 				result.errors.push(`${groupName}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
+		return result;
+	}, signal);
+}
+
+/**
+ * Clean a group's finished rows and drop the group itself.
+ *
+ * Shared by the manual `action=cleanup` path and the age-TTL sweep so both
+ * keep the same post-clean verification: `pueue group remove` refuses any
+ * group that still holds rows, and `pueue clean` deliberately skips a finished
+ * row that an unfinished task depends on — so a group can survive its own
+ * clean, and removing it anyway would be the unsafe step. Returns an error
+ * string, or null on success.
+ */
+async function closeSessionGroup(
+	groupName: string,
+	signal?: AbortSignal,
+	shouldAbort?: () => boolean,
+): Promise<{ error: string | null; aborted: boolean }> {
+	// Checked before the destructive call AND between clean and remove. A
+	// session switch mid-batch invalidates the preserve set this group was
+	// selected against, so the cheaper of the two steps is given up rather
+	// than completing the pair under a stale decision.
+	if (shouldAbort?.()) return { error: null, aborted: true };
+	const clean = await runPueue(["clean", "--group", groupName], signal);
+	if (clean.code !== 0) return { error: `${groupName}: ${cliError(clean, "pueue clean").message}`, aborted: false };
+	if (shouldAbort?.()) return { error: null, aborted: true };
+	const afterClean = await statusSnapshot(signal, groupName);
+	if (groupTasks(afterClean, groupName).length > 0) {
+		return { error: `${groupName}: finished tasks remained after pueue clean`, aborted: false };
+	}
+	// One more await boundary between the snapshot and the remove.
+	if (shouldAbort?.()) return { error: null, aborted: true };
+	const remove = await runPueue(["group", "remove", groupName], signal);
+	return {
+		error: remove.code === 0 ? null : `${groupName}: ${cliError(remove, "pueue group remove").message}`,
+		aborted: false,
+	};
+}
+
+/**
+ * Drop a group we already know holds no rows.
+ *
+ * `pueue clean` against an empty group is a no-op and the post-clean
+ * verification always passes, so the single `group remove` is equivalent — and
+ * the daemon still refuses if a task landed in the group meanwhile. This is
+ * the path the steady ~2/day growth takes, so it is the one worth making cheap.
+ */
+async function removeEmptySessionGroup(
+	groupName: string,
+	signal?: AbortSignal,
+	shouldAbort?: () => boolean,
+): Promise<{ error: string | null; aborted: boolean }> {
+	if (shouldAbort?.()) return { error: null, aborted: true };
+	const remove = await runPueue(["group", "remove", groupName], signal);
+	return {
+		error: remove.code === 0 ? null : `${groupName}: ${cliError(remove, "pueue group remove").message}`,
+		aborted: false,
+	};
+}
+
+/** Outcome of closing one candidate group, shared by both close paths. */
+export type CloseGroupResult = { error: string | null; aborted: boolean };
+
+export type ExpiryBatchResult = {
+	removed: string[];
+	deferred: number;
+	aborted: boolean;
+	errors: string[];
+};
+
+/**
+ * The sweep's orchestration, isolated from the daemon so it is testable.
+ *
+ * Owns the three decisions that are not the eligibility predicate: the
+ * per-sweep cap, when to stop because the session changed under us, and how to
+ * collect a partial outcome instead of throwing. `closeGroup` receives the
+ * group's row count so the caller can take the cheap path for empty groups.
+ */
+export async function runExpiryBatch(
+	candidates: ExpiredGroup[],
+	closeGroup: (group: string, rows: number) => Promise<CloseGroupResult>,
+	options: { maxGroups?: number; shouldAbort?: () => boolean } = {},
+): Promise<ExpiryBatchResult> {
+	const result: ExpiryBatchResult = { removed: [], deferred: 0, aborted: false, errors: [] };
+	const limit = options.maxGroups ?? JANITOR_MAX_GROUPS;
+	const batch = limit > 0 ? candidates.slice(0, limit) : candidates;
+	result.deferred = candidates.length - batch.length;
+	for (const candidate of batch) {
+		if (options.shouldAbort?.()) {
+			result.aborted = true;
+			break;
+		}
+		const outcome = await closeGroup(candidate.group, candidate.tasks).catch((error: unknown) => {
+			// A thrown CLI call (cancellation, timeout, spawn failure) must not
+			// abandon the groups already closed. Cancellation means the caller
+			// went away, which is an abort; anything else is a collected failure
+			// so the rest of the batch still drains.
+			const message = error instanceof Error ? error.message : String(error);
+			if (/cancel/i.test(message)) return { error: null, aborted: true } satisfies CloseGroupResult;
+			return { error: `${candidate.group}: ${message}`, aborted: false } satisfies CloseGroupResult;
+		});
+		if (outcome.aborted) {
+			result.aborted = true;
+			break;
+		}
+		if (outcome.error) result.errors.push(outcome.error);
+		else result.removed.push(candidate.group);
+	}
+	return result;
+}
+
+export type GroupExpiryResult = {
+	/** Groups closed by this sweep. */
+	removed: string[];
+	/** Groups left alone because they still hold active tasks. */
+	heldActive: number;
+	/** Eligible groups deferred by the per-sweep cap; next session drains them. */
+	deferred: number;
+	/** True when `shouldAbort` stopped the sweep before it finished. */
+	aborted: boolean;
+	errors: string[];
+};
+
+/**
+ * Close session groups that are provably idle: no rows at all, or no active
+ * task and every row finished longer than the TTL ago.
+ *
+ * Runs under the shared cross-process group lock so a concurrent dispatch
+ * cannot slip a task into a group between the snapshot and `group remove`.
+ * Every refusal is an outcome, not a failure — a session may be sweeping the
+ * same group, or a group may vanish under us.
+ */
+export async function expireStaleGroups(
+	preserveGroups: ReadonlySet<string>,
+	options: {
+		ttlDays?: number;
+		nowMs?: number;
+		maxGroups?: number;
+		/**
+		 * Re-checked before every group, not once at entry: the preserve set is
+		 * computed from the session that started the sweep, and `/new` or
+		 * `/resume` can replace the current session while we are mid-sweep. A
+		 * stale preserve set would no longer include the *new* session's group.
+		 */
+		shouldAbort?: () => boolean;
+		signal?: AbortSignal;
+	} = {},
+): Promise<GroupExpiryResult> {
+	const result: GroupExpiryResult = { removed: [], heldActive: 0, deferred: 0, aborted: false, errors: [] };
+	// Never wake the daemon just to tidy it: readiness is the same gate
+	// stopSessionTasks uses for a fresh session.
+	if (!JANITOR_ENABLED || !getPueueBin() || !wasReadinessSeen()) return result;
+	const ttlMs = (options.ttlDays ?? JANITOR_TTL_DAYS) * DAY_MS;
+	if (!(ttlMs > 0)) return result;
+	const signal = options.signal;
+	return withGroupMutationLock(async () => {
+		const groupsResult = await runPueue(["group", "--json"], signal);
+		if (groupsResult.code !== 0) {
+			result.errors.push(cliError(groupsResult, "pueue group").message);
+			return result;
+		}
+		const groups = Object.keys(parseJson<Record<string, unknown>>(groupsResult, "pueue group"));
+		const state = await allStatusSnapshot(signal);
+		// Fail closed. `tasks` is optional in the parsed shape, and treating a
+		// missing map as "no tasks" would mark EVERY non-preserved session
+		// group empty and close all of them.
+		if (!state.tasks || typeof state.tasks !== "object" || Array.isArray(state.tasks)) {
+			result.errors.push("pueue status returned no valid task map; expiry skipped");
+			return result;
+		}
+		const rows = Object.values(state.tasks);
+		const prefix = `${SESSION_GROUP_PREFIX}${GROUP}-`;
+		const eligible = expiredGroups({
+			groups,
+			tasks: rows,
+			preserve: preserveGroups,
+			prefix,
+			nowMs: options.nowMs ?? Date.now(),
+			ttlMs,
+		});
+		const limit = options.maxGroups ?? JANITOR_MAX_GROUPS;
+		const outcome = await runExpiryBatch(
+			eligible,
+			(group, rows) =>
+				rows === 0
+					? removeEmptySessionGroup(group, signal, options.shouldAbort)
+					: closeSessionGroup(group, signal, options.shouldAbort),
+			{ maxGroups: limit, shouldAbort: options.shouldAbort },
+		);
+		Object.assign(result, outcome);
+		result.heldActive = groups.filter((group) =>
+			group.startsWith(prefix) &&
+			!preserveGroups.has(group) &&
+			rows.some((task) => task.group === group && isActiveTask(task))
+		).length;
 		return result;
 	}, signal);
 }
