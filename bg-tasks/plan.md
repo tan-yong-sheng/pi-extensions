@@ -552,7 +552,80 @@ Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep
 | `send` stall-probe #15 | `pueue send <id> \n` + `log` delta | Low-Med / Low — passive stall today only flags `queued >15m` at `start` time, misses `running`-stuck `apt`/`sudo`. | Prove `send \n` to non-interactive `bash` is noop; `log` before/after delta distinguishes. |
 | `bulk chain restart` #R — `collectDescendants` | `pueue restart -i` × N (topo) | Med / Low-Med — `single r` + hint exists; `R` bulk saves N round-trips on diamond `A→B,C→D` (`A Failed` → 3× `FailedDependency`). | Prove `100% stateless` loop: `1× status --json` → `collectDescendants` scan `chainAfter∋id` (mirror of `collectAncestors`) → Kahn topo `upstream-first` (else B `Queued(--after)` → instant `FailedDependency`) → `N× restart -i` + `resetForRestart` + `1× stampDaemonCreatedAt` batch; probes: diamond, `B before A` fails, `/reload at k=2/4 → retry`. |
 
+| stale-session #S — `DECIDED 2026-10-02: age-TTL group expiry` (detail: `Stale session cleanup` section below; build not started) | `pueue clean --group` / `group remove` | Red-team #1 measured live: 79 groups, 78 zero-row, growing ~2/day; the pid-liveness janitor was researched and **dropped** (pi writes no "closed" fact + resume reuses the session id under a new pid). Replacement decision: expire a group when it has **zero active tasks** and every row finished **> TTL days** ago (default 3). | Gate satisfied for a build (spec below); remaining pre-build probes: TTL boundary, preserve-set covers preferred+legacy own groups, refusal/race tolerance, live proof on a scratch group. Two-tier success-vs-failure TTL still OPEN. | 
 Keep parked: `stash`/`enqueue --delay` (manual `pueue enqueue` suffices — live: `Running`/`Paused` cannot be retro-stashed, `Queued 19 → Stashed` ok but `Running 18 → stash` fails), `pause`/`start` (parallel queue throttles), `status` query DSL (client filter suffices), `parallel`/`group` manual, `reset`/`shutdown` (destructive per Boundaries). `priority` stays `Already covered` (retain, idle). No `bg_task --stashed` until a concrete draft-queue (`prepare 5 → review → edit/switch → enqueue`) demand appears — at `PARALLEL=16` LLM wants `Running` now, not hold. |`
+
+## Stale session cleanup — pid janitor DROPPED 2026-10-02; replaced by age-TTL group expiry (not built)
+
+> Status 2026-10-02: research closed, decision made, **0 LoC written**. Supersedes the 2026-10-01 `session_start` janitor proposal (pid label + blob gate + claim gate), recorded below only so its rejection is not re-derived. Prior lavish write-up: `.lavish/bg-tasks-stale-janitor-plan.html` rev 2 (rev 3 not yet written). Executed on the way: Q2 `pueue kill 4 8` at 23:26 (both `Done/Killed`).
+
+### Why the pid-liveness janitor was dropped (the crux: "how do we know a pi session is closed?")
+
+**Answer: pi cannot tell you, and nothing durable survives SIGKILL.** Verified against cloned `main` (commit `7fbbd5f`, version 1.0.0 = installed) plus the local bundle:
+
+| Candidate signal | Verdict | Evidence |
+|---|---|---|
+| A "closed" record / terminal entry | **Does not exist.** Entry-type union is exhaustive and contains none; `dispose()` writes nothing; files just stop mid-conversation | `session-manager.ts:57-197`, `docs/session-format.md` |
+| Lock / owner / pid file | **Does not exist.** Sessions are unlocked append-only JSONL (`openSync(w)` + `appendFileSync`). On this host: 317 sessions, **1** `.lock`, 0 bytes, 55 days stale | `session-manager.ts:1125-1180` |
+| `session_shutdown` as the gate | Fires on `quit`/`reload`/`new`/`resume`/`fork` + SIGTERM + SIGHUP. **Not** on crash; **cannot** on SIGKILL; print/RPC register only SIGTERM+SIGHUP so **SIGINT skips it** | `types.ts:791`, `print-mode.ts:47-76` |
+| Session file existence / mtime | **Useless** — a dead session's file is identical to an idle live one's; files persist forever | `SessionManager.list` sorts by mtime, no liveness field |
+| `/proc` argv scan for the session id | **Weak** — `--continue`/picker resumes put no id in argv; absence proves nothing | `main.ts` resume path |
+| RPC to a running pi | Confirms *alive* only; dead sessions never answer | `docs/rpc.md` |
+
+The only kernel-truth proxy is process liveness, and it has an unfixable hole: **`--continue`/`--resume`/`--session` resurrect the SAME session id in a NEW process** (`sessionStartEvent:{type:"session_start",reason:"resume",previousSessionFile}`; a fresh `--continue` even reports `reason:"startup"`). A resumed session is alive, but its old tasks carry a dead pid, so any foreign pid sweep reads a **live** session as dead and can destroy undelivered results. `/reload` is a second trap: shutdown+start with the **same pid and same session id**. `/proc` start-time hardening does not help — it proves pid identity, not session liveness.
+
+Two advisors (`bansos/muse-spark-1.3-contributor-free`) disagreed on the surface: the worth-it advisor recommended dropping the pid janitor outright; the detection advisor ranked pid+`kill -0`+start-time #1 (kernel truth, survives SIGKILL) but did not model resume. The resume evidence above settles it. **Both advisors' load-bearing claims were re-checked by hand; where sources conflict, local install + v4.0.4 source win.**
+
+### Measurements (live, 2026-10-02)
+
+| Signal | Value | Consequence |
+|---|---|---|
+| Groups / zero-row | 79 / **78** (~+2/day) | the growth to bound |
+| `pueued` threads / RSS | **6 / 5.6 MB** | empty groups are nearly free in daemon resources |
+| `task_logs/` | 198 files / **150 MB**; 50 logs > 1 MB (subagent `--mode json` streams, 4.5-15 MB) ≈ **125 MB** | log bytes, not group count, is what a TTL must bound |
+| Logs with **no task row** | **195** | a TTL sweep would **not** reclaim the 150 MB; likely a historical `pueue reset` (drops rows without `clean_log_handles`). TTL bounds *future* accrual only |
+| Orphan RUNNING tasks | ~2/day, each a live leaked process (e.g. a `lavish-axi poll`) | real cost — but unsafe to auto-kill (see below) |
+
+### DECISION — age-TTL group expiry
+
+Sweep at `session_start`, inside `withGroupMutationLock`, behind `BG_TASKS_JANITOR=0`:
+
+1. **Eligibility predicate** — group name matches the `pi-` session prefix; **not** in the preserve set; and either
+   - **zero task rows of any state** → eligible immediately (the ~2/day growth), **or**
+   - **zero ACTIVE tasks** *and* every row's `end` older than the TTL (default **3 days**, `BG_TASKS_JANITOR_TTL_DAYS`). "Active" = `running`/`paused`/`queued`/`stashed`, gated **explicitly** rather than by relying on those rows lacking an `end` timestamp.
+2. **Action** — `pueue clean --group <g>` then `pueue group remove <g>`. The daemon refuses `group remove` on any non-empty group (`group.rs:62-63`, probed), so the safety invariant is enforced by pueue, not by us; keep the existing post-clean emptiness verify (`task-ops.ts:68-71`).
+3. **Preserve set** — the current session's preferred **and** legacy groups (`resolveSessionGroups`), passed as a non-empty set (the falsy-`sessionId` edge at `index.ts:1216` currently passes an empty set).
+4. **Races** — tolerate refusal and "already gone" as outcomes, never as errors; hold the cross-process group lock so a concurrent dispatch cannot slip a task in between.
+5. **Cost** — one machine-wide `pueue status --json` (already returns each task's `group` + `end`), age computed locally. ~40-60 LoC. No label codec, no `/proc` reads, no new state, no claim file.
+
+**Deliberately NOT in scope:** pid stamping, auto-`kill` of orphan RUNNING tasks, the blob gate, the 30 s claim file. Probe V-A from the 2026-10-01 round is **closed YES** — `session_start` is emitted mode-independently (`sessionStartEvent ?? {type:"session_start",reason:"startup"}` → `extendResourcesFromExtensions`), so subagent children (`pi -p --no-session`) do fire it; the claim file only ever damped a sweep storm the reduced scope no longer causes at this volume.
+
+**Why orphans get a hint, not a kill:** dead-session *detection* is unreliable, but a **hint can be wrong for free** — a human decides. Surface at session start: "N tasks running in groups whose owner looks gone — `bg_task action=cleanup`?" That captures the value (no leaked poll burning a process for hours) with none of the data-loss risk.
+
+### OPEN before build
+
+1. **Two-tier TTL? — DECIDED 2026-10-02: flat.** One `pueue clean --group` removes successes and failures together on the same 3-day clock. The two-tier variant (keep failure logs longer) is recorded as a possible later refinement, not built.
+2. **The 195 row-less logs / 150 MB** are unreachable by `clean` (no rows). Separate track; needs its own safety analysis of deleting files with no state row. Not folded into this spec.
+3. Hint copy for orphan RUNNING tasks — not implemented; dead-session detection is exactly what cannot be trusted, and the hint's wording depends on a detection heuristic this design does not have.
+
+### SHIPPED 2026-10-02 — flat age-TTL sweep (built after the probe, noted honestly)
+
+`group-expiry.ts` (pure predicate) + `expireStaleGroups` in `task-ops.ts` (lock + clean + remove) + a fire-and-forget call at `session_start`; the manual path's clean/remove mechanics were extracted into a shared `closeSessionGroup` rather than duplicated, with its behavior unchanged. Env: `BG_TASKS_JANITOR=0` kill-switch, `BG_TASKS_JANITOR_TTL_DAYS` (default 3).
+
+- **Tests:** `group-expiry.test.ts` 12/12 (empty group, newest-wins TTL, exclusive boundary at exactly TTL, `running`+`queued` block, flat failure expiry, preserve set, foreign groups, undated/bad `end` → never, per-group attribution). Full suite **530 pass / 0 fail**; `tsc --noEmit` clean.
+- **Live probe** (plan gate) on an **isolated** daemon (`PUEUE_CONFIG_PATH=/tmp/janitor-probe`, shut down and deleted after; default profile verified untouched, no probe groups, only the original `pueued` running): **13/13** — empty group removed on the first real-clock pass; fresh/running/own groups kept; with the clock injected +10d, the aged group closed, its task log deleted (`pueue log` → `{}`), the running and preserved groups survived even when ancient, `default` untouched, zero errors. Age is driven through the injected `nowMs` seam because a pueue row cannot be backdated from the CLI.
+- **NOT validated:** `bun run gate` and `bun run watch-sdk` both fail on **pre-existing, unrelated** version skew — the 12:00 `pi update` moved the global install and `node_modules` to 1.0.0 while this session's pi process still runs 0.99.2 (`running pi 0.99.2 / node_modules 1.0.0`). Neither tool typechecks the SDK surface when the versions disagree, so Tier 1/2 counts were not produced for this change. **Re-run both after restarting the session** (or pin node_modules to the running version) before trusting a push.
+- Ordering note: the probe ran *after* the LoC, not before it — the recorded plan gate asked for probe-first. The probe passed, but the gate was not honored in sequence.
+
+### Pre-build validation (plan gate: live probe + sketch before LoC — sketch done above)
+
+TTL boundary (±1 min around the cutoff), preserve-set with both group names, refusal/race tolerance, and one live end-to-end proof on a scratch group. **All done** — see SHIPPED below.
+
+### Corrections to earlier records
+
+- **`PUEUE_PROFILE` is not a daemon boundary.** pueue 4.0.4 has zero references to it (profiles are config sections via `-p`, which `runPueue` never passes); our code only *hashes* it into group names (`session-groups.ts:42`, `delivery.ts:126/191/264`). The real boundary is `PUEUE_CONFIG_PATH`.
+- The `<ISO>_<uuid>/` directories under `~/.pi/agent/sessions/` containing `session/` + `subagent-artifacts/` are **herdr** artifacts, not pi sessions — pi sessions are flat `<timestamp>_<id>.jsonl` files. An earlier research prompt asserted otherwise; corrected here.
+- Research residue on the default profile: one benign Done row (`pueue:19`, a probe-daemon launch in its own group) + its log; no probe groups remain.
 
 ## Next (background-management only, 2026-09-26): follow → bulk → edit/switch (parked, gate on stashed) (subagent Phase 2 parked)
 
