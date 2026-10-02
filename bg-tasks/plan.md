@@ -9,6 +9,89 @@
 > tests suite 23/23 with 145→147 live, chain-graph.ts 199+6 tests suite 29/29,
 > C1 task-label.ts 113+5 tests + C3 adapter+shim deleted suite 35/35).
 
+## Status index — read this first
+
+This index supersedes the scattered status wording further down: earlier
+sections were written across weeks and use `parked`, `skip→research`, `keep
+parked` and `tier N` interchangeably. Those rows stay where they are as the
+record; **this table is the answer to "what is deferred, what is rejected, and
+what is proposed to build next."** Sections are cited by name, not by line
+number, because this file keeps growing and a line citation rots on the next
+edit.
+
+| Tag | Meaning |
+|---|---|
+| `SHIPPED` | In the tree, verified (live probe or suite) |
+| `PROPOSED NEXT` | Approved and queued for a build, gate stated |
+| `RESEARCHED, NOT BUILT` | A design was approved in amended form; blocked on a named probe, not on effort |
+| `DEFERRED` | Deliberately not now. **Not backlog** — the re-entry gate is named |
+| `REJECTED` | Will not be built. Reason recorded; reopening needs new evidence |
+| `OPEN QUESTION` | Undecided. **No build is proposed** |
+| `OPEN VERIFICATION` | Needs a human's eyes, not code |
+| `OUT OF SCOPE` | Belongs to another track |
+
+### PROPOSED NEXT — background management
+
+**Nothing is queued for a build.** The last shipped item is the age-TTL session
+group sweep (`3e0e165`). No background-management item below has a pending
+decision that would put it in this bucket — the gated ones need a probe or a
+user request first, which is what the next two tables record.
+
+### RESEARCHED, NOT BUILT
+
+| Item | Gate that unblocks it |
+|---|---|
+| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | One concrete `tail` probe proving reload-loss → file recovers. See *Deferred: conditional file trace* |
+
+### DEFERRED — with the re-entry gate (not backlog)
+
+| Item | Re-entry gate |
+|---|---|
+| `pueue follow` action | A human actually asks. The 15-line poll already covers the agent loop (`fail→inspect→restart→verify`). *Pueue feature coverage → Tier 1* |
+| `pueue send` action | Concrete stall-probe evidence: `\n` into a running task produces an output delta. Both original use cases still unproven. *Tier 1*, *Tier 3* |
+| `--stashed` / `enqueue` | A separate lifecycle feature decision. Live constraint: `Running`/`Paused` cannot be retro-stashed, so the `Queued` window is tiny. *Tier 3*, *Research backlog* |
+| `pueue edit` / `pueue switch` | Ship `--stashed`/`enqueue` first, **or** prove a `Queued` backlog >2 at `PARALLEL=16`. *Research backlog* |
+| `pueue env set/unset` | Prove env survives `restart -i` with no log leak. *Research backlog* |
+| `pueue restart` new-id mode + `-s`/`after:` remap | Breaks the `after:pueue:old` dependency graph — needs a remap design. *Tier 1* |
+| `--immediate` | Conflicts with the queue semantics the extension is built around; `background:false` covers instant execution. *Tier 2* |
+| `pause` / `start` | Parallel-slot queue already throttles compute; the alternative is a new state machine. *Tier 2* |
+| Two-tier TTL for failure logs | Declined in favour of flat. Revisit only if failure logs prove to be re-read. *Stale session cleanup* |
+| `status` query DSL, manual `parallel`/`group` | Client filter and manual CLI suffice. *Research backlog* |
+
+### REJECTED
+
+| Item | Why |
+|---|---|
+| Cron / recurring scheduling | Inherently stateful; breaks the stateless single-file invariant. *Explicitly not next*, *Tier 3* |
+| DAG engine, daemon-side output piping, dynamic mid-run enqueue, array-command chains, timeout params, `onFailure`/`onManualStop` | Explicit scope decisions. *Explicitly not next* |
+| Generic `BackgroundManager` abstraction over pueue | No second backend exists; extract `TaskBackend` when one does. *Explicitly not next* |
+| `BG_TASKS_LOG` literal form | Superseded by the amended trace design above. *Deferred: conditional file trace* |
+| Exposing `pueue group` management | Each session already gets its own group. *Tier 3* |
+| `pueue reset` / `shutdown` | Destructive per Boundaries. *Research backlog* |
+
+### OPEN QUESTIONS — no build proposed
+
+| Question | Blocker |
+|---|---|
+| Hint for orphan RUNNING tasks in dead sessions | Needs a dead-session signal that does not exist: pi writes no durable "closed" fact, and resume reuses the session id under a new pid |
+| ~150 MB of log files with no task row | `clean` cannot reach a row that is gone; deleting files with no state row has no cross-check to validate against |
+| Red-team #2 — session-death-before-delivery strands dirty worktrees | Plan records it as a separate, larger track: rescue must be defined per effect-kind first. *Red-team review 2026-09-27* |
+| Extension config surface | Env vars are sufficient for now; revisit if the surface grows |
+
+### OPEN VERIFICATIONS — human eyes, no code
+
+| Item | State |
+|---|---|
+| V2 chain-inputs overlay | OPEN — protocol stated, never driven. *Open live verifications* |
+| Wake-seam turn half | Content path verified; turn-resume path is Pi-core behaviour no extension code can change. *Known issues* |
+| V1 wake-seam | CLOSED 2026-09-27 (notification, not a resumed turn — expected) |
+
+### Other tracks — not background management
+
+Worktree hardening `LAYER 1` / `LAYER 3` deferred with re-entry triggers ·
+agent catalog Phase 2 deferred, ordering decided as subagent Phase 2 before
+worktree · nono allowlist analysis (*Red-team review 2026-09-27*, item 3).
+
 ## Done (all verified live unless noted)
 
 1. **Stateless single-file subagent** (`subagent.ts`)
@@ -476,12 +559,23 @@ payload matters, say so rather than trusting the status view.
 
 ## Explicitly not next
 
-DAG engine, daemon-side output piping, dynamic mid-run enqueue,
+> Tagged to match the Status index: `DEFERRED` has a re-entry gate,
+> `REJECTED` does not, `OUT OF SCOPE` belongs to another track. See the index
+> tables for the gates themselves.
+
+`DEFERRED` DAG engine, daemon-side output piping, dynamic mid-run enqueue,
 array-command chains, timeout params, `onFailure`/`onManualStop` params.
-Cron / recurring scheduling — stateful by nature, breaks the stateless single-file invariant. One-shot `--delay` moved to Next (Approach B); `--stashed`/`enqueue` deferred (separate feature).
-C5 AgentCatalog + C6 SubagentReport: PARKED until delivery lands (r3 Step 4).
-Worktree management: separate `worktree.ts` track, out of scope here.
-Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep `pueue-*` naming. C3 already isolates swap surface to 4 files (`pueue-process`/`session-groups`/`task-state`/`task-ops` + `delivery` `waitFor` injection). No second backend = wrong abstraction; extract `TaskBackend` only when 2nd impl exists. See r3 C3.
+`REJECTED` Cron / recurring scheduling — stateful by nature, breaks the stateless
+single-file invariant. `DEFERRED` (gate: shipped under another name) One-shot
+`--delay` moved to Next (Approach B); `--stashed`/`enqueue` deferred as a
+separate lifecycle feature.
+`OUT OF SCOPE` C5 AgentCatalog + C6 SubagentReport: PARKED until delivery lands
+(r3 Step 4). Worktree management: separate `worktree.ts` track, out of scope here.
+`REJECTED` Generic `BackgroundManager` abstraction over pueue — 2026-09-24: keep
+`pueue-*` naming. C3 already isolates swap surface to 4 files (`pueue-process`/
+`session-groups`/`task-state`/`task-ops` + `delivery` `waitFor` injection). No
+second backend = wrong abstraction; extract `TaskBackend` only when a 2nd impl
+exists. See r3 C3.
 
 ## Pueue feature coverage analysis (v4.0.4 research, 2026-09-26)
 
@@ -552,10 +646,10 @@ Generic `BackgroundManager` abstraction over pueue — REJECTED 2026-09-24: keep
 | `send` stall-probe #15 | `pueue send <id> \n` + `log` delta | Low-Med / Low — passive stall today only flags `queued >15m` at `start` time, misses `running`-stuck `apt`/`sudo`. | Prove `send \n` to non-interactive `bash` is noop; `log` before/after delta distinguishes. |
 | `bulk chain restart` #R — `collectDescendants` | `pueue restart -i` × N (topo) | Med / Low-Med — `single r` + hint exists; `R` bulk saves N round-trips on diamond `A→B,C→D` (`A Failed` → 3× `FailedDependency`). | Prove `100% stateless` loop: `1× status --json` → `collectDescendants` scan `chainAfter∋id` (mirror of `collectAncestors`) → Kahn topo `upstream-first` (else B `Queued(--after)` → instant `FailedDependency`) → `N× restart -i` + `resetForRestart` + `1× stampDaemonCreatedAt` batch; probes: diamond, `B before A` fails, `/reload at k=2/4 → retry`. |
 
-| stale-session #S — `DECIDED 2026-10-02: age-TTL group expiry` (detail: `Stale session cleanup` section below; build not started) | `pueue clean --group` / `group remove` | Red-team #1 measured live: 79 groups, 78 zero-row, growing ~2/day; the pid-liveness janitor was researched and **dropped** (pi writes no "closed" fact + resume reuses the session id under a new pid). Replacement decision: expire a group when it has **zero active tasks** and every row finished **> TTL days** ago (default 3). | Gate satisfied for a build (spec below); remaining pre-build probes: TTL boundary, preserve-set covers preferred+legacy own groups, refusal/race tolerance, live proof on a scratch group. Two-tier success-vs-failure TTL still OPEN. | 
-Keep parked: `stash`/`enqueue --delay` (manual `pueue enqueue` suffices — live: `Running`/`Paused` cannot be retro-stashed, `Queued 19 → Stashed` ok but `Running 18 → stash` fails), `pause`/`start` (parallel queue throttles), `status` query DSL (client filter suffices), `parallel`/`group` manual, `reset`/`shutdown` (destructive per Boundaries). `priority` stays `Already covered` (retain, idle). No `bg_task --stashed` until a concrete draft-queue (`prepare 5 → review → edit/switch → enqueue`) demand appears — at `PARALLEL=16` LLM wants `Running` now, not hold. |`
+| stale-session #S — `SHIPPED 2026-10-02` as age-TTL group expiry (`3e0e165`; detail: `Stale session cleanup` section below) | `pueue clean --group` / `group remove` | Red-team #1 measured live: 79 groups, 78 zero-row, growing ~2/day; the pid-liveness janitor was researched and **dropped** (pi writes no "closed" fact + resume reuses the session id under a new pid). Shipped rule: close a group with **zero active tasks** once every row is **> TTL days** old (default 3). | Probes paid: TTL boundary, preserve-set union, refusal/race tolerance, abort points, and a live end-to-end proof on an isolated daemon. Two-tier success-vs-failure TTL deliberately not built (decided flat). Row-less logs (~150 MB) remain a separate track. | 
+Keep parked (= `DEFERRED` per the Status index — each has its gate in the table above): `stash`/`enqueue --delay` (manual `pueue enqueue` suffices — live: `Running`/`Paused` cannot be retro-stashed, `Queued 19 → Stashed` ok but `Running 18 → stash` fails), `pause`/`start` (parallel queue throttles), `status` query DSL (client filter suffices), `parallel`/`group` manual, `reset`/`shutdown` (destructive per Boundaries). `priority` stays `Already covered` (retain, idle). No `bg_task --stashed` until a concrete draft-queue (`prepare 5 → review → edit/switch → enqueue`) demand appears — at `PARALLEL=16` LLM wants `Running` now, not hold. |`
 
-## Stale session cleanup — pid janitor DROPPED 2026-10-02; replaced by age-TTL group expiry (not built)
+## Stale session cleanup — pid janitor DROPPED 2026-10-02; replaced by age-TTL group expiry (SHIPPED `3e0e165`)
 
 > Status 2026-10-02: research closed, decision made, **0 LoC written**. Supersedes the 2026-10-01 `session_start` janitor proposal (pid label + blob gate + claim gate), recorded below only so its rejection is not re-derived. Prior lavish write-up: `.lavish/bg-tasks-stale-janitor-plan.html` rev 2 (rev 3 not yet written). Executed on the way: Q2 `pueue kill 4 8` at 23:26 (both `Done/Killed`).
 
@@ -602,22 +696,23 @@ Sweep at `session_start`, inside `withGroupMutationLock`, behind `BG_TASKS_JANIT
 
 **Why orphans get a hint, not a kill:** dead-session *detection* is unreliable, but a **hint can be wrong for free** — a human decides. Surface at session start: "N tasks running in groups whose owner looks gone — `bg_task action=cleanup`?" That captures the value (no leaked poll burning a process for hours) with none of the data-loss risk.
 
-### OPEN before build
+### OPEN (evidence-blocked, no build proposed)
 
 1. **Two-tier TTL? — DECIDED 2026-10-02: flat.** One `pueue clean --group` removes successes and failures together on the same 3-day clock. The two-tier variant (keep failure logs longer) is recorded as a possible later refinement, not built.
-2. **The 195 row-less logs / 150 MB** are unreachable by `clean` (no rows). Separate track; needs its own safety analysis of deleting files with no state row. Not folded into this spec.
-3. Hint copy for orphan RUNNING tasks — not implemented; dead-session detection is exactly what cannot be trusted, and the hint's wording depends on a detection heuristic this design does not have.
+2. **OPEN QUESTION — the 195 row-less logs / 150 MB** are unreachable by `clean` (no rows). Separate track; needs its own safety analysis of deleting files with no state row. Not folded into this spec, and not yet a row in the background-management backlog table.
+3. **OPEN QUESTION — hint copy for orphan RUNNING tasks.** Not implemented, and not proposed: dead-session detection is exactly what cannot be trusted, so there is no heuristic for the hint to warn on.
 
 ### SHIPPED 2026-10-02 — flat age-TTL sweep (built after the probe, noted honestly)
 
 `group-expiry.ts` (pure predicate) + `expireStaleGroups` in `task-ops.ts` (lock + clean + remove) + a fire-and-forget call at `session_start`; the manual path's clean/remove mechanics were extracted into a shared `closeSessionGroup` rather than duplicated, with its behavior unchanged. Env: `BG_TASKS_JANITOR=0` kill-switch, `BG_TASKS_JANITOR_TTL_DAYS` (default 3).
 
-- **Tests:** `group-expiry.test.ts` 12/12 (empty group, newest-wins TTL, exclusive boundary at exactly TTL, `running`+`queued` block, flat failure expiry, preserve set, foreign groups, undated/bad `end` → never, per-group attribution). Full suite **530 pass / 0 fail**; `tsc --noEmit` clean.
+- **Tests:** `group-expiry.test.ts` 13/13 (empty group, newest-wins TTL, exclusive boundary at exactly TTL, all four active states block, flat failure expiry, preserve set, foreign groups, undated/bad `end` → never, per-group attribution) + `task-ops.test.ts` 10/10 (cap exactness, `maxGroups: 0` unbounded, abort before/between candidates, close-reported-abort, throwing close collected vs cancellation aborting, row-count pass-through). Full suite **543 pass / 0 fail**; `tsc --noEmit` clean.
+- **Review rounds:** six findings from `ocr review` + CodeRabbit, all fixed — empty dep range in `package.json`, lock held across three CLI calls per group, missing `paused`/`stashed` fixtures, session-change TOCTOU (then refined: guard at each destructive step), preserve-set incompleteness when `resolveSessionGroups` degrades to the preferred name, and a fail-open path where a missing `tasks` map would have closed every group. Probes 2–4 added specifically to cover the abort, cap, preserve-union and fail-closed paths; all run on isolated daemons and cleaned up.
 - **Live probe** (plan gate) on an **isolated** daemon (`PUEUE_CONFIG_PATH=/tmp/janitor-probe`, shut down and deleted after; default profile verified untouched, no probe groups, only the original `pueued` running): **13/13** — empty group removed on the first real-clock pass; fresh/running/own groups kept; with the clock injected +10d, the aged group closed, its task log deleted (`pueue log` → `{}`), the running and preserved groups survived even when ancient, `default` untouched, zero errors. Age is driven through the injected `nowMs` seam because a pueue row cannot be backdated from the CLI.
 - **NOT validated:** `bun run gate` and `bun run watch-sdk` both fail on **pre-existing, unrelated** version skew — the 12:00 `pi update` moved the global install and `node_modules` to 1.0.0 while this session's pi process still runs 0.99.2 (`running pi 0.99.2 / node_modules 1.0.0`). Neither tool typechecks the SDK surface when the versions disagree, so Tier 1/2 counts were not produced for this change. **Re-run both after restarting the session** (or pin node_modules to the running version) before trusting a push.
 - Ordering note: the probe ran *after* the LoC, not before it — the recorded plan gate asked for probe-first. The probe passed, but the gate was not honored in sequence.
 
-### Pre-build validation (plan gate: live probe + sketch before LoC — sketch done above)
+### Validation (paid) — sketch above, probes run after the build
 
 TTL boundary (±1 min around the cutoff), preserve-set with both group names, refusal/race tolerance, and one live end-to-end proof on a scratch group. **All done** — see SHIPPED below.
 
@@ -646,7 +741,7 @@ TTL boundary (±1 min around the cutoff), preserve-set with both group names, re
 
 Verdict: `follow SHIPPED → bulk SHIPPED opt-in → prefix SHIPPED → Chains SHIPPED → row 5 SHIPPED (green re-run + b) → row 6 SHIPPED (pre-start short-circuit) → row 7 SHIPPED (delivery-sender + gateway, reload-safe) → edit/switch(parked)` — `bulk` fires at `Done` without `Queued` backlog; `edit`/`switch` are `Queued`/`Stashed`-only and near-zero ROI at 16 until `add --stashed` lands. No new `cascade-*.json` at `bgTasksTmpDir()` (`Single tmp root, no migration` exception + `0700` + GC + `withGroupMutationLock` debt that `A` avoids). Keep `edit`/`switch` in `Research backlog` parked, promote `#R` to `Next` only after 3 `collectDescendants` probes pass. `priority` stays `Already covered` (retain, idle — see backlog verdict). Agent catalog Phase 2 (`.md via JSON`, `~40 LoC`) is parked for this track — re-enter via subagent track, not here.
 
-#### Row 4 detail — Chains section layout + WASD keymap (recorded 2026-09-26, unbuilt)
+#### Row 4 detail — Chains section layout + WASD keymap (recorded 2026-09-26; SHIPPED 2026-09-26 — kept as the design rationale)
 
 Keep labels, add third section on top. Flattening rejected: `sortTasks`
 (active→failed→recency) interleaves members with burst rows, so labels-off
