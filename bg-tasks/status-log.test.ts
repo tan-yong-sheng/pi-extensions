@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
+	composeListBody,
 	composeStatusTail,
 	countTailLines,
+	listScopeLabel,
 	logLinesArg,
 	logLinesClampNote,
 	logReadShape,
@@ -175,5 +177,47 @@ describe("statusTruncationNote (Q-B: terminal only)", () => {
 		const note = statusTruncationNote({ cap: 500, fetchedLines: 500, terminal: true });
 		expect(note).toContain("showing the last 500 lines");
 		expect(note).not.toContain("Deeper read");
+	});
+});
+
+describe("composeListBody (C2-lite)", () => {
+	const idle = { sends: 0, confirms: 0, flushes: 0, queued: 0 };
+	test("scope labels cover the three scopes", () => {
+		expect(listScopeLabel("session")).toBe("current session");
+		expect(listScopeLabel("directory")).toBe("current directory");
+		expect(listScopeLabel("all")).toBe("all bg-tasks tasks");
+	});
+	test("empty task list renders the honest empty-state", () => {
+		expect(
+			composeListBody({ scope: "session", rowLines: [], delivery: idle, receipts: [], dupeSummary: "" }),
+		).toBe("No background tasks in the current session.");
+	});
+	test("assembles rows + ack + receipts", () => {
+		const out = composeListBody({
+			scope: "all",
+			rowLines: ["pueue:1 done", "pueue:2 running"],
+			delivery: { sends: 4, confirms: 3, flushes: 2, queued: 1 },
+			receipts: [
+				{ taskId: "pueue:1", state: "confirmed", hash: "abc" },
+				{ taskId: "pueue:2", state: "dropped", reason: "no send path bound" },
+			],
+			dupeSummary: "multi-run: pueue:2",
+		});
+		expect(out).toContain("Background tasks (2, all bg-tasks tasks):");
+		expect(out).toContain("pending-ack: 1 queued notify(ies) unacked (sent=4 confirmed=3 flushes=2)");
+		expect(out).toContain("receipts: pueue:1=confirmed#abc, pueue:2=dropped(no send path bound)");
+		expect(out).toContain("multi-run: pueue:2");
+	});
+	test("stays silent when there is nothing to report", () => {
+		const out = composeListBody({
+			scope: "directory",
+			rowLines: ["pueue:3 queued"],
+			delivery: idle,
+			receipts: [],
+			dupeSummary: "resend-suspect: pueue:9",
+		});
+		// A dupe summary with no receipts is caller error; the composer
+		// must not invent a receipts line for it.
+		expect(out).toBe("Background tasks (1, current directory):\npueue:3 queued");
 	});
 });

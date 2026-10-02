@@ -93,6 +93,7 @@ import {
 import { bgTasksTmpDir } from "./task-state.ts";
 import { firstLineSummary } from "./overlay-layout.ts";
 import {
+	composeListBody,
 	composeStatusTail,
 	countTailLines,
 	logLinesArg,
@@ -1262,28 +1263,24 @@ async function handleAction({
 		? scopedTasks(state, listScope, sessionId, undefined, workingDirectory)
 		: scopedTasks(state, "session", sessionId);
 	if (action === "list") {
-		const scopeLabel = listScope === "session" ? "current session" : listScope === "directory" ? "current directory" : "all bg-tasks tasks";
 		if (tasks.length === 0) {
 			await refreshFooter();
-			return resultText(`No background tasks in the ${scopeLabel}.`, { tasks: [], scope: listScope });
+			return resultText(composeListBody({ scope: listScope, rowLines: [], delivery: bgTasksDeliveryStats(), receipts: [], dupeSummary: "" }), { tasks: [], scope: listScope });
 		}
 		const normalized = tasks.map((task) => normalizeTask(task, sessionId));
 		await refreshFooter();
-		const lines = normalized.map(listRowLine);
-		// Pending-ack visibility (deterministic-delivery fix): how many
-		// queued notifies are still unacked. If this stays >0 across
-		// settles, the flush path (not delivery) is stuck — observable
-		// without guessing.
+		// C2-lite: text assembly lives in status-log.ts (composeListBody)
+		// where a test pins it; the tool body only fetches pre-shaped
+		// inputs (delivery stats, sender receipts).
 		const stats = bgTasksDeliveryStats();
-		const ackLine = stats.queued > 0 ? `\npending-ack: ${stats.queued} queued notify(ies) unacked (sent=${stats.sends} confirmed=${stats.confirms} flushes=${stats.flushes})` : "";
-		// Receipt trace (plan row 7): per-id last state so "where did my
-		// reply go" is a lookup, not a five-file hunt. Session-scoped.
-		const recent = sender.recent(sessionId);
-		const dupe = sender.dupeSummary(sessionId);
-		const receiptLine = recent.length > 0
-			? `\nreceipts: ${recent.map((r) => `${r.taskId}=${r.state}${r.hash ? `#${r.hash}` : ""}${r.reason ? `(${r.reason})` : ""}`).join(", ")}${dupe ? `\n${dupe}` : ""}`
-			: "";
-		return resultText(`Background tasks (${tasks.length}, ${scopeLabel}):\n${lines.join("\n")}${ackLine}${receiptLine}`, { tasks: normalized, scope: listScope, delivery: stats });
+		const body = composeListBody({
+			scope: listScope,
+			rowLines: normalized.map(listRowLine),
+			delivery: stats,
+			receipts: sender.recent(sessionId),
+			dupeSummary: sender.dupeSummary(sessionId),
+		});
+		return resultText(body, { tasks: normalized, scope: listScope, delivery: stats });
 	}
 
 	const numericId = taskId(idText);
