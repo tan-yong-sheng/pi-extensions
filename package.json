@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "description": "Personal Pi extensions. Not a distributable pi-package (see plan.md, Q9).",
-  "//": "The five host packages below are SUPPLIED BY PI to extensions at runtime — see Pi docs/packages.md. They are declared as peerDependencies with a '*' range and must never appear in dependencies: a physical copy can bypass Pi's extension module mapping and create duplicate registries.",
+  "//": "The five host packages below are SUPPLIED BY PI to extensions at runtime \u2014 see Pi docs/packages.md. They are declared as peerDependencies with a '*' range and must never appear in dependencies: a physical copy can bypass Pi's extension module mapping and create duplicate registries.",
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",
     "@earendil-works/pi-ai": "*",
@@ -30,9 +30,11 @@
     "gate:baseline": "bun run lib/sdk-gate.ts --update-baseline",
     "gate:sdk": "bun run lib/sdk-gate.ts --tier sdk",
     "watch-sdk": "bun run lib/sdk-watch.ts",
-    "//validate": "The pre-push chain. watch-sdk was manual until this commit — plan.md recorded that gap as unanswered. A plain run is read-only (only --accept writes) and exits 1 on contract drift, so after `pi update` the first push fails until the drift is reviewed and --accept is run deliberately.",
+    "//validate": "The pre-push chain. watch-sdk was manual until this commit \u2014 plan.md recorded that gap as unanswered. A plain run is read-only (only --accept writes) and exits 1 on contract drift, so after `pi update` the first push fails until the drift is reviewed and --accept is run deliberately.",
     "validate": "bun run typecheck && bun run gate && bun run watch-sdk && bun test",
     "//test": "One runner for the whole tree. secret-guard/ was ported off vitest onto bun:test, so its suite executes here instead of sitting unrunnable behind a missing dependency.",
-    "test": "bun test"
+    "test": "bun test",
+    "sync-sdk": "bun run lib/sdk-sync.ts",
+    "//sync-sdk": "After pi update: installs the running Pi SDK version into node_modules (manifest untouched) so gate/watch-sdk typecheck the right SDK. Never touches the contract snapshot."
   }
 }
