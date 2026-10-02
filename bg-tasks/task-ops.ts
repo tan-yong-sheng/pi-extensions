@@ -157,7 +157,20 @@ export type ExpiryBatchResult = {
 };
 
 /**
- * The sweep's orchestration, isolated from the daemon so it is testable.
+ * Distinguish "the caller went away" from "this group failed".
+ *
+ * Message matching alone is not enough: a platform `AbortError` (fetch, DOM
+ * signals) is usually named `AbortError` and reads "This operation was
+ * aborted" — which never says "cancelled". The caller's own signal is the
+ * strongest signal of all, since it is the reason the throw happened.
+ */
+function isAbort(error: unknown, signal?: AbortSignal): boolean {
+	if (signal?.aborted) return true;
+	if (!(error instanceof Error)) return false;
+	return error.name === "AbortError" || /abort|cancel/i.test(error.message);
+}
+
+/** The sweep's orchestration, isolated from the daemon so it is testable.
  *
  * Owns the three decisions that are not the eligibility predicate: the
  * per-sweep cap, when to stop because the session changed under us, and how to
@@ -167,7 +180,7 @@ export type ExpiryBatchResult = {
 export async function runExpiryBatch(
 	candidates: ExpiredGroup[],
 	closeGroup: (group: string, rows: number) => Promise<CloseGroupResult>,
-	options: { maxGroups?: number; shouldAbort?: () => boolean } = {},
+	options: { maxGroups?: number; shouldAbort?: () => boolean; signal?: AbortSignal } = {},
 ): Promise<ExpiryBatchResult> {
 	const result: ExpiryBatchResult = { removed: [], deferred: 0, aborted: false, errors: [] };
 	const limit = options.maxGroups ?? JANITOR_MAX_GROUPS;
@@ -180,11 +193,11 @@ export async function runExpiryBatch(
 		}
 		const outcome = await closeGroup(candidate.group, candidate.tasks).catch((error: unknown) => {
 			// A thrown CLI call (cancellation, timeout, spawn failure) must not
-			// abandon the groups already closed. Cancellation means the caller
+			// abandon the groups already closed. A cancellation means the caller
 			// went away, which is an abort; anything else is a collected failure
 			// so the rest of the batch still drains.
+			if (isAbort(error, options.signal)) return { error: null, aborted: true } satisfies CloseGroupResult;
 			const message = error instanceof Error ? error.message : String(error);
-			if (/cancel/i.test(message)) return { error: null, aborted: true } satisfies CloseGroupResult;
 			return { error: `${candidate.group}: ${message}`, aborted: false } satisfies CloseGroupResult;
 		});
 		if (outcome.aborted) {
@@ -273,7 +286,7 @@ export async function expireStaleGroups(
 				rows === 0
 					? removeEmptySessionGroup(group, signal, options.shouldAbort)
 					: closeSessionGroup(group, signal, options.shouldAbort),
-			{ maxGroups: limit, shouldAbort: options.shouldAbort },
+			{ maxGroups: limit, shouldAbort: options.shouldAbort, signal },
 		);
 		Object.assign(result, outcome);
 		result.heldActive = groups.filter((group) =>
