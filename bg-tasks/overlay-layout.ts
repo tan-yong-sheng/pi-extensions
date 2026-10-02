@@ -64,7 +64,12 @@ export function firstLineSummary(value: string, maxChars: number): string {
 	const dropped = Math.max(0, lines.length - 1);
 	const suffix = dropped > 0 ? ` (+${dropped} lines)` : "";
 	const first = lines[0] ?? "";
-	const budget = Math.max(1, maxChars - suffix.length);
+	// A budget narrower than the suffix cannot show both. Emitting the suffix
+	// anyway overflows the budget by the whole suffix — which is what tears a
+	// list row — so keep the ellipsis, which still signals that content was
+	// cut, and drop the count.
+	if (suffix.length >= maxChars) return "…";
+	const budget = maxChars - suffix.length;
 	if (first.length <= budget) return first + suffix;
 	const cut = first.slice(0, budget - 1);
 	// Never split an astral pair — same guard class as cutSafely in lib/.
@@ -81,7 +86,7 @@ export function fitField(
 	metrics: OverlayTextMetrics,
 	maxRows: number = DETAIL_FIELD_MAX_ROWS,
 ): string[] {
-	if (availableWidth <= 0) return [];
+	if (availableWidth <= 0 || maxRows <= 0) return [];
 	const prefix = ` ${label}`;
 	// Row = prefix + one space + value, so the value gets what is left. Getting
 	// this wrong is what made the original hand-rolled version overflow.

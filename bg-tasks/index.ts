@@ -1310,12 +1310,16 @@ async function handleAction(
 	const cap = logLinesArg(logLines, LOG_LINES);
 	const logResult = await runPueue(["log", "--json", "--lines", String(cap), String(numericId)], signal);
 	let output = "";
+	let decodeFailed = false;
 	if (logResult.code === 0 && logResult.stdout.trim()) {
 		try {
 			const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
 			output = logs[String(numericId)]?.output || "";
 		} catch {
-			output = "";
+			// Non-empty output that will not parse is not an empty log. The CLI
+			// read is capped, so a big log can arrive truncated — saying "no
+			// output yet" there would be a confident wrong answer, not a gap.
+			decodeFailed = true;
 		}
 	}
 	output = modelText(output);
@@ -1332,7 +1336,7 @@ async function handleAction(
 	});
 	const clampNote = logLinesClampNote(logLines, cap);
 	return resultText(
-		`Task ${displayId(numericId)}: ${stateHere}${normalized.age ? `, age ${normalized.age}` : ""}${normalized.exitCode === undefined ? "" : `, exit ${normalized.exitCode}`}\ncommand: ${normalized.command}\n${composeStatusTail(cap, output)}${note ? `\n${note}` : ""}${clampNote ? `\n${clampNote}` : ""}`,
+		`Task ${displayId(numericId)}: ${stateHere}${normalized.age ? `, age ${normalized.age}` : ""}${normalized.exitCode === undefined ? "" : `, exit ${normalized.exitCode}`}\ncommand: ${normalized.command}\n${composeStatusTail(cap, output, decodeFailed ? "log output could not be decoded — the read may have exceeded the 8 MB cap; retry with a smaller logLines" : undefined)}${note ? `\n${note}` : ""}${clampNote ? `\n${clampNote}` : ""}`,
 		{ task: normalized, output, logLines: cap },
 	);
 }
@@ -1558,7 +1562,7 @@ export default function (pi: ExtensionAPI) {
 					// pads the component to fill it, so any width above the cap centers an
 					// empty region while the box sits flush left. OverlayOptions has no
 					// maxWidth, so the cap can only be expressed here — as a fixed width.
-					{ overlay: true, overlayOptions: { anchor: "center", width: 120, maxHeight: "80%", margin: 1, visible: (termWidth) => termWidth >= 60 } },
+					{ overlay: true, overlayOptions: { anchor: "center", width: 120, maxHeight: "80%", margin: 1, visible: (termWidth) => termWidth >= 120 } },
 				);
 			} catch (error) {
 				ctx.ui.notify(`bg-tasks: could not open overlay: ${error instanceof Error ? error.message : String(error)}`, "warning");

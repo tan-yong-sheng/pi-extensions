@@ -67,9 +67,12 @@ export function countTailLines(output: string): number {
 }
 
 /** The `--- tail (N lines) ---` block. N is the cap actually requested —
- * identical to the old hard-coded template when the default is in effect. */
-export function composeStatusTail(cap: number, output: string): string {
-	return `--- tail (${cap} lines) ---\n${output || "(no output yet)"}`;
+ * identical to the old hard-coded template when the default is in effect.
+ * `decodeNote` replaces the empty placeholder when the fetch returned
+ * something that would not parse, so a truncated read is never reported as an
+ * empty log. */
+export function composeStatusTail(cap: number, output: string, decodeNote?: string): string {
+	return `--- tail (${cap} lines) ---\n${output || decodeNote || "(no output yet)"}`;
 }
 
 /** Q-B decision: the truncation note fires on TERMINAL tasks only — a

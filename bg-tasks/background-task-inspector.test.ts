@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { DETAIL_FIELD_MAX_ROWS, firstLineSummary, fitBody, fitChainRow, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
@@ -278,6 +279,11 @@ const INSPECTOR_WIDTH_FLOOR = 50;
 const INSPECTOR_WIDTH_CAP = 120;
 const SWEEP_MIN_TERM_WIDTH = 60;
 const SWEEP_MAX_TERM_WIDTH = 300;
+/** The overlay panel is a fixed 120 columns, so it is gated at that width:
+ * below it nothing is drawn at all, rather than drawn wider than the
+ * terminal. Pinned here so tightening or loosening `visible` in index.ts
+ * fails this test instead of passing silently. */
+const OVERLAY_MIN_VISIBLE_TERM_WIDTH = 120;
 // Height only feeds the row math, which is not under test here.
 const OVERLAY_HEIGHT = 20;
 const TERM_HEIGHT = 50;
@@ -292,18 +298,49 @@ type ParsedOverlayOptions = Record<string, unknown> & { visible: (termWidth: num
 // pi-tui is host-provided and its package entry does not export TuiBase, so
 // load the real dist module instead. Resolve through the package the repo
 // compiles against first; fall back to the host install path.
-let tuiBasePromise: Promise<any> | undefined;
-function tuiBase(): Promise<any> {
+/** The slice of pi-tui this test drives. Only the three members it calls are
+ * typed; the module is host-provided and untyped at the boundary, so the cast
+ * happens once, here, instead of via `any` at every use. */
+type TuiBaseSurface = {
+	prototype: {
+		resolveAnchorRow: (...args: unknown[]) => unknown;
+		resolveAnchorCol: (...args: unknown[]) => unknown;
+		resolveOverlayLayout: (...args: unknown[]) => unknown;
+	};
+};
+
+let tuiBasePromise: Promise<TuiBaseSurface> | undefined;
+function tuiBase(): Promise<TuiBaseSurface> {
 	tuiBasePromise ??= (async () => {
 		try {
 			const entry = import.meta.resolve("@earendil-works/pi-tui");
 			const mod = await import(new URL("./tui.js", entry).href);
-			if (typeof mod.TuiBase === "function") return mod.TuiBase;
+			if (typeof mod.TuiBase === "function") return mod.TuiBase as TuiBaseSurface;
 		} catch {
-			// Fall through to the host install path below.
+			// Fall through to resolving from the host pi on PATH below.
 		}
-		const hostDist = "/home/linuxbrew/.linuxbrew/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-tui/dist/tui.js";
-		return (await import(hostDist)).TuiBase;
+		// Portable fallback: derive the install root from whatever `pi` this
+		// machine runs, instead of hardcoding one developer's prefix.
+		for (const dir of (process.env.PATH ?? "").split(":")) {
+			if (!dir) continue;
+			try {
+				realpathSync(join(dir, "pi"));
+			} catch {
+				continue;
+			}
+			for (const candidate of [
+				join(dir, "..", "lib", "node_modules", "@earendil-works", "pi-tui", "dist", "tui.js"),
+				join(dir, "..", "node_modules", "@earendil-works", "pi-tui", "dist", "tui.js"),
+			]) {
+				try {
+					const mod = await import(candidate);
+					if (typeof mod.TuiBase === "function") return mod.TuiBase as TuiBaseSurface;
+				} catch {
+					// Try the next layout.
+				}
+			}
+		}
+		throw new Error("cannot resolve @earendil-works/pi-tui from PATH or node_modules");
 	})();
 	return tuiBasePromise;
 }
@@ -389,7 +426,16 @@ function tasksOverlayOptions(): ParsedOverlayOptions {
 		anchor: requireLiteralField(body, "anchor").replace(/^"|"$/g, "") || "center",
 		width: literalSize(requireLiteralField(body, "width")),
 		margin: parseMargin(requireLiteralField(body, "margin")),
-		visible: new Function(`"use strict"; return (${requireLiteralField(body, "visible")});`)() as (termWidth: number) => boolean,
+		visible: (() => {
+			// Parse the threshold out of the source instead of evaluating it:
+			// the Function constructor is prohibited by the test security rules,
+			// and it would execute whatever expression the file happens to hold.
+			const raw = requireLiteralField(body, "visible");
+			const match = /termWidth\s*>=\s*(\d+)/.exec(raw);
+			if (!match) throw new Error(`cannot parse the visibility threshold from: ${raw}`);
+			const threshold = Number(match[1]);
+			return (termWidth: number) => termWidth >= threshold;
+		})(),
 	};
 	// Optional fields pi-tui honours if they are ever added back. Parsed rather
 	// than ignored so a reintroduced `minWidth`/`offsetX` is exercised here.
@@ -438,8 +484,13 @@ describe("tasks overlay width invariant", () => {
 	test("reserved region equals the inspector's own cap and stays centered", async () => {
 		const options = tasksOverlayOptions();
 		const widths = sweptWidths(options);
-		// The sweep must not silently no-op if `visible` ever tightens.
-		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - SWEEP_MIN_TERM_WIDTH + 1);
+		// Pin BOTH sides of the visibility gate: below the panel width nothing
+		// may be swept, above it every width must be swept and hold the
+		// invariant. A `visible` that tightens into a no-op, or loosens past
+		// the panel width, fails here instead of passing quietly.
+		expect(widths[0]).toBe(OVERLAY_MIN_VISIBLE_TERM_WIDTH);
+		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - OVERLAY_MIN_VISIBLE_TERM_WIDTH + 1);
+		expect(widths.every((termWidth) => termWidth >= OVERLAY_MIN_VISIBLE_TERM_WIDTH)).toBe(true);
 
 		const widthViolations: string[] = [];
 		const centerViolations: string[] = [];
@@ -530,6 +581,21 @@ describe("overlay fit policies", () => {
 		expect(fitTaskSummary(multi, undefined, 80, metrics)).not.toContain("\n");
 		// And at a width where truncation engages.
 		expect(fitChainRow(multi, "  └─✓ #19 ", 8, metrics)).not.toContain("\n");
+	});
+
+	test("firstLineSummary never exceeds its budget, even when the suffix does not fit", () => {
+		// Measured: the old forced minimum returned 12 chars for a 2-char
+		// budget, which is exactly what tears a list row.
+		const summary = firstLineSummary("alpha\nbeta\ngamma", 2);
+		expect([...summary].length).toBeLessThanOrEqual(2);
+		expect(summary).toBe("…");
+	});
+
+	test("fitField with a non-positive row cap returns no rows instead of throwing", () => {
+		// pi's real visibleWidth reads `.length`, so `rows[-1]` on an empty
+		// slice threw a TypeError during the overlay render.
+		expect(fitField("Waits on", "a\nb", 40, metrics, 0)).toEqual([]);
+		expect(fitField("Waits on", "a\nb", 40, metrics, -1)).toEqual([]);
 	});
 
 	test("fitField wraps every line and hangs continuations under the value column", () => {
