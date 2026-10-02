@@ -92,6 +92,17 @@ describe("countTailLines", () => {
 });
 
 describe("composeStatusTail", () => {
+	test("decodeNote replaces the empty placeholder", () => {
+		// A truncated read is not an empty log; saying "no output yet" would be
+		// a confident wrong answer about a task that produced megabytes.
+		const tail = composeStatusTail(200, "", "log output could not be decoded");
+		expect(tail).toContain("log output could not be decoded");
+		expect(tail).not.toContain("(no output yet)");
+	});
+
+	test("an empty log still reads as empty when nothing failed", () => {
+		expect(composeStatusTail(15, "")).toContain("(no output yet)");
+	});
 	test("header names the cap actually requested", () => {
 		expect(composeStatusTail(15, "x\n")).toBe("--- tail (15 lines) ---\nx\n");
 		expect(composeStatusTail(200, "x\n")).toBe("--- tail (200 lines) ---\nx\n");

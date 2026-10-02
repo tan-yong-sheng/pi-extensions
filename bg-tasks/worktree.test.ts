@@ -494,7 +494,11 @@ describe("runGit hardening (layer 2: hooks)", () => {
 			const hookDir = join(root, ".git", "fixture-hooks");
 			mkdirSync(hookDir, { recursive: true });
 			const hook = join(hookDir, "post-checkout");
-			writeFileSync(hook, `#!/bin/sh\ntouch ${marker}\nexit 1\n`);
+			// Quote the marker: a temp dir with spaces or shell metacharacters
+			// would otherwise break the hook for fixture reasons instead of
+			// exercising the behaviour under test.
+			const quotedMarker = `'${marker.replace(/'/g, `'\\''`)}'`;
+			writeFileSync(hook, `#!/bin/sh\ntouch ${quotedMarker}\nexit 1\n`);
 			chmodSync(hook, 0o755);
 			execFileSync("git", ["-C", root, "config", "core.hooksPath", hookDir]);
 			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });

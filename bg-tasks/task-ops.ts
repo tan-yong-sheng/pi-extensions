@@ -248,16 +248,21 @@ export async function expireStaleGroups(
 	} = {},
 ): Promise<GroupExpiryResult> {
 	const result: GroupExpiryResult = { removed: [], heldActive: 0, deferred: 0, aborted: false, errors: [] };
-	// Never wake the daemon just to tidy it: readiness is the same gate
-	// stopSessionTasks uses for a fresh session.
-	if (!JANITOR_ENABLED || !getPueueBin() || !wasReadinessSeen()) return result;
+	// Availability, not process-local readiness: a janitor that waited for this
+	// session's first dispatch would never run in the case it exists for — a
+	// fresh session that has not dispatched yet, next to groups a previous
+	// session left behind. The probe is `runPueue`, not `ensureReady`, so it
+	// never boots a daemon just to tidy it.
+	if (!JANITOR_ENABLED || !getPueueBin()) return result;
 	const ttlMs = (options.ttlDays ?? JANITOR_TTL_DAYS) * DAY_MS;
 	if (!(ttlMs > 0)) return result;
 	const signal = options.signal;
 	return withGroupMutationLock(async () => {
 		const groupsResult = await runPueue(["group", "--json"], signal);
 		if (groupsResult.code !== 0) {
-			result.errors.push(cliError(groupsResult, "pueue group").message);
+			// No reachable daemon means no groups exist to close, so this is the
+			// expected fresh-machine case, not a failure worth recording. The
+			// manual cleanup path still surfaces its own errors.
 			return result;
 		}
 		const groups = Object.keys(parseJson<Record<string, unknown>>(groupsResult, "pueue group"));
