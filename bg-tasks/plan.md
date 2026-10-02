@@ -651,7 +651,9 @@ Keep parked (= `DEFERRED` per the Status index — each has its gate in the tabl
 
 ## Stale session cleanup — pid janitor DROPPED 2026-10-02; replaced by age-TTL group expiry (SHIPPED `3e0e165`)
 
-> Status 2026-10-02: research closed, decision made, **0 LoC written**. Supersedes the 2026-10-01 `session_start` janitor proposal (pid label + blob gate + claim gate), recorded below only so its rejection is not re-derived. Prior lavish write-up: `.lavish/bg-tasks-stale-janitor-plan.html` rev 2 (rev 3 not yet written). Executed on the way: Q2 `pueue kill 4 8` at 23:26 (both `Done/Killed`).
+> Status 2026-10-02: research closed and the decision shipped as `3e0e165`. This section
+> records why the pid-liveness janitor was dropped and what replaced it, plus the
+> evidence bar it was built against.
 
 ### Why the pid-liveness janitor was dropped (the crux: "how do we know a pi session is closed?")
 
