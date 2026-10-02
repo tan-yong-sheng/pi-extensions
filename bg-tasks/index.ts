@@ -97,6 +97,7 @@ import {
 	countTailLines,
 	logLinesArg,
 	logLinesClampNote,
+	logReadShape,
 	parseLogLines,
 	statusTruncationNote,
 	DEEP_READ_LINES,
@@ -1311,14 +1312,14 @@ async function handleAction(
 	const logResult = await runPueue(["log", "--json", "--lines", String(cap), String(numericId)], signal);
 	let output = "";
 	let decodeFailed = false;
-	if (logResult.code === 0 && logResult.stdout.trim()) {
+	const shape = logReadShape(logResult);
+	if (shape === "undecodable") {
+		decodeFailed = true;
+	} else if (shape === "decode-attempt") {
 		try {
 			const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
 			output = logs[String(numericId)]?.output || "";
 		} catch {
-			// Non-empty output that will not parse is not an empty log. The CLI
-			// read is capped, so a big log can arrive truncated — saying "no
-			// output yet" there would be a confident wrong answer, not a gap.
 			decodeFailed = true;
 		}
 	}
@@ -1329,7 +1330,6 @@ async function handleAction(
 	// Q-B: note on terminal tasks only, gated on the tail filling the cap
 	// (the only truncation signal pueue exposes).
 	const note = statusTruncationNote({
-		requested: logLines,
 		cap,
 		fetchedLines: countTailLines(output),
 		terminal: taskState(task).state === "done",

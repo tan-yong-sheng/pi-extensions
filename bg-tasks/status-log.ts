@@ -22,7 +22,7 @@ export const DEEP_READ_LINES = 200;
  * its own help warns that huge logs "can use all of your machine's RAM". An
  * uncapped integer lets a caller hand the daemon an unbounded job, so the
  * ceiling is applied where the request becomes a `--lines` value. */
-export const MAX_LOG_LINES = 1000;
+export const MAX_LOG_LINES = 1000; // Bounds LINE COUNT only. A single very long line can still produce a large response; the 8 MB `runPueue` cap applies to the client side, after pueued has built it, so it does not bound daemon allocation.
 
 export type LogLinesRequest = "all" | number | undefined;
 
@@ -66,6 +66,24 @@ export function countTailLines(output: string): number {
 	return lines.length;
 }
 
+/**
+ * Which of the three shapes a `pueue log --json` read came back in.
+ *
+ * Split out because the destructive case is easy to get wrong and impossible
+ * to see from the call site: `runPueue` terminates the child once stdout
+ * reaches its 8 MB cap, so a large log arrives as a PARTIAL body under a
+ * non-zero exit. A shape test of `code === 0 && stdout` skips parsing there
+ * and reports an empty log — telling the caller a task that produced megabytes
+ * produced nothing.
+ */
+export type LogReadShape = "empty" | "decode-attempt" | "undecodable";
+
+export function logReadShape(read: { code: number | null; stdout: string }): LogReadShape {
+	if (!read.stdout.trim()) return "empty";
+	if (read.code !== 0) return "undecodable";
+	return "decode-attempt";
+}
+
 /** The `--- tail (N lines) ---` block. N is the cap actually requested —
  * identical to the old hard-coded template when the default is in effect.
  * `decodeNote` replaces the empty placeholder when the fetch returned
@@ -85,7 +103,6 @@ export function composeStatusTail(cap: number, output: string, decodeNote?: stri
  * (cost: one wasted call) over per-call bookkeeping.
  */
 export function statusTruncationNote(input: {
-	requested: LogLinesRequest;
 	cap: number;
 	fetchedLines: number;
 	terminal: boolean;
