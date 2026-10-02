@@ -61,9 +61,15 @@ export function firstLineSummary(value: string, maxChars: number): string {
 	if (maxChars <= 0) return "";
 	const lines = value.split("\n");
 	if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+	// Leading blanks are not content: the summary shows the first NON-EMPTY
+	// line (chain-inputs summarises raw task output, which often starts with
+	// blank lines), while the dropped count covers ALL omitted source lines
+	// so the cut is never silent. `droppedIdx` is the index of the shown line.
+	let droppedIdx = 0;
+	while (droppedIdx < lines.length && lines[droppedIdx]!.trim() === "") droppedIdx++;
 	const dropped = Math.max(0, lines.length - 1);
 	const suffix = dropped > 0 ? ` (+${dropped} lines)` : "";
-	const first = lines[0] ?? "";
+	const first = lines[droppedIdx] ?? "";
 	// A budget narrower than the suffix cannot show both. Emitting the suffix
 	// anyway overflows the budget by the whole suffix — which is what tears a
 	// list row — so keep the ellipsis, which still signals that content was

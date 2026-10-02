@@ -287,6 +287,10 @@ payload matters, say so rather than trusting the status view.
 
 ## Next (chain context inheritance + orphan-adoption — DONE; agent catalog Phase 2 is the current build target)
 
+> SUPERSEDED by the Status index above (added 2026-10-02): the index declares
+> agent catalog Phase 2 **deferred**, which overrules the "current build
+> target" wording below. The section stays as the historical record.
+
 > Status 2026-09-26: MVP chain items §1, §2, §4 all SHIPPED and LIVE-VERIFIED. §3 (Lavish HTML refresh) is optional and not yet done. §5 (chain inputs overlay) code is shipped; human-eye verification pending (V2 in Open verifications). §6 (--delay passthrough) SHIPPED 2026-09-26, Approach B — `task-label.ts`/`delivery.ts:PendingEntry.delay`/`index.ts`/`subagent.ts` + tests, live `Stashed{enqueue_at}`. `--priority` SHIPPED 2026-09-26 (both dispatch paths via `task-label.ts`). Current build target: agent catalog Phase 2 below.
 
 1. **Hold chain context inheritance — PATCHED, needs `/reload` + chain test**

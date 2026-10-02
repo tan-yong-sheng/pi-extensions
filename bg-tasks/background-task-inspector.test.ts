@@ -682,6 +682,17 @@ describe("firstLineSummary (one-row char budgets)", () => {
 		expect(firstLineSummary("echo hi\n", 50)).toBe("echo hi");
 	});
 
+	test("leading blank lines show the first non-empty line, all omissions counted", () => {
+		// Task output often starts with blanks: the summary must not hide
+		// the first real line behind a bare " (+N lines)" marker, while
+		// the count still covers every omitted source line.
+		expect(firstLineSummary("\nOK", 80)).toBe("OK (+1 lines)");
+		expect(firstLineSummary("\n\nOK", 80)).toBe("OK (+2 lines)");
+		const out = firstLineSummary("\nOK", 80);
+		expect(out).toContain("OK");
+		expect(out).not.toContain("\n");
+	});
+
 	test("short single-line text passes through unchanged", () => {
 		expect(firstLineSummary("echo hi", 50)).toBe("echo hi");
 		expect(firstLineSummary("", 50)).toBe("");

@@ -71,8 +71,13 @@ export function countTailLines(output: string): number {
 	return lines.length;
 }
 
-/**
- * Which of the three shapes a `pueue log --json` read came back in.
+/** Which of the three shapes a `pueue log --json` read came back in.
+ *
+ * Exit code is checked FIRST: a nonzero (or null / signal) exit means the
+ * read failed even when stdout is blank — daemon-unreachable lands as
+ * `code: 1, stdout: ""`, and reporting that as `empty` would render
+ * "(no output yet)" over a connection failure. Only a clean exit with
+ * blank stdout is genuinely empty.
  *
  * Split out because the destructive case is easy to get wrong and impossible
  * to see from the call site: `runPueue` terminates the child once stdout
@@ -84,8 +89,8 @@ export function countTailLines(output: string): number {
 export type LogReadShape = "empty" | "decode-attempt" | "undecodable";
 
 export function logReadShape(read: { code: number | null; stdout: string }): LogReadShape {
-	if (!read.stdout.trim()) return "empty";
 	if (read.code !== 0) return "undecodable";
+	if (!read.stdout.trim()) return "empty";
 	return "decode-attempt";
 }
 

@@ -108,10 +108,18 @@ describe("logReadShape", () => {
 		expect(logReadShape({ code: 0, stdout: '{"1":{"output":"hello"}}' })).toBe("decode-attempt");
 	});
 
-	test("nothing to decode stays empty, whatever the exit", () => {
+	test("nothing to decode stays empty on a clean exit", () => {
 		expect(logReadShape({ code: 0, stdout: "" })).toBe("empty");
 		expect(logReadShape({ code: 0, stdout: "   \n " })).toBe("empty");
-		expect(logReadShape({ code: 1, stdout: "" })).toBe("empty");
+	});
+
+	test("a failed read with blank stdout is undecodable, not empty", () => {
+		// Daemon-unreachable lands as code 1 + empty stdout (verified
+		// against a real pueue 4.0.4 daemon). Reporting that as `empty`
+		// renders "(no output yet)" over a connection failure — the same
+		// lie family as the capped-read fix. Exit is checked first.
+		expect(logReadShape({ code: 1, stdout: "" })).toBe("undecodable");
+		expect(logReadShape({ code: null, stdout: "" })).toBe("undecodable");
 	});
 });
 
