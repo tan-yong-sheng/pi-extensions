@@ -1,9 +1,9 @@
 {
   "format": 2,
-  "sdkVersion": "0.99.1",
-  "capturedAt": "2026-09-30T14:31:15.415Z",
+  "sdkVersion": "1.0.0",
+  "capturedAt": "2026-10-03T12:46:11.547Z",
   "packages": {
-    "@earendil-works/pi-coding-agent": "0.99.1",
+    "@earendil-works/pi-coding-agent": "1.0.0",
     "@earendil-works/pi-tui": "0.99.1",
     "@earendil-works/pi-ai": "0.99.1",
     "@earendil-works/pi-agent-core": "0.99.1",
@@ -18,7 +18,6 @@
       "BashToolCallEvent": "{ toolName: \"bash\"; input: { timeout?: number | undefined; command: string; }; type: \"tool_call\"; toolCallId: string; parentToolCallId?: string | undefined }  // types.d.ts",
       "ExecResult": "{ stdout: string; stderr: string; code: number; killed: boolean }  // exec.d.ts",
       "ExtensionContext": "{ ui: ExtensionUIContext; mode: ExtensionMode; hasUI: boolean; cwd: string; sessionManager: ReadonlySessionManager; modelRegistry: ModelRegistry; model: Model<any> | undefined; scopedModels: readonly ScopedModel[]; thinkingLevel?: ThinkingLevel | undefined; isIdle: () => boolean; isProjectTrusted: () => boolean; signal: AbortSignal | undefined; abort: () => void; hasPendingMessages: () => boolean; shutdown: () => void; getContextUsage: () => ContextUsage | undefined; compact: (options?: CompactOptions | undefined) => void; getSystemPrompt: () => string }  // types.d.ts",
-      "AgentToolResult": "{ content: (TextContent | ImageContent)[]; details: T; structuredContent?: JsonValue | undefined; usage?: Usage | undefined; isError?: boolean | undefined; terminate?: boolean | undefined }  // types.d.ts",
       "CONFIG_DIR_NAME": "string  // config.d.ts",
       "getAgentDir": "(): string  // config.d.ts",
       "getMarkdownTheme": "(): MarkdownTheme  // theme.d.ts",
@@ -33,10 +32,10 @@
       "truncateToWidth": "(text: string, maxWidth: number, ellipsis?: string | undefined, pad?: boolean | undefined): string  // utils.d.ts",
       "visibleWidth": "(str: string): number  // utils.d.ts",
       "wrapTextWithAnsi": "(text: string, width: number): string[]  // utils.d.ts",
-      "Text": "{ text: any; paddingX: any; paddingY: any; customBgFn?: any; cachedText?: any; cachedWidth?: any; cachedLines?: any; setText: (text: string) => void; setCustomBgFn: (customBgFn?: ((text: string) => string) | undefined) => void; invalidate: () => void; render: (width: number) => string[] }  // text.d.ts",
       "Container": "{ children: Component[]; mouseLayout?: any; addChild: (component: Component) => void; removeChild: (component: Component) => void; clear: () => void; invalidate: () => void; handleMouse: (event: TuiMouseEvent) => TuiMouseDispatchResult | undefined; render: (width: number) => string[] }  // tui.d.ts",
       "Markdown": "{ text: any; paddingX: any; paddingY: any; defaultTextStyle?: any; theme: any; options: any; defaultStylePrefix?: any; cachedText?: any; cachedWidth?: any; cachedLines?: any; cachedTokens?: any; setText: (text: string) => void; invalidate: () => void; render: (width: number) => string[]; applyDefaultStyle: any; getDefaultStylePrefix: any; getStylePrefix: any; getDefaultInlineStyleContext: any; renderToken: any; renderInlineTokens: any; getOrderedListMarker: any; getUnorderedListMarker: any; renderList: any; getLongestWordWidth: any; wrapCellText: any; renderTable: any }  // markdown.d.ts",
-      "Spacer": "{ lines: any; setLines: (lines: number) => void; invalidate: () => void; render: (_width: number) => string[] }  // spacer.d.ts"
+      "Spacer": "{ lines: any; setLines: (lines: number) => void; invalidate: () => void; render: (_width: number) => string[] }  // spacer.d.ts",
+      "Text": "{ text: any; paddingX: any; paddingY: any; customBgFn?: any; cachedText?: any; cachedWidth?: any; cachedLines?: any; setText: (text: string) => void; setCustomBgFn: (customBgFn?: ((text: string) => string) | undefined) => void; invalidate: () => void; render: (width: number) => string[] }  // text.d.ts"
     },
     "@earendil-works/pi-ai/compat": {
       "Message": "{ role: \"system\"; content: string | TextContent[]; sections?: Record<string, string | null> | undefined; toolsAdded?: Tool<TSchema>[] | undefined; toolsRemoved?: ToolReference[] | undefined; timestamp ... | { role: \"user\"; content: string | (TextContent | ImageContent)[]; timestamp: number } | { role: \"assistant\"; content: (TextContent | ThinkingContent | ToolCall)[]; api: Api; provider: string; model: string; responseModel?: string | undefined; responseId?: string | undefined; providerThin ... | { role: \"toolResult\"; toolCallId: string; toolName: string; content: (TextContent | ImageContent)[]; details?: JsonValue | undefined; usage?: Usage | undefined; nestedCalls?: NestedToolCalls | undefin ...  // types.d.ts",
