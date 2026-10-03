@@ -1,0 +1,239 @@
+import { describe, expect, it } from "bun:test";
+import { findCommitSites, protectedCheckoutThenCommit, splitSegments, splitTokens } from "../git-repo-guard.ts";
+
+describe("splitSegments", () => {
+  it("splits on &&, ;, |, and newlines", () => {
+    expect(splitSegments("cd /x && git commit -m hi\ngit status")).toEqual([
+      "cd /x",
+      "git commit -m hi",
+      "git status",
+    ]);
+    expect(splitSegments("true || git commit -m hi; echo done")).toEqual([
+      "true",
+      "git commit -m hi",
+      "echo done",
+    ]);
+  });
+
+  it("splits subshell and brace-group contents into segments", () => {
+    expect(splitSegments("(git commit -m hi)")).toContain("git commit -m hi");
+    expect(splitSegments("{ git commit -m hi; }")).toContain("git commit -m hi");
+  });
+
+  it("marks subshell boundaries so scanners can scope state", () => {
+    expect(splitSegments("(cd /x && git commit)")).toContain("(");
+    expect(splitSegments("{ git commit; }")).not.toContain("{");
+  });
+
+  it("does not split inside quotes (but still sees inner commands)", () => {
+    expect(splitSegments('git commit -m "a && b"')).toHaveLength(1);
+    expect(splitSegments('echo "$(git commit -m hi)"')).toHaveLength(1);
+  });
+
+  it("splits command substitution boundaries", () => {
+    // $(...) inner text becomes its own segment; the outer fragment is inert.
+    expect(splitSegments("echo $(git commit -m hi)")).toContain("git commit -m hi");
+  });
+});
+
+describe("splitTokens", () => {
+  it("respects quotes and backslash escapes", () => {
+    expect(splitTokens(`git commit -m "hello world"`)).toEqual(["git", "commit", "-m", "hello world"]);
+    expect(splitTokens("git commit -m hello\\ world")).toEqual(["git", "commit", "-m", "hello world"]);
+  });
+});
+
+describe("findCommitSites", () => {
+  const cwd = "/sess";
+
+  it("detects the bare form", () => {
+    expect(findCommitSites("git commit -m hi", cwd)).toHaveLength(1);
+  });
+
+  it("detects git global options between git and commit", () => {
+    for (const cmd of [
+      "git -C /x commit -m hi",
+      "git -c user.name=x commit -m hi",
+      "git --git-dir=/x/.git commit -m hi",
+      "git --git-dir /x/.git --work-tree /x commit -m hi",
+    ]) {
+      expect(findCommitSites(cmd, cwd)).toHaveLength(1);
+    }
+  });
+
+  it("detects absolute-path, wrapper, env-assignment, and shell-keyword prefixes", () => {
+    for (const cmd of [
+      "/usr/bin/git commit -m hi",
+      "sudo git commit -m hi",
+      "sudo -u alice git commit -m hi",
+      "sudo -p myprompt git commit -m hi",
+      "env git commit -m hi",
+      "env -i FOO=1 git commit -m hi",
+      "VAR=1 git commit -m hi",
+      "command git commit -m hi",
+      "nice -n 5 git commit -m hi",
+      "if true; then git commit -m hi; fi",
+      "cd /tmp && git commit -m hi",
+      "cd -P /tmp && git commit -m hi",
+      "(git commit -m hi)",
+      "{ git commit -m hi; }",
+      "echo hi\ngit commit -m hi",
+      "bash -c 'git commit -m hi'",
+      "bash -lc \"git commit -m hi\"",
+      "eval git commit -m hi",
+    ]) {
+      expect(findCommitSites(cmd, cwd)).toHaveLength(1);
+    }
+  });
+
+  it("does not let sudo -n swallow the git call (nice -n takes a value)", () => {
+    // Shared value-flag sets mis-skip here: `sudo -n git commit` must
+    // still resolve to git, while `nice -n 5 git commit` must skip `5`.
+    expect(findCommitSites("sudo -n git commit -m hi", cwd)).toHaveLength(1);
+  });
+
+  it("detects commits behind plain and slot wrappers, incl. nesting", () => {
+    for (const cmd of [
+      "setsid git commit -m hi",
+      "doas git commit -m hi",
+      "doas -u alice git commit -m hi",
+      "stdbuf -o0 git commit -m hi",
+      "ionice -c2 git commit -m hi",
+      "flock /tmp/l git commit -m hi",
+      "flock -w 5 /tmp/l git commit -m hi",
+      "flock /tmp/l -- git commit -m hi",
+      "flock /tmp/l -c 'git commit -m hi'",
+      "taskset 0 git commit -m hi",
+      "taskset -c 0 git commit -m hi",
+      "sudo flock /tmp/l git commit -m hi",
+      "eval flock /tmp/l git commit -m hi",
+      "flock /tmp/l bash -c 'git commit -m hi'",
+    ]) {
+      expect(findCommitSites(cmd, cwd)).toHaveLength(1);
+    }
+  });
+
+  it("ignores the taskset set/query-pid form (runs no command)", () => {
+    expect(findCommitSites("taskset -p 1234", cwd)).toHaveLength(0);
+    expect(findCommitSites("taskset -p", cwd)).toHaveLength(0);
+  });
+
+  it("preserves empty quoted args (cd \"\" fails, cwd unchanged)", () => {
+    // `splitTokens` used to drop `""`, misreading `cd ""` as bare `cd`
+    // (→ $HOME). Real `cd ""` fails, so the session cwd must be kept.
+    expect(splitTokens('cd ""')).toEqual(["cd", ""]);
+    expect(splitTokens("cd ''")).toEqual(["cd", ""]);
+    const [s] = findCommitSites('cd "" && git commit -m hi', cwd);
+    expect(s.cwd).toBe(cwd);
+  });
+
+  it("expands ~/ in GIT_DIR (argv lookup has no shell to do it)", () => {
+    const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
+    const [d] = findCommitSites("GIT_DIR=~/other/.git git commit -m hi", cwd);
+    expect(d.unresolvedTarget).toBeUndefined();
+    expect(d.globals).toEqual([`--git-dir=${home}/other/.git`]);
+  });
+
+  it("detects commits inside $(...) and backticks, unquoted and double-quoted", () => {
+    for (const cmd of [
+      "echo $(git commit -m hi)",
+      'echo "$(git commit -m hi)"',
+      "echo `git commit -m hi`",
+    ]) {
+      expect(findCommitSites(cmd, cwd)).toHaveLength(1);
+    }
+  });
+
+  it("ignores single-quoted (non-expanding) command substitution", () => {
+    expect(findCommitSites("echo '$(git commit -m hi)'", cwd)).toHaveLength(0);
+  });
+
+  it("ignores arithmetic and parameter expansion", () => {
+    expect(findCommitSites("echo $((1 + 2))", cwd)).toHaveLength(0);
+    expect(findCommitSites("echo ${HOME}", cwd)).toHaveLength(0);
+  });
+
+  it("honors GIT_DIR/GIT_WORK_TREE redirection", () => {
+    const [d] = findCommitSites("GIT_DIR=/other/.git git commit -m hi", cwd);
+    expect(d.globals).toEqual(["--git-dir=/other/.git"]);
+    const [w] = findCommitSites("GIT_WORK_TREE=/other git commit -m hi", cwd);
+    expect(w.globals).toEqual(["--work-tree=/other"]);
+  });
+
+  it("flags unresolvable env targets fail-closed", () => {
+    const [s] = findCommitSites("GIT_DIR=$DIR git commit -m hi", cwd);
+    expect(s.unresolvedTarget).toBe("GIT_DIR=$DIR");
+  });
+
+  it("tracks cd/pushd and preserves globals for the lookup", () => {
+    const [rel] = findCommitSites("cd sub && git commit -m hi", "/sess");
+    expect(rel.cwd).toBe("/sess/sub");
+    const [g] = findCommitSites("git -C /other commit -m hi", cwd);
+    expect(g.globals).toEqual(["-C", "/other"]);
+  });
+
+  it("does not leak a subshell cd into the parent", () => {
+    const sites = findCommitSites("(cd /elsewhere && git commit -m a) && git commit -m b", cwd);
+    expect(sites.map((s) => s.cwd)).toEqual(["/elsewhere", cwd]);
+  });
+
+  it("does not leak a checkout inside a subshell into the parent", () => {
+    expect(
+      protectedCheckoutThenCommit("(git checkout main) && git commit -m hi"),
+    ).toBeNull();
+  });
+
+  it("ignores dry runs and non-commit invocations", () => {
+    for (const cmd of ["git commit --dry-run -m hi", "git status", "git commit-tree HEAD", "echo hi"]) {
+      expect(findCommitSites(cmd, cwd)).toHaveLength(0);
+    }
+  });
+
+  it("treats --dry-run in option values and comments as a real commit", () => {
+    for (const cmd of ['git commit -m "--dry-run"', "git commit -mfoo", "git commit -am msg", "git commit -m hi # --dry-run"]) {
+      expect(findCommitSites(cmd, cwd)).toHaveLength(1);
+    }
+  });
+
+  it("keeps flag/form comments while ignoring real dry runs", () => {
+    // `#` inside a value is literal; a bare trailing `--dry-run` still exempts.
+    expect(findCommitSites('git commit -m "a#b"', cwd)).toHaveLength(1);
+    expect(findCommitSites("git commit -m hi --dry-run", cwd)).toHaveLength(0);
+  });
+
+  it("does not match commit text inside other words", () => {
+    expect(findCommitSites("echo git committed", cwd)).toHaveLength(0);
+  });
+});
+
+describe("protectedCheckoutThenCommit", () => {
+  it("flags checkout-then-commit of a protected branch", () => {
+    expect(protectedCheckoutThenCommit("git checkout main && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git checkout refs/heads/main && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git checkout -b release && git commit -m hi")).toBe("release");
+    expect(protectedCheckoutThenCommit("git checkout -bmain && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git checkout --orphan=main && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git switch --create=main && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git switch master && git commit -m hi")).toBe("master");
+    expect(protectedCheckoutThenCommit("git checkout - && git commit -m hi")).toBe("previous branch (-)");
+  });
+
+  it("skips unknown short clusters in checkout (not branch names)", () => {
+    // `-qm` is two boolean flags, not a branch called "qm".
+    expect(protectedCheckoutThenCommit("git checkout -qm main && git commit -m hi")).toBe("main");
+    // `-c` here is user.name config for checkout, not a branch-create flag.
+    expect(protectedCheckoutThenCommit("git -c user.name=x checkout main && git commit -m hi")).toBe("main");
+  });
+
+  it("ignores remote-tracking refs (detached), not local protected branches", () => {
+    expect(protectedCheckoutThenCommit("git checkout origin/main && git commit -m hi")).toBeNull();
+    expect(protectedCheckoutThenCommit("git checkout refs/remotes/origin/main && git commit -m hi")).toBeNull();
+  });
+
+  it("ignores feature-branch checkouts, path checkouts, and uncommitted switches", () => {
+    expect(protectedCheckoutThenCommit("git checkout feature/x && git commit -m hi")).toBeNull();
+    expect(protectedCheckoutThenCommit("git checkout -- main")).toBeNull();
+    expect(protectedCheckoutThenCommit("git checkout main")).toBeNull();
+    expect(protectedCheckoutThenCommit("git commit -m hi")).toBeNull();
+  });
+});
