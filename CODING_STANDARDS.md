@@ -1,0 +1,92 @@
+# Extensions Coding Standards
+
+Shared rules for how code in `extensions/` is written. When this file and
+upstream config disagree, the config wins — then update this file.
+
+## 1. Layout
+
+- One small plugin is one file here. Shared helpers go in `lib/` once a
+  second extension needs them; single-consumer helpers stay local. A
+  subdirectory (with `index.ts`) only for inseparable multi-file code with
+  its own tests, assets, or metadata.
+- Every entry point is listed in `.fallowrc.json` `entry`, or `fallow fix`
+  would delete it. Managed paths stay covered by `ignorePatterns` alongside
+  `MANAGED_BY_THIRD_PARTY` in `lib/managed.ts` (same change; convention
+  only, nothing enforces it).
+- Feature zones may import `lib/`; `lib/` imports nothing from them.
+
+## 2. Mechanism
+
+- A tool surface over an external service with no behavior of its own is an
+  MCP server; hooks, guards, notifications, TUI, and host state are an
+  extension (a guard is always an extension — MCP has no pre-call hook);
+  what `bash` does in a few lines is neither.
+- A facade over backends earns its place only with a second concrete
+  implementation, and its interface is the intersection of what every
+  reachable backend supports. Partially-supported operations get their own
+  tool; backends register lazily so none spawns before first use.
+
+## 3. External binaries
+
+- Resolve through the `resolveExecutable` helper in `lib/` (env override,
+  then known dirs, then `PATH`). No hardcoded install paths, and an
+  env-var override per binary.
+- Check at `session_start` with one `warning` notification; start the real
+  process lazily. A missing binary gets actionable install guidance plus a
+  declared degrade mode (fail-open vs fail-closed), recorded in
+  `DEPENDENCIES.md` in the same change and pruned on removal.
+
+## 4. SDK seam (jiti never typechecks)
+
+A type error is erased at load and arrives in a live session as `undefined`.
+
+- Host packages stay in `peerDependencies` **and** `devDependencies` as
+  `"*"`, never `dependencies` and never a caret. The list lives in
+  `HOST_PACKAGES` (`lib/managed.ts`) — nowhere else.
+- Bar: Tier 1 (SDK surface) is 0; Tier 2 ratchets per file down only.
+  `watch-sdk` is read-only unless `--accept`. After `pi update`, realign
+  with `sync-sdk`, re-run the gate, then accept drift deliberately. A gate
+  never trusted until seen go red.
+- `tsconfig.json` extends the generated config and declares no `exclude`
+  (a child `exclude` replaces the parent's). `MANAGED_BY_THIRD_PARTY`
+  (`lib/managed.ts`) is the only managed-path registry — never hand-edit a
+  listed file; report its errors upstream instead of fixing them.
+- Traps: `pi.exec` takes `(command, args[], options)` with `cwd` in
+  options; the result field is `code`. Shelling out to the host `pi` goes
+  through the sdk-version helper (a `node_modules/.bin` shim shadows the
+  host). Type-only imports need `getAliasedSymbol` first or the type reads
+  `any`. `paths` is typecheck-only, never runtime.
+
+## 5. Depth
+
+- Core logic stays free of SDK types: plain data plus narrow injected seams
+  (gateway, backend, runner). Widen a seam only with a second concrete
+  adapter. Reject pass-through layers; no shared SDK module. Reuse the bash
+  seam in `lib/` instead of re-deriving narrow + `exec` per guard.
+- Spawning, protocol, cancellation, output bounds, and cleanup are explicit
+  in the owning plugin. Prefer minimal code; reject what does not pull its
+  weight.
+
+## 6. Token and output budget
+
+- Prefer hook-only, then command, then one minimal tool — every schema is
+  sent every turn. Defer discovery and spawn until first use.
+- Bound every model-visible surface through the output-limit helpers in
+  `lib/` (`boundedText`, `positiveLimit`); never a raw unbounded string.
+  They are overflow insurance, not caching — never claim a cache benefit.
+- Script and user-visible output is plain text: no ANSI, no control bytes,
+  plain ASCII.
+
+## 7. Validation and tests
+
+- Focused checks by default (format, typecheck, reload, smoke); the full
+  chain gates the push, and the escape hatch is for the cause, not the
+  symptom — fix, don't skip.
+- A test fails without its production change. No tautologies, no
+  unjustified re-recorded snapshots; cover the introduced edge cases
+  (empty, missing, error, boundary). Never weaken an assertion to pass.
+- Reviewer notes: docs must match code (commands, paths, env vars, keys —
+  actionable mismatches only); `.opencodereview/rule.json` matches the
+  first glob in order and reads `rule.json` alone. Refer to helpers by role
+  or symbol, never by path — paths name conventions and stable addresses
+  only.
