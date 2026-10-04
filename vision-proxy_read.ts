@@ -25,7 +25,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readd
 import { join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 
-// __VP_VERSION__:0.1.3
+// __VP_VERSION__:0.1.4-rc.2
 
 var IMAGE_EXT = ["jpg","jpeg","png","gif","webp","bmp","tiff","tif","ico","avif"];
 
@@ -45,7 +45,7 @@ var MAX_MAX_OUTPUT_TOKENS = 1000000;
 
 var MAX_BUFFER_BYTES = 10485760;
 
-var DEFAULT_VP_BIN = "/home/tys203831/orca/workspaces/feat-review-feedback/dist/cli.js";
+var DEFAULT_VP_BIN = "vp";
 
 var HOST_ENV = [{"name":"VP_HOOK_TIMEOUT_MS","fallback":30000,"min":1000,"max":600000},{"name":"VP_MAX_OUTPUT_TOKENS","fallback":2000,"min":1,"max":1000000}];
 
@@ -135,6 +135,28 @@ function buildAnalyzeArgs(images, maxTokens, extras) {
     // older wrappers that still pass --question/--context on the command
     // line; new callers (this repo's adapters) prefer the stdin payload.
     return { command: prefix.command, args: args, stdin: stdin };
+}
+
+function describeAnalyzeFailure(kind, detail) {
+    switch (kind) {
+        case "not-started":
+            return "vp analyze could not be started";
+        case "spawn-failed":
+            return "vision-proxy could not be started";
+        case "missing-cli":
+            return "the vision-proxy CLI was not found";
+        case "failed":
+            return "vp analyze failed";
+        case "failed-or-timed-out":
+            return "vp analyze failed or timed out";
+        case "exit-status":
+            // biome-ignore lint/style/useTemplate: concatenation keeps the shipped source free of backticks and interpolation sequences.
+            return "vp analyze exited with status " + (detail == null ? "?" : String(detail));
+        case "timed-out":
+            return "vp analyze timed out";
+        case "aborted":
+            return "vp analyze was aborted";
+    }
 }
 
 function isUnflaggedAnalyzeCommand(command) {
@@ -764,13 +786,18 @@ function sessionBranchContext(ctx: unknown): string {
   } catch { return ""; }
 }
 
-/** Run vp analyze (async) and return the fenced description, or null on failure.
+/** Run vp analyze (async) and return the fenced description with its failure cause.
  * The optional extras (question, context) travel on stdin, never argv, so the
  * description is grounded in the recent conversation without exposing it in
- * the process listing. */
-async function runAnalyze(images: string[], extras, signal?: unknown): Promise<string | null> {
+ * the process listing.
+ * The failure cause is returned per call (never module state) so overlapping
+ * tool_result handlers cannot clear or overwrite each other's cause. It never
+ * carries paths or child stderr: diagnostics stay on stderr for the logs,
+ * and the model gets only enough to name the failure. */
+async function runAnalyze(images: string[], extras, signal?: unknown): Promise<{ description: string | null; failure: string }> {
   return new Promise((resolve) => {
-    if (!images || images.length === 0) return resolve(null);
+    let failure = "";
+    if (!images || images.length === 0) return resolve({ description: null, failure: failure });
     var timeoutMs = currentTimeoutMs();
     var maxTokens = resolveMaxOutputTokens(process.env.VP_MAX_OUTPUT_TOKENS);
     var invocation = buildAnalyzeArgs(images, maxTokens, extras);
@@ -782,11 +809,11 @@ async function runAnalyze(images: string[], extras, signal?: unknown): Promise<s
     var vp = resolveVpBin();
     let settled = false;
     let timer: unknown = null;
-    const finish = (val: string | null) => {
+    const finish = (description: string | null) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer as NodeJS.Timeout);
-      resolve(val);
+      resolve({ description: description, failure: failure });
     };
     let child;
     try {
@@ -804,21 +831,33 @@ async function runAnalyze(images: string[], extras, signal?: unknown): Promise<s
       try { child.stdin.end(); } catch { /* error handler settles */ }
     } catch (err) {
       const msg = err && (err as Error).message ? (err as Error).message : String(err);
+      failure = describeAnalyzeFailure("spawn-failed");
       process.stderr.write("[vision-proxy] failed to spawn vp: " + msg + "\n");
-      return resolve(null);
+      finish(null);
+      return;
     }
     let stdout = "";
     child.stdout.on("data", (d) => { stdout += String(d); });
     child.stderr.on("data", (d) => { process.stderr.write(String(d)); });
     child.on("error", (err) => {
       const e = err as NodeJS.ErrnoException;
-      if (e && e.code === "ENOENT") process.stderr.write("[vision-proxy] vp binary not found: " + vp + "\n");
-      else process.stderr.write("[vision-proxy] vp analyze failed: " + (e && e.message ? e.message : String(err)) + "\n");
+      if (e && e.code === "ENOENT") {
+        failure = describeAnalyzeFailure("missing-cli");
+        process.stderr.write("[vision-proxy] vp binary not found: " + vp + "\n");
+      } else {
+        failure = describeAnalyzeFailure("failed");
+        process.stderr.write("[vision-proxy] vp analyze failed: " + (e && e.message ? e.message : String(err)) + "\n");
+      }
       finish(null);
     });
     child.on("close", (code) => {
       const out = stdout.trim();
       if (code !== 0 || !out) {
+        // First cause wins: a spawn failure already reported ENOENT (close then
+        // reports a meaningless -2), and the model should see the specific one.
+        if (!failure) {
+          failure = describeAnalyzeFailure("exit-status", code);
+        }
         process.stderr.write("[vision-proxy] vp analyze exited with status " + (code == null ? "?" : String(code)) + "\n");
         finish(null);
       } else {
@@ -827,6 +866,7 @@ async function runAnalyze(images: string[], extras, signal?: unknown): Promise<s
     });
     timer = setTimeout(() => {
       try { if (child) child.kill("SIGKILL"); } catch { /* ignore */ }
+      failure = describeAnalyzeFailure("timed-out");
       process.stderr.write("[vision-proxy] vp analyze timed out\n");
       finish(null);
     }, timeoutMs);
@@ -834,6 +874,7 @@ async function runAnalyze(images: string[], extras, signal?: unknown): Promise<s
       const onAbort = () => {
         // Settle immediately so the context handler does not hang until the hard
         // timeout waiting on a child that swallows SIGTERM and never emits "close".
+        failure = describeAnalyzeFailure("aborted");
         finish(null);
         try { if (child) child.kill("SIGTERM"); } catch { /* ignore */ }
         // Force-stop a child that handles SIGTERM and never exits.
@@ -961,7 +1002,7 @@ export default function setup(pi: ExtensionAPI): void {
   // --- tool_call: append a context-file reference to model-invoked analyze ---
   // Fires before the tool executes; event.input is mutable, so appending
   // --context-file here rewrites the model's own bash command in place and
-  // it executes with the reference (no deny, no substitute). Fail open:
+  // it executes with the reference (no deny, no substitute). Fail-open:
   // every failure returns undefined with input unmutated so the original
   // command runs unchanged.
   pi.on("tool_call", async (event, ctx) => {
@@ -994,12 +1035,21 @@ export default function setup(pi: ExtensionAPI): void {
     const filePath = resolveImagePath(argPath, process.cwd());
     if (!filePath || !existsSync(filePath)) return undefined;
     var context = sessionBranchContext(ctx);
-    const description = await runAnalyze(
+    const { description, failure } = await runAnalyze(
       [filePath],
       context ? { context } : undefined,
       ctx && (ctx as any).signal ? (ctx as any).signal : undefined,
     );
-    if (!description) return undefined; // fail-open
+    if (!description) {
+      // Fail closed: returning undefined would hand Pi the raw image, which for
+      // a text-only model is an unanswered read and for any model bypasses the
+      // analyzer fence. Naming the cause lets the agent report the real problem
+      // instead of answering from an image it never saw.
+      const cause = failure || "vp analyze produced no description";
+      return { content: [{ type: "text",
+        text: "vision-proxy could not analyze this image (" + cause + ").\n" +
+          "The image could not be read: report the vision-proxy failure to the user instead of answering from it." }] };
+    }
     return { content: [{ type: "text", text: withImageInstruction(description, undefined) }] };
   });
 }
