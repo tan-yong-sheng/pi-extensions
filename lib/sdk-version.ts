@@ -115,7 +115,7 @@ export function reportSdkMismatch(m: SdkMatch, tool: string): void {
   } else if (m.reason === "mismatch" && m.running) {
     console.log("  Update the local SDK to match the running Pi:");
     console.log(
-      `    cd ~/.pi/agent/extensions && npm install --save-dev @earendil-works/pi-coding-agent@${m.running}`,
+      `    cd ~/.pi/agent/extensions && bun run sync-sdk`,
     );
     console.log("  Then verify with `bun run gate`.");
   } else {
