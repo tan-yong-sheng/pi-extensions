@@ -505,6 +505,64 @@ describe("durable-outbox", () => {
 	});
 });
 
+describe("session-scoped-flush", () => {
+	test("new session id purges foreign rows; same-id reload keeps delivering", () => {
+		// 2026-10-05 leak: pueue:59/63 (old session) delivered into the
+		// new session via the unfiltered flush. The settled queue + outbox
+		// are keyed by GROUP, not session — scope the flush by session.
+		const OTHER = "other-session";
+		const store = memoryPendingStore([blob(50)]);
+		const outbox = memorySettledOutbox();
+		const d = new Delivery({ store, outbox });
+		d.enqueueFollowUp(shellTask(50, "Done", "success"), SID);
+		expect(d.flushable().map((e) => e.numericId)).toEqual([50]);
+		// New session id (fresh process after /new): same outbox file,
+		// like prod where the file is shared by GROUP key.
+		const next = new Delivery({ store, outbox });
+		next.beginSession(OTHER);
+		expect(next.flushable()).toEqual([]);
+		expect(outbox.load()).toEqual([]);
+	});
+
+	test("same-id reload still flushes rehydrated rows", async () => {
+		const store = memoryPendingStore([blob(51)]);
+		const outbox = memorySettledOutbox();
+		const d = new Delivery({ store, outbox });
+		d.enqueueFollowUp(shellTask(51, "Done", "success"), SID);
+		expect(d.flushable().map((e) => e.numericId)).toEqual([51]);
+		const reloaded = new Delivery({ store, outbox });
+		reloaded.beginSession(SID);
+		expect(reloaded.flushable().map((e) => e.numericId)).toEqual([51]);
+		reloaded.confirmFollowUp(SID, 51, "OUT", "success");
+		expect(reloaded.flushable()).toEqual([]);
+		expect(outbox.load()).toEqual([]);
+		await Promise.resolve();
+	});
+
+	test("dropSession on non-reload shutdown removes only the closing session", () => {
+		const OTHER = "other-session";
+		const store = memoryPendingStore([blob(52), blob(53, { sessionId: OTHER })]);
+		const outbox = memorySettledOutbox();
+		const d = new Delivery({ store, outbox });
+		d.beginSession(SID);
+		d.enqueueFollowUp(shellTask(52, "Done", "success"), SID);
+		// A stale row from a dead session that never shut down cleanly
+		// (no dropSession ran for it). While SID is current it can't flush.
+		d.enqueueFollowUp(
+			shellTask(53, "Done", "success", `pi-session:${OTHER};completion:follow-up`),
+			OTHER,
+		);
+		expect(d.flushable().map((e) => e.numericId)).toEqual([52]);
+		// Non-reload shutdown: only the closing session's row drops.
+		d.dropSession(SID);
+		expect(d.flushable()).toEqual([]);
+		expect(outbox.load().map((e) => e.numericId)).toEqual([53]);
+		// The other session's row is untouched (not our shutdown).
+		d.beginSession(OTHER);
+		expect(d.flushable().map((e) => e.numericId)).toEqual([53]);
+	});
+});
+
 describe("restart-reset", () => {
 	test("resetForRestart clears the silent-kill marker so the re-run keeps its wake", () => {
 		const d = settled([]);

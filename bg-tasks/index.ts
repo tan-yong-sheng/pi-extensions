@@ -1424,11 +1424,16 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (event, ctx) => {
 		shuttingDown = false;
-		deliveryHost().beginSession();
+		const sessionId = ctx.sessionManager.getSessionId();
+		deliveryHost().beginSession(sessionId ?? undefined);
 		// A reload mid-flight must not strand queued follow-ups: the old
 		// process may have queued notifies whose agent_settled fires here.
-		// Kept (not cleared) so reconcile-adopted terminal tasks still
-		// deliver; flushSettledNotifies re-sends on success-mark only.
+		// Kept (not cleared) ON SAME-ID paths so reconcile-adopted
+		// terminal tasks still deliver; flushSettledNotifies re-sends
+		// on success-mark only. A NEW session id purges foreign rows in
+		// beginSession, so a `/new` never inherits the old session's
+		// notifies (2026-10-05 leak: pueue:59/63 delivered cross-session
+		// through the unfiltered flush).
 		executionPolicy.clear();
 		executionInputs.clear();
 		configureCompletionNotifier();
@@ -1436,7 +1441,6 @@ export default function (pi: ExtensionAPI) {
 		// the Pi adapter every session_start, null it on shutdown.
 		bindHostGateway(pi);
 		footerContext = { ...(ctx as unknown as FooterContext), isIdle: () => ctx.isIdle() };
-		const sessionId = ctx.sessionManager.getSessionId();
 		footerSessionId = sessionId;
 		const missing: string[] = [];
 		if (!getPueueBin()) missing.push("pueue");
@@ -1509,6 +1513,14 @@ export default function (pi: ExtensionAPI) {
 		executionPolicy.clear();
 		executionInputs.clear();
 		stopFooter();
+		// Session-scoped flush (2026-10-05 leak fix): the closing session
+		// will never flush again — drop its settled rows (memory + outbox)
+		// so the next session's flush can't deliver them cross-session.
+		// Reload never reaches here (early return above): same-id rows
+		// survive and still deliver after rehydrate. The task-kill half
+		// already exists below via stopSessionTasks; this closes the
+		// notify half.
+		if (sessionId) deliveryHost().dropSession(sessionId);
 		if (event.reason === "reload") return;
 		const groupNames = sessionId
 			? await resolveSessionGroups(sessionId, undefined, { startDaemon: false })

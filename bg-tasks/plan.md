@@ -32,8 +32,12 @@ edit.
 
 ### PROPOSED NEXT — background management
 
+### Session-scoped settled flush — SHIPPED 2026-10-05 (commit TBD)
+
+`Delivery.flushable()` filters by `currentSession` (set via `beginSession(sessionId)` on `session_start`; a new id purges foreign settled+outbox rows, same id keeps them). Non-`reload` `session_shutdown` calls `dropSession(closingId)` so the closing session's rows can never flush into the next session. Fixes 2026-10-05 leak: `pueue:59/63` (session `01a10aa5…`) delivered into `01a10b5d…` via the unfiltered flush (`index.ts:flushSettledNotifies`, `delivery.ts:flushable`). Task kill on non-reload shutdown already existed (`stopSessionTasks`); this closes the notify half. Verified: typecheck + `bun test` 480/0 (3 new `session-scoped-flush` tests) + `bun run gate` PASS + live file-level probe against the real GROUP-keyed outbox (old-session row queued → new-id `beginSession` purges to 0, same-id reload still flushes 1, residue 0).
+
 | Item | Gate / verify |
-|---|---|
+|---|---|---|
 | Session-scoped settled flush — filter `flushSettledNotifies()`/`flushable()` by the current `footerSessionId`, and drop settled+outbox rows for the closing session on non-`reload` `session_shutdown`. Fixes 2026-10-05 leak: `pueue:59/63` (session `01a10aa5…`, group `…a28da178`) delivered into new session `01a10b5d…` via the unfiltered flush (`index.ts:flushSettledNotifies`, `delivery.ts:flushable`). Same-id paths (`/reload`, `/resume` reusing the id) keep delivering; new-id paths (`/new`, `/fork`, `/clone`) no longer inherit. Upstream precedent: fresh registry per session replacement, old registry never reopened (`registry.ts:1039-1040`); reload survival opt-in only for same-process reload with exact session id + cwd (`extension.ts` identity check, `docs/operations/configuration.md` “Opt-in reload survival”). Task kill on non-reload shutdown already exists (`stopSessionTasks`); this closes the notify half. | Typecheck + `bun test` (new test: old-session settled entry never flushes under a new session id; same-id reload still flushes) + live probe (`/new` after a pending follow-up leaves no cross-session note) |
 
 Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
