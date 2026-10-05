@@ -41,8 +41,10 @@ export type TaskTag = {
 	subagentThinking?: string;
 	completionInstruction?: string;
 	chainAfter?: number[];
-	// Chain-first (U1, plan Next §4): forward identifier + tail marker.
-	// The identifier names the chain up front; only the tail wakes.
+	// chains++: chainAfter carries ordering; decode still accepts the legacy
+	// `chainid:`/`tail:1` segments (U6-style compat) but maps them to
+	// nothing — new dispatches never emit them. Kept on the type so old
+	// blobs/labels typecheck through the same codec.
 	chainId?: string;
 	isTail?: boolean;
 };
@@ -51,20 +53,10 @@ export const LABEL_PREFIX = "pi-session:";
 const MAX_TEXT_FIELD = 300;
 const MAX_MODEL_FIELD = 60;
 const MAX_TASK_PREVIEW = 120;
-// Chain identifiers: short, unguessable, label-safe (no `;`, no spaces).
-const MAX_CHAIN_ID = 64;
-const CHAIN_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-
-export function isValidChainId(value: unknown): value is string {
-	return typeof value === "string" && CHAIN_ID_PATTERN.test(value);
-}
-
-/** Mint a fresh chain identifier (single mint per chain — U2 calls this). */
-export function mintChainId(): string {
-	const bytes = new Uint8Array(9);
-	crypto.getRandomValues(bytes);
-	return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
-}
+// chains++: mint/join grammar deleted (Step 1). New dispatches never mint
+// or join — ordering is `after` alone, the waking link is the last
+// `follow-up` link. Decode below still tolerates legacy `chainid:`/`tail:1`
+// segments so old daemon labels and retained blobs keep parsing.
 
 function sanitize(value: string | undefined, max: number): string | undefined {
 	if (value === undefined) return undefined;
@@ -107,16 +99,8 @@ export function encode(tag: TaskTag): string | undefined {
 	const note = sanitize(tag.completionInstruction, MAX_TEXT_FIELD);
 	if (note) parts.push(`note:${note}`);
 	if (tag.chainAfter && tag.chainAfter.length > 0) parts.push(`chain:${tag.chainAfter.join(",")}`);
-	let cleanChainId: string | undefined;
-	if (typeof tag.chainId === "string" && tag.chainId) {
-		// Overlong truncates (other fields cap the same way); malformed drops.
-		const clean = tag.chainId.replace(/;/g, ",").slice(0, MAX_CHAIN_ID);
-		if (isValidChainId(clean)) {
-			cleanChainId = clean;
-			parts.push(`chainid:${clean}`);
-		}
-	}
-	if (tag.isTail === true && cleanChainId !== undefined) parts.push("tail:1");
+	// chains++: encode never emits chainid:/tail:1. Legacy segments arriving
+	// via decode are dropped on re-encode (forward migration by rewrite).
 	return parts.length > 0 ? parts.join(";") : undefined;
 }
 
@@ -144,12 +128,8 @@ export function decode(label: unknown): TaskTag {
 				? completionRaw
 				: "follow-up";
 	const chainAfter = parseIds(find("chain:"));
-	// Malformed identifier/marker degrades: the fields drop, the rest of the
-	// label survives (same rule as malformed labels generally).
-	const chainIdRaw = find("chainid:");
-	const chainId = isValidChainId(chainIdRaw) ? chainIdRaw : undefined;
-	const tailRaw = find("tail:");
-	const isTail = tailRaw === "1" && chainId !== undefined ? true : undefined;
+	// chains++: legacy identifier/marker tolerated but mapped to nothing.
+	// Old labels keep parsing (compat); nothing downstream reads these.
 	return {
 		sessionId: sessionId || undefined,
 		completion,
@@ -159,8 +139,6 @@ export function decode(label: unknown): TaskTag {
 		...(find("thinking:") ? { subagentThinking: find("thinking:") } : {}),
 		...(find("note:") ? { completionInstruction: find("note:") } : {}),
 		...(chainAfter && chainAfter.length > 0 ? { chainAfter } : {}),
-		...(chainId ? { chainId } : {}),
-		...(isTail ? { isTail } : {}),
 	};
 }
 
@@ -199,28 +177,29 @@ export function taskMetadata(task: PueueTask): {
 		...(tag.subagentThinking ? { subagentThinking: tag.subagentThinking } : {}),
 		...(tag.completionInstruction ? { completionInstruction: tag.completionInstruction } : {}),
 		...(tag.chainAfter && tag.chainAfter.length > 0 ? { chainAfter: tag.chainAfter } : {}),
-		...(tag.chainId ? { chainId: tag.chainId } : {}),
-		...(tag.isTail ? { isTail: tag.isTail } : {}),
+		// chains++: legacy chainId/isTail always decode to undefined now
+		// (compat shape kept so old callers typecheck; readers branch on
+		// chainAfter + onCompletion instead).
 	};
 }
 
-/** Chain param parser (U2): `chain:"new"` mints a fresh id at dispatch;
- * `chain:"<id>"` joins that chain. Anything else is an actionable error. */
-export function parseChainParam(value: string | undefined): { kind: "new" } | { kind: "id"; id: string } | null {
+/** chains++: `chain` dispatch param removed (Step 1). Any caller still
+ * passing it gets an actionable migration error — ordering is `after`
+ * alone, the waking link is the last `follow-up` link. */
+export function parseChainParam(value: string | undefined): null {
 	if (value === undefined) return null;
 	const trimmed = value.trim();
 	if (!trimmed) return null;
-	if (/^new$/i.test(trimmed)) return { kind: "new" };
-	if (isValidChainId(trimmed)) return { kind: "id", id: trimmed };
-	throw new Error(`invalid chain "${trimmed}" — use chain:"new" to start a chain or chain:"<id>" to join it (letters, digits, _ and - only, max 64)`);
+	throw new Error(`chain "${trimmed}" was removed (chains++) — order with after:"pueue:<n>" and set onCompletion:"silent" on middle links; the last follow-up link wakes`);
 }
 
 /** Wake-mode parser for tool params (defaults to follow-up).
- * U5-removed: `hold` is gone (use forward chains: chain:"new" + tail:true).
- * Decode still preserves old `hold` labels (U6 migration) but dispatch rejects it. */
+ * U5-removed: `hold` is gone (chains++: middle links pass silent
+ * explicitly; the last follow-up link wakes). Decode still preserves old
+ * `hold` labels (U6 migration) but dispatch rejects it. */
 export function parseCompletionMode(value: unknown): DispatchWake {
 	if (value === undefined) return "follow-up";
-	if (value === "hold") throw new Error('onCompletion "hold" was removed — use forward chains: chain:"new" on the first link and chain:"<id>" + tail:true on the tail; non-tail links are forced silent by construction');
+	if (value === "hold") throw new Error('onCompletion "hold" was removed (chains++) — set onCompletion:"silent" on middle links; the last follow-up link wakes');
 	if (value === "silent" || value === "notify" || value === "follow-up") return value;
 	throw new Error('onCompletion must be "silent", "notify", or "follow-up".');
 }

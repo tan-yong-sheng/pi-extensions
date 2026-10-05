@@ -329,7 +329,7 @@ describe("m1 terminal escapes", () => {
 		const big = "x".repeat(50_000);
 		const tail = { id: 2, label: `pi-session:s;completion:follow-up;chain:1` } as never;
 		const readers = {
-			readLabel: () => ({ chainAfter: [] as number[], chainId: undefined, isTail: undefined, completionInstruction: undefined, onCompletion: "follow-up", isTerminalSuccess: true }),
+			readLabel: () => ({ chainAfter: [] as number[], completionInstruction: undefined, onCompletion: "follow-up", isTerminalSuccess: true }),
 			readPending: (id: number) => (id === 1 ? { id: 1, output: big, result: "success" } as never : undefined),
 			readSnapshot: () => undefined,
 		};

@@ -8,7 +8,7 @@
 // pueue, no lock, and no subprocess.
 
 import { describe, expect, test } from "bun:test";
-import { runExpiryBatch, type CloseGroupResult } from "./task-ops.ts";
+import { runExpiryBatch, shouldRemoveShutdownGroup, type CloseGroupResult } from "./task-ops.ts";
 import type { ExpiredGroup } from "./group-expiry.ts";
 
 const P = "pi-bg-tasks-s-";
@@ -187,5 +187,25 @@ describe("runExpiryBatch", () => {
 		const result = await runExpiryBatch([], close, {});
 		expect(result).toEqual({ removed: [], deferred: 0, aborted: false, errors: [] });
 		expect(calls).toEqual([]);
+	});
+});
+
+describe("shouldRemoveShutdownGroup", () => {
+	test("removes a group with no foreign rows (own-row count irrelevant)", () => {
+		// OCR round 3: the first two cases were identical inputs. The seam
+		// takes only (sessionId, foreignRows) — one true case suffices.
+		expect(shouldRemoveShutdownGroup("sid", 0)).toBe(true);
+	});
+
+	test("keeps a group shared with a foreign session's rows", () => {
+		expect(shouldRemoveShutdownGroup("sid", 1)).toBe(false);
+	});
+
+	test("keeps a group holding only foreign rows", () => {
+		expect(shouldRemoveShutdownGroup("sid", 3)).toBe(false);
+	});
+
+	test("keeps a group when the session id is empty", () => {
+		expect(shouldRemoveShutdownGroup("", 0)).toBe(false);
 	});
 });

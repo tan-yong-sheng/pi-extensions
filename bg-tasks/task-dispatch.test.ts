@@ -64,30 +64,50 @@ describe("planDispatch", () => {
 		expect(plan.delayExpr).toBeUndefined();
 	});
 
-	test("chain:new mints and forces silent with suppression note", () => {
-		const plan = planDispatch(
-			{ ...label, chain: "new" },
+	test("chains++: after + explicit silent, no mint/join (waking link is last follow-up)", () => {
+		const middle = planDispatch(
+			{ ...label, onCompletion: "silent", after: "pueue:41" },
 			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(plan.chainId).toBeDefined();
-		expect(plan.isTail).toBe(false);
-		expect(plan.effectiveOnCompletion).toBe("silent");
-		expect(plan.suppressedNote).toContain("wake forced silent");
-		expect(plan.label).toContain(`chainid:${plan.chainId}`);
-		expect(plan.label).not.toContain("tail:1");
-	});
-
-	test("chain id + tail keeps wake and marks tail", () => {
-		const first = planDispatch({ ...label, chain: "new" }, { command: "a", groupName: "g", workingDirectory: "/tmp" });
-		const plan = planDispatch(
-			{ ...label, chain: first.chainId!, tail: true, after: "pueue:41" },
+		expect(middle.chainId).toBeUndefined();
+		expect(middle.isTail).toBe(false);
+		expect(middle.effectiveOnCompletion).toBe("silent");
+		expect(middle.label).not.toContain("chainid:");
+		expect(middle.label).not.toContain("tail:");
+		expect(middle.label).toContain("chain:41");
+		const tail = planDispatch(
+			{ ...label, after: "pueue:42" },
 			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(plan.isTail).toBe(true);
-		expect(plan.effectiveOnCompletion).toBe("follow-up");
-		expect(plan.afterList).toEqual([41]);
-		expect(plan.label).toContain("tail:1");
-		expect(plan.addArgs).toContain("--after");
+		expect(tail.effectiveOnCompletion).toBe("follow-up");
+		expect(tail.afterList).toEqual([42]);
+		expect(tail.addArgs).toContain("--after");
+	});
+
+	test("chains++: stale chain param rejects with migration error", () => {
+		expect(() => planDispatch({ ...label, chain: "new" }, { command: "a", groupName: "g", workingDirectory: "/tmp" })).toThrow(/was removed.*after:/);
+	});
+
+	test("standalone-silent flags silent with no after deps; chain middles exempt", () => {
+		// Guardrail: silent + no after = standalone result the caller must
+		// poll manually (LLM misuse surface). Chain middles (after-gated)
+		// and default follow-up never flag.
+		const standalone = planDispatch(
+			{ ...label, onCompletion: "silent" },
+			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(standalone.effectiveOnCompletion).toBe("silent");
+		expect(standalone.standaloneSilent).toBe(true);
+		const middle = planDispatch(
+			{ ...label, onCompletion: "silent", after: "pueue:41" },
+			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(middle.standaloneSilent).toBe(false);
+		const tail = planDispatch(
+			{ ...label, after: "pueue:42" },
+			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(tail.standaloneSilent).toBe(false);
 	});
 
 	test("extra segments ride the label (subagent identity)", () => {
