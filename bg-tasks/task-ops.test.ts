@@ -191,11 +191,9 @@ describe("runExpiryBatch", () => {
 });
 
 describe("shouldRemoveShutdownGroup", () => {
-	test("removes a group holding only this session's finished rows", () => {
-		expect(shouldRemoveShutdownGroup("sid", 0)).toBe(true);
-	});
-
-	test("removes an already-empty group with no foreign rows", () => {
+	test("removes a group with no foreign rows (own-row count irrelevant)", () => {
+		// OCR round 3: the first two cases were identical inputs. The seam
+		// takes only (sessionId, foreignRows) — one true case suffices.
 		expect(shouldRemoveShutdownGroup("sid", 0)).toBe(true);
 	});
 

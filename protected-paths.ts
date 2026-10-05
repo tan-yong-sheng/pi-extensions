@@ -177,13 +177,19 @@ export default function (pi: ExtensionAPI) {
       // it names the protected file. (The old filter kept only tokens with
       // `/` or leading `~`, so a bare filename slipped through untouched -
       // while the edit tool, which passes an explicit path, blocked fine.)
-      // Skipped: option flags (`-i`, `--foo`), `$VAR` indirection, and
-      // `NAME=value` assignments - none can name a path. Tradeoff: a bare
-      // word matching DENY_ANYWHERE (e.g. `echo id_rsa`) blocks even though
-      // it reads nothing - fail-closed, and the notify explains why.
+      // Skipped: `$VAR` indirection and `NAME=value` assignments - neither
+      // can name a path. Flags (`-i`, `--foo`) are skipped, but an attached
+      // `--opt=PATH` value IS inspected (OCR round 3: --file=~/.pi/... would
+      // otherwise bypass the scan). Tradeoff: a bare word matching
+      // DENY_ANYWHERE (e.g. `echo id_rsa`) blocks even though it reads
+      // nothing - fail-closed, and the notify explains why.
       const tokens = event.input.command.split(/[\s;|&<>()'"`]+/).filter(Boolean);
       for (const t of tokens) {
-        if (t.startsWith("-") && t.length > 1) continue;
+        if (t.startsWith("-") && t.length > 1) {
+          const eq = t.indexOf("=");
+          if (eq > 0 && eq < t.length - 1) targets.push(t.slice(eq + 1));
+          continue;
+        }
         if (t.startsWith("$")) continue;
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue;
         targets.push(t);
