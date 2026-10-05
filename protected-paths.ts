@@ -7,12 +7,12 @@
  * OS-level boundary.
  *
  * Known limitation: rules match the path a tool names, so a directory-rooted
- * read (`rg foo ~/.pi/agent`) still walks over the protected files inside it,
- * and bash tokens that are bare relative names are not inspected at all. Closing
- * that needs an "is this directory an ancestor of a rule" check, which measured
- * as blocking `cd ~`, `ls ~` and `ls /` while still missing glob forms - a bad
- * trade. Any secret that does come back is still caught by the secret-guard
- * extension, which scans every tool result and fails closed under TUI/RPC.
+ * read (`rg foo ~/.pi/agent`) still walks over the protected files inside it.
+ * Bash glob expansion (`cat *.ts`), `$VAR` indirection, and `eval` strings also
+ * still get through, and a bare directory token is never blocked (blocking
+ * ancestors would also block `cd ~`, `ls ~` and `ls /` - a bad trade). Any
+ * secret that does come back is still caught by the secret-guard extension,
+ * which scans every tool result and fails closed under TUI/RPC.
  *
  * ═══════════════════════════════════════════════════════════════════════════
  *  EDIT BELOW - add entries to any of the three lists. Nothing under the line
@@ -172,12 +172,22 @@ export default function (pi: ExtensionAPI) {
 
     const targets: string[] = [];
     if (isBashToolCall(event)) {
-      // Best-effort: `cd x && cat y`, `eval`, and `$VAR` paths still get through.
-      targets.push(
-        ...event.input.command
-          .split(/[\s;|&<>()'"]+/)
-          .filter((t) => t.startsWith("~") || t.includes("/")),
-      );
+      // Token-scan the command. Bare relative names ARE resolved against
+      // ctx.cwd by denied(), so `sed -i 85d protected-paths.ts` blocks when
+      // it names the protected file. (The old filter kept only tokens with
+      // `/` or leading `~`, so a bare filename slipped through untouched -
+      // while the edit tool, which passes an explicit path, blocked fine.)
+      // Skipped: option flags (`-i`, `--foo`), `$VAR` indirection, and
+      // `NAME=value` assignments - none can name a path. Tradeoff: a bare
+      // word matching DENY_ANYWHERE (e.g. `echo id_rsa`) blocks even though
+      // it reads nothing - fail-closed, and the notify explains why.
+      const tokens = event.input.command.split(/[\s;|&<>()'"`]+/).filter(Boolean);
+      for (const t of tokens) {
+        if (t.startsWith("-") && t.length > 1) continue;
+        if (t.startsWith("$")) continue;
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue;
+        targets.push(t);
+      }
     } else {
       for (const v of [input.path, input.file_path, (input.arguments as { path?: unknown } | undefined)?.path]) {
         if (typeof v === "string") targets.push(v);
