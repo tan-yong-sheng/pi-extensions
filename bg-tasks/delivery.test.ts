@@ -539,6 +539,41 @@ describe("session-scoped-flush", () => {
 		await Promise.resolve();
 	});
 
+	test("reload shutdown sequence preserves rows; quit shutdown sequence drops them", () => {
+		// OCR round 1 (high): session_shutdown called dropSession BEFORE
+		// the reload guard, so a /reload wiped the same session's queued
+		// notifies from memory + outbox and the rehydrated process found
+		// nothing. The existing tests above never model the OLD process's
+		// shutdown — they beginSession on a fresh Delivery directly. This
+		// test replays the exact handler statement order in
+		// bg-tasks/index.ts session_shutdown for both reasons:
+		//   reload: return BEFORE dropSession (rows survive rehydrate)
+		//   quit:   dropSession (rows gone, next session clean)
+		const store = memoryPendingStore([blob(54)]);
+		const outbox = memorySettledOutbox();
+		const old = new Delivery({ store, outbox });
+		old.beginSession(SID);
+		old.enqueueFollowUp(shellTask(54, "Done", "success"), SID);
+		expect(old.flushable().map((e) => e.numericId)).toEqual([54]);
+		// --- reload path: handler returns early, no dropSession ---
+		// (mirrors `if (event.reason === "reload") return;` preceding
+		// the drop in the handler). New process rehydrates from the same
+		// outbox file, like prod where the file is GROUP-keyed.
+		const reloaded = new Delivery({ store, outbox });
+		reloaded.beginSession(SID);
+		expect(reloaded.flushable().map((e) => e.numericId)).toEqual([54]);
+		// --- quit path: handler calls dropSession on the old instance ---
+		old.dropSession(SID);
+		expect(old.flushable()).toEqual([]);
+		const next = new Delivery({ store, outbox });
+		next.beginSession(SID);
+		// Nothing to rehydrate: the closing session's rows were dropped
+		// from memory + outbox, so a later same-id process finds nothing
+		// (correct — that session will never flush again).
+		expect(next.flushable()).toEqual([]);
+		expect(outbox.load()).toEqual([]);
+	});
+
 	test("dropSession on non-reload shutdown removes only the closing session", () => {
 		const OTHER = "other-session";
 		const store = memoryPendingStore([blob(52), blob(53, { sessionId: OTHER })]);
