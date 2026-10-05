@@ -191,19 +191,23 @@ describe("runExpiryBatch", () => {
 });
 
 describe("shouldRemoveShutdownGroup", () => {
-	test("removes a group holding only this session's finished rows", async () => {
-		expect(await shouldRemoveShutdownGroup("sid", 2, 0)).toBe(true);
+	test("removes a group holding only this session's finished rows", () => {
+		expect(shouldRemoveShutdownGroup("sid", 0)).toBe(true);
 	});
 
-	test("removes an already-empty group with no foreign rows", async () => {
-		expect(await shouldRemoveShutdownGroup("sid", 0, 0)).toBe(true);
+	test("removes an already-empty group with no foreign rows", () => {
+		expect(shouldRemoveShutdownGroup("sid", 0)).toBe(true);
 	});
 
-	test("keeps a group shared with a foreign session's rows", async () => {
-		expect(await shouldRemoveShutdownGroup("sid", 2, 1)).toBe(false);
+	test("keeps a group shared with a foreign session's rows", () => {
+		expect(shouldRemoveShutdownGroup("sid", 1)).toBe(false);
 	});
 
-	test("keeps a group holding only foreign rows", async () => {
-		expect(await shouldRemoveShutdownGroup("sid", 0, 3)).toBe(false);
+	test("keeps a group holding only foreign rows", () => {
+		expect(shouldRemoveShutdownGroup("sid", 3)).toBe(false);
+	});
+
+	test("keeps a group when the session id is empty", () => {
+		expect(shouldRemoveShutdownGroup("", 0)).toBe(false);
 	});
 });

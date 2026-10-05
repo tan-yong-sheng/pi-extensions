@@ -338,19 +338,15 @@ export async function stopTask(
 
 export type CleanupResult = { stopped: number; failures: string[]; removedGroups: string[] };
 
-export async function shouldRemoveShutdownGroup(
-	ownSessionId: string,
-	remainingOwnRows: number,
-	foreignRows: number,
-): Promise<boolean> {
+export function shouldRemoveShutdownGroup(ownSessionId: string, foreignRows: number): boolean {
 	// Pure decision seam for the shutdown group-removal half of
 	// stopSessionTasks: remove when no foreign row references the group,
 	// regardless of own-row count. A zero-row group still goes through
 	// closeSessionGroup (cheap skipClean path there is a no-op clean) so
 	// the daemon-side refusal remains the final guard — an already-empty
-	// group must not be left behind (OCR: remainingOwnRows > 0 blocked
-	// exactly that case). Exported for tests; the daemon itself is
-	// exercised by the isolated-daemon probe.
+	// group must not be left behind. Synchronous: the snapshot is taken
+	// by the caller; this owns only the decision. Exported for tests;
+	// the daemon itself is exercised by the isolated-daemon probe.
 	return foreignRows === 0 && ownSessionId.length > 0;
 }
 
@@ -398,9 +394,8 @@ export async function stopSessionTasks(
 					for (const groupName of groups) {
 						try {
 							const state = await statusSnapshot(controller.signal, groupName);
-							const ownRows = groupTasks(state, groupName).filter((task) => taskSessionIdOf(task) === sessionId);
-							const foreignRows = groupTasks(state, groupName).length - ownRows.length;
-							if (!(await shouldRemoveShutdownGroup(sessionId, ownRows.length, foreignRows))) continue;
+							const foreignRows = groupTasks(state, groupName).filter((task) => taskSessionIdOf(task) !== sessionId).length;
+							if (!shouldRemoveShutdownGroup(sessionId, foreignRows)) continue;
 							const { error } = await closeSessionGroup(groupName, controller.signal);
 							if (error) failures.push(error);
 							else removedGroups.push(groupName);
