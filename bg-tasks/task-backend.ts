@@ -25,18 +25,17 @@ import {
 	type PueueTask,
 } from "./task-state.ts";
 import { collectDescendants, graphMaxTasks } from "./chain-graph.ts";
-import { chainInputSummaries } from "./chain-inputs.ts";
 import type { NoteDispatchEntry } from "./dispatch-entry.ts";
 
 export type BulkRestartMode = "failed" | "all";
 
-/** One summary line per upstream link, topo order (see chain-inputs.ts). */
-export type ChainInputSummary = { id: number; line: string };
+// chains++ (Step 1): ChainInputSummary + chainInputs op removed with
+// chain-inputs.ts. Upstream context is pull-on-demand via the log op.
 
-/** Full 7-op overlay backend (Q3 verdict): list, log, kill, restart,
-// bulkRestart, clean, chainInputs. One interface, N overlay ops
-// (leverage); all daemon + delivery orchestration lives here
-// (locality). The inspector never imports pueue, Delivery, or labels. */
+/** Full 6-op overlay backend (Q3 verdict): list, log, kill, restart,
+// bulkRestart, clean. One interface, N overlay ops (leverage); all
+// daemon + delivery orchestration lives here (locality). The inspector
+// never imports pueue, Delivery, or labels. */
 export interface TaskBackend {
 	list(): Promise<PueueTask[]>;
 	log(task: PueueTask): Promise<string>;
@@ -44,7 +43,6 @@ export interface TaskBackend {
 	restart(task: PueueTask): Promise<void>;
 	bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]>;
 	clean(successfulOnly: boolean): Promise<number>;
-	chainInputs(task: PueueTask): ChainInputSummary[];
 }
 
 /** Restart policy shared by the pi implementation and the fake: which
@@ -63,7 +61,6 @@ export class FakeTaskBackend implements TaskBackend {
 	constructor(
 		private tasks: PueueTask[] = [],
 		private logs: Record<number, string> = {},
-		private chains: Record<number, ChainInputSummary[]> = {},
 	) {}
 
 	setTasks(tasks: PueueTask[]): void {
@@ -104,10 +101,6 @@ export class FakeTaskBackend implements TaskBackend {
 		return 0;
 	}
 
-	chainInputs(task: PueueTask): ChainInputSummary[] {
-		this.calls.push({ op: "chainInputs", id: task.id });
-		return this.chains[task.id] ?? [];
-	}
 }
 
 export type { CompletionMode };
@@ -135,7 +128,7 @@ export type PiBackendDeps = {
 	recreateWorktree?: RestartRecreateHook;
 	markFinishedSeen: (sessionId: string | undefined, numericId: number) => void;
 	refreshFooter: () => void;
-	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
+	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
 	escapeXml: (value: unknown) => string;
 };
 
@@ -218,15 +211,6 @@ export class PiTaskBackend implements TaskBackend {
 			this.deps.markFinishedSeen(this.deps.sessionId, t.id);
 		}
 		return after.filter((t) => taskState(t).state === "done").length;
-	}
-
-	chainInputs(task: PueueTask): ChainInputSummary[] {
-		const deps = this.deps;
-		return chainInputSummaries(task, deps.sessionId, {
-			blob: (id) => deps.blob(id) as never,
-			readLog: async () => undefined,
-			escapeXml: deps.escapeXml,
-		});
 	}
 
 	/** Forward closure restart (upstream-first) for the diamond case. */
@@ -357,8 +341,8 @@ export async function restartLinks(
 			command: String(found.command || "").slice(0, 200),
 			queuedAt: Date.now(),
 			chainAfter: meta.chainAfter,
-			chainId: meta.chainId,
-			isTail: meta.isTail,
+			// chains++: no chainId/isTail carried (compat fields stay on
+			// the entry for legacy blob reads).
 			completionInstruction: meta.completionInstruction,
 			...(typeof meta.subagentAgent === "string" ? { subagentAgent: meta.subagentAgent } : {}),
 			...(delay !== undefined ? { delay } : {}),

@@ -3,23 +3,22 @@
 // One dispatch module behind the bg_task/subagent seam (C3, Q4 + Q8).
 // Both dispatch paths — bg_task `start` (index.ts) and subagent
 // `runSingleAgentBackground` (subagent.ts) — share verbatim logic:
-// chain-mint, after/priority/delay parsing, label assembly, the
-// noteDispatch → stamp → waiter → catchUp post-add sequence. Before C3
+// after/priority/delay parsing, label assembly, the noteDispatch →
+// stamp → waiter → catchUp post-add sequence. Before C3
 // that logic was duplicated and subagent.ts reached back into index.ts
 // via dynamic `await import("./index.ts")` (the fallow-confirmed
 // index.ts ↔ subagent.ts cycle). Both callers cross one dispatchTask
 // interface with injected runners; Delivery/pueue specifics stay inside.
 //
 // Depth notes: callers learn dispatchTask + the runner types. Label
-// grammar, chain-mint, KTD2 silent-forcing, and the post-add delivery
-// sequence stay inside. Tests drive the interface with fake runners;
+// grammar, after-gating, and the post-add delivery sequence stay inside.
+// Tests drive the interface with fake runners;
 // no daemon, no extension host required.
 
 import {
 	sessionLabel,
 	parseAfterIds,
 	parseChainParam,
-	mintChainId,
 	parsePriority,
 	priorityArgs,
 	parseDelay,
@@ -92,6 +91,8 @@ export function effectiveWorktreeDirForBlock(plan: Pick<DispatchPlan, "worktreeE
 
 export type DispatchPlan = {
 	afterList: number[];
+	// chains++: kept as compat shape (always undefined for new plans;
+	// legacy blobs/labels may still carry them via decode-tolerant reads).
 	chainId: string | undefined;
 	isTail: boolean;
 	effectiveOnCompletion: CompletionMode;
@@ -289,24 +290,20 @@ export function planDispatch(
 ): DispatchPlan {
 	const instructionForLabel = (input.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
 	const afterList = parseAfterIds(input.after);
-	// Chain-first (U2): `chain:"new"` mints once here; later links pass
-	// the minted id. Non-tail chain links force silent (KTD2) — the race
-	// disappears because a link never allowed a wake can never notify.
-	let chainId: string | undefined;
-	const chainParsed = parseChainParam(input.chain);
-	if (chainParsed?.kind === "new") chainId = mintChainId();
-	else if (chainParsed?.kind === "id") chainId = chainParsed.id;
-	const isTail = input.tail === true && chainId !== undefined;
-	const effectiveOnCompletion = chainId && !isTail ? ("silent" as const) : (input.onCompletion ?? onCompletionDefault);
-	const suppressedNote = chainId && !isTail && (input.onCompletion ?? onCompletionDefault) !== "silent"
-		? ` (chain ${chainId} non-tail: wake forced silent)`
-		: "";
+	// chains++ (Step 1): no mint/join. `chain` still parses (migration
+	// error for stale callers); `tail` is accepted-and-ignored so old
+	// call sites keep typechecking while the marker carries no semantics —
+	// the waking link is simply the last `follow-up` link. Silence is
+	// explicit per link (no KTD2 forcing): middle links pass silent.
+	parseChainParam(input.chain);
+	const chainId: string | undefined = undefined;
+	const isTail = false;
+	const effectiveOnCompletion = input.onCompletion ?? onCompletionDefault;
+	const suppressedNote = "";
 	const baseLabel = sessionLabel(input.sessionId, effectiveOnCompletion);
 	const labelParts = [baseLabel ?? `pi-session:${input.sessionId};completion:${effectiveOnCompletion}`];
 	if (instructionForLabel) labelParts.push(`note:${instructionForLabel}`);
 	if (afterList.length > 0) labelParts.push(`chain:${afterList.join(",")}`);
-	if (chainId) labelParts.push(`chainid:${chainId}`);
-	if (isTail) labelParts.push("tail:1");
 	for (const part of input.extra ?? []) if (part) labelParts.push(part);
 	const label = labelParts.join(";");
 	const delayExpr = parseDelay(input.delay);
@@ -710,8 +707,8 @@ export async function dispatchTask(
 		command: (extra.commandPreview ?? command).slice(0, 200),
 		queuedAt: Date.now(),
 		chainAfter: plan.afterList,
-		chainId: plan.chainId,
-		isTail: plan.isTail,
+		// chains++: no chainId/isTail written (compat fields stay on the
+		// entry type for legacy blob reads).
 		completionInstruction: labelInput.completionInstruction,
 		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
 		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),

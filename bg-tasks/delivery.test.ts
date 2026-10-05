@@ -143,18 +143,16 @@ describe("reload-adopt-once", () => {
 	});
 });
 
-describe("chain-first", () => {
-	test("non-tail chain link classifies silent and stamps output, never follow-up", async () => {
-		// U3: a forward link without the tail marker can never wake — the
-		// fast-task race (after: arriving after A delivered) is gone by
-		// construction. Output still stamps for the tail walk.
-		const CID = "abc123";
+describe("chains++ (explicit silent middles, walking follow-up tail)", () => {
+	test("explicit-silent middle link classifies silent and stamps output, never follow-up", async () => {
+		// chains++: silence is per-link explicit — no chainId gate. Output
+		// still stamps for the tail walk.
 		const store = memoryPendingStore([
-			blob(20, { onCompletion: "silent", chainAfter: [], chainId: CID }),
-			blob(22, { onCompletion: "follow-up", chainAfter: [21, 20], chainId: CID, isTail: true }),
+			blob(20, { onCompletion: "silent", chainAfter: [] }),
+			blob(22, { onCompletion: "follow-up", chainAfter: [21, 20] }),
 		]);
 		const d = new Delivery({ store, readLog: async () => "CHAIN_OUT" });
-		const link = shellTask(20, "Done", "success", `pi-session:${SID};completion:silent;chainid:${CID}`);
+		const link = shellTask(20, "Done", "success", `pi-session:${SID};completion:silent`);
 		const out = d.observe([link], SID, "poll", true);
 		expect(out.followUp).toEqual([]);
 		expect(out.immediate).toEqual([]);
@@ -174,14 +172,13 @@ describe("chain-first", () => {
 		expect(reloaded.checkVanish([link], SID).map((p) => p.id)).toEqual([22]);
 	});
 
-	test("tail chain link classifies follow-up exactly once", () => {
-		const CID = "abc123";
+	test("follow-up link with after deps classifies follow-up exactly once", () => {
 		const store = memoryPendingStore([
-			blob(20, { onCompletion: "silent", chainAfter: [], chainId: CID, output: "CHAIN_OUT", result: "success" }),
-			blob(22, { onCompletion: "follow-up", chainAfter: [21, 20], chainId: CID, isTail: true }),
+			blob(20, { onCompletion: "silent", chainAfter: [], output: "CHAIN_OUT", result: "success" }),
+			blob(22, { onCompletion: "follow-up", chainAfter: [21, 20] }),
 		]);
 		const d = new Delivery({ store });
-		const tail = shellTask(22, "Done", "success", `pi-session:${SID};completion:follow-up;chain:21,20;chainid:${CID};tail:1`);
+		const tail = shellTask(22, "Done", "success", `pi-session:${SID};completion:follow-up;chain:21,20`);
 		const out = d.observe([tail], SID, "poll", true);
 		expect(out.followUp.map((t) => t.task.id)).toEqual([22]);
 		expect(out.silent).toEqual([]);
@@ -190,12 +187,16 @@ describe("chain-first", () => {
 		expect(d.observe([tail], SID, "poll", true).followUp).toEqual([]);
 	});
 
-	test("after-only task without chainid keeps legacy per-link wake", () => {
-		// U3/KTD5 backstop: no chainid means today's semantics — a
-		// follow-up link still classifies follow-up.
-		const d = settled([30]);
-		const link = shellTask(30, "Done", "success", `pi-session:${SID};completion:follow-up;chain:29`);
-		expect(d.observe([link], SID, "poll", true).followUp.map((t) => t.task.id)).toEqual([30]);
+	test("legacy chainid/tail label still classifies by own onCompletion", () => {
+		// Compat: old daemon labels (chainid:/tail:1) parse; the segments
+		// carry no semantics — a legacy silent link stays silent, a legacy
+		// tail:1 follow-up link still wakes. Blobs present (dispatched),
+		// so the M3 first-sight gate does not apply.
+		const d = settled([30, 31]);
+		const legacySilent = shellTask(30, "Done", "success", `pi-session:${SID};completion:silent;chainid:abc123`);
+		expect(d.observe([legacySilent], SID, "poll", true).silent.map((t) => t.task.id)).toEqual([30]);
+		const legacyTail = shellTask(31, "Done", "success", `pi-session:${SID};completion:follow-up;chain:30;chainid:abc123;tail:1`);
+		expect(d.observe([legacyTail], SID, "poll", true).followUp.map((t) => t.task.id)).toEqual([31]);
 	});
 });
 

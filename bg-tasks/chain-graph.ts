@@ -42,7 +42,7 @@ import { escapeXml as sharedEscapeXml } from "./xml-escape.ts";
 // this module stays cycle-free (chain-inputs imports buildGraph).
 
 export type GraphReaders = {
-	readLabel: (numericId: number) => { chainAfter?: number[]; chainId?: string; isTail?: boolean; completionInstruction?: string; onCompletion?: string; isTerminalSuccess: boolean } | undefined;
+	readLabel: (numericId: number) => { chainAfter?: number[]; completionInstruction?: string; onCompletion?: string; isTerminalSuccess: boolean } | undefined;
 	readPending: (numericId: number) => PendingEntry | undefined;
 	readSnapshot: (numericId: number) => PueueTask | undefined;
 };
@@ -80,11 +80,11 @@ function linkFromTask(task: PueueTask, sessionId: string, output: string, chainA
 	const meta = taskMetadata(task);
 	const status = taskState(task);
 	if (status.state !== "done" || status.result !== "success") return null;
-	// Chain-first (U4): non-tail forward links RENDER despite their forced
-	// silent wake — U3 stamps their output for exactly this walk. Plain
-	// silent (no chainId) still carries nothing to inherit. The tail's own
-	// block is rendered by the notifier, not here.
-	if (meta.onCompletion === "silent" && !meta.chainId) return null;
+	// chains++: walk membership implies relevance — any successful terminal
+	// link in the ancestry renders, silent or not. Middle links are explicit
+	// silent with U3-stamped output; the walk (collectAncestors) selects,
+	// this filter only vetoes failed/non-terminal. The tail's own block is
+	// rendered by the notifier, not here.
 	if (isFailedTask(task)) return null;
 	const normalized = normalizeTask(task, sessionId);
 	const note = instruction ?? (typeof meta.completionInstruction === "string" && meta.completionInstruction ? meta.completionInstruction : undefined);
@@ -100,9 +100,9 @@ function linkFromTask(task: PueueTask, sessionId: string, output: string, chainA
 
 function linkFromPending(pending: PendingEntry, chainAfter?: number[], instruction?: string): LinkView | null {
 	if ((pending.result ?? "success") !== "success") return null;
-	// Chain-first (U4): mirror of the snapshot rule — forward non-tail blobs
-	// render (stamped output); plain-silent blobs stay excluded.
-	if (pending.onCompletion === "silent" && !pending.chainId) return null;
+	// chains++: mirror of the snapshot rule — any successful terminal blob
+	// in the walk renders (stamped output); silence only suppresses the
+	// wake, never the ancestry record.
 	return {
 		id: pending.id,
 		status: pending.result ?? "success",
@@ -160,10 +160,11 @@ export type AncestorWalk = { ordered: number[]; truncated: boolean };
 // Shared traversal: BFS from the tail's `chain:` deps through their own
 // edges → full ancestry, topo order, each id once (no fan-in duplication).
 // Edges come from the label first (daemon truth), then the pending blob.
-// Vetoed ids (silent/failed in any source) still expand: the veto applies
-// to *rendering*, not to the walk — a dead link's own ancestors may still
-// hold live results worth inheriting. (chainId affects render inclusion in
-// linkFromTask/linkFromPending, not the walk — the walk follows edges.)
+// Vetoed ids (failed in any source) still expand: the veto applies to
+// *rendering*, not to the walk — a dead link's own ancestors may still
+// hold live results worth inheriting. The walk follows edges only;
+// silence never excluded links even before chains++ (it only suppressed
+// the wake).
 export function collectDescendants(
 	rootId: number,
 	readers: DescendantReaders,
@@ -265,7 +266,7 @@ export function buildGraph(
 		// after delivery), but the label still records the edge + note. The
 		// block carries no output — honest about what survives.
 		if (!link) {
-			if (label?.isTerminalSuccess && label.onCompletion !== "silent") {
+			if (label?.isTerminalSuccess) {
 				link = {
 					id,
 					status: "success",

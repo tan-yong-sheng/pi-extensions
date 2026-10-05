@@ -180,14 +180,9 @@ import {
 	buildGraph,
 	graphMaxTasks,
 } from "./chain-graph.ts";
-import {
-	chainInputSummaries as sharedChainInputSummaries,
-	collectChainInput as sharedCollectChainInput,
-	type ChainInputOptions,
-	type ChainInputsBackend,
-} from "./chain-inputs.ts";
-export type { ChainInputOptions } from "./chain-inputs.ts";
-export { CHAIN_BLOCK_MAX_CHARS } from "./chain-inputs.ts";
+// chains++ (Step 1): chain-inputs.ts deleted — dispatch-time pull prefix
+// and overlay summaries are gone. Mid-chain context is pull-on-demand via
+// bg_task log/status; the tail push (buildGraph) is unchanged.
 import { flushFollowUpBatch } from "./follow-up-flush.ts";
 import { formatOutput, manualStopInspectClause } from "./notification-format.ts";
 import { escapeXml } from "./xml-escape.ts";
@@ -745,30 +740,9 @@ function queueSettledNotify(task: PueueTask, sessionId: string, live: PueueTask[
 	scheduleFollowUpFlush();
 }
 
-// Chain-input readers (C3): thin host binding over chain-inputs.ts.
-// Walk semantics live there; index.ts binds the Delivery + daemon backend.
-// (subagent.ts crosses chain-inputs.ts directly with its own static
-// backend — the old dynamic `await import("./index.ts")` cycle is gone.)
-function chainInputsBackend(): ChainInputsBackend {
-	const host = deliveryHost();
-	return { blob: (id) => host.blob(id), readLog: (id) => captureTaskOutput(id), escapeXml };
-}
-export function chainInputSummaries(
-	task: PueueTask,
-	sessionId: string | undefined,
-	maxTasks?: number,
-): Array<{ id: number; line: string }> {
-	return sharedChainInputSummaries(task, sessionId, chainInputsBackend(), maxTasks ?? graphMaxTasks());
-}
-
-export async function collectChainInput(
-	sessionId: string | undefined,
-	afterList: readonly number[],
-	chainId: string | undefined,
-	options: ChainInputOptions = {},
-): Promise<string[]> {
-	return sharedCollectChainInput(sessionId, afterList, chainId, chainInputsBackend(), options);
-}
+// chains++ (Step 1): chainInputsBackend/chainInputSummaries/collectChainInput
+// removed with chain-inputs.ts. No re-exports: external importers were
+// verified absent (only index/task-backend/subagent/tests imported them).
 async function captureTaskOutput(numericId: number): Promise<string | undefined> {
 	try {
 		const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(numericId)]);
@@ -893,8 +867,6 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 				const s = taskState(daemonTask);
 				return {
 					chainAfter: m.chainAfter,
-					chainId: m.chainId,
-					isTail: m.isTail,
 					completionInstruction: typeof m.completionInstruction === "string" ? m.completionInstruction : undefined,
 					onCompletion: m.onCompletion,
 					isTerminalSuccess: s.state === "done" && s.result === "success",
@@ -991,8 +963,6 @@ function chainGraphReaders(_sessionId: string) {
 		const status = taskState(task);
 		return {
 			chainAfter: meta.chainAfter,
-			chainId: meta.chainId,
-			isTail: meta.isTail,
 			completionInstruction: typeof meta.completionInstruction === "string" ? meta.completionInstruction : undefined,
 			onCompletion: meta.onCompletion,
 			isTerminalSuccess: status.state === "done" && status.result === "success",
@@ -1126,8 +1096,6 @@ export type ActionRequest = {
 	onCompletion: DispatchWake;
 	completionInstruction: string | undefined;
 	afterIds: string | undefined;
-	chainParam: string | undefined;
-	tailMarked: boolean | undefined;
 	signal: AbortSignal | undefined;
 	priority: number | undefined;
 	delay: string | undefined;
@@ -1146,8 +1114,6 @@ async function handleAction({
 	onCompletion,
 	completionInstruction,
 	afterIds,
-	chainParam,
-	tailMarked,
 	signal,
 	priority,
 	delay,
@@ -1194,8 +1160,6 @@ async function handleAction({
 			onCompletion,
 			completionInstruction,
 			after: afterIds,
-			chain: chainParam,
-			tail: tailMarked,
 			priority,
 			delay,
 			worktree,
@@ -1208,7 +1172,7 @@ async function handleAction({
 		if (!outcome.ok) return resultText(outcome.duplicateReason);
 		const numericId = outcome.numericId;
 		const plan = outcome.plan;
-		const { effectiveOnCompletion, suppressedNote, chainId, delayExpr, isTail } = plan;
+		const { effectiveOnCompletion, delayExpr } = plan;
 		await refreshFooter();
 		const state = await statusSnapshot(signal, groupName);
 		const task = Object.values(state.tasks || {}).find((item) => item.id === numericId);
@@ -1243,7 +1207,7 @@ async function handleAction({
 			: { id: displayId(numericId), state: "queued", owner: "current-session", onCompletion };
 		await refreshFooter();
 		return resultText(
-			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${suppressedNote}${chainId ? ` chain=${chainId}${isTail ? " (tail)" : ""}` : ""}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
+			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
 			{ task: normalized },
 		);
 	}
@@ -1618,10 +1582,10 @@ export default function (pi: ExtensionAPI) {
 			"Use action=\"start\" to submit a command, then keep working or end the turn; do not poll. With onCompletion=\"follow-up\" (the default), the terminal state is delivered automatically and starts a follow-up agent turn. Do not call bash sleep, bg_task action=status, or bg_task action=list merely to wait for completion.",
 			"Treat the completion notification as durable terminal truth. Do not call bg_task action=status to reconfirm it. Call action=status with the task id only when the user explicitly asks for an update, when onCompletion was set to \"silent\" or \"notify\", or when the notification itself says output inspection is needed.",
 			"One owner per command: the tool blocks duplicate foreground and background runs of the same command in the same session. If a command is already running in the foreground or as a background task, start a different command or inspect the existing one first.",
-			"onCompletion controls the wake-up, not the task itself. \"follow-up\" (default) starts a follow-up agent turn on completion; \"notify\" shows a terminal notification without a turn; \"silent\" never notifies (one-off task) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Use \"silent\" only for: (a) chain non-tail links (forced automatically — never set it yourself), (b) long-runners you never want woken for (dev-server, janitors, prefetch — also opts out of stall tracking). Forward chains use chain:\"new\" on the first link and chain:\"<id>\" + tail:true on the tail; non-tail links are forced silent by construction. completionInstruction appends direction to the completion notification for both tools. Chain with chain:\"<id>\" plus after:\"pueue:1, pueue:2\" for fan-in; any dep failure fails the chain. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
+			"onCompletion controls the wake-up, not the task itself. \"follow-up\" (default) starts a follow-up agent turn on completion; \"notify\" shows a terminal notification without a turn; \"silent\" never notifies (one-off task) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence (also for long-runners you never want woken for: dev-server, janitors, prefetch — also opts out of stall tracking); the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools. Ordered sequences (chains++): dispatch each link with after:\"pueue:<n>\" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion and wakes once with the full <task-N> ancestry. Fan-in: N silent links + one follow-up link with after:\"pueue:1, pueue:2\" aggregates. Aggregate recipe: N silent scouts in one block, then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
 			"Use bg_task action=list, action=status, action=kill, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task.",
 			"Commands run via /bin/sh (dash on Debian/Ubuntu), not bash. Bash-specific syntax like process substitution <( ), arrays arr=(a b), [[ ]], declare, or coproc will fail silently. Use bash -c \"...\" to wrap bash-specific commands.",
-			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon fails the chain); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
+			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon FailedDependency fails the gated links); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
 			"Python stdout is line-buffered when run through pueue (stdout is a pipe, not a TTY). Use python3 -u or set PYTHONUNBUFFERED=1 for reliable output capture in status and log output.",
 			"Commands that detach from the process group (setsid, tmux new-session -d, screen -dmS, os.setsid(), start_new_session=True) create orphans that pueue cannot stop and will survive session shutdown. A best-effort danger-patterns guard blocks the common forms, but quoting tricks and shell obfuscation can evade it — it is not a sandbox; use the bash tool interactively if a detached process is intentional.",
 		],
@@ -1634,12 +1598,10 @@ export default function (pi: ExtensionAPI) {
 			worktree: Type.Optional(Type.String({ description: "Phase 1: absolute path to run the task in (validated: must exist, be a directory inside a git repo, no symlink/.. escape; omitted means session cwd). Named/ephemeral selectors are Phase 2." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
 			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill)" })),
-			onCompletion: Type.Optional(Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; silent only for chain non-tail (forced automatically) or long-runners you never want woken for (dev-server, janitors, prefetch). Forward chains: chain:\"new\" then chain:\"<id>\" + tail:true; non-tail forced silent." })),
+			onCompletion: Type.Optional(Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; pass silent explicitly on middle links of an ordered sequence (also for long-runners: dev-server, janitors, prefetch). The last follow-up link wakes once with full ancestry." })),
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
-			after: Type.Optional(Type.String({ description: "Chain after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Pair with chain:\"<id>\" for fan-in." })),
-			chain: Type.Optional(Type.String({ description: "Forward chain: chain:\"new\" mints a chain for the first link; chain:\"<id>\" joins it on later links. Non-tail links are forced silent (stated in the result); mark the tail with tail:true." })),
-			tail: Type.Optional(Type.Boolean({ description: "Tail marker for a forward chain link: only the tail may wake the agent. Omit or false on non-tail links." })),
+			after: Type.Optional(Type.String({ description: "Order after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Fan-in: N silent links + one follow-up link with after:\"pueue:a,pueue:b\" aggregates. When to use: ordered steps (build→test→review), /reload-surviving sequences, or summarizing N parallel results. Plain parallel work needs no after:." })),
 			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: `action=status only: log tail lines. Default 15. "all" = deep read (${DEEP_READ_LINES} lines); an integer fetches that many, capped at ${MAX_LOG_LINES}. Bounded by the output cap; pueue --full is never used.` })),
 		}),
 		renderCall(args, theme, context) {
@@ -1648,11 +1610,10 @@ export default function (pi: ExtensionAPI) {
 			const scope = typeof args?.scope === "string" ? ` scope=${args.scope}` : "";
 			const completion = typeof args?.onCompletion === "string" ? ` onCompletion=${args.onCompletion}` : "";
 			const after = typeof args?.after === "string" && args.after ? ` after=${args.after.slice(0, 60)}` : "";
-			const chain = typeof args?.chain === "string" && args.chain ? ` chain=${args.chain.slice(0, 24)}${args.tail === true ? " (tail)" : ""}` : "";
 			const instruction = typeof args?.completionInstruction === "string" && args.completionInstruction ? ` instruction=${args.completionInstruction.slice(0, 50)}` : "";
 			const command = typeof args?.command === "string" ? ` ${firstLineSummary(args.command, 80)}` : "";
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", id + scope + completion + instruction + after + chain + command));
+			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", id + scope + completion + instruction + after + command));
 			return text;
 		},
 		renderResult(result, options, theme, context) {
@@ -1682,8 +1643,6 @@ export default function (pi: ExtensionAPI) {
 					onCompletion: parseCompletionMode(params.onCompletion),
 					completionInstruction: typeof params.completionInstruction === "string" ? params.completionInstruction : undefined,
 					afterIds: typeof params.after === "string" ? params.after : undefined,
-					chainParam: typeof params.chain === "string" ? params.chain : undefined,
-					tailMarked: typeof params.tail === "boolean" ? params.tail : undefined,
 					signal,
 					priority: typeof params.priority === "number" ? params.priority : undefined,
 					delay: typeof params.delay === "string" ? params.delay : undefined,

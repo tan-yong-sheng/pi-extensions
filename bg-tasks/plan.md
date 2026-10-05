@@ -32,10 +32,11 @@ edit.
 
 ### PROPOSED NEXT — background management
 
-**Nothing is queued for a build.** The last shipped item is the age-TTL session
-group sweep (`3e0e165`). No background-management item below has a pending
-decision that would put it in this bucket — the gated ones need a probe or a
-user request first, which is what the next two tables record.
+| Item | Gate / verify |
+|---|---|
+| Session-scoped settled flush — filter `flushSettledNotifies()`/`flushable()` by the current `footerSessionId`, and drop settled+outbox rows for the closing session on non-`reload` `session_shutdown`. Fixes 2026-10-05 leak: `pueue:59/63` (session `01a10aa5…`, group `…a28da178`) delivered into new session `01a10b5d…` via the unfiltered flush (`index.ts:flushSettledNotifies`, `delivery.ts:flushable`). Same-id paths (`/reload`, `/resume` reusing the id) keep delivering; new-id paths (`/new`, `/fork`, `/clone`) no longer inherit. Upstream precedent: fresh registry per session replacement, old registry never reopened (`registry.ts:1039-1040`); reload survival opt-in only for same-process reload with exact session id + cwd (`extension.ts` identity check, `docs/operations/configuration.md` “Opt-in reload survival”). Task kill on non-reload shutdown already exists (`stopSessionTasks`); this closes the notify half. | Typecheck + `bun test` (new test: old-session settled entry never flushes under a new session id; same-id reload still flushes) + live probe (`/new` after a pending follow-up leaves no cross-session note) |
+
+Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 ### RESEARCHED, NOT BUILT
 

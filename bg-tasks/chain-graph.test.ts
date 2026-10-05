@@ -31,9 +31,9 @@ function readers(opts: {
 		const chain = label.match(/chain:([\d,]+)/)?.[1]?.split(",").map(Number) ?? [];
 		const note = label.match(/note:([^;]+)/)?.[1];
 		const completion = label.match(/completion:(\w+)/)?.[1] ?? "follow-up";
-		const chainId = label.match(/chainid:([^;]+)/)?.[1];
-		const isTail = label.includes("tail:1") ? true : undefined;
-		return { chainAfter: chain, chainId, isTail, completionInstruction: note, onCompletion: completion, isTerminalSuccess: true };
+		// chains++: reader shape has no chainId/isTail (legacy segments
+		// decode-tolerated elsewhere, never consulted here).
+		return { chainAfter: chain, completionInstruction: note, onCompletion: completion, isTerminalSuccess: true };
 	};
 	return {
 		readLabel: (id) => (labels[id] !== undefined ? parseLabel(labels[id]) : undefined),
@@ -89,10 +89,10 @@ describe("truncation", () => {
 	});
 });
 
-describe("silent/failed exclusion", () => {
-	test("silent and failed links never enter the graph", () => {
+describe("failed exclusion (chains++: silent links render)", () => {
+	test("failed links never enter the graph; explicit-silent links render", () => {
 		const labels = {
-			// 7 silent in every source: skipped even though the walk reaches it.
+			// 7 explicit-silent with stamped output: renders (middle link).
 			7: `pi-session:${SID};completion:silent;chain:1`,
 			8: `pi-session:${SID};completion:hold;chain:1`,
 			1: `pi-session:${SID};completion:hold`,
@@ -103,7 +103,7 @@ describe("silent/failed exclusion", () => {
 			1: blob(1),
 		};
 		const out = buildGraph(tail(9, [7, 8]), SID, readers({ labels, blobs })).join("\n");
-		expect(out).not.toContain("<task-7>");
+		expect(out).toContain("<task-7>");
 		expect(out).not.toContain("<task-8>");
 		expect(out).toContain("<task-1>");
 	});
@@ -131,21 +131,19 @@ describe("stamped output only", () => {
 	});
 });
 
-describe("chainid collection", () => {
-	test("forward non-tail links render with outputs despite forced silent wake", () => {
-		// U4: dispatch forces non-tail chain links silent (KTD2) and U3
-		// stamps their output — the graph must render them, not exclude
-		// them as plain silent.
-		const CID = "fchain1";
+describe("explicit-silent middle links (chains++)", () => {
+	test("silent middles with stamped output render (walk membership implies relevance)", () => {
+		// chains++: middle links are explicit silent with U3-stamped
+		// output — the graph renders every successful link in the walk.
 		const labels = {
-			21: `pi-session:${SID};completion:silent;chainid:${CID};chain:20`,
-			20: `pi-session:${SID};completion:silent;chainid:${CID}`,
+			21: `pi-session:${SID};completion:silent;chain:20`,
+			20: `pi-session:${SID};completion:silent`,
 		};
 		const blobs = {
-			21: blob(21, { onCompletion: "silent", chainId: CID, chainAfter: [20], output: "B_OUT", completionInstruction: "link B" }),
-			20: blob(20, { onCompletion: "silent", chainId: CID, output: "A_OUT", completionInstruction: "link A" }),
+			21: blob(21, { onCompletion: "silent", chainAfter: [20], output: "B_OUT", completionInstruction: "link B" }),
+			20: blob(20, { onCompletion: "silent", output: "A_OUT", completionInstruction: "link A" }),
 		};
-		const tailTask = task(22, `pi-session:${SID};completion:follow-up;chain:21;chainid:${CID};tail:1`);
+		const tailTask = task(22, `pi-session:${SID};completion:follow-up;chain:21`);
 		const out = buildGraph(tailTask, SID, readers({ labels, blobs })).join("\n");
 		expect(out).toContain("<task-21>");
 		expect(out).toContain("<task-20>");
@@ -154,14 +152,15 @@ describe("chainid collection", () => {
 		expect(out).toContain("<after>pueue:20</after>");
 	});
 
-	test("plain silent links without chainid stay excluded", () => {
-		const labels = { 30: `pi-session:${SID};completion:silent;chain:29` };
+	test("legacy chainid/tail segments ignored (compat, no semantics)", () => {
+		const labels = { 30: `pi-session:${SID};completion:silent;chainid:abc123;chain:29` };
 		const blobs = {
 			30: blob(30, { onCompletion: "silent" }),
 			29: blob(29),
 		};
-		const out = buildGraph(tail(31, [30]), SID, readers({ labels, blobs })).join("\n");
-		expect(out).not.toContain("<task-30>");
+		const tailTask = task(31, `pi-session:${SID};completion:follow-up;chain:30;chainid:abc123;tail:1`);
+		const out = buildGraph(tailTask, SID, readers({ labels, blobs })).join("\n");
+		expect(out).toContain("<task-30>");
 		expect(out).toContain("<task-29>");
 	});
 });

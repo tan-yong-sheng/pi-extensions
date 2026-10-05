@@ -671,34 +671,10 @@ export class Delivery {
 		if (this.isDelivered(sessionId, task.id)) return;
 		// U5-removed: the hold park is gone (isHeld always false). Legacy
 		// hold links fall through to the silent-with-output migration path
-		// below; forward non-tail links take the U3 path after that.
+		// below. chains++: no chainId-gated path — every link classifies
+		// by its own onCompletion; middle links are explicit silent.
 		const meta = taskMetadata(task);
 		const silenced = this.isSilent(sessionId, task.id);
-		// Chain-first (U3): a forward link without the tail marker is
-		// wake-suppressed by construction (dispatch already forced silent,
-		// but the label is truth here — a forged label can't wake). Stamp
-		// output for the tail walk, then take the silent path: no wake,
-		// persistent delivery truth via confirmSilent, blob retained while
-		// a successor references it (same retention as hold ancestors).
-		if (meta.chainId && !meta.isTail) {
-			const status = taskState(task);
-			if (status.state === "done" && status.result === "success" && !isFailedTask(task)) {
-				if (this.readLog) {
-					const numericId = task.id;
-					const resultName = status.result;
-					void this.readLog(numericId).then((output) => {
-						if (this.closed) return;
-						this.stampBlob(numericId, output, resultName);
-					});
-				}
-			}
-			if (!silenced) {
-				result.silent.push({ task, sessionId });
-				return;
-			}
-			result.immediate.push({ task, sessionId, silenced });
-			return;
-		}
 		// Silent path also covers legacy `hold` (decode preserves it, but
 		// nothing can dispatch it anymore): no park, no claim — just
 		// silent-with-output like any other silent link. Stamping stays
@@ -892,11 +868,8 @@ export class Delivery {
 					result: status.result ?? pending.result,
 					command: pending.command,
 					chainAfter: mergedChain,
-					// Chain-first (U2): identifier + tail marker attach like
-					// chainAfter — dispatch blobs carry them, daemon truth
-					// refreshes them, never strips them.
-					chainId: meta.chainId ?? pending.chainId,
-					isTail: meta.isTail ?? pending.isTail,
+					// chains++: chainId/isTail no longer written (compat
+					// fields stay on the entry for legacy blob reads).
 					completionInstruction: meta.completionInstruction ?? pending.completionInstruction,
 					onCompletion: meta.onCompletion ?? pending.onCompletion,
 				});
