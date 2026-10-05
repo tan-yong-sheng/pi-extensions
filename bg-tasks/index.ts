@@ -1526,12 +1526,12 @@ export default function (pi: ExtensionAPI) {
 			? await resolveSessionGroups(sessionId, undefined, { startDaemon: false })
 			: [GROUP];
 		const cleanup = sessionId
-			? await stopSessionTasks(sessionId, groupNames)
-			: { stopped: 0, failures: [] as string[] };
+			? await stopSessionTasks(sessionId, groupNames, { removeGroups: true })
+			: { stopped: 0, failures: [] as string[], removedGroups: [] as string[] };
 		if (sessionId) forgetSessionGroup(sessionId);
 		if (cleanup.failures.length > 0) {
 			console.error(`[bg-tasks] session cleanup failed: ${cleanup.failures.join("; ")}`);
-			if (ctx.hasUI) ctx.ui.notify(`bg-tasks: could not stop ${cleanup.failures.length} background task${cleanup.failures.length === 1 ? "" : "s"}. Use scope="all" to inspect them.`, "warning");
+			if (ctx.hasUI) ctx.ui.notify(`bg-tasks: could not clean up ${cleanup.failures.length} item${cleanup.failures.length === 1 ? "" : "s"} (task stop or group removal). Use scope="all" to inspect them.`, "warning");
 		}
 	});
 

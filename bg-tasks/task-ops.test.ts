@@ -8,7 +8,7 @@
 // pueue, no lock, and no subprocess.
 
 import { describe, expect, test } from "bun:test";
-import { runExpiryBatch, type CloseGroupResult } from "./task-ops.ts";
+import { runExpiryBatch, shouldRemoveShutdownGroup, type CloseGroupResult } from "./task-ops.ts";
 import type { ExpiredGroup } from "./group-expiry.ts";
 
 const P = "pi-bg-tasks-s-";
@@ -187,5 +187,23 @@ describe("runExpiryBatch", () => {
 		const result = await runExpiryBatch([], close, {});
 		expect(result).toEqual({ removed: [], deferred: 0, aborted: false, errors: [] });
 		expect(calls).toEqual([]);
+	});
+});
+
+describe("shouldRemoveShutdownGroup", () => {
+	test("removes a group holding only this session's finished rows", async () => {
+		expect(await shouldRemoveShutdownGroup("sid", 2, 0)).toBe(true);
+	});
+
+	test("keeps a group never touched by this session (no rows to clean)", async () => {
+		expect(await shouldRemoveShutdownGroup("sid", 0, 0)).toBe(false);
+	});
+
+	test("keeps a group shared with a foreign session's rows", async () => {
+		expect(await shouldRemoveShutdownGroup("sid", 2, 1)).toBe(false);
+	});
+
+	test("keeps a group holding only foreign rows", async () => {
+		expect(await shouldRemoveShutdownGroup("sid", 0, 3)).toBe(false);
 	});
 });

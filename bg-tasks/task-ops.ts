@@ -26,6 +26,7 @@ import {
 	groupTasks,
 	isActiveTask,
 	scopedTasks,
+	taskSessionIdOf,
 	taskState,
 	type PueueTask,
 } from "./task-state.ts";
@@ -105,7 +106,7 @@ export async function cleanupInactiveGroups(
  * the daemon still refuses if a task landed in the group meanwhile. This is
  * the path the steady ~2/day growth takes, so it is the one worth making cheap.
  */
-async function closeSessionGroup(
+export async function closeSessionGroup(
 	groupName: string,
 	signal?: AbortSignal,
 	shouldAbort?: () => boolean,
@@ -335,16 +336,32 @@ export async function stopTask(
 	return runPueue(["kill", String(taskId)], signal);
 }
 
-export type CleanupResult = { stopped: number; failures: string[] };
+export type CleanupResult = { stopped: number; failures: string[]; removedGroups: string[] };
+
+export async function shouldRemoveShutdownGroup(
+	ownSessionId: string,
+	remainingOwnRows: number,
+	foreignRows: number,
+): Promise<boolean> {
+	// Pure decision seam for the shutdown group-removal half of
+	// stopSessionTasks: remove only when every row in the group belongs to
+	// the closing session (no foreign rows) and this process has seen the
+	// group go fully inactive. A zero-row group still goes through
+	// closeSessionGroup (cheap skipClean path there is a no-op clean) so the
+	// daemon-side refusal remains the final guard. Exported for tests; the
+	// daemon itself is exercised by the isolated-daemon probe.
+	return remainingOwnRows > 0 && foreignRows === 0 && ownSessionId.length > 0;
+}
 
 export async function stopSessionTasks(
 	sessionId: string,
 	groupNames: string | readonly string[],
+	options: { removeGroups?: boolean } = {},
 ): Promise<CleanupResult> {
 	// A fresh Pi session may never have used Pueue. In that case there is no
 	// daemon to clean up, and probing its socket only creates a misleading
 	// shutdown error (notably when nono filtered XDG_RUNTIME_DIR).
-	if (!sessionId || !getPueueBin() || !statusSnapshotOfGroupUsed()) return { stopped: 0, failures: [] };
+	if (!sessionId || !getPueueBin() || !statusSnapshotOfGroupUsed()) return { stopped: 0, failures: [], removedGroups: [] };
 	const groups = normalizeGroupNames(groupNames);
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
@@ -352,6 +369,7 @@ export async function stopSessionTasks(
 		return await withGroupMutationLock(async () => {
 			const active = (await sessionTasks(sessionId, groups, controller.signal)).filter(isActiveTask);
 			const failures: string[] = [];
+			const removedGroups: string[] = [];
 			let stopped = 0;
 			await Promise.all(active.map(async (task) => {
 				const stateName = taskState(task).state;
@@ -365,10 +383,35 @@ export async function stopSessionTasks(
 				}
 			}));
 			await waitForSessionTasksToStop(sessionId, groups, controller.signal);
-			return { stopped, failures };
+			// Shutdown group removal (opt-in via removeGroups): kill leaves
+			// the session group behind as a husk holding finished rows,
+			// so Ctrl+C-quit never tidies `pueue group`. Reuse the same
+			// closeSessionGroup seam as cleanup + janitor: clean the
+			// group's finished rows, verify empty, then remove. Foreign
+			// tasks (another session sharing the group) abort the
+			// removal via the snapshot check below — the daemon would
+			// refuse a non-empty group anyway, so this is belt and
+			// braces. Best effort: every refusal is a collected
+			// failure, never a throw.
+				if (options.removeGroups) {
+					for (const groupName of groups) {
+						try {
+							const state = await statusSnapshot(controller.signal, groupName);
+							const ownRows = groupTasks(state, groupName).filter((task) => taskSessionIdOf(task) === sessionId);
+							const foreignRows = groupTasks(state, groupName).length - ownRows.length;
+							if (!(await shouldRemoveShutdownGroup(sessionId, ownRows.length, foreignRows))) continue;
+							const { error } = await closeSessionGroup(groupName, controller.signal);
+							if (error) failures.push(error);
+							else removedGroups.push(groupName);
+						} catch (error) {
+							failures.push(`${groupName}: ${error instanceof Error ? error.message : String(error)}`);
+						}
+					}
+				}
+				return { stopped, failures, removedGroups };
 		}, controller.signal);
 	} catch (error) {
-		return { stopped: 0, failures: [error instanceof Error ? error.message : String(error)] };
+		return { stopped: 0, failures: [error instanceof Error ? error.message : String(error)], removedGroups: [] };
 	} finally {
 		clearTimeout(timer);
 	}
