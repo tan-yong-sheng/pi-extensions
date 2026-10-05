@@ -200,20 +200,25 @@ describe("pre-start log short-circuit", () => {
 });
 
 // ---------------------------------------------------------------------------
-// /tasks overlay width invariant (fix/bg-tasks-overlay-width regression)
+// /tasks overlay width invariant (fix/bg-tasks-overlay-width regression,
+// revised for the fluid contract: overlayOptions carries width "90%"
+// (minWidth 50), pi-tui hands render() the resolved width, and the
+// inspector's own min(width, 120) is the maxWidth OverlayOptions lacks.
 //
-// pi-tui's `resolveOverlayLayout` reserves and centers a region of exactly
-// `overlayOptions.width` columns, then pads the component's rendered line out
-// to that full width. TaskInspector.render() caps itself at 120 columns:
-//   const outerWidth = Math.max(50, Math.min(width, 120));
-// When the reserved width exceeds that cap the box is drawn at the reserved
-// region's left edge and the leftover columns read as a one-sided gutter — the
-// original bug (`width: "85%"` reserved ~146 cols for a 120-col box).
+// The old invariant (reserved == drawn, gated by `visible`) belonged to
+// the fixed-width contract: `width: 120` reserved 120 columns on every
+// terminal, and below 120 nothing rendered at all. The fluid contract
+// replaces it with two weaker, honest invariants pinned here:
 //
-// Invariant pinned here: the reserved width must equal the component's own
-// cap, and the region must stay centered. These tests run the real pi-tui
-// layout math, and the overlayOptions literal is parsed out of the extension
-// entry point rather than duplicated.
+// 1. No gutter: the component draws every reserved column up to its 120
+//    cap (reserved <= 120 implies reserved == drawn). Above the cap the
+//    leftover is symmetric centering, not a one-sided gutter.
+// 2. Centered: the region stays centered at every swept width.
+// 3. No visibility gate: every swept width renders (minWidth 50 is the
+//    degenerate floor, not a refusal).
+//
+// These tests run the real pi-tui layout math, and the overlayOptions
+// literal is parsed out of the extension entry point rather than duplicated.
 // ---------------------------------------------------------------------------
 
 // Mirrors the inline expression in background-task-inspector.ts render().
@@ -221,11 +226,10 @@ const INSPECTOR_WIDTH_FLOOR = 50;
 const INSPECTOR_WIDTH_CAP = 120;
 const SWEEP_MIN_TERM_WIDTH = 60;
 const SWEEP_MAX_TERM_WIDTH = 300;
-/** The overlay panel is a fixed 120 columns, so it is gated at that width:
- * below it nothing is drawn at all, rather than drawn wider than the
- * terminal. Pinned here so tightening or loosening `visible` in index.ts
- * fails this test instead of passing silently. */
-const OVERLAY_MIN_VISIBLE_TERM_WIDTH = 120;
+/** Fluid contract: no `visible` gate — every terminal width renders. The
+ * 50 floor lives in minWidth (overlayOptions) and render() alike, so it is
+ * pinned here as the smallest drawn width, not as a refusal threshold. */
+const OVERLAY_MIN_DRAWN_WIDTH = 50;
 // Height only feeds the row math, which is not under test here.
 const OVERLAY_HEIGHT = 20;
 const TERM_HEIGHT = 50;
@@ -235,7 +239,7 @@ function inspectorDrawnWidth(reservedWidth: number): number {
 	return Math.max(INSPECTOR_WIDTH_FLOOR, Math.min(reservedWidth, INSPECTOR_WIDTH_CAP));
 }
 
-type ParsedOverlayOptions = Record<string, unknown> & { visible: (termWidth: number) => boolean };
+type ParsedOverlayOptions = Record<string, unknown> & { visible?: (termWidth: number) => boolean };
 
 // pi-tui is host-provided and its package entry does not export TuiBase, so
 // load the real dist module instead. Resolve through the package the repo
@@ -368,17 +372,17 @@ function tasksOverlayOptions(): ParsedOverlayOptions {
 		anchor: requireLiteralField(body, "anchor").replace(/^"|"$/g, "") || "center",
 		width: literalSize(requireLiteralField(body, "width")),
 		margin: parseMargin(requireLiteralField(body, "margin")),
-		visible: (() => {
-			// Parse the threshold out of the source instead of evaluating it:
-			// the Function constructor is prohibited by the test security rules,
-			// and it would execute whatever expression the file happens to hold.
-			const raw = requireLiteralField(body, "visible");
-			const match = /termWidth\s*>=\s*(\d+)/.exec(raw);
-			if (!match) throw new Error(`cannot parse the visibility threshold from: ${raw}`);
-			const threshold = Number(match[1]);
-			return (termWidth: number) => termWidth >= threshold;
-		})(),
 	};
+	// Fluid contract: no `visible` gate. If one is ever reintroduced, parse
+	// it the same way (threshold out of source, never evaluated) so the
+	// sweep below exercises it.
+	const visibleRaw = literalField(body, "visible");
+	if (visibleRaw !== undefined) {
+		const match = /termWidth\s*>=\s*(\d+)/.exec(visibleRaw);
+		if (!match) throw new Error(`cannot parse the visibility threshold from: ${visibleRaw}`);
+		const threshold = Number(match[1]);
+		options.visible = (termWidth: number) => termWidth >= threshold;
+	}
 	// Optional fields pi-tui honours if they are ever added back. Parsed rather
 	// than ignored so a reintroduced `minWidth`/`offsetX` is exercised here.
 	for (const optional of ["minWidth", "maxHeight", "row", "col", "offsetX", "offsetY"]) {
@@ -417,37 +421,47 @@ async function reservedRegion(options: ParsedOverlayOptions, termWidth: number):
 function sweptWidths(options: ParsedOverlayOptions): number[] {
 	const widths: number[] = [];
 	for (let termWidth = SWEEP_MIN_TERM_WIDTH; termWidth <= SWEEP_MAX_TERM_WIDTH; termWidth++) {
-		if (options.visible(termWidth)) widths.push(termWidth);
+		if (options.visible && !options.visible(termWidth)) continue;
+		widths.push(termWidth);
 	}
 	return widths;
 }
 
 describe("tasks overlay width invariant", () => {
-	test("reserved region equals the inspector's own cap and stays centered", async () => {
+	test("fluid width: no gutter under the cap, centered everywhere, never hidden", async () => {
 		const options = tasksOverlayOptions();
+		// Fluid contract: percentage width, no visibility gate. A
+		// reintroduced `visible` would narrow the sweep — fail loudly
+		// instead of passing a partial sweep quietly.
+		expect(options.visible).toBeUndefined();
+		expect(typeof options.width).toBe("string");
 		const widths = sweptWidths(options);
-		// Pin BOTH sides of the visibility gate: below the panel width nothing
-		// may be swept, above it every width must be swept and hold the
-		// invariant. A `visible` that tightens into a no-op, or loosens past
-		// the panel width, fails here instead of passing quietly.
-		expect(widths[0]).toBe(OVERLAY_MIN_VISIBLE_TERM_WIDTH);
-		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - OVERLAY_MIN_VISIBLE_TERM_WIDTH + 1);
-		expect(widths.every((termWidth) => termWidth >= OVERLAY_MIN_VISIBLE_TERM_WIDTH)).toBe(true);
+		expect(widths[0]).toBe(SWEEP_MIN_TERM_WIDTH);
+		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - SWEEP_MIN_TERM_WIDTH + 1);
 
-		const widthViolations: string[] = [];
+		const gutterViolations: string[] = [];
 		const centerViolations: string[] = [];
+		const floorViolations: string[] = [];
 		for (const termWidth of widths) {
 			const region = await reservedRegion(options, termWidth);
 			const drawn = inspectorDrawnWidth(region.reservedWidth);
-			if (region.reservedWidth !== drawn) {
-				widthViolations.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
+			// Under the cap the component must draw every reserved
+			// column (no one-sided gutter). Above the cap the leftover
+			// is symmetric centering — checked by the centering
+			// invariant below, not here.
+			if (region.reservedWidth <= INSPECTOR_WIDTH_CAP && region.reservedWidth !== drawn) {
+				gutterViolations.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
 			}
 			if (Math.abs(region.leftGap - region.rightGap) > 1) {
 				centerViolations.push(`term ${termWidth}: left gap ${region.leftGap}, right gap ${region.rightGap}`);
 			}
+			if (drawn < OVERLAY_MIN_DRAWN_WIDTH) {
+				floorViolations.push(`term ${termWidth}: drawn ${drawn} below floor ${OVERLAY_MIN_DRAWN_WIDTH}`);
+			}
 		}
-		expect(widthViolations).toEqual([]);
+		expect(gutterViolations).toEqual([]);
 		expect(centerViolations).toEqual([]);
+		expect(floorViolations).toEqual([]);
 	});
 
 	test("the pre-fix percentage width is detected as a mismatch", async () => {

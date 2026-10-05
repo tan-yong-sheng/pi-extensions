@@ -1571,12 +1571,13 @@ export default function (pi: ExtensionAPI) {
 						backend,
 						tui.requestRender.bind(tui),
 					),
-					// width must equal the inspector's own cap (background-task-inspector.ts
-					// render()). pi-tui reserves and centers a region of `width` columns and
-					// pads the component to fill it, so any width above the cap centers an
-					// empty region while the box sits flush left. OverlayOptions has no
-					// maxWidth, so the cap can only be expressed here — as a fixed width.
-					{ overlay: true, overlayOptions: { anchor: "center", width: 120, maxHeight: "80%", margin: 1, visible: (termWidth) => termWidth >= 120 } },
+					// Fluid width: pi-tui resolves the percentage against the
+					// terminal and hands render() the resolved width, so the
+					// inspector's own min(width, 120) cap finally acts as the
+					// maxWidth OverlayOptions lacks. minWidth 50 matches the
+					// render() floor — narrow terminals get a real (truncated)
+					// list, not a hidden overlay.
+					{ overlay: true, overlayOptions: { anchor: "center", width: "90%", minWidth: 50, maxHeight: "80%", margin: 1 } },
 				);
 			} catch (error) {
 				ctx.ui.notify(`bg-tasks: could not open overlay: ${error instanceof Error ? error.message : String(error)}`, "warning");
