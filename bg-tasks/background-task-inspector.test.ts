@@ -28,10 +28,11 @@ const metrics = {
 };
 
 describe("task overlay layout", () => {
-	test("wake badge distinguishes follow-up, notify, and silent links", async () => {
-		// /tasks rows show whether the task replies into the terminal
+	test("wake line in Details distinguishes follow-up, notify, and silent links", async () => {
+		// Details shows whether the task replies into the terminal
 		// session: follow-up wakes a turn, notify shows a terminal note
-		// only, silent stays quiet. Legacy hold behaves silent.
+		// only, silent stays quiet. Legacy hold behaves silent. List rows
+		// stay badge-free so command columns survive narrow widths.
 		const { TaskInspector } = await import("./background-task-inspector.ts");
 		const { FakeTaskBackend } = await import("./task-backend.ts");
 		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
@@ -40,13 +41,20 @@ describe("task overlay layout", () => {
 			label: `pi-session:s;completion:${completion}`,
 			command: "echo hi", path: "/tmp", created_at: new Date().toISOString(),
 		});
-		for (const [completion, badge] of [["follow-up", "wake"], ["notify", "notify"], ["silent", "silent"], ["hold", "silent"]] as const) {
+		for (const [completion, wake] of [["follow-up", "wake"], ["notify", "notify"], ["silent", "silent"], ["hold", "silent"]] as const) {
 			const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {});
 			clearInterval(inspector.timer);
 			inspector.loading = false;
 			inspector.tasks = [task(1, completion)];
+			inspector.selected = 0;
+			inspector.expanded = true;
+			const details = (inspector.render(100) as string[]).join("\n");
+			expect(details).toContain("Wake");
+			expect(details).toContain(wake);
+			// List rows carry no badge.
+			inspector.expanded = false;
 			const rows = (inspector.render(100) as string[]).join("\n");
-			expect(rows).toContain(badge);
+			expect(rows).not.toContain("wake —");
 			clearInterval(inspector.timer);
 		}
 	});

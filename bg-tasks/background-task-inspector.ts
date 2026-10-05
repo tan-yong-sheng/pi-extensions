@@ -130,16 +130,16 @@ function completionText(task: PueueTask): string {
 	return "Continue automatically";
 }
 
-/** Compact wake badge for list rows: will this task reply back into the
- * terminal session? follow-up wakes a turn, notify shows a terminal note
- * only, silent stays quiet (still inspectable via status/log). Legacy
- * `hold` behaves silent. Single glyph + short label keeps the fixed
- * prefix budget small at narrow widths. */
-function wakeBadge(task: PueueTask, theme: Theme): { text: string; width: number } {
+/** Details wake line: will this task reply back into the terminal
+ * session? follow-up wakes a turn, notify shows a terminal note only,
+ * silent stays quiet (still inspectable via status/log). Legacy `hold`
+ * behaves silent. Lives in Details next to Completion — not in list
+ * rows, where it would eat command columns at narrow widths. */
+function wakeText(task: PueueTask, theme: Theme): string {
 	const completion = taskMetadata(task).onCompletion;
-	if (completion === "silent" || completion === "hold") return { text: theme.fg("muted", "○ silent"), width: 8 };
-	if (completion === "notify") return { text: theme.fg("warning", "◐ notify"), width: 8 };
-	return { text: theme.fg("success", "● wake"), width: 6 };
+	if (completion === "silent" || completion === "hold") return theme.fg("muted", "○ silent — never wakes, poll manually");
+	if (completion === "notify") return theme.fg("warning", "◐ notify — terminal note only, no turn");
+	return theme.fg("success", "● wake — follow-up turn on completion");
 }
 
 function sortTasks(tasks: PueueTask[]): PueueTask[] {
@@ -939,16 +939,15 @@ export class TaskInspector implements Component {
 				const pointer = isSelected ? theme.fg("accent", "❯") : " ";
 				const id = `#${task.id}`.padEnd(5);
 				const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-				const wake = wakeBadge(task, theme);
 				const time = timeText(task).padEnd(9);
-				const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + wake.width + 1 + 9 + 1;
+				const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
 				const avail = Math.max(0, contentWidth - prefixVisible - 1);
 				const rawCmd = commandFor(task);
 				const deps = taskMetadata(task).chainAfter ?? [];
 				// chains++ flat row (Step 1): no chain glyphs; the
 				// fitTaskSummary `after` suffix carries deps.
 				const cmd = fitTaskSummary(rawCmd, deps.length > 0 ? deps : undefined, avail, metrics); // chains++ flat row
-				return ` ${pointer} ${id} ${state} ${wake.text} ${time} ${cmd}`;
+				return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
 			};
 			renderGroup("Agents", localAgents);
 			renderGroup("Background tasks", shellTasks);
@@ -1034,6 +1033,7 @@ export class TaskInspector implements Component {
 				// Best-effort: never break Details on registry failure.
 			}
 			addWrappedField("Completion  ", completionText(task));
+			addWrappedField("Wake        ", wakeText(task, theme));
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
 			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
 			detailLines.push(drow(""));
