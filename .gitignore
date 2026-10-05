@@ -26,3 +26,5 @@ tsconfig.generated.json
 .claude/
 .codex/
 
+## LLM-generated plan files
+**/docs/plans/
