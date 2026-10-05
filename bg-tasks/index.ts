@@ -1513,15 +1513,18 @@ export default function (pi: ExtensionAPI) {
 		executionPolicy.clear();
 		executionInputs.clear();
 		stopFooter();
-		// Session-scoped flush (2026-10-05 leak fix): the closing session
-		// will never flush again — drop its settled rows (memory + outbox)
-		// so the next session's flush can't deliver them cross-session.
-		// Reload never reaches here (early return above): same-id rows
-		// survive and still deliver after rehydrate. The task-kill half
-		// already exists below via stopSessionTasks; this closes the
-		// notify half.
-		if (sessionId) deliveryHost().dropSession(sessionId);
+		// Session-scoped flush (2026-10-05 leak fix): on non-reload
+		// shutdown the closing session will never flush again — drop its
+		// settled rows (memory + outbox) so the next session's flush
+		// can't deliver them cross-session. Reload returns early below
+		// WITHOUT dropping: same-id rows must survive so they still
+		// deliver after rehydrate (OCR: dropSession above the reload
+		// guard killed reload delivery). New-id sessions are already
+		// protected by the beginSession purge on session_start; this
+		// closes the notify half for sessions that never come back.
+		// The task-kill half already exists below via stopSessionTasks.
 		if (event.reason === "reload") return;
+		if (sessionId) deliveryHost().dropSession(sessionId);
 		const groupNames = sessionId
 			? await resolveSessionGroups(sessionId, undefined, { startDaemon: false })
 			: [GROUP];
@@ -1572,11 +1575,13 @@ export default function (pi: ExtensionAPI) {
 						tui.requestRender.bind(tui),
 					),
 					// Fluid width: pi-tui resolves the percentage against the
-					// terminal and hands render() the resolved width, so the
-					// inspector's own min(width, 120) cap finally acts as the
-					// maxWidth OverlayOptions lacks. minWidth 50 matches the
-					// render() floor — narrow terminals get a real (truncated)
-					// list, not a hidden overlay.
+					// terminal and hands render() the resolved width, and the
+					// inspector draws ALL of it (no self-cap: pi-tui pads
+					// short lines out to the reserved width, so any cap
+					// below reserved renders as an unstyled gutter).
+					// minWidth 50 matches the render() floor — narrow
+					// terminals get a real (truncated) list, not a hidden
+					// overlay.
 					{ overlay: true, overlayOptions: { anchor: "center", width: "90%", minWidth: 50, maxHeight: "80%", margin: 1 } },
 				);
 			} catch (error) {

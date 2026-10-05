@@ -195,8 +195,8 @@ describe("shouldRemoveShutdownGroup", () => {
 		expect(await shouldRemoveShutdownGroup("sid", 2, 0)).toBe(true);
 	});
 
-	test("keeps a group never touched by this session (no rows to clean)", async () => {
-		expect(await shouldRemoveShutdownGroup("sid", 0, 0)).toBe(false);
+	test("removes an already-empty group with no foreign rows", async () => {
+		expect(await shouldRemoveShutdownGroup("sid", 0, 0)).toBe(true);
 	});
 
 	test("keeps a group shared with a foreign session's rows", async () => {

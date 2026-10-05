@@ -201,18 +201,19 @@ describe("pre-start log short-circuit", () => {
 
 // ---------------------------------------------------------------------------
 // /tasks overlay width invariant (fix/bg-tasks-overlay-width regression,
-// revised for the fluid contract: overlayOptions carries width "90%"
+// revised for the no-cap contract: overlayOptions carries width "90%"
 // (minWidth 50), pi-tui hands render() the resolved width, and the
-// inspector's own min(width, 120) is the maxWidth OverlayOptions lacks.
+// inspector draws ALL of it. A self-imposed cap below the reserved width
+// renders as an unstyled gutter between the drawn box and the overlay
+// edge (2026-10-05 screenshot) because pi-tui's compositeTuiLine pads
+// every short line out to the reserved width with unstyled spaces.
 //
-// The old invariant (reserved == drawn, gated by `visible`) belonged to
-// the fixed-width contract: `width: 120` reserved 120 columns on every
-// terminal, and below 120 nothing rendered at all. The fluid contract
-// replaces it with two weaker, honest invariants pinned here:
+// The old invariants belonged to earlier contracts and are superseded:
+// fixed-120 (reserved == drawn == 120, hidden below 120); capped-fluid
+// (reserved == drawn only under the 120 cap — wrong, allowed the gutter
+// above it). The honest invariant pinned here:
 //
-// 1. No gutter: the component draws every reserved column up to its 120
-//    cap (reserved <= 120 implies reserved == drawn). Above the cap the
-//    leftover is symmetric centering, not a one-sided gutter.
+// 1. No gutter: reserved == drawn at EVERY swept width.
 // 2. Centered: the region stays centered at every swept width.
 // 3. No visibility gate: every swept width renders (minWidth 50 is the
 //    degenerate floor, not a refusal).
@@ -223,10 +224,9 @@ describe("pre-start log short-circuit", () => {
 
 // Mirrors the inline expression in background-task-inspector.ts render().
 const INSPECTOR_WIDTH_FLOOR = 50;
-const INSPECTOR_WIDTH_CAP = 120;
 const SWEEP_MIN_TERM_WIDTH = 60;
 const SWEEP_MAX_TERM_WIDTH = 300;
-/** Fluid contract: no `visible` gate — every terminal width renders. The
+/** No-cap contract: no `visible` gate — every terminal width renders. The
  * 50 floor lives in minWidth (overlayOptions) and render() alike, so it is
  * pinned here as the smallest drawn width, not as a refusal threshold. */
 const OVERLAY_MIN_DRAWN_WIDTH = 50;
@@ -236,7 +236,7 @@ const TERM_HEIGHT = 50;
 
 /** Columns TaskInspector actually draws inside a `reservedWidth`-wide region. */
 function inspectorDrawnWidth(reservedWidth: number): number {
-	return Math.max(INSPECTOR_WIDTH_FLOOR, Math.min(reservedWidth, INSPECTOR_WIDTH_CAP));
+	return Math.max(INSPECTOR_WIDTH_FLOOR, reservedWidth);
 }
 
 type ParsedOverlayOptions = Record<string, unknown> & { visible?: (termWidth: number) => boolean };
@@ -428,9 +428,9 @@ function sweptWidths(options: ParsedOverlayOptions): number[] {
 }
 
 describe("tasks overlay width invariant", () => {
-	test("fluid width: no gutter under the cap, centered everywhere, never hidden", async () => {
+	test("no-cap width: reserved equals drawn everywhere, centered, never hidden", async () => {
 		const options = tasksOverlayOptions();
-		// Fluid contract: percentage width, no visibility gate. A
+		// No-cap contract: percentage width, no visibility gate. A
 		// reintroduced `visible` would narrow the sweep — fail loudly
 		// instead of passing a partial sweep quietly.
 		expect(options.visible).toBeUndefined();
@@ -445,11 +445,11 @@ describe("tasks overlay width invariant", () => {
 		for (const termWidth of widths) {
 			const region = await reservedRegion(options, termWidth);
 			const drawn = inspectorDrawnWidth(region.reservedWidth);
-			// Under the cap the component must draw every reserved
-			// column (no one-sided gutter). Above the cap the leftover
-			// is symmetric centering — checked by the centering
-			// invariant below, not here.
-			if (region.reservedWidth <= INSPECTOR_WIDTH_CAP && region.reservedWidth !== drawn) {
+			// The component must draw every reserved column — any
+			// split renders as an unstyled gutter (compositeTuiLine
+			// pads short lines with unstyled spaces). No cap, no
+			// exception above any width.
+			if (region.reservedWidth !== drawn) {
 				gutterViolations.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
 			}
 			if (Math.abs(region.leftGap - region.rightGap) > 1) {
@@ -464,28 +464,32 @@ describe("tasks overlay width invariant", () => {
 		expect(floorViolations).toEqual([]);
 	});
 
-	test("the pre-fix percentage width is detected as a mismatch", async () => {
-		// Literal of the config this test guards against, kept here on purpose
-		// as the counter-example. It is not the config under test — the config
-		// under test is parsed out of bg-tasks/index.ts.
+	test("a reintroduced self-cap is detected as a gutter", async () => {
+		// Counter-example: the capped-fluid contract this test replaces
+		// (inspector capped at 120 while pi-tui reserved 90%). It is not
+		// the config under test — the config under test is parsed out of
+		// bg-tasks/index.ts. Run under the OLD drawn-width rule to prove
+		// the sweep is not a tautology: a cap below reserved fails it.
+		const cappedDrawnWidth = (reservedWidth: number): number =>
+			Math.max(INSPECTOR_WIDTH_FLOOR, Math.min(reservedWidth, 120));
 		const preFix = {
 			anchor: "center",
-			width: "85%",
-			minWidth: 60,
+			width: "90%",
+			minWidth: 50,
 			maxHeight: "80%",
 			margin: 1,
-			visible: (termWidth: number) => termWidth >= 60,
 		} as unknown as ParsedOverlayOptions;
 
 		const mismatches: string[] = [];
 		let worstGutter = 0;
-		for (const termWidth of sweptWidths(preFix)) {
+		for (let termWidth = SWEEP_MIN_TERM_WIDTH; termWidth <= SWEEP_MAX_TERM_WIDTH; termWidth++) {
 			const region = await reservedRegion(preFix, termWidth);
-			const drawn = inspectorDrawnWidth(region.reservedWidth);
-			if (region.reservedWidth !== drawn) {
-				mismatches.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
+			const drawn = cappedDrawnWidth(region.reservedWidth);
+			const gutter = region.reservedWidth - drawn;
+			if (gutter !== 0) {
+				mismatches.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${gutter})`);
 			}
-			worstGutter = Math.max(worstGutter, region.gutter);
+			worstGutter = Math.max(worstGutter, gutter);
 		}
 		// Proves the check above is not a tautology: the pre-fix config fails
 		// it, and the failure is a real empty gutter beside the drawn box.

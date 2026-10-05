@@ -830,12 +830,15 @@ export class TaskInspector implements Component {
 
 	render(width: number): string[] {
 		const theme = this.theme;
-		// 120 is a cap, not a target: overlayOptions carries width "90%"
-		// (minWidth 50) and pi-tui hands render() the resolved width, so
-		// min(width, 120) is the maxWidth OverlayOptions lacks. The max(50)
-		// floor matches minWidth — narrower terminals still get a real
-		// (truncated) list via the fitRow/fitField/fitBody seam.
-		const outerWidth = Math.max(50, Math.min(width, 120));
+		// No width cap: overlayOptions carries width "90%" (minWidth 50)
+		// and pi-tui composites using the RESERVED width, padding every
+		// short line out to it — so a self-imposed cap below the reserved
+		// width renders as an unstyled gutter between the drawn box and
+		// the overlay edge (2026-10-05 screenshot: blue border floating in
+		// black). Draw the full reserved width instead; long rows are
+		// already truncated by the fitRow/fitField/fitBody seam. The
+		// max(50) floor matches minWidth.
+		const outerWidth = Math.max(50, width);
 		const innerWidth = outerWidth - 2;
 		const rightPadding = 1;
 		const contentWidth = innerWidth - rightPadding;

@@ -344,13 +344,14 @@ export async function shouldRemoveShutdownGroup(
 	foreignRows: number,
 ): Promise<boolean> {
 	// Pure decision seam for the shutdown group-removal half of
-	// stopSessionTasks: remove only when every row in the group belongs to
-	// the closing session (no foreign rows) and this process has seen the
-	// group go fully inactive. A zero-row group still goes through
-	// closeSessionGroup (cheap skipClean path there is a no-op clean) so the
-	// daemon-side refusal remains the final guard. Exported for tests; the
-	// daemon itself is exercised by the isolated-daemon probe.
-	return remainingOwnRows > 0 && foreignRows === 0 && ownSessionId.length > 0;
+	// stopSessionTasks: remove when no foreign row references the group,
+	// regardless of own-row count. A zero-row group still goes through
+	// closeSessionGroup (cheap skipClean path there is a no-op clean) so
+	// the daemon-side refusal remains the final guard — an already-empty
+	// group must not be left behind (OCR: remainingOwnRows > 0 blocked
+	// exactly that case). Exported for tests; the daemon itself is
+	// exercised by the isolated-daemon probe.
+	return foreignRows === 0 && ownSessionId.length > 0;
 }
 
 export async function stopSessionTasks(

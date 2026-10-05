@@ -81,6 +81,8 @@ const DENY = [
   "~/.pi/agent/mcp-auth.json",
   "~/.pi/agent/models-store.json",
   "~/.pi/agent/bansos-models.json",
+  "~/.pi/agent/mcp.json",
+  "~/.pi/agent/mcp-auth.json",
 
   // ── Claude Code ────────────────────────────────────────────────────────
   "~/.claude/settings.json",
