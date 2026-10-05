@@ -667,7 +667,7 @@ export const SubagentParams = Type.Object({
 	thinkingLevel: Type.Optional(ThinkingLevelSchema as any),
 	onCompletion: Type.Optional(
 		Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, {
-			description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; pass silent explicitly on middle links of an ordered sequence (the last follow-up link wakes once with full ancestry).",
+			description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; pass silent ONLY on middle links of an ordered sequence or long-runners you never want woken for (dev-server, janitors, prefetch). A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it.",
 		}),
 	),
 	completionInstruction: Type.Optional(
@@ -708,7 +708,7 @@ export async function runSingleAgentBackground(
 	overrideThinkingLevel?: ThinkingLevel,
 	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string },
 ): Promise<
-	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
+	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; standaloneSilent: boolean }
 	| { background: false; fallbackReason: string }
 > {
 	const agent = agents.find((a) => a.name === agentName);
@@ -821,7 +821,7 @@ export async function runSingleAgentBackground(
 	const numericId = outcome.numericId;
 	// chains++: no chain id/note rides the queued text — the daemon id in
 	// `after:"pueue:<n>"` is the only join token, read from the receipt.
-	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source };
+	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source, standaloneSilent: outcome.plan.standaloneSilent };
 }
 
 // ── Registration helper called from bg-tasks/index.ts ──
@@ -985,8 +985,14 @@ export function registerSubagent(pi: any) {
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 						model: overrideModel ?? dispatchDefaults.model,
 					};
+					// Standalone-silent guardrail (same rule as bg_task start):
+					// silent with no after deps never wakes — surface the cost
+					// in the receipt. Chain middles (after-gated) stay quiet.
+					const silentNote = bg.standaloneSilent
+						? ` NOTE: onCompletion=silent with no after deps — this agent will NEVER wake you. Poll it manually (bg_task action=status id=${bg.taskId}). If you wanted the result pushed to you, re-dispatch with onCompletion=follow-up.`
+						: "";
 					return {
-						content: [{ type: "text", text: `Queued ${bg.taskId} in group ${bg.group}. Use bg_task action=status id=${bg.taskId} to inspect.` }],
+						content: [{ type: "text", text: `Queued ${bg.taskId} in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
 						details: makeDetails([bgResult]) as any,
 					};
 				}

@@ -88,6 +88,28 @@ describe("planDispatch", () => {
 		expect(() => planDispatch({ ...label, chain: "new" }, { command: "a", groupName: "g", workingDirectory: "/tmp" })).toThrow(/was removed.*after:/);
 	});
 
+	test("standalone-silent flags silent with no after deps; chain middles exempt", () => {
+		// Guardrail: silent + no after = standalone result the caller must
+		// poll manually (LLM misuse surface). Chain middles (after-gated)
+		// and default follow-up never flag.
+		const standalone = planDispatch(
+			{ ...label, onCompletion: "silent" },
+			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(standalone.effectiveOnCompletion).toBe("silent");
+		expect(standalone.standaloneSilent).toBe(true);
+		const middle = planDispatch(
+			{ ...label, onCompletion: "silent", after: "pueue:41" },
+			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(middle.standaloneSilent).toBe(false);
+		const tail = planDispatch(
+			{ ...label, after: "pueue:42" },
+			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(tail.standaloneSilent).toBe(false);
+	});
+
 	test("extra segments ride the label (subagent identity)", () => {
 		const plan = planDispatch(
 			{ ...label, extra: ["subagent:scout", "task:look around"] },

@@ -97,6 +97,10 @@ export type DispatchPlan = {
 	isTail: boolean;
 	effectiveOnCompletion: CompletionMode;
 	suppressedNote: string;
+	/** True when silent was requested with no after deps: legitimate for
+	 * long-runners, but a standalone result the caller must poll for
+	 * manually. Set here so both dispatch paths surface it in receipts. */
+	standaloneSilent: boolean;
 	label: string;
 	delayExpr: string | undefined;
 	worktreeError: string | undefined;
@@ -300,6 +304,12 @@ export function planDispatch(
 	const isTail = false;
 	const effectiveOnCompletion = input.onCompletion ?? onCompletionDefault;
 	const suppressedNote = "";
+	// Standalone-silent guardrail: silent is legitimate for chain middles
+	// (after-gated) and long-runners the caller never wants woken for —
+	// but a silent task with no deps is unrecoverable without manual
+	// polling, and the LLM tends to reach for it. Flag it here (single
+	// seam, both tools) so the receipt can carry the cost visibly.
+	const standaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
 	const baseLabel = sessionLabel(input.sessionId, effectiveOnCompletion);
 	const labelParts = [baseLabel ?? `pi-session:${input.sessionId};completion:${effectiveOnCompletion}`];
 	if (instructionForLabel) labelParts.push(`note:${instructionForLabel}`);
@@ -351,7 +361,7 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(label ? ["--label", label] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label, delayExpr, worktreeError, worktreeDir, addArgs };
+	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label, delayExpr, worktreeError, worktreeDir, addArgs };
 }
 
 /** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for
