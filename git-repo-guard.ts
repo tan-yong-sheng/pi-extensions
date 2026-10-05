@@ -919,7 +919,7 @@ export default function protectGitBranches(pi: ExtensionAPI) {
     if (switched) {
       return {
         block: true,
-        reason: `Command switches to protected branch "${switched}" and then commits. Commit on a feature branch instead.`,
+        reason: `Command switches to protected branch "${switched}" and then commits. Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
       };
     }
 
@@ -927,7 +927,7 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       if (site.unresolvedTarget) {
         return {
           block: true,
-          reason: `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). Commit on a feature branch instead.`,
+          reason: `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
         };
       }
       // Reuse the command's own git globals so `-C`/`--git-dir` targets
@@ -945,7 +945,7 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       if (branch && protectedBranches.has(branch)) {
         return {
           block: true,
-          reason: `Committing directly to protected branch "${branch}" is not allowed.`,
+          reason: `Committing directly to protected branch "${branch}" is not allowed. Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
         };
       }
     }

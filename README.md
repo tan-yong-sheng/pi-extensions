@@ -219,19 +219,8 @@ bun run validate       # all of the above, the pre-push chain
 lefthook install       # pre-commit secret scan + pre-push validation (once)
 ```
 
-Conventions (full guide: `AGENTS.md`):
-
-- One small extension = one file; a directory only for inseparable multi-file
-  code with its own tests/assets.
-- Declare Pi packages only in `peerDependencies` **and** `devDependencies`
-  as `"*"`, never in `dependencies` — a bundled copy breaks Pi's module
-  mapping.
-- Record new external binaries in `DEPENDENCIES.md` (quick-ref row + env-var
-  row) in the same change.
-- **Do not hand-edit** Orca/Herdr-managed files or `vision-proxy_read.ts`;
-  they are overwritten by their installers. Keep `tsconfig.generated.json`
-  derived (rebuilt by `pretypecheck`); the gate/watch baselines beside it are
-  committed intentionally.
+For code and extension conventions, see
+[`CODING_STANDARDS.md`](CODING_STANDARDS.md).
 
 ## Docs map
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decode, encode, isValidChainId, mintChainId, parseCompletionMode, parsePriority, priorityArgs, parseDelay, delayArgs, type TaskTag } from "./task-label.ts";
+import { decode, encode, parseChainParam, parseCompletionMode, parsePriority, priorityArgs, parseDelay, delayArgs, type TaskTag } from "./task-label.ts";
 
 describe("round-trip", () => {
 	test("full tag survives encode/decode", () => {
@@ -43,33 +43,11 @@ describe("sanitizing", () => {
 	});
 });
 
-describe("chainid", () => {
-	test("identifier + tail marker survive encode/decode alongside edges", () => {
-		const tag: TaskTag = {
-			sessionId: "s-1",
-			completion: "follow-up",
-			completionInstruction: "tail",
-			chainAfter: [7],
-			chainId: "abc123",
-			isTail: true,
-		};
-		const label = encode(tag)!;
-		expect(label).toContain("chainid:abc123");
-		expect(label).toContain("tail:1");
-		expect(decode(label)).toEqual(tag);
-	});
-
-	test("non-tail link carries no tail marker", () => {
-		const label = encode({ sessionId: "s", completion: "silent", chainId: "abc123" })!;
-		expect(label).toContain("chainid:abc123");
-		expect(label).not.toContain("tail:");
-		const out = decode(label);
-		expect(out.chainId).toBe("abc123");
-		expect(out.isTail).toBeUndefined();
-	});
-
-	test("malformed identifier degrades without throwing, other fields intact", () => {
-		expect(decode("pi-session:s;completion:follow-up;chainid:bad!id;chain:7")).toEqual({
+describe("chain-removed (chains++)", () => {
+	test("legacy chainid/tail segments decode-tolerated but map to nothing", () => {
+		// Old daemon labels keep parsing (compat); the segments carry no
+		// semantics — encode never emits them (forward migration by rewrite).
+		expect(decode("pi-session:s;completion:follow-up;chainid:abc123;tail:1;chain:7")).toEqual({
 			sessionId: "s",
 			completion: "follow-up",
 			chainAfter: [7],
@@ -81,20 +59,18 @@ describe("chainid", () => {
 		expect(decode(42)).toEqual({ completion: "follow-up" });
 	});
 
-	test("minted identifiers differ and match the valid pattern", () => {
-		const a = mintChainId();
-		const b = mintChainId();
-		expect(a).not.toBe(b);
-		expect(isValidChainId(a)).toBe(true);
-		expect(isValidChainId(b)).toBe(true);
-		expect(isValidChainId("")).toBe(false);
-		expect(isValidChainId("bad;id")).toBe(false);
+	test("encode never emits chainid/tail", () => {
+		const label = encode({ sessionId: "s", completion: "silent", chainId: "abc123", isTail: true, chainAfter: [7] })!;
+		expect(label).not.toContain("chainid:");
+		expect(label).not.toContain("tail:");
+		expect(label).toContain("chain:7");
 	});
 
-	test("overlong identifier truncates per codec rules", () => {
-		const long = "x".repeat(200);
-		const label = encode({ sessionId: "s", chainId: long })!;
-		expect(decode(label).chainId?.length).toBe(64);
+	test("chain dispatch param rejects with migration error", () => {
+		expect(parseChainParam(undefined)).toBeNull();
+		expect(parseChainParam("  ")).toBeNull();
+		expect(() => parseChainParam("new")).toThrow(/was removed.*after:/);
+		expect(() => parseChainParam("abc123")).toThrow(/was removed.*after:/);
 	});
 });
 
@@ -143,7 +119,7 @@ describe("delay", () => {
 
 describe("hold-removed", () => {
 	test("dispatch rejects hold with migration error", () => {
-		expect(() => parseCompletionMode("hold")).toThrow(/was removed.*chain:"new"/);
+		expect(() => parseCompletionMode("hold")).toThrow(/was removed.*silent/);
 		// Old hold label still decodes (compat: preserved so Delivery maps it
 		// to silent-with-output per U6 migration) but dispatch would reject.
 		expect(decode("pi-session:s;completion:hold")).toEqual({

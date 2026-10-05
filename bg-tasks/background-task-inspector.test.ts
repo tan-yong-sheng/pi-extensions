@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { DETAIL_FIELD_MAX_ROWS, firstLineSummary, fitBody, fitChainRow, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
+import { DETAIL_FIELD_MAX_ROWS, firstLineSummary, fitBody, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
 
 /** Test adapter for the injected metrics seam (grill Q9). Mirrors pi-tui's
  * documented behaviour: split on `\n`, then wrap each line independently, and
@@ -28,6 +28,37 @@ const metrics = {
 };
 
 describe("task overlay layout", () => {
+	test("wake line in Details distinguishes follow-up, notify, and silent links", async () => {
+		// Details shows whether the task replies into the terminal
+		// session: follow-up wakes a turn, notify shows a terminal note
+		// only, silent stays quiet. Legacy hold behaves silent. List rows
+		// stay badge-free so command columns survive narrow widths.
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("./task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const task = (id: number, completion: string) => ({
+			id, group: "g", status: { Running: {} },
+			label: `pi-session:s;completion:${completion}`,
+			command: "echo hi", path: "/tmp", created_at: new Date().toISOString(),
+		});
+		for (const [completion, wake] of [["follow-up", "wake"], ["notify", "notify"], ["silent", "silent"], ["hold", "silent"]] as const) {
+			const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {});
+			clearInterval(inspector.timer);
+			inspector.loading = false;
+			inspector.tasks = [task(1, completion)];
+			inspector.selected = 0;
+			inspector.expanded = true;
+			const details = (inspector.render(100) as string[]).join("\n");
+			expect(details).toContain("Wake");
+			expect(details).toContain(wake);
+			// List rows carry no badge.
+			inspector.expanded = false;
+			const rows = (inspector.render(100) as string[]).join("\n");
+			expect(rows).not.toContain("wake —");
+			clearInterval(inspector.timer);
+		}
+	});
+
 	test("preserves after wording when truncating long task commands", () => {
 		const row = fitTaskSummary("a-very-long-command-that-does-not-fit", [99], 24, metrics);
 
@@ -65,7 +96,7 @@ describe("chain inputs summary", () => {
 			readLabel: (id: number) => {
 				const blob = delivery.blob(id);
 				if (!blob || blob.sessionId !== "s") return undefined;
-				return { chainAfter: blob.chainAfter, chainId: blob.chainId, isTail: blob.isTail, completionInstruction: blob.completionInstruction, onCompletion: blob.onCompletion, isTerminalSuccess: true };
+				return { chainAfter: blob.chainAfter, completionInstruction: blob.completionInstruction, onCompletion: blob.onCompletion, isTerminalSuccess: true };
 			},
 			readPending: (id: number) => {
 				const blob = delivery.blob(id);
@@ -110,79 +141,22 @@ describe("chain inputs summary", () => {
 	});
 });
 
-describe("chain sequence prefix", () => {
-	test("depth, sibling branch, and row prefix shape", async () => {
-		const { chainDepths, chainSiblingLast, chainRowPrefix } = await import("./overlay-layout.ts");
-		// Diamond 18 → 19,20 → 21: depths + sibling branches + fan-in.
-		const nodes = [
-			{ id: 18, chainAfter: [] },
-			{ id: 19, chainAfter: [18] },
-			{ id: 20, chainAfter: [18] },
-			{ id: 21, chainAfter: [19, 20] },
-		];
-		const depths = chainDepths(nodes);
-		expect(depths.get(18)).toBe(0);
-		expect(depths.get(19)).toBe(1);
-		expect(depths.get(20)).toBe(1);
-		expect(depths.get(21)).toBe(2);
-		const last = chainSiblingLast(nodes);
-		expect(last.get(19)).toBe(false);
-		expect(last.get(20)).toBe(true);
-		expect(last.get(21)).toBe(true);
-		const prefix = chainRowPrefix({ chainAfter: [19, 20], depth: 2, depGlyph: "✓", isLast: true });
-		expect(prefix).toBe("  └─✓ #19+1 ");
-		// Root renders ◦; prefix never clips (command truncates first).
-		expect(chainRowPrefix({ chainAfter: [], depth: 0, depGlyph: "?", isLast: true })).toBe("◦ ");
-		const row = fitChainRow("a-very-long-command-that-does-not-fit", "  └─✓ #19+1 ", 24, metrics);
-		expect(row.startsWith("  └─✓ #19+1 ")).toBe(true);
-		expect(row.length).toBeLessThanOrEqual(24);
-	});
+// chains++ (Step 1): chain-glyph prefix tests deleted with the overlay
+// helpers (chainDepths/chainSiblingLast/chainRowPrefix/fitChainRow).
+// Flat-row `after` suffix is covered by the fitTaskSummary tests above.
 
-	test("cycles break at root level, unknown deps count as root", async () => {
-		const { chainDepths } = await import("./overlay-layout.ts");
-		const depths = chainDepths([
-			{ id: 1, chainAfter: [2] },
-			{ id: 2, chainAfter: [1] },
-			{ id: 3, chainAfter: [99] },
-		]);
-		expect(depths.get(1)).toBeLessThanOrEqual(3);
-		expect(depths.get(2)).toBeLessThanOrEqual(3);
-		expect(depths.get(3)).toBe(1);
-	});
-});
+// chains++ (Step 1): chainGroups tests deleted with the overlay helper.
+// Grouping no longer exists — after-gated links render in their own group.
+// Downstream scan is covered by the `downs` contract tests below.
 
-describe("chain groups", () => {
-	test("groups cross-type members, root stays with chain", async () => {
-		const { chainDepths, chainGroups, downstreamIds } = await import("./overlay-layout.ts");
-		// Mixed: 18-21 chain (with chainId) + 40 root + 41 subagent tail + 50 solo.
-		const nodes = [
-			{ id: 18, chainAfter: [], chainId: "aaa" },
-			{ id: 19, chainAfter: [18], chainId: "aaa" },
-			{ id: 20, chainAfter: [18], chainId: "aaa" },
-			{ id: 21, chainAfter: [19, 20], chainId: "aaa" },
-			{ id: 40, chainAfter: [] },
-			{ id: 41, chainAfter: [40] },
-			{ id: 50, chainAfter: [] },
-		];
-		const depths = chainDepths(nodes);
-		const { groups, memberIds } = chainGroups(nodes, depths);
-		expect(groups.length).toBe(2);
-		expect(memberIds.has(18)).toBe(true); // root via chainId
-		expect(memberIds.has(40)).toBe(true); // root via ancestor-of-member
-		expect(memberIds.has(50)).toBe(false); // solo stays out
-		const aaa = groups.find((g) => g.shortId === "aaa")!;
-		expect(aaa.memberIds).toEqual([18, 19, 20, 21]); // topo depth-then-id
-		// Downstream scan: 18 → 19,20; 19 → 21.
-		expect(downstreamIds(nodes, 18)).toEqual([19, 20]);
-		expect(downstreamIds(nodes, 19)).toEqual([21]);
-		expect(downstreamIds(nodes, 21)).toEqual([]);
-	});
-});
+// chains++ (Step 1): reverse chainAfter scan lives inline in the
+// inspector (downstreamIds helper deleted with overlay-layout chain fns).
+// These tests pin the scan contract + failure semantics directly.
+const downs = (tasks: Array<{ id: number; chainAfter: number[] }>, id: number): number[] =>
+	tasks.filter((t) => t.chainAfter.includes(id)).map((t) => t.id).sort((a, b) => a - b);
 
 describe("restart modal bulk choice", () => {
 	test("bulk offered only with failed downstream", async () => {
-		// downstreamOffer is private; verify via downstreamIds + isFailedTask composition.
-		const { downstreamIds } = await import("./overlay-layout.ts");
 		const { isFailedTask, taskState } = await import("./task-state.ts");
 		const nodes = [
 			{ id: 18, chainAfter: [] },
@@ -196,11 +170,10 @@ describe("restart modal bulk choice", () => {
 		expect(isFailedTask(failed(19))).toBe(true);
 		expect(taskState(failed(18)).result).toBe("failed");
 		expect(taskState(failed(19)).result).toBe("dependencyfailed");
-		expect(downstreamIds(nodes, 18)).toEqual([19]);
-		expect(downstreamIds(nodes, 50)).toEqual([]);
+		expect(downs(nodes, 18)).toEqual([19]);
+		expect(downs(nodes, 50)).toEqual([]);
 	});
 	test("green chain offers re-run: success downstream is restartable but not failed", async () => {
-		const { downstreamIds } = await import("./overlay-layout.ts");
 		const { isFailedTask, isStoppedResult, taskState } = await import("./task-state.ts");
 		const nodes = [
 			{ id: 18, chainAfter: [] },
@@ -213,8 +186,8 @@ describe("restart modal bulk choice", () => {
 		expect(isFailedTask(green())).toBe(false);
 		expect(isStoppedResult(st.result)).toBe(false);
 		// Restartable (done) but not failed → `all` mode, never `failed`.
-		expect(downstreamIds(nodes, 18)).toEqual([19]);
-		expect(downstreamIds(nodes, 19)).toEqual([21]);
+		expect(downs(nodes, 18)).toEqual([19]);
+		expect(downs(nodes, 19)).toEqual([21]);
 	});
 	test("stopped task is restartable but never failed", async () => {
 		const { isFailedTask, isStoppedResult, taskState } = await import("./task-state.ts");
@@ -258,42 +231,46 @@ describe("pre-start log short-circuit", () => {
 });
 
 // ---------------------------------------------------------------------------
-// /tasks overlay width invariant (fix/bg-tasks-overlay-width regression)
+// /tasks overlay width invariant (fix/bg-tasks-overlay-width regression,
+// revised for the no-cap contract: overlayOptions carries width "90%"
+// (minWidth 50), pi-tui hands render() the resolved width, and the
+// inspector draws ALL of it. A self-imposed cap below the reserved width
+// renders as an unstyled gutter between the drawn box and the overlay
+// edge (2026-10-05 screenshot) because pi-tui's compositeTuiLine pads
+// every short line out to the reserved width with unstyled spaces.
 //
-// pi-tui's `resolveOverlayLayout` reserves and centers a region of exactly
-// `overlayOptions.width` columns, then pads the component's rendered line out
-// to that full width. TaskInspector.render() caps itself at 120 columns:
-//   const outerWidth = Math.max(50, Math.min(width, 120));
-// When the reserved width exceeds that cap the box is drawn at the reserved
-// region's left edge and the leftover columns read as a one-sided gutter — the
-// original bug (`width: "85%"` reserved ~146 cols for a 120-col box).
+// The old invariants belonged to earlier contracts and are superseded:
+// fixed-120 (reserved == drawn == 120, hidden below 120); capped-fluid
+// (reserved == drawn only under the 120 cap — wrong, allowed the gutter
+// above it). The honest invariant pinned here:
 //
-// Invariant pinned here: the reserved width must equal the component's own
-// cap, and the region must stay centered. These tests run the real pi-tui
-// layout math, and the overlayOptions literal is parsed out of the extension
-// entry point rather than duplicated.
+// 1. No gutter: reserved == drawn at EVERY swept width.
+// 2. Centered: the region stays centered at every swept width.
+// 3. No visibility gate: every swept width renders (minWidth 50 is the
+//    degenerate floor, not a refusal).
+//
+// These tests run the real pi-tui layout math, and the overlayOptions
+// literal is parsed out of the extension entry point rather than duplicated.
 // ---------------------------------------------------------------------------
 
 // Mirrors the inline expression in background-task-inspector.ts render().
 const INSPECTOR_WIDTH_FLOOR = 50;
-const INSPECTOR_WIDTH_CAP = 120;
 const SWEEP_MIN_TERM_WIDTH = 60;
 const SWEEP_MAX_TERM_WIDTH = 300;
-/** The overlay panel is a fixed 120 columns, so it is gated at that width:
- * below it nothing is drawn at all, rather than drawn wider than the
- * terminal. Pinned here so tightening or loosening `visible` in index.ts
- * fails this test instead of passing silently. */
-const OVERLAY_MIN_VISIBLE_TERM_WIDTH = 120;
+/** No-cap contract: no `visible` gate — every terminal width renders. The
+ * 50 floor lives in minWidth (overlayOptions) and render() alike, so it is
+ * pinned here as the smallest drawn width, not as a refusal threshold. */
+const OVERLAY_MIN_DRAWN_WIDTH = 50;
 // Height only feeds the row math, which is not under test here.
 const OVERLAY_HEIGHT = 20;
 const TERM_HEIGHT = 50;
 
 /** Columns TaskInspector actually draws inside a `reservedWidth`-wide region. */
 function inspectorDrawnWidth(reservedWidth: number): number {
-	return Math.max(INSPECTOR_WIDTH_FLOOR, Math.min(reservedWidth, INSPECTOR_WIDTH_CAP));
+	return Math.max(INSPECTOR_WIDTH_FLOOR, reservedWidth);
 }
 
-type ParsedOverlayOptions = Record<string, unknown> & { visible: (termWidth: number) => boolean };
+type ParsedOverlayOptions = Record<string, unknown> & { visible?: (termWidth: number) => boolean };
 
 // pi-tui is host-provided and its package entry does not export TuiBase, so
 // load the real dist module instead. Resolve through the package the repo
@@ -426,17 +403,17 @@ function tasksOverlayOptions(): ParsedOverlayOptions {
 		anchor: requireLiteralField(body, "anchor").replace(/^"|"$/g, "") || "center",
 		width: literalSize(requireLiteralField(body, "width")),
 		margin: parseMargin(requireLiteralField(body, "margin")),
-		visible: (() => {
-			// Parse the threshold out of the source instead of evaluating it:
-			// the Function constructor is prohibited by the test security rules,
-			// and it would execute whatever expression the file happens to hold.
-			const raw = requireLiteralField(body, "visible");
-			const match = /termWidth\s*>=\s*(\d+)/.exec(raw);
-			if (!match) throw new Error(`cannot parse the visibility threshold from: ${raw}`);
-			const threshold = Number(match[1]);
-			return (termWidth: number) => termWidth >= threshold;
-		})(),
 	};
+	// Fluid contract: no `visible` gate. If one is ever reintroduced, parse
+	// it the same way (threshold out of source, never evaluated) so the
+	// sweep below exercises it.
+	const visibleRaw = literalField(body, "visible");
+	if (visibleRaw !== undefined) {
+		const match = /termWidth\s*>=\s*(\d+)/.exec(visibleRaw);
+		if (!match) throw new Error(`cannot parse the visibility threshold from: ${visibleRaw}`);
+		const threshold = Number(match[1]);
+		options.visible = (termWidth: number) => termWidth >= threshold;
+	}
 	// Optional fields pi-tui honours if they are ever added back. Parsed rather
 	// than ignored so a reintroduced `minWidth`/`offsetX` is exercised here.
 	for (const optional of ["minWidth", "maxHeight", "row", "col", "offsetX", "offsetY"]) {
@@ -475,61 +452,75 @@ async function reservedRegion(options: ParsedOverlayOptions, termWidth: number):
 function sweptWidths(options: ParsedOverlayOptions): number[] {
 	const widths: number[] = [];
 	for (let termWidth = SWEEP_MIN_TERM_WIDTH; termWidth <= SWEEP_MAX_TERM_WIDTH; termWidth++) {
-		if (options.visible(termWidth)) widths.push(termWidth);
+		if (options.visible && !options.visible(termWidth)) continue;
+		widths.push(termWidth);
 	}
 	return widths;
 }
 
 describe("tasks overlay width invariant", () => {
-	test("reserved region equals the inspector's own cap and stays centered", async () => {
+	test("no-cap width: reserved equals drawn everywhere, centered, never hidden", async () => {
 		const options = tasksOverlayOptions();
+		// No-cap contract: percentage width, no visibility gate. A
+		// reintroduced `visible` would narrow the sweep — fail loudly
+		// instead of passing a partial sweep quietly.
+		expect(options.visible).toBeUndefined();
+		expect(typeof options.width).toBe("string");
 		const widths = sweptWidths(options);
-		// Pin BOTH sides of the visibility gate: below the panel width nothing
-		// may be swept, above it every width must be swept and hold the
-		// invariant. A `visible` that tightens into a no-op, or loosens past
-		// the panel width, fails here instead of passing quietly.
-		expect(widths[0]).toBe(OVERLAY_MIN_VISIBLE_TERM_WIDTH);
-		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - OVERLAY_MIN_VISIBLE_TERM_WIDTH + 1);
-		expect(widths.every((termWidth) => termWidth >= OVERLAY_MIN_VISIBLE_TERM_WIDTH)).toBe(true);
+		expect(widths[0]).toBe(SWEEP_MIN_TERM_WIDTH);
+		expect(widths.length).toBe(SWEEP_MAX_TERM_WIDTH - SWEEP_MIN_TERM_WIDTH + 1);
 
-		const widthViolations: string[] = [];
+		const gutterViolations: string[] = [];
 		const centerViolations: string[] = [];
+		const floorViolations: string[] = [];
 		for (const termWidth of widths) {
 			const region = await reservedRegion(options, termWidth);
 			const drawn = inspectorDrawnWidth(region.reservedWidth);
+			// The component must draw every reserved column — any
+			// split renders as an unstyled gutter (compositeTuiLine
+			// pads short lines with unstyled spaces). No cap, no
+			// exception above any width.
 			if (region.reservedWidth !== drawn) {
-				widthViolations.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
+				gutterViolations.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
 			}
 			if (Math.abs(region.leftGap - region.rightGap) > 1) {
 				centerViolations.push(`term ${termWidth}: left gap ${region.leftGap}, right gap ${region.rightGap}`);
 			}
+			if (drawn < OVERLAY_MIN_DRAWN_WIDTH) {
+				floorViolations.push(`term ${termWidth}: drawn ${drawn} below floor ${OVERLAY_MIN_DRAWN_WIDTH}`);
+			}
 		}
-		expect(widthViolations).toEqual([]);
+		expect(gutterViolations).toEqual([]);
 		expect(centerViolations).toEqual([]);
+		expect(floorViolations).toEqual([]);
 	});
 
-	test("the pre-fix percentage width is detected as a mismatch", async () => {
-		// Literal of the config this test guards against, kept here on purpose
-		// as the counter-example. It is not the config under test — the config
-		// under test is parsed out of bg-tasks/index.ts.
+	test("a reintroduced self-cap is detected as a gutter", async () => {
+		// Counter-example: the capped-fluid contract this test replaces
+		// (inspector capped at 120 while pi-tui reserved 90%). It is not
+		// the config under test — the config under test is parsed out of
+		// bg-tasks/index.ts. Run under the OLD drawn-width rule to prove
+		// the sweep is not a tautology: a cap below reserved fails it.
+		const cappedDrawnWidth = (reservedWidth: number): number =>
+			Math.max(INSPECTOR_WIDTH_FLOOR, Math.min(reservedWidth, 120));
 		const preFix = {
 			anchor: "center",
-			width: "85%",
-			minWidth: 60,
+			width: "90%",
+			minWidth: 50,
 			maxHeight: "80%",
 			margin: 1,
-			visible: (termWidth: number) => termWidth >= 60,
 		} as unknown as ParsedOverlayOptions;
 
 		const mismatches: string[] = [];
 		let worstGutter = 0;
-		for (const termWidth of sweptWidths(preFix)) {
+		for (let termWidth = SWEEP_MIN_TERM_WIDTH; termWidth <= SWEEP_MAX_TERM_WIDTH; termWidth++) {
 			const region = await reservedRegion(preFix, termWidth);
-			const drawn = inspectorDrawnWidth(region.reservedWidth);
-			if (region.reservedWidth !== drawn) {
-				mismatches.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${region.gutter})`);
+			const drawn = cappedDrawnWidth(region.reservedWidth);
+			const gutter = region.reservedWidth - drawn;
+			if (gutter !== 0) {
+				mismatches.push(`term ${termWidth}: reserved ${region.reservedWidth}, component draws ${drawn} (gutter ${gutter})`);
 			}
-			worstGutter = Math.max(worstGutter, region.gutter);
+			worstGutter = Math.max(worstGutter, gutter);
 		}
 		// Proves the check above is not a tautology: the pre-fix config fails
 		// it, and the failure is a real empty gutter beside the drawn box.
@@ -575,12 +566,10 @@ describe("overlay fit policies", () => {
 		expect(fitRow("short", 10, metrics)).toBe("short");
 	});
 
-	test("fitChainRow and fitTaskSummary inherit the newline policy", () => {
+	test("fitTaskSummary inherits the newline policy", () => {
 		const multi = "alpha\nbeta\ngamma";
-		expect(fitChainRow(multi, "  └─✓ #19 ", 80, metrics)).not.toContain("\n");
 		expect(fitTaskSummary(multi, undefined, 80, metrics)).not.toContain("\n");
-		// And at a width where truncation engages.
-		expect(fitChainRow(multi, "  └─✓ #19 ", 8, metrics)).not.toContain("\n");
+		expect(fitTaskSummary(multi, [19], 8, metrics)).not.toContain("\n");
 	});
 
 	test("firstLineSummary never exceeds its budget, even when the suffix does not fit", () => {

@@ -27,19 +27,17 @@ export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined
 }
 import { POLL_MS } from "./pueue-process.ts";
 import {
-	chainDepths,
-	chainGroups,
-	chainRowPrefix,
-	chainSiblingLast,
-	downstreamIds,
 	fitBody,
-	fitChainRow,
 	fitField,
 	fitRow,
 	fitTaskSummary,
 	padOverlayRow,
 	type OverlayTextMetrics,
 } from "./overlay-layout.ts";
+// chains++ (Step 1): chain row/grouping helpers no longer imported — the
+// overlay renders every task as a flat row with the `after` summary
+// suffix (fitTaskSummary). chainAfter edges still drive downstream offer
+// + Details "Needed by" via the local helpers below.
 
 // Overlay backend seam (C2, Q7): the 7 shallow callbacks collapsed into
 // one TaskBackend interface (see task-backend.ts). The inspector takes
@@ -48,7 +46,7 @@ import {
 // view-layer closures. Legacy callback types + IsHeldPredicate alias
 // deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "./task-backend.ts";
-import type { BulkRestartMode, ChainInputSummary } from "./task-backend.ts";
+import type { BulkRestartMode } from "./task-backend.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -130,6 +128,18 @@ function completionText(task: PueueTask): string {
 	if (completion === "silent" || completion === "hold") return "No notification";
 	if (completion === "notify") return "Notify me";
 	return "Continue automatically";
+}
+
+/** Details wake line: will this task reply back into the terminal
+ * session? follow-up wakes a turn, notify shows a terminal note only,
+ * silent stays quiet (still inspectable via status/log). Legacy `hold`
+ * behaves silent. Lives in Details next to Completion — not in list
+ * rows, where it would eat command columns at narrow widths. */
+function wakeText(task: PueueTask, theme: Theme): string {
+	const completion = taskMetadata(task).onCompletion;
+	if (completion === "silent" || completion === "hold") return theme.fg("muted", "○ silent — never wakes, poll manually");
+	if (completion === "notify") return theme.fg("warning", "◐ notify — terminal note only, no turn");
+	return theme.fg("success", "● wake — follow-up turn on completion");
 }
 
 function sortTasks(tasks: PueueTask[]): PueueTask[] {
@@ -445,34 +455,20 @@ export class TaskInspector implements Component {
 		await this.loadLogInto(task, true);
 	}
 
-	// Visual order: Chains first, then Agents, then Background tasks
-	// (matches render). Selection is an index into this order, not into
-	// the sorted flat list, so up/down never jumps unexpectedly.
-	private chainPartition(): { chainIds: number[]; memberIds: Set<number> } {
-		const nodes = this.tasks.map((t) => {
-			const meta = taskMetadata(t);
-			return { id: t.id, chainAfter: meta.chainAfter, chainId: meta.chainId };
-		});
-		const depths = chainDepths(nodes);
-		const { groups, memberIds } = chainGroups(nodes, depths);
-		const chainIds: number[] = [];
-		for (const g of groups) chainIds.push(...g.memberIds);
-		return { chainIds, memberIds };
-	}
+	// chains++ (Step 1): no chain partition — flat visual order: Agents
+	// first, then Background tasks. Selection is an index into this order,
+	// not into the sorted flat list, so up/down never jumps unexpectedly.
+	// chainAfter edges still show per-row (fitTaskSummary `after` suffix)
+	// and drive downstream offer + Details "Needed by" below.
 	private orderedTasks(): PueueTask[] {
-		const { chainIds, memberIds } = this.chainPartition();
-		const byId = new Map(this.tasks.map((t) => [t.id, t]));
-		const chained = chainIds.map((id) => byId.get(id)!).filter(Boolean);
-		const rest = this.tasks.filter((t) => !memberIds.has(t.id));
-		const localAgents = rest.filter((t) => !!taskMetadata(t).subagentAgent);
-		const shellTasks = rest.filter((t) => !taskMetadata(t).subagentAgent);
-		return [...chained, ...localAgents, ...shellTasks];
+		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+		return [...localAgents, ...shellTasks];
 	}
-	private groupOf(task: PueueTask | undefined): 0 | 1 | 2 {
-		// 0 = chains, 1 = agents, 2 = shell (tab order).
-		if (!task) return 2;
-		if (this.chainPartition().memberIds.has(task.id)) return 0;
-		return taskMetadata(task).subagentAgent ? 1 : 2;
+	private groupOf(task: PueueTask | undefined): 0 | 1 {
+		// 0 = agents, 1 = shell (tab order).
+		if (!task) return 1;
+		return taskMetadata(task).subagentAgent ? 0 : 1;
 	}
 
 	private selectedTask(): PueueTask | undefined {
@@ -498,19 +494,26 @@ export class TaskInspector implements Component {
 		this.requestRender();
 	}
 
-	/** Chain walk for expanded Details (`←→`/`a`/`d` on a chain row):
-	 * `→` next downstream (smallest id waiting on me), `←` first upstream
-	 * dep. Returns true when a chain step ran; non-chain rows return false
-	 * so the caller falls back to the visual-order move. */
+	/** Dependency walk for expanded Details (`←→`/`a`/`d` on a row with
+	 * `after` deps): `→` next downstream (smallest id waiting on me),
+	 * `←` first upstream dep. Returns true when a dependency step ran;
+	 * rows without deps return false so the caller falls back to the
+	 * visual-order move. chains++: walks chainAfter edges directly (no
+	 * grouping); membership gating replaced by "has any edge". */
 	private stepChain(dir: 1 | -1): boolean {
 		const task = this.selectedTask();
 		if (!task) return false;
-		const nodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
-		const { memberIds } = chainGroups(nodes, chainDepths(nodes));
-		if (!memberIds.has(task.id)) return false;
+		const depsOf = (id: number): number[] => {
+			const found = this.tasks.find((t) => t.id === id);
+			return taskMetadata(found ?? task).chainAfter ?? [];
+		};
 		let targetId: number | undefined;
-		if (dir === 1) targetId = downstreamIds(nodes, task.id)[0];
-		else targetId = (taskMetadata(task).chainAfter ?? [])[0];
+		if (dir === 1) {
+			targetId = this.tasks
+				.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(task.id))
+				.map((t) => t.id)
+				.sort((a, b) => a - b)[0];
+		} else targetId = depsOf(task.id)[0];
 		if (targetId === undefined) return false;
 		const ordered = this.orderedTasks();
 		const idx = ordered.findIndex((t) => t.id === targetId);
@@ -534,7 +537,7 @@ export class TaskInspector implements Component {
 		this.stepTo(Math.min(Math.max(0, this.selected + delta), ordered.length - 1));
 	}
 
-	private jumpToGroup(group: 0 | 1 | 2): void {
+	private jumpToGroup(group: 0 | 1): void {
 		const ordered = this.orderedTasks();
 		const idx = ordered.findIndex((t) => this.groupOf(t) === group);
 		if (idx < 0) return;
@@ -552,7 +555,7 @@ export class TaskInspector implements Component {
 		const ordered = this.orderedTasks();
 		if (ordered.length === 0) return;
 		const currentGroup = this.groupOf(this.selectedTask());
-		const groups = [0, 1, 2].filter((g) => ordered.some((t) => this.groupOf(t) === (g as 0 | 1 | 2))) as Array<0 | 1 | 2>;
+		const groups = [0, 1].filter((g) => ordered.some((t) => this.groupOf(t) === (g as 0 | 1))) as Array<0 | 1>;
 		if (groups.length === 0) return;
 		const pos = Math.max(0, groups.indexOf(currentGroup));
 		const next = groups[(pos + dir + groups.length) % groups.length]!;
@@ -787,10 +790,15 @@ export class TaskInspector implements Component {
 	 * Stopped counts as restartable here (re-runnable), though never
 	 * as failed (failure semantics stay in isFailedTask). */
 	private downstreamOffer(id: number): BulkRestartMode | null {
-		const nodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
+		// chains++: downstream = reverse chainAfter scan over session
+		// tasks (local helper — overlay-layout chain fns no longer
+		// imported). BFS from id through links gated on it.
+		const depsOf = (t: PueueTask): number[] => taskMetadata(t).chainAfter ?? [];
 		const byId = new Map(this.tasks.map((t) => [t.id, t]));
 		const seen = new Set<number>([id]);
-		const queue = downstreamIds(nodes, id);
+		const downs = (cur: number): number[] =>
+			this.tasks.filter((t) => depsOf(t).includes(cur)).map((t) => t.id).sort((a, b) => a - b);
+		const queue = downs(id);
 		let sawRestartable = false;
 		while (queue.length > 0) {
 			const cur = queue.shift()!;
@@ -804,7 +812,7 @@ export class TaskInspector implements Component {
 					sawRestartable = true;
 				}
 			}
-			queue.push(...downstreamIds(nodes, cur));
+			queue.push(...downs(cur));
 		}
 		return sawRestartable ? "all" : null;
 	}
@@ -834,10 +842,15 @@ export class TaskInspector implements Component {
 
 	render(width: number): string[] {
 		const theme = this.theme;
-		// 120 is a cap, not a target: pi-tui centers and pads a region of exactly
-		// `width` columns, so a narrower box leaves a dead gutter beside it. Keep
-		// the /tasks overlayOptions `width` at 120 (OverlayOptions has no maxWidth).
-		const outerWidth = Math.max(50, Math.min(width, 120));
+		// No width cap: overlayOptions carries width "90%" (minWidth 50)
+		// and pi-tui composites using the RESERVED width, padding every
+		// short line out to it — so a self-imposed cap below the reserved
+		// width renders as an unstyled gutter between the drawn box and
+		// the overlay edge (2026-10-05 screenshot: blue border floating in
+		// black). Draw the full reserved width instead; long rows are
+		// already truncated by the fitRow/fitField/fitBody seam. The
+		// max(50) floor matches minWidth.
+		const outerWidth = Math.max(50, width);
 		const innerWidth = outerWidth - 2;
 		const rightPadding = 1;
 		const contentWidth = innerWidth - rightPadding;
@@ -863,11 +876,11 @@ export class TaskInspector implements Component {
 		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done";
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
 		const hintClearable = this.finishedCount(false) > 0;
-		const hintChainWalk = !!hintSel && this.chainPartition().memberIds.has(hintSel.id);
+		const hintHasEdge = !!hintSel && (((taskMetadata(hintSel).chainAfter ?? []).length > 0) || this.tasks.some((t) => (taskMetadata(t).chainAfter ?? []).includes(hintSel.id)));
 		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
-			: `w/s scroll · a/d ${hintChainWalk ? "walk chain" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
+			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		const lines: string[] = [
 			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
 			row(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
@@ -882,16 +895,8 @@ export class TaskInspector implements Component {
 		} else {
 			const orderedSelection = this.orderedTasks();
 			const selectedTask = orderedSelection[this.selected];
-			const chainNodesAll = this.tasks.map((t) => {
-				const meta = taskMetadata(t);
-				return { id: t.id, chainAfter: meta.chainAfter, chainId: meta.chainId };
-			});
-			const chainDepthsAll = chainDepths(chainNodesAll);
-			const { groups: chainGroupsAll, memberIds: chainMemberIds } = chainGroups(chainNodesAll, chainDepthsAll);
-			const taskByIdAll = new Map(this.tasks.map((t) => [t.id, t]));
-			const chainLastAll = chainSiblingLast(chainNodesAll);
-			const localAgents = this.tasks.filter((t) => !chainMemberIds.has(t.id) && !!taskMetadata(t).subagentAgent);
-			const shellTasks = this.tasks.filter((t) => !chainMemberIds.has(t.id) && !taskMetadata(t).subagentAgent);
+			const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+			const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
 			const activeCount = this.tasks.filter(isActiveTask).length;
 			const activeAgents = localAgents.filter(isActiveTask).length;
 			const activeShell = shellTasks.filter(isActiveTask).length;
@@ -939,16 +944,9 @@ export class TaskInspector implements Component {
 				const avail = Math.max(0, contentWidth - prefixVisible - 1);
 				const rawCmd = commandFor(task);
 				const deps = taskMetadata(task).chainAfter ?? [];
-				let cmd: string;
-				if (deps.length === 0) {
-					cmd = fitTaskSummary(rawCmd, undefined, avail, metrics);
-				} else {
-					const depTask = taskByIdAll.get(deps[0]!);
-					const depState = depTask ? taskState(depTask) : undefined;
-					const depGlyph = !depState ? "?" : depState.state !== "done" ? (depState.state === "running" ? "\u25cf" : "\u25f7") : depState.result === "success" ? "\u2713" : isStoppedResult(depState.result) ? "\u25a0" : "\u2717";
-					const prefix = chainRowPrefix({ chainAfter: deps, depth: chainDepthsAll.get(task.id) ?? 1, depGlyph, isLast: chainLastAll.get(task.id) ?? true });
-					cmd = fitChainRow(rawCmd, prefix, avail, metrics);
-				}
+				// chains++ flat row (Step 1): no chain glyphs; the
+				// fitTaskSummary `after` suffix carries deps.
+				const cmd = fitTaskSummary(rawCmd, deps.length > 0 ? deps : undefined, avail, metrics); // chains++ flat row
 				return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
 			};
 			renderGroup("Agents", localAgents);
@@ -957,32 +955,7 @@ export class TaskInspector implements Component {
 			// groups above, topo order, subheader only when >1 chain.
 			// Rendered FIRST visually — splice after the fact so the
 			// existing group code stays untouched.
-			if (chainGroupsAll.length > 0) {
-				const chainLines: string[] = [];
-				const maxRows = 10;
-				chainLines.push(row(` ${theme.fg("accent", theme.bold(`Chains (${chainGroupsAll.reduce((n, g) => n + g.memberIds.length, 0)})`))}`));
-				for (const group of chainGroupsAll) {
-					if (chainGroupsAll.length > 1) {
-						chainLines.push(row(`  ${theme.fg("dim", `chain ${group.shortId} · ${group.memberIds.length} links`)}`));
-					}
-					const members = group.memberIds.map((id) => taskByIdAll.get(id)!).filter(Boolean);
-					const base = orderedSelection.findIndex((t) => t.id === members[0]?.id);
-					const rel = selectedTask ? this.selected - Math.max(0, base) : -1;
-					const inGroup = rel >= 0 && rel < members.length;
-					const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, members.length - maxRows)) : 0;
-					const visible = members.slice(start, start + maxRows);
-					for (const task of visible) chainLines.push(row(renderRow(task)));
-					if (members.length > maxRows) {
-						chainLines.push(row(`   ${theme.fg("dim", `${start + 1}-${Math.min(start + maxRows, members.length)} of ${members.length}`)}`));
-					}
-				}
-				chainLines.push(row(""));
-				// Splice chains before the first group header line.
-				const firstGroupIdx = lines.findIndex((l) => l.includes("Agents (") || l.includes("Background tasks ("));
-				if (firstGroupIdx >= 0) lines.splice(firstGroupIdx, 0, ...chainLines);
-				else lines.push(...chainLines);
-			}
-			// Trim trailing blank row if present
+			// chains++ Step 1: Chains section deleted (no chainGroups)./ Trim trailing blank row if present
 			if (lines.length > 0 && lines[lines.length - 1] === row("")) lines.pop();
 		}
 
@@ -1023,8 +996,9 @@ export class TaskInspector implements Component {
 			// Downstream (plan row 4): who waits on ME — reverse
 			// `chainAfter` scan, session-local, no daemon call.
 			{
-				const downNodes = this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter }));
-				const down = downstreamIds(downNodes, task.id);
+				// chains++: reverse chainAfter scan inline (overlay-layout chain fns
+				// no longer imported).
+				const down = this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(task.id)).map((t) => t.id).sort((a, b) => a - b);
 				if (down.length > 0) {
 					const parts = down.map((downId) => {
 						const dep = this.tasks.find((t) => t.id === downId);
@@ -1036,17 +1010,9 @@ export class TaskInspector implements Component {
 					addWrappedField("Needed by    ", parts.join(", "));
 				}
 			}
-			// Scoped "Chain inputs" row (plan Next §5): upstream context, not
-			// ids — only for chain members (chainAfter/chainId present), so
-			// non-chain tasks pay no noise. Blob-only via injected loader.
-			if ((meta.chainAfter && meta.chainAfter.length > 0) || meta.chainId) {
-				try {
-					const inputs = this.backend.chainInputs(task);
-					if (inputs.length > 0) addWrappedField("Chain inputs", inputs.map((entry) => entry.line).join(" · "));
-				} catch {
-					// Best-effort row: loader failures must not break Details.
-			}
-			}
+			// chains++ (Step 1): "Chain inputs" row deleted with chain-inputs.ts.
+			// Upstream context is pull-on-demand via the log op; the
+			// Waits-on / Needed-by rows above carry the edges.
 			if (meta.subagentAgent) {
 				addWrappedField("Agent       ", `${meta.subagentAgent}${meta.subagentModel ? ` · ${meta.subagentModel}` : ""}${agentThinkingSuffix(meta)}`);
 				if (meta.subagentTaskPreview) addWrappedField("Task        ", meta.subagentTaskPreview);
@@ -1067,6 +1033,7 @@ export class TaskInspector implements Component {
 				// Best-effort: never break Details on registry failure.
 			}
 			addWrappedField("Completion  ", completionText(task));
+			addWrappedField("Wake        ", wakeText(task, theme));
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
 			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
 			detailLines.push(drow(""));
@@ -1123,8 +1090,9 @@ export class TaskInspector implements Component {
 			const stopped = target ? isStoppedResult(taskState(target).result) : false;
 			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
 			const offerBulk = offer !== null;
+			// chains++: reverse chainAfter scan inline (no overlay-layout import).
 			const downCount = offerBulk && target
-				? downstreamIds(this.tasks.map((t) => ({ id: t.id, chainAfter: taskMetadata(t).chainAfter })), target.id).length
+				? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
 				: 0;
 			const bulkCopy = offer === "failed"
 				? " + failed downstream (upstream-first)"

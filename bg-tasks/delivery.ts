@@ -400,6 +400,11 @@ export class Delivery {
 	// U5-removed: hold-claim registry deleted with the park. claimedAt blobs
 	// from before the change degrade to inert extra keys (never read).
 	private readonly settled = new Map<string, SettledEntry>();
+	// Session-scoped flush (2026-10-05 leak fix): the settled queue + outbox
+	// file are shared across sessions (keyed by GROUP, not session). Only
+	// the current session's rows may flush. Undefined = pre-session_start
+	// (tests, early boot): unfiltered, preserving the old behavior.
+	private currentSession: string | undefined;
 	private closed = false;
 
 	constructor(options: DeliveryOptions = {}) {
@@ -484,10 +489,24 @@ export class Delivery {
 		this.notified.clear();
 	}
 
-	beginSession(): void {
+	beginSession(sessionId?: string): void {
 		this.closed = false;
 		this.observed.clear();
 		this.notified.clear();
+		// Never inherit another session's notifies: rows for a different
+		// session belong to a dead session (its shutdown dropped them, or
+		// its process died without shutdown). Same-id reload keeps its rows.
+		if (sessionId !== undefined) {
+			this.currentSession = sessionId;
+			let purged = false;
+			for (const [key, entry] of this.settled) {
+				if (entry.sessionId !== sessionId) {
+					this.settled.delete(key);
+					purged = true;
+				}
+			}
+			if (purged) this.persistOutbox();
+		}
 	}
 
 	// -- dispatch ----------------------------------------------------------
@@ -671,34 +690,10 @@ export class Delivery {
 		if (this.isDelivered(sessionId, task.id)) return;
 		// U5-removed: the hold park is gone (isHeld always false). Legacy
 		// hold links fall through to the silent-with-output migration path
-		// below; forward non-tail links take the U3 path after that.
+		// below. chains++: no chainId-gated path — every link classifies
+		// by its own onCompletion; middle links are explicit silent.
 		const meta = taskMetadata(task);
 		const silenced = this.isSilent(sessionId, task.id);
-		// Chain-first (U3): a forward link without the tail marker is
-		// wake-suppressed by construction (dispatch already forced silent,
-		// but the label is truth here — a forged label can't wake). Stamp
-		// output for the tail walk, then take the silent path: no wake,
-		// persistent delivery truth via confirmSilent, blob retained while
-		// a successor references it (same retention as hold ancestors).
-		if (meta.chainId && !meta.isTail) {
-			const status = taskState(task);
-			if (status.state === "done" && status.result === "success" && !isFailedTask(task)) {
-				if (this.readLog) {
-					const numericId = task.id;
-					const resultName = status.result;
-					void this.readLog(numericId).then((output) => {
-						if (this.closed) return;
-						this.stampBlob(numericId, output, resultName);
-					});
-				}
-			}
-			if (!silenced) {
-				result.silent.push({ task, sessionId });
-				return;
-			}
-			result.immediate.push({ task, sessionId, silenced });
-			return;
-		}
 		// Silent path also covers legacy `hold` (decode preserves it, but
 		// nothing can dispatch it anymore): no park, no claim — just
 		// silent-with-output like any other silent link. Stamping stays
@@ -892,11 +887,8 @@ export class Delivery {
 					result: status.result ?? pending.result,
 					command: pending.command,
 					chainAfter: mergedChain,
-					// Chain-first (U2): identifier + tail marker attach like
-					// chainAfter — dispatch blobs carry them, daemon truth
-					// refreshes them, never strips them.
-					chainId: meta.chainId ?? pending.chainId,
-					isTail: meta.isTail ?? pending.isTail,
+					// chains++: chainId/isTail no longer written (compat
+					// fields stay on the entry for legacy blob reads).
 					completionInstruction: meta.completionInstruction ?? pending.completionInstruction,
 					onCompletion: meta.onCompletion ?? pending.onCompletion,
 				});
@@ -993,11 +985,31 @@ export class Delivery {
 		this.persistOutbox();
 	}
 	// Entries due for flush (skips already-delivered so a racing confirm
-	// can't double-send). Host builds bodies, sends, then confirms.
+	// can't double-send; skips foreign-session rows so a new session id
+	// never delivers another session's notifies). Host builds bodies,
+	// sends, then confirms.
 	flushable(): SettledEntry[] {
+		const current = this.currentSession;
 		return [...this.settled.values()].filter(
-			(e) => !this.isDelivered(e.sessionId, e.numericId) && e.outputReady !== false,
+			(e) =>
+				!this.isDelivered(e.sessionId, e.numericId) &&
+				e.outputReady !== false &&
+				(current === undefined || e.sessionId === current),
 		);
+	}
+
+	/** Non-reload shutdown: the closing session will never flush again —
+	 * drop its settled rows (memory + outbox) so the next session's flush
+	 * can't deliver them cross-session. Same-id reload never calls this. */
+	dropSession(sessionId: string): void {
+		let dropped = false;
+		for (const [key, entry] of this.settled) {
+			if (entry.sessionId === sessionId) {
+				this.settled.delete(key);
+				dropped = true;
+			}
+		}
+		if (dropped) this.persistOutbox();
 	}
 
 	dropSettled(sessionId: string, numericId: number): void {

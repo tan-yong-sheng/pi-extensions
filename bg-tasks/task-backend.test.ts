@@ -10,18 +10,17 @@ const done = (result: string) => ({ Done: { result } });
 const running = () => ({ Running: {} });
 
 describe("FakeTaskBackend", () => {
-	test("records ops and replays scripted tasks/log/chains", async () => {
+	test("records ops and replays scripted tasks/log (chains++: 6 ops, chainInputs removed)", async () => {
 		const t = task(1, running());
-		const fake = new FakeTaskBackend([t], { 1: "LOG1" }, { 1: [{ id: 2, line: "#2 ok" }] });
+		const fake = new FakeTaskBackend([t], { 1: "LOG1" });
 		expect(await fake.list()).toEqual([t]);
 		expect(await fake.log(t)).toBe("LOG1");
-		expect(fake.chainInputs(t)).toEqual([{ id: 2, line: "#2 ok" }]);
 		await fake.kill(t, true);
 		await fake.restart(t);
 		await fake.bulkRestart(t, "failed");
 		await fake.clean(true);
 		expect(fake.calls.map((c) => c.op)).toEqual([
-			"list", "log", "chainInputs", "kill", "restart", "bulkRestart", "clean",
+			"list", "log", "kill", "restart", "bulkRestart", "clean",
 		]);
 		expect(fake.calls.find((c) => c.op === "kill")).toMatchObject({ id: 1, silent: true });
 		expect(fake.calls.find((c) => c.op === "bulkRestart")).toMatchObject({ id: 1, mode: "failed" });
@@ -178,7 +177,6 @@ describe("inspector drives the backend interface", () => {
 		expect(typeof fake.restart).toBe("function");
 		expect(typeof fake.bulkRestart).toBe("function");
 		expect(typeof fake.clean).toBe("function");
-		expect(typeof fake.chainInputs).toBe("function");
 	});
 });
 

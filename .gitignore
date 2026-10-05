@@ -26,3 +26,8 @@ tsconfig.generated.json
 .claude/
 .codex/
 
+# Worktrees
+.worktrees/
+
+## LLM-generated plan files
+**/docs/plans/
