@@ -1259,9 +1259,10 @@ async function handleAction({
 		return resultText(body, { tasks: normalized, scope: listScope, delivery: stats });
 	}
 
-	// agent:// read-only alias (ticket #5): resolves over the already-shaped
-	// session task list, so resolution is session-scoped by construction and
-	// reads flow through the same status/log path below as numeric ids.
+	// agent:// address resolver for session actions (ticket #5): resolves over
+	// the already-shaped session task list, so resolution is session-scoped
+	// by construction and reads flow through the same status/log path below
+	// as numeric ids.
 	const agentRef = (() => {
 		try {
 			return resolveAgentRef(idText, tasks.map((item) => ({ id: item.id, agent: taskMetadata(item).subagentAgent })));

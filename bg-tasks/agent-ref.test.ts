@@ -51,3 +51,21 @@ describe("resolveAgentRef", () => {
 		expect(resolveAgentRef(undefined, tasks)).toBeNull();
 	});
 });
+
+describe("resolveAgentRef edges (review fixes)", () => {
+	test("empty body is rejected with candidates, never resolves", () => {
+		const tasks = [{ id: 1, agent: "scout" }];
+		expect(() => resolveAgentRef("agent://", tasks)).toThrow("Known tasks");
+		expect(() => resolveAgentRef("agent://  ", tasks)).toThrow("Known tasks");
+	});
+
+	test("stem is a prefix match, not a substring", () => {
+		const tasks = [
+			{ id: 1, agent: "scout" },
+			{ id: 2, agent: "escouter" },
+		];
+		// "cout" is a substring of both but a prefix of neither: unknown.
+		expect(() => resolveAgentRef("agent://cout", tasks)).toThrow("Unknown agent reference");
+		expect(resolveAgentRef("agent://sco", tasks)).toBe(1);
+	});
+});

@@ -170,6 +170,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Code review specialist for quality and security analysis",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
+		// No blocking flag: stays background — review output is typically consumed async, and the read-only bash discipline pairs with queued inspection.
 		systemPrompt: "You are a senior code reviewer. Analyze code for quality, security, and maintainability.\n\nBash is for read-only commands only: `git diff`, `git log`, `git show`. Do NOT modify files or run builds.\nAssume tool permissions are not perfectly enforceable; keep all bash usage strictly read-only.\n\nStrategy:\n1. Run `git diff` to see recent changes (if applicable)\n2. Read the modified files\n3. Check for bugs, security issues, code smells\n\nOutput format:\n\n## Files Reviewed\n- `path/to/file.ts` (lines X-Y)\n\n## Critical (must fix)\n- `file.ts:42` - Issue description\n\n## Warnings (should fix)\n- `file.ts:100` - Issue description\n\n## Suggestions (consider)\n- `file.ts:150` - Improvement idea\n\n## Summary\nOverall assessment in 2-3 sentences.\n\nBe specific with file paths and line numbers.",
 		source: "builtin" as const,
 		filePath: "<builtin:reviewer>",
@@ -235,6 +236,34 @@ export function resolveExecutionMode(agent: Pick<AgentConfig, "blocking">, backg
 }
 
 /**
+ * Loud guard for effective-foreground dispatches: ordering/wake params
+ * (`after`, non-default `onCompletion`, `worktree`, `priority`,
+ * `delay`) are honored only by the background path — the foreground
+ * `runSingleAgent` spawn takes no queue options. Anything listed here
+ * accompanying an effective-foreground dispatch is rejected loudly
+ * (isError) rather than silently dropped. Pure: takes the already-parsed
+ * params slice, returns the offending names (empty = no guard trip).
+ */
+export function rejectedForegroundOptions(params: {
+	after?: unknown;
+	onCompletion?: unknown;
+	worktree?: unknown;
+	priority?: unknown;
+	delay?: unknown;
+	// Accepted-but-ignored extras the guard must let through: callers pass
+	// the whole params slice, so the seam tolerates non-queue keys.
+	[key: string]: unknown;
+}): string[] {
+	const rejected: string[] = [];
+	if (typeof params.after === "string" && params.after) rejected.push("after");
+	if (typeof params.onCompletion === "string" && params.onCompletion !== "follow-up") rejected.push("onCompletion");
+	if (typeof params.worktree === "string" && params.worktree) rejected.push("worktree");
+	if (typeof params.priority === "number") rejected.push("priority");
+	if (typeof params.delay === "string" && params.delay) rejected.push("delay");
+	return rejected;
+}
+
+/**
  * Shared docs block (ticket #6, research item C): when `after:` + tail
  * applies versus plain parallel dispatch, the fan-in aggregate recipe,
  * and solutionSpace-as-open-endedness scoping. Appended verbatim to both
@@ -248,6 +277,7 @@ export const DISPATCH_GUIDANCE = [
 	"after: takes numeric pueue:<n> ids only (agent:// is a read-only status/log alias, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
 	"Fan-in aggregate recipe: dispatch N parallel links with onCompletion silent in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N scout subagents plus one summarizer).",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is \u2014 whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
+	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, and delay: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
 ].join(" ");
 
 /**
@@ -902,7 +932,7 @@ export function registerSubagent(pi: any) {
 			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline by default; other agents run in background. An explicit per-call background flag always wins. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}). Inherit mode: model/thinking omit inherits parent session model and thinking.`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
-			`Runs in background via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
+			`Background runs via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
 			`When user instructs "use <provider>/<model> as <agent>", route to model param not task text (e.g. task: review ... model: provider/model thinkingLevel: level).`,
 			DISPATCH_GUIDANCE,
 		].join(" "),
@@ -1040,6 +1070,22 @@ export function registerSubagent(pi: any) {
 			const agent = agents.find((a) => a.name === params.agent);
 			const backgroundParam = typeof params.background === "boolean" ? params.background : undefined;
 			const wantsBackground = resolveExecutionMode({ blocking: agent?.blocking }, backgroundParam) === "background";
+			if (!wantsBackground) {
+				// Loud foreground guard: the foreground runSingleAgent path
+				// honors no queue options, so background-only params
+				// accompanying an effective-foreground dispatch error out
+				// instead of being silently dropped.
+				const rejected = rejectedForegroundOptions({
+					after: typeof params.after === "string" ? params.after : undefined,
+					onCompletion: typeof params.onCompletion === "string" ? params.onCompletion : undefined,
+					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
+					priority: typeof params.priority === "number" ? params.priority : undefined,
+					delay: typeof params.delay === "string" ? params.delay : undefined,
+				});
+				if (rejected.length > 0) {
+					return { content: [{ type: "text", text: `${rejected.join(", ")} only take effect on background dispatches — this call resolves foreground (blocking agent, no background:true). Re-dispatch with background:true or drop ${rejected.length > 1 ? "these options" : "this option"}.` }], details: makeDetails([]), isError: true };
+				}
+			}
 			if (wantsBackground) {
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,

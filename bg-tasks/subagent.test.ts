@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
+import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, rejectedForegroundOptions, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
 
 // SCOPE — read this before trusting a coverage number.
 //
@@ -196,5 +196,33 @@ describe("DISPATCH_GUIDANCE (ticket #6 docs block)", () => {
 		// #4: ordering is after-gating, not a mode flag; failures surface
 		// as daemon FailedDependency with zero LLM turns.
 		expect(DISPATCH_GUIDANCE).toContain("daemon FailedDependency, zero LLM turns");
+	});
+});
+
+describe("rejectedForegroundOptions (foreground guard)", () => {
+	// Pure seam for the loud foreground guard: ordering/wake params that
+	// only the background path honors must error loudly on an
+	// effective-foreground dispatch instead of being silently dropped.
+	test("after, worktree, priority, and delay are rejected", () => {
+		expect(rejectedForegroundOptions({ after: "pueue:1" })).toContain("after");
+		expect(rejectedForegroundOptions({ worktree: "/tmp/x" })).toContain("worktree");
+		expect(rejectedForegroundOptions({ priority: 10 })).toContain("priority");
+		expect(rejectedForegroundOptions({ delay: "10 seconds" })).toContain("delay");
+	});
+
+	test("non-default onCompletion is rejected; omitted or follow-up passes", () => {
+		expect(rejectedForegroundOptions({ onCompletion: "silent" })).toContain("onCompletion");
+		expect(rejectedForegroundOptions({ onCompletion: "notify" })).toContain("onCompletion");
+		expect(rejectedForegroundOptions({})).toEqual([]);
+		expect(rejectedForegroundOptions({ onCompletion: "follow-up" })).toEqual([]);
+	});
+
+	test("completionInstruction and model/thinking pass through (no rejection)", () => {
+		expect(rejectedForegroundOptions({ completionInstruction: "x" })).toEqual([]);
+		expect(rejectedForegroundOptions({ background: false })).toEqual([]);
+	});
+
+	test("DISPATCH_GUIDANCE states the foreground rule", () => {
+		expect(DISPATCH_GUIDANCE).toContain("foreground");
 	});
 });

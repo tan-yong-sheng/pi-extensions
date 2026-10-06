@@ -8,7 +8,7 @@
 // mid-chain context stays pull-on-demand via the existing log/status read.
 //
 // Resolution: exact display-id match first (`agent://pueue:3`, `agent://3`),
-// then unambiguous name-stem match over the task's agent name. Ambiguity
+// then unambiguous name-stem (prefix) match over the task's agent name. Ambiguity
 // and misses are errors with candidates, never silent picks.
 
 /** Minimal task shape the resolver reads: numeric id plus agent name. */
@@ -36,6 +36,9 @@ function candidatesLine(tasks: AgentRefTask[]): string {
 export function resolveAgentRef(value: string | undefined, tasks: AgentRefTask[]): number | null {
 	const body = agentRefBody(value);
 	if (body === undefined) return null;
+	if (!body) {
+		throw new Error(`Empty agent reference: agent:// needs a task id or agent name.${candidatesLine(tasks)} Use action=list to see tasks.`);
+	}
 	const numeric = body.replace(/^pueue:/i, "");
 	if (/^\d+$/.test(numeric) && Number.isSafeInteger(Number(numeric))) {
 		const id = Number(numeric);
@@ -44,7 +47,7 @@ export function resolveAgentRef(value: string | undefined, tasks: AgentRefTask[]
 		throw new Error(`Unknown agent reference: agent://${body}.${candidatesLine(tasks)} Use action=list to see tasks.`);
 	}
 	const stem = body.toLowerCase();
-	const hits = tasks.filter((task) => typeof task.agent === "string" && task.agent.toLowerCase().includes(stem));
+	const hits = tasks.filter((task) => typeof task.agent === "string" && task.agent.toLowerCase().startsWith(stem));
 	if (hits.length === 1) return hits[0]!.id;
 	if (hits.length > 1) {
 		throw new Error(`Ambiguous agent reference: agent://${body} matches ${hits.map((task) => `pueue:${task.id} (${task.agent})`).join(", ")}. Use the exact id (agent://pueue:<n>).`);
