@@ -90,3 +90,37 @@ describe("call-card mode rendering (#6)", () => {
 		expect(render({ action: "list" })).not.toContain("[background]");
 	});
 });
+
+describe("standalone-silent rule (#7)", () => {
+	test("DISPATCH_GUIDANCE states the standalone-silent confirmation rule", () => {
+		// Both tool descriptions carry the block verbatim (pinned above),
+		// so pinning the wording once covers both tools.
+		expect(DISPATCH_GUIDANCE).toContain("fireAndForget");
+		expect(DISPATCH_GUIDANCE).toContain("Standalone-silent limit");
+	});
+
+	test("both tool schemas carry an optional fireAndForget boolean (no default fill)", async () => {
+		// Same no-fill contract as the background test in subagent.test.ts:
+		// the host validates with Value.Convert (never fills defaults),
+		// so execute() re-derives the flag via a typeof/=== guard. If the
+		// schema ever gains `default: true`, Value.Default would fill it
+		// and silently confirm every silent dispatch — pin against that.
+		const { Value } = await import("typebox/value");
+		const { SubagentParams } = await import("./subagent.ts");
+		const subDefaulted = Value.Default(SubagentParams, { agent: "worker", task: "t" }) as Record<string, unknown>;
+		expect("fireAndForget" in subDefaulted).toBe(false);
+		expect(SubagentParams.properties.fireAndForget).toBeDefined();
+
+		const index = await import("./index.ts");
+		const tools: Array<{ name: string; parameters: any }> = [];
+		(index.default as (pi: any) => void)({
+			registerTool: (tool: { name: string; parameters: any }) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		});
+		const bgTask = tools.find((t) => t.name === "bg_task")!;
+		expect(bgTask.parameters.properties.fireAndForget).toBeDefined();
+		const bgDefaulted = Value.Default(bgTask.parameters, { action: "start", command: "echo hi" }) as Record<string, unknown>;
+		expect("fireAndForget" in bgDefaulted).toBe(false);
+	});
+});

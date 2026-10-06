@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedStandaloneSilent, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
@@ -108,6 +108,53 @@ describe("planDispatch", () => {
 			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
 		);
 		expect(tail.standaloneSilent).toBe(false);
+	});
+
+	test("fireAndForget confirms standalone silent at plan time", () => {
+		// Ticket #7: explicit `fireAndForget: true` is the deliberate
+		// opt-out — the plan still flags standaloneSilent (receipt trace)
+		// but the guard (rejectedStandaloneSilent below) lets it pass.
+		const plan = planDispatch(
+			{ ...label, onCompletion: "silent", fireAndForget: true },
+			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
+		);
+		expect(plan.standaloneSilent).toBe(true);
+		expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: true })).toBe(false);
+	});
+
+	describe("rejectedStandaloneSilent (ticket #7 loud guard)", () => {
+		// Pure seam for the loud standalone-silent guard: standalone `silent`
+		// (no after deps, no fireAndForget confirmation) must fail loudly
+		// (isError) at dispatch instead of queuing with a receipt NOTE
+		// nobody reads. Chain middles (after-gated) stay exempt; other
+		// wake modes never trip. No daemon, no extension host required.
+		test("standalone silent without confirmation trips", () => {
+			expect(rejectedStandaloneSilent({ onCompletion: "silent" })).toBe(true);
+		});
+
+		test("chain middles (after present) stay exempt", () => {
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "pueue:41" })).toBe(false);
+		});
+
+		test("empty/whitespace after counts as standalone (still trips)", () => {
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "" })).toBe(true);
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "   " })).toBe(true);
+		});
+
+		test("explicit fireAndForget:false is not confirmation (still trips)", () => {
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: false })).toBe(true);
+		});
+
+		test("fireAndForget:true confirms the deliberate path", () => {
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: true })).toBe(false);
+		});
+
+		test("notify and follow-up never trip, with or without the flag", () => {
+			expect(rejectedStandaloneSilent({ onCompletion: "notify" })).toBe(false);
+			expect(rejectedStandaloneSilent({ onCompletion: "follow-up" })).toBe(false);
+			expect(rejectedStandaloneSilent({ onCompletion: "follow-up", fireAndForget: true })).toBe(false);
+			expect(rejectedStandaloneSilent({})).toBe(false);
+		});
 	});
 
 	test("extra segments ride the label (subagent identity)", () => {

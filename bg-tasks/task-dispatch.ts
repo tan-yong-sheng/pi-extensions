@@ -40,12 +40,16 @@ export type { DispatchWake };
 
 /** Label fields shared by both dispatch paths. `extra` carries the
  * path-specific segments (subagent agent/model/task markers); the shell
- * path passes none. */
+ * path passes none. `fireAndForget` is the ticket-#7 explicit confirmation
+ * for a standalone-silent dispatch — read by the rejectedStandaloneSilent
+ * guard at the tool execute layers, never by the plan (it rides no label
+ * segment and shapes no add arg). */
 export type DispatchLabelInput = {
 	sessionId: string | undefined;
 	onCompletion: DispatchWake;
 	completionInstruction?: string;
 	after?: string;
+	fireAndForget?: boolean;
 	chain?: string;
 	tail?: boolean;
 	priority?: number;
@@ -53,6 +57,27 @@ export type DispatchLabelInput = {
 	worktree?: string;
 	extra?: string[];
 };
+
+/** Loud guard for standalone-silent dispatches (ticket #7): `silent` with
+ * no `after:` deps and no explicit `fireAndForget: true` confirmation is
+ * rejected loudly (isError) at the tool execute layers instead of queuing
+ * with a receipt NOTE nobody reads. Chain middles (`after:` present) stay
+ * exempt; `notify`/`follow-up` never trip. Pure: takes the already-parsed
+ * params slice, returns whether the guard trips (true = refuse). Same
+ * loud-guard shape as rejectedForegroundOptions in subagent.ts. */
+export function rejectedStandaloneSilent(params: {
+	onCompletion?: unknown;
+	after?: unknown;
+	fireAndForget?: unknown;
+	// Accepted-but-ignored extras the guard must let through: callers pass
+	// the whole params slice, so the seam tolerates non-wake keys.
+	[key: string]: unknown;
+}): boolean {
+	if (params.onCompletion !== "silent") return false;
+	if (typeof params.after === "string" && params.after.trim()) return false;
+	if (params.fireAndForget === true) return false;
+	return true;
+}
 
 /** Resolved dispatch plan: everything the runners need, computed pure. */
 /** U6: the resolved worktree dir for the holder check, or undefined

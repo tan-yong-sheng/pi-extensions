@@ -85,7 +85,7 @@ import {
 	type DispatchWake,
 } from "./task-label.ts";
 import { resolveAgentRef } from "./agent-ref.ts";
-import { dispatchTask } from "./task-dispatch.ts";
+import { dispatchTask, rejectedStandaloneSilent } from "./task-dispatch.ts";
 import {
 	rescueWorktreeIfOwned,
 	recreateWorktreeForRestart,
@@ -1102,6 +1102,7 @@ export type ActionRequest = {
 	delay: string | undefined;
 	bulk: boolean | undefined;
 	worktree: string | undefined;
+	fireAndForget: boolean | undefined;
 	logLines: LogLinesRequest;
 };
 
@@ -1120,6 +1121,7 @@ async function handleAction({
 	delay,
 	bulk,
 	worktree,
+	fireAndForget,
 	logLines,
 }: ActionRequest): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
@@ -1131,6 +1133,15 @@ async function handleAction({
 			return resultText(
 				`bg_task refused: command matches a best-effort destructive or orphan-escape pattern (e.g. rm -rf, sudo, setsid, tmux new-session, screen -d). Quoting tricks and shell obfuscation can evade this check, so it is not a sandbox. These create processes that pueue cannot stop or that may cause data loss. Use the bash tool interactively if this is intended. Command: ${cmd.slice(0, 120)}`,
 			);
+		}
+		// Loud standalone-silent guard (ticket #7): standalone `silent`
+		// (no after deps, no fireAndForget confirmation) fails with an
+		// actionable error instead of queuing with a receipt NOTE nobody
+		// reads. Chain middles (after-gated) stay exempt. Hard isError
+		// (resultText carries no error flag) — same loud-guard pattern as
+		// the foreground guard.
+		if (rejectedStandaloneSilent({ onCompletion, after: afterIds, fireAndForget })) {
+			return errorResult("onCompletion=silent with no after: deps NEVER wakes you \u2014 refused. Add after:\"pueue:<n>\" for a chain middle, re-dispatch with onCompletion=follow-up to be woken, or confirm deliberate fire-and-forget with fireAndForget:true.");
 		}
 		// Shared dispatch (C3): label grammar, duplicate close, pueue add,
 		// and the delivery post-add sequence live in task-dispatch.ts;
@@ -1641,6 +1652,7 @@ export default function (pi: ExtensionAPI) {
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
 			after: Type.Optional(Type.String({ description: "Order after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Fan-in: N silent links + one follow-up link with after:\"pueue:a,pueue:b\" aggregates. When to use: ordered steps (build→test→review), /reload-surviving sequences, or summarizing N parallel results. Plain parallel work needs no after:." })),
+			fireAndForget: Type.Optional(Type.Boolean({ description: "Explicit confirmation for standalone onCompletion=silent (no after: deps): the task NEVER wakes you — poll it manually via bg_task action=status. Confirms deliberate fire-and-forget; without it a standalone silent dispatch is refused loudly. Chain middles (after: present) need no confirmation." })),
 			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: `action=status only: log tail lines. Default 15. "all" = deep read (${DEEP_READ_LINES} lines); an integer fetches that many, capped at ${MAX_LOG_LINES}. Bounded by the output cap; pueue --full is never used.` })),
 		}),
 		renderCall(args, theme, context) {
@@ -1689,6 +1701,7 @@ export default function (pi: ExtensionAPI) {
 					delay: typeof params.delay === "string" ? params.delay : undefined,
 					bulk: params.bulk === true,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
+					fireAndForget: params.fireAndForget === true,
 					logLines: parseLogLines(params.logLines),
 				});
 			} catch (error) {

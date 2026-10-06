@@ -37,7 +37,7 @@ import { getPueueBin, runPueue } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 
 import { parseCompletionMode, type DispatchWake } from "./task-label.ts";
-import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedStandaloneSilent, type DispatchRunners } from "./task-dispatch.ts";
 
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
@@ -271,6 +271,10 @@ export function rejectedForegroundOptions(params: {
  * behavior. Wording tracks the shipped #4 (blocking agents run inline,
  * explicit background flag wins) and #5 (agent:// is a read-only
  * status/log alias, never a join token) behavior.
+ *
+ * Ticket #7 adds the standalone-silent rule: standalone `silent` (no
+ * `after:` deps) requires confirmation via `fireAndForget: true` — the
+ * deliberate fire-and-forget path — and is otherwise refused loudly.
  */
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it \u2014 steps that must run in order (build\u2192test\u2192review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
@@ -278,6 +282,7 @@ export const DISPATCH_GUIDANCE = [
 	"Fan-in aggregate recipe: dispatch N parallel links with onCompletion silent in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N scout subagents plus one summarizer).",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is \u2014 whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
 	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, and delay: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
+	"Standalone-silent limit: onCompletion silent with no after: deps requires confirmation via fireAndForget:true (deliberate fire-and-forget — the task NEVER wakes you, poll it manually); without it the dispatch is refused loudly. Add after: for chain middles, or re-dispatch with onCompletion=follow-up to be woken.",
 ].join(" ");
 
 /**
@@ -777,6 +782,9 @@ export const SubagentParams = Type.Object({
 	priority: Type.Optional(
 		Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." }),
 	),
+	fireAndForget: Type.Optional(
+		Type.Boolean({ description: "Explicit confirmation for standalone onCompletion=silent (no after: deps): the task NEVER wakes you — poll it manually via bg_task status/log. Confirms deliberate fire-and-forget; without it a standalone silent dispatch is refused loudly. Chain middles (after: present) need no confirmation." }),
+	),
 	delay: Type.Optional(
 		Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\"). Task sits Stashed until the delay elapses, then runs." }),
 	),
@@ -1087,6 +1095,13 @@ export function registerSubagent(pi: any) {
 				}
 			}
 			if (wantsBackground) {
+				// Loud standalone-silent guard (ticket #7): standalone `silent`
+				// (no after deps, no fireAndForget confirmation) fails with an
+				// actionable error instead of queuing with a receipt NOTE
+				// nobody reads. Chain middles (after-gated) stay exempt.
+				if (rejectedStandaloneSilent({ onCompletion: params.onCompletion, after: params.after, fireAndForget: params.fireAndForget })) {
+					return { content: [{ type: "text", text: "onCompletion=silent with no after: deps NEVER wakes you — refused. Add after:\"pueue:<n>\" for a chain middle, re-dispatch with onCompletion=follow-up to be woken, or confirm deliberate fire-and-forget with fireAndForget:true." }], details: makeDetails([]), isError: true };
+			}
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
