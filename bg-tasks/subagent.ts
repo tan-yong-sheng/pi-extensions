@@ -4,10 +4,12 @@
  * Zero-config built-ins (scout, explore=alias, planner, reviewer, worker, general-purpose=alias)
  * with model:undefined=inherit. Filesystem agents override builtins.
  * Single-mode only (parallel/chain removed - modern LLMs do parallel tool calls natively).
- * Always background by default via Pueue sharing bg-tasks sessionGroups
+ * Blocking agents (scout, explore, planner) run foreground inline by default;
+ * all others run background via Pueue sharing bg-tasks sessionGroups
  * (pi-bg-tasks-s-<hash16>), so tasks survive /reload but stop on /new+shutdown,
- * and appear together with shell tasks in /tasks. Foreground is fallback only
- * if Pueue is missing (warns with https://github.com/Nukesor/pueue URL).
+ * and appear together with shell tasks in /tasks. An explicit per-call
+ * `background` flag always wins over the agent default. Foreground is also
+ * the fallback if Pueue is missing (warns with https://github.com/Nukesor/pueue URL).
  * Uses JSON mode to capture structured output from subagents.
  */
 
@@ -53,6 +55,7 @@ export interface AgentConfig {
 	description: string;
 	tools?: string[];
 	model?: string;
+	blocking?: boolean;
 	systemPrompt: string;
 	source: "user" | "project" | "builtin" | "inline";
 	filePath: string;
@@ -68,6 +71,7 @@ type AgentFrontmatter = {
 	description?: unknown;
 	tools?: unknown;
 	model?: unknown;
+	blocking?: unknown;
 };
 
 function parseToolList(value: unknown): string[] | undefined {
@@ -107,6 +111,10 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			description: frontmatter.description,
 			tools: parseToolList(frontmatter.tools),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+			// Strict booleans only: YAML coerces `blocking: yes` / `1` /
+			// `"true"` to string/number, which are ignored (same fail-safe
+			// shape as the `model` line above) so a typo never flips mode.
+			...(typeof frontmatter.blocking === "boolean" ? { blocking: frontmatter.blocking } : {}),
 			systemPrompt: body,
 			source,
 			filePath,
@@ -142,6 +150,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Fast codebase recon that returns compressed context for handoff to other agents",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
+		blocking: true,
 		systemPrompt: SCOUT_SYSTEM_PROMPT,
 		source: "builtin" as const,
 		filePath: "<builtin:scout>",
@@ -152,6 +161,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		tools: ["read", "grep", "find", "ls"],
 		model: undefined,
 		systemPrompt: "You are a planning specialist. You receive context (from a scout) and requirements, then produce a clear implementation plan.\n\nYou must NOT make any changes. Only read, analyze, and plan.\n\nInput format you'll receive:\n- Context/findings from a scout agent\n- Original query or requirements\n\nOutput format:\n\n## Goal\nOne sentence summary of what needs to be done.\n\n## Plan\nNumbered steps, each small and actionable:\n1. Step one - specific file/function to modify\n2. Step two - what to add/change\n3. ...\n\n## Files to Modify\n- `path/to/file.ts` - what changes\n- `path/to/other.ts` - what changes\n\n## New Files (if any)\n- `path/to/new.ts` - purpose\n\n## Risks\nAnything to watch out for.\n\nKeep the plan concrete. The worker agent will execute it verbatim.",
+		blocking: true,
 		source: "builtin" as const,
 		filePath: "<builtin:planner>",
 	},
@@ -185,6 +195,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Fast codebase exploration returning compressed context for handoff (alias for scout, Claude-Code Explore compat)",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
+		blocking: true,
 		systemPrompt: SCOUT_SYSTEM_PROMPT,
 		source: "builtin" as const,
 		filePath: "<builtin:explore>",
@@ -211,6 +222,17 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 
 // ── Shared helpers (single-mode only; parallel/chain removed) ──
 export const COLLAPSED_ITEM_COUNT = 10;
+
+/**
+ * Pure execution-mode decision at the dispatch branch: an explicit
+ * per-call `background` flag always wins; otherwise a `blocking` agent
+ * runs on the foreground path and all others on the background path.
+ * Both run paths are reused as-is — this only picks between them.
+ */
+export function resolveExecutionMode(agent: Pick<AgentConfig, "blocking">, background: boolean | undefined): "foreground" | "background" {
+	if (background !== undefined) return background ? "background" : "foreground";
+	return agent.blocking ? "foreground" : "background";
+}
 
 export function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -659,8 +681,7 @@ export const SubagentParams = Type.Object({
 	background: Type.Optional(
 		Type.Boolean({
 			description:
-				"Run in background via Pueue (https://github.com/Nukesor/pueue). Default true: tasks survive /reload but stop on /new+shutdown and appear in /tasks. Set false to run foreground when result is needed immediately. Falls back to foreground with a warning if Pueue is missing.",
-			default: true,
+				"Run in background via Pueue (https://github.com/Nukesor/pueue). Default follows the agent: blocking agents (scout/explore/planner) run foreground inline; others run background so tasks survive /reload but stop on /new+shutdown and appear in /tasks. An explicit per-call background flag always wins. Falls back to foreground with a warning if Pueue is missing.",
 		}),
 	),
 	model: Type.Optional(Type.String({ description: "Model override like provider/model; inherits parent if omitted" })),
@@ -692,6 +713,7 @@ export const SubagentParams = Type.Object({
 			prompt: Type.String({ minLength: 1, description: "systemPrompt = .md body" }),
 			tools: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 			model: Type.Optional(Type.String({ minLength: 1, description: "provider/model; validated by resolveSubagentModel()" })),
+			blocking: Type.Optional(Type.Boolean({ description: "Run inline (true) or background (false); omitted follows the default. Validated by the agent-inline.ts gate." })),
 		}, { description: "Ephemeral inline agent JSON (Phase 1 catalog): validated by the agent-inline.ts gate, no agent definition file needed; params.model overrides its model." }),
 	),
 });
@@ -830,17 +852,17 @@ export function registerSubagent(pi: any) {
 		name: "subagent",
 		label: "Subagent",
 		description: [
-			"Delegate to a specialized subagent with isolated context (always background via Pueue). Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
+			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline by default; other agents run in background. An explicit per-call background flag always wins. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}). Inherit mode: model/thinking omit inherits parent session model and thinking.`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 			`Runs in background via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
 			`When user instructs "use <provider>/<model> as <agent>", route to model param not task text (e.g. task: review ... model: provider/model thinkingLevel: level).`,
 		].join(" "),
-		promptSnippet: "Delegate to a specialized subagent with isolated context via Pueue (always background); use parallel tool calls for concurrency; model/thinkingLevel override when user instructs a model",
+		promptSnippet: "Delegate to a specialized subagent with isolated context via Pueue (blocking agents run inline, others background); use parallel tool calls for concurrency; model/thinkingLevel override when user instructs a model",
 		promptGuidelines: [
 			"Use subagent tool, not bash pi -p, for delegated work - it shares bg-tasks sessionGroups so tasks survive /reload but stop on /new+shutdown and appear in /tasks",
 			"Single-mode only; use native parallel subagent calls for concurrency (chain/parallel modes removed)",
-			"Default background:true via Pueue; set background:false only when result needed immediately before next turn; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
+			"Execution mode: blocking agents (scout/explore/planner) run foreground inline by default; other agents run background:true via Pueue. An explicit per-call background flag always wins over the agent default; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
@@ -886,6 +908,7 @@ export function registerSubagent(pi: any) {
 					description: created.description,
 					tools: created.tools,
 					model: created.model,
+					blocking: created.blocking,
 					systemPrompt: created.systemPrompt,
 					source: "inline",
 					filePath: created.filePath,
@@ -964,7 +987,11 @@ export function registerSubagent(pi: any) {
 			}
 			const effectiveDispatchDefaults: DispatchDefaults = overrideModel ? { ...dispatchDefaults, model: overrideModel } : dispatchDefaults;
 			if (overrideThinkingLevel) effectiveDispatchDefaults.thinkingLevel = overrideThinkingLevel;
-			const wantsBackground = params.background !== false;
+			// Execution mode: explicit per-call `background` wins; otherwise
+			// the agent's `blocking` flag decides. Both run paths reused as-is.
+			const agent = agents.find((a) => a.name === params.agent);
+			const backgroundParam = typeof params.background === "boolean" ? params.background : undefined;
+			const wantsBackground = resolveExecutionMode({ blocking: agent?.blocking }, backgroundParam) === "background";
 			if (wantsBackground) {
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,

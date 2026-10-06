@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { getResultOutput, isFailedResult, type SingleResult, type UsageStats } from "./subagent.ts";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { discoverAgents, getResultOutput, isFailedResult, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
 
 // SCOPE — read this before trusting a coverage number.
 //
@@ -62,4 +65,72 @@ describe("subagent result classification", () => {
       getResultOutput(result({ exitCode: 1, stopReason: "aborted", stderr: "terminated" })),
     ).toBe("terminated");
   });
+});
+
+describe("resolveExecutionMode", () => {
+	test("explicit background flag beats the agent default in both directions", () => {
+		// background:true forces a blocking scout into the background…
+		expect(resolveExecutionMode({ blocking: true }, true)).toBe("background");
+		// …and background:false forces a non-blocking worker into the foreground.
+		expect(resolveExecutionMode({ blocking: false }, false)).toBe("foreground");
+		expect(resolveExecutionMode({}, false)).toBe("foreground");
+	});
+
+	test("without an explicit flag the agent default decides", () => {
+		expect(resolveExecutionMode({ blocking: true }, undefined)).toBe("foreground");
+		expect(resolveExecutionMode({ blocking: false }, undefined)).toBe("background");
+		expect(resolveExecutionMode({}, undefined)).toBe("background");
+	});
+
+	test("omitted background survives the host arg pipeline (no schema default fill)", async () => {
+		// The host validates args with Value.Convert (never fills defaults)
+		// before execute() reads them; the execute branch re-derives
+		// undefined via a typeof-boolean guard. If the schema ever regains
+		// `default: true`, Convert still leaves it absent — but Value.Default
+		// would fill it, so pin the schema against the fill here.
+		const { Value } = await import("typebox/value");
+		const { SubagentParams } = await import("./subagent.ts");
+		const defaulted = Value.Default(SubagentParams, { agent: "scout", task: "t" }) as Record<string, unknown>;
+		expect("background" in defaulted).toBe(false);
+	});
+});
+
+describe("builtin blocking defaults", () => {
+	test("read-only agents resolve inline; worker-type agents resolve background", () => {
+		const { agents } = discoverAgents(process.cwd(), "user");
+		const mode = (name: string) => {
+			const agent = agents.find((a) => a.name === name);
+			expect(agent).toBeDefined();
+			return resolveExecutionMode(agent!, undefined);
+		};
+		expect(mode("scout")).toBe("foreground");
+		expect(mode("explore")).toBe("foreground");
+		expect(mode("planner")).toBe("foreground");
+		expect(mode("worker")).toBe("background");
+		expect(mode("general-purpose")).toBe("background");
+	});
+});
+
+describe("markdown agent blocking frontmatter", () => {
+	test("strict booleans map through; other types are ignored, not coerced", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agents-"));
+		// "project" scope resolves <cwd>/.pi/agents via findNearestProjectAgentsDir.
+		const agentsDir = path.join(dir, ".pi", "agents");
+		fs.mkdirSync(agentsDir, { recursive: true });
+		try {
+			for (const [file, fm] of [["on.md", "blocking: true"], ["off.md", "blocking: false"], ["str.md", 'blocking: "true"'], ["num.md", "blocking: 1"]] as const) {
+				fs.writeFileSync(path.join(agentsDir, file), `---\nname: ${file.replace(".md", "")}\ndescription: d\n${fm}\n---\nbody`);
+			}
+			const { agents } = discoverAgents(dir, "project");
+			const blocking = (name: string) => agents.find((a) => a.name === name)?.blocking;
+			expect(blocking("on")).toBe(true);
+			expect(blocking("off")).toBe(false);
+			// Quoted "true" and 1 are YAML strings/numbers, not booleans —
+			// ignored rather than coerced, so a typo never flips execution mode.
+			expect(blocking("str")).toBeUndefined();
+			expect(blocking("num")).toBeUndefined();
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
