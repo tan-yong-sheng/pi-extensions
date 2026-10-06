@@ -32,6 +32,23 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "lib", ".sdk-contract.json");
 
 /**
+ * Normalize checkout-absolute paths out of contract text.
+ *
+ * `checker.typeToString` renders `typeof import("<abs path>")` with the
+ * real filesystem path, so the same SDK compared from a worktree vs the
+ * main checkout diffed on path prefix alone (one phantom `typebox/Type`
+ * change). Stripping everything up to `node_modules/` (plus any other
+ * occurrence of the current checkout ROOT) keeps the snapshot portable —
+ * the committed file must compare equal from any checkout on this host.
+ */
+export function normalizeContractText(s: string): string {
+  return s
+    .replace(/\/[^\s"']*?\/node_modules\//g, "<ROOT>/node_modules/")
+    .split(ROOT)
+    .join("<ROOT>");
+}
+
+/**
  * Watched even though no extension imports it: VERSION is the upgrade signal
  * itself, so a change to it is worth recording.
  */
@@ -267,7 +284,7 @@ function capture(surface: Surface): Snapshot {
           shape = `<error: ${e instanceof Error ? e.message : String(e)}>`;
         }
         if (shape.length > 6000) shape = shape.slice(0, 6000) + " ...(truncated)";
-        bag[el.name.text] = `${shape}  // ${where}`;
+        bag[el.name.text] = `${normalizeContractText(shape)}  // ${where}`;
       }
     }
     if (spec) symbols[spec] = bag;
@@ -295,6 +312,9 @@ function capture(surface: Surface): Snapshot {
 }
 
 // ── run ─────────────────────────────────────────────────────────────────────
+// Import-safe: unit tests import normalizeContractText from this module,
+// and must not trigger the watcher as a side effect.
+if (import.meta.main) {
 const accept = process.argv.includes("--accept");
 const surface = discoverSurface();
 const current = capture(surface);
@@ -379,3 +399,4 @@ if (problems === 0) {
 }
 console.log(`FAIL: ${problems} contract change(s) - run the typecheck gate, then --accept to re-baseline.`);
 process.exit(1);
+} // import.meta.main
