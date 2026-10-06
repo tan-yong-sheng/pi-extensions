@@ -84,6 +84,7 @@ import {
 	type CompletionMode,
 	type DispatchWake,
 } from "./task-label.ts";
+import { resolveAgentRef } from "./agent-ref.ts";
 import { dispatchTask } from "./task-dispatch.ts";
 import {
 	rescueWorktreeIfOwned,
@@ -1258,7 +1259,18 @@ async function handleAction({
 		return resultText(body, { tasks: normalized, scope: listScope, delivery: stats });
 	}
 
-	const numericId = taskId(idText);
+	// agent:// read-only alias (ticket #5): resolves over the already-shaped
+	// session task list, so resolution is session-scoped by construction and
+	// reads flow through the same status/log path below as numeric ids.
+	const agentRef = (() => {
+		try {
+			return resolveAgentRef(idText, tasks.map((item) => ({ id: item.id, agent: taskMetadata(item).subagentAgent })));
+		} catch (error) {
+			return { error: error instanceof Error ? error.message : String(error) };
+		}
+	})();
+	if (typeof agentRef === "object" && agentRef !== null) return resultText(agentRef.error);
+	const numericId = agentRef ?? taskId(idText);
 	if (numericId === null) return resultText(`Unknown task id: ${idText || "(none)"}. Use action=list to see tasks.`);
 	const task = tasks.find((item) => item.id === numericId);
 	if (!task) return resultText(`Unknown task id: ${idText}. Use action=list to see tasks in the ${groupName} group.`);
