@@ -42,7 +42,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { registerSubagent } from "./subagent.ts";
+import { registerSubagent, DISPATCH_GUIDANCE } from "./subagent.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./danger-patterns";
 import { TaskInspector } from "./background-task-inspector.ts";
@@ -1357,7 +1357,8 @@ const TOOL_DESCRIPTION =
 	'action="status" with id returns state and recent output; add logLines="all" (or a line count) for a deeper tail than the default 15. ' +
 	'action="kill" with id terminates a task. action="restart" with id re-runs a finished task in place (same id, log overwritten; done success/failed plus stopped killed/removed/cancelled). action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
 	'Tasks survive /reload but are stopped on deliberate session exit or replacement. ' +
-	"Pueue owns persistence; no Pi task files are created.";
+	"Pueue owns persistence; no Pi task files are created. " +
+	DISPATCH_GUIDANCE;
 
 export default function (pi: ExtensionAPI) {
 	registerSubagent(pi);
@@ -1649,8 +1650,10 @@ export default function (pi: ExtensionAPI) {
 			const after = typeof args?.after === "string" && args.after ? ` after=${args.after.slice(0, 60)}` : "";
 			const instruction = typeof args?.completionInstruction === "string" && args.completionInstruction ? ` instruction=${args.completionInstruction.slice(0, 50)}` : "";
 			const command = typeof args?.command === "string" ? ` ${firstLineSummary(args.command, 80)}` : "";
+			// start always queues: show the duration mode the task will run in.
+			const mode = typeof args?.action === "string" && args.action === "start" ? " [background]" : "";
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", id + scope + completion + instruction + after + command));
+			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", mode + id + scope + completion + instruction + after + command));
 			return text;
 		},
 		renderResult(result, options, theme, context) {

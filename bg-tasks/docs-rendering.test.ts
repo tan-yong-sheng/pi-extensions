@@ -1,0 +1,92 @@
+import { describe, expect, test } from "bun:test";
+import { DISPATCH_GUIDANCE, registerSubagent } from "./subagent.ts";
+
+// SCOPE — read this before extending.
+//
+// Ticket #6 is docs-and-display only: the call card shows the effective
+// execution mode (inline vs background) and both tool descriptions carry
+// the dispatch guidance block. Zero production behavior ships here, so
+// these tests pin *registration artifacts* (captured description strings,
+// rendered call text) — not dispatch behavior, which #4/#5 already cover.
+//
+// The Text/component shape of renderCall output is read off the live TUI:
+// render(width) returns string[]; identity theme.fg functions keep the
+// assertions on plain text.
+
+type CapturedTool = {
+	name: string;
+	description: string;
+	promptGuidelines?: string[];
+	renderCall: (args: any, theme: any, context: any) => { render: (width: number) => string[] };
+};
+
+function captureRegistrations(register: (pi: any) => void): CapturedTool[] {
+	const tools: CapturedTool[] = [];
+	register({ registerTool: (tool: CapturedTool) => tools.push(tool) });
+	return tools;
+}
+
+const identityTheme = {
+	bold: (s: string) => s,
+	fg: (_color: string, s: string) => s,
+};
+
+describe("tool guidance block (#6)", () => {
+	test("subagent description carries the full DISPATCH_GUIDANCE block", () => {
+		const [subagent] = captureRegistrations(registerSubagent);
+		expect(subagent!.name).toBe("subagent");
+		expect(subagent!.description).toContain(DISPATCH_GUIDANCE);
+	});
+
+	test("bg_task registration carries the same block (verbatim, not paraphrased)", async () => {
+		// index.ts is import-safe under plain bun (verified: default export
+		// is a function; no top-level host access). The fake pi only needs
+		// registerTool + the lifecycle hooks the default export touches.
+		const index = await import("./index.ts");
+		const tools: CapturedTool[] = [];
+		const calls: string[] = [];
+		const fakePi = {
+			registerTool: (tool: CapturedTool) => tools.push(tool),
+			registerCommand: () => {},
+			on: (event: string) => calls.push(event),
+		};
+		(index.default as (pi: any) => void)(fakePi);
+		const bgTask = tools.find((t) => t.name === "bg_task");
+		expect(bgTask).toBeDefined();
+		expect(bgTask!.description).toContain(DISPATCH_GUIDANCE);
+		// Same block in both tools: one source of truth, no drift.
+		const [subagent] = captureRegistrations(registerSubagent);
+		expect(bgTask!.description).toContain(subagent!.description.slice(subagent!.description.indexOf("Ordering:")));
+	});
+});
+
+describe("call-card mode rendering (#6)", () => {
+	test("subagent card shows [inline] for blocking agents, [background] otherwise", () => {
+		const [subagent] = captureRegistrations(registerSubagent);
+		const render = (args: any) =>
+			subagent!.renderCall(args, identityTheme, { cwd: process.cwd() }).render(120).join("\n");
+		expect(render({ agent: "scout", task: "recon the auth flow" })).toContain("[inline]");
+		expect(render({ agent: "planner", task: "plan the migration" })).toContain("[inline]");
+		expect(render({ agent: "worker", task: "implement the plan" })).toContain("[background]");
+		// Explicit per-call flag wins both ways (mirrors resolveExecutionMode).
+		expect(render({ agent: "scout", task: "t", background: true })).toContain("[background]");
+		expect(render({ agent: "worker", task: "t", background: false })).toContain("[inline]");
+	});
+
+	test("bg_task card shows [background] on start, nothing extra on reads", async () => {
+		const index = await import("./index.ts");
+		const tools: CapturedTool[] = [];
+		const fakePi = {
+			registerTool: (tool: CapturedTool) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		};
+		(index.default as (pi: any) => void)(fakePi);
+		const bgTask = tools.find((t) => t.name === "bg_task")!;
+		const render = (args: any) =>
+			bgTask.renderCall(args, identityTheme, {}).render(120).join("\n");
+		expect(render({ action: "start", command: "bun test" })).toContain("[background]");
+		expect(render({ action: "status", id: "pueue:3" })).not.toContain("[background]");
+		expect(render({ action: "list" })).not.toContain("[background]");
+	});
+});

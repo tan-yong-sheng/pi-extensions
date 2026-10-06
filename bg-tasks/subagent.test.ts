@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { discoverAgents, getResultOutput, isFailedResult, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
+import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
 
 // SCOPE — read this before trusting a coverage number.
 //
@@ -132,5 +132,69 @@ describe("markdown agent blocking frontmatter", () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("resolveCallMode (call-card display)", () => {
+	// Display-only: the card mirrors the rule execute() applies via
+	// resolveExecutionMode — explicit per-call `background` wins, else
+	// the agent's `blocking` flag (blocking → inline). These pin the
+	// mirror so a future dispatch-rule change fails here first.
+	test("explicit background flag wins in both directions", () => {
+		expect(resolveCallMode("scout", { background: true }, "user", undefined)).toBe("background");
+		expect(resolveCallMode("worker", { background: false }, "user", undefined)).toBe("inline");
+	});
+
+	test("without a flag, builtin blocking agents read inline and workers read background", () => {
+		expect(resolveCallMode("scout", {}, "user", undefined)).toBe("inline");
+		expect(resolveCallMode("explore", {}, "user", undefined)).toBe("inline");
+		expect(resolveCallMode("planner", {}, "user", undefined)).toBe("inline");
+		expect(resolveCallMode("worker", {}, "user", undefined)).toBe("background");
+		expect(resolveCallMode("general-purpose", {}, "user", undefined)).toBe("background");
+	});
+
+	test("an ephemeral inline definition decides by its own blocking flag", () => {
+		expect(resolveCallMode("ephem", { agentInline: { name: "ephem", blocking: true } }, "user", undefined)).toBe("inline");
+		expect(resolveCallMode("ephem", { agentInline: { name: "ephem", blocking: false } }, "user", undefined)).toBe("background");
+	});
+
+	test("unknown names resolve background, matching the dispatch default", () => {
+		expect(resolveCallMode("no-such-agent", {}, "user", undefined)).toBe("background");
+		expect(resolveCallMode("...", {}, "user", undefined)).toBe("background");
+	});
+
+	test("a project-local override flips the card the same way it flips dispatch", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agents-mode-"));
+		const agentsDir = path.join(dir, ".pi", "agents");
+		fs.mkdirSync(agentsDir, { recursive: true });
+		try {
+			// Project redefines scout as non-blocking: both the card and
+			// execute() must agree on background (execute() reads the
+			// same discoverAgents result the card lookup reads).
+			fs.writeFileSync(path.join(agentsDir, "scout.md"), "---\nname: scout\ndescription: d\nblocking: false\n---\nbody");
+			expect(resolveCallMode("scout", { agent: "scout" }, "both", dir)).toBe("background");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("DISPATCH_GUIDANCE (ticket #6 docs block)", () => {
+	test("carries the when-to-use-after paragraph, the aggregate recipe, and solutionSpace guidance", () => {
+		// The three acceptance items from #6, pinned by keyword so the
+		// prose can be trimmed but the coverage cannot silently drop.
+		expect(DISPATCH_GUIDANCE).toContain("after:");
+		expect(DISPATCH_GUIDANCE).toContain("Plain parallel work needs no after:");
+		expect(DISPATCH_GUIDANCE).toContain("Fan-in aggregate recipe");
+		expect(DISPATCH_GUIDANCE).toContain("solutionSpace");
+		expect(DISPATCH_GUIDANCE).toContain("Volume of work does not widen it");
+	});
+
+	test("wording matches shipped #4/#5 behavior (no stale promises)", () => {
+		// #5: agent:// is a read-only status/log alias — never a join token.
+		expect(DISPATCH_GUIDANCE).toContain("agent:// is a read-only status/log alias, never a join token");
+		// #4: ordering is after-gating, not a mode flag; failures surface
+		// as daemon FailedDependency with zero LLM turns.
+		expect(DISPATCH_GUIDANCE).toContain("daemon FailedDependency, zero LLM turns");
 	});
 });

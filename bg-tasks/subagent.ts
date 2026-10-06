@@ -234,6 +234,53 @@ export function resolveExecutionMode(agent: Pick<AgentConfig, "blocking">, backg
 	return agent.blocking ? "foreground" : "background";
 }
 
+/**
+ * Shared docs block (ticket #6, research item C): when `after:` + tail
+ * applies versus plain parallel dispatch, the fan-in aggregate recipe,
+ * and solutionSpace-as-open-endedness scoping. Appended verbatim to both
+ * tool descriptions (subagent + bg_task) — docs only, zero production
+ * behavior. Wording tracks the shipped #4 (blocking agents run inline,
+ * explicit background flag wins) and #5 (agent:// is a read-only
+ * status/log alias, never a join token) behavior.
+ */
+export const DISPATCH_GUIDANCE = [
+	"Ordering: use after: + tail only when order or aggregation requires it \u2014 steps that must run in order (build\u2192test\u2192review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
+	"after: takes numeric pueue:<n> ids only (agent:// is a read-only status/log alias, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
+	"Fan-in aggregate recipe: dispatch N parallel links with onCompletion silent in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N scout subagents plus one summarizer).",
+	"Scoping delegated work (solutionSpace): describe how open-ended the problem is \u2014 whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
+].join(" ");
+
+/**
+ * Effective execution mode for the call card (display-only): the same rule
+ * execute() applies via resolveExecutionMode \u2014 an explicit per-call
+ * `background` flag wins; otherwise the agent's `blocking` flag decides
+ * (blocking \u2192 inline, else background). The lookup mirrors execute():
+ * an ephemeral inline definition wins on name match, otherwise the
+ * discovered agent config; unknown names resolve background, matching
+ * the dispatch path's default. Filesystem misses fall back the same way.
+ */
+export function resolveCallMode(
+	agentName: string,
+	args: { background?: unknown; agent?: unknown; agentInline?: { name?: unknown; blocking?: unknown } },
+	scope: AgentScope,
+	cwd: string | undefined,
+): "inline" | "background" {
+	const background = typeof args.background === "boolean" ? args.background : undefined;
+	if (background !== undefined) return background ? "background" : "inline";
+	const inline = args.agentInline;
+	if (inline && typeof inline === "object" && inline.name === agentName && typeof inline.blocking === "boolean") {
+		return inline.blocking ? "inline" : "background";
+	}
+	if (!agentName || agentName === "...") return "background";
+	let blocking: boolean | undefined;
+	try {
+		blocking = discoverAgents(cwd ?? process.cwd(), scope).agents.find((a) => a.name === agentName)?.blocking;
+	} catch {
+		blocking = undefined;
+	}
+	return blocking ? "inline" : "background";
+}
+
 export function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
 	if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
@@ -857,6 +904,7 @@ export function registerSubagent(pi: any) {
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 			`Runs in background via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
 			`When user instructs "use <provider>/<model> as <agent>", route to model param not task text (e.g. task: review ... model: provider/model thinkingLevel: level).`,
+			DISPATCH_GUIDANCE,
 		].join(" "),
 		promptSnippet: "Delegate to a specialized subagent with isolated context via Pueue (blocking agents run inline, others background); use parallel tool calls for concurrency; model/thinkingLevel override when user instructs a model",
 		promptGuidelines: [
@@ -1032,11 +1080,16 @@ export function registerSubagent(pi: any) {
 			}
 			return { content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }], details: makeDetails([result]) };
 		},
-		renderCall(args: any, theme: any, _context: any) {
+		renderCall(args: any, theme: any, context: any) {
 			const scope: AgentScope = args.agentScope ?? "user";
 			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
-			const bg = args.background === false ? theme.fg("muted", " [fg]") : theme.fg("muted", " [bg]");
+			// Effective mode (display-only): explicit per-call `background`
+			// wins, else the agent's `blocking` flag (blocking → inline).
+			// Same rule execute() applies — the card shows the mode the
+			// call will actually run in before execution.
+			const mode = resolveCallMode(agentName, args, scope, context?.cwd);
+			const bg = theme.fg("muted", mode === "inline" ? " [inline]" : " [background]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;
 			text += `\n  ${theme.fg("dim", preview)}`;
 			const inlineModelText = typeof args.agentInline?.model === "string" && args.agentInline.model ? args.agentInline.model : undefined;
