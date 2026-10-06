@@ -212,7 +212,6 @@ describe("rejectedForegroundOptions (foreground guard)", () => {
 
 	test("non-default onCompletion is rejected; omitted or follow-up passes", () => {
 		expect(rejectedForegroundOptions({ onCompletion: "silent" })).toContain("onCompletion");
-		expect(rejectedForegroundOptions({ onCompletion: "notify" })).toContain("onCompletion");
 		expect(rejectedForegroundOptions({})).toEqual([]);
 		expect(rejectedForegroundOptions({ onCompletion: "follow-up" })).toEqual([]);
 	});

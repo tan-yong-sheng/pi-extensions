@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { DISPATCH_GUIDANCE, registerSubagent } from "./subagent.ts";
+import { Value } from "typebox/value";
+import { DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagent.ts";
 
 // SCOPE — read this before extending.
 //
@@ -97,6 +98,28 @@ describe("standalone-silent rule (#7)", () => {
 		// so pinning the wording once covers both tools.
 		expect(DISPATCH_GUIDANCE).toContain("fireAndForget");
 		expect(DISPATCH_GUIDANCE).toContain("Standalone-silent limit");
+	});
+
+	test("both tool schemas reject notify: only silent|follow-up are LLM-fillable", async () => {
+		// `notify` is decode-only legacy (like `hold`): old daemon labels
+		// and retained blobs still parse + render, but new dispatches can
+		// never emit it — the schema refuses it before execute() runs.
+		expect(Value.Check(SubagentParams, { task: "t", onCompletion: "notify" })).toBe(false);
+		expect(Value.Check(SubagentParams, { task: "t", onCompletion: "silent" })).toBe(true);
+		expect(Value.Check(SubagentParams, { task: "t", onCompletion: "follow-up" })).toBe(true);
+		expect(Value.Check(SubagentParams, { task: "t" })).toBe(true);
+
+		const index = await import("./index.ts");
+		const tools: Array<{ name: string; parameters: any }> = [];
+		(index.default as (pi: any) => void)({
+			registerTool: (tool: { name: string; parameters: any }) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		});
+		const bgParams = tools.find((t) => t.name === "bg_task")!.parameters;
+		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "notify" })).toBe(false);
+		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "silent" })).toBe(true);
+		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "follow-up" })).toBe(true);
 	});
 
 	test("both tool schemas carry an optional fireAndForget boolean (no default fill)", async () => {

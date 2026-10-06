@@ -769,8 +769,8 @@ export const SubagentParams = Type.Object({
 	model: Type.Optional(Type.String({ description: "Model override like provider/model; inherits parent if omitted" })),
 	thinkingLevel: Type.Optional(ThinkingLevelSchema as any),
 	onCompletion: Type.Optional(
-		Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, {
-			description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; pass silent ONLY on middle links of an ordered sequence or long-runners you never want woken for (dev-server, janitors, prefetch). A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it.",
+		Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, {
+			description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, or fireAndForget-confirmed standalone dev-servers/janitors/prefetch) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it.",
 		}),
 	),
 	completionInstruction: Type.Optional(

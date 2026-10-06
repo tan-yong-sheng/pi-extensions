@@ -149,8 +149,7 @@ describe("planDispatch", () => {
 			expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: true })).toBe(false);
 		});
 
-		test("notify and follow-up never trip, with or without the flag", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "notify" })).toBe(false);
+		test("follow-up never trips, with or without the flag", () => {
 			expect(rejectedStandaloneSilent({ onCompletion: "follow-up" })).toBe(false);
 			expect(rejectedStandaloneSilent({ onCompletion: "follow-up", fireAndForget: true })).toBe(false);
 			expect(rejectedStandaloneSilent({})).toBe(false);

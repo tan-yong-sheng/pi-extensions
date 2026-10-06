@@ -62,7 +62,7 @@ export type DispatchLabelInput = {
  * no `after:` deps and no explicit `fireAndForget: true` confirmation is
  * rejected loudly (isError) at the tool execute layers instead of queuing
  * with a receipt NOTE nobody reads. Chain middles (`after:` present) stay
- * exempt; `notify`/`follow-up` never trip. Pure: takes the already-parsed
+ * exempt; `follow-up` never trips. Pure: takes the already-parsed
  * params slice, returns whether the guard trips (true = refuse). Same
  * loud-guard shape as rejectedForegroundOptions in subagent.ts. */
 export function rejectedStandaloneSilent(params: {

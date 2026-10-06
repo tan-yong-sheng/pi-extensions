@@ -20,17 +20,20 @@
 
 import type { PueueTask } from "./task-state.ts";
 
-// `hold` is decode-only legacy (U6 migration): old daemon labels and
-// retained blobs still carry it, and decode preserves it so Delivery can
-// stamp output + classify silent and the graph can still render ancestors.
-// New dispatches can never emit it (parseCompletionMode rejects it).
+// `hold` and `notify` are decode-only legacy: old daemon labels and
+// retained blobs still carry them, and decode preserves them so Delivery
+// keeps routing old tasks and the inspector keeps rendering them. New
+// dispatches can never emit them (parseCompletionMode rejects both).
+// `hold` went decode-only in U6 (chains++); `notify` followed — the LLM
+// vocabulary is silent|follow-up only (follow-up default; silent for chain
+// middles with after: or fireAndForget-confirmed standalone).
 export type CompletionMode = "silent" | "notify" | "follow-up" | "hold";
 
 /** The modes a new dispatch can actually request: CompletionMode minus the
- * decode-only `hold`. `parseCompletionMode` throws on `hold`, so nothing that
- * passes through it can ever be one — typing its result as the wide union
- * only invited callers to widen and hand `hold` back to dispatch. */
-export type DispatchWake = "silent" | "notify" | "follow-up";
+ * decode-only `hold` and `notify`. `parseCompletionMode` throws on both, so
+ * nothing that passes through it can ever be one — typing its result as the
+ * wide union only invited callers to widen and hand them back to dispatch. */
+export type DispatchWake = "silent" | "follow-up";
 
 export type TaskTag = {
 	sessionId?: string;
@@ -195,13 +198,16 @@ export function parseChainParam(value: string | undefined): null {
 
 /** Wake-mode parser for tool params (defaults to follow-up).
  * U5-removed: `hold` is gone (chains++: middle links pass silent
- * explicitly; the last follow-up link wakes). Decode still preserves old
- * `hold` labels (U6 migration) but dispatch rejects it. */
+ * explicitly; the last follow-up link wakes). `notify` is gone from the
+ * LLM vocabulary too — `notify` is reserved for overlay-initiated notes.
+ * Decode still preserves old `hold`/`notify` labels (decode-only legacy)
+ * but dispatch rejects both. */
 export function parseCompletionMode(value: unknown): DispatchWake {
 	if (value === undefined) return "follow-up";
 	if (value === "hold") throw new Error('onCompletion "hold" was removed (chains++) — set onCompletion:"silent" on middle links; the last follow-up link wakes');
-	if (value === "silent" || value === "notify" || value === "follow-up") return value;
-	throw new Error('onCompletion must be "silent", "notify", or "follow-up".');
+	if (value === "notify") throw new Error('onCompletion "notify" is reserved for overlay-initiated notes — re-dispatch with onCompletion:"follow-up" to be woken');
+	if (value === "silent" || value === "follow-up") return value;
+	throw new Error('onCompletion must be "silent" or "follow-up".');
 }
 
 // Queue priority (Tier 1, plan.md): valid range 0-100, pueue default 0.
