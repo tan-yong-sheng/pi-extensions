@@ -61,8 +61,8 @@ export type DispatchLabelInput = {
 /** Loud guard for standalone-silent dispatches (ticket #7): `silent` with
  * no `after:` deps and no explicit `fireAndForget: true` confirmation is
  * rejected loudly (isError) at the tool execute layers instead of queuing
- * with a receipt NOTE nobody reads. Chain middles (`after:` present) stay
- * exempt; `follow-up` never trips. Pure: takes the already-parsed
+ * with a receipt NOTE nobody reads. Chain middles (at least one `after:`
+ * dep) stay exempt; `follow-up` never trips. Pure: takes the already-parsed
  * params slice, returns whether the guard trips (true = refuse). Same
  * loud-guard shape as rejectedForegroundOptions in subagent.ts. */
 export function rejectedStandaloneSilent(params: {
@@ -74,7 +74,13 @@ export function rejectedStandaloneSilent(params: {
 	[key: string]: unknown;
 }): boolean {
 	if (params.onCompletion !== "silent") return false;
-	if (typeof params.after === "string" && params.after.trim()) return false;
+	if (typeof params.after === "string" && params.after.trim()) {
+		// Delimiter-only values (",", ", ,") carry no deps: parseAfterIds
+		// skips empty tokens and yields zero, so they are standalone, not
+		// chain middles. Malformed ids with content pass here and fail
+		// loudly downstream in planDispatch (caught at the execute layer).
+		if (params.after.split(/[\s,]+/).some((t) => t)) return false;
+	}
 	if (params.fireAndForget === true) return false;
 	return true;
 }

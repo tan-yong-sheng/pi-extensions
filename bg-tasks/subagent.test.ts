@@ -97,7 +97,13 @@ describe("resolveExecutionMode", () => {
 
 describe("builtin blocking defaults", () => {
 	test("read-only agents resolve inline; worker-type agents resolve background", () => {
-		const { agents } = discoverAgents(process.cwd(), "user");
+		// Isolated cwd: the real user agent dir may carry a `scout.md`
+		// override that flips `blocking`, so `user` scope here would be
+		// environment-dependent. `project` scope in an empty temp dir
+		// resolves builtins only (no .pi/agents up-tree from mkdtemp).
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agents-builtin-"));
+		try {
+			const { agents } = discoverAgents(dir, "project");
 		const mode = (name: string) => {
 			const agent = agents.find((a) => a.name === name);
 			expect(agent).toBeDefined();
@@ -108,6 +114,9 @@ describe("builtin blocking defaults", () => {
 		expect(mode("planner")).toBe("foreground");
 		expect(mode("worker")).toBe("background");
 		expect(mode("general-purpose")).toBe("background");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -146,11 +155,30 @@ describe("resolveCallMode (call-card display)", () => {
 	});
 
 	test("without a flag, builtin blocking agents read inline and workers read background", () => {
-		expect(resolveCallMode("scout", {}, "user", undefined)).toBe("inline");
-		expect(resolveCallMode("explore", {}, "user", undefined)).toBe("inline");
-		expect(resolveCallMode("planner", {}, "user", undefined)).toBe("inline");
-		expect(resolveCallMode("worker", {}, "user", undefined)).toBe("background");
-		expect(resolveCallMode("general-purpose", {}, "user", undefined)).toBe("background");
+		// Same isolation as the builtin-blocking test above: `user`
+		// scope reads the real ~/.pi/agent/agents dir, where a local
+		// `scout.md` would flip these. `project` in an empty temp dir
+		// resolves builtins only.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agents-card-"));
+		try {
+			expect(resolveCallMode("scout", {}, "project", dir)).toBe("inline");
+			expect(resolveCallMode("explore", {}, "project", dir)).toBe("inline");
+			expect(resolveCallMode("planner", {}, "project", dir)).toBe("inline");
+			expect(resolveCallMode("worker", {}, "project", dir)).toBe("background");
+			expect(resolveCallMode("general-purpose", {}, "project", dir)).toBe("background");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a matching inline definition without blocking defaults to background", () => {
+		// Regression: the card fell through to filesystem discovery when
+		// inline `blocking` was omitted, so an inline agent named
+		// `scout` rendered [inline] while execute() ran it background.
+		// The matching inline config is authoritative (missing flag =
+		// background, same as execute()).
+		expect(resolveCallMode("scout", { agentInline: { name: "scout" } }, "project", undefined)).toBe("background");
+		expect(resolveCallMode("ephem", { agentInline: { name: "ephem" } }, "project", undefined)).toBe("background");
 	});
 
 	test("an ephemeral inline definition decides by its own blocking flag", () => {

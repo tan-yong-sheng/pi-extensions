@@ -68,4 +68,23 @@ describe("resolveAgentRef edges (review fixes)", () => {
 		expect(() => resolveAgentRef("agent://cout", tasks)).toThrow("Unknown agent reference");
 		expect(resolveAgentRef("agent://sco", tasks)).toBe(1);
 	});
+
+	test("numeric miss falls through to the name-stem lookup", () => {
+		// OCR medium: the old code threw on an exact-id miss before
+		// trying the stem, so an agent literally named "123" was
+		// unaddressable. Both paths must miss before the miss error.
+		const tasks = [
+			{ id: 1, agent: "123" },
+			{ id: 2, agent: "worker" },
+		];
+		expect(resolveAgentRef("agent://123", tasks)).toBe(1);
+		// Exact id still wins when both an id and a stem could match.
+		const tasks2 = [
+			{ id: 123, agent: "other" },
+			{ id: 2, agent: "123" },
+		];
+		expect(resolveAgentRef("agent://123", tasks2)).toBe(123);
+		// Both paths miss: still the unknown-with-candidates error.
+		expect(() => resolveAgentRef("agent://99", tasks)).toThrow("Unknown agent reference");
+	});
 });

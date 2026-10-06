@@ -293,6 +293,10 @@ export const DISPATCH_GUIDANCE = [
  * an ephemeral inline definition wins on name match, otherwise the
  * discovered agent config; unknown names resolve background, matching
  * the dispatch path's default. Filesystem misses fall back the same way.
+ * A matching inline definition is authoritative even when its `blocking`
+ * is omitted (execute() runs the inline config, whose missing flag means
+ * background) — falling through to discovery would render [inline] for a
+ * run that goes background.
  */
 export function resolveCallMode(
 	agentName: string,
@@ -303,8 +307,8 @@ export function resolveCallMode(
 	const background = typeof args.background === "boolean" ? args.background : undefined;
 	if (background !== undefined) return background ? "background" : "inline";
 	const inline = args.agentInline;
-	if (inline && typeof inline === "object" && inline.name === agentName && typeof inline.blocking === "boolean") {
-		return inline.blocking ? "inline" : "background";
+	if (inline && typeof inline === "object" && inline.name === agentName) {
+		return inline.blocking === true ? "inline" : "background";
 	}
 	if (!agentName || agentName === "...") return "background";
 	let blocking: boolean | undefined;
@@ -1110,7 +1114,24 @@ export function registerSubagent(pi: any) {
 					priority: typeof params.priority === "number" ? params.priority : undefined,
 					delay: typeof params.delay === "string" ? params.delay : undefined,
 				});
-				if (bg.background) {
+				// Background was wanted but the path fell back to foreground
+				// (no Pueue, enqueue failed): the foreground runSingleAgent
+				// spawn below honors no queue options, so the same loud
+				// foreground guard applies — a queue-configured dispatch must
+				// never silently convert into an inline run that drops them.
+				if (!bg.background) {
+				const dropped = rejectedForegroundOptions({
+					after: typeof params.after === "string" ? params.after : undefined,
+					onCompletion: typeof params.onCompletion === "string" ? params.onCompletion : undefined,
+					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
+					priority: typeof params.priority === "number" ? params.priority : undefined,
+					delay: typeof params.delay === "string" ? params.delay : undefined,
+				});
+				if (dropped.length > 0) {
+					return { content: [{ type: "text", text: `Background dispatch fell back to foreground (${bg.fallbackReason}) — but ${dropped.join(", ")} only take effect on background dispatches and would be silently dropped. Re-dispatch with background:true once Pueue is available, or drop ${dropped.length > 1 ? "these options" : "this option"}.` }], details: makeDetails([]), isError: true };
+				}
+			}
+			if (bg.background) {
 					const bgResult: SingleResult = {
 						agent: params.agent,
 						agentSource: bg.agentSource,

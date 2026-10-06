@@ -141,6 +141,15 @@ describe("planDispatch", () => {
 			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "   " })).toBe(true);
 		});
 
+		test("delimiter-only after carries no deps (still trips)", () => {
+			// OCR medium: `after: ","` passed the old trim() guard while
+			// parseAfterIds skipped the empty tokens and yielded zero
+			// deps — a silent task queued without fireAndForget.
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "," })).toBe(true);
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: ", ," })).toBe(true);
+			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "pueue:41, " })).toBe(false);
+		});
+
 		test("explicit fireAndForget:false is not confirmation (still trips)", () => {
 			expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: false })).toBe(true);
 		});

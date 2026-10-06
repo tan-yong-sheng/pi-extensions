@@ -44,7 +44,9 @@ export function resolveAgentRef(value: string | undefined, tasks: AgentRefTask[]
 		const id = Number(numeric);
 		const exact = tasks.find((task) => task.id === id);
 		if (exact) return exact.id;
-		throw new Error(`Unknown agent reference: agent://${body}.${candidatesLine(tasks)} Use action=list to see tasks.`);
+		// No exact id — fall through to the name-stem lookup below so an
+		// agent literally named "123" stays addressable. The miss error
+		// fires only when both paths miss.
 	}
 	const stem = body.toLowerCase();
 	const hits = tasks.filter((task) => typeof task.agent === "string" && task.agent.toLowerCase().startsWith(stem));
