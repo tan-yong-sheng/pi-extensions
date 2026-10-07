@@ -147,7 +147,7 @@ export function formatDispatchRejection(
  * (plan refusal above), so this renders only for chain middles — the
  * sole deliberate silent shape. One composer beside
  * formatDispatchRejection; both dispatch paths call it verbatim instead
- * of branching on plan.standaloneSilent with per-tool sentences. */
+ * of branching on silent state with per-tool sentences. */
 /** Chain-middle receipt NOTE: takes silent completion (not the
  * standalone flag — standalone never queues post-refusal, so gating on
  * it renders nothing). Both dispatch paths pass their effective silent
@@ -228,10 +228,6 @@ export type DispatchPlan = {
 	isTail: boolean;
 	effectiveOnCompletion: CompletionMode;
 	suppressedNote: string;
-	/** True when silent was requested with no after deps: legitimate for
-	 * long-runners, but a standalone result the caller must poll for
-	 * manually. Set here so both dispatch paths surface it in receipts. */
-	standaloneSilent: boolean;
 	label: string;
 	delayExpr: string | undefined;
 	worktreeError: string | undefined;
@@ -440,13 +436,13 @@ export function planDispatch(
 	// but a silent task with no deps is unrecoverable without manual
 	// polling, and the LLM tends to reach for it. Flag it here (single
 	// seam, both tools) so the receipt can carry the cost visibly.
-	const standaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
+	const isStandaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
 	// Chain-only silent (strict): standalone `silent` (no after: deps) is a
 	// plan error, not a guard opt-out — planDispatch is the single seam
 	// every caller crosses (dispatchTask refuses on plan error below), so
 	// no execute layer, direct caller, or raw label can bypass it. There is
 	// no confirmation param: the only question is afterList.length.
-	const silentPlanError = standaloneSilent
+	const silentPlanError = isStandaloneSilent
 		? `onCompletion "silent" requires after: deps (chain middle) — standalone silent never wakes and is refused. Re-dispatch with onCompletion:"follow-up" to be woken.`
 		: undefined;
 	// №4: label assembly crosses the codec seam once — planDispatch builds
@@ -506,7 +502,7 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(fullLabel ? ["--label", fullLabel] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
+	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
 }
 
 /** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for

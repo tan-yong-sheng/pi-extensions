@@ -261,7 +261,7 @@ export function resolveExecutionMode(
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
 	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
-	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion follow-up in one block (first stage — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent is for chain middles with real predecessors only; blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn. A silent researcher without a gated summarizer needs manual polling — prefer follow-up or gate a summarizer.",
+	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion follow-up in one block (first stage — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent is for chain middles with real predecessors only; blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn.",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
 	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, delay:, and completionInstruction: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
 	"Chain-only silent: onCompletion silent with no after: deps is refused at plan time — silent is for chain middles only. Re-dispatch with onCompletion:follow-up to be woken.",
@@ -812,7 +812,7 @@ export async function runSingleAgentBackground(
 	overrideThinkingLevel?: ThinkingLevel,
 	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string },
 ): Promise<
-	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; standaloneSilent: boolean }
+	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
 	| { background: false; fallbackReason: string }
 	| { background: false; refused: string }
 > {
@@ -932,7 +932,7 @@ export async function runSingleAgentBackground(
 	const numericId = outcome.numericId;
 	// chains++: no chain id/note rides the queued text — the daemon id in
 	// `after:"pueue:<n>"` is the only join token, read from the receipt.
-	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source, standaloneSilent: outcome.plan.standaloneSilent };
+	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source };
 }
 
 // ── Registration helper called from bg-tasks/index.ts ──

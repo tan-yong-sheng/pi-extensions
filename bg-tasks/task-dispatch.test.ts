@@ -89,25 +89,24 @@ describe("planDispatch", () => {
 	});
 
 	test("standalone-silent flags silent with no after deps; chain middles exempt", () => {
-		// Guardrail: silent + no after = standalone result the caller must
-		// poll manually (LLM misuse surface). Chain middles (after-gated)
-		// and default follow-up never flag.
+		// Chain-only: silent + no after = plan error; chain middles
+		// (after-gated) and default follow-up never error.
 		const standalone = planDispatch(
 			{ ...label, onCompletion: "silent" },
 			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
 		);
 		expect(standalone.effectiveOnCompletion).toBe("silent");
-		expect(standalone.standaloneSilent).toBe(true);
+		expect(standalone.silentError).toMatch(/requires after: deps/);
 		const middle = planDispatch(
 			{ ...label, onCompletion: "silent", after: "pueue:41" },
 			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(middle.standaloneSilent).toBe(false);
+		expect(middle.silentError).toBeUndefined();
 		const tail = planDispatch(
 			{ ...label, after: "pueue:42" },
 			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(tail.standaloneSilent).toBe(false);
+		expect(tail.silentError).toBeUndefined();
 	});
 
 	describe("chain-only silent plan error (strict)", () => {
