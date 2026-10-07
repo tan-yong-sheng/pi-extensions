@@ -96,14 +96,19 @@ import { firstLineSummary } from "./overlay-layout.ts";
 import {
 	composeListBody,
 	composeStatusTail,
+	composeWaitBlock,
 	countTailLines,
 	logLinesArg,
 	logLinesClampNote,
 	logReadShape,
 	parseLogLines,
+	parseWaitIds,
+	parseWaitTimeout,
 	statusTruncationNote,
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
+	MAX_WAIT_TIMEOUT_MS,
+	WAIT_TIMEOUT_MS,
 	type LogLinesRequest,
 } from "./status-log.ts";
 import {
@@ -127,7 +132,7 @@ const LIGHT_BLUE_BG = "\x1b[48;2;183;223;255m";
 const LIGHT_BLUE_FG = "\x1b[38;2;11;70;110m";
 const ANSI_RESET = "\x1b[0m";
 
-type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart";
+type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart" | "wait";
 type ToolResult = {
 	content: Array<{ type: "text"; text: string }>;
 	details: unknown;
@@ -1104,6 +1109,7 @@ export type ActionRequest = {
 	worktree: string | undefined;
 	fireAndForget: boolean | undefined;
 	logLines: LogLinesRequest;
+	timeout: number | undefined;
 };
 
 async function handleAction({
@@ -1123,6 +1129,7 @@ async function handleAction({
 	worktree,
 	fireAndForget,
 	logLines,
+	timeout,
 }: ActionRequest): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
@@ -1268,6 +1275,93 @@ async function handleAction({
 			dupeSummary: sender.dupeSummary(sessionId),
 		});
 		return resultText(body, { tasks: normalized, scope: listScope, delivery: stats });
+	}
+
+	if (action === "wait") {
+		// Ticket #9 multi-wait: one blocking call replaces the N×M poll
+		// loop. `pueue wait -q` blocks in the daemon (timeoutMs 0
+		// disables the client timeout); our own `timeout` bounds the turn
+		// instead, and expiry returns partial states, never an error.
+		const listScope: Scope = scope || "session";
+		const waitState = await allStatusSnapshot(signal);
+		const scopeTasks = action === "wait" && !idText?.trim()
+			? scopedTasks(waitState, listScope, sessionId, undefined, workingDirectory)
+			: scopedTasks(waitState, "session", sessionId);
+		const tokens = parseWaitIds(idText);
+		const byName = new Map(scopeTasks.map((t) => [t.id, t]));
+		const ids: number[] = [];
+		for (const token of tokens) {
+			let resolved: number | null = null;
+			try {
+				resolved = resolveAgentRef(token, scopeTasks.map((item) => ({ id: item.id, agent: taskMetadata(item).subagentAgent })));
+			} catch (error) {
+				return resultText(error instanceof Error ? error.message : String(error));
+			}
+			const numeric = resolved ?? taskId(token);
+			if (numeric === null) return resultText(`Unknown task id: ${token}. Use action=list to see tasks.`);
+			if (!byName.has(numeric)) return resultText(`Unknown task id: ${token}. Use action=list to see tasks in scope ${listScope}.`);
+			if (!ids.includes(numeric)) ids.push(numeric);
+		}
+		const targets = tokens.length === 0 ? scopeTasks.map((t) => t.id) : ids;
+		if (targets.length === 0) {
+			await refreshFooter();
+			return resultText("No background tasks to wait for (empty set returns immediately).", { tasks: [] });
+		}
+		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
+		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
+		const groups = [...new Set(targets.map(groupOf))];
+		const waitArgs = ["wait", "-q", ...(groups.length === 1 ? ["-g", groups[0]!] : []), ...targets.map(String)];
+		const controller = new AbortController();
+		const onAbort = () => controller.abort();
+		signal?.addEventListener("abort", onAbort);
+		let timedOut = false;
+		try {
+			const raced = await Promise.race([
+				runPueue(waitArgs, controller.signal, 0).then(() => false),
+				new Promise<boolean>((resolve) => setTimeout(() => resolve(true), waitMs)),
+			]);
+			timedOut = raced;
+		} finally {
+			signal?.removeEventListener("abort", onAbort);
+			controller.abort();
+		}
+		await refreshFooter();
+		const cap = logLinesArg(logLines, LOG_LINES);
+		const blocks: string[] = [];
+		const settledTasks: unknown[] = [];
+		for (const id of targets) {
+			const after = await statusSnapshot(signal, groupOf(id));
+			const task = Object.values(after.tasks || {}).find((item) => item.id === id);
+			if (!task) { blocks.push(`Task pueue:${id}: vanished before the wait completed.`); continue; }
+			const normalized = normalizeTask(task, sessionId);
+			settledTasks.push(normalized);
+			const st = taskState(task);
+			const settled = st.state === "done";
+			const logResult = await runPueue(["log", "--json", "--lines", String(cap), String(id)], signal);
+			let output = "";
+			if (logReadShape(logResult) === "decode-attempt") {
+				try {
+					const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
+					output = logs[String(id)]?.output || "";
+				} catch { output = ""; }
+			}
+			output = modelText(output);
+			const note = statusTruncationNote({ cap, fetchedLines: countTailLines(output), terminal: settled });
+			const tail = composeStatusTail(cap, output) + (note ? `\n${note}` : "");
+			blocks.push(composeWaitBlock({
+				displayId: displayId(id),
+				state: st.state,
+				result: st.result,
+				exitCode: st.exitCode,
+				command: typeof normalized.command === "string" ? normalized.command : undefined,
+				tail,
+				settled,
+			}));
+		}
+		const head = timedOut
+			? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
+			: `All ${targets.length} task${targets.length === 1 ? "" : "s"} settled.`;
+		return resultText(`${head}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut });
 	}
 
 	// agent:// address resolver for session actions (ticket #5): resolves over
@@ -1637,7 +1731,7 @@ export default function (pi: ExtensionAPI) {
 			"One owner per command: the tool blocks duplicate foreground and background runs of the same command in the same session. If a command is already running in the foreground or as a background task, start a different command or inspect the existing one first.",
 			"onCompletion controls the wake-up, not the task itself. Two modes only: \"follow-up\" (default) starts a follow-up agent turn on completion; \"silent\" never wakes (chain middles with after:, or fireAndForget-confirmed standalone) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence; for standalone long-runners you never want woken for (dev-server, janitors, prefetch), also pass fireAndForget:true (standalone silent without it is refused) — either form also opts out of stall tracking; the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools.",
 			CHAIN_GUIDELINE + " Aggregate recipe: N silent scouts in one block (onCompletion silent, fireAndForget:true — standalone silent without it is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
-			"Use bg_task action=list, action=status, action=kill, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task.",
+			"Use bg_task action=list, action=status, action=kill, action=wait, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task; action=wait blocks until a set of tasks settles and returns all tails at once — prefer it over polling status in a loop when you need every result.",
 			"Commands run via /bin/sh (dash on Debian/Ubuntu), not bash. Bash-specific syntax like process substitution <( ), arrays arr=(a b), [[ ]], declare, or coproc will fail silently. Use bash -c \"...\" to wrap bash-specific commands.",
 			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon FailedDependency fails the gated links); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
 			"Python stdout is line-buffered when run through pueue (stdout is a pipe, not a TTY). Use python3 -u or set PYTHONUNBUFFERED=1 for reliable output capture in status and log output.",
@@ -1645,7 +1739,7 @@ export default function (pi: ExtensionAPI) {
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
-			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart" } as const),
+			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart", wait: "wait" } as const),
 			bulk: Type.Optional(Type.Boolean({ description: "Bulk restart: with action=restart on a failed chain root, also restart the failed downstream closure upstream-first (default false: root only)." })),
 			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
 			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
@@ -1658,6 +1752,7 @@ export default function (pi: ExtensionAPI) {
 			after: Type.Optional(Type.String({ description: "Order after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Fan-in: N silent links + one follow-up link with after:\"pueue:a,pueue:b\" aggregates. When to use: ordered steps (build→test→review), /reload-surviving sequences, or summarizing N parallel results. Plain parallel work needs no after:." })),
 			fireAndForget: Type.Optional(Type.Boolean({ description: "Explicit confirmation for standalone onCompletion=silent (no after: deps): the task NEVER wakes you — poll it manually via bg_task action=status. Confirms deliberate fire-and-forget; without it a standalone silent dispatch is refused loudly. Chain middles (after: present) need no confirmation." })),
 			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: `action=status only: log tail lines. Default 15. "all" = deep read (${DEEP_READ_LINES} lines); an integer fetches that many, capped at ${MAX_LOG_LINES}. Bounded by the output cap; pueue --full is never used.` })),
+			timeout: Type.Optional(Type.Number({ minimum: 1, description: "action=wait only: seconds to block before returning partial states (default 300, max 1800). Expiry is not an error — still-running tasks are marked, re-wait to continue." })),
 		}),
 		renderCall(args, theme, context) {
 			const action = typeof args?.action === "string" ? args.action : "?";
@@ -1688,7 +1783,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const action = params.action as Action;
 			const sessionId = ctx.sessionManager.getSessionId();
-			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
+			if (!["start", "status", "kill", "list", "cleanup", "restart", "wait"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
 				return await handleAction({
 					action,
@@ -1707,6 +1802,7 @@ export default function (pi: ExtensionAPI) {
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
 					fireAndForget: params.fireAndForget === true,
 					logLines: parseLogLines(params.logLines),
+					timeout: parseWaitTimeout(params.timeout),
 				});
 			} catch (error) {
 				return errorResult(error);
