@@ -42,7 +42,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { registerSubagent } from "./subagent.ts";
+import { registerSubagent, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagent.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./danger-patterns";
 import { TaskInspector } from "./background-task-inspector.ts";
@@ -84,7 +84,8 @@ import {
 	type CompletionMode,
 	type DispatchWake,
 } from "./task-label.ts";
-import { dispatchTask } from "./task-dispatch.ts";
+import { resolveAgentRef } from "./agent-ref.ts";
+import { dispatchTask, guardDispatch, composeSilentNote } from "./task-dispatch.ts";
 import {
 	rescueWorktreeIfOwned,
 	recreateWorktreeForRestart,
@@ -95,14 +96,19 @@ import { firstLineSummary } from "./overlay-layout.ts";
 import {
 	composeListBody,
 	composeStatusTail,
+	composeWaitBlock,
 	countTailLines,
 	logLinesArg,
 	logLinesClampNote,
 	logReadShape,
 	parseLogLines,
+	parseWaitIds,
+	parseWaitTimeout,
 	statusTruncationNote,
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
+	MAX_WAIT_TIMEOUT_MS,
+	WAIT_TIMEOUT_MS,
 	type LogLinesRequest,
 } from "./status-log.ts";
 import {
@@ -126,7 +132,7 @@ const LIGHT_BLUE_BG = "\x1b[48;2;183;223;255m";
 const LIGHT_BLUE_FG = "\x1b[38;2;11;70;110m";
 const ANSI_RESET = "\x1b[0m";
 
-type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart";
+type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart" | "wait";
 type ToolResult = {
 	content: Array<{ type: "text"; text: string }>;
 	details: unknown;
@@ -1102,6 +1108,7 @@ export type ActionRequest = {
 	bulk: boolean | undefined;
 	worktree: string | undefined;
 	logLines: LogLinesRequest;
+	timeout: number | undefined;
 };
 
 async function handleAction({
@@ -1120,6 +1127,7 @@ async function handleAction({
 	bulk,
 	worktree,
 	logLines,
+	timeout,
 }: ActionRequest): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
 	const groupName = groupNames[0]!;
@@ -1130,6 +1138,15 @@ async function handleAction({
 			return resultText(
 				`bg_task refused: command matches a best-effort destructive or orphan-escape pattern (e.g. rm -rf, sudo, setsid, tmux new-session, screen -d). Quoting tricks and shell obfuscation can evade this check, so it is not a sandbox. These create processes that pueue cannot stop or that may cause data loss. Use the bash tool interactively if this is intended. Command: ${cmd.slice(0, 120)}`,
 			);
+		}
+		// Unified dispatch validation (C1): the standalone-silent guard
+		// (ticket #7) crosses the same interface as the subagent path —
+		// unconfirmed standalone `silent` fails with an actionable error
+		// instead of queuing with a receipt NOTE nobody reads. Chain
+		// middles (after-gated) stay exempt.
+		const startRefusal = guardDispatch({ params: { onCompletion, after: afterIds }, mode: "background", tone: "bg_task" });
+		if (startRefusal !== undefined) {
+			return errorResult(startRefusal);
 		}
 		// Shared dispatch (C3): label grammar, duplicate close, pueue add,
 		// and the delivery post-add sequence live in task-dispatch.ts;
@@ -1169,7 +1186,7 @@ async function handleAction({
 			commandPreview: cmd.slice(0, 200),
 			signal,
 		});
-		if (!outcome.ok) return resultText(outcome.duplicateReason);
+		if (!outcome.ok) return errorResult(outcome.duplicateReason);
 		const numericId = outcome.numericId;
 		const plan = outcome.plan;
 		const { effectiveOnCompletion, delayExpr } = plan;
@@ -1206,13 +1223,10 @@ async function handleAction({
 			? normalizeTask(task, sessionId)
 			: { id: displayId(numericId), state: "queued", owner: "current-session", onCompletion };
 		await refreshFooter();
-		// Standalone-silent guardrail: silent with no after deps is legitimate
-		// for long-runners, but a standalone result the caller must poll for
-		// manually — and the LLM tends to reach for it. Make the cost
-		// visible in the receipt itself, at the moment of choice.
-		const silentNote = plan.standaloneSilent
-			? ` NOTE: onCompletion=silent with no after deps — this task will NEVER wake you. Poll it manually (bg_task action=status id=${displayId(numericId)}). If you wanted the result pushed to you, re-dispatch with onCompletion=follow-up.`
-			: "";
+		// Chain-middle note (same rule as subagent dispatch):
+		// effective silent state (standalone never queues, so any
+		// silent here is a chain middle) — the sole deliberate shape.
+		const silentNote = composeSilentNote({ silent: effectiveOnCompletion === "silent", tool: "bg_task", taskId: displayId(numericId) });
 		return resultText(
 			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}${silentNote}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
 			{ task: normalized },
@@ -1258,7 +1272,122 @@ async function handleAction({
 		return resultText(body, { tasks: normalized, scope: listScope, delivery: stats });
 	}
 
-	const numericId = taskId(idText);
+	if (action === "wait") {
+		// Ticket #9 multi-wait: one blocking call replaces the N×M poll
+		// loop. `pueue wait -q` blocks in the daemon (timeoutMs 0
+		// disables the client timeout); our own `timeout` bounds the turn
+		// instead, and expiry returns partial states, never an error.
+		const listScope: Scope = scope || "session";
+		const waitState = await allStatusSnapshot(signal);
+		const scopeTasks = action === "wait" && !idText?.trim()
+			? scopedTasks(waitState, listScope, sessionId, undefined, workingDirectory)
+			: scopedTasks(waitState, "session", sessionId);
+		const tokens = parseWaitIds(idText);
+		const byName = new Map(scopeTasks.map((t) => [t.id, t]));
+		const ids: number[] = [];
+		for (const token of tokens) {
+			let resolved: number | null = null;
+			try {
+				resolved = resolveAgentRef(token, scopeTasks.map((item) => ({ id: item.id, agent: taskMetadata(item).subagentAgent })));
+			} catch (error) {
+				return resultText(error instanceof Error ? error.message : String(error));
+			}
+			const numeric = resolved ?? taskId(token);
+			if (numeric === null) return resultText(`Unknown task id: ${token}. Use action=list to see tasks.`);
+			if (!byName.has(numeric)) return resultText(`Unknown task id: ${token}. Use action=list to see tasks in scope ${listScope}.`);
+			if (!ids.includes(numeric)) ids.push(numeric);
+		}
+		const targets = tokens.length === 0 ? scopeTasks.map((t) => t.id) : ids;
+		if (targets.length === 0) {
+			await refreshFooter();
+			return resultText("No background tasks to wait for (empty set returns immediately).", { tasks: [] });
+		}
+		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
+		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
+		const groups = [...new Set(targets.map(groupOf))];
+		const waitArgs = ["wait", "-q", ...(groups.length === 1 ? ["-g", groups[0]!] : []), ...targets.map(String)];
+		const controller = new AbortController();
+		const onAbort = () => controller.abort();
+		signal?.addEventListener("abort", onAbort);
+		let timedOut = false;
+		let waitFailed: string | undefined;
+		// Timer handle must be cleared when the wait wins first — an
+		// uncleared 30-min handle keeps the extension process alive
+		// (and retains the closure) long after the wait returned.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const raced = await Promise.race([
+				runPueue(waitArgs, controller.signal, 0).then((waited) => {
+					// runPueue resolves CliResult even on nonzero exit —
+					// a failed wait is not a settled wait.
+					if (waited.code !== 0) waitFailed = waited.stderr.trim() || waited.stdout.trim() || `pueue wait exited ${waited.code}`;
+					return false;
+				}),
+				new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), waitMs); }),
+			]);
+			timedOut = raced;
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+			controller.abort();
+		}
+		await refreshFooter();
+		const cap = logLinesArg(logLines, LOG_LINES);
+		const blocks: string[] = [];
+		const settledTasks: unknown[] = [];
+		for (const id of targets) {
+			const after = await statusSnapshot(signal, groupOf(id));
+			const task = Object.values(after.tasks || {}).find((item) => item.id === id);
+			if (!task) { blocks.push(`Task pueue:${id}: vanished before the wait completed.`); continue; }
+			const normalized = normalizeTask(task, sessionId);
+			settledTasks.push(normalized);
+			const st = taskState(task);
+			const settled = st.state === "done";
+			const logResult = await runPueue(["log", "--json", "--lines", String(cap), String(id)], signal);
+			let output = "";
+			if (logReadShape(logResult) === "decode-attempt") {
+				try {
+					const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
+					output = logs[String(id)]?.output || "";
+				} catch { output = ""; }
+			}
+			output = modelText(output);
+			const note = statusTruncationNote({ cap, fetchedLines: countTailLines(output), terminal: settled });
+			const tail = composeStatusTail(cap, output) + (note ? `\n${note}` : "");
+			blocks.push(composeWaitBlock({
+				displayId: displayId(id),
+				state: st.state,
+				result: st.result,
+				exitCode: st.exitCode,
+				command: typeof normalized.command === "string" ? normalized.command : undefined,
+				tail,
+				settled,
+			}));
+		}
+		const head = waitFailed !== undefined
+			? `Wait failed (${waitFailed}) — states below are current, not settled; retry the wait once the daemon is healthy.`
+			: timedOut
+				? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
+				: `All ${targets.length} task${targets.length === 1 ? "" : "s"} settled.`;
+		return resultText(`${head}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
+	}
+
+	// agent:// address resolver for session actions (ticket #5): resolves over
+	// the already-shaped session task list, so resolution is session-scoped
+	// by construction and reads flow through the same status/log path below
+	// as numeric ids. "Read-only" describes the alias mechanism (no
+	// registry, no inbox, no daemon state — pure id resolution), not its
+	// scope: the resolved numeric id serves every action (status/kill/
+	// restart) exactly as a caller-passed pueue:<n> would.
+	const agentRef = (() => {
+		try {
+			return resolveAgentRef(idText, tasks.map((item) => ({ id: item.id, agent: taskMetadata(item).subagentAgent })));
+		} catch (error) {
+			return { error: error instanceof Error ? error.message : String(error) };
+		}
+	})();
+	if (typeof agentRef === "object" && agentRef !== null) return resultText(agentRef.error);
+	const numericId = agentRef ?? taskId(idText);
 	if (numericId === null) return resultText(`Unknown task id: ${idText || "(none)"}. Use action=list to see tasks.`);
 	const task = tasks.find((item) => item.id === numericId);
 	if (!task) return resultText(`Unknown task id: ${idText}. Use action=list to see tasks in the ${groupName} group.`);
@@ -1276,7 +1405,7 @@ async function handleAction({
 	if (action === "restart") {
 		const current = taskState(task);
 		if (current.state !== "done") {
-			return resultText(`pueue:${numericId} is ${current.state} \u2014 only done tasks can be restarted.`, { task: normalizeTask(task, sessionId) });
+			return resultText(`pueue:${numericId} is ${current.state} — only done tasks can be restarted.`, { task: normalizeTask(task, sessionId) });
 		}
 		// Stopped (killed/removed/cancelled) is restartable: the daemon
 		// accepts `restart -i` on any done task and the label (chain
@@ -1340,12 +1469,13 @@ async function handleAction({
 
 const TOOL_DESCRIPTION =
 	"Manage session-associated background shell tasks through Pueue. " +
-	'action="start" submits command only when it is not already being run in the foreground or by another background task; onCompletion defaults to "follow-up" and may be "silent" or "notify". ' +
+	'action="start" submits command only when it is not already being run in the foreground or by another background task; onCompletion defaults to "follow-up" and may be "silent" (two modes only: silent|follow-up). ' +
 	'action="list" shows current-session tasks by default; scope="directory" shows managed tasks in the current directory across sessions, and scope="all" shows all managed tasks. ' +
 	'action="status" with id returns state and recent output; add logLines="all" (or a line count) for a deeper tail than the default 15. ' +
 	'action="kill" with id terminates a task. action="restart" with id re-runs a finished task in place (same id, log overwritten; done success/failed plus stopped killed/removed/cancelled). action="cleanup" removes inactive managed session groups while preserving groups with active tasks. Terminal transitions notify the current LLM with task metadata and a status retrieval instruction, without embedding logs. ' +
 	'Tasks survive /reload but are stopped on deliberate session exit or replacement. ' +
-	"Pueue owns persistence; no Pi task files are created.";
+	"Pueue owns persistence; no Pi task files are created. " +
+	DISPATCH_GUIDANCE;
 
 export default function (pi: ExtensionAPI) {
 	registerSubagent(pi);
@@ -1605,10 +1735,11 @@ export default function (pi: ExtensionAPI) {
 		promptGuidelines: [
 			"Prefer bg_task over the bash tool for commands expected to run for a long time, such as test suites, dev servers, watchers, builds, long migrations, or sleeps. Use the foreground bash tool for short, interactive, output-dependent steps where the next answer needs the immediate result.",
 			"Use action=\"start\" to submit a command, then keep working or end the turn; do not poll. With onCompletion=\"follow-up\" (the default), the terminal state is delivered automatically and starts a follow-up agent turn. Do not call bash sleep, bg_task action=status, or bg_task action=list merely to wait for completion.",
-			"Treat the completion notification as durable terminal truth. Do not call bg_task action=status to reconfirm it. Call action=status with the task id only when the user explicitly asks for an update, when onCompletion was set to \"silent\" or \"notify\", or when the notification itself says output inspection is needed.",
+			"Treat the completion notification as durable terminal truth. Do not call bg_task action=status to reconfirm it. Call action=status with the task id only when the user explicitly asks for an update, when onCompletion was set to \"silent\", or when the notification itself says output inspection is needed.",
 			"One owner per command: the tool blocks duplicate foreground and background runs of the same command in the same session. If a command is already running in the foreground or as a background task, start a different command or inspect the existing one first.",
-			"onCompletion controls the wake-up, not the task itself. \"follow-up\" (default) starts a follow-up agent turn on completion; \"notify\" shows a terminal notification without a turn; \"silent\" never notifies (one-off task) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence (also for long-runners you never want woken for: dev-server, janitors, prefetch — also opts out of stall tracking); the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools. Ordered sequences (chains++): dispatch each link with after:\"pueue:<n>\" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion and wakes once with the full <task-N> ancestry. Fan-in: N silent links + one follow-up link with after:\"pueue:1, pueue:2\" aggregates. Aggregate recipe: N silent scouts in one block, then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
-			"Use bg_task action=list, action=status, action=kill, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task.",
+			"onCompletion controls the wake-up, not the task itself. Two modes only: \"follow-up\" (default) starts a follow-up agent turn on completion; \"silent\" never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence; the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools.",
+			CHAIN_GUIDELINE + " Aggregate recipe: N follow-up scouts in one block (first stage — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
+			"Use bg_task action=list, action=status, action=kill, action=wait, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task; action=wait blocks until a set of tasks settles and returns all tails at once — prefer it over polling status in a loop when you need every result.",
 			"Commands run via /bin/sh (dash on Debian/Ubuntu), not bash. Bash-specific syntax like process substitution <( ), arrays arr=(a b), [[ ]], declare, or coproc will fail silently. Use bash -c \"...\" to wrap bash-specific commands.",
 			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon FailedDependency fails the gated links); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
 			"Python stdout is line-buffered when run through pueue (stdout is a pipe, not a TTY). Use python3 -u or set PYTHONUNBUFFERED=1 for reliable output capture in status and log output.",
@@ -1616,18 +1747,20 @@ export default function (pi: ExtensionAPI) {
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
-			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart" } as const),
+			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart", wait: "wait" } as const),
 			bulk: Type.Optional(Type.Boolean({ description: "Bulk restart: with action=restart on a failed chain root, also restart the failed downstream closure upstream-first (default false: root only)." })),
 			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
 			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
 			worktree: Type.Optional(Type.String({ description: "Phase 1: absolute path to run the task in (validated: must exist, be a directory inside a git repo, no symlink/.. escape; omitted means session cwd). Named/ephemeral selectors are Phase 2." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
 			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill)" })),
-			onCompletion: Type.Optional(Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; pass silent ONLY on middle links of an ordered sequence or long-runners you never want woken for (dev-server, janitors, prefetch). A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it. The last follow-up link wakes once with full ancestry." })),
+			onCompletion: Type.Optional(Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. When in doubt, omit it. The last follow-up link wakes once with full ancestry." })),
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
 			after: Type.Optional(Type.String({ description: "Order after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Fan-in: N silent links + one follow-up link with after:\"pueue:a,pueue:b\" aggregates. When to use: ordered steps (build→test→review), /reload-surviving sequences, or summarizing N parallel results. Plain parallel work needs no after:." })),
+
 			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: `action=status only: log tail lines. Default 15. "all" = deep read (${DEEP_READ_LINES} lines); an integer fetches that many, capped at ${MAX_LOG_LINES}. Bounded by the output cap; pueue --full is never used.` })),
+			timeout: Type.Optional(Type.Number({ minimum: 1, description: "action=wait only: seconds to block before returning partial states (default 300, max 1800). Expiry is not an error — still-running tasks are marked, re-wait to continue." })),
 		}),
 		renderCall(args, theme, context) {
 			const action = typeof args?.action === "string" ? args.action : "?";
@@ -1637,8 +1770,10 @@ export default function (pi: ExtensionAPI) {
 			const after = typeof args?.after === "string" && args.after ? ` after=${args.after.slice(0, 60)}` : "";
 			const instruction = typeof args?.completionInstruction === "string" && args.completionInstruction ? ` instruction=${args.completionInstruction.slice(0, 50)}` : "";
 			const command = typeof args?.command === "string" ? ` ${firstLineSummary(args.command, 80)}` : "";
+			// start always queues: show the duration mode the task will run in.
+			const mode = typeof args?.action === "string" && args.action === "start" ? " [background]" : "";
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", id + scope + completion + instruction + after + command));
+			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", mode + id + scope + completion + instruction + after + command));
 			return text;
 		},
 		renderResult(result, options, theme, context) {
@@ -1656,7 +1791,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const action = params.action as Action;
 			const sessionId = ctx.sessionManager.getSessionId();
-			if (!["start", "status", "kill", "list", "cleanup", "restart"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
+			if (!["start", "status", "kill", "list", "cleanup", "restart", "wait"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
 				return await handleAction({
 					action,
@@ -1674,6 +1809,7 @@ export default function (pi: ExtensionAPI) {
 					bulk: params.bulk === true,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
 					logLines: parseLogLines(params.logLines),
+					timeout: parseWaitTimeout(params.timeout),
 				});
 			} catch (error) {
 				return errorResult(error);

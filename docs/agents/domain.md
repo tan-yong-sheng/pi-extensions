@@ -10,6 +10,10 @@ How the engineering skills should consume this repo's domain documentation when 
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
 
+> Status in this repo: none of `GLOSSARY.md`, `GLOSSARY-MAP.md`, or
+> `docs/adr/` exists yet — the sections below describe what to read
+> once `/domain-modeling` creates them, not files to expect today.
+
 ## File structure
 
 Single-context repo (most repos):

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedForegroundOptions, validateDispatchParams, formatDispatchRejection, composeSilentNote, guardDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
@@ -89,25 +89,150 @@ describe("planDispatch", () => {
 	});
 
 	test("standalone-silent flags silent with no after deps; chain middles exempt", () => {
-		// Guardrail: silent + no after = standalone result the caller must
-		// poll manually (LLM misuse surface). Chain middles (after-gated)
-		// and default follow-up never flag.
+		// Chain-only: silent + no after = plan error; chain middles
+		// (after-gated) and default follow-up never error.
 		const standalone = planDispatch(
 			{ ...label, onCompletion: "silent" },
 			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
 		);
 		expect(standalone.effectiveOnCompletion).toBe("silent");
-		expect(standalone.standaloneSilent).toBe(true);
+		expect(standalone.silentError).toMatch(/requires after: deps/);
 		const middle = planDispatch(
 			{ ...label, onCompletion: "silent", after: "pueue:41" },
 			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(middle.standaloneSilent).toBe(false);
+		expect(middle.silentError).toBeUndefined();
 		const tail = planDispatch(
 			{ ...label, after: "pueue:42" },
 			{ command: "b", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(tail.standaloneSilent).toBe(false);
+		expect(tail.silentError).toBeUndefined();
+	});
+
+	describe("chain-only silent plan error (strict)", () => {
+		// Single seam: planDispatch refuses standalone `silent` for EVERY
+		// caller — no confirmation param, no execute-layer guard to
+		// bypass. The only question is afterList.length via parseAfterIds.
+		const plan = (after?: string) => planDispatch(
+			{ ...label, onCompletion: "silent", ...(after === undefined ? {} : { after }) },
+			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
+		);
+		test("standalone silent is a plan error (no after, empty, delimiter-only)", () => {
+			for (const after of [undefined, "", "   ", ",", ", ,"] as const) {
+				const p = plan(after);
+				expect(p.silentError).toMatch(/requires after: deps/);
+			}
+		});
+
+		test("chain middles pass (after present)", () => {
+			expect(plan("pueue:41").silentError).toBeUndefined();
+			expect(plan("pueue:41, ").silentError).toBeUndefined();
+		});
+
+		test("malformed after fails as the same plan error (one verdict)", () => {
+			// Divergence fixed: the old guard passed malformed ids while
+			// planDispatch threw — now parseAfterIds throws inside the
+			// plan, same isError path.
+			expect(() => plan("bogus")).toThrow(/invalid after id/);
+		});
+
+		test("follow-up never errors", () => {
+			const p = planDispatch(
+				{ ...label, onCompletion: "follow-up" },
+				{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
+			);
+			expect(p.silentError).toBeUndefined();
+		});
+	});
+
+	describe("rejectedForegroundOptions (foreground guard)", () => {
+		// Pure seam moved here with the function (C1 Q1a; re-rate tidy):
+		// ordering/wake params only the background path honors must
+		// error loudly on an effective-foreground dispatch.
+		test("after, worktree, priority, and delay are rejected", () => {
+			expect(rejectedForegroundOptions({ after: "pueue:1" })).toContain("after");
+			expect(rejectedForegroundOptions({ worktree: "/tmp/x" })).toContain("worktree");
+			expect(rejectedForegroundOptions({ priority: 10 })).toContain("priority");
+			expect(rejectedForegroundOptions({ delay: "10 seconds" })).toContain("delay");
+		});
+
+		test("non-default onCompletion is rejected; omitted or follow-up passes", () => {
+			expect(rejectedForegroundOptions({ onCompletion: "silent" })).toContain("onCompletion");
+			expect(rejectedForegroundOptions({})).toEqual([]);
+			expect(rejectedForegroundOptions({ onCompletion: "follow-up" })).toEqual([]);
+		});
+
+		test("completionInstruction is foreground-rejected (runSingleAgent takes none); model/thinking pass through", () => {
+			expect(rejectedForegroundOptions({ completionInstruction: "x" })).toEqual(["completionInstruction"]);
+			expect(rejectedForegroundOptions({ background: false })).toEqual([]);
+		});
+	});
+
+	describe("validateDispatchParams + formatDispatchRejection (C1 unified validator)", () => {
+		// One interface for every rejection: both execute paths cross it
+		// instead of assembling guard slices per call site. The error
+		// text lives in exactly one builder (tone-parametrized).
+		test("foreground run with queue opts rejects foreground-only", () => {
+			const rs = validateDispatchParams({ after: "pueue:1", priority: 10 }, "foreground");
+			expect(rs).toEqual([{ kind: "foreground-only", options: ["after", "priority"] }]);
+		});
+
+		test("background run skips the foreground-options guard", () => {
+			expect(validateDispatchParams({ after: "pueue:1", priority: 10 }, "background")).toEqual([]);
+		});
+
+		test("silent is foreground-only rejected; background defers to the plan", () => {
+			// Standalone-silent refusal lives in planDispatch.silentError
+			// (single seam) — the validator only owns foreground-only.
+			expect(validateDispatchParams({ onCompletion: "silent" }, "foreground")).toEqual([
+				{ kind: "foreground-only", options: ["onCompletion"] },
+			]);
+			expect(validateDispatchParams({ onCompletion: "silent" }, "background")).toEqual([]);
+		});
+
+		test("clean dispatches pass in both modes", () => {
+			expect(validateDispatchParams({ onCompletion: "follow-up" }, "foreground")).toEqual([]);
+			expect(validateDispatchParams({ onCompletion: "silent", after: "pueue:1" }, "background")).toEqual([]);
+		});
+
+		test("formatter keeps one wording per tone", () => {
+			const text = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent");
+			expect(text).toContain("background dispatches");
+			expect(formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "bg_task")).not.toBe(text);
+			const fg = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent");
+			expect(fg).toContain("after");
+			expect(fg).toContain("blocking agent");
+			const fb = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent", "no pueue");
+			expect(fb).toContain("fell back to foreground (no pueue)");
+		});
+
+		test("composeSilentNote renders per tool, empty when not silent", () => {
+			// №5: one composer beside formatDispatchRejection; both
+			// dispatch paths call it verbatim instead of branching with
+			// per-tool sentences.
+			const bg = composeSilentNote({ silent: true, tool: "bg_task", taskId: "pueue:1" });
+			const sub = composeSilentNote({ silent: true, tool: "subagent", taskId: "pueue:2" });
+			expect(bg).toContain("this task will NEVER wake you");
+			expect(bg).toContain("pueue:1");
+			expect(sub).toContain("this agent will NEVER wake you");
+			expect(sub).toContain("pueue:2");
+			expect(composeSilentNote({ silent: false, tool: "bg_task", taskId: "pueue:1" })).toBe("");
+		});
+
+		test("guardDispatch owns foreground refusal (silent defers to the plan)", () => {
+			// №2: one owner for validate → format → refuse; callers pass
+			// raw params + resolved mode, tone lives inside.
+			// Standalone-silent refusal lives in planDispatch.silentError,
+			// not here — background silent passes the guard cleanly.
+			expect(guardDispatch({ params: {}, mode: "background", tone: "bg_task" })).toBeUndefined();
+			expect(guardDispatch({ params: { onCompletion: "silent" }, mode: "background", tone: "bg_task" }))
+				.toBeUndefined();
+			expect(guardDispatch({ params: { after: "pueue:1" }, mode: "foreground", tone: "subagent" }))
+				.toContain("background dispatches");
+			expect(guardDispatch({
+				params: { after: "pueue:1" }, mode: "foreground", tone: "subagent", fallbackReason: "no pueue",
+			})).toContain("fell back to foreground (no pueue)");
+		});
 	});
 
 	test("extra segments ride the label (subagent identity)", () => {
@@ -117,6 +242,13 @@ describe("planDispatch", () => {
 		);
 		expect(plan.label).toContain("subagent:scout");
 		expect(plan.label).toContain("task:look around");
+		// OCR high: addArgs must carry the FULL label (extra segments
+		// included) — the daemon persists what addArgs sends, not what
+		// the plan returns.
+		const labelIdx = plan.addArgs.indexOf("--label");
+		expect(labelIdx).toBeGreaterThan(-1);
+		expect(plan.addArgs[labelIdx + 1]).toContain("subagent:scout");
+		expect(plan.addArgs[labelIdx + 1]).toContain("task:look around");
 	});
 
 	test("omitted worktree keeps session cwd, no error", () => {

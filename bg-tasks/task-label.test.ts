@@ -129,6 +129,23 @@ describe("hold-removed", () => {
 	});
 });
 
+describe("notify-removed", () => {
+	test("dispatch rejects notify with migration error", () => {
+		expect(() => parseCompletionMode("notify")).toThrow(/reserved.*follow-up/);
+		expect(parseCompletionMode("silent")).toBe("silent");
+		expect(parseCompletionMode("follow-up")).toBe("follow-up");
+		expect(parseCompletionMode(undefined)).toBe("follow-up");
+		expect(() => parseCompletionMode("bogus")).toThrow(/must be "silent" or "follow-up"/);
+	});
+
+	test("old notify labels still decode (compat: delivery keeps routing them)", () => {
+		expect(decode("pi-session:s;completion:notify")).toEqual({
+			sessionId: "s",
+			completion: "notify",
+		});
+	});
+});
+
 describe("malformed labels", () => {
 	test("never throws, degrades to follow-up", () => {
 		expect(decode("no-prefix-at-all")).toEqual({ completion: "follow-up" });

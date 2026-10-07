@@ -87,9 +87,9 @@ design. On conflict, shared rules win — then update this file.
 
 ## 7. Static-analysis gates
 
-- Gate on `fallow dead-code` (error-severity only), not on bare `fallow`
-  (advisory dupes + complexity signals sum into its `Failed` line by
-  design).
+- Gate on `fallow dead-code` at error severity: it reports actionable
+  findings. Bare `fallow` also sums advisory dupes + complexity signals
+  into its `Failed` line by design, so gate on the error-severity slice.
 - Threshold overrides for known-inherent complexity stay visible under
   higher ceilings, never hidden (see `.fallowrc.json`).
 
