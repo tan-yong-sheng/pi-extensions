@@ -142,7 +142,7 @@ describe("receipt mode marker (#3 US6)", () => {
 	});
 });
 
-	describe("standalone-silent rule (#7)", () => {
+describe("standalone-silent rule (#7)", () => {
 	test("DISPATCH_GUIDANCE states the standalone-silent confirmation rule", () => {
 		// Both tool descriptions carry the block verbatim (pinned above),
 		// so pinning the wording once covers both tools.
@@ -197,3 +197,27 @@ describe("receipt mode marker (#3 US6)", () => {
 		expect("fireAndForget" in bgDefaulted).toBe(false);
 	});
 });
+
+describe("multi-wait registration (#9)", () => {
+		test("bg_task schema exposes wait with timeout and no default fill", async () => {
+			// Registration artifact only: execute() needs a live daemon
+			// (runPueue is a direct import, no injection seam), so the
+			// orchestration paths (scope/timeout/race/partial states)
+			// stay covered by live verification, same contract as the
+			// receipt-mode pin above. This pins the shape the guidance
+			// promises: wait exists, timeout is optional seconds.
+			const index = await import("./index.ts");
+			const tools: Array<{ name: string; parameters: any }> = [];
+			(index.default as (pi: any) => void)({
+				registerTool: (tool: { name: string; parameters: any }) => tools.push(tool),
+				registerCommand: () => {},
+				on: () => {},
+			});
+			const bgParams = tools.find((t) => t.name === "bg_task")!.parameters;
+			expect(Value.Check(bgParams, { action: "wait", id: "pueue:1, pueue:2" })).toBe(true);
+			expect(Value.Check(bgParams, { action: "wait" })).toBe(true);
+			expect(bgParams.properties.timeout).toBeDefined();
+			const defaulted = Value.Default(bgParams, { action: "wait" }) as Record<string, unknown>;
+			expect("timeout" in defaulted).toBe(false);
+		});
+	});

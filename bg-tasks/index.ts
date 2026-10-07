@@ -1315,13 +1315,24 @@ async function handleAction({
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort);
 		let timedOut = false;
+		let waitFailed: string | undefined;
+		// Timer handle must be cleared when the wait wins first — an
+		// uncleared 30-min handle keeps the extension process alive
+		// (and retains the closure) long after the wait returned.
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			const raced = await Promise.race([
-				runPueue(waitArgs, controller.signal, 0).then(() => false),
-				new Promise<boolean>((resolve) => setTimeout(() => resolve(true), waitMs)),
+				runPueue(waitArgs, controller.signal, 0).then((waited) => {
+					// runPueue resolves CliResult even on nonzero exit —
+					// a failed wait is not a settled wait.
+					if (waited.code !== 0) waitFailed = waited.stderr.trim() || waited.stdout.trim() || `pueue wait exited ${waited.code}`;
+					return false;
+				}),
+				new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), waitMs); }),
 			]);
 			timedOut = raced;
 		} finally {
+			if (timer !== undefined) clearTimeout(timer);
 			signal?.removeEventListener("abort", onAbort);
 			controller.abort();
 		}
@@ -1358,10 +1369,12 @@ async function handleAction({
 				settled,
 			}));
 		}
-		const head = timedOut
-			? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
-			: `All ${targets.length} task${targets.length === 1 ? "" : "s"} settled.`;
-		return resultText(`${head}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut });
+		const head = waitFailed !== undefined
+			? `Wait failed (${waitFailed}) — states below are current, not settled; retry the wait once the daemon is healthy.`
+			: timedOut
+				? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
+				: `All ${targets.length} task${targets.length === 1 ? "" : "s"} settled.`;
+		return resultText(`${head}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
 	}
 
 	// agent:// address resolver for session actions (ticket #5): resolves over

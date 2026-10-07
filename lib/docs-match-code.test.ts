@@ -57,12 +57,21 @@ describe("docs-match-code pins (retro ENV #1)", () => {
 
 	test("every ALL_CAPS env-var named in DEPENDENCIES.md is read somewhere in code", () => {
 		const deps = fs.readFileSync(path.join(ROOT, "DEPENDENCIES.md"), "utf-8");
+		// Scope to the override table ("| Binary | Env-var override |"):
+		// prose backticks elsewhere name constants (SCANNER_ENV_KEYS,
+		// HOST_PACKAGES), not overrides — harvesting every ALL_CAPS
+		// token over-accepts and under-specifies at once.
+		const table = deps.split("| Binary | Env-var override |")[1]?.split("\n\n")[0] ?? "";
 		const names = new Set<string>();
-		for (const m of deps.matchAll(/`([A-Z][A-Z0-9_]{2,})`/g)) names.add(m[1]!);
+		for (const m of table.matchAll(/`([A-Z][A-Z0-9_]{2,})`/g)) names.add(m[1]!);
+		expect(names.size).toBeGreaterThan(0);
 		const code = codeText();
-		// Allowlist: standard platform/env vars no extension owns.
-		const platform = new Set(["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "PWD", "SHELL", "ComSpec", "SystemRoot"]);
-		const missing = [...names].filter((n) => !platform.has(n) && !code.includes(n));
+		// A bare substring mention (comment, fixture, install hint) does
+		// not prove the override is wired: require an actual env lookup
+		// (`process.env.X`) or resolver registration (`envVar: "X"`).
+		const missing = [...names].filter(
+			(n) => !code.includes(`process.env.${n}`) && !code.includes(`envVar: "${n}"`),
+		);
 		expect(missing).toEqual([]);
 	});
 
