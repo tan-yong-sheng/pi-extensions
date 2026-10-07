@@ -343,7 +343,7 @@ function timeStr(t: Theme): string {
     second: "2-digit",
     hour12: false,
   });
-  return t.fg("dim", `\u2191 ${s}`);
+  return t.fg("dim", `↑ ${s}`);
 }
 
 function elapsedStr(): string {
@@ -368,10 +368,10 @@ function renderLine(t: Theme): string | null {
   // Read once: the tps getter advances its sliding window on every read.
   const isWindow = engine.isWindow;
   const tps = engine.tps;
-  const tpsPart = `\u26a1 ${clr(tps)}${tpsStr(tps)}\x1b[0m` + (isWindow ? "" : t.fg("dim", " avg"));
+  const tpsPart = `⚡ ${clr(tps)}${tpsStr(tps)}\x1b[0m` + (isWindow ? "" : t.fg("dim", " avg"));
   const parts = [
     timeStr(t),
-    t.fg("dim", `\u23f1 ${elapsedStr()}`),
+    t.fg("dim", `⏱ ${elapsedStr()}`),
     t.fg("dim", `TTFT ${ttftStr()}`),
     tpsPart,
   ];

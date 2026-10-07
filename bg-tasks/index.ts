@@ -1303,7 +1303,7 @@ async function handleAction({
 	if (action === "restart") {
 		const current = taskState(task);
 		if (current.state !== "done") {
-			return resultText(`pueue:${numericId} is ${current.state} \u2014 only done tasks can be restarted.`, { task: normalizeTask(task, sessionId) });
+			return resultText(`pueue:${numericId} is ${current.state} — only done tasks can be restarted.`, { task: normalizeTask(task, sessionId) });
 		}
 		// Stopped (killed/removed/cancelled) is restartable: the daemon
 		// accepts `restart -i` on any done task and the label (chain

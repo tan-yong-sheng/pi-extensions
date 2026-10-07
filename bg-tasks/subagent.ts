@@ -259,10 +259,10 @@ export function resolveExecutionMode(
  * deliberate fire-and-forget path — and is otherwise refused loudly.
  */
 export const DISPATCH_GUIDANCE = [
-	"Ordering: use after: + tail only when order or aggregation requires it \u2014 steps that must run in order (build\u2192test\u2192review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
+	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
 	"after: takes numeric pueue:<n> ids only (agent:// is a read-only status/log alias, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
 	"Fan-in aggregate recipe: dispatch N parallel links with onCompletion silent in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N scout subagents plus one summarizer).",
-	"Scoping delegated work (solutionSpace): describe how open-ended the problem is \u2014 whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
+	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
 	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, and delay: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
 	"Standalone-silent limit: onCompletion silent with no after: deps requires confirmation via fireAndForget:true (deliberate fire-and-forget — the task NEVER wakes you, poll it manually); without it the dispatch is refused loudly. Add after: for chain middles, or re-dispatch with onCompletion=follow-up to be woken.",
 ].join(" ");

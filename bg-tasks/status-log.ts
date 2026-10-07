@@ -59,7 +59,7 @@ export function logLinesArg(requested: LogLinesRequest, defaultLines: number): n
  * the one asked. Undefined when nothing was clamped, including `all`. */
 export function logLinesClampNote(requested: LogLinesRequest, cap: number): string | undefined {
 	if (typeof requested !== "number" || requested <= cap) return undefined;
-	return `Requested ${requested} lines, above the ${cap}-line ceiling \u2014 showing the last ${cap}.`;
+	return `Requested ${requested} lines, above the ${cap}-line ceiling — showing the last ${cap}.`;
 }
 
 /** Physical line count of a returned tail. A trailing newline is a line
@@ -119,7 +119,7 @@ export function statusTruncationNote(input: {
 }): string | undefined {
 	if (!input.terminal) return undefined;
 	if (input.fetchedLines < input.cap) return undefined;
-	const base = `\u2026 earlier output truncated \u2014 showing the last ${input.cap} lines.`;
+	const base = `… earlier output truncated — showing the last ${input.cap} lines.`;
 	return input.cap < DEEP_READ_LINES ? `${base} Deeper read: logLines=${DEEP_READ_LINES} or logLines=all.` : base;
 }
 

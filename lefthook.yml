@@ -88,8 +88,9 @@ pre-push:
         runtime `undefined` in a live session, since jiti never typechecks),
         `gate` (Tier 1 SDK surface must be 0; use --update-baseline only after
         a deliberate fix), `watch-sdk` (either the Pi SDK contract
-        moved, or the running `pi` version could not be determined — check that
-        `pi` is on PATH and that `npm install` has refreshed node_modules; if it
-        really is drift, read the diff, then `bun run watch-sdk -- --accept` once
+        moved, or the running `pi` version could not be determined — first run
+        `bun run sync-sdk` to install the running Pi's SDK into node_modules,
+        then check that `pi` is on PATH; if it really is drift, read the diff,
+        then `bun run watch-sdk -- --accept` once
         the gate is clean), `test`. Fix the cause rather than skipping the push;
         `LEFTHOOK=0 git push` is the escape hatch.
