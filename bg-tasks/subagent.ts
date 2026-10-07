@@ -4,10 +4,13 @@
  * Zero-config built-ins (scout, explore=alias, planner, reviewer, worker, general-purpose=alias)
  * with model:undefined=inherit. Filesystem agents override builtins.
  * Single-mode only (parallel/chain removed - modern LLMs do parallel tool calls natively).
- * Always background by default via Pueue sharing bg-tasks sessionGroups
+ * Blocking agents (scout, explore, planner) run foreground inline;
+ * all others run background via Pueue sharing bg-tasks sessionGroups
  * (pi-bg-tasks-s-<hash16>), so tasks survive /reload but stop on /new+shutdown,
- * and appear together with shell tasks in /tasks. Foreground is fallback only
- * if Pueue is missing (warns with https://github.com/Nukesor/pueue URL).
+ * and appear together with shell tasks in /tasks. Execution mode is decided
+ * by resolveExecutionMode — see that function, not this comment, for the
+ * precedence rule. Foreground is also
+ * the fallback if Pueue is missing (warns with https://github.com/Nukesor/pueue URL).
  * Uses JSON mode to capture structured output from subagents.
  */
 
@@ -35,7 +38,7 @@ import { getPueueBin, runPueue } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 
 import { parseCompletionMode, type DispatchWake } from "./task-label.ts";
-import { dispatchTask, planDispatch, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "./task-dispatch.ts";
 
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
@@ -53,6 +56,7 @@ export interface AgentConfig {
 	description: string;
 	tools?: string[];
 	model?: string;
+	blocking?: boolean;
 	systemPrompt: string;
 	source: "user" | "project" | "builtin" | "inline";
 	filePath: string;
@@ -68,6 +72,7 @@ type AgentFrontmatter = {
 	description?: unknown;
 	tools?: unknown;
 	model?: unknown;
+	blocking?: unknown;
 };
 
 function parseToolList(value: unknown): string[] | undefined {
@@ -107,6 +112,10 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			description: frontmatter.description,
 			tools: parseToolList(frontmatter.tools),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+			// Strict booleans only: YAML coerces `blocking: yes` / `1` /
+			// `"true"` to string/number, which are ignored (same fail-safe
+			// shape as the `model` line above) so a typo never flips mode.
+			...(typeof frontmatter.blocking === "boolean" ? { blocking: frontmatter.blocking } : {}),
 			systemPrompt: body,
 			source,
 			filePath,
@@ -142,6 +151,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Fast codebase recon that returns compressed context for handoff to other agents",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
+		blocking: true,
 		systemPrompt: SCOUT_SYSTEM_PROMPT,
 		source: "builtin" as const,
 		filePath: "<builtin:scout>",
@@ -152,6 +162,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		tools: ["read", "grep", "find", "ls"],
 		model: undefined,
 		systemPrompt: "You are a planning specialist. You receive context (from a scout) and requirements, then produce a clear implementation plan.\n\nYou must NOT make any changes. Only read, analyze, and plan.\n\nInput format you'll receive:\n- Context/findings from a scout agent\n- Original query or requirements\n\nOutput format:\n\n## Goal\nOne sentence summary of what needs to be done.\n\n## Plan\nNumbered steps, each small and actionable:\n1. Step one - specific file/function to modify\n2. Step two - what to add/change\n3. ...\n\n## Files to Modify\n- `path/to/file.ts` - what changes\n- `path/to/other.ts` - what changes\n\n## New Files (if any)\n- `path/to/new.ts` - purpose\n\n## Risks\nAnything to watch out for.\n\nKeep the plan concrete. The worker agent will execute it verbatim.",
+		blocking: true,
 		source: "builtin" as const,
 		filePath: "<builtin:planner>",
 	},
@@ -160,6 +171,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Code review specialist for quality and security analysis",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
+		// No blocking flag: stays background — review output is typically consumed async, and the read-only bash discipline pairs with queued inspection.
 		systemPrompt: "You are a senior code reviewer. Analyze code for quality, security, and maintainability.\n\nBash is for read-only commands only: `git diff`, `git log`, `git show`. Do NOT modify files or run builds.\nAssume tool permissions are not perfectly enforceable; keep all bash usage strictly read-only.\n\nStrategy:\n1. Run `git diff` to see recent changes (if applicable)\n2. Read the modified files\n3. Check for bugs, security issues, code smells\n\nOutput format:\n\n## Files Reviewed\n- `path/to/file.ts` (lines X-Y)\n\n## Critical (must fix)\n- `file.ts:42` - Issue description\n\n## Warnings (should fix)\n- `file.ts:100` - Issue description\n\n## Suggestions (consider)\n- `file.ts:150` - Improvement idea\n\n## Summary\nOverall assessment in 2-3 sentences.\n\nBe specific with file paths and line numbers.",
 		source: "builtin" as const,
 		filePath: "<builtin:reviewer>",
@@ -185,6 +197,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Fast codebase exploration returning compressed context for handoff (alias for scout, Claude-Code Explore compat)",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
+		blocking: true,
 		systemPrompt: SCOUT_SYSTEM_PROMPT,
 		source: "builtin" as const,
 		filePath: "<builtin:explore>",
@@ -211,6 +224,96 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 
 // ── Shared helpers (single-mode only; parallel/chain removed) ──
 export const COLLAPSED_ITEM_COUNT = 10;
+
+/**
+ * Pure execution-mode decision at the dispatch branch — the single
+ * owner of the precedence rule (C2): an explicit per-call `background`
+ * flag always wins; otherwise a matching ephemeral inline definition's
+ * `blocking` flag decides (C2 Q1a: `inlineBlocking` is authoritative
+ * when defined, so the call card and dispatch cannot reorder
+ * independently); otherwise the agent's own `blocking` flag decides
+ * (blocking → foreground, else background). Both run paths are reused
+ * as-is — this only picks between them.
+ */
+export function resolveExecutionMode(
+	agent: Pick<AgentConfig, "blocking">,
+	background: boolean | undefined,
+	inlineBlocking?: boolean,
+): "foreground" | "background" {
+	if (background !== undefined) return background ? "background" : "foreground";
+	if (inlineBlocking !== undefined) return inlineBlocking ? "foreground" : "background";
+	return agent.blocking ? "foreground" : "background";
+}
+
+/**
+ * Shared docs block (ticket #6, research item C): when `after:` + tail
+ * applies versus plain parallel dispatch, the fan-in aggregate recipe,
+ * and solutionSpace-as-open-endedness scoping. Appended verbatim to both
+ * tool descriptions (subagent + bg_task) — docs only, zero production
+ * behavior. Wording tracks the shipped #4 (blocking agents run inline,
+ * explicit background flag wins) and #5 (agent:// is a registry-free
+ * addressing alias, never a join token) behavior.
+ *
+ * Ticket #7 adds the chain-only silent rule: standalone `silent` (no
+ * `after:` deps) is refused at plan time — silent is for chain middles
+ * only, no confirmation param exists to bypass it.
+ */
+export const DISPATCH_GUIDANCE = [
+	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
+	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
+	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion follow-up in one block (first stage — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent is for chain middles with real predecessors only; blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn.",
+	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
+	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, delay:, and completionInstruction: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
+	"Chain-only silent: onCompletion silent with no after: deps is refused at plan time — silent is for chain middles only. Re-dispatch with onCompletion:follow-up to be woken.",
+].join(" ");
+
+/**
+ * Shared chains++ guideline (C4): the ordering/fan-in rule both tools
+ * teach, stated once. Each tool keeps its own example tail inline
+ * (scout summarizer vs silent links); the shared core — link order,
+ * fan-in shape, pull-on-demand context, after-only-when-needed — lives
+ * here, pinned verbatim in docs-rendering.test.ts like DISPATCH_GUIDANCE.
+ */
+export const CHAIN_GUIDELINE =
+	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent chain-middle links + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
+
+/**
+ * Effective execution mode for the call card (display-only): a thin
+ * adapter over resolveExecutionMode (C2) — the precedence chain lives
+ * exactly once, in that function. The card gathers the inputs the rule
+ * needs (explicit flag from args, inline match from args, builtin flag
+ * via discovery) and maps the result to display vocabulary at the edge
+ * (C2 Q2a: foreground → [inline], background → [background]). Unknown
+ * names and filesystem misses resolve background, matching dispatch.
+ */
+export function resolveCallMode(
+	agentName: string,
+	args: { background?: unknown; agent?: unknown; agentInline?: { name?: unknown; blocking?: unknown } },
+	scope: AgentScope,
+	cwd: string | undefined,
+): "inline" | "background" {
+	const background = typeof args.background === "boolean" ? args.background : undefined;
+	const inline = args.agentInline;
+	// A name-matching inline definition is authoritative (false, not
+	// undefined, when its `blocking` isn't true): execute() runs the
+	// inline config itself, whose missing flag means background — so the
+	// card must not defer to the filesystem builtin of the same name.
+	const inlineBlocking = inline && typeof inline === "object" && inline.name === agentName
+		? inline.blocking === true
+		: undefined;
+	if (!agentName || agentName === "...") {
+		// Placeholder card: no lookup — route through the rule so the
+		// mapping lives once (re-rate catch: was hand-mapped here).
+		return resolveExecutionMode({ blocking: undefined }, background) === "foreground" ? "inline" : "background";
+	}
+	let blocking: boolean | undefined;
+	try {
+		blocking = discoverAgents(cwd ?? process.cwd(), scope).agents.find((a) => a.name === agentName)?.blocking;
+	} catch {
+		blocking = undefined;
+	}
+	return resolveExecutionMode({ blocking }, background, inlineBlocking) === "foreground" ? "inline" : "background";
+}
 
 export function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -659,15 +762,14 @@ export const SubagentParams = Type.Object({
 	background: Type.Optional(
 		Type.Boolean({
 			description:
-				"Run in background via Pueue (https://github.com/Nukesor/pueue). Default true: tasks survive /reload but stop on /new+shutdown and appear in /tasks. Set false to run foreground when result is needed immediately. Falls back to foreground with a warning if Pueue is missing.",
-			default: true,
+				"Run in background via Pueue (https://github.com/Nukesor/pueue). Default follows the agent: blocking agents (scout/explore/planner) run foreground inline; others run background so tasks survive /reload and appear in /tasks. An explicit per-call background flag always wins. Falls back to foreground with a warning if Pueue is missing.",
 		}),
 	),
 	model: Type.Optional(Type.String({ description: "Model override like provider/model; inherits parent if omitted" })),
 	thinkingLevel: Type.Optional(ThinkingLevelSchema as any),
 	onCompletion: Type.Optional(
-		Type.Enum({ silent: "silent", notify: "notify", "follow-up": "follow-up" } as const, {
-			description: "Wake mode: whether/how the agent wakes on completion. silent: never notify (one-off) but still marks delivered and stays inspectable. notify: terminal notification without a turn. follow-up (default): start a follow-up turn. Default follow-up on standalone dispatches; pass silent ONLY on middle links of an ordered sequence or long-runners you never want woken for (dev-server, janitors, prefetch). A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it.",
+		Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, {
+			description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after: only — standalone silent is refused); follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. When in doubt, omit it.",
 		}),
 	),
 	completionInstruction: Type.Optional(
@@ -679,6 +781,7 @@ export const SubagentParams = Type.Object({
 	priority: Type.Optional(
 		Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." }),
 	),
+
 	delay: Type.Optional(
 		Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\"). Task sits Stashed until the delay elapses, then runs." }),
 	),
@@ -692,6 +795,7 @@ export const SubagentParams = Type.Object({
 			prompt: Type.String({ minLength: 1, description: "systemPrompt = .md body" }),
 			tools: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 			model: Type.Optional(Type.String({ minLength: 1, description: "provider/model; validated by resolveSubagentModel()" })),
+			blocking: Type.Optional(Type.Boolean({ description: "Run inline (true) or background (false); omitted follows the default. Validated by the agent-inline.ts gate." })),
 		}, { description: "Ephemeral inline agent JSON (Phase 1 catalog): validated by the agent-inline.ts gate, no agent definition file needed; params.model overrides its model." }),
 	),
 });
@@ -708,8 +812,9 @@ export async function runSingleAgentBackground(
 	overrideThinkingLevel?: ThinkingLevel,
 	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string },
 ): Promise<
-	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; standaloneSilent: boolean }
+	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
 	| { background: false; fallbackReason: string }
+	| { background: false; refused: string }
 > {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) return { background: false, fallbackReason: `Unknown agent "${agentName}"` };
@@ -813,15 +918,21 @@ export async function runSingleAgentBackground(
 		return { background: false, fallbackReason: msg };
 	}
 	if (!outcome.ok) {
-		// Subagent path never races the tool_call hook (no duplicate
-		// close here) — unreachable by construction, degrade to
-		// foreground rather than throwing.
+		// Plan refusals must NOT degrade to foreground — that would
+		// silently convert a refused dispatch into an inline run
+		// (bypass-by-fallback). Surface as a refusal result; the
+		// execute layer renders it isError. Only the duplicate-race
+		// path degrades (subagent path never races the tool_call hook
+		// — unreachable by construction).
+		if (outcome.duplicateReason.startsWith("bg_task refused: ")) {
+			return { background: false, refused: outcome.duplicateReason };
+		}
 		return { background: false, fallbackReason: outcome.duplicateReason };
 	}
 	const numericId = outcome.numericId;
 	// chains++: no chain id/note rides the queued text — the daemon id in
 	// `after:"pueue:<n>"` is the only join token, read from the receipt.
-	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source, standaloneSilent: outcome.plan.standaloneSilent };
+	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source };
 }
 
 // ── Registration helper called from bg-tasks/index.ts ──
@@ -830,24 +941,25 @@ export function registerSubagent(pi: any) {
 		name: "subagent",
 		label: "Subagent",
 		description: [
-			"Delegate to a specialized subagent with isolated context (always background via Pueue). Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
+			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline by default; other agents run in background. An explicit per-call background flag always wins. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}). Inherit mode: model/thinking omit inherits parent session model and thinking.`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
-			`Runs in background via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
+			`Background runs via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
 			`When user instructs "use <provider>/<model> as <agent>", route to model param not task text (e.g. task: review ... model: provider/model thinkingLevel: level).`,
+			DISPATCH_GUIDANCE,
 		].join(" "),
-		promptSnippet: "Delegate to a specialized subagent with isolated context via Pueue (always background); use parallel tool calls for concurrency; model/thinkingLevel override when user instructs a model",
+		promptSnippet: "Delegate to a specialized subagent with isolated context via Pueue (blocking agents run inline, others background); use parallel tool calls for concurrency; model/thinkingLevel override when user instructs a model",
 		promptGuidelines: [
 			"Use subagent tool, not bash pi -p, for delegated work - it shares bg-tasks sessionGroups so tasks survive /reload but stop on /new+shutdown and appear in /tasks",
 			"Single-mode only; use native parallel subagent calls for concurrency (chain/parallel modes removed)",
-			"Default background:true via Pueue; set background:false only when result needed immediately before next turn; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
+			"Execution mode: blocking agents (scout/explore/planner) run foreground inline by default; other agents run background:true via Pueue. An explicit per-call background flag always wins over the agent default; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
-			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence (dev-server, janitors, prefetch are also silent); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
+			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence (standalone silent is refused — long-runners that must not wake use follow-up and ignore the turn); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
 			"Completion instruction: set completionInstruction only when the completion notification needs extra direction (e.g. 'if failed, stop research' or 'if failed, trigger agent X with ...'); the notification already carries status/result/exit-code — branch inside it.",
 			"Failure convention (docs only; pueue stays fail-fast): agents stop on failure via bare after: (daemon FailedDependency fails the gated links) — diagnose from the tail notification, then re-dispatch with pasted logs. Commands continue past failure INSIDE one task via shell (`cmd1; cmd2`, `cmd1 || true; cmd2`). Retry a flaky link with `pueue restart --in-place`.",
-			"Ordered sequences (chains++): dispatch each link with after:\"pueue:<n>\" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent links + one follow-up link with after:\"pueue:1, pueue:2\" aggregates. Aggregate recipe (parallel exploration + summary): dispatch N scout subagents in one block with onCompletion silent, then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
+			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N worker subagents in one block with background:true, onCompletion silent (chain middles — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
 		],
 		parameters: SubagentParams,
 		async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: OnUpdateCallback | undefined, ctx: any) {
@@ -886,6 +998,7 @@ export function registerSubagent(pi: any) {
 					description: created.description,
 					tools: created.tools,
 					model: created.model,
+					blocking: created.blocking,
 					systemPrompt: created.systemPrompt,
 					source: "inline",
 					filePath: created.filePath,
@@ -964,8 +1077,28 @@ export function registerSubagent(pi: any) {
 			}
 			const effectiveDispatchDefaults: DispatchDefaults = overrideModel ? { ...dispatchDefaults, model: overrideModel } : dispatchDefaults;
 			if (overrideThinkingLevel) effectiveDispatchDefaults.thinkingLevel = overrideThinkingLevel;
-			const wantsBackground = params.background !== false;
+			// Execution mode is decided by resolveExecutionMode (C2): an
+			// explicit per-call `background` flag wins, else the agent's
+			// `blocking` flag. Both run paths reused as-is.
+			const agent = agents.find((a) => a.name === params.agent);
+			const backgroundParam = typeof params.background === "boolean" ? params.background : undefined;
+			const wantsBackground = resolveExecutionMode({ blocking: agent?.blocking }, backgroundParam) === "background";
+			// Unified validation (C1): one interface for every rejection —
+			// foreground-only options on a foreground run, unconfirmed
+			// standalone silent on any run. `params` crosses whole: the
+			// validator narrows `unknown` fields itself, so no call-site
+			// projection to drift (re-rate catch: guardParams deleted).
+			if (!wantsBackground) {
+				const refusal = guardDispatch({ params, mode: "foreground", tone: "subagent" });
+				if (refusal !== undefined) {
+					return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
+				}
+			}
 			if (wantsBackground) {
+				const refusal = guardDispatch({ params, mode: "background", tone: "subagent" });
+				if (refusal !== undefined) {
+					return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
+				}
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
@@ -974,6 +1107,20 @@ export function registerSubagent(pi: any) {
 					priority: typeof params.priority === "number" ? params.priority : undefined,
 					delay: typeof params.delay === "string" ? params.delay : undefined,
 				});
+				// Background was wanted but the path fell back to foreground
+				// (no Pueue, enqueue failed): the foreground runSingleAgent
+				// spawn below honors no queue options, so the unified
+				// validator re-runs in foreground mode — a queue-configured
+				// dispatch must never silently convert into an inline run.
+				if (!bg.background) {
+					if ("refused" in bg) {
+						return { content: [{ type: "text", text: bg.refused }], details: makeDetails([]), isError: true };
+					}
+					const refusal = guardDispatch({ params, mode: "foreground", tone: "subagent", fallbackReason: bg.fallbackReason });
+					if (refusal !== undefined) {
+						return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
+					}
+				}
 				if (bg.background) {
 					const bgResult: SingleResult = {
 						agent: params.agent,
@@ -985,14 +1132,13 @@ export function registerSubagent(pi: any) {
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 						model: overrideModel ?? dispatchDefaults.model,
 					};
-					// Standalone-silent guardrail (same rule as bg_task start):
-					// silent with no after deps never wakes — surface the cost
-					// in the receipt. Chain middles (after-gated) stay quiet.
-					const silentNote = bg.standaloneSilent
-						? ` NOTE: onCompletion=silent with no after deps — this agent will NEVER wake you. Poll it manually (bg_task action=status id=${bg.taskId}). If you wanted the result pushed to you, re-dispatch with onCompletion=follow-up.`
-						: "";
+					// Chain-middle note (same rule as bg_task start):
+					// background subagent path queues silent only (the
+					// plan refuses standalone), so any silent here is a
+					// chain middle — the sole deliberate shape.
+					const silentNote = composeSilentNote({ silent: params.onCompletion === "silent", tool: "subagent", taskId: bg.taskId });
 					return {
-						content: [{ type: "text", text: `Queued ${bg.taskId} in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
+						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
 						details: makeDetails([bgResult]) as any,
 					};
 				}
@@ -1005,11 +1151,15 @@ export function registerSubagent(pi: any) {
 			}
 			return { content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }], details: makeDetails([result]) };
 		},
-		renderCall(args: any, theme: any, _context: any) {
+		renderCall(args: any, theme: any, context: any) {
 			const scope: AgentScope = args.agentScope ?? "user";
 			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
-			const bg = args.background === false ? theme.fg("muted", " [fg]") : theme.fg("muted", " [bg]");
+			// Effective mode (display-only): resolveCallMode is a thin
+			// adapter over resolveExecutionMode — the card shows the mode
+			// the call will actually run in before execution.
+			const mode = resolveCallMode(agentName, args, scope, context?.cwd);
+			const bg = theme.fg("muted", mode === "inline" ? " [inline]" : " [background]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;
 			text += `\n  ${theme.fg("dim", preview)}`;
 			const inlineModelText = typeof args.agentInline?.model === "string" && args.agentInline.model ? args.agentInline.model : undefined;

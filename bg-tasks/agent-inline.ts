@@ -20,6 +20,7 @@ export interface InlineAgent {
 	prompt: string;
 	tools?: string[];
 	model?: string;
+	blocking?: boolean;
 }
 
 export interface InlineAgentConfig {
@@ -27,6 +28,7 @@ export interface InlineAgentConfig {
 	description: string;
 	tools?: string[];
 	model?: string;
+	blocking?: boolean;
 	systemPrompt: string;
 	source: InlineAgentSource;
 	filePath: string;
@@ -55,6 +57,9 @@ export function validateInlineAgent(obj: unknown): string | null {
 	if (o.model !== undefined && (typeof o.model !== "string" || !o.model.trim())) {
 		return "agentInline.model must be a non-empty provider/model string, or omitted to inherit.";
 	}
+	if (o.blocking !== undefined && typeof o.blocking !== "boolean") {
+		return "agentInline.blocking must be a boolean (true = run inline, false = run background), or omitted for the default.";
+	}
 	return null;
 }
 
@@ -65,6 +70,7 @@ export function inlineAgentToConfig(agent: InlineAgent): InlineAgentConfig {
 		description: agent.description,
 		...(agent.tools !== undefined ? { tools: [...agent.tools] } : {}),
 		...(agent.model !== undefined ? { model: agent.model } : {}),
+		...(agent.blocking !== undefined ? { blocking: agent.blocking } : {}),
 		systemPrompt: agent.prompt,
 		source: "inline",
 		filePath: `<inline:${agent.name}>`,

@@ -11,8 +11,8 @@ upstream config disagree, the config wins — then update this file.
   its own tests, assets, or metadata.
 - Every entry point is listed in `.fallowrc.json` `entry`, or `fallow fix`
   would delete it. Managed paths stay covered by `ignorePatterns` alongside
-  `MANAGED_BY_THIRD_PARTY` in `lib/managed.ts` (same change; convention
-  only, nothing enforces it).
+  `MANAGED_BY_THIRD_PARTY` in `lib/managed.ts` (same change; pinned by
+  `lib/managed-coverage.test.ts`).
 - Feature zones may import `lib/`; `lib/` imports nothing from them.
 
 ## 2. Mechanism
@@ -74,8 +74,9 @@ A type error is erased at load and arrives in a live session as `undefined`.
 - Bound every model-visible surface through the output-limit helpers in
   `lib/` (`boundedText`, `positiveLimit`); never a raw unbounded string.
   They are overflow insurance, not caching — never claim a cache benefit.
-- Script and user-visible output is plain text: no ANSI, no control bytes,
-  plain ASCII.
+- Script and user-visible output is plain text: no ANSI, no control bytes.
+  UTF-8 glyphs (arrows, middots, box-drawing) are allowed; write them as
+  real bytes, never `\uXXXX` escapes, so `edit` oldText matches literally.
 
 ## 7. Validation and tests
 
@@ -85,8 +86,12 @@ A type error is erased at load and arrives in a live session as `undefined`.
 - A test fails without its production change. No tautologies, no
   unjustified re-recorded snapshots; cover the introduced edge cases
   (empty, missing, error, boundary). Never weaken an assertion to pass.
+- Equivalence claims ("byte-identical", "no functional change") must cite
+  the proving test or command — an uncited claim is a finding.
 - Reviewer notes: docs must match code (commands, paths, env vars, keys —
-  actionable mismatches only); `.opencodereview/rule.json` matches the
-  first glob in order and reads `rule.json` alone. Refer to helpers by role
-  or symbol, never by path — paths name conventions and stable addresses
+  actionable mismatches only; pinned by `lib/docs-match-code.test.ts`);
+  `.opencodereview/rule.json` matches the
+  first glob in order and reads `rule.json` alone. Name the helper's role
+  or symbol first (path second for the stable address) — roles locate the
+  seam, paths name conventions and stable addresses
   only.

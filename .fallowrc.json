@@ -7,15 +7,14 @@
     "dirty-repo-guard.ts",
     "git-repo-guard.ts",
     "herdr-agent-state.ts",
+    "nono-sandbox.ts",
     "orca-agent-status.ts",
     "orca-prefill.ts",
     "orca-titlebar-spinner.ts",
     "pi-perf.ts",
     "protected-paths.ts",
-    "rtk.ts",
     "sdk-presence.ts",
-    "vision-proxy_read.ts",
-    "web-browser/index.ts"
+    "vision-proxy_read.ts"
   ],
   "ignorePatterns": [
     ".lavish/**",
@@ -23,10 +22,10 @@
     "tsconfig.generated.json",
     "dcg-guard.ts",
     "herdr-agent-state.ts",
+    "nono-sandbox.ts",
     "orca-agent-status.ts",
     "orca-prefill.ts",
     "orca-titlebar-spinner.ts",
-    "rtk.ts",
     "vision-proxy_read.ts"
   ],
   "ignoreExportsUsedInFile": true,
@@ -45,12 +44,6 @@
         ]
       },
       {
-        "name": "web-browser",
-        "patterns": [
-          "web-browser/**"
-        ]
-      },
-      {
         "name": "secret-guard",
         "patterns": [
           "secret-guard/**"
@@ -66,12 +59,6 @@
     "rules": [
       {
         "from": "bg-tasks",
-        "allow": [
-          "shared"
-        ]
-      },
-      {
-        "from": "web-browser",
         "allow": [
           "shared"
         ]

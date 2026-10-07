@@ -31,6 +31,51 @@ export const MAX_LOG_LINES = 1000; // Bounds LINE COUNT only. A single very long
 
 export type LogLinesRequest = "all" | number | undefined;
 
+/** Default `action=wait` timeout: bounded, never indefinite — a wait that
+ * outlives the caller's patience is a hung turn, not a feature. */
+export const WAIT_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** Ceiling for an explicit `timeout` — beyond this the caller should
+ * re-wait (each wait returns current states, so chaining loses nothing). */
+export const MAX_WAIT_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** Validate the raw `timeout` tool param (seconds). Garbage drops to
+ * `undefined` (default wait), same fail-open contract as
+ * `parsePriority`/`parseDelay`. Clamped to MAX_WAIT_TIMEOUT_MS. */
+export function parseWaitTimeout(raw: unknown): number | undefined {
+	if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
+	return Math.min(Math.floor(raw * 1000), MAX_WAIT_TIMEOUT_MS);
+}
+
+/** Split a multi-id `id` param ("pueue:1, pueue:3", "1 2", agent://
+ * refs) into raw tokens. Delimiter-only values yield zero tokens.
+ * Resolution (numeric vs agent://) happens per token at the call site —
+ * this only tokenizes, so the empty-token rule stays in one place. */
+export function parseWaitIds(value: string | undefined): string[] {
+	if (!value) return [];
+	return value.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t.length > 0);
+}
+
+/** Render one waited task's result block: state line + tail. Terminal
+ * states read as outcomes; anything else reads as still-running (the
+ * timeout path) — the caller sees which ids settled and which did not
+ * without re-polling. */
+export function composeWaitBlock(input: {
+	displayId: string;
+	state: string;
+	result?: string;
+	exitCode?: number;
+	command?: string;
+	tail: string;
+	settled: boolean;
+}): string {
+	const outcome = input.settled
+		? `${input.state}${input.result ? ` (${input.result})` : ""}${input.exitCode === undefined ? "" : `, exit ${input.exitCode}`}`
+		: `${input.state} (still running — timeout reached)`;
+	const cmd = input.command ? `\ncommand: ${input.command}` : "";
+	return `Task ${input.displayId}: ${outcome}${cmd}\n${input.tail}`;
+}
+
 /** Validate the raw `logLines` tool param. Garbage drops to `undefined`
  * (default tail), the same fail-open contract as `parsePriority`/`parseDelay`.
  * The schema already constrains the shape; this is belt-and-braces because
@@ -59,7 +104,7 @@ export function logLinesArg(requested: LogLinesRequest, defaultLines: number): n
  * the one asked. Undefined when nothing was clamped, including `all`. */
 export function logLinesClampNote(requested: LogLinesRequest, cap: number): string | undefined {
 	if (typeof requested !== "number" || requested <= cap) return undefined;
-	return `Requested ${requested} lines, above the ${cap}-line ceiling \u2014 showing the last ${cap}.`;
+	return `Requested ${requested} lines, above the ${cap}-line ceiling — showing the last ${cap}.`;
 }
 
 /** Physical line count of a returned tail. A trailing newline is a line
@@ -119,7 +164,7 @@ export function statusTruncationNote(input: {
 }): string | undefined {
 	if (!input.terminal) return undefined;
 	if (input.fetchedLines < input.cap) return undefined;
-	const base = `\u2026 earlier output truncated \u2014 showing the last ${input.cap} lines.`;
+	const base = `… earlier output truncated — showing the last ${input.cap} lines.`;
 	return input.cap < DEEP_READ_LINES ? `${base} Deeper read: logLines=${DEEP_READ_LINES} or logLines=all.` : base;
 }
 

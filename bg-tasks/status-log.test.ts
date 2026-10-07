@@ -2,14 +2,19 @@ import { describe, expect, test } from "bun:test";
 import {
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
+	MAX_WAIT_TIMEOUT_MS,
+	WAIT_TIMEOUT_MS,
 	composeListBody,
 	composeStatusTail,
+	composeWaitBlock,
 	countTailLines,
 	listScopeLabel,
 	logLinesArg,
 	logLinesClampNote,
 	logReadShape,
 	parseLogLines,
+	parseWaitIds,
+	parseWaitTimeout,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -227,5 +232,43 @@ describe("composeListBody (C2-lite)", () => {
 		// A dupe summary with no receipts is caller error; the composer
 		// must not invent a receipts line for it.
 		expect(out).toBe("Background tasks (1, current directory):\npueue:3 queued");
+	});
+});
+
+describe("action=wait helpers (ticket #9)", () => {
+	test("parseWaitIds tokenizes comma/space lists, delimiter-only yields none", () => {
+		expect(parseWaitIds("pueue:1, pueue:3")).toEqual(["pueue:1", "pueue:3"]);
+		expect(parseWaitIds("1 2")).toEqual(["1", "2"]);
+		expect(parseWaitIds("agent://scout")).toEqual(["agent://scout"]);
+		expect(parseWaitIds(",")).toEqual([]);
+		expect(parseWaitIds(", ,")).toEqual([]);
+		expect(parseWaitIds(undefined)).toEqual([]);
+		expect(parseWaitIds("")).toEqual([]);
+	});
+
+	test("parseWaitTimeout validates seconds, clamps to the ceiling", () => {
+		expect(parseWaitTimeout(undefined)).toBeUndefined();
+		expect(parseWaitTimeout("60")).toBeUndefined();
+		expect(parseWaitTimeout(0)).toBeUndefined();
+		expect(parseWaitTimeout(-5)).toBeUndefined();
+		expect(parseWaitTimeout(60)).toBe(60_000);
+		expect(parseWaitTimeout(3600)).toBe(MAX_WAIT_TIMEOUT_MS);
+		expect(WAIT_TIMEOUT_MS).toBe(5 * 60 * 1000);
+	});
+
+	test("composeWaitBlock marks settled vs still-running", () => {
+		const done = composeWaitBlock({
+			displayId: "pueue:1", state: "done", result: "success", exitCode: 0,
+			command: "bun test", tail: "--- tail (15 lines) ---\nok",
+			settled: true,
+		});
+		expect(done).toContain("Task pueue:1: done (success), exit 0");
+		expect(done).toContain("command: bun test");
+		const running = composeWaitBlock({
+			displayId: "pueue:3", state: "running",
+			tail: "--- tail (15 lines) ---\n(starting)",
+			settled: false,
+		});
+		expect(running).toContain("pueue:3: running (still running — timeout reached)");
 	});
 });
