@@ -148,12 +148,16 @@ export function formatDispatchRejection(
  * sole deliberate silent shape. One composer beside
  * formatDispatchRejection; both dispatch paths call it verbatim instead
  * of branching on plan.standaloneSilent with per-tool sentences. */
+/** Chain-middle receipt NOTE: takes silent completion (not the
+ * standalone flag — standalone never queues post-refusal, so gating on
+ * it renders nothing). Both dispatch paths pass their effective silent
+ * state; chain middles get the NOTE, everything else gets "". */
 export function composeSilentNote(input: {
-	standaloneSilent: boolean;
+	silent: boolean;
 	tool: "bg_task" | "subagent";
 	taskId: string;
 }): string {
-	if (!input.standaloneSilent) return "";
+	if (!input.silent) return "";
 	const noun = input.tool === "subagent" ? "agent" : "task";
 	return ` NOTE: onCompletion=silent chain middle — this ${noun} will NEVER wake you. Poll it manually only if you need its output before the tail (bg_task action=status id=${input.taskId}).`;
 }
@@ -500,7 +504,7 @@ export function planDispatch(
 		...(afterList.length > 0 ? ["--after", ...afterList.map(String)] : []),
 		...priorityArgs(parsePriority(input.priority)),
 		...delayArgs(delayExpr),
-		...(label ? ["--label", label] : []), "--", args.command,
+		...(fullLabel ? ["--label", fullLabel] : []), "--", args.command,
 	];
 	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
 }

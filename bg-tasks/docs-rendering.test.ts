@@ -54,7 +54,7 @@ describe("shared chains++ guideline (C4)", () => {
 		});
 		const bgGuide = (tools.find((t) => t.name === "bg_task")!.promptGuidelines ?? []).join("\n");
 		expect(bgGuide).toContain(CHAIN_GUIDELINE);
-		expect(bgGuide).toContain("N silent chain-middle scouts in one block (standalone silent is refused)");
+		expect(bgGuide).toContain("N follow-up scouts in one block (first stage — standalone silent is refused)");
 	});
 });
 

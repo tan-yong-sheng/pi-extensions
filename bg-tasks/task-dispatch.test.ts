@@ -211,13 +211,13 @@ describe("planDispatch", () => {
 			// №5: one composer beside formatDispatchRejection; both
 			// dispatch paths call it verbatim instead of branching with
 			// per-tool sentences.
-			const bg = composeSilentNote({ standaloneSilent: true, tool: "bg_task", taskId: "pueue:1" });
-			const sub = composeSilentNote({ standaloneSilent: true, tool: "subagent", taskId: "pueue:2" });
+			const bg = composeSilentNote({ silent: true, tool: "bg_task", taskId: "pueue:1" });
+			const sub = composeSilentNote({ silent: true, tool: "subagent", taskId: "pueue:2" });
 			expect(bg).toContain("this task will NEVER wake you");
 			expect(bg).toContain("pueue:1");
 			expect(sub).toContain("this agent will NEVER wake you");
 			expect(sub).toContain("pueue:2");
-			expect(composeSilentNote({ standaloneSilent: false, tool: "bg_task", taskId: "pueue:1" })).toBe("");
+			expect(composeSilentNote({ silent: false, tool: "bg_task", taskId: "pueue:1" })).toBe("");
 		});
 
 		test("guardDispatch owns foreground refusal (silent defers to the plan)", () => {
@@ -243,6 +243,13 @@ describe("planDispatch", () => {
 		);
 		expect(plan.label).toContain("subagent:scout");
 		expect(plan.label).toContain("task:look around");
+		// OCR high: addArgs must carry the FULL label (extra segments
+		// included) — the daemon persists what addArgs sends, not what
+		// the plan returns.
+		const labelIdx = plan.addArgs.indexOf("--label");
+		expect(labelIdx).toBeGreaterThan(-1);
+		expect(plan.addArgs[labelIdx + 1]).toContain("subagent:scout");
+		expect(plan.addArgs[labelIdx + 1]).toContain("task:look around");
 	});
 
 	test("omitted worktree keeps session cwd, no error", () => {

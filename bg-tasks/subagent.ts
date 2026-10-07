@@ -261,7 +261,7 @@ export function resolveExecutionMode(
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
 	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
-	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion silent in one block (chain middles — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent links must carry after: deps (standalone silent is refused at plan time); blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn. A silent researcher without a gated summarizer needs manual polling — prefer follow-up or gate a summarizer.",
+	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion follow-up in one block (first stage — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent is for chain middles with real predecessors only; blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn. A silent researcher without a gated summarizer needs manual polling — prefer follow-up or gate a summarizer.",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
 	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, delay:, and completionInstruction: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
 	"Chain-only silent: onCompletion silent with no after: deps is refused at plan time — silent is for chain middles only. Re-dispatch with onCompletion:follow-up to be woken.",
@@ -814,6 +814,7 @@ export async function runSingleAgentBackground(
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"]; standaloneSilent: boolean }
 	| { background: false; fallbackReason: string }
+	| { background: false; refused: string }
 > {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) return { background: false, fallbackReason: `Unknown agent "${agentName}"` };
@@ -917,9 +918,15 @@ export async function runSingleAgentBackground(
 		return { background: false, fallbackReason: msg };
 	}
 	if (!outcome.ok) {
-		// Subagent path never races the tool_call hook (no duplicate
-		// close here) — unreachable by construction, degrade to
-		// foreground rather than throwing.
+		// Plan refusals must NOT degrade to foreground — that would
+		// silently convert a refused dispatch into an inline run
+		// (bypass-by-fallback). Surface as a refusal result; the
+		// execute layer renders it isError. Only the duplicate-race
+		// path degrades (subagent path never races the tool_call hook
+		// — unreachable by construction).
+		if (outcome.duplicateReason.startsWith("bg_task refused: ")) {
+			return { background: false, refused: outcome.duplicateReason };
+		}
 		return { background: false, fallbackReason: outcome.duplicateReason };
 	}
 	const numericId = outcome.numericId;
@@ -1106,6 +1113,9 @@ export function registerSubagent(pi: any) {
 				// validator re-runs in foreground mode — a queue-configured
 				// dispatch must never silently convert into an inline run.
 				if (!bg.background) {
+					if ("refused" in bg) {
+						return { content: [{ type: "text", text: bg.refused }], details: makeDetails([]), isError: true };
+					}
 					const refusal = guardDispatch({ params, mode: "foreground", tone: "subagent", fallbackReason: bg.fallbackReason });
 					if (refusal !== undefined) {
 						return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
@@ -1123,10 +1133,10 @@ export function registerSubagent(pi: any) {
 						model: overrideModel ?? dispatchDefaults.model,
 					};
 					// Chain-middle note (same rule as bg_task start):
-					// standalone silent never queues (plan refusal above),
-					// so this renders only for chain middles — the sole
-					// deliberate silent shape.
-					const silentNote = composeSilentNote({ standaloneSilent: bg.standaloneSilent, tool: "subagent", taskId: bg.taskId });
+					// background subagent path queues silent only (the
+					// plan refuses standalone), so any silent here is a
+					// chain middle — the sole deliberate shape.
+					const silentNote = composeSilentNote({ silent: params.onCompletion === "silent", tool: "subagent", taskId: bg.taskId });
 					return {
 						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
 						details: makeDetails([bgResult]) as any,
