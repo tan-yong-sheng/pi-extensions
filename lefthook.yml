@@ -70,12 +70,9 @@ pre-push:
     # buys nothing. `&&` is what actually pins the order and short-circuits on
     # the first failure.
     #
-    # `watch-sdk` was manual until this commit. plan.md recorded that gap as
-    # "raised three times and never answered", and AGENTS.md carried it as a doc
-    # instruction nobody runs — a guard nobody invokes repeats the failure mode
-    # that started the work. A plain run is read-only (only --accept writes the
-    # snapshot) and exits 1 on contract drift, so after `pi update` the first
-    # push fails until the drift is read and `--accept` is run deliberately.
+    # `watch-sdk` runs in the chain (read-only; only --accept writes).
+    # History of why it was wired in lives with the chain definition in
+    # package.json (`//validate`).
     #
     # These resolve `bun` from PATH. An interactive shell has it, but a push
     # launched from an IDE or another non-login context may not, and the hook

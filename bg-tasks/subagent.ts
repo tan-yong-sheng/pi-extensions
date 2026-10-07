@@ -1124,11 +1124,12 @@ export function registerSubagent(pi: any) {
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 						model: overrideModel ?? dispatchDefaults.model,
 					};
-					// Standalone-silent guardrail (same rule as bg_task start):
-					// silent with no after deps never wakes — surface the cost
-					// in the receipt. Chain middles (after-gated) stay quiet.
+					// Fire-and-forget note (same rule as bg_task start):
+					// unconfirmed silent never queues (loud refusal above),
+					// so this renders only for chain middles or
+					// fireAndForget-confirmed standalone — both deliberate.
 					const silentNote = bg.standaloneSilent
-						? ` NOTE: onCompletion=silent with no after deps — this agent will NEVER wake you. Poll it manually (bg_task action=status id=${bg.taskId}). If you wanted the result pushed to you, re-dispatch with onCompletion=follow-up.`
+						? ` NOTE: onCompletion=silent — this agent will NEVER wake you (deliberate fire-and-forget). Poll it manually (bg_task action=status id=${bg.taskId}).`
 						: "";
 					return {
 						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],

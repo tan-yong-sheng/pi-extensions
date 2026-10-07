@@ -105,11 +105,16 @@ export function rejectedStandaloneSilent(params: {
 }): boolean {
 	if (params.onCompletion !== "silent") return false;
 	if (typeof params.after === "string" && params.after.trim()) {
-		// Delimiter-only values (",", ", ,") carry no deps: parseAfterIds
-		// skips empty tokens and yields zero, so they are standalone, not
-		// chain middles. Malformed ids with content pass here and fail
+		// Emptiness defers to the single after parser (CODE #2):
+		// parseAfterIds skips empty tokens (delimiter-only "," yields
+		// zero = standalone) and throws on malformed ids, which fail
 		// loudly downstream in planDispatch (caught at the execute layer).
-		if (params.after.split(/[\s,]+/).some((t) => t)) return false;
+		// The guard trips unless at least one dep parses.
+		try {
+			if (parseAfterIds(params.after).length > 0) return false;
+		} catch {
+			return false;
+		}
 	}
 	if (params.fireAndForget === true) return false;
 	return true;

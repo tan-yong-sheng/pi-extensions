@@ -1225,12 +1225,12 @@ async function handleAction({
 			? normalizeTask(task, sessionId)
 			: { id: displayId(numericId), state: "queued", owner: "current-session", onCompletion };
 		await refreshFooter();
-		// Standalone-silent guardrail: silent with no after deps is legitimate
-		// for long-runners, but a standalone result the caller must poll for
-		// manually — and the LLM tends to reach for it. Make the cost
-		// visible in the receipt itself, at the moment of choice.
+		// Fire-and-forget note (same rule as subagent dispatch):
+		// unconfirmed silent never queues (loud refusal above), so this
+		// renders only for chain middles or fireAndForget-confirmed
+		// standalone — both deliberate.
 		const silentNote = plan.standaloneSilent
-			? ` NOTE: onCompletion=silent with no after deps — this task will NEVER wake you. Poll it manually (bg_task action=status id=${displayId(numericId)}). If you wanted the result pushed to you, re-dispatch with onCompletion=follow-up.`
+			? ` NOTE: onCompletion=silent — this task will NEVER wake you (deliberate fire-and-forget). Poll it manually (bg_task action=status id=${displayId(numericId)}).`
 			: "";
 		return resultText(
 			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}${silentNote}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
