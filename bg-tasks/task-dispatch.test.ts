@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, rejectedStandaloneSilent, validateDispatchParams, formatDispatchRejection, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedForegroundOptions, rejectedStandaloneSilent, validateDispatchParams, formatDispatchRejection, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
@@ -164,6 +164,29 @@ describe("planDispatch", () => {
 			expect(rejectedStandaloneSilent({ onCompletion: "follow-up" })).toBe(false);
 			expect(rejectedStandaloneSilent({ onCompletion: "follow-up", fireAndForget: true })).toBe(false);
 			expect(rejectedStandaloneSilent({})).toBe(false);
+		});
+	});
+
+	describe("rejectedForegroundOptions (foreground guard)", () => {
+		// Pure seam moved here with the function (C1 Q1a; re-rate tidy):
+		// ordering/wake params only the background path honors must
+		// error loudly on an effective-foreground dispatch.
+		test("after, worktree, priority, and delay are rejected", () => {
+			expect(rejectedForegroundOptions({ after: "pueue:1" })).toContain("after");
+			expect(rejectedForegroundOptions({ worktree: "/tmp/x" })).toContain("worktree");
+			expect(rejectedForegroundOptions({ priority: 10 })).toContain("priority");
+			expect(rejectedForegroundOptions({ delay: "10 seconds" })).toContain("delay");
+		});
+
+		test("non-default onCompletion is rejected; omitted or follow-up passes", () => {
+			expect(rejectedForegroundOptions({ onCompletion: "silent" })).toContain("onCompletion");
+			expect(rejectedForegroundOptions({})).toEqual([]);
+			expect(rejectedForegroundOptions({ onCompletion: "follow-up" })).toEqual([]);
+		});
+
+		test("completionInstruction and model/thinking pass through (no rejection)", () => {
+			expect(rejectedForegroundOptions({ completionInstruction: "x" })).toEqual([]);
+			expect(rejectedForegroundOptions({ background: false })).toEqual([]);
 		});
 	});
 

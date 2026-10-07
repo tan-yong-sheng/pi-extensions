@@ -292,8 +292,9 @@ export function resolveCallMode(
 		? inline.blocking === true
 		: undefined;
 	if (!agentName || agentName === "...") {
-		// Placeholder card: no lookup — matches the dispatch default.
-		return background !== undefined ? (background ? "background" : "inline") : "background";
+		// Placeholder card: no lookup — route through the rule so the
+		// mapping lives once (re-rate catch: was hand-mapped here).
+		return resolveExecutionMode({ blocking: undefined }, background) === "foreground" ? "inline" : "background";
 	}
 	let blocking: boolean | undefined;
 	try {
@@ -751,7 +752,7 @@ export const SubagentParams = Type.Object({
 	background: Type.Optional(
 		Type.Boolean({
 			description:
-				"Run in background via Pueue (https://github.com/Nukesor/pueue). Blocking agents (scout/explore/planner) run foreground inline, others background — see resolveExecutionMode. Falls back to foreground with a warning if Pueue is missing.",
+				"Run in background via Pueue (https://github.com/Nukesor/pueue). Default follows the agent: blocking agents (scout/explore/planner) run foreground inline; others run background so tasks survive /reload and appear in /tasks. An explicit per-call background flag always wins. Falls back to foreground with a warning if Pueue is missing.",
 		}),
 	),
 	model: Type.Optional(Type.String({ description: "Model override like provider/model; inherits parent if omitted" })),
@@ -925,7 +926,7 @@ export function registerSubagent(pi: any) {
 		name: "subagent",
 		label: "Subagent",
 		description: [
-			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline, others background — see resolveExecutionMode. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
+			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline by default; other agents run in background. An explicit per-call background flag always wins. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}). Inherit mode: model/thinking omit inherits parent session model and thinking.`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 			`Background runs via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
@@ -936,7 +937,7 @@ export function registerSubagent(pi: any) {
 		promptGuidelines: [
 			"Use subagent tool, not bash pi -p, for delegated work - it shares bg-tasks sessionGroups so tasks survive /reload but stop on /new+shutdown and appear in /tasks",
 			"Single-mode only; use native parallel subagent calls for concurrency (chain/parallel modes removed)",
-			"Execution mode: blocking agents (scout/explore/planner) run foreground inline, others background:true via Pueue — see resolveExecutionMode; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
+			"Execution mode: blocking agents (scout/explore/planner) run foreground inline by default; other agents run background:true via Pueue. An explicit per-call background flag always wins over the agent default; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
@@ -1069,23 +1070,17 @@ export function registerSubagent(pi: any) {
 			const wantsBackground = resolveExecutionMode({ blocking: agent?.blocking }, backgroundParam) === "background";
 			// Unified validation (C1): one interface for every rejection —
 			// foreground-only options on a foreground run, unconfirmed
-			// standalone silent on any run — instead of per-site slices.
-			const guardParams = {
-				after: typeof params.after === "string" ? params.after : undefined,
-				onCompletion: typeof params.onCompletion === "string" ? params.onCompletion : undefined,
-				worktree: typeof params.worktree === "string" ? params.worktree : undefined,
-				priority: typeof params.priority === "number" ? params.priority : undefined,
-				delay: typeof params.delay === "string" ? params.delay : undefined,
-				fireAndForget: params.fireAndForget,
-			};
+			// standalone silent on any run. `params` crosses whole: the
+			// validator narrows `unknown` fields itself, so no call-site
+			// projection to drift (re-rate catch: guardParams deleted).
 			if (!wantsBackground) {
-				const rejections = validateDispatchParams(guardParams, "foreground");
+				const rejections = validateDispatchParams(params, "foreground");
 				if (rejections.length > 0) {
 					return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent") }], details: makeDetails([]), isError: true };
 				}
 			}
 			if (wantsBackground) {
-				const rejections = validateDispatchParams(guardParams, "background");
+				const rejections = validateDispatchParams(params, "background");
 				if (rejections.length > 0) {
 					return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent") }], details: makeDetails([]), isError: true };
 				}
@@ -1103,12 +1098,12 @@ export function registerSubagent(pi: any) {
 				// validator re-runs in foreground mode — a queue-configured
 				// dispatch must never silently convert into an inline run.
 				if (!bg.background) {
-					const rejections = validateDispatchParams(guardParams, "foreground");
+					const rejections = validateDispatchParams(params, "foreground");
 					if (rejections.length > 0) {
 						return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent", bg.fallbackReason) }], details: makeDetails([]), isError: true };
 					}
 				}
-			if (bg.background) {
+				if (bg.background) {
 					const bgResult: SingleResult = {
 						agent: params.agent,
 						agentSource: bg.agentSource,
