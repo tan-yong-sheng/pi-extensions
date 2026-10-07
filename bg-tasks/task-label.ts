@@ -145,16 +145,6 @@ export function decode(label: unknown): TaskTag {
 	};
 }
 
-/** One writer for the session half of the label: dispatch paths build the
- * full label from this base plus note:/chain: segments. Thin over encode so
- * the format lives in exactly one place (moved from pueue-adapter.ts, C3). */
-export function sessionLabel(
-	sessionId: string | undefined,
-	onCompletion: CompletionMode = "follow-up",
-): string | undefined {
-	return encode({ sessionId, completion: onCompletion });
-}
-
 /** Typed reader for the fields hosts actually branch on. Thin over decode
  * so all 20+ call sites cross the codec interface (moved from
  * pueue-adapter.ts, C3); field names stay identical. */

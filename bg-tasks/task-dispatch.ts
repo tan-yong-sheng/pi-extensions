@@ -483,7 +483,7 @@ export function planDispatch(
 	const standaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
 	// №4: label assembly crosses the codec seam once — planDispatch builds
 	// the record, encode owns sanitize/caps/delimiters. No hand-rolled
-	// note:/chain: strings beside sessionLabel (grammar leaked across the
+	// note:/chain: strings beside the codec (grammar leaked across the
 	// seam, readers held both files). `extra` stays a caller escape hatch
 	// for path-specific segments the codec has no typed field for.
 	const label = encode({
