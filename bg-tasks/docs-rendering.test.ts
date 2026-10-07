@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Value } from "typebox/value";
-import { DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagent.ts";
+import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagent.ts";
 
 // SCOPE — read this before extending.
 //
@@ -31,6 +31,29 @@ const identityTheme = {
 	bold: (s: string) => s,
 	fg: (_color: string, s: string) => s,
 };
+
+describe("shared chains++ guideline (C4)", () => {
+	test("both tools' guidelines carry the CHAIN_GUIDELINE core verbatim", async () => {
+		// C4: the ordering/fan-in rule both tools teach lives once in
+		// CHAIN_GUIDELINE; each tool appends its own example tail.
+		// Pin verbatim inclusion so the shared core cannot drift.
+		const [subagent] = captureRegistrations(registerSubagent);
+		const subGuide = (subagent!.promptGuidelines ?? []).join("\n");
+		expect(subGuide).toContain(CHAIN_GUIDELINE);
+		expect(subGuide).toContain("N scout subagents");
+
+		const index = await import("./index.ts");
+		const tools: CapturedTool[] = [];
+		(index.default as (pi: any) => void)({
+			registerTool: (tool: CapturedTool) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		});
+		const bgGuide = (tools.find((t) => t.name === "bg_task")!.promptGuidelines ?? []).join("\n");
+		expect(bgGuide).toContain(CHAIN_GUIDELINE);
+		expect(bgGuide).toContain("N silent scouts");
+	});
+});
 
 describe("tool guidance block (#6)", () => {
 	test("subagent description carries the full DISPATCH_GUIDANCE block", () => {

@@ -268,6 +268,16 @@ export const DISPATCH_GUIDANCE = [
 ].join(" ");
 
 /**
+ * Shared chains++ guideline (C4): the ordering/fan-in rule both tools
+ * teach, stated once. Each tool keeps its own example tail inline
+ * (scout summarizer vs silent links); the shared core — link order,
+ * fan-in shape, pull-on-demand context, after-only-when-needed — lives
+ * here, pinned verbatim in docs-rendering.test.ts like DISPATCH_GUIDANCE.
+ */
+export const CHAIN_GUIDELINE =
+	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent links + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
+
+/**
  * Effective execution mode for the call card (display-only): a thin
  * adapter over resolveExecutionMode (C2) — the precedence chain lives
  * exactly once, in that function. The card gathers the inputs the rule
@@ -944,7 +954,7 @@ export function registerSubagent(pi: any) {
 			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence (dev-server, janitors, prefetch are also silent); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
 			"Completion instruction: set completionInstruction only when the completion notification needs extra direction (e.g. 'if failed, stop research' or 'if failed, trigger agent X with ...'); the notification already carries status/result/exit-code — branch inside it.",
 			"Failure convention (docs only; pueue stays fail-fast): agents stop on failure via bare after: (daemon FailedDependency fails the gated links) — diagnose from the tail notification, then re-dispatch with pasted logs. Commands continue past failure INSIDE one task via shell (`cmd1; cmd2`, `cmd1 || true; cmd2`). Retry a flaky link with `pueue restart --in-place`.",
-			"Ordered sequences (chains++): dispatch each link with after:\"pueue:<n>\" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent links + one follow-up link with after:\"pueue:1, pueue:2\" aggregates. Aggregate recipe (parallel exploration + summary): dispatch N scout subagents in one block with onCompletion silent, then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
+			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N scout subagents in one block with onCompletion silent, then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
 		],
 		parameters: SubagentParams,
 		async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: OnUpdateCallback | undefined, ctx: any) {
