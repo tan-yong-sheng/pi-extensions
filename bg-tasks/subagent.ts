@@ -251,8 +251,8 @@ export function resolveExecutionMode(
  * and solutionSpace-as-open-endedness scoping. Appended verbatim to both
  * tool descriptions (subagent + bg_task) — docs only, zero production
  * behavior. Wording tracks the shipped #4 (blocking agents run inline,
- * explicit background flag wins) and #5 (agent:// is a read-only
- * status/log alias, never a join token) behavior.
+ * explicit background flag wins) and #5 (agent:// is a registry-free
+ * addressing alias, never a join token) behavior.
  *
  * Ticket #7 adds the standalone-silent rule: standalone `silent` (no
  * `after:` deps) requires confirmation via `fireAndForget: true` — the
@@ -260,10 +260,10 @@ export function resolveExecutionMode(
  */
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
-	"after: takes numeric pueue:<n> ids only (agent:// is a read-only status/log alias, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
-	"Fan-in aggregate recipe: dispatch N parallel links with onCompletion silent in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N scout subagents plus one summarizer).",
+	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
+	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion silent, fireAndForget:true in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent links need fireAndForget:true (standalone silent without it is refused); blocking agents need background:true (foreground takes no queue opts).",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
-	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, and delay: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
+	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, delay:, and completionInstruction: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
 	"Standalone-silent limit: onCompletion silent with no after: deps requires confirmation via fireAndForget:true (deliberate fire-and-forget — the task NEVER wakes you, poll it manually); without it the dispatch is refused loudly. Add after: for chain middles, or re-dispatch with onCompletion=follow-up to be woken.",
 ].join(" ");
 
@@ -951,10 +951,10 @@ export function registerSubagent(pi: any) {
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
-			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence (dev-server, janitors, prefetch are also silent); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
+			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence; for standalone long-runners you never want woken for (dev-server, janitors, prefetch), also pass fireAndForget:true (standalone silent without it is refused); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
 			"Completion instruction: set completionInstruction only when the completion notification needs extra direction (e.g. 'if failed, stop research' or 'if failed, trigger agent X with ...'); the notification already carries status/result/exit-code — branch inside it.",
 			"Failure convention (docs only; pueue stays fail-fast): agents stop on failure via bare after: (daemon FailedDependency fails the gated links) — diagnose from the tail notification, then re-dispatch with pasted logs. Commands continue past failure INSIDE one task via shell (`cmd1; cmd2`, `cmd1 || true; cmd2`). Retry a flaky link with `pueue restart --in-place`.",
-			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N scout subagents in one block with onCompletion silent, then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
+			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N worker subagents in one block with background:true, onCompletion silent, fireAndForget:true, then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
 		],
 		parameters: SubagentParams,
 		async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: OnUpdateCallback | undefined, ctx: any) {
@@ -1131,7 +1131,7 @@ export function registerSubagent(pi: any) {
 						? ` NOTE: onCompletion=silent with no after deps — this agent will NEVER wake you. Poll it manually (bg_task action=status id=${bg.taskId}). If you wanted the result pushed to you, re-dispatch with onCompletion=follow-up.`
 						: "";
 					return {
-						content: [{ type: "text", text: `Queued ${bg.taskId} in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
+						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
 						details: makeDetails([bgResult]) as any,
 					};
 				}

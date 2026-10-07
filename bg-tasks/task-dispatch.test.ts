@@ -184,8 +184,8 @@ describe("planDispatch", () => {
 			expect(rejectedForegroundOptions({ onCompletion: "follow-up" })).toEqual([]);
 		});
 
-		test("completionInstruction and model/thinking pass through (no rejection)", () => {
-			expect(rejectedForegroundOptions({ completionInstruction: "x" })).toEqual([]);
+		test("completionInstruction is foreground-rejected (runSingleAgent takes none); model/thinking pass through", () => {
+			expect(rejectedForegroundOptions({ completionInstruction: "x" })).toEqual(["completionInstruction"]);
 			expect(rejectedForegroundOptions({ background: false })).toEqual([]);
 		});
 	});

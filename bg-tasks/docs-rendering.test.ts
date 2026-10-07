@@ -40,7 +40,7 @@ describe("shared chains++ guideline (C4)", () => {
 		const [subagent] = captureRegistrations(registerSubagent);
 		const subGuide = (subagent!.promptGuidelines ?? []).join("\n");
 		expect(subGuide).toContain(CHAIN_GUIDELINE);
-		expect(subGuide).toContain("N scout subagents");
+		expect(subGuide).toContain("N worker subagents");
 
 		const index = await import("./index.ts");
 		const tools: CapturedTool[] = [];
@@ -51,7 +51,7 @@ describe("shared chains++ guideline (C4)", () => {
 		});
 		const bgGuide = (tools.find((t) => t.name === "bg_task")!.promptGuidelines ?? []).join("\n");
 		expect(bgGuide).toContain(CHAIN_GUIDELINE);
-		expect(bgGuide).toContain("N silent scouts");
+		expect(bgGuide).toContain("N silent scouts in one block (background:true");
 	});
 });
 
@@ -115,7 +115,17 @@ describe("call-card mode rendering (#6)", () => {
 	});
 });
 
-describe("standalone-silent rule (#7)", () => {
+describe("receipt mode marker (#3 US6)", () => {
+		test("background subagent receipt states its mode", async () => {
+			// #3 US6: the receipt states which mode ran. The inline path
+			// returns the agent output directly; the background path marks
+			// the queued receipt [background] (mirrors the call card).
+			const src = await Bun.file(new URL("./subagent.ts", import.meta.url)).text();
+			expect(src).toContain("Queued ${bg.taskId} [background]");
+		});
+	});
+
+	describe("standalone-silent rule (#7)", () => {
 	test("DISPATCH_GUIDANCE states the standalone-silent confirmation rule", () => {
 		// Both tool descriptions carry the block verbatim (pinned above),
 		// so pinning the wording once covers both tools.

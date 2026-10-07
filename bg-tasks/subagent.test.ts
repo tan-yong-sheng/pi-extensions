@@ -231,8 +231,8 @@ describe("DISPATCH_GUIDANCE (ticket #6 docs block)", () => {
 	});
 
 	test("wording matches shipped #4/#5 behavior (no stale promises)", () => {
-		// #5: agent:// is a read-only status/log alias — never a join token.
-		expect(DISPATCH_GUIDANCE).toContain("agent:// is a read-only status/log alias, never a join token");
+		// #5: agent:// is a registry-free addressing alias — never a join token.
+		expect(DISPATCH_GUIDANCE).toContain("agent:// resolves to one, never a join token");
 		// #4: ordering is after-gating, not a mode flag; failures surface
 		// as daemon FailedDependency with zero LLM turns.
 		expect(DISPATCH_GUIDANCE).toContain("daemon FailedDependency, zero LLM turns");

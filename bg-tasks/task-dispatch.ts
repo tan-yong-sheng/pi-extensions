@@ -59,8 +59,8 @@ export type DispatchLabelInput = {
 
 /** Loud guard for effective-foreground dispatches: ordering/wake params
  * (`after`, non-default `onCompletion`, `worktree`, `priority`,
- * `delay`) are honored only by the background path — the foreground
- * `runSingleAgent` spawn takes no queue options. Anything listed here
+ * `delay`, `completionInstruction`) are honored only by the background
+ * path — the foreground `runSingleAgent` spawn takes no queue options. Anything listed here
  * accompanying an effective-foreground dispatch is rejected loudly
  * (isError) rather than silently dropped. Pure: takes the already-parsed
  * params slice, returns the offending names (empty = no guard trip).
@@ -73,6 +73,7 @@ export function rejectedForegroundOptions(params: {
 	worktree?: unknown;
 	priority?: unknown;
 	delay?: unknown;
+	completionInstruction?: unknown;
 	// Accepted-but-ignored extras the guard must let through: callers pass
 	// the whole params slice, so the seam tolerates non-queue keys.
 	[key: string]: unknown;
@@ -83,6 +84,7 @@ export function rejectedForegroundOptions(params: {
 	if (typeof params.worktree === "string" && params.worktree) rejected.push("worktree");
 	if (typeof params.priority === "number") rejected.push("priority");
 	if (typeof params.delay === "string" && params.delay) rejected.push("delay");
+	if (typeof params.completionInstruction === "string" && params.completionInstruction) rejected.push("completionInstruction");
 	return rejected;
 }
 
