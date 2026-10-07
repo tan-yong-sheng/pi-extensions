@@ -13,15 +13,25 @@ import { MANAGED_BY_THIRD_PARTY, syncGeneratedTsconfig } from "./managed.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 
-function readJson(rel: string): any {
+type JsonConfig = {
+	entry?: unknown;
+	ignorePatterns?: unknown;
+	exclude?: unknown;
+};
+
+function readJson(rel: string): JsonConfig {
 	const full = path.join(ROOT, rel);
-	// tsconfig.generated.json is gitignored and written by the gate — a
-	// fresh checkout may not have it until `bun run validate` runs.
-	// Regenerate rather than fail: the pin is on the content, not the run order.
-	if (rel === "tsconfig.generated.json" && !fs.existsSync(full)) {
+	// tsconfig.generated.json is gitignored and written by the gate — it
+	// can be missing (fresh checkout) or stale (earlier run). Regenerate
+	// unconditionally so the pin is on current output, not gate history.
+	if (rel === "tsconfig.generated.json") {
 		syncGeneratedTsconfig();
 	}
-	return JSON.parse(fs.readFileSync(full, "utf-8"));
+	return JSON.parse(fs.readFileSync(full, "utf-8")) as JsonConfig;
+}
+
+function asStringList(value: unknown): string[] {
+	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
 /** Config entries with glob chars are patterns, not paths — skip those. */
@@ -33,12 +43,12 @@ describe("managed-file config coverage (retro #1+#2)", () => {
 	test("every MANAGED_BY_THIRD_PARTY path is covered by fallowrc + generated tsconfig", () => {
 		const fallowrc = readJson(".fallowrc.json");
 		const generated = readJson("tsconfig.generated.json");
-		const fallowListed: string[] = [...fallowrc.entry, ...fallowrc.ignorePatterns];
+		const fallowListed: string[] = [...asStringList(fallowrc.entry), ...asStringList(fallowrc.ignorePatterns)];
 		const uncovered = MANAGED_BY_THIRD_PARTY.map((m) => m.path).filter(
 			(p) => !fallowListed.includes(p),
 		);
 		expect(uncovered).toEqual([]);
-		const tsExcluded: string[] = generated.exclude;
+		const tsExcluded = asStringList(generated.exclude);
 		const tsUncovered = MANAGED_BY_THIRD_PARTY.map((m) => m.path).filter(
 			(p) => !tsExcluded.includes(p),
 		);
@@ -50,9 +60,9 @@ describe("managed-file config coverage (retro #1+#2)", () => {
 		const generated = readJson("tsconfig.generated.json");
 		const candidates = [
 			...MANAGED_BY_THIRD_PARTY.map((m) => m.path),
-			...fallowrc.entry.filter(isPlainPath),
-			...fallowrc.ignorePatterns.filter(isPlainPath),
-			...generated.exclude.filter(isPlainPath),
+			...asStringList(fallowrc.entry).filter(isPlainPath),
+			...asStringList(fallowrc.ignorePatterns).filter(isPlainPath),
+			...asStringList(generated.exclude).filter(isPlainPath),
 		];
 		const missing = [...new Set(candidates)].filter(
 			(p) => !fs.existsSync(path.join(ROOT, p)),

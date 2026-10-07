@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { Value } from "typebox/value";
 import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagent.ts";
 
@@ -86,15 +89,24 @@ describe("tool guidance block (#6)", () => {
 
 describe("call-card mode rendering (#6)", () => {
 	test("subagent card shows [inline] for blocking agents, [background] otherwise", () => {
-		const [subagent] = captureRegistrations(registerSubagent);
-		const render = (args: any) =>
-			subagent!.renderCall(args, identityTheme, { cwd: process.cwd() }).render(120).join("\n");
-		expect(render({ agent: "scout", task: "recon the auth flow" })).toContain("[inline]");
-		expect(render({ agent: "planner", task: "plan the migration" })).toContain("[inline]");
-		expect(render({ agent: "worker", task: "implement the plan" })).toContain("[background]");
-		// Explicit per-call flag wins both ways (mirrors resolveExecutionMode).
-		expect(render({ agent: "scout", task: "t", background: true })).toContain("[background]");
-		expect(render({ agent: "worker", task: "t", background: false })).toContain("[inline]");
+		// Isolated cwd + project scope: `user` scope reads the real
+		// ~/.pi/agent/agents dir, where a local scout.md would flip
+		// these (same isolation as resolveCallMode tests in
+		// subagent.test.ts). Empty temp dir resolves builtins only.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agents-render-"));
+		try {
+			const [subagent] = captureRegistrations(registerSubagent);
+			const render = (args: any) =>
+				subagent!.renderCall({ agentScope: "project", ...args }, identityTheme, { cwd: dir }).render(120).join("\n");
+			expect(render({ agent: "scout", task: "recon the auth flow" })).toContain("[inline]");
+			expect(render({ agent: "planner", task: "plan the migration" })).toContain("[inline]");
+			expect(render({ agent: "worker", task: "implement the plan" })).toContain("[background]");
+			// Explicit per-call flag wins both ways (mirrors resolveExecutionMode).
+			expect(render({ agent: "scout", task: "t", background: true })).toContain("[background]");
+			expect(render({ agent: "worker", task: "t", background: false })).toContain("[inline]");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("bg_task card shows [background] on start, nothing extra on reads", async () => {
@@ -116,14 +128,19 @@ describe("call-card mode rendering (#6)", () => {
 });
 
 describe("receipt mode marker (#3 US6)", () => {
-		test("background subagent receipt states its mode", async () => {
-			// #3 US6: the receipt states which mode ran. The inline path
-			// returns the agent output directly; the background path marks
-			// the queued receipt [background] (mirrors the call card).
-			const src = await Bun.file(new URL("./subagent.ts", import.meta.url)).text();
-			expect(src).toContain("Queued ${bg.taskId} [background]");
-		});
+	test("background subagent receipt states its mode", async () => {
+		// #3 US6: the receipt states which mode ran. The inline path
+		// returns the agent output directly; the background path marks
+		// the queued receipt [background] (mirrors the call card).
+		// Pinned on source (not dispatch): execute() needs a live Pueue
+		// daemon + host ctx, so a behavioral pin belongs in a probe,
+		// not this registration-artifact suite — the marker string is
+		// the contract, and the branch is covered by the OCR-verified
+		// mutation (removing [background] fails this test).
+		const src = await Bun.file(new URL("./subagent.ts", import.meta.url)).text();
+		expect(src).toContain("Queued ${bg.taskId} [background]");
 	});
+});
 
 	describe("standalone-silent rule (#7)", () => {
 	test("DISPATCH_GUIDANCE states the standalone-silent confirmation rule", () => {

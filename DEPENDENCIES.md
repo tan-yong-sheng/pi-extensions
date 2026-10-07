@@ -23,9 +23,6 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
   | Binary | Env-var override |
   |---|---|
   | `pueue` / `pueued` | `BG_TASKS_PUEUE_BIN` / `BG_TASKS_PUEUED_BIN` |
-  | `agent-browser` | `WEB_BROWSER_TOOL_BIN` |
-  | Chrome/Chromium (agent-browser backend) | `WEB_BROWSER_TOOL_CHROME_BIN` |
-  | `orca-ide` | `WEB_BROWSER_TOOL_ORCA_BIN` |
   | `dcg` | `DCG_BIN` |
   | `betterleaks` | `BETTERLEAKS_BIN` |
   | `vp` | `VP_BIN` |
