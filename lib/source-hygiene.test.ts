@@ -40,13 +40,35 @@ function stripCommentsAndStrings(line: string): { code: string; strings: string[
 		if (ch === "/" && line[i + 1] === "/") break;
 		if (ch === '"' || ch === "'" || ch === "`") {
 			const quote = ch;
-		let j = i + 1;
+			let j = i + 1;
+			// Inside a template literal, ${...} interpolations are code,
+			// but the text after the matching } is string again — track
+			// brace depth and resume the span instead of ending it.
+			let depth = 0;
+			let inExpr = false;
 			while (j < n) {
 				if (line[j] === "\\") { j += 2; continue; }
-				if (line[j] === quote) break;
-				// Template placeholders span ${...} — stop the span
-				// at the brace; the rest scans as code on this pass.
-				if (quote === "`" && line[j] === "$" && line[j + 1] === "{") break;
+				if (inExpr) {
+					if (line[j] === "{") depth++;
+					if (line[j] === "}") {
+						if (depth === 0) { inExpr = false; j++; continue; }
+						depth--;
+					}
+					// Nested strings inside the interpolation scan
+					// as their own spans on this pass — skip them.
+					if (line[j] === '"' || line[j] === "'" || line[j] === "`") {
+						const q2 = line[j]!;
+						j++;
+						while (j < n && line[j] !== q2) j += line[j] === "\\" ? 2 : 1;
+						j++;
+						continue;
+					}
+					j++;
+					continue;
+				}
+				if (line[j] === quote && quote !== "`") break;
+				if (line[j] === "`" && quote === "`") break;
+				if (quote === "`" && line[j] === "$" && line[j + 1] === "{") { inExpr = true; j += 2; continue; }
 				j++;
 			}
 			strings.push(line.slice(i, j + 1));
@@ -82,6 +104,31 @@ function isBannedEscape(s: string, at: number): boolean {
 }
 
 describe("plain-text source hygiene (retro #3)", () => {
+	describe("scanner unit pins (OCR round-4)", () => {
+		// Direct regression tests: the repo-wide scan below only
+		// exercises these paths when prod sources contain a matching
+		// example, so reverting the logic would stay green without these.
+		test("// inside a quoted URL does not truncate the string span", () => {
+			const { strings } = stripCommentsAndStrings('const u = "https://host/\\u2192";');
+			const hits = strings.flatMap((s) => [...s.matchAll(/\\u[0-9a-fA-F]{4}/g)].map((m) => isBannedEscape(s, m.index!)));
+			expect(hits).toEqual([true]);
+		});
+		test("template text after ${...} still scans as string", () => {
+			const { strings } = stripCommentsAndStrings("const x = `${v} // tail \\u2192`;");
+			const found = strings.some((s) => s.includes("\\u2192") && isBannedEscape(s, s.indexOf("\\u2192")));
+			expect(found).toBe(true);
+		});
+		test("control escapes and surrogate pairs pass; printable fails", () => {
+			expect(isBannedEscape("\\u0000", 0)).toBe(false);
+			expect(isBannedEscape("\\u001b", 0)).toBe(false);
+			expect(isBannedEscape("[\\u0000-\\u001f\\u007f]", 1)).toBe(false);
+			expect(isBannedEscape("\\uD83D\\uDE00", 0)).toBe(false);
+			expect(isBannedEscape("\\uD83D\\uDE00", 6)).toBe(false);
+			expect(isBannedEscape("\\uD800", 0)).toBe(true); // lone high half
+			expect(isBannedEscape("\\u2192", 0)).toBe(true);
+		});
+	});
+
 	test("no control bytes or ANSI escapes in .ts sources (fixtures excluded)", () => {
 		const bad: string[] = [];
 		for (const rel of walk(ROOT, "")) {

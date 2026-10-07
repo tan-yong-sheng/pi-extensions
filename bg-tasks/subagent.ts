@@ -275,7 +275,7 @@ export const DISPATCH_GUIDANCE = [
  * here, pinned verbatim in docs-rendering.test.ts like DISPATCH_GUIDANCE.
  */
 export const CHAIN_GUIDELINE =
-	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent links + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
+	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent links (standalone links need fireAndForget:true) + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
 
 /**
  * Effective execution mode for the call card (display-only): a thin

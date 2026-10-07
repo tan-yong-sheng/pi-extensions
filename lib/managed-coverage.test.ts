@@ -31,7 +31,12 @@ function readJson(rel: string): JsonConfig {
 }
 
 function asStringList(value: unknown): string[] {
-	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+	// Strict: a malformed entry (object, number) is a config bug, not
+	// an empty list — fail loudly rather than passing on a partial scan.
+	if (!Array.isArray(value) || !value.every((v): v is string => typeof v === "string")) {
+		throw new Error(`Expected a string array in config, got: ${JSON.stringify(value)?.slice(0, 120)}`);
+	}
+	return value;
 }
 
 /** Config entries with glob chars are patterns, not paths — skip those. */
