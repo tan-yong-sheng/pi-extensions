@@ -1107,7 +1107,6 @@ export type ActionRequest = {
 	delay: string | undefined;
 	bulk: boolean | undefined;
 	worktree: string | undefined;
-	fireAndForget: boolean | undefined;
 	logLines: LogLinesRequest;
 	timeout: number | undefined;
 };
@@ -1127,7 +1126,6 @@ async function handleAction({
 	delay,
 	bulk,
 	worktree,
-	fireAndForget,
 	logLines,
 	timeout,
 }: ActionRequest): Promise<ToolResult> {
@@ -1146,7 +1144,7 @@ async function handleAction({
 		// unconfirmed standalone `silent` fails with an actionable error
 		// instead of queuing with a receipt NOTE nobody reads. Chain
 		// middles (after-gated) stay exempt.
-		const startRefusal = guardDispatch({ params: { onCompletion, after: afterIds, fireAndForget }, mode: "background", tone: "bg_task" });
+		const startRefusal = guardDispatch({ params: { onCompletion, after: afterIds }, mode: "background", tone: "bg_task" });
 		if (startRefusal !== undefined) {
 			return errorResult(startRefusal);
 		}
@@ -1225,10 +1223,10 @@ async function handleAction({
 			? normalizeTask(task, sessionId)
 			: { id: displayId(numericId), state: "queued", owner: "current-session", onCompletion };
 		await refreshFooter();
-		// Fire-and-forget note (same rule as subagent dispatch):
-		// unconfirmed silent never queues (loud refusal above), so this
-		// renders only for chain middles or fireAndForget-confirmed
-		// standalone — both deliberate.
+		// Chain-middle note (same rule as subagent dispatch):
+		// standalone silent never queues (plan refusal above), so this
+		// renders only for chain middles — the sole deliberate
+		// silent shape.
 		const silentNote = composeSilentNote({ standaloneSilent: plan.standaloneSilent, tool: "bg_task", taskId: displayId(numericId) });
 		return resultText(
 			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}${silentNote}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
@@ -1740,8 +1738,8 @@ export default function (pi: ExtensionAPI) {
 			"Use action=\"start\" to submit a command, then keep working or end the turn; do not poll. With onCompletion=\"follow-up\" (the default), the terminal state is delivered automatically and starts a follow-up agent turn. Do not call bash sleep, bg_task action=status, or bg_task action=list merely to wait for completion.",
 			"Treat the completion notification as durable terminal truth. Do not call bg_task action=status to reconfirm it. Call action=status with the task id only when the user explicitly asks for an update, when onCompletion was set to \"silent\", or when the notification itself says output inspection is needed.",
 			"One owner per command: the tool blocks duplicate foreground and background runs of the same command in the same session. If a command is already running in the foreground or as a background task, start a different command or inspect the existing one first.",
-			"onCompletion controls the wake-up, not the task itself. Two modes only: \"follow-up\" (default) starts a follow-up agent turn on completion; \"silent\" never wakes (chain middles with after:, or fireAndForget-confirmed standalone) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence; for standalone long-runners you never want woken for (dev-server, janitors, prefetch), also pass fireAndForget:true (standalone silent without it is refused) — either form also opts out of stall tracking; the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools.",
-			CHAIN_GUIDELINE + " Aggregate recipe: N silent scouts in one block (onCompletion silent, fireAndForget:true — standalone silent without it is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
+			"onCompletion controls the wake-up, not the task itself. Two modes only: \"follow-up\" (default) starts a follow-up agent turn on completion; \"silent\" never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence; the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools.",
+			CHAIN_GUIDELINE + " Aggregate recipe: N silent chain-middle scouts in one block (standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
 			"Use bg_task action=list, action=status, action=kill, action=wait, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task; action=wait blocks until a set of tasks settles and returns all tails at once — prefer it over polling status in a loop when you need every result.",
 			"Commands run via /bin/sh (dash on Debian/Ubuntu), not bash. Bash-specific syntax like process substitution <( ), arrays arr=(a b), [[ ]], declare, or coproc will fail silently. Use bash -c \"...\" to wrap bash-specific commands.",
 			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon FailedDependency fails the gated links); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
@@ -1757,11 +1755,11 @@ export default function (pi: ExtensionAPI) {
 			worktree: Type.Optional(Type.String({ description: "Phase 1: absolute path to run the task in (validated: must exist, be a directory inside a git repo, no symlink/.. escape; omitted means session cwd). Named/ephemeral selectors are Phase 2." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
 			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill)" })),
-			onCompletion: Type.Optional(Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, or fireAndForget-confirmed standalone dev-servers/janitors/prefetch) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it. The last follow-up link wakes once with full ancestry." })),
+			onCompletion: Type.Optional(Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it. The last follow-up link wakes once with full ancestry." })),
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
 			after: Type.Optional(Type.String({ description: "Order after pueue ids (e.g. after:\"pueue:72, pueue:73\"). Task starts only after all deps succeed; any dep failure fails it. Fan-in: N silent links + one follow-up link with after:\"pueue:a,pueue:b\" aggregates. When to use: ordered steps (build→test→review), /reload-surviving sequences, or summarizing N parallel results. Plain parallel work needs no after:." })),
-			fireAndForget: Type.Optional(Type.Boolean({ description: "Explicit confirmation for standalone onCompletion=silent (no after: deps): the task NEVER wakes you — poll it manually via bg_task action=status. Confirms deliberate fire-and-forget; without it a standalone silent dispatch is refused loudly. Chain middles (after: present) need no confirmation." })),
+
 			logLines: Type.Optional(Type.Union([Type.Literal("all"), Type.Integer({ minimum: 1 })], { description: `action=status only: log tail lines. Default 15. "all" = deep read (${DEEP_READ_LINES} lines); an integer fetches that many, capped at ${MAX_LOG_LINES}. Bounded by the output cap; pueue --full is never used.` })),
 			timeout: Type.Optional(Type.Number({ minimum: 1, description: "action=wait only: seconds to block before returning partial states (default 300, max 1800). Expiry is not an error — still-running tasks are marked, re-wait to continue." })),
 		}),
@@ -1811,7 +1809,6 @@ export default function (pi: ExtensionAPI) {
 					delay: typeof params.delay === "string" ? params.delay : undefined,
 					bulk: params.bulk === true,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
-					fireAndForget: params.fireAndForget === true,
 					logLines: parseLogLines(params.logLines),
 					timeout: parseWaitTimeout(params.timeout),
 				});

@@ -54,7 +54,7 @@ describe("shared chains++ guideline (C4)", () => {
 		});
 		const bgGuide = (tools.find((t) => t.name === "bg_task")!.promptGuidelines ?? []).join("\n");
 		expect(bgGuide).toContain(CHAIN_GUIDELINE);
-		expect(bgGuide).toContain("N silent scouts in one block (onCompletion silent, fireAndForget:true");
+		expect(bgGuide).toContain("N silent chain-middle scouts in one block (standalone silent is refused)");
 	});
 });
 
@@ -142,12 +142,12 @@ describe("receipt mode marker (#3 US6)", () => {
 	});
 });
 
-describe("standalone-silent rule (#7)", () => {
-	test("DISPATCH_GUIDANCE states the standalone-silent confirmation rule", () => {
+describe("chain-only silent rule (#7 strict)", () => {
+	test("DISPATCH_GUIDANCE states the chain-only rule (no confirmation param)", () => {
 		// Both tool descriptions carry the block verbatim (pinned above),
 		// so pinning the wording once covers both tools.
-		expect(DISPATCH_GUIDANCE).toContain("fireAndForget");
-		expect(DISPATCH_GUIDANCE).toContain("Standalone-silent limit");
+		expect(DISPATCH_GUIDANCE).toContain("Chain-only silent");
+		expect(DISPATCH_GUIDANCE).not.toContain("fireAndForget");
 	});
 
 	test("both tool schemas reject notify: only silent|follow-up are LLM-fillable", async () => {
@@ -172,17 +172,11 @@ describe("standalone-silent rule (#7)", () => {
 		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "follow-up" })).toBe(true);
 	});
 
-	test("both tool schemas carry an optional fireAndForget boolean (no default fill)", async () => {
-		// Same no-fill contract as the background test in subagent.test.ts:
-		// the host validates with Value.Convert (never fills defaults),
-		// so execute() re-derives the flag via a typeof/=== guard. If the
-		// schema ever gains `default: true`, Value.Default would fill it
-		// and silently confirm every silent dispatch — pin against that.
-		const { Value } = await import("typebox/value");
+	test("neither tool schema exposes fireAndForget (chain-only, no bypass)", async () => {
+		// Strict chain-only: no confirmation param exists to bypass the
+		// plan refusal. If either schema ever regrows it, this fails.
 		const { SubagentParams } = await import("./subagent.ts");
-		const subDefaulted = Value.Default(SubagentParams, { agent: "worker", task: "t" }) as Record<string, unknown>;
-		expect("fireAndForget" in subDefaulted).toBe(false);
-		expect(SubagentParams.properties.fireAndForget).toBeDefined();
+		expect("fireAndForget" in SubagentParams.properties).toBe(false);
 
 		const index = await import("./index.ts");
 		const tools: Array<{ name: string; parameters: any }> = [];
@@ -192,9 +186,7 @@ describe("standalone-silent rule (#7)", () => {
 			on: () => {},
 		});
 		const bgTask = tools.find((t) => t.name === "bg_task")!;
-		expect(bgTask.parameters.properties.fireAndForget).toBeDefined();
-		const bgDefaulted = Value.Default(bgTask.parameters, { action: "start", command: "echo hi" }) as Record<string, unknown>;
-		expect("fireAndForget" in bgDefaulted).toBe(false);
+		expect("fireAndForget" in bgTask.parameters.properties).toBe(false);
 	});
 });
 

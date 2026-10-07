@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, rejectedForegroundOptions, rejectedStandaloneSilent, validateDispatchParams, formatDispatchRejection, composeSilentNote, guardDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedForegroundOptions, validateDispatchParams, formatDispatchRejection, composeSilentNote, guardDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
@@ -110,60 +110,39 @@ describe("planDispatch", () => {
 		expect(tail.standaloneSilent).toBe(false);
 	});
 
-	test("fireAndForget confirms standalone silent at plan time", () => {
-		// Ticket #7: explicit `fireAndForget: true` is the deliberate
-		// opt-out — the plan still flags standaloneSilent (receipt trace)
-		// but the guard (validateDispatchParams) lets it pass. C1 Q3a:
-		// `fireAndForget` is no longer a DispatchLabelInput field — the
-		// plan never read it — so it is passed only to the guard.
-		const plan = planDispatch(
-			{ ...label, onCompletion: "silent" },
+	describe("chain-only silent plan error (strict)", () => {
+		// Single seam: planDispatch refuses standalone `silent` for EVERY
+		// caller — no confirmation param, no execute-layer guard to
+		// bypass. The only question is afterList.length via parseAfterIds.
+		const plan = (after?: string) => planDispatch(
+			{ ...label, onCompletion: "silent", ...(after === undefined ? {} : { after }) },
 			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(plan.standaloneSilent).toBe(true);
-		expect(validateDispatchParams({ onCompletion: "silent", fireAndForget: true }, "background")).toEqual([]);
-	});
-
-	describe("rejectedStandaloneSilent (ticket #7 loud guard)", () => {
-		// Pure seam for the loud standalone-silent guard: standalone `silent`
-		// (no after deps, no fireAndForget confirmation) must fail loudly
-		// (isError) at dispatch instead of queuing with a receipt NOTE
-		// nobody reads. Chain middles (after-gated) stay exempt; other
-		// wake modes never trip. No daemon, no extension host required.
-		test("standalone silent without confirmation trips", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "silent" })).toBe(true);
+		test("standalone silent is a plan error (no after, empty, delimiter-only)", () => {
+			for (const after of [undefined, "", "   ", ",", ", ,"] as const) {
+				const p = plan(after);
+				expect(p.silentError).toMatch(/requires after: deps/);
+			}
 		});
 
-		test("chain middles (after present) stay exempt", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "pueue:41" })).toBe(false);
+		test("chain middles pass (after present)", () => {
+			expect(plan("pueue:41").silentError).toBeUndefined();
+			expect(plan("pueue:41, ").silentError).toBeUndefined();
 		});
 
-		test("empty/whitespace after counts as standalone (still trips)", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "" })).toBe(true);
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "   " })).toBe(true);
+		test("malformed after fails as the same plan error (one verdict)", () => {
+			// Divergence fixed: the old guard passed malformed ids while
+			// planDispatch threw — now parseAfterIds throws inside the
+			// plan, same isError path.
+			expect(() => plan("bogus")).toThrow(/invalid after id/);
 		});
 
-		test("delimiter-only after carries no deps (still trips)", () => {
-			// OCR medium: `after: ","` passed the old trim() guard while
-			// parseAfterIds skipped the empty tokens and yielded zero
-			// deps — a silent task queued without fireAndForget.
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "," })).toBe(true);
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: ", ," })).toBe(true);
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", after: "pueue:41, " })).toBe(false);
-		});
-
-		test("explicit fireAndForget:false is not confirmation (still trips)", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: false })).toBe(true);
-		});
-
-		test("fireAndForget:true confirms the deliberate path", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: true })).toBe(false);
-		});
-
-		test("follow-up never trips, with or without the flag", () => {
-			expect(rejectedStandaloneSilent({ onCompletion: "follow-up" })).toBe(false);
-			expect(rejectedStandaloneSilent({ onCompletion: "follow-up", fireAndForget: true })).toBe(false);
-			expect(rejectedStandaloneSilent({})).toBe(false);
+		test("follow-up never errors", () => {
+			const p = planDispatch(
+				{ ...label, onCompletion: "follow-up" },
+				{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
+			);
+			expect(p.silentError).toBeUndefined();
 		});
 	});
 
@@ -203,28 +182,24 @@ describe("planDispatch", () => {
 			expect(validateDispatchParams({ after: "pueue:1", priority: 10 }, "background")).toEqual([]);
 		});
 
-		test("unconfirmed standalone silent rejects in either mode", () => {
-			// Foreground mode stacks both rejections: `silent` is a
-			// non-default wake mode (foreground-only) AND unconfirmed
-			// standalone (never wakes) — the old code checked these in
-			// two separate places; the validator returns both at once.
+		test("silent is foreground-only rejected; background defers to the plan", () => {
+			// Standalone-silent refusal lives in planDispatch.silentError
+			// (single seam) — the validator only owns foreground-only.
 			expect(validateDispatchParams({ onCompletion: "silent" }, "foreground")).toEqual([
 				{ kind: "foreground-only", options: ["onCompletion"] },
-				{ kind: "standalone-silent" },
 			]);
-			expect(validateDispatchParams({ onCompletion: "silent" }, "background")).toEqual([{ kind: "standalone-silent" }]);
+			expect(validateDispatchParams({ onCompletion: "silent" }, "background")).toEqual([]);
 		});
 
 		test("clean dispatches pass in both modes", () => {
 			expect(validateDispatchParams({ onCompletion: "follow-up" }, "foreground")).toEqual([]);
 			expect(validateDispatchParams({ onCompletion: "silent", after: "pueue:1" }, "background")).toEqual([]);
-			expect(validateDispatchParams({ onCompletion: "silent", fireAndForget: true }, "background")).toEqual([]);
 		});
 
 		test("formatter keeps one wording per tone", () => {
-			const text = formatDispatchRejection([{ kind: "standalone-silent" }], "subagent");
-			expect(text).toContain("NEVER wakes you");
-			expect(formatDispatchRejection([{ kind: "standalone-silent" }], "bg_task")).toBe(text);
+			const text = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent");
+			expect(text).toContain("background dispatches");
+			expect(formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "bg_task")).not.toBe(text);
 			const fg = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent");
 			expect(fg).toContain("after");
 			expect(fg).toContain("blocking agent");
@@ -245,13 +220,13 @@ describe("planDispatch", () => {
 			expect(composeSilentNote({ standaloneSilent: false, tool: "bg_task", taskId: "pueue:1" })).toBe("");
 		});
 
-		test("guardDispatch owns the whole triple (mode x wake x after x flag)", () => {
+		test("guardDispatch owns foreground refusal (silent defers to the plan)", () => {
 			// №2: one owner for validate → format → refuse; callers pass
 			// raw params + resolved mode, tone lives inside.
+			// Standalone-silent refusal lives in planDispatch.silentError,
+			// not here — background silent passes the guard cleanly.
 			expect(guardDispatch({ params: {}, mode: "background", tone: "bg_task" })).toBeUndefined();
 			expect(guardDispatch({ params: { onCompletion: "silent" }, mode: "background", tone: "bg_task" }))
-				.toContain("NEVER wakes you — refused");
-			expect(guardDispatch({ params: { onCompletion: "silent", after: "pueue:1" }, mode: "background", tone: "bg_task" }))
 				.toBeUndefined();
 			expect(guardDispatch({ params: { after: "pueue:1" }, mode: "foreground", tone: "subagent" }))
 				.toContain("background dispatches");

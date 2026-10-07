@@ -26,7 +26,7 @@ import type { PueueTask } from "./task-state.ts";
 // dispatches can never emit them (parseCompletionMode rejects both).
 // `hold` went decode-only in U6 (chains++); `notify` followed — the LLM
 // vocabulary is silent|follow-up only (follow-up default; silent for chain
-// middles with after: or fireAndForget-confirmed standalone).
+// middles with after: only — standalone silent is refused at plan time).
 export type CompletionMode = "silent" | "notify" | "follow-up" | "hold";
 
 /** The modes a new dispatch can actually request: CompletionMode minus the

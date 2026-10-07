@@ -40,10 +40,7 @@ export type { DispatchWake };
 
 /** Label fields shared by both dispatch paths. `extra` carries the
  * path-specific segments (subagent agent/model/task markers); the shell
- * path passes none. NOTE: `fireAndForget` is NOT a label field — it is
- * the ticket-#7 explicit confirmation for a standalone-silent dispatch,
- * read only by the validateDispatchParams guard at the tool execute
- * layers (it rides no label segment and shapes no add arg). */
+ * path passes none. */
 export type DispatchLabelInput = {
 	sessionId: string | undefined;
 	onCompletion: DispatchWake;
@@ -88,54 +85,18 @@ export function rejectedForegroundOptions(params: {
 	return rejected;
 }
 
-/** Loud guard for standalone-silent dispatches (ticket #7): `silent` with
- * no `after:` deps and no explicit `fireAndForget: true` confirmation is
- * rejected loudly (isError) at the tool execute layers instead of queuing
- * with a receipt NOTE nobody reads. Chain middles (at least one `after:`
- * dep) stay exempt; `follow-up` never trips. Pure: takes the already-parsed
- * params slice, returns whether the guard trips (true = refuse). Same
- * loud-guard shape as rejectedForegroundOptions above. */
-export function rejectedStandaloneSilent(params: {
-	onCompletion?: unknown;
-	after?: unknown;
-	fireAndForget?: unknown;
-	// Accepted-but-ignored extras the guard must let through: callers pass
-	// the whole params slice, so the seam tolerates non-wake keys.
-	[key: string]: unknown;
-}): boolean {
-	if (params.onCompletion !== "silent") return false;
-	if (typeof params.after === "string" && params.after.trim()) {
-		// Emptiness defers to the single after parser (CODE #2):
-		// parseAfterIds skips empty tokens (delimiter-only "," yields
-		// zero = standalone) and throws on malformed ids, which fail
-		// loudly downstream in planDispatch (caught at the execute layer).
-		// The guard trips unless at least one dep parses.
-		try {
-			if (parseAfterIds(params.after).length > 0) return false;
-		} catch {
-			return false;
-		}
-	}
-	if (params.fireAndForget === true) return false;
-	return true;
-}
-
 /** One rejection from the unified dispatch validator. `foreground-only`
- * carries the queue-only options a foreground dispatch tried to use;
- * `standalone-silent` is the ticket-#7 unconfirmed fire-and-forget. */
+ * carries the queue-only options a foreground dispatch tried to use.
+ * (Standalone-silent refusal moved to planDispatch.silentError — the plan
+ * is the single seam every caller crosses, so no confirmation param and
+ * no execute-layer guard can bypass it.) */
 export type DispatchRejection =
-	| { kind: "foreground-only"; options: string[] }
-	| { kind: "standalone-silent" };
+	| { kind: "foreground-only"; options: string[] };
 
-/** Unified dispatch validation (C1): both execute paths
- * (subagent foreground/requested/fallback, bg_task start) cross this
- * one interface instead of assembling guard slices per call site.
- * `effectiveMode` is the mode the call will actually run in — the
- * foreground-options guard applies only to foreground runs; the
- * standalone-silent guard applies regardless of mode (a background
- * silent dispatch without deps or confirmation never wakes either).
- * Pure: returns every rejection at once (empty = dispatch may proceed).
- */
+/** Unified dispatch validation (C1): foreground-options guard only —
+ * standalone-silent refusal lives in planDispatch.silentError (single
+ * seam, no confirmation param). Pure: returns every rejection at once
+ * (empty = dispatch may proceed). */
 export function validateDispatchParams(
 	params: {
 		after?: unknown;
@@ -143,7 +104,6 @@ export function validateDispatchParams(
 		worktree?: unknown;
 		priority?: unknown;
 		delay?: unknown;
-		fireAndForget?: unknown;
 		// Accepted-but-ignored extras the guard must let through.
 		[key: string]: unknown;
 	},
@@ -154,7 +114,6 @@ export function validateDispatchParams(
 		const dropped = rejectedForegroundOptions(params);
 		if (dropped.length > 0) rejections.push({ kind: "foreground-only", options: dropped });
 	}
-	if (rejectedStandaloneSilent(params)) rejections.push({ kind: "standalone-silent" });
 	return rejections;
 }
 
@@ -180,18 +139,15 @@ export function formatDispatchRejection(
 				parts.push(`${r.options.join(", ")} only take effect on background dispatches — this call runs foreground. Drop ${optText} or dispatch in background.`);
 			}
 		}
-		if (r.kind === "standalone-silent") {
-			parts.push(`onCompletion=silent with no after: deps NEVER wakes you — refused. Add after:"pueue:<n>" for a chain middle, re-dispatch with onCompletion=follow-up to be woken, or confirm deliberate fire-and-forget with fireAndForget:true.`);
-		}
 	}
 	return parts.join(" ");
 }
 
-/** Fire-and-forget receipt NOTE (№5): unconfirmed silent never queues
- * (loud refusal above), so this renders only for chain middles or
- * fireAndForget-confirmed standalone — both deliberate. One composer
- * beside formatDispatchRejection; both dispatch paths call it verbatim
- * instead of branching on plan.standaloneSilent with per-tool sentences. */
+/** Chain-middle receipt NOTE (№5): standalone silent never queues
+ * (plan refusal above), so this renders only for chain middles — the
+ * sole deliberate silent shape. One composer beside
+ * formatDispatchRejection; both dispatch paths call it verbatim instead
+ * of branching on plan.standaloneSilent with per-tool sentences. */
 export function composeSilentNote(input: {
 	standaloneSilent: boolean;
 	tool: "bg_task" | "subagent";
@@ -199,7 +155,7 @@ export function composeSilentNote(input: {
 }): string {
 	if (!input.standaloneSilent) return "";
 	const noun = input.tool === "subagent" ? "agent" : "task";
-	return ` NOTE: onCompletion=silent — this ${noun} will NEVER wake you (deliberate fire-and-forget). Poll it manually (bg_task action=status id=${input.taskId}).`;
+	return ` NOTE: onCompletion=silent chain middle — this ${noun} will NEVER wake you. Poll it manually only if you need its output before the tail (bg_task action=status id=${input.taskId}).`;
 }
 
 /** Dispatch-guard decision (№2): one owner for the validate → format →
@@ -214,7 +170,6 @@ export function guardDispatch(input: {
 		worktree?: unknown;
 		priority?: unknown;
 		delay?: unknown;
-		fireAndForget?: unknown;
 		[key: string]: unknown;
 	};
 	mode: "foreground" | "background";
@@ -276,6 +231,7 @@ export type DispatchPlan = {
 	label: string;
 	delayExpr: string | undefined;
 	worktreeError: string | undefined;
+	silentError: string | undefined;
 	worktreeDir: string | undefined;
 	addArgs: string[];
 };
@@ -481,6 +437,14 @@ export function planDispatch(
 	// polling, and the LLM tends to reach for it. Flag it here (single
 	// seam, both tools) so the receipt can carry the cost visibly.
 	const standaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
+	// Chain-only silent (strict): standalone `silent` (no after: deps) is a
+	// plan error, not a guard opt-out — planDispatch is the single seam
+	// every caller crosses (dispatchTask refuses on plan error below), so
+	// no execute layer, direct caller, or raw label can bypass it. There is
+	// no confirmation param: the only question is afterList.length.
+	const silentPlanError = standaloneSilent
+		? `onCompletion "silent" requires after: deps (chain middle) — standalone silent never wakes and is refused. Re-dispatch with onCompletion:"follow-up" to be woken.`
+		: undefined;
 	// №4: label assembly crosses the codec seam once — planDispatch builds
 	// the record, encode owns sanitize/caps/delimiters. No hand-rolled
 	// note:/chain: strings beside the codec (grammar leaked across the
@@ -538,7 +502,7 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(label ? ["--label", label] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label: fullLabel, delayExpr, worktreeError, worktreeDir, addArgs };
+	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
 }
 
 /** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for
@@ -627,6 +591,12 @@ export async function dispatchTask(
 	// the task is never queued and no partial state is adopted.
 	if (plan.worktreeError !== undefined) {
 		return { ok: false, duplicateReason: `bg_task refused: ${plan.worktreeError}` };
+	}
+	// Chain-only silent enforcement: the plan error refuses standalone
+	// silent for EVERY caller (execute layers, direct dispatchTask users,
+	// tests) — no confirmation param exists to bypass it.
+	if (plan.silentError !== undefined) {
+		return { ok: false, duplicateReason: `bg_task refused: ${plan.silentError}` };
 	}
 	// U4b (ephemeral creation, stashed-shape): pueue pins
 	// --working-directory at spawn, so the task MUST be Stashed while

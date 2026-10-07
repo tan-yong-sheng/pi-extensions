@@ -254,17 +254,17 @@ export function resolveExecutionMode(
  * explicit background flag wins) and #5 (agent:// is a registry-free
  * addressing alias, never a join token) behavior.
  *
- * Ticket #7 adds the standalone-silent rule: standalone `silent` (no
- * `after:` deps) requires confirmation via `fireAndForget: true` — the
- * deliberate fire-and-forget path — and is otherwise refused loudly.
+ * Ticket #7 adds the chain-only silent rule: standalone `silent` (no
+ * `after:` deps) is refused at plan time — silent is for chain middles
+ * only, no confirmation param exists to bypass it.
  */
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
 	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
-	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion silent, fireAndForget:true in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent links need fireAndForget:true (standalone silent without it is refused); blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn. A silent researcher without a gated summarizer needs manual polling — prefer follow-up or gate a summarizer.",
+	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion silent in one block (chain middles — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent links must carry after: deps (standalone silent is refused at plan time); blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn. A silent researcher without a gated summarizer needs manual polling — prefer follow-up or gate a summarizer.",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
 	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, delay:, and completionInstruction: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
-	"Standalone-silent limit: onCompletion silent with no after: deps requires confirmation via fireAndForget:true (deliberate fire-and-forget — the task NEVER wakes you, poll it manually); without it the dispatch is refused loudly. Add after: for chain middles, or re-dispatch with onCompletion=follow-up to be woken.",
+	"Chain-only silent: onCompletion silent with no after: deps is refused at plan time — silent is for chain middles only. Re-dispatch with onCompletion:follow-up to be woken.",
 ].join(" ");
 
 /**
@@ -275,7 +275,7 @@ export const DISPATCH_GUIDANCE = [
  * here, pinned verbatim in docs-rendering.test.ts like DISPATCH_GUIDANCE.
  */
 export const CHAIN_GUIDELINE =
-	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent links (standalone links need fireAndForget:true) + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
+	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent chain-middle links + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
 
 /**
  * Effective execution mode for the call card (display-only): a thin
@@ -769,7 +769,7 @@ export const SubagentParams = Type.Object({
 	thinkingLevel: Type.Optional(ThinkingLevelSchema as any),
 	onCompletion: Type.Optional(
 		Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, {
-			description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, or fireAndForget-confirmed standalone dev-servers/janitors/prefetch) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. A standalone silent task NEVER wakes — you must poll it manually. When in doubt, omit it.",
+			description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after: only — standalone silent is refused); follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. When in doubt, omit it.",
 		}),
 	),
 	completionInstruction: Type.Optional(
@@ -781,9 +781,7 @@ export const SubagentParams = Type.Object({
 	priority: Type.Optional(
 		Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." }),
 	),
-	fireAndForget: Type.Optional(
-		Type.Boolean({ description: "Explicit confirmation for standalone onCompletion=silent (no after: deps): the task NEVER wakes you — poll it manually via bg_task status/log. Confirms deliberate fire-and-forget; without it a standalone silent dispatch is refused loudly. Chain middles (after: present) need no confirmation." }),
-	),
+
 	delay: Type.Optional(
 		Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\"). Task sits Stashed until the delay elapses, then runs." }),
 	),
@@ -951,10 +949,10 @@ export function registerSubagent(pi: any) {
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
-			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence; for standalone long-runners you never want woken for (dev-server, janitors, prefetch), also pass fireAndForget:true (standalone silent without it is refused); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
+			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence (standalone silent is refused — long-runners that must not wake use follow-up and ignore the turn); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
 			"Completion instruction: set completionInstruction only when the completion notification needs extra direction (e.g. 'if failed, stop research' or 'if failed, trigger agent X with ...'); the notification already carries status/result/exit-code — branch inside it.",
 			"Failure convention (docs only; pueue stays fail-fast): agents stop on failure via bare after: (daemon FailedDependency fails the gated links) — diagnose from the tail notification, then re-dispatch with pasted logs. Commands continue past failure INSIDE one task via shell (`cmd1; cmd2`, `cmd1 || true; cmd2`). Retry a flaky link with `pueue restart --in-place`.",
-			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N worker subagents in one block with background:true, onCompletion silent, fireAndForget:true, then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
+			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N worker subagents in one block with background:true, onCompletion silent (chain middles — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
 		],
 		parameters: SubagentParams,
 		async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: OnUpdateCallback | undefined, ctx: any) {
@@ -1124,10 +1122,10 @@ export function registerSubagent(pi: any) {
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 						model: overrideModel ?? dispatchDefaults.model,
 					};
-					// Fire-and-forget note (same rule as bg_task start):
-					// unconfirmed silent never queues (loud refusal above),
-					// so this renders only for chain middles or
-					// fireAndForget-confirmed standalone — both deliberate.
+					// Chain-middle note (same rule as bg_task start):
+					// standalone silent never queues (plan refusal above),
+					// so this renders only for chain middles — the sole
+					// deliberate silent shape.
 					const silentNote = composeSilentNote({ standaloneSilent: bg.standaloneSilent, tool: "subagent", taskId: bg.taskId });
 					return {
 						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
