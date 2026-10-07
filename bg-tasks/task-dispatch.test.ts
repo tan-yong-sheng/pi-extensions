@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, rejectedForegroundOptions, rejectedStandaloneSilent, validateDispatchParams, formatDispatchRejection, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedForegroundOptions, rejectedStandaloneSilent, validateDispatchParams, formatDispatchRejection, composeSilentNote, guardDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
@@ -230,6 +230,34 @@ describe("planDispatch", () => {
 			expect(fg).toContain("blocking agent");
 			const fb = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent", "no pueue");
 			expect(fb).toContain("fell back to foreground (no pueue)");
+		});
+
+		test("composeSilentNote renders per tool, empty when not silent", () => {
+			// №5: one composer beside formatDispatchRejection; both
+			// dispatch paths call it verbatim instead of branching with
+			// per-tool sentences.
+			const bg = composeSilentNote({ standaloneSilent: true, tool: "bg_task", taskId: "pueue:1" });
+			const sub = composeSilentNote({ standaloneSilent: true, tool: "subagent", taskId: "pueue:2" });
+			expect(bg).toContain("this task will NEVER wake you");
+			expect(bg).toContain("pueue:1");
+			expect(sub).toContain("this agent will NEVER wake you");
+			expect(sub).toContain("pueue:2");
+			expect(composeSilentNote({ standaloneSilent: false, tool: "bg_task", taskId: "pueue:1" })).toBe("");
+		});
+
+		test("guardDispatch owns the whole triple (mode x wake x after x flag)", () => {
+			// №2: one owner for validate → format → refuse; callers pass
+			// raw params + resolved mode, tone lives inside.
+			expect(guardDispatch({ params: {}, mode: "background", tone: "bg_task" })).toBeUndefined();
+			expect(guardDispatch({ params: { onCompletion: "silent" }, mode: "background", tone: "bg_task" }))
+				.toContain("NEVER wakes you — refused");
+			expect(guardDispatch({ params: { onCompletion: "silent", after: "pueue:1" }, mode: "background", tone: "bg_task" }))
+				.toBeUndefined();
+			expect(guardDispatch({ params: { after: "pueue:1" }, mode: "foreground", tone: "subagent" }))
+				.toContain("background dispatches");
+			expect(guardDispatch({
+				params: { after: "pueue:1" }, mode: "foreground", tone: "subagent", fallbackReason: "no pueue",
+			})).toContain("fell back to foreground (no pueue)");
 		});
 	});
 

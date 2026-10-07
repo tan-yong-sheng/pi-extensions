@@ -38,7 +38,7 @@ import { getPueueBin, runPueue } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 
 import { parseCompletionMode, type DispatchWake } from "./task-label.ts";
-import { dispatchTask, planDispatch, validateDispatchParams, formatDispatchRejection, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "./task-dispatch.ts";
 
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
@@ -261,7 +261,7 @@ export function resolveExecutionMode(
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
 	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
-	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion silent, fireAndForget:true in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent links need fireAndForget:true (standalone silent without it is refused); blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn.",
+	"Fan-in aggregate recipe: dispatch N parallel links with background:true, onCompletion silent, fireAndForget:true in one block, then one follow-up summarizer with after:\"pueue:<all ids>\" reading their logs (e.g. N worker subagents plus one summarizer). Silent links need fireAndForget:true (standalone silent without it is refused); blocking agents need background:true (foreground takes no queue opts). Reunion rule: need all results this turn (seconds-scale) → bg_task action=wait blocks once and returns every tail; long work (minutes-scale) → the after:-gated summarizer wakes you, never wait with a timeout that holds the turn. A silent researcher without a gated summarizer needs manual polling — prefer follow-up or gate a summarizer.",
 	"Scoping delegated work (solutionSpace): describe how open-ended the problem is — whether the fix or design is given, or which causes or designs remain open. Volume of work does not widen it.",
 	"Foreground limit: after:, onCompletion other than the follow-up default, worktree:, priority:, delay:, and completionInstruction: are background-only — an effective-foreground dispatch carrying any of them is rejected loudly instead of silently dropping them.",
 	"Standalone-silent limit: onCompletion silent with no after: deps requires confirmation via fireAndForget:true (deliberate fire-and-forget — the task NEVER wakes you, poll it manually); without it the dispatch is refused loudly. Add after: for chain middles, or re-dispatch with onCompletion=follow-up to be woken.",
@@ -1084,15 +1084,15 @@ export function registerSubagent(pi: any) {
 			// validator narrows `unknown` fields itself, so no call-site
 			// projection to drift (re-rate catch: guardParams deleted).
 			if (!wantsBackground) {
-				const rejections = validateDispatchParams(params, "foreground");
-				if (rejections.length > 0) {
-					return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent") }], details: makeDetails([]), isError: true };
+				const refusal = guardDispatch({ params, mode: "foreground", tone: "subagent" });
+				if (refusal !== undefined) {
+					return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
 				}
 			}
 			if (wantsBackground) {
-				const rejections = validateDispatchParams(params, "background");
-				if (rejections.length > 0) {
-					return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent") }], details: makeDetails([]), isError: true };
+				const refusal = guardDispatch({ params, mode: "background", tone: "subagent" });
+				if (refusal !== undefined) {
+					return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
 				}
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,
@@ -1108,9 +1108,9 @@ export function registerSubagent(pi: any) {
 				// validator re-runs in foreground mode — a queue-configured
 				// dispatch must never silently convert into an inline run.
 				if (!bg.background) {
-					const rejections = validateDispatchParams(params, "foreground");
-					if (rejections.length > 0) {
-						return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent", bg.fallbackReason) }], details: makeDetails([]), isError: true };
+					const refusal = guardDispatch({ params, mode: "foreground", tone: "subagent", fallbackReason: bg.fallbackReason });
+					if (refusal !== undefined) {
+						return { content: [{ type: "text", text: refusal }], details: makeDetails([]), isError: true };
 					}
 				}
 				if (bg.background) {
@@ -1128,9 +1128,7 @@ export function registerSubagent(pi: any) {
 					// unconfirmed silent never queues (loud refusal above),
 					// so this renders only for chain middles or
 					// fireAndForget-confirmed standalone — both deliberate.
-					const silentNote = bg.standaloneSilent
-						? ` NOTE: onCompletion=silent — this agent will NEVER wake you (deliberate fire-and-forget). Poll it manually (bg_task action=status id=${bg.taskId}).`
-						: "";
+					const silentNote = composeSilentNote({ standaloneSilent: bg.standaloneSilent, tool: "subagent", taskId: bg.taskId });
 					return {
 						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
 						details: makeDetails([bgResult]) as any,

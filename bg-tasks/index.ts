@@ -85,7 +85,7 @@ import {
 	type DispatchWake,
 } from "./task-label.ts";
 import { resolveAgentRef } from "./agent-ref.ts";
-import { dispatchTask, validateDispatchParams, formatDispatchRejection } from "./task-dispatch.ts";
+import { dispatchTask, guardDispatch, composeSilentNote } from "./task-dispatch.ts";
 import {
 	rescueWorktreeIfOwned,
 	recreateWorktreeForRestart,
@@ -1146,9 +1146,9 @@ async function handleAction({
 		// unconfirmed standalone `silent` fails with an actionable error
 		// instead of queuing with a receipt NOTE nobody reads. Chain
 		// middles (after-gated) stay exempt.
-		const startRejections = validateDispatchParams({ onCompletion, after: afterIds, fireAndForget }, "background");
-		if (startRejections.length > 0) {
-			return errorResult(formatDispatchRejection(startRejections, "bg_task"));
+		const startRefusal = guardDispatch({ params: { onCompletion, after: afterIds, fireAndForget }, mode: "background", tone: "bg_task" });
+		if (startRefusal !== undefined) {
+			return errorResult(startRefusal);
 		}
 		// Shared dispatch (C3): label grammar, duplicate close, pueue add,
 		// and the delivery post-add sequence live in task-dispatch.ts;
@@ -1229,9 +1229,7 @@ async function handleAction({
 		// unconfirmed silent never queues (loud refusal above), so this
 		// renders only for chain middles or fireAndForget-confirmed
 		// standalone — both deliberate.
-		const silentNote = plan.standaloneSilent
-			? ` NOTE: onCompletion=silent — this task will NEVER wake you (deliberate fire-and-forget). Poll it manually (bg_task action=status id=${displayId(numericId)}).`
-			: "";
+		const silentNote = composeSilentNote({ standaloneSilent: plan.standaloneSilent, tool: "bg_task", taskId: displayId(numericId) });
 		return resultText(
 			`Started background task ${displayId(numericId)} [${normalized.state}] with onCompletion=${effectiveOnCompletion}${delayExpr !== undefined ? ` delayed until "${delayExpr}"` : ""} (group: ${groupName}).${capacityLine}${stallLine}${silentNote}\ncommand: ${cmd}\nUse bg_task action=status id=${displayId(numericId)} to check on it.`,
 			{ task: normalized },

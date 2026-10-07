@@ -16,7 +16,7 @@
 // no daemon, no extension host required.
 
 import {
-	sessionLabel,
+	encode,
 	parseAfterIds,
 	parseChainParam,
 	parsePriority,
@@ -185,6 +185,45 @@ export function formatDispatchRejection(
 		}
 	}
 	return parts.join(" ");
+}
+
+/** Fire-and-forget receipt NOTE (№5): unconfirmed silent never queues
+ * (loud refusal above), so this renders only for chain middles or
+ * fireAndForget-confirmed standalone — both deliberate. One composer
+ * beside formatDispatchRejection; both dispatch paths call it verbatim
+ * instead of branching on plan.standaloneSilent with per-tool sentences. */
+export function composeSilentNote(input: {
+	standaloneSilent: boolean;
+	tool: "bg_task" | "subagent";
+	taskId: string;
+}): string {
+	if (!input.standaloneSilent) return "";
+	const noun = input.tool === "subagent" ? "agent" : "task";
+	return ` NOTE: onCompletion=silent — this ${noun} will NEVER wake you (deliberate fire-and-forget). Poll it manually (bg_task action=status id=${input.taskId}).`;
+}
+
+/** Dispatch-guard decision (№2): one owner for the validate → format →
+ * refuse triple copy-pasted across 4 call sites. Accepts the raw params
+ * plus the resolved mode and tone; returns the refusal text, or undefined
+ * when dispatch may proceed. The tone/mode table lives inside — callers
+ * learn one function instead of re-deciding projection per site. */
+export function guardDispatch(input: {
+	params: {
+		after?: unknown;
+		onCompletion?: unknown;
+		worktree?: unknown;
+		priority?: unknown;
+		delay?: unknown;
+		fireAndForget?: unknown;
+		[key: string]: unknown;
+	};
+	mode: "foreground" | "background";
+	tone: "subagent" | "bg_task";
+	fallbackReason?: string;
+}): string | undefined {
+	const rejections = validateDispatchParams(input.params, input.mode);
+	if (rejections.length === 0) return undefined;
+	return formatDispatchRejection(rejections, input.tone, input.fallbackReason);
 }
 
 /** Resolved dispatch plan: everything the runners need, computed pure. */
@@ -425,7 +464,6 @@ export function planDispatch(
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null = defaultWorktreeProbe,
 	runnersForCreate?: Pick<DispatchRunners, "claimEphemeral" | "createEphemeral" | "removeEphemeral" | "settleEphemeral">,
 ): DispatchPlan {
-	const instructionForLabel = (input.completionInstruction || "").slice(0, 300).replace(/;/g, ",");
 	const afterList = parseAfterIds(input.after);
 	// chains++ (Step 1): no mint/join. `chain` still parses (migration
 	// error for stale callers); `tail` is accepted-and-ignored so old
@@ -443,12 +481,18 @@ export function planDispatch(
 	// polling, and the LLM tends to reach for it. Flag it here (single
 	// seam, both tools) so the receipt can carry the cost visibly.
 	const standaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
-	const baseLabel = sessionLabel(input.sessionId, effectiveOnCompletion);
-	const labelParts = [baseLabel ?? `pi-session:${input.sessionId};completion:${effectiveOnCompletion}`];
-	if (instructionForLabel) labelParts.push(`note:${instructionForLabel}`);
-	if (afterList.length > 0) labelParts.push(`chain:${afterList.join(",")}`);
-	for (const part of input.extra ?? []) if (part) labelParts.push(part);
-	const label = labelParts.join(";");
+	// №4: label assembly crosses the codec seam once — planDispatch builds
+	// the record, encode owns sanitize/caps/delimiters. No hand-rolled
+	// note:/chain: strings beside sessionLabel (grammar leaked across the
+	// seam, readers held both files). `extra` stays a caller escape hatch
+	// for path-specific segments the codec has no typed field for.
+	const label = encode({
+		sessionId: input.sessionId,
+		completion: effectiveOnCompletion,
+		completionInstruction: input.completionInstruction,
+		chainAfter: afterList.length > 0 ? afterList : undefined,
+	}) ?? `pi-session:${input.sessionId};completion:${effectiveOnCompletion}`;
+	const fullLabel = [label, ...(input.extra ?? []).filter((part) => part)].join(";");
 	const delayExpr = parseDelay(input.delay);
 	const wt = resolveWorktreeSelector(input.worktree, args.workingDirectory, probe);
 	const kind = worktreeKindFor(input.worktree);
@@ -494,7 +538,7 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(label ? ["--label", label] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label, delayExpr, worktreeError, worktreeDir, addArgs };
+	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, standaloneSilent, label: fullLabel, delayExpr, worktreeError, worktreeDir, addArgs };
 }
 
 /** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for
