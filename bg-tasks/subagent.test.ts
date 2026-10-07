@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, rejectedForegroundOptions, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
+import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
+import { rejectedForegroundOptions } from "./task-dispatch.ts";
 
 // SCOPE — read this before trusting a coverage number.
 //
@@ -80,6 +81,18 @@ describe("resolveExecutionMode", () => {
 		expect(resolveExecutionMode({ blocking: true }, undefined)).toBe("foreground");
 		expect(resolveExecutionMode({ blocking: false }, undefined)).toBe("background");
 		expect(resolveExecutionMode({}, undefined)).toBe("background");
+	});
+
+	test("matching inline blocking is authoritative when defined (C2 Q1a)", () => {
+		// The precedence chain lives exactly once, here: explicit flag,
+		// then inline match, then the agent's own flag. The call card
+		// (resolveCallMode) gathers these inputs; it never re-derives.
+		expect(resolveExecutionMode({ blocking: true }, undefined, false)).toBe("background");
+		expect(resolveExecutionMode({ blocking: false }, undefined, true)).toBe("foreground");
+		expect(resolveExecutionMode({ blocking: true }, undefined, undefined)).toBe("foreground");
+		// Explicit flag still beats an inline match in both directions.
+		expect(resolveExecutionMode({ blocking: false }, true, true)).toBe("background");
+		expect(resolveExecutionMode({ blocking: true }, false, false)).toBe("foreground");
 	});
 
 	test("omitted background survives the host arg pipeline (no schema default fill)", async () => {
@@ -227,10 +240,12 @@ describe("DISPATCH_GUIDANCE (ticket #6 docs block)", () => {
 	});
 });
 
-describe("rejectedForegroundOptions (foreground guard)", () => {
+describe("rejectedForegroundOptions (foreground guard, lives in task-dispatch.ts)", () => {
 	// Pure seam for the loud foreground guard: ordering/wake params that
 	// only the background path honors must error loudly on an
 	// effective-foreground dispatch instead of being silently dropped.
+	// Moved to task-dispatch.ts (C1 Q1a) — imported here, tested through
+	// the same seam; validateDispatchParams below composes it.
 	test("after, worktree, priority, and delay are rejected", () => {
 		expect(rejectedForegroundOptions({ after: "pueue:1" })).toContain("after");
 		expect(rejectedForegroundOptions({ worktree: "/tmp/x" })).toContain("worktree");

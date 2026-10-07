@@ -4,11 +4,12 @@
  * Zero-config built-ins (scout, explore=alias, planner, reviewer, worker, general-purpose=alias)
  * with model:undefined=inherit. Filesystem agents override builtins.
  * Single-mode only (parallel/chain removed - modern LLMs do parallel tool calls natively).
- * Blocking agents (scout, explore, planner) run foreground inline by default;
+ * Blocking agents (scout, explore, planner) run foreground inline;
  * all others run background via Pueue sharing bg-tasks sessionGroups
  * (pi-bg-tasks-s-<hash16>), so tasks survive /reload but stop on /new+shutdown,
- * and appear together with shell tasks in /tasks. An explicit per-call
- * `background` flag always wins over the agent default. Foreground is also
+ * and appear together with shell tasks in /tasks. Execution mode is decided
+ * by resolveExecutionMode — see that function, not this comment, for the
+ * precedence rule. Foreground is also
  * the fallback if Pueue is missing (warns with https://github.com/Nukesor/pueue URL).
  * Uses JSON mode to capture structured output from subagents.
  */
@@ -37,7 +38,7 @@ import { getPueueBin, runPueue } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 
 import { parseCompletionMode, type DispatchWake } from "./task-label.ts";
-import { dispatchTask, planDispatch, rejectedStandaloneSilent, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, validateDispatchParams, formatDispatchRejection, type DispatchRunners } from "./task-dispatch.ts";
 
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
 import { statusSnapshot } from "./pueue-process.ts";
@@ -225,42 +226,23 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 export const COLLAPSED_ITEM_COUNT = 10;
 
 /**
- * Pure execution-mode decision at the dispatch branch: an explicit
- * per-call `background` flag always wins; otherwise a `blocking` agent
- * runs on the foreground path and all others on the background path.
- * Both run paths are reused as-is — this only picks between them.
+ * Pure execution-mode decision at the dispatch branch — the single
+ * owner of the precedence rule (C2): an explicit per-call `background`
+ * flag always wins; otherwise a matching ephemeral inline definition's
+ * `blocking` flag decides (C2 Q1a: `inlineBlocking` is authoritative
+ * when defined, so the call card and dispatch cannot reorder
+ * independently); otherwise the agent's own `blocking` flag decides
+ * (blocking → foreground, else background). Both run paths are reused
+ * as-is — this only picks between them.
  */
-export function resolveExecutionMode(agent: Pick<AgentConfig, "blocking">, background: boolean | undefined): "foreground" | "background" {
+export function resolveExecutionMode(
+	agent: Pick<AgentConfig, "blocking">,
+	background: boolean | undefined,
+	inlineBlocking?: boolean,
+): "foreground" | "background" {
 	if (background !== undefined) return background ? "background" : "foreground";
+	if (inlineBlocking !== undefined) return inlineBlocking ? "foreground" : "background";
 	return agent.blocking ? "foreground" : "background";
-}
-
-/**
- * Loud guard for effective-foreground dispatches: ordering/wake params
- * (`after`, non-default `onCompletion`, `worktree`, `priority`,
- * `delay`) are honored only by the background path — the foreground
- * `runSingleAgent` spawn takes no queue options. Anything listed here
- * accompanying an effective-foreground dispatch is rejected loudly
- * (isError) rather than silently dropped. Pure: takes the already-parsed
- * params slice, returns the offending names (empty = no guard trip).
- */
-export function rejectedForegroundOptions(params: {
-	after?: unknown;
-	onCompletion?: unknown;
-	worktree?: unknown;
-	priority?: unknown;
-	delay?: unknown;
-	// Accepted-but-ignored extras the guard must let through: callers pass
-	// the whole params slice, so the seam tolerates non-queue keys.
-	[key: string]: unknown;
-}): string[] {
-	const rejected: string[] = [];
-	if (typeof params.after === "string" && params.after) rejected.push("after");
-	if (typeof params.onCompletion === "string" && params.onCompletion !== "follow-up") rejected.push("onCompletion");
-	if (typeof params.worktree === "string" && params.worktree) rejected.push("worktree");
-	if (typeof params.priority === "number") rejected.push("priority");
-	if (typeof params.delay === "string" && params.delay) rejected.push("delay");
-	return rejected;
 }
 
 /**
@@ -286,17 +268,13 @@ export const DISPATCH_GUIDANCE = [
 ].join(" ");
 
 /**
- * Effective execution mode for the call card (display-only): the same rule
- * execute() applies via resolveExecutionMode \u2014 an explicit per-call
- * `background` flag wins; otherwise the agent's `blocking` flag decides
- * (blocking \u2192 inline, else background). The lookup mirrors execute():
- * an ephemeral inline definition wins on name match, otherwise the
- * discovered agent config; unknown names resolve background, matching
- * the dispatch path's default. Filesystem misses fall back the same way.
- * A matching inline definition is authoritative even when its `blocking`
- * is omitted (execute() runs the inline config, whose missing flag means
- * background) — falling through to discovery would render [inline] for a
- * run that goes background.
+ * Effective execution mode for the call card (display-only): a thin
+ * adapter over resolveExecutionMode (C2) — the precedence chain lives
+ * exactly once, in that function. The card gathers the inputs the rule
+ * needs (explicit flag from args, inline match from args, builtin flag
+ * via discovery) and maps the result to display vocabulary at the edge
+ * (C2 Q2a: foreground → [inline], background → [background]). Unknown
+ * names and filesystem misses resolve background, matching dispatch.
  */
 export function resolveCallMode(
 	agentName: string,
@@ -305,19 +283,25 @@ export function resolveCallMode(
 	cwd: string | undefined,
 ): "inline" | "background" {
 	const background = typeof args.background === "boolean" ? args.background : undefined;
-	if (background !== undefined) return background ? "background" : "inline";
 	const inline = args.agentInline;
-	if (inline && typeof inline === "object" && inline.name === agentName) {
-		return inline.blocking === true ? "inline" : "background";
+	// A name-matching inline definition is authoritative (false, not
+	// undefined, when its `blocking` isn't true): execute() runs the
+	// inline config itself, whose missing flag means background — so the
+	// card must not defer to the filesystem builtin of the same name.
+	const inlineBlocking = inline && typeof inline === "object" && inline.name === agentName
+		? inline.blocking === true
+		: undefined;
+	if (!agentName || agentName === "...") {
+		// Placeholder card: no lookup — matches the dispatch default.
+		return background !== undefined ? (background ? "background" : "inline") : "background";
 	}
-	if (!agentName || agentName === "...") return "background";
 	let blocking: boolean | undefined;
 	try {
 		blocking = discoverAgents(cwd ?? process.cwd(), scope).agents.find((a) => a.name === agentName)?.blocking;
 	} catch {
 		blocking = undefined;
 	}
-	return blocking ? "inline" : "background";
+	return resolveExecutionMode({ blocking }, background, inlineBlocking) === "foreground" ? "inline" : "background";
 }
 
 export function formatTokens(count: number): string {
@@ -767,7 +751,7 @@ export const SubagentParams = Type.Object({
 	background: Type.Optional(
 		Type.Boolean({
 			description:
-				"Run in background via Pueue (https://github.com/Nukesor/pueue). Default follows the agent: blocking agents (scout/explore/planner) run foreground inline; others run background so tasks survive /reload but stop on /new+shutdown and appear in /tasks. An explicit per-call background flag always wins. Falls back to foreground with a warning if Pueue is missing.",
+				"Run in background via Pueue (https://github.com/Nukesor/pueue). Blocking agents (scout/explore/planner) run foreground inline, others background — see resolveExecutionMode. Falls back to foreground with a warning if Pueue is missing.",
 		}),
 	),
 	model: Type.Optional(Type.String({ description: "Model override like provider/model; inherits parent if omitted" })),
@@ -941,7 +925,7 @@ export function registerSubagent(pi: any) {
 		name: "subagent",
 		label: "Subagent",
 		description: [
-			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline by default; other agents run in background. An explicit per-call background flag always wins. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
+			"Delegate to a specialized subagent with isolated context via Pueue. Blocking agents (scout/explore/planner) run inline, others background — see resolveExecutionMode. Use this tool, not bash with pi -p, for delegated work. Model/thinkingLevel override when instructed: set model and thinkingLevel when user says \"use <provider>/<model> as <agent> with <thinking>\".",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}). Inherit mode: model/thinking omit inherits parent session model and thinking.`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 			`Background runs via Pueue (https://github.com/Nukesor/pueue) sharing bg-tasks group so tasks survive /reload but stop on /new+shutdown and appear in /tasks; falls back to foreground with a warning if Pueue is missing. Use native parallel tool calls for concurrency — chain/parallel modes removed.`,
@@ -952,7 +936,7 @@ export function registerSubagent(pi: any) {
 		promptGuidelines: [
 			"Use subagent tool, not bash pi -p, for delegated work - it shares bg-tasks sessionGroups so tasks survive /reload but stop on /new+shutdown and appear in /tasks",
 			"Single-mode only; use native parallel subagent calls for concurrency (chain/parallel modes removed)",
-			"Execution mode: blocking agents (scout/explore/planner) run foreground inline by default; other agents run background:true via Pueue. An explicit per-call background flag always wins over the agent default; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
+			"Execution mode: blocking agents (scout/explore/planner) run foreground inline, others background:true via Pueue — see resolveExecutionMode; fallback warns Install Pueue from https://github.com/Nukesor/pueue if missing",
 			"Model inheritance: omit model/thinkingLevel to inherit parent session model and thinking (default). When user instructs \"use <provider>/<model> as <agent> with <level>\", set model and thinkingLevel params — do not embed the model name in task text. Example: \"use provider/model as reviewer with max\" → {agent:\"reviewer\", model:\"provider/model\", thinkingLevel:\"max\", task:\"...\"}",
 			"When user names a provider/model, route immediately to model param; do not run with inherited model first",
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
@@ -1077,35 +1061,34 @@ export function registerSubagent(pi: any) {
 			}
 			const effectiveDispatchDefaults: DispatchDefaults = overrideModel ? { ...dispatchDefaults, model: overrideModel } : dispatchDefaults;
 			if (overrideThinkingLevel) effectiveDispatchDefaults.thinkingLevel = overrideThinkingLevel;
-			// Execution mode: explicit per-call `background` wins; otherwise
-			// the agent's `blocking` flag decides. Both run paths reused as-is.
+			// Execution mode is decided by resolveExecutionMode (C2): an
+			// explicit per-call `background` flag wins, else the agent's
+			// `blocking` flag. Both run paths reused as-is.
 			const agent = agents.find((a) => a.name === params.agent);
 			const backgroundParam = typeof params.background === "boolean" ? params.background : undefined;
 			const wantsBackground = resolveExecutionMode({ blocking: agent?.blocking }, backgroundParam) === "background";
+			// Unified validation (C1): one interface for every rejection —
+			// foreground-only options on a foreground run, unconfirmed
+			// standalone silent on any run — instead of per-site slices.
+			const guardParams = {
+				after: typeof params.after === "string" ? params.after : undefined,
+				onCompletion: typeof params.onCompletion === "string" ? params.onCompletion : undefined,
+				worktree: typeof params.worktree === "string" ? params.worktree : undefined,
+				priority: typeof params.priority === "number" ? params.priority : undefined,
+				delay: typeof params.delay === "string" ? params.delay : undefined,
+				fireAndForget: params.fireAndForget,
+			};
 			if (!wantsBackground) {
-				// Loud foreground guard: the foreground runSingleAgent path
-				// honors no queue options, so background-only params
-				// accompanying an effective-foreground dispatch error out
-				// instead of being silently dropped.
-				const rejected = rejectedForegroundOptions({
-					after: typeof params.after === "string" ? params.after : undefined,
-					onCompletion: typeof params.onCompletion === "string" ? params.onCompletion : undefined,
-					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
-					priority: typeof params.priority === "number" ? params.priority : undefined,
-					delay: typeof params.delay === "string" ? params.delay : undefined,
-				});
-				if (rejected.length > 0) {
-					return { content: [{ type: "text", text: `${rejected.join(", ")} only take effect on background dispatches — this call resolves foreground (blocking agent, no background:true). Re-dispatch with background:true or drop ${rejected.length > 1 ? "these options" : "this option"}.` }], details: makeDetails([]), isError: true };
+				const rejections = validateDispatchParams(guardParams, "foreground");
+				if (rejections.length > 0) {
+					return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent") }], details: makeDetails([]), isError: true };
 				}
 			}
 			if (wantsBackground) {
-				// Loud standalone-silent guard (ticket #7): standalone `silent`
-				// (no after deps, no fireAndForget confirmation) fails with an
-				// actionable error instead of queuing with a receipt NOTE
-				// nobody reads. Chain middles (after-gated) stay exempt.
-				if (rejectedStandaloneSilent({ onCompletion: params.onCompletion, after: params.after, fireAndForget: params.fireAndForget })) {
-					return { content: [{ type: "text", text: "onCompletion=silent with no after: deps NEVER wakes you — refused. Add after:\"pueue:<n>\" for a chain middle, re-dispatch with onCompletion=follow-up to be woken, or confirm deliberate fire-and-forget with fireAndForget:true." }], details: makeDetails([]), isError: true };
-			}
+				const rejections = validateDispatchParams(guardParams, "background");
+				if (rejections.length > 0) {
+					return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent") }], details: makeDetails([]), isError: true };
+				}
 				const bg = await runSingleAgentBackground(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, signal, ctx as any, overrideModel, overrideThinkingLevel, {
 					onCompletion: typeof params.onCompletion === "string" ? parseCompletionMode(params.onCompletion) : undefined,
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
@@ -1116,21 +1099,15 @@ export function registerSubagent(pi: any) {
 				});
 				// Background was wanted but the path fell back to foreground
 				// (no Pueue, enqueue failed): the foreground runSingleAgent
-				// spawn below honors no queue options, so the same loud
-				// foreground guard applies — a queue-configured dispatch must
-				// never silently convert into an inline run that drops them.
+				// spawn below honors no queue options, so the unified
+				// validator re-runs in foreground mode — a queue-configured
+				// dispatch must never silently convert into an inline run.
 				if (!bg.background) {
-				const dropped = rejectedForegroundOptions({
-					after: typeof params.after === "string" ? params.after : undefined,
-					onCompletion: typeof params.onCompletion === "string" ? params.onCompletion : undefined,
-					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
-					priority: typeof params.priority === "number" ? params.priority : undefined,
-					delay: typeof params.delay === "string" ? params.delay : undefined,
-				});
-				if (dropped.length > 0) {
-					return { content: [{ type: "text", text: `Background dispatch fell back to foreground (${bg.fallbackReason}) — but ${dropped.join(", ")} only take effect on background dispatches and would be silently dropped. Re-dispatch with background:true once Pueue is available, or drop ${dropped.length > 1 ? "these options" : "this option"}.` }], details: makeDetails([]), isError: true };
+					const rejections = validateDispatchParams(guardParams, "foreground");
+					if (rejections.length > 0) {
+						return { content: [{ type: "text", text: formatDispatchRejection(rejections, "subagent", bg.fallbackReason) }], details: makeDetails([]), isError: true };
+					}
 				}
-			}
 			if (bg.background) {
 					const bgResult: SingleResult = {
 						agent: params.agent,
@@ -1166,10 +1143,9 @@ export function registerSubagent(pi: any) {
 			const scope: AgentScope = args.agentScope ?? "user";
 			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
-			// Effective mode (display-only): explicit per-call `background`
-			// wins, else the agent's `blocking` flag (blocking → inline).
-			// Same rule execute() applies — the card shows the mode the
-			// call will actually run in before execution.
+			// Effective mode (display-only): resolveCallMode is a thin
+			// adapter over resolveExecutionMode — the card shows the mode
+			// the call will actually run in before execution.
 			const mode = resolveCallMode(agentName, args, scope, context?.cwd);
 			const bg = theme.fg("muted", mode === "inline" ? " [inline]" : " [background]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;

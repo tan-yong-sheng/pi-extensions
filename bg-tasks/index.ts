@@ -85,7 +85,7 @@ import {
 	type DispatchWake,
 } from "./task-label.ts";
 import { resolveAgentRef } from "./agent-ref.ts";
-import { dispatchTask, rejectedStandaloneSilent } from "./task-dispatch.ts";
+import { dispatchTask, validateDispatchParams, formatDispatchRejection } from "./task-dispatch.ts";
 import {
 	rescueWorktreeIfOwned,
 	recreateWorktreeForRestart,
@@ -1134,14 +1134,14 @@ async function handleAction({
 				`bg_task refused: command matches a best-effort destructive or orphan-escape pattern (e.g. rm -rf, sudo, setsid, tmux new-session, screen -d). Quoting tricks and shell obfuscation can evade this check, so it is not a sandbox. These create processes that pueue cannot stop or that may cause data loss. Use the bash tool interactively if this is intended. Command: ${cmd.slice(0, 120)}`,
 			);
 		}
-		// Loud standalone-silent guard (ticket #7): standalone `silent`
-		// (no after deps, no fireAndForget confirmation) fails with an
-		// actionable error instead of queuing with a receipt NOTE nobody
-		// reads. Chain middles (after-gated) stay exempt. Hard isError
-		// (resultText carries no error flag) — same loud-guard pattern as
-		// the foreground guard.
-		if (rejectedStandaloneSilent({ onCompletion, after: afterIds, fireAndForget })) {
-			return errorResult("onCompletion=silent with no after: deps NEVER wakes you \u2014 refused. Add after:\"pueue:<n>\" for a chain middle, re-dispatch with onCompletion=follow-up to be woken, or confirm deliberate fire-and-forget with fireAndForget:true.");
+		// Unified dispatch validation (C1): the standalone-silent guard
+		// (ticket #7) crosses the same interface as the subagent path —
+		// unconfirmed standalone `silent` fails with an actionable error
+		// instead of queuing with a receipt NOTE nobody reads. Chain
+		// middles (after-gated) stay exempt.
+		const startRejections = validateDispatchParams({ onCompletion, after: afterIds, fireAndForget }, "background");
+		if (startRejections.length > 0) {
+			return errorResult(formatDispatchRejection(startRejections, "bg_task"));
 		}
 		// Shared dispatch (C3): label grammar, duplicate close, pueue add,
 		// and the delivery post-add sequence live in task-dispatch.ts;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchTask, planDispatch, rejectedStandaloneSilent, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
+import { dispatchTask, planDispatch, rejectedStandaloneSilent, validateDispatchParams, formatDispatchRejection, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "./task-state.ts";
 
 const SID = "test-session";
@@ -113,13 +113,15 @@ describe("planDispatch", () => {
 	test("fireAndForget confirms standalone silent at plan time", () => {
 		// Ticket #7: explicit `fireAndForget: true` is the deliberate
 		// opt-out — the plan still flags standaloneSilent (receipt trace)
-		// but the guard (rejectedStandaloneSilent below) lets it pass.
+		// but the guard (validateDispatchParams) lets it pass. C1 Q3a:
+		// `fireAndForget` is no longer a DispatchLabelInput field — the
+		// plan never read it — so it is passed only to the guard.
 		const plan = planDispatch(
-			{ ...label, onCompletion: "silent", fireAndForget: true },
+			{ ...label, onCompletion: "silent" },
 			{ command: "echo hi", groupName: "g", workingDirectory: "/tmp" },
 		);
 		expect(plan.standaloneSilent).toBe(true);
-		expect(rejectedStandaloneSilent({ onCompletion: "silent", fireAndForget: true })).toBe(false);
+		expect(validateDispatchParams({ onCompletion: "silent", fireAndForget: true }, "background")).toEqual([]);
 	});
 
 	describe("rejectedStandaloneSilent (ticket #7 loud guard)", () => {
@@ -162,6 +164,49 @@ describe("planDispatch", () => {
 			expect(rejectedStandaloneSilent({ onCompletion: "follow-up" })).toBe(false);
 			expect(rejectedStandaloneSilent({ onCompletion: "follow-up", fireAndForget: true })).toBe(false);
 			expect(rejectedStandaloneSilent({})).toBe(false);
+		});
+	});
+
+	describe("validateDispatchParams + formatDispatchRejection (C1 unified validator)", () => {
+		// One interface for every rejection: both execute paths cross it
+		// instead of assembling guard slices per call site. The error
+		// text lives in exactly one builder (tone-parametrized).
+		test("foreground run with queue opts rejects foreground-only", () => {
+			const rs = validateDispatchParams({ after: "pueue:1", priority: 10 }, "foreground");
+			expect(rs).toEqual([{ kind: "foreground-only", options: ["after", "priority"] }]);
+		});
+
+		test("background run skips the foreground-options guard", () => {
+			expect(validateDispatchParams({ after: "pueue:1", priority: 10 }, "background")).toEqual([]);
+		});
+
+		test("unconfirmed standalone silent rejects in either mode", () => {
+			// Foreground mode stacks both rejections: `silent` is a
+			// non-default wake mode (foreground-only) AND unconfirmed
+			// standalone (never wakes) — the old code checked these in
+			// two separate places; the validator returns both at once.
+			expect(validateDispatchParams({ onCompletion: "silent" }, "foreground")).toEqual([
+				{ kind: "foreground-only", options: ["onCompletion"] },
+				{ kind: "standalone-silent" },
+			]);
+			expect(validateDispatchParams({ onCompletion: "silent" }, "background")).toEqual([{ kind: "standalone-silent" }]);
+		});
+
+		test("clean dispatches pass in both modes", () => {
+			expect(validateDispatchParams({ onCompletion: "follow-up" }, "foreground")).toEqual([]);
+			expect(validateDispatchParams({ onCompletion: "silent", after: "pueue:1" }, "background")).toEqual([]);
+			expect(validateDispatchParams({ onCompletion: "silent", fireAndForget: true }, "background")).toEqual([]);
+		});
+
+		test("formatter keeps one wording per tone", () => {
+			const text = formatDispatchRejection([{ kind: "standalone-silent" }], "subagent");
+			expect(text).toContain("NEVER wakes you");
+			expect(formatDispatchRejection([{ kind: "standalone-silent" }], "bg_task")).toBe(text);
+			const fg = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent");
+			expect(fg).toContain("after");
+			expect(fg).toContain("blocking agent");
+			const fb = formatDispatchRejection([{ kind: "foreground-only", options: ["after"] }], "subagent", "no pueue");
+			expect(fb).toContain("fell back to foreground (no pueue)");
 		});
 	});
 
