@@ -1769,11 +1769,23 @@ export default function (pi: ExtensionAPI) {
 			const completion = typeof args?.onCompletion === "string" ? ` onCompletion=${args.onCompletion}` : "";
 			const after = typeof args?.after === "string" && args.after ? ` after=${args.after.slice(0, 60)}` : "";
 			const instruction = typeof args?.completionInstruction === "string" && args.completionInstruction ? ` instruction=${args.completionInstruction.slice(0, 50)}` : "";
+			// #10 US1/US2: wait timeout is honored by execute() — show it when
+			// supplied so the card confirms the bound, omit when absent.
+			const timeout = typeof args?.timeout === "number" ? ` timeout=${args.timeout}` : "";
+			// #10 US3: status log depth is honored by execute() — show it when
+			// requested (integer tail or "all" deep read), omit when absent.
+			const logLines = typeof args?.logLines === "number" || args?.logLines === "all" ? ` logLines=${args.logLines}` : "";
+			// #10 US4/US5/US6: start scheduling hints are honored by
+			// execute() — show each when passed, omit when absent. Long
+			// delay/worktree values collapse to one line per card policy.
+			const priority = typeof args?.priority === "number" ? ` priority=${args.priority}` : "";
+			const delay = typeof args?.delay === "string" && args.delay ? ` delay=${firstLineSummary(args.delay, 40)}` : "";
+			const worktree = typeof args?.worktree === "string" && args.worktree ? ` worktree=${firstLineSummary(args.worktree, 40)}` : "";
 			const command = typeof args?.command === "string" ? ` ${firstLineSummary(args.command, 80)}` : "";
 			// start always queues: show the duration mode the task will run in.
 			const mode = typeof args?.action === "string" && args.action === "start" ? " [background]" : "";
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", mode + id + scope + completion + instruction + after + command));
+			text.setText(theme.fg("toolTitle", theme.bold("bg_task ")) + theme.fg("accent", action) + theme.fg("muted", mode + id + scope + completion + instruction + after + timeout + logLines + priority + delay + worktree + command));
 			return text;
 		},
 		renderResult(result, options, theme, context) {
