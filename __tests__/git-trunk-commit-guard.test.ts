@@ -307,6 +307,36 @@ describe("fail-closed unresolvable targets", () => {
     expect(s.cwd).toBe("/sess");
   });
 
+  it("keeps the unresolved marker for a relative cd on an unresolved base", () => {
+    // Round 3: `cd sub` resolves against the unexpanded `$X`, not the
+    // recorded path — only an absolute destination re-establishes cwd.
+    const [r] = findCommitSites("cd $X && cd sub && git commit -m hi", cwd);
+    expect(r.unresolvedTarget).toBe("cd $X");
+    const [t] = findCommitSites("cd $X && cd ~/sub && git commit -m hi", cwd);
+    expect(t.unresolvedTarget).toBeUndefined();
+  });
+
+  it("tracks pushd and restores on bare popd", () => {
+    // Round 3: the trunk guard never dispatched popd, so
+    // `pushd /feature && popd && git commit` was analyzed in /feature.
+    const [p] = findCommitSites("pushd /proj && git commit -m hi", cwd);
+    expect(p.cwd).toBe("/proj");
+    const [b] = findCommitSites("pushd /proj && popd && git commit -m hi", cwd);
+    expect(b.cwd).toBe(cwd);
+    expect(b.unresolvedTarget).toBeUndefined();
+  });
+
+  it("fails closed on popd with arguments, empty-stack popd, and rotation", () => {
+    for (const cmd of [
+      "pushd /proj && popd +1 && git commit -m hi",
+      "popd && git commit -m hi",
+      "pushd +1 && git commit -m hi",
+    ]) {
+      const [s] = findCommitSites(cmd, cwd);
+      expect(s.unresolvedTarget, cmd).toMatch(/popd|pushd/);
+    }
+  });
+
   it("carries the marker into nested shell payloads", () => {
     const [s] = findCommitSites("cd $X && sh -c 'git commit -m hi'", cwd);
     expect(s.unresolvedTarget).toBe("cd $X");

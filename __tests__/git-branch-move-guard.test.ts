@@ -66,6 +66,13 @@ describe("findBranchMoves — git switch", () => {
     expect(targetOf("git switch $BR")).toBe("opaque target (indirection)");
     expect(targetOf("git switch $(branch_of_day)")).toBe("opaque target (indirection)");
   });
+  it("treats glob patterns as opaque (shell may expand them to trunk)", () => {
+    // Round 3: `switch ma*` may land on main via pathname expansion — the
+    // literal token names no protected branch, so fail closed.
+    expect(targetOf("git switch ma*")).toBe("opaque target (indirection)");
+    expect(targetOf("git switch 'ma?'")).toBe("opaque target (indirection)");
+    expect(targetOf("git switch 'ma[n]'")).toBe("opaque target (indirection)");
+  });
 });
 
 describe("findBranchMoves — git checkout", () => {
@@ -136,6 +143,10 @@ describe("findBranchMoves — git checkout", () => {
   });
   it("flags indirection targets", () => {
     expect(targetOf("git checkout $BR")).toBe("opaque target (indirection)");
+    expect(targetOf("git checkout fea*")).toBe("opaque target (indirection)");
+  });
+  it("still allows literal names with a bare ] (legal in branch names)", () => {
+    expect(targetOf("git switch 'fea]t'")).toBe("fea]t");
   });
 });
 
@@ -335,6 +346,25 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) expect(decision.reason).toContain('"main"');
+  });
+  it("fails closed after an unresolvable landing in the same command", async () => {
+    // Round 3: `switch -` may return to trunk (previous branch is shell
+    // state); a later move cannot be proven to start off trunk. Same for
+    // opaque targets that may expand to trunk.
+    for (const cmd of [
+      "git switch - && git switch feat",
+      "git checkout - && git checkout feat",
+      "git switch $BR && git switch feat",
+      "git switch ma* && git switch feat",
+    ]) {
+      const decision = await decideBranchGuard(findBranchMoves(cmd, "/featrepo"), branchAt, "/featrepo");
+      expect(decision.blocked, cmd).toBe(true);
+    }
+  });
+  it("still checks the dash move itself against the current branch", async () => {
+    // `switch -` on trunk blocks immediately (it leaves a known trunk).
+    const decision = await decideBranchGuard(findBranchMoves("git switch -", "/proj"), branchAt, "/proj");
+    expect(decision.blocked).toBe(true);
   });
   it("allows a landing on trunk with no later move away", async () => {
     const decision = await decideBranchGuard(

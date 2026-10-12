@@ -101,6 +101,16 @@ export interface BranchMove {
    * branch through ordered moves (`switch main && switch feat`).
    */
   landsOnProtected: string | null;
+  /**
+   * True for landings the scanner cannot resolve: the previous-branch dash
+   * (`switch -`, `checkout -` — shell state, unknowable statically). The
+   * move itself is still checked against the current effective branch, but
+   * a later move in the same command fails closed: it cannot be proven to
+   * start off trunk. (Opaque `$VAR`/glob/`$(...)` targets are already
+   * fail-closed in the decision step via the effective-branch poisoning
+   * below, so they need no separate flag.)
+   */
+  unknownLanding?: boolean;
 }
 
 /** Prefixes that still execute the rest of the line. */
@@ -161,9 +171,14 @@ const GIT_GLOBALS_WITH_VALUE = new Set([
 ]);
 
 /** The token is shell-indirected: expansion we cannot prove away (`~`
- * counts because the shell expands a leading `~` before git sees it). */
+ * counts because the shell expands a leading `~` before git sees it).
+ * Glob metacharacters (`*`, `?`, `[`) count too: the shell expands them
+ * before git sees the command, so `switch ma*` may land on trunk even
+ * though the literal token names no protected branch. `]` alone is legal
+ * in a branch name and is not treated as a glob. Mirrors the trunk guard's
+ * `isUnresolvableTarget`, which flags the same class. */
 function isOpaque(token: string): boolean {
-  return /[\`$<(~]/.test(token);
+  return /[`$<(~*?\[]/.test(token);
 }
 
 /** Strip `refs/heads/` to the local short name. `~`/`^`/`@{`/`^{...}`
@@ -279,7 +294,7 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     }
     if (skipStartPoint) continue;
     if (a === "-") {
-      return { target: "previous branch (-)", landsOnProtected: null };
+      return { target: "previous branch (-)", landsOnProtected: null, unknownLanding: true };
     }
     if (ref === null) ref = a;
     // A second bare positional is a start point (`switch feat main`);
@@ -370,7 +385,7 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const ref = refs[0];
   if (ref === "HEAD") return null;
   if (ref === ".") return null; // file restore: `.` cannot name a branch
-  if (ref === "-") return { target: "previous branch (-)", landsOnProtected: null };
+  if (ref === "-") return { target: "previous branch (-)", landsOnProtected: null, unknownLanding: true };
   if (isOpaque(ref)) return { target: "opaque target (indirection)", landsOnProtected: null };
   const short = shortBranchName(ref);
   // Landing on trunk is still reported so ordered moves track the
@@ -854,7 +869,11 @@ export async function decideBranchGuard(
   // its root are one repo), so state is shared across them: the longest
   // already-seen key that prefixes (or is prefixed by) this repo's cwd —
   // with equal gitDir — wins over a fresh lookup, which would otherwise see
-  // only the pre-command branch.
+  // only the pre-command branch. The UNKNOWN sentinel marks a landing the
+  // scanner cannot resolve (`switch -`, opaque targets that may expand to
+  // trunk): later moves in the same command fail closed, since they cannot
+  // be proven to start off trunk.
+  const UNKNOWN = "\0unknown-landing";
   const effective = new Map<string, string | null>();
   const keyOf = (repo: { cwd: string; gitDir?: string }): string =>
     `${repo.cwd}${repo.gitDir === undefined ? "" : `\0${repo.gitDir}`}`;
@@ -894,10 +913,28 @@ export async function decideBranchGuard(
       branch = await branchAt(repo);
       effective.set(lookupKey, branch);
     }
+    if (branch === UNKNOWN) {
+      // A previous move in this command landed somewhere unresolvable
+      // (`switch -`, a glob/`$VAR` that may expand to trunk). This move
+      // cannot be proven to start off trunk: fail closed.
+      const quoted = move.target.startsWith("'") ? move.target : `'${move.target}'`;
+      return {
+        blocked: true,
+        reason:
+          `Command switches branches to an unresolvable destination and then to ${quoted}; ` +
+          `the intermediate branch cannot be proven off trunk. ` +
+          `Keep this checkout on trunk and work in an isolated worktree ` +
+          `(git worktree add -b <branch> <path>) instead of switching branches here.`,
+      };
+    }
+    const poisons = move.unknownLanding === true ||
+      (move.target.startsWith("opaque") && move.landsOnProtected === null);
     if (branch === null) {
       // No branch to move off (detached, not a repo, lookup failure).
-      // A protected landing still arms the tracker for later moves.
+      // A protected landing still arms the tracker for later moves; an
+      // unresolvable landing poisons it (see above).
       if (move.landsOnProtected !== null) effective.set(lookupKey, move.landsOnProtected);
+      else if (poisons) effective.set(lookupKey, UNKNOWN);
       continue;
     }
     if (PROTECTED_BRANCHES.has(branch)) {
@@ -927,9 +964,11 @@ export async function decideBranchGuard(
           `(git worktree add -b <branch> <path>) instead of switching branches here.`,
       };
     }
-    // Off trunk: a protected landing arms the tracker for later moves.
+    // Off trunk: a protected landing arms the tracker for later moves;
+    // an unresolvable landing poisons it (later moves fail closed).
     // (Creation targets never reach here off trunk — they are plain moves.)
     if (move.landsOnProtected !== null) effective.set(lookupKey, move.landsOnProtected);
+    else if (poisons) effective.set(lookupKey, UNKNOWN);
   }
   return { blocked: false };
 }

@@ -33,7 +33,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 const protectedBranches = new Set([
   "main",
@@ -899,6 +899,14 @@ export function applyCd(toks: string[], cur: CwdState): CwdState {
   }
   if (dest === "" || dest === "-") return { ...cur, stack };
   if (isUnresolvableTarget(dest)) return { path: cur.path, unresolved: `${cmd} ${dest}`, stack };
+  if (cur.unresolved !== undefined && !isAbsolute(dest) && !dest.startsWith("~")) {
+    // Relative destination on an unresolved base (`cd "$X" && cd sub`):
+    // the result is relative to the unexpanded `$X`, not the recorded
+    // path — keep the marker so sites under it fail closed. Only an
+    // absolute destination (or `~`, which anchors at $HOME) re-establishes
+    // a known cwd.
+    return { path: cur.path, unresolved: cur.unresolved, stack };
+  }
   if (dest.startsWith("~")) {
     const home = homeDir();
     if (home && (dest === "~" || dest.startsWith("~/"))) {
@@ -914,8 +922,8 @@ export function applyCd(toks: string[], cur: CwdState): CwdState {
 }
 
 /**
- * Find every non-dry-run `git commit` in a command, tracking `cd`/`pushd`
- * so the branch is looked up in the repo the commit actually targets.
+ * Find every non-dry-run `git commit` in a command, tracking `cd`/`pushd`/
+ * `popd` so the branch is looked up in the repo the commit actually targets.
  * Recurses into `sh -c` payloads, `eval` payloads, and `$(...)`/backtick
  * inner commands; `$(...)`/subshell inner text also becomes its own segment
  * via splitting. Comments (`# …`) are stripped per segment.
@@ -952,7 +960,7 @@ function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
     for (const payload of scans) scan(payload);
     if (stripped.length === 0) continue;
     const head = base(stripped[0]);
-    if (head === "cd" || head === "pushd") {
+    if (head === "cd" || head === "pushd" || head === "popd") {
       cur = applyCd(stripped, cur);
       continue;
     }
