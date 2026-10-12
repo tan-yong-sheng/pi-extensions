@@ -10,7 +10,7 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 | `bg-tasks/` | `pueue` + `pueued` (plus `git` for worktree paths) | https://github.com/Nukesor/pueue | `brew install pueue` |
 | `dcg-guard.ts` | `dcg` CLI | https://github.com/Dicklesworthstone/destructive_command_guard | `brew install dicklesworthstone/tap/dcg` |
 | `secret-guard/` | `betterleaks` CLI | https://github.com/betterleaks/betterleaks | `brew install betterleaks` or `go install github.com/betterleaks/betterleaks@latest` |
-| `git-repo-guard.ts`, `dirty-repo-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
+| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
 | `herdr-agent-state.ts` | None — talks to the Herdr runtime over `$HERDR_SOCKET_PATH` | — | Managed by `herdr` (reinstall/update of the integration overwrites this file) |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |
 | `vision-proxy_read.ts` | `vp` CLI (vision-proxy) | Local project (no public repo): `/home/tys203831/Documents/Coding/vision-proxy` | Build the project; regenerate this file with `vp integration install pi` |

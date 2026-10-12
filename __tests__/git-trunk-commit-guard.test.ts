@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { findCommitSites, protectedCheckoutThenCommit, splitSegments, splitTokens } from "../git-repo-guard.ts";
+import { findCommitSites, protectedCheckoutThenCommit, splitSegments, splitTokens } from "../git-trunk-commit-guard.ts";
 
 describe("splitSegments", () => {
   it("splits on &&, ;, |, and newlines", () => {
@@ -208,21 +208,25 @@ describe("findCommitSites", () => {
 
 describe("protectedCheckoutThenCommit", () => {
   it("flags checkout-then-commit of a protected branch", () => {
-    expect(protectedCheckoutThenCommit("git checkout main && git commit -m hi")).toBe("main");
-    expect(protectedCheckoutThenCommit("git checkout refs/heads/main && git commit -m hi")).toBe("main");
-    expect(protectedCheckoutThenCommit("git checkout -b release && git commit -m hi")).toBe("release");
-    expect(protectedCheckoutThenCommit("git checkout -bmain && git commit -m hi")).toBe("main");
-    expect(protectedCheckoutThenCommit("git checkout --orphan=main && git commit -m hi")).toBe("main");
-    expect(protectedCheckoutThenCommit("git switch --create=main && git commit -m hi")).toBe("main");
-    expect(protectedCheckoutThenCommit("git switch master && git commit -m hi")).toBe("master");
-    expect(protectedCheckoutThenCommit("git checkout - && git commit -m hi")).toBe("previous branch (-)");
+    const on = (branch: string) => ({ branch, unresolvable: false });
+    expect(protectedCheckoutThenCommit("git checkout main && git commit -m hi")).toEqual(on("main"));
+    expect(protectedCheckoutThenCommit("git checkout refs/heads/main && git commit -m hi")).toEqual(on("main"));
+    expect(protectedCheckoutThenCommit("git checkout -b release && git commit -m hi")).toEqual(on("release"));
+    expect(protectedCheckoutThenCommit("git checkout -bmain && git commit -m hi")).toEqual(on("main"));
+    expect(protectedCheckoutThenCommit("git checkout --orphan=main && git commit -m hi")).toEqual(on("main"));
+    expect(protectedCheckoutThenCommit("git switch --create=main && git commit -m hi")).toEqual(on("main"));
+    expect(protectedCheckoutThenCommit("git switch master && git commit -m hi")).toEqual(on("master"));
+    expect(protectedCheckoutThenCommit("git checkout - && git commit -m hi")).toEqual({
+      branch: "previous branch (-)",
+      unresolvable: true,
+    });
   });
 
   it("skips unknown short clusters in checkout (not branch names)", () => {
     // `-qm` is two boolean flags, not a branch called "qm".
-    expect(protectedCheckoutThenCommit("git checkout -qm main && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git checkout -qm main && git commit -m hi")).toEqual({ branch: "main", unresolvable: false });
     // `-c` here is user.name config for checkout, not a branch-create flag.
-    expect(protectedCheckoutThenCommit("git -c user.name=x checkout main && git commit -m hi")).toBe("main");
+    expect(protectedCheckoutThenCommit("git -c user.name=x checkout main && git commit -m hi")).toEqual({ branch: "main", unresolvable: false });
   });
 
   it("ignores remote-tracking refs (detached), not local protected branches", () => {
@@ -235,5 +239,110 @@ describe("protectedCheckoutThenCommit", () => {
     expect(protectedCheckoutThenCommit("git checkout -- main")).toBeNull();
     expect(protectedCheckoutThenCommit("git checkout main")).toBeNull();
     expect(protectedCheckoutThenCommit("git commit -m hi")).toBeNull();
+  });
+
+  it("clears a pending switch when a later checkout resolves off trunk", () => {
+    // A resolvable non-protected target means the commit lands off trunk;
+    // the old `?? pending` kept the stale protected name and over-blocked.
+    expect(protectedCheckoutThenCommit("git checkout main && git checkout feature && git commit -m hi")).toBeNull();
+    // Detached HEAD at origin/main moves no local branch ref either.
+    expect(protectedCheckoutThenCommit("git checkout main && git checkout origin/main && git commit -m hi")).toBeNull();
+  });
+
+  it("keeps a pending switch across a path checkout (HEAD unchanged)", () => {
+    // `git checkout -- file` switches nothing: HEAD is still where the
+    // first checkout left it, so the commit still lands on main.
+    expect(protectedCheckoutThenCommit("git checkout main && git checkout -- file && git commit -m hi")).toEqual({
+      branch: "main",
+      unresolvable: false,
+    });
+  });
+
+  it("fails closed on checkout targets that cannot be resolved statically", () => {
+    expect(protectedCheckoutThenCommit('git checkout "$(echo main)" && git commit -m hi')).toEqual({
+      branch: "$(echo main)",
+      unresolvable: true,
+    });
+    expect(protectedCheckoutThenCommit("git checkout $BRANCH && git commit -m hi")).toEqual({
+      branch: "$BRANCH",
+      unresolvable: true,
+    });
+    expect(protectedCheckoutThenCommit("git checkout @~1 && git commit -m hi")).toEqual({
+      branch: "@~1",
+      unresolvable: true,
+    });
+    // `{`/`}` are segment separators, so `@{-1}` arrives as a bare `@`.
+    expect(protectedCheckoutThenCommit("git checkout @{-1} && git commit -m hi")).toEqual({
+      branch: "@",
+      unresolvable: true,
+    });
+  });
+});
+
+describe("fail-closed unresolvable targets", () => {
+  const cwd = "/sess";
+
+  it("fails closed on cd destinations the shell would expand", () => {
+    // The static path (/sess/$(pwd)) does not exist, so the branch lookup
+    // errors out; the old `code !== 0 → continue` then ALLOWED the commit.
+    const [d] = findCommitSites('cd "$(pwd)" && git commit -m hi', cwd);
+    expect(d.cwd).toBe(cwd);
+    expect(d.unresolvedTarget).toBe("cd $(pwd)");
+    const [v] = findCommitSites("cd $OLDPWD && git commit -m hi", cwd);
+    expect(v.unresolvedTarget).toBe("cd $OLDPWD");
+    const [g] = findCommitSites("cd /tmp/* && git commit -m hi", cwd);
+    expect(g.unresolvedTarget).toBe("cd /tmp/*");
+  });
+
+  it("keeps the unresolved marker when a later cd is a no-op", () => {
+    // `cd ""` fails in the real shell, so the cwd stays at the unresolved
+    // destination; dropping the marker would look up the wrong repo.
+    const [s] = findCommitSites('cd $X && cd "" && git commit -m hi', cwd);
+    expect(s.unresolvedTarget).toBe("cd $X");
+  });
+
+  it("clears the unresolved marker when a later cd is resolvable", () => {
+    const [s] = findCommitSites("cd $X; cd /sess && git commit -m hi", cwd);
+    expect(s.unresolvedTarget).toBeUndefined();
+    expect(s.cwd).toBe("/sess");
+  });
+
+  it("carries the marker into nested shell payloads", () => {
+    const [s] = findCommitSites("cd $X && sh -c 'git commit -m hi'", cwd);
+    expect(s.unresolvedTarget).toBe("cd $X");
+  });
+
+  it("fails closed on GIT_COMMON_DIR (git has no flag spelling for it)", () => {
+    const [s] = findCommitSites("GIT_COMMON_DIR=/other/.git git commit -m hi", cwd);
+    expect(s.unresolvedTarget).toBe("GIT_COMMON_DIR=/other/.git");
+  });
+});
+
+describe("alias expansion (in-command -c definitions)", () => {
+  const cwd = "/sess";
+
+  it("treats an in-command alias to commit as a commit site", () => {
+    expect(findCommitSites("git -c alias.ci=commit ci -m hi", cwd)).toHaveLength(1);
+    expect(findCommitSites("git -c alias.ciam='commit --amend --no-edit' ciam", cwd)).toHaveLength(1);
+  });
+
+  it("expands alias chains and stops on cycles", () => {
+    expect(findCommitSites("git -c alias.outer=ci -c alias.ci=commit outer -m hi", cwd)).toHaveLength(1);
+    expect(findCommitSites("git -c alias.a=b -c alias.b=a a -m hi", cwd)).toHaveLength(0);
+  });
+
+  it("does not expand aliases that shadow builtins (git ignores them)", () => {
+    expect(findCommitSites("git -c alias.commit=status commit -m hi", cwd)).toHaveLength(1);
+  });
+
+  it("ignores non-commit and shell-bang aliases (documented ceiling)", () => {
+    expect(findCommitSites("git -c alias.st=status st", cwd)).toHaveLength(0);
+    expect(findCommitSites("git -c alias.sh='!echo hi' sh", cwd)).toHaveLength(0);
+  });
+
+  it("sees a checkout alias in the TOCTOU check", () => {
+    expect(
+      protectedCheckoutThenCommit("git -c alias.co='checkout main' co && git commit -m hi"),
+    ).toEqual({ branch: "main", unresolvable: false });
   });
 });
