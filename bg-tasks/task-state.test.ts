@@ -61,6 +61,18 @@ describe("taskActivity queued bucket + fallback (issue #11)", () => {
 	});
 });
 
+describe("taskActivity date-range guard (OCR robustness)", () => {
+	test("out-of-range log mtime omits the row instead of throwing", () => {
+		const running = { id: 11, status: { Running: {} } } as never;
+		expect(taskActivity(running, NOW, 8.64e15 * 2)).toBeUndefined();
+	});
+
+	test("out-of-range nowMs omits the row instead of throwing", () => {
+		const queued = { id: 12, status: { Queued: {} }, created_at: iso(NOW - 60_000) } as never;
+		expect(taskActivity(queued, 8.64e15 * 2)).toBeUndefined();
+	});
+});
+
 describe("bgTasksTmpDir", () => {
 	test("creates an owner-only directory", () => {
 		const dir = bgTasksTmpDir();

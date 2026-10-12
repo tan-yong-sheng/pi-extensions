@@ -227,10 +227,10 @@ describe("details activity-recency row (issue #11)", () => {
 			label: "pi-session:s;completion:follow-up",
 			command: "sleep 999", path: "/tmp", created_at: threeHoursAgo,
 		} as never;
-		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, () => now - 20_000);
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([running]), () => {}, () => now - 20_000);
 		clearInterval(inspector.timer);
+		await inspector.refresh();
 		inspector.loading = false;
-		inspector.tasks = [running];
 		inspector.selected = 0;
 		inspector.expanded = true;
 		const details = (inspector.render(100) as string[]).join("\n");
@@ -293,6 +293,37 @@ describe("details activity-recency row (issue #11)", () => {
 		expect(queuedDetails).toContain("2m ago");
 		// No log file → no row, no crash.
 		expect(showDetails([silentRunning], () => undefined)).not.toContain("Last active");
+	});
+
+	test("mtime is cached on refresh, not stat'ed per render (OCR perf)", async () => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("./task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const now = Date.now();
+		const threeHoursAgo = new Date(now - 3 * 3_600_000).toISOString();
+		const running = {
+			id: 1, group: "g", status: { Running: { start: threeHoursAgo } },
+			label: "pi-session:s;completion:follow-up",
+			command: "sleep 999", path: "/tmp", created_at: threeHoursAgo,
+		} as never;
+		let seamCalls = 0;
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([running]), () => {}, (id: number) => {
+			seamCalls++;
+		return now - 20_000;
+		});
+		clearInterval(inspector.timer);
+		await inspector.refresh();
+		const callsAfterRefresh = seamCalls;
+		expect(callsAfterRefresh).toBe(1);
+		inspector.loading = false;
+		inspector.expanded = true;
+		const first = (inspector.render(100) as string[]).join("\n");
+		expect(first).toContain("Last active");
+		expect(first).toContain("20s ago");
+		const second = (inspector.render(100) as string[]).join("\n");
+		expect(second).toContain("20s ago");
+		expect(seamCalls).toBe(callsAfterRefresh);
+		clearInterval(inspector.timer);
 	});
 
 	test("activity row fits the Details budget (one fitField row)", async () => {

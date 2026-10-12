@@ -194,6 +194,10 @@ export class TaskInspector implements Component {
 	private followChunks = 0;
 	private following = false;
 	private readonly timer: ReturnType<typeof setInterval>;
+	// Log-mtime cache (OCR perf): populated on the refresh() poll tick
+	// for active tasks, read by render(). Keeps the sync statSync off
+	// the per-redraw path — render never calls the activityMtime seam.
+	private readonly activityMtimeCache = new Map<number, number | undefined>();
 
 	constructor(
 		private readonly theme: Theme,
@@ -585,6 +589,22 @@ export class TaskInspector implements Component {
 				this.selected = Math.min(this.selected, Math.max(0, ordered.length - 1));
 			}
 			this.error = undefined;
+			// Refresh the log-mtime cache for active tasks on this poll
+			// tick (same seam the render path used to call per redraw).
+			// Best-effort per task: a throwing reader degrades to an
+			// undefined entry (row omitted), never a broken refresh.
+			for (const task of tasks) {
+				const state = taskState(task).state;
+				if (state !== "running" && state !== "paused") {
+					this.activityMtimeCache.delete(task.id);
+					continue;
+				}
+				try {
+					this.activityMtimeCache.set(task.id, this.activityMtime(task.id));
+				} catch {
+					this.activityMtimeCache.set(task.id, undefined);
+				}
+			}
 			// Clear stale inline confirm if the task finished or vanished.
 			if (this.confirmStopId !== null) {
 				const pending = tasks.find((t) => t.id === this.confirmStopId);
@@ -1046,7 +1066,7 @@ export class TaskInspector implements Component {
 			// Details only: list rows already surface started-age.
 			try {
 				const active = status.state === "running" || status.state === "paused";
-				const activity = taskActivity(task, Date.now(), active ? this.activityMtime(task.id) : undefined);
+				const activity = taskActivity(task, Date.now(), active ? this.activityMtimeCache.get(task.id) : undefined);
 				if (activity) addWrappedField(activity.label, activity.value);
 			} catch {
 				// Best-effort: never break Details on a recency failure.

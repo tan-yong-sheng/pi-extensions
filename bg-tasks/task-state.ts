@@ -200,12 +200,25 @@ export function taskTiming(task: PueueTask): TaskTiming {
  * undefined. */
 export type TaskActivity = { label: string; value: string };
 
+/** Finite numbers can still fall outside the Date range (e.g. 8.64e15*2),
+ * where `new Date(ms).toISOString()` throws RangeError. Validate the
+ * constructed Date before formatting; invalid → undefined (row omitted). */
+function isoOrUndefined(ms: number): string | undefined {
+	if (!Number.isFinite(ms)) return undefined;
+	const date = new Date(ms);
+	if (!Number.isFinite(date.getTime())) return undefined;
+	return date.toISOString();
+}
+
 export function taskActivity(task: PueueTask, nowMs: number = Date.now(), logMtimeMs?: number): TaskActivity | undefined {
 	const status = taskState(task);
-	const nowIso = new Date(nowMs).toISOString();
+	const nowIso = isoOrUndefined(nowMs);
+	if (nowIso === undefined) return undefined;
 	if (status.state === "running" || status.state === "paused") {
-		if (logMtimeMs === undefined || !Number.isFinite(logMtimeMs)) return undefined;
-		const value = formatDuration(new Date(logMtimeMs).toISOString(), nowIso);
+		if (logMtimeMs === undefined) return undefined;
+		const logIso = isoOrUndefined(logMtimeMs);
+		if (logIso === undefined) return undefined;
+		const value = formatDuration(logIso, nowIso);
 		if (!value) return undefined;
 		return { label: "Last active ", value: `${value} ago` };
 	}
@@ -214,11 +227,14 @@ export function taskActivity(task: PueueTask, nowMs: number = Date.now(), logMti
 		if (typeof finishedAt !== "string") return undefined;
 		const value = formatDuration(finishedAt, nowIso);
 		if (!value) return undefined;
-		const verb = status.result === "success"
-			? "Completed   "
-			: isStoppedResult(status.result)
-				? "Stopped     "
-				: "Failed      ";
+		let verb: string;
+		if (status.result === "success") {
+			verb = "Completed   ";
+		} else if (isStoppedResult(status.result)) {
+			verb = "Stopped     ";
+		} else {
+			verb = "Failed      ";
+		}
 		return { label: verb, value: `${value} ago` };
 	}
 	if (status.state === "queued" || status.state === "stashed") {
