@@ -180,6 +180,56 @@ export function taskTiming(task: PueueTask): TaskTiming {
 	return timing;
 }
 
+/** Activity-recency row for the overlay Details section (issue #11).
+ *
+ * Read-time derivation only: pure, daemon-free, no timers. The log-mtime
+ * signal is injected (`logMtimeMs`) exactly like `loadLog` injects its
+ * reader — pueue 4.0.4 exposes no per-task updated stamp in `status
+ * --json` (task keys are command/created_at/.../status; Running carries
+ * only enqueued_at+start), so the primary source is the task log file's
+ * mtime. `formatStallAge`-style magnitudes with an "ago" suffix.
+ *
+ * Format reuses `formatDuration` (the Details duration grammar: "20s",
+ * "2m 5s", "3h 12m") — no new time grammar, and its clamp keeps future
+ * stamps at "0s ago", never negative.
+ *
+ * Buckets: running/paused → last active from log mtime (undefined when
+ * the file is absent/unreadable → the caller omits the row); done (+any
+ * result) → per-state verb from the end stamp; queued/stashed → queued
+ * from created_at; anything else or any missing/unparsable stamp →
+ * undefined. */
+export type TaskActivity = { label: string; value: string };
+
+export function taskActivity(task: PueueTask, nowMs: number = Date.now(), logMtimeMs?: number): TaskActivity | undefined {
+	const status = taskState(task);
+	const nowIso = new Date(nowMs).toISOString();
+	if (status.state === "running" || status.state === "paused") {
+		if (logMtimeMs === undefined || !Number.isFinite(logMtimeMs)) return undefined;
+		const value = formatDuration(new Date(logMtimeMs).toISOString(), nowIso);
+		if (!value) return undefined;
+		return { label: "Last active ", value: `${value} ago` };
+	}
+	if (status.state === "done") {
+		const finishedAt = taskTiming(task).finishedAt;
+		if (typeof finishedAt !== "string") return undefined;
+		const value = formatDuration(finishedAt, nowIso);
+		if (!value) return undefined;
+		const verb = status.result === "success"
+			? "Completed   "
+			: isStoppedResult(status.result)
+				? "Stopped     "
+				: "Failed      ";
+		return { label: verb, value: `${value} ago` };
+	}
+	if (status.state === "queued" || status.state === "stashed") {
+		if (typeof task.created_at !== "string") return undefined;
+		const value = formatDuration(task.created_at, nowIso);
+		if (!value) return undefined;
+		return { label: "Queued      ", value: `${value} ago` };
+	}
+	return undefined;
+}
+
 export function formatAge(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const timestamp = Date.parse(value);
