@@ -47,6 +47,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 | Item | Gate that unblocks it |
 |---|---|
 | Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | One concrete `tail` probe proving reload-loss → file recovers. See *Deferred: conditional file trace* |
+| `/list-agents` peer-listing research — Claude Code 2.1.289 RE (text command, not overlay; `DSr`/`LSr`/`NSr` data-layer map). Research only, no design approved. See `RESEARCH.md`. | A scoped `bg-tasks` feature decision via `/grill-with-docs` (+ `/prototype` if the text-vs-picker shape is contested), then `/to-spec`. |
 
 ### DEFERRED — with the re-entry gate (not backlog)
 
