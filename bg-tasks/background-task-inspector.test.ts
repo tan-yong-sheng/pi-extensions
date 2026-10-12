@@ -244,17 +244,20 @@ describe("details activity-recency row (issue #11)", () => {
 		clearInterval(inspector.timer);
 	});
 
-	test("terminal shows per-state verb; queued shows queue age; missing mtime omits", async () => {
+	test("terminal and queued tasks show no activity row; missing mtime omits", async () => {
 		const { TaskInspector } = await import("./background-task-inspector.ts");
 		const { FakeTaskBackend } = await import("./task-backend.ts");
 		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
 		const now = Date.now();
 		const twoMinAgo = new Date(now - 2 * 60_000).toISOString();
+		// Last-active-only: terminal rows duplicated the Status line
+		// (state + duration already shown) and queue age already
+		// surfaces in list rows, so neither emits an activity row.
 		// Created 3h ago, ended 2m ago, no start: the list row reads
 		// started-age ("3h ago") and Status carries no duration, so
-		// "2m ago" in the Details half can only be the activity row.
-		// (Scoping to the Details half matters: "Completed"/"Queued"
-		// also appear in the Status line, which would pass red.)
+		// the absence of "2m ago" in the Details half pins that no
+		// activity row fired. (Scoping to the Details half matters:
+		// "Completed"/"Queued" still appear in the Status line.)
 		const threeHoursAgo = new Date(now - 3 * 3_600_000).toISOString();
 		const done = {
 			id: 2, group: "g", status: { Done: { end: twoMinAgo, result: "Success" } },
@@ -287,10 +290,11 @@ describe("details activity-recency row (issue #11)", () => {
 		};
 		const doneDetails = showDetails([done]);
 		expect(doneDetails).toContain("Completed");
-		expect(doneDetails).toContain("2m ago");
+		expect(doneDetails).not.toContain("2m ago");
 		expect(doneDetails).not.toContain("3h ago");
 		const queuedDetails = showDetails([queued]);
-		expect(queuedDetails).toContain("2m ago");
+		expect(queuedDetails).toContain("Queued");
+		expect(queuedDetails).not.toContain("2m ago");
 		// No log file → no row, no crash.
 		expect(showDetails([silentRunning], () => undefined)).not.toContain("Last active");
 	});

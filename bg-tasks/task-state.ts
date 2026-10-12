@@ -193,11 +193,12 @@ export function taskTiming(task: PueueTask): TaskTiming {
  * "2m 5s", "3h 12m") — no new time grammar, and its clamp keeps future
  * stamps at "0s ago", never negative.
  *
- * Buckets: running/paused → last active from log mtime (undefined when
- * the file is absent/unreadable → the caller omits the row); done (+any
- * result) → per-state verb from the end stamp; queued/stashed → queued
- * from created_at; anything else or any missing/unparsable stamp →
- * undefined. */
+ * Last-active-only: running/paused → last active from log mtime
+ * (undefined when the file is absent/unreadable → the caller omits the
+ * row); anything else or any missing/unparsable stamp → undefined.
+ * Terminal rows duplicated the Status line (state + duration already
+ * shown); queue age already surfaces in list rows; only last-output
+ * recency is a new signal. */
 export type TaskActivity = { label: string; value: string };
 
 /** Finite numbers can still fall outside the Date range (e.g. 8.64e15*2),
@@ -221,27 +222,6 @@ export function taskActivity(task: PueueTask, nowMs: number = Date.now(), logMti
 		const value = formatDuration(logIso, nowIso);
 		if (!value) return undefined;
 		return { label: "Last active ", value: `${value} ago` };
-	}
-	if (status.state === "done") {
-		const finishedAt = taskTiming(task).finishedAt;
-		if (typeof finishedAt !== "string") return undefined;
-		const value = formatDuration(finishedAt, nowIso);
-		if (!value) return undefined;
-		let verb: string;
-		if (status.result === "success") {
-			verb = "Completed   ";
-		} else if (isStoppedResult(status.result)) {
-			verb = "Stopped     ";
-		} else {
-			verb = "Failed      ";
-		}
-		return { label: verb, value: `${value} ago` };
-	}
-	if (status.state === "queued" || status.state === "stashed") {
-		if (typeof task.created_at !== "string") return undefined;
-		const value = formatDuration(task.created_at, nowIso);
-		if (!value) return undefined;
-		return { label: "Queued      ", value: `${value} ago` };
 	}
 	return undefined;
 }

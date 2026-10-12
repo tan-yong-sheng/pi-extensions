@@ -1057,16 +1057,14 @@ export class TaskInspector implements Component {
 			}
 			addWrappedField("Completion  ", completionText(task));
 			addWrappedField("Wake        ", wakeText(task, theme));
-			// Activity recency (issue #11): running → last log-output time
-				// via the task log file's mtime (pueue 4.0.4 exposes no
-				// per-task updated stamp); terminal → end stamp with a
-				// per-state verb; queued/stashed → queue age. Read-time
-				// only — the overlay's normal poll interval refreshes it.
+			// Activity recency (issue #11, Last-active-only): running/paused →
+			// last log-output time via the task log file's mtime (pueue
+			// 4.0.4 exposes no per-task updated stamp). Read-time only —
+			// the overlay's normal poll interval refreshes it.
 			// Missing/stale → no row (never a crash, never negative).
 			// Details only: list rows already surface started-age.
 			try {
-				const active = status.state === "running" || status.state === "paused";
-				const activity = taskActivity(task, Date.now(), active ? this.activityMtimeCache.get(task.id) : undefined);
+				const activity = taskActivity(task, Date.now(), this.activityMtimeCache.get(task.id));
 				if (activity) addWrappedField(activity.label, activity.value);
 			} catch {
 				// Best-effort: never break Details on a recency failure.
