@@ -190,6 +190,112 @@ describe("chain-only silent rule (#7 strict)", () => {
 	});
 });
 
+// #10 display-fidelity contract (umbrella, append-only, US1-15): every
+// user-supplied behavior-changing param renders on the call card when
+// supplied and is omitted when absent. Same seam as #6 (identity theme,
+// fake pi, rendered text only, no live daemon, no Pi host). US16-18
+// (chain graph / exactly-once / vanished pins) are OUT OF SCOPE.
+
+describe("display fidelity (#10 US1-15)", () => {
+		async function renderBgTask(args: any): Promise<string> {
+			const index = await import("./index.ts");
+			const tools: CapturedTool[] = [];
+			(index.default as (pi: any) => void)({
+				registerTool: (tool: CapturedTool) => tools.push(tool),
+				registerCommand: () => {},
+				on: () => {},
+			});
+			const bgTask = tools.find((t) => t.name === "bg_task")!;
+			return bgTask.renderCall(args, identityTheme, {}).render(120).join("\n");
+		}
+
+		test("US1: wait card shows the timeout when supplied", async () => {
+			expect(await renderBgTask({ action: "wait", id: "pueue:1", timeout: 60 })).toContain("timeout=60");
+		});
+
+		test("US2: wait card omits the timeout when absent", async () => {
+			expect(await renderBgTask({ action: "wait", id: "pueue:1" })).not.toContain("timeout=");
+		});
+
+		test("US3: status card shows the log depth when requested", async () => {
+			expect(await renderBgTask({ action: "status", id: "pueue:3", logLines: 50 })).toContain("logLines=50");
+			expect(await renderBgTask({ action: "status", id: "pueue:3", logLines: "all" })).toContain("logLines=all");
+			expect(await renderBgTask({ action: "status", id: "pueue:3" })).not.toContain("logLines=");
+		});
+
+		test("US4: start card shows the scheduling priority when passed", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test", priority: 80 })).toContain("priority=80");
+			// Boundary: 0 is a valid priority (schema minimum) — a future
+			// truthiness refactor (`args.priority ? ...`) would drop it.
+			expect(await renderBgTask({ action: "start", command: "bun test", priority: 0 })).toContain("priority=0");
+			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("priority=");
+		});
+
+		test("US5: start card shows the one-shot delay when passed", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test", delay: "10 seconds" })).toContain("delay=10 seconds");
+			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("delay=");
+		});
+
+		test("US6: start card shows the worktree location when passed", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test", worktree: "/tmp/wt-feature" })).toContain("worktree=/tmp/wt-feature");
+			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("worktree=");
+		});
+
+		test("US7/US8: [background] stays on start, stays off reads", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test" })).toContain("[background]");
+			expect(await renderBgTask({ action: "status", id: "pueue:3" })).not.toContain("[background]");
+			expect(await renderBgTask({ action: "wait", id: "pueue:1", timeout: 60 })).not.toContain("[background]");
+			expect(await renderBgTask({ action: "list" })).not.toContain("[background]");
+		});
+
+		test("US9: long card values stay on one physical line", async () => {
+				const longCommand = `${"x".repeat(200)}\nsecond line that must not tear the row`;
+				const card = await renderBgTask({ action: "start", command: longCommand });
+				expect(card.split("\n").length).toBe(1);
+				expect(card).toContain("(+");
+				const longWorktree = `/tmp/${"w".repeat(200)}\nsecond line that must not tear the row`;
+				const wtCard = await renderBgTask({ action: "start", command: "bun test", worktree: longWorktree });
+				expect(wtCard.split("\n").length).toBe(1);
+			});
+
+		test("US10/US11/US12/US13: card renders declared params only — daemon/host-shaped extras never leak", async () => {
+			// Behavioral pin for the seam contract (append-only cases here,
+			// one shared helper, no daemon/host, rendered text only): even
+			// when the args object carries daemon/host-shaped extras, only
+			// declared card params reach the visible text.
+			const card = await renderBgTask({
+				action: "status",
+				id: "pueue:3",
+				daemon: "DAEMON_MARKER_NEVER_RENDERED",
+				host: "HOST_MARKER_NEVER_RENDERED",
+				sessionId: "SESSION_MARKER_NEVER_RENDERED",
+			});
+			expect(card).toContain("id=pueue:3");
+			expect(card).not.toContain("DAEMON_MARKER_NEVER_RENDERED");
+			expect(card).not.toContain("HOST_MARKER_NEVER_RENDERED");
+			expect(card).not.toContain("SESSION_MARKER_NEVER_RENDERED");
+		});
+
+		test("US14: shared dispatch guidance stays verbatim on both tools", async () => {
+				const [subagent] = captureRegistrations(registerSubagent);
+				expect(subagent!.description).toContain(DISPATCH_GUIDANCE);
+				const index = await import("./index.ts");
+				const tools: CapturedTool[] = [];
+				(index.default as (pi: any) => void)({
+					registerTool: (tool: CapturedTool) => tools.push(tool),
+					registerCommand: () => {},
+					on: () => {},
+				});
+				const bgTask = tools.find((t) => t.name === "bg_task")!;
+				expect(bgTask!.description).toContain(DISPATCH_GUIDANCE);
+			});
+
+		test("US15: chain-only silent rule stays visible in the guidance", () => {
+			expect(DISPATCH_GUIDANCE).toContain("Chain-only silent");
+				expect(Value.Check(SubagentParams, { task: "t", onCompletion: "silent" })).toBe(true);
+			});
+	});
+
 describe("multi-wait registration (#9)", () => {
 		test("bg_task schema exposes wait with timeout and no default fill", async () => {
 			// Registration artifact only: execute() needs a live daemon
