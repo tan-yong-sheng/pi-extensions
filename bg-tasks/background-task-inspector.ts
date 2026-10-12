@@ -8,6 +8,7 @@ import {
 	isActiveTask,
 	isFailedTask,
 	isStoppedResult,
+	taskActivity,
 	taskState,
 	taskTiming,
 	type PueueTask,
@@ -47,6 +48,7 @@ import {
 // deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "./task-backend.ts";
 import type { BulkRestartMode } from "./task-backend.ts";
+import { logMtimeMs } from "./task-backend.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -192,12 +194,17 @@ export class TaskInspector implements Component {
 	private followChunks = 0;
 	private following = false;
 	private readonly timer: ReturnType<typeof setInterval>;
+	// Log-mtime cache (OCR perf): populated on the refresh() poll tick
+	// for active tasks, read by render(). Keeps the sync statSync off
+	// the per-redraw path — render never calls the activityMtime seam.
+	private readonly activityMtimeCache = new Map<number, number | undefined>();
 
 	constructor(
 		private readonly theme: Theme,
 		private readonly done: () => void,
 		private readonly backend: TaskBackend,
 		private readonly requestRender: () => void,
+		private readonly activityMtime: (taskId: number) => number | undefined = logMtimeMs,
 	) {
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -582,6 +589,22 @@ export class TaskInspector implements Component {
 				this.selected = Math.min(this.selected, Math.max(0, ordered.length - 1));
 			}
 			this.error = undefined;
+			// Refresh the log-mtime cache for active tasks on this poll
+			// tick (same seam the render path used to call per redraw).
+			// Best-effort per task: a throwing reader degrades to an
+			// undefined entry (row omitted), never a broken refresh.
+			for (const task of tasks) {
+				const state = taskState(task).state;
+				if (state !== "running" && state !== "paused") {
+					this.activityMtimeCache.delete(task.id);
+					continue;
+				}
+				try {
+					this.activityMtimeCache.set(task.id, this.activityMtime(task.id));
+				} catch {
+					this.activityMtimeCache.set(task.id, undefined);
+				}
+			}
 			// Clear stale inline confirm if the task finished or vanished.
 			if (this.confirmStopId !== null) {
 				const pending = tasks.find((t) => t.id === this.confirmStopId);
@@ -1034,6 +1057,18 @@ export class TaskInspector implements Component {
 			}
 			addWrappedField("Completion  ", completionText(task));
 			addWrappedField("Wake        ", wakeText(task, theme));
+			// Activity recency (issue #11, Last-active-only): running/paused →
+			// last log-output time via the task log file's mtime (pueue
+			// 4.0.4 exposes no per-task updated stamp). Read-time only —
+			// the overlay's normal poll interval refreshes it.
+			// Missing/stale → no row (never a crash, never negative).
+			// Details only: list rows already surface started-age.
+			try {
+				const activity = taskActivity(task, Date.now(), this.activityMtimeCache.get(task.id));
+				if (activity) addWrappedField(activity.label, activity.value);
+			} catch {
+				// Best-effort: never break Details on a recency failure.
+			}
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
 			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
 			detailLines.push(drow(""));

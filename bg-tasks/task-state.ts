@@ -180,6 +180,52 @@ export function taskTiming(task: PueueTask): TaskTiming {
 	return timing;
 }
 
+/** Activity-recency row for the overlay Details section (issue #11).
+ *
+ * Read-time derivation only: pure, daemon-free, no timers. The log-mtime
+ * signal is injected (`logMtimeMs`) exactly like `loadLog` injects its
+ * reader — pueue 4.0.4 exposes no per-task updated stamp in `status
+ * --json` (task keys are command/created_at/.../status; Running carries
+ * only enqueued_at+start), so the primary source is the task log file's
+ * mtime. `formatStallAge`-style magnitudes with an "ago" suffix.
+ *
+ * Format reuses `formatDuration` (the Details duration grammar: "20s",
+ * "2m 5s", "3h 12m") — no new time grammar, and its clamp keeps future
+ * stamps at "0s ago", never negative.
+ *
+ * Last-active-only: running/paused → last active from log mtime
+ * (undefined when the file is absent/unreadable → the caller omits the
+ * row); anything else or any missing/unparsable stamp → undefined.
+ * Terminal rows duplicated the Status line (state + duration already
+ * shown); queue age already surfaces in list rows; only last-output
+ * recency is a new signal. */
+export type TaskActivity = { label: string; value: string };
+
+/** Finite numbers can still fall outside the Date range (e.g. 8.64e15*2),
+ * where `new Date(ms).toISOString()` throws RangeError. Validate the
+ * constructed Date before formatting; invalid → undefined (row omitted). */
+function isoOrUndefined(ms: number): string | undefined {
+	if (!Number.isFinite(ms)) return undefined;
+	const date = new Date(ms);
+	if (!Number.isFinite(date.getTime())) return undefined;
+	return date.toISOString();
+}
+
+export function taskActivity(task: PueueTask, nowMs: number = Date.now(), logMtimeMs?: number): TaskActivity | undefined {
+	const status = taskState(task);
+	const nowIso = isoOrUndefined(nowMs);
+	if (nowIso === undefined) return undefined;
+	if (status.state === "running" || status.state === "paused") {
+		if (logMtimeMs === undefined) return undefined;
+		const logIso = isoOrUndefined(logMtimeMs);
+		if (logIso === undefined) return undefined;
+		const value = formatDuration(logIso, nowIso);
+		if (!value) return undefined;
+		return { label: "Last active ", value: `${value} ago` };
+	}
+	return undefined;
+}
+
 export function formatAge(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const timestamp = Date.parse(value);

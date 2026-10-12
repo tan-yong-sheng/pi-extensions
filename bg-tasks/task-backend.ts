@@ -13,6 +13,9 @@
 // bulk closure), kill-vs-remove selection, clean counting, and chain-input
 // shaping stay inside the pi implementation. The fake owns nothing.
 
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { cliError, parseJson, LOG_LINES, type CliResult } from "./pueue-process.ts";
 import { stopTask } from "./task-ops.ts";
 import { taskMetadata, type CompletionMode } from "./task-label.ts";
@@ -49,6 +52,34 @@ export interface TaskBackend {
  * restart entry points the inspector may offer for one task state. */
 export function restartOffer(state: string): "none" | "single" {
 	return state === "done" ? "single" : "none";
+}
+
+/** Portable pueue task-log directory (issue #11). Mirrors the daemon's
+ * layout — `$XDG_DATA_HOME/pueue/task_logs`, else
+ * `~/.local/share/pueue/task_logs` — with a `BG_TASKS_PUEUE_DIR`
+ * override (the extension's existing `BG_TASKS_*` tunable pattern) for
+ * profiles and custom `pueue_directory` configs. Pueue writes one
+ * `<id>.log` per task and appends output as it streams, so mtime is the
+ * last-activity signal (pueue 4.0.4 exposes no per-task updated stamp).
+ * Never touches the real dir in tests — callers inject the reader. */
+export function pueueLogDir(env: NodeJS.ProcessEnv = process.env): string {
+	const override = env.BG_TASKS_PUEUE_DIR?.trim();
+	if (override) return join(override, "task_logs");
+	const base = env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share");
+	return join(base, "pueue", "task_logs");
+}
+
+/** Log-file mtime for one task id, or undefined when absent/unreadable.
+ * Sync + best-effort by design: the inspector calls it on Details render
+ * (already sync), and any failure degrades to omitting the row — never
+ * a throw into the render path. */
+export function logMtimeMs(taskId: number, dir: string = pueueLogDir()): number | undefined {
+	try {
+		const stat = statSync(join(dir, `${taskId}.log`));
+		return Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** In-memory fake backend for inspector tests: scripted tasks + log,
