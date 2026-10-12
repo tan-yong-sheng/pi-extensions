@@ -1,6 +1,39 @@
+/**
+ * Trunk write guard: refuses `git commit` that would land on a protected
+ * branch (main, master, release, production) in the repo the command
+ * targets.
+ *
+ * Scope: writing to trunk only. Block sites:
+ *   - a commit executed while the target repo sits on a protected branch;
+ *   - a checkout/switch to a protected branch followed by a commit in the
+ *     same command line. One static line has no post-execution branch
+ *     state, so the pre-execution lookup would judge the branch the
+ *     command leaves; this TOCTOU is closed statically instead, and a
+ *     checkout whose branch name cannot be resolved statically (`-`,
+ *     `$X`, `$(...)`) fails closed with it;
+ *   - a commit site whose target repo cannot be resolved (env target or
+ *     `cd` destination): fails closed.
+ * Refusals steer the model to an isolated worktree.
+ *
+ * Refused, for a repo currently on `main`, `master`, `release`, `production`:
+ *   git commit -m "wip"                    direct commit on a protected branch
+ *   git checkout main && git commit -m x   switch to trunk and commit in one line
+ *   git -C /path/to/repo commit -m x       the -C target sits on a protected branch
+ *   GIT_DIR=$X git commit -m x             repo target cannot be resolved, refused
+ *   cd "$(pwd)" && git commit -m x         cd destination cannot be resolved, refused
+ * Allowed:
+ *   git commit --dry-run -m x              no commit is created
+ *   git commit -m x                        current branch is not protected
+ *   git checkout feature && git commit -m x  the commit lands off trunk
+ *
+ * Branch movement AWAY from a protected branch is policed by
+ * git-branch-move-guard.ts. The two guards are complementary: this one
+ * refuses writes TO trunk, that one refuses movement OFF it. They share
+ * this file's `splitSegments`/`splitTokens` and the refusal posture.
+ */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 const protectedBranches = new Set([
   "main",
@@ -15,9 +48,16 @@ const protectedBranches = new Set([
  * command slots, `env -S "..."` split-string payloads, `unshare`/`nsenter`/
  * `chrt` and similar positional-arg wrappers, `$VAR`/`${...}` indirection,
  * base64/`eval` with string concatenation, or script files
- * (`sh script.sh`, `./deploy.sh`). A repo-local `pre-commit` hook remains
- * the actual enforcement; this guard is best-effort UX that raises the cost
- * of accidental (and casual intentional) bypass.
+ * (`sh script.sh`, `./deploy.sh`). Git aliases the command line does not
+ * define itself are equally invisible: an ambient gitconfig alias (a
+ * user's `alias.ci = commit`) and a `!`-prefixed shell alias body both run
+ * commands this parser never sees. In-command `-c alias.X=...` definitions
+ * ARE expanded (see `parseGitCall`). Targets hiding inside these
+ * constructs fail closed when they cannot be resolved (repo env targets,
+ * `cd` destinations, checkout branch names) instead of being silently
+ * allowed. A repo-local `pre-commit` hook remains the actual enforcement;
+ * this guard is best-effort UX that raises the cost of accidental (and
+ * casual intentional) bypass.
  */
 
 /** git global options that consume a separate value token. */
@@ -423,7 +463,85 @@ interface GitCall {
   rest: string[];
 }
 
-/** Parse `git [globals] <subcommand> [args]`. Null when not a git call. */
+/**
+ * `alias.<name>=<body>` pairs from the call's own `-c` globals. Only the
+ * separate-value `-c NAME=VALUE` spelling exists: git rejects `-calias.x=y`
+ * (unknown option) and has no `--config` long form. git also refuses
+ * aliases that shadow real commands, so a body may never replace `commit`
+ * itself.
+ */
+function commandAliases(globals: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < globals.length - 1; i++) {
+    if (globals[i] !== "-c") continue;
+    const m = /^alias\.([^=]+)=([\s\S]*)$/.exec(globals[i + 1]);
+    if (m) out.set(m[1], m[2]);
+  }
+  return out;
+}
+
+/**
+ * Real git subcommand names an in-command alias can never replace: git
+ * ignores an alias that shadows a builtin and runs the builtin instead
+ * (so `git -c alias.status=commit status` still runs `status`). Best-effort
+ * porcelain-plus-common-plumbing list; a missing obscure name degrades to
+ * expanding an alias git would ignore — a false block, never a bypass.
+ */
+const GIT_BUILTINS = new Set([
+  "add", "am", "apply", "archive", "bisect", "blame", "branch",
+  "bugreport", "bundle", "checkout", "cherry", "cherry-pick", "citool",
+  "clean", "clone", "column", "commit", "commit-graph", "commit-tree",
+  "config", "count-objects", "credential", "describe", "diff", "difftool",
+  "fast-export", "fast-import", "fetch", "filter-branch", "fmt-merge-msg",
+  "for-each-ref", "format-patch", "fsck", "gc", "get-tar-commit-id",
+  "gitk", "grep", "gui", "hash-object", "help", "init", "instaweb",
+  "log", "ls-files", "ls-remote", "ls-tree", "maintenance", "merge",
+  "merge-base", "mergetool", "mv", "notes", "prune", "pull", "push",
+  "range-diff", "rebase", "reflog", "remote", "repack", "replace",
+  "request-pull", "reset", "restore", "revert", "rev-list", "rev-parse",
+  "rm", "send-email", "shortlog", "show", "show-branch", "show-index",
+  "show-ref", "sparse-checkout", "stash", "status", "stripspace",
+  "submodule", "switch", "symbolic-ref", "tag", "update-index",
+  "update-ref", "var", "verify-commit", "verify-tag", "whatchanged",
+  "worktree",
+]);
+
+/**
+ * Expand in-command `-c alias.name=body` definitions (git runs the alias
+ * body in place of the subcommand, so `git -c alias.ci=commit ci` IS a
+ * commit). Shared with git-branch-move-guard so both guards see the same
+ * subcommand. Expansion is one-name-at-a-time with a seen set, so alias
+ * cycles stop instead of looping. Names git would never alias-expand
+ * (real builtins) are left alone; `!`-prefixed shell bodies and aliases
+ * not defined in the command line are a documented ceiling.
+ */
+export function expandCommandAlias(
+  subcommand: string | null,
+  rest: string[],
+  globals: string[],
+): { subcommand: string | null; rest: string[] } {
+  const aliases = commandAliases(globals);
+  const seen = new Set<string>();
+  while (subcommand !== null && !GIT_BUILTINS.has(subcommand) && !seen.has(subcommand) && aliases.has(subcommand)) {
+    seen.add(subcommand);
+    const body = splitTokens(aliases.get(subcommand) as string);
+    if (body.length === 0) return { subcommand: null, rest: [] };
+    // `!`-prefixed bodies run in a shell: not statically expandable.
+    if (body[0].startsWith("!")) break;
+    rest = [...body.slice(1), ...rest];
+    subcommand = body[0];
+  }
+  return { subcommand, rest };
+}
+
+/**
+ * Parse `git [globals] <subcommand> [args]`. Null when not a git call.
+ * Expands in-command `-c alias.X=...` definitions (git runs the alias body
+ * in place of the subcommand, so `git -c alias.ci=commit ci` IS a commit).
+ * Expansion is one-name-at-a-time with a seen set, so alias cycles stop
+ * instead of looping. `!`-prefixed shell bodies and aliases not defined in
+ * the command line are a documented ceiling and are not expanded.
+ */
 function parseGitCall(toks: string[]): GitCall | null {
   if (toks.length === 0 || base(toks[0]) !== "git") return null;
   const globals: string[] = [];
@@ -442,11 +560,10 @@ function parseGitCall(toks: string[]): GitCall | null {
   }
   // A lone `--` between globals and subcommand ends option parsing.
   if (toks[j] === "--") j++;
-  return {
-    globals,
-    subcommand: j < toks.length ? toks[j] : null,
-    rest: j < toks.length ? toks.slice(j + 1) : [],
-  };
+  let subcommand = j < toks.length ? toks[j] : null;
+  let rest = j < toks.length ? toks.slice(j + 1) : [];
+  ({ subcommand, rest } = expandCommandAlias(subcommand, rest, globals));
+  return { globals, subcommand, rest };
 }
 
 /** Extract the inline script from `sh -c <script>` (incl. bundled `-lc`). */
@@ -507,9 +624,10 @@ function captureParen(seg: string, start: number): { text: string; end: number }
 /**
  * Inner commands from `$(...)` and backticks. Found unquoted AND inside
  * double quotes (both execute); single-quoted forms are literal and ignored.
- * `$((...))` arithmetic and `${...}` expansion are not commands.
+ * `$((...))` arithmetic and `${...}` expansion are not commands. Shared with
+ * git-branch-move-guard, which scans the same inner commands for moves.
  */
-function extractInnerCommands(seg: string): string[] {
+export function extractInnerCommands(seg: string): string[] {
   const inners: string[] = [];
   let quote: string | null = null;
   let i = 0;
@@ -648,8 +766,11 @@ export interface CommitSite {
   /** git global flags to reuse for the branch lookup. */
   globals: string[];
   /**
-   * Set when `GIT_DIR`/`GIT_WORK_TREE`/… cannot be resolved (e.g. contains
-   * `$`/backtick/glob). The handler blocks fail-closed on these.
+   * Set when the commit's repo target cannot be resolved statically: a
+   * `GIT_*` env value, or the `cd`/`pushd` destination this site sits
+   * under (e.g. contains `$`/backtick/glob). The handler blocks
+   * fail-closed on these: a wrong path would make the branch lookup error
+   * out, and the old behavior then allowed the commit.
    */
   unresolvedTarget?: string;
 }
@@ -678,10 +799,14 @@ function envToGlobals(env: Record<string, string>): { globals: string[]; unresol
     const val = env[key];
     if (!val) continue;
     if (isUnresolvableTarget(val)) return { globals, unresolved: `${key}=${val}` };
+    // git honors GIT_COMMON_DIR (it re-points the shared objects/refs) but
+    // offers no global-flag spelling for it, so the branch lookup cannot be
+    // re-targeted to match. `--common-dir` is not a git option (the lookup
+    // errored out and the old code then allowed the commit); fail closed.
+    if (key === "GIT_COMMON_DIR") return { globals, unresolved: `${key}=${val}` };
     const expanded = expandTilde(val);
     if (key === "GIT_DIR") globals.push(`--git-dir=${expanded}`);
     else if (key === "GIT_WORK_TREE") globals.push(`--work-tree=${expanded}`);
-    else if (key === "GIT_COMMON_DIR") globals.push(`--common-dir=${expanded}`);
     else if (key === "GIT_NAMESPACE") globals.push(`--namespace=${expanded}`);
   }
   return { globals };
@@ -692,14 +817,52 @@ function homeDir(): string | null {
 }
 
 /**
- * Resolve `cd`/`pushd` to a new cwd, skipping options (`-L`/`-P`/`-e`,
+ * Cwd state threaded through a command: the best statically-resolved path,
+ * plus a fail-closed marker when the last `cd`/`pushd` destination cannot
+ * be resolved statically (`$VAR`, `$(...)`, glob). Shared with
+ * git-branch-move-guard, which threads the same state to its branch lookup.
+ */
+export interface CwdState {
+  path: string;
+  unresolved?: string;
+  /** `pushd`-pushed directories, newest last. `popd` restores from it;
+   * an empty stack on `popd` (or a `+N` rotation, which reorders entries
+   * we never saw pushed) marks the cwd unresolved — fail closed. */
+  stack?: string[];
+}
+
+/**
+ * Resolve `cd`/`pushd`/`popd` to a new cwd, skipping options (`-L`/`-P`/`-e`,
  * `--`, `pushd +N`). Bare `cd` → `$HOME`; `cd -` / bare `pushd` (previous
  * dir / stack rotation) are unknowable — the cwd is left unchanged, a
- * documented ceiling.
+ * documented ceiling. A destination the shell would expand (`$VAR`,
+ * `$(...)`, glob) cannot be resolved here; guessing a path makes the
+ * branch lookup error out and (with the old fail-open lookup) allowed the
+ * commit, so the destination is marked unresolved and commit sites under
+ * it fail closed. A no-op cd (`cd ""`, which fails in a real shell)
+ * preserves the previous marker: the cwd did not change.
+ * `pushd <dir>` pushes the current path and cds; `popd` restores the
+ * newest pushed entry, or marks unresolved when the stack is empty or a
+ * `+N` rotation reorders entries the scanner never saw pushed.
  */
-function applyCd(toks: string[], cur: string): string {
-  const isPushd = base(toks[0]) === "pushd";
+export function applyCd(toks: string[], cur: CwdState): CwdState {
+  const cmd = base(toks[0]);
+  const isPushd = cmd === "pushd";
+  const isPopd = cmd === "popd";
+  const stack = cur.stack === undefined ? [] : [...cur.stack];
+  if (isPopd) {
+    // `popd [+N] [dir]`: any argument form reorders or names entries the
+    // scanner may never have seen pushed — unknowable, fail closed. Bare
+    // `popd` restores the newest pushed entry, or fails closed on an
+    // empty stack (it would pop the real shell's stack, which we lack).
+    const args = toks.slice(1).filter((a) => a !== "--" && a !== "-L" && a !== "-P" && a !== "-e" && a !== "-n");
+    if (args.length > 0) return { path: cur.path, unresolved: "popd with arguments", stack };
+    const prev = stack.pop();
+    if (prev === undefined) return { path: cur.path, unresolved: "popd on an empty directory stack", stack };
+    return { path: prev, stack };
+  }
   let i = 1;
+  let sawRotation = false;
   while (i < toks.length) {
     const a = toks[i];
     if (a === "--") {
@@ -707,6 +870,9 @@ function applyCd(toks: string[], cur: string): string {
       break;
     }
     if (isPushd && /^\+[0-9]+$/.test(a)) {
+      // `pushd +N`: rotates entries the scanner never saw pushed —
+      // unknowable even with a destination, so fail closed below.
+      sawRotation = true;
       i++;
       continue;
     }
@@ -717,42 +883,64 @@ function applyCd(toks: string[], cur: string): string {
     break;
   }
   const dest = toks[i];
+  // `pushd +N` rotates entries the scanner never saw pushed — unknowable
+  // even with a destination, so fail closed before resolving anything.
+  if (isPushd && sawRotation) {
+    return { path: cur.path, unresolved: `pushd rotation`, stack };
+  }
   // No argument (bare `cd`) → $HOME. An empty *quoted* argument (`cd ""`)
   // fails in a real shell and leaves cwd unchanged — not $HOME.
   if (dest === undefined) {
     if (!isPushd) {
       const home = homeDir();
-      if (home) return home;
+      if (home) return { path: home, stack };
     }
-    return cur;
+    return { ...cur, stack };
   }
-  if (dest === "" || dest === "-") return cur;
+  if (dest === "" || dest === "-") return { ...cur, stack };
+  if (isUnresolvableTarget(dest)) return { path: cur.path, unresolved: `${cmd} ${dest}`, stack };
+  if (cur.unresolved !== undefined && !isAbsolute(dest) && !dest.startsWith("~")) {
+    // Relative destination on an unresolved base (`cd "$X" && cd sub`):
+    // the result is relative to the unexpanded `$X`, not the recorded
+    // path — keep the marker so sites under it fail closed. Only an
+    // absolute destination (or `~`, which anchors at $HOME) re-establishes
+    // a known cwd.
+    return { path: cur.path, unresolved: cur.unresolved, stack };
+  }
   if (dest.startsWith("~")) {
     const home = homeDir();
     if (home && (dest === "~" || dest.startsWith("~/"))) {
-      return resolve(home, dest.slice(dest.startsWith("~/") ? 2 : 1));
+      const path = resolve(home, dest.slice(dest.startsWith("~/") ? 2 : 1));
+      if (isPushd) stack.push(cur.path);
+      return { path, stack };
     }
-    return cur;
+    return { ...cur, stack };
   }
-  return resolve(cur, dest);
+  const path = resolve(cur.path, dest);
+  if (isPushd) stack.push(cur.path);
+  return { path, stack };
 }
 
 /**
- * Find every non-dry-run `git commit` in a command, tracking `cd`/`pushd`
- * so the branch is looked up in the repo the commit actually targets.
+ * Find every non-dry-run `git commit` in a command, tracking `cd`/`pushd`/
+ * `popd` so the branch is looked up in the repo the commit actually targets.
  * Recurses into `sh -c` payloads, `eval` payloads, and `$(...)`/backtick
  * inner commands; `$(...)`/subshell inner text also becomes its own segment
  * via splitting. Comments (`# …`) are stripped per segment.
  */
 export function findCommitSites(command: string, sessionCwd: string): CommitSite[] {
+  return findCommitSitesIn(command, { path: sessionCwd });
+}
+
+function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
   const sites: CommitSite[] = [];
-  let cur = sessionCwd;
-  const stack: string[] = [];
+  let cur: CwdState = { ...start };
+  const stack: CwdState[] = [];
 
   const scan = (cmd: string): void => {
     // A subshell's `cd` must not leak into the parent segment stream.
     const saved = cur;
-    for (const site of findCommitSites(cmd, cur)) sites.push(site);
+    for (const site of findCommitSitesIn(cmd, cur)) sites.push(site);
     cur = saved;
   };
 
@@ -763,7 +951,7 @@ export function findCommitSites(command: string, sessionCwd: string): CommitSite
       continue;
     }
     if (raw === ")") {
-      if (stack.length > 0) cur = stack.pop() as string;
+      if (stack.length > 0) cur = stack.pop() as CwdState;
       continue;
     }
     const seg = stripShellComment(raw);
@@ -772,7 +960,7 @@ export function findCommitSites(command: string, sessionCwd: string): CommitSite
     for (const payload of scans) scan(payload);
     if (stripped.length === 0) continue;
     const head = base(stripped[0]);
-    if (head === "cd" || head === "pushd") {
+    if (head === "cd" || head === "pushd" || head === "popd") {
       cur = applyCd(stripped, cur);
       continue;
     }
@@ -784,11 +972,10 @@ export function findCommitSites(command: string, sessionCwd: string): CommitSite
     const git = parseGitCall(stripped);
     if (!git || git.subcommand !== "commit" || isDryRun(git.rest)) continue;
     const target = envToGlobals(env);
-    if (target.unresolved) {
-      sites.push({ cwd: cur, globals: [...git.globals, ...target.globals], unresolvedTarget: target.unresolved });
-      continue;
-    }
-    sites.push({ cwd: cur, globals: [...git.globals, ...target.globals] });
+    const unresolved = target.unresolved ?? cur.unresolved;
+    const site: CommitSite = { cwd: cur.path, globals: [...git.globals, ...target.globals] };
+    if (unresolved) site.unresolvedTarget = unresolved;
+    sites.push(site);
   }
   return sites;
 }
@@ -825,47 +1012,79 @@ function attachedCheckoutName(
   return { name: a.slice(2) };
 }
 
+/** How a checkout/switch changes the checked-out branch. */
+interface CheckoutOutcome {
+  /** Normalized protected-branch name, or null for a resolvable target. */
+  protectedBranch: string | null;
+  /**
+   * Set when the command switches branches but the target cannot be
+   * resolved statically (`checkout -`, `checkout "$X"`, `@{-1}`).
+   * Callers must fail closed on these.
+   */
+  unresolvedLabel?: string;
+}
+
 /**
- * Name of the protected branch a checkout/switch targets, or null.
- * Returns a label for `checkout -` (previous branch, unknown) so callers
- * fail closed; path-checkout forms (`--`, patch mode) never switch.
- * Handles attached values (`-bmain`, `--orphan=main`) as well as separate
- * ones (`-b main`); unknown short clusters (`-qm`) are skipped, not names.
+ * How a checkout/switch changes the checked-out branch, or null when it
+ * switches nothing (path checkout `--`, flags only). Distinguishes a
+ * resolvable non-protected target (which clears a pending switch) from an
+ * unresolvable one (fail closed) and from "no switch at all" (pending
+ * state unchanged). Handles attached values (`-bmain`, `--orphan=main`)
+ * as well as separate ones (`-b main`); unknown short clusters (`-qm`)
+ * are skipped, not names.
  */
-function checkoutTarget(rest: string[]): string | null {
+function checkoutTarget(rest: string[]): CheckoutOutcome | null {
   if (rest.includes("--")) return null;
   const takesName = new Set(["-b", "-B", "--branch", "--orphan", "-c", "--create", "-C", "--force-create"]);
   const takesAttachedName = new Set(["-b", "-B", "-c", "-C"]);
   const takesAttachedNameLong = new Set(["branch", "orphan", "create", "force-create"]);
+  // A name the shell would expand (`$X`, `$(...)`, glob) or a HEAD/reflog
+  // selector (`@`, `@~1`, and `@{-1}` which arrives as `@` because `{`/`}`
+  // split segments) names no concrete branch here.
+  const outcome = (name: string): CheckoutOutcome =>
+    isUnresolvableTarget(name) || name.startsWith("@")
+      ? { protectedBranch: null, unresolvedLabel: name }
+      : { protectedBranch: normalizeBranch(name) };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === "-") return "previous branch (-)";
+    if (a === "-") return { protectedBranch: null, unresolvedLabel: "previous branch (-)" };
     if (takesName.has(a)) {
       const name = rest[i + 1];
       if (name === undefined) return null;
-      return normalizeBranch(name);
+      return outcome(name);
     }
     if (a.startsWith("-") && a !== "-") {
       const attached = attachedCheckoutName(a, takesAttachedName, takesAttachedNameLong);
       if (attached === null) continue; // unknown cluster (-qm): skip the flag
       if ("skip" in attached) continue;
-      if (attached.name !== "") return normalizeBranch(attached.name);
+      if (attached.name !== "") return outcome(attached.name);
       continue;
     }
-    return normalizeBranch(a);
+    return outcome(a);
   }
   return null;
 }
 
+/** A checkout-then-commit hit: the branch it lands on, and why. */
+export interface CheckoutThenCommitBlock {
+  /** Label for the branch the commit would land on. */
+  branch: string;
+  /** True when the name could not be resolved, so "protected" is unproven. */
+  unresolvable: boolean;
+}
+
 /**
- * Protected branch checked out and then committed in one command, if any.
- * Closes the `git checkout main && git commit` TOCTOU: the branch lookup
- * below would otherwise see the pre-command branch.
+ * Protected branch (or unresolvable branch) checked out and then committed
+ * in one command, if any. Closes the `git checkout main && git commit`
+ * TOCTOU: the branch lookup below would otherwise see the pre-command
+ * branch. A later checkout that resolves to a non-protected branch clears
+ * the pending switch; a later checkout that switches nothing (path
+ * checkout) keeps it, and one whose name cannot be resolved fails closed.
  */
-export function protectedCheckoutThenCommit(command: string): string | null {
-  let pending: string | null = null;
-  const check = (cmd: string): string | null => {
-    const stack: Array<string | null> = [];
+export function protectedCheckoutThenCommit(command: string): CheckoutThenCommitBlock | null {
+  let pending: CheckoutThenCommitBlock | null = null;
+  const check = (cmd: string): CheckoutThenCommitBlock | null => {
+    const stack: Array<CheckoutThenCommitBlock | null> = [];
     for (const raw of splitSegments(cmd)) {
       // A checkout inside `(...)` never affects the parent shell.
       if (raw === "(") {
@@ -873,7 +1092,7 @@ export function protectedCheckoutThenCommit(command: string): string | null {
         continue;
       }
       if (raw === ")") {
-        if (stack.length > 0) pending = stack.pop() as string | null;
+        if (stack.length > 0) pending = stack.pop() as CheckoutThenCommitBlock | null;
         continue;
       }
       const seg = stripShellComment(raw);
@@ -898,7 +1117,17 @@ export function protectedCheckoutThenCommit(command: string): string | null {
       const git = parseGitCall(stripped);
       if (!git || git.subcommand === null) continue;
       if (git.subcommand === "checkout" || git.subcommand === "switch") {
-        pending = checkoutTarget(git.rest) ?? pending;
+        const outcome = checkoutTarget(git.rest);
+        // No switch (path checkout, flags only): HEAD stays where the
+        // pending switch (if any) left it, so keep the pending state.
+        if (outcome === null) continue;
+        if (outcome.unresolvedLabel !== undefined) {
+          pending = { branch: outcome.unresolvedLabel, unresolvable: true };
+        } else if (outcome.protectedBranch !== null) {
+          pending = { branch: outcome.protectedBranch, unresolvable: false };
+        } else {
+          pending = null;
+        }
       } else if (git.subcommand === "commit") {
         if (!isDryRun(git.rest) && pending) return pending;
       }
@@ -917,9 +1146,12 @@ export default function protectGitBranches(pi: ExtensionAPI) {
 
     const switched = protectedCheckoutThenCommit(command);
     if (switched) {
+      const what = switched.unresolvable
+        ? `Command switches to a branch it cannot resolve ("${switched.branch}") and then commits.`
+        : `Command switches to protected branch "${switched.branch}" and then commits.`;
       return {
         block: true,
-        reason: `Command switches to protected branch "${switched}" and then commits. Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+        reason: `${what} Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
       };
     }
 
