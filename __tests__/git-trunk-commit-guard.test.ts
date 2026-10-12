@@ -333,6 +333,9 @@ describe("alias expansion (in-command -c definitions)", () => {
 
   it("does not expand aliases that shadow builtins (git ignores them)", () => {
     expect(findCommitSites("git -c alias.commit=status commit -m hi", cwd)).toHaveLength(1);
+    // `status` is a real builtin, so an alias body can never replace it:
+    // the parser keeps `status` and reports no commit site.
+    expect(findCommitSites("git -c alias.status=commit status -m hi", cwd)).toHaveLength(0);
   });
 
   it("ignores non-commit and shell-bang aliases (documented ceiling)", () => {

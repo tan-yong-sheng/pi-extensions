@@ -480,8 +480,59 @@ function commandAliases(globals: string[]): Map<string, string> {
   return out;
 }
 
-/** git commands an alias can never replace (git rejects shadowing). */
-const UNALIASABLE = new Set(["commit", "checkout", "switch"]);
+/**
+ * Real git subcommand names an in-command alias can never replace: git
+ * ignores an alias that shadows a builtin and runs the builtin instead
+ * (so `git -c alias.status=commit status` still runs `status`). Best-effort
+ * porcelain-plus-common-plumbing list; a missing obscure name degrades to
+ * expanding an alias git would ignore — a false block, never a bypass.
+ */
+const GIT_BUILTINS = new Set([
+  "add", "am", "apply", "archive", "bisect", "blame", "branch",
+  "bugreport", "bundle", "checkout", "cherry", "cherry-pick", "citool",
+  "clean", "clone", "column", "commit", "commit-graph", "commit-tree",
+  "config", "count-objects", "credential", "describe", "diff", "difftool",
+  "fast-export", "fast-import", "fetch", "filter-branch", "fmt-merge-msg",
+  "for-each-ref", "format-patch", "fsck", "gc", "get-tar-commit-id",
+  "gitk", "grep", "gui", "hash-object", "help", "init", "instaweb",
+  "log", "ls-files", "ls-remote", "ls-tree", "maintenance", "merge",
+  "merge-base", "mergetool", "mv", "notes", "prune", "pull", "push",
+  "range-diff", "rebase", "reflog", "remote", "repack", "replace",
+  "request-pull", "reset", "restore", "revert", "rev-list", "rev-parse",
+  "rm", "send-email", "shortlog", "show", "show-branch", "show-index",
+  "show-ref", "sparse-checkout", "stash", "status", "stripspace",
+  "submodule", "switch", "symbolic-ref", "tag", "update-index",
+  "update-ref", "var", "verify-commit", "verify-tag", "whatchanged",
+  "worktree",
+]);
+
+/**
+ * Expand in-command `-c alias.name=body` definitions (git runs the alias
+ * body in place of the subcommand, so `git -c alias.ci=commit ci` IS a
+ * commit). Shared with git-branch-move-guard so both guards see the same
+ * subcommand. Expansion is one-name-at-a-time with a seen set, so alias
+ * cycles stop instead of looping. Names git would never alias-expand
+ * (real builtins) are left alone; `!`-prefixed shell bodies and aliases
+ * not defined in the command line are a documented ceiling.
+ */
+export function expandCommandAlias(
+  subcommand: string | null,
+  rest: string[],
+  globals: string[],
+): { subcommand: string | null; rest: string[] } {
+  const aliases = commandAliases(globals);
+  const seen = new Set<string>();
+  while (subcommand !== null && !GIT_BUILTINS.has(subcommand) && !seen.has(subcommand) && aliases.has(subcommand)) {
+    seen.add(subcommand);
+    const body = splitTokens(aliases.get(subcommand) as string);
+    if (body.length === 0) return { subcommand: null, rest: [] };
+    // `!`-prefixed bodies run in a shell: not statically expandable.
+    if (body[0].startsWith("!")) break;
+    rest = [...body.slice(1), ...rest];
+    subcommand = body[0];
+  }
+  return { subcommand, rest };
+}
 
 /**
  * Parse `git [globals] <subcommand> [args]`. Null when not a git call.
@@ -511,17 +562,7 @@ function parseGitCall(toks: string[]): GitCall | null {
   if (toks[j] === "--") j++;
   let subcommand = j < toks.length ? toks[j] : null;
   let rest = j < toks.length ? toks.slice(j + 1) : [];
-  const aliases = commandAliases(globals);
-  const seen = new Set<string>();
-  while (subcommand !== null && !UNALIASABLE.has(subcommand) && !seen.has(subcommand) && aliases.has(subcommand)) {
-    seen.add(subcommand);
-    const body = splitTokens(aliases.get(subcommand) as string);
-    if (body.length === 0) return { globals, subcommand: null, rest: [] };
-    // `!`-prefixed bodies run in a shell: not statically expandable.
-    if (body[0].startsWith("!")) break;
-    rest = [...body.slice(1), ...rest];
-    subcommand = body[0];
-  }
+  ({ subcommand, rest } = expandCommandAlias(subcommand, rest, globals));
   return { globals, subcommand, rest };
 }
 
@@ -583,9 +624,10 @@ function captureParen(seg: string, start: number): { text: string; end: number }
 /**
  * Inner commands from `$(...)` and backticks. Found unquoted AND inside
  * double quotes (both execute); single-quoted forms are literal and ignored.
- * `$((...))` arithmetic and `${...}` expansion are not commands.
+ * `$((...))` arithmetic and `${...}` expansion are not commands. Shared with
+ * git-branch-move-guard, which scans the same inner commands for moves.
  */
-function extractInnerCommands(seg: string): string[] {
+export function extractInnerCommands(seg: string): string[] {
   const inners: string[] = [];
   let quote: string | null = null;
   let i = 0;
@@ -777,9 +819,10 @@ function homeDir(): string | null {
 /**
  * Cwd state threaded through a command: the best statically-resolved path,
  * plus a fail-closed marker when the last `cd`/`pushd` destination cannot
- * be resolved statically (`$VAR`, `$(...)`, glob).
+ * be resolved statically (`$VAR`, `$(...)`, glob). Shared with
+ * git-branch-move-guard, which threads the same state to its branch lookup.
  */
-interface CwdState {
+export interface CwdState {
   path: string;
   unresolved?: string;
 }
@@ -795,7 +838,7 @@ interface CwdState {
  * it fail closed. A no-op cd (`cd ""`, which fails in a real shell)
  * preserves the previous marker: the cwd did not change.
  */
-function applyCd(toks: string[], cur: CwdState): CwdState {
+export function applyCd(toks: string[], cur: CwdState): CwdState {
   const cmd = base(toks[0]);
   const isPushd = cmd === "pushd";
   let i = 1;
@@ -1037,11 +1080,13 @@ export function protectedCheckoutThenCommit(command: string): CheckoutThenCommit
         // No switch (path checkout, flags only): HEAD stays where the
         // pending switch (if any) left it, so keep the pending state.
         if (outcome === null) continue;
-        pending = outcome.unresolvedLabel !== undefined
-          ? { branch: outcome.unresolvedLabel, unresolvable: true }
-          : outcome.protectedBranch !== null
-            ? { branch: outcome.protectedBranch, unresolvable: false }
-            : null;
+        if (outcome.unresolvedLabel !== undefined) {
+          pending = { branch: outcome.unresolvedLabel, unresolvable: true };
+        } else if (outcome.protectedBranch !== null) {
+          pending = { branch: outcome.protectedBranch, unresolvable: false };
+        } else {
+          pending = null;
+        }
       } else if (git.subcommand === "commit") {
         if (!isDryRun(git.rest) && pending) return pending;
       }

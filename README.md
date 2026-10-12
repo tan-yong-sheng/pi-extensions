@@ -88,8 +88,9 @@ Rules (per [Pi docs](https://pi.dev)):
   Example: copy the whole `bg-tasks/` or `secret-guard/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
-> **Most extensions need `lib/` too.** Six of the eight copyable extensions
+> **Most extensions need `lib/` too.** Seven of the nine copyable extensions
 > import a helper from it — `bash-timeout.ts`, `git-trunk-commit-guard.ts`,
+> `git-branch-move-guard.ts`,
 > `protected-paths.ts`, `bg-tasks/`, `secret-guard/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
