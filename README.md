@@ -32,10 +32,10 @@ files into `~/.pi/agent/extensions/` (plus `lib/` — see
 **Safe defaults — nothing to install**
 
 ```sh
-cp git-repo-guard.ts protected-paths.ts ~/.pi/agent/extensions/
+cp git-trunk-commit-guard.ts protected-paths.ts ~/.pi/agent/extensions/
 ```
 
-`git-repo-guard.ts` refuses commits on `main`/`master`/`release`/`production`.
+`git-trunk-commit-guard.ts` refuses commits on `main`/`master`/`release`/`production`.
 `protected-paths.ts` denies tool access to personal paths — **audit its `DENY`
 lists before use**, they ship with this machine's paths.
 
@@ -88,8 +88,9 @@ Rules (per [Pi docs](https://pi.dev)):
   Example: copy the whole `bg-tasks/` or `secret-guard/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
-> **Most extensions need `lib/` too.** Six of the eight copyable extensions
-> import a helper from it — `bash-timeout.ts`, `git-repo-guard.ts`,
+> **Most extensions need `lib/` too.** Seven of the nine copyable extensions
+> import a helper from it — `bash-timeout.ts`, `git-trunk-commit-guard.ts`,
+> `git-branch-move-guard.ts`,
 > `protected-paths.ts`, `bg-tasks/`, `secret-guard/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
@@ -116,7 +117,8 @@ binary either degrades or blocks.
 
 | Extension | What it does | You'll see | Needs | If the binary is missing |
 |---|---|---|---|---|
-| `git-repo-guard.ts` | Blocks `git commit` directly on `main`, `master`, `release`, `production` | a refusal instead of the commit | `git` | — |
+| `git-trunk-commit-guard.ts` | Blocks `git commit` directly on `main`, `master`, `release`, `production` | a refusal instead of the commit | `git` | — |
+| `git-branch-move-guard.ts` | Blocks `git switch`/`git checkout` moving a checkout off `main`, `master`, `release`, `production`; steers to a worktree | a refusal naming the worktree alternative | `git` | — |
 | `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
@@ -194,7 +196,7 @@ Five minutes, in order:
    `pi -ne -e ./my-copy.ts` isolates one file.
 2. Start Pi and run `/reload`.
 3. Trigger the cheapest thing you copied: make a throwaway `git commit` in a
-   scratch repo on `main` (for `git-repo-guard.ts`), or ask the agent to run a
+   scratch repo on `main` (for `git-trunk-commit-guard.ts`), or ask the agent to run a
    long `sleep` (for `bash-timeout.ts`).
 4. Look at the footer. `pi-perf.ts` and `bg-tasks/` both report there.
 5. For `web-browser/`, ask the agent for a browser tool by capability rather

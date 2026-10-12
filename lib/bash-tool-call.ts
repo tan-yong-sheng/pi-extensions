@@ -3,7 +3,7 @@
  *
  * Several guards hook `tool_call` and narrow to a bash call before acting. Each
  * one used to re-derive that narrowing, and each one also re-derived the
- * `pi.exec` call shape. That duplication is not cosmetic: `git-repo-guard.ts`
+ * `pi.exec` call shape. That duplication is not cosmetic: `git-trunk-commit-guard.ts`
  * drifted to an `exec` signature and result field the SDK no longer has, and
  * because Pi loads extensions through jiti — which never typechecks — the guard
  * silently became a permanent no-op. It blocked nothing, for as long as it sat
@@ -38,7 +38,7 @@ export function isBashToolCall(event: ToolCallEvent): event is BashToolCallEvent
  * The signature is `exec(command, args, options)` — three parameters, with the
  * working directory in the options object. It is *not* `exec("git foo", { cwd })`.
  * Callers must never build the command string themselves; that mistake is what
- * `git-repo-guard.ts` made.
+ * `git-trunk-commit-guard.ts` made.
  */
 export async function execGit(
   pi: ExtensionAPI,

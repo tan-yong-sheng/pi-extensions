@@ -34,7 +34,7 @@ describe("isBashToolCall", () => {
 });
 
 describe("execGit call shape", () => {
-  // This is the regression that silently disabled git-repo-guard: the command
+  // This is the regression that silently disabled git-trunk-commit-guard: the command
   // was passed as one string with the options object in the args position, and
   // the result field was read as `exitCode`. Neither exists on the SDK.
   // If the SDK ever changes this signature again, fail here, loudly.

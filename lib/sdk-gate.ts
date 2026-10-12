@@ -3,7 +3,7 @@
  *
  * Pi loads extensions through jiti, which transpiles without typechecking. So a
  * breaking SDK change is erased at load and arrives in a live session as a
- * runtime `undefined` — which is exactly how `git-repo-guard.ts` became a
+ * runtime `undefined` — which is exactly how `git-trunk-commit-guard.ts` became a
  * permanent no-op. This gate turns that silence into a report.
  *
  * Tier 1 — SDK surface. Hard-fails at zero. This is the resilience gate: the
