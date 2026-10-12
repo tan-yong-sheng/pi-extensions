@@ -225,6 +225,9 @@ describe("display fidelity (#10 US1-15)", () => {
 
 		test("US4: start card shows the scheduling priority when passed", async () => {
 			expect(await renderBgTask({ action: "start", command: "bun test", priority: 80 })).toContain("priority=80");
+			// Boundary: 0 is a valid priority (schema minimum) — a future
+			// truthiness refactor (`args.priority ? ...`) would drop it.
+			expect(await renderBgTask({ action: "start", command: "bun test", priority: 0 })).toContain("priority=0");
 			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("priority=");
 		});
 
@@ -255,21 +258,23 @@ describe("display fidelity (#10 US1-15)", () => {
 				expect(wtCard.split("\n").length).toBe(1);
 			});
 
-		test("US10/US11/US12/US13: contract seam stays rendered-text-only, daemon-free, host-free", async () => {
-				// US10 (append-only): every case above lives in this one
-				// describe block — a future gap appends one pin here,
-				// never a new harness. US11 (one named seam): the helper
-				// below is the single entry point new cases reuse.
-				// US12 (no daemon/host): the helper only captures
-				// registrations and renders text — it never imports or
-				// calls daemon/host seams. US13 (rendered text only):
-				// every case reads .render(120).join and matches visible
-				// fragments, never helpers or schema objects.
-				const src = await Bun.file(new URL("./docs-rendering.test.ts", import.meta.url)).text();
-				expect(src).toContain('describe("display fidelity (#10 US1-15)"');
-				expect(src).toContain("async function renderBgTask");
-				expect(src).toContain(".render(120).join");
+		test("US10/US11/US12/US13: card renders declared params only — daemon/host-shaped extras never leak", async () => {
+			// Behavioral pin for the seam contract (append-only cases here,
+			// one shared helper, no daemon/host, rendered text only): even
+			// when the args object carries daemon/host-shaped extras, only
+			// declared card params reach the visible text.
+			const card = await renderBgTask({
+				action: "status",
+				id: "pueue:3",
+				daemon: "DAEMON_MARKER_NEVER_RENDERED",
+				host: "HOST_MARKER_NEVER_RENDERED",
+				sessionId: "SESSION_MARKER_NEVER_RENDERED",
 			});
+			expect(card).toContain("id=pueue:3");
+			expect(card).not.toContain("DAEMON_MARKER_NEVER_RENDERED");
+			expect(card).not.toContain("HOST_MARKER_NEVER_RENDERED");
+			expect(card).not.toContain("SESSION_MARKER_NEVER_RENDERED");
+		});
 
 		test("US14: shared dispatch guidance stays verbatim on both tools", async () => {
 				const [subagent] = captureRegistrations(registerSubagent);
