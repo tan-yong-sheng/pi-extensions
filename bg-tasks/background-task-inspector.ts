@@ -8,6 +8,7 @@ import {
 	isActiveTask,
 	isFailedTask,
 	isStoppedResult,
+	taskActivity,
 	taskState,
 	taskTiming,
 	type PueueTask,
@@ -47,6 +48,7 @@ import {
 // deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "./task-backend.ts";
 import type { BulkRestartMode } from "./task-backend.ts";
+import { logMtimeMs } from "./task-backend.ts";
 type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
 type StatusPresentation = { icon: string; label: string; color: StatusColor };
 
@@ -198,6 +200,7 @@ export class TaskInspector implements Component {
 		private readonly done: () => void,
 		private readonly backend: TaskBackend,
 		private readonly requestRender: () => void,
+		private readonly activityMtime: (taskId: number) => number | undefined = logMtimeMs,
 	) {
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -1034,6 +1037,20 @@ export class TaskInspector implements Component {
 			}
 			addWrappedField("Completion  ", completionText(task));
 			addWrappedField("Wake        ", wakeText(task, theme));
+			// Activity recency (issue #11): running → last log-output time
+				// via the task log file's mtime (pueue 4.0.4 exposes no
+				// per-task updated stamp); terminal → end stamp with a
+				// per-state verb; queued/stashed → queue age. Read-time
+				// only — the overlay's normal poll interval refreshes it.
+			// Missing/stale → no row (never a crash, never negative).
+			// Details only: list rows already surface started-age.
+			try {
+				const active = status.state === "running" || status.state === "paused";
+				const activity = taskActivity(task, Date.now(), active ? this.activityMtime(task.id) : undefined);
+				if (activity) addWrappedField(activity.label, activity.value);
+			} catch {
+				// Best-effort: never break Details on a recency failure.
+			}
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
 			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
 			detailLines.push(drow(""));

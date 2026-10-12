@@ -214,6 +214,98 @@ describe("worktree details line (U3 R7 details-not-rows)", () => {
 	});
 });
 
+describe("details activity-recency row (issue #11)", () => {
+	test("running shows last active from injected log mtime; list rows unchanged", async () => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("./task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		// 3h-old task with 20s-fresh output: recency must NOT read started-age.
+		const now = Date.now();
+		const threeHoursAgo = new Date(now - 3 * 3_600_000).toISOString();
+		const running = {
+			id: 1, group: "g", status: { Running: { start: threeHoursAgo } },
+			label: "pi-session:s;completion:follow-up",
+			command: "sleep 999", path: "/tmp", created_at: threeHoursAgo,
+		} as never;
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, () => now - 20_000);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		inspector.tasks = [running];
+		inspector.selected = 0;
+		inspector.expanded = true;
+		const details = (inspector.render(100) as string[]).join("\n");
+		expect(details).toContain("Last active");
+		expect(details).toContain("20s ago");
+		expect(details).not.toContain("3h ago");
+		// List rows carry no recency: started-age only.
+		inspector.expanded = false;
+		const rows = (inspector.render(100) as string[]).join("\n");
+		expect(rows).not.toContain("Last active");
+		clearInterval(inspector.timer);
+	});
+
+	test("terminal shows per-state verb; queued shows queue age; missing mtime omits", async () => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("./task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const now = Date.now();
+		const twoMinAgo = new Date(now - 2 * 60_000).toISOString();
+		// Created 3h ago, ended 2m ago, no start: the list row reads
+		// started-age ("3h ago") and Status carries no duration, so
+		// "2m ago" in the Details half can only be the activity row.
+		// (Scoping to the Details half matters: "Completed"/"Queued"
+		// also appear in the Status line, which would pass red.)
+		const threeHoursAgo = new Date(now - 3 * 3_600_000).toISOString();
+		const done = {
+			id: 2, group: "g", status: { Done: { end: twoMinAgo, result: "Success" } },
+			label: "pi-session:s;completion:follow-up",
+			command: "true", path: "/tmp", created_at: threeHoursAgo,
+		} as never;
+		const queued = {
+			id: 3, group: "g", status: { Queued: {} },
+			label: "pi-session:s;completion:follow-up",
+			command: "sleep 1", path: "/tmp", created_at: twoMinAgo,
+		} as never;
+		const silentRunning = {
+			id: 4, group: "g", status: { Running: {} },
+			label: "pi-session:s;completion:follow-up",
+			command: "sleep 999", path: "/tmp", created_at: twoMinAgo,
+		} as never;
+		const showDetails = (tasks: never[], mtime?: (id: number) => number | undefined) => {
+			const inspector: any = mtime
+				? new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, mtime)
+				: new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {});
+			clearInterval(inspector.timer);
+			inspector.loading = false;
+			inspector.tasks = tasks;
+			inspector.selected = 0;
+			inspector.expanded = true;
+			const out = (inspector.render(100) as string[]).join("\n");
+			clearInterval(inspector.timer);
+			// Details-only: everything below the pinned header.
+			return out.split("Details · ")[1] ?? "";
+		};
+		const doneDetails = showDetails([done]);
+		expect(doneDetails).toContain("Completed");
+		expect(doneDetails).toContain("2m ago");
+		expect(doneDetails).not.toContain("3h ago");
+		const queuedDetails = showDetails([queued]);
+		expect(queuedDetails).toContain("2m ago");
+		// No log file → no row, no crash.
+		expect(showDetails([silentRunning], () => undefined)).not.toContain("Last active");
+	});
+
+	test("activity row fits the Details budget (one fitField row)", async () => {
+		// The value is a short relative time ("20s ago" / "3h 12m ago"),
+		// so fitField emits exactly one row — inside DETAIL_FIELD_MAX_ROWS
+		// and the 24-row MAX_VISIBLE_DETAILS window, never pushing Status
+		// out of view.
+		const rows = fitField("Last active ", "3h 12m ago", 80, metrics);
+		expect(rows.length).toBe(1);
+		expect(rows.length).toBeLessThanOrEqual(DETAIL_FIELD_MAX_ROWS);
+	});
+});
+
 describe("pre-start log short-circuit", () => {
 	test("queued/stashed/paused skip the log call with honest copy", async () => {
 		const queued = { id: 1, status: { Queued: {} } } as never;
