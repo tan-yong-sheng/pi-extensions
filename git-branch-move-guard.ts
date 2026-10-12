@@ -166,9 +166,30 @@ function isOpaque(token: string): boolean {
   return /[\`$<(~]/.test(token);
 }
 
-/** Strip `refs/heads/` to the local short name. */
+/** Strip `refs/heads/` to the local short name. `~`/`^`/`@{`/`^{...}`
+ * suffixes are NOT stripped: they resolve to a commit, so real git rejects
+ * `switch 'refs/heads/main^{}'` with "a branch is expected" — leaving the
+ * target a plain (blocking) move is the fail-closed posture. `~`/`^`/`@{`
+ * can never appear in a literal branch name (check-ref-format forbids
+ * them), so no real landing is missed. The raw target text is kept for
+ * display; this feeds the protected comparison and the effective-branch
+ * tracker only. */
 function shortBranchName(ref: string): string {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+}
+
+/**
+ * True for branch-creation targets (`new branch 'x'`, `orphan branch 'x'`).
+ * Creation always leaves the current branch — even when the new name is
+ * trunk-ish (`switch -c release` succeeds when the name is new and moves
+ * HEAD off trunk) — so the decision step blocks it on a protected branch
+ * instead of treating it as a landing. A literal branch can never produce
+ * these labels (branch names admit no spaces or quotes), so the prefix
+ * test is exact. Kept as a predicate over the shared target label rather
+ * than a struct field so existing `BranchMove` literals keep compiling.
+ */
+function isCreationTarget(target: string): boolean {
+  return target.startsWith("new branch") || target.startsWith("orphan branch");
 }
 
 /** Split a flag into (name, attached value or ""). Handles `-bmain`, `--orphan=x`. */
@@ -219,36 +240,50 @@ function payloadSlot(
  * Analyze `git switch <rest>`; returns a move, or null when HEAD does not
  * move (usage, in-place refresh, or landing on a protected branch — which
  * still reports the landing so the decision step can track the effective
- * branch through ordered moves).
+ * branch through ordered moves). A `--` separator ends option parsing:
+ * the operand after it is the target even when it starts with `-`
+ * (`switch -- -feature` is valid; dash-leading names need the separator).
  */
-function switchMove(rest: string[]): BranchMove | null {
+function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let newBranch: string | null = null;
   let newBranchPending = false;
   let skipStartPoint = false;
   let detached = false;
   let ref: string | null = null;
+  let endOfOptions = false;
   for (const a of rest) {
-    if (a === "--") continue;
-    if (a.startsWith("-") && a !== "-") {
-      const { name, attached, hasAttached } = flagParts(a);
-      if (name === "-d" || name === "--detach") {
-        detached = true; // detach at HEAD or at an attached commit; either way: move
-      } else if (name === "-c" || name === "--create") {
-        if (hasAttached) newBranch = attached;
-        else newBranchPending = true;
-      }
-      // -f/-q/-v/-m/--force/--guess/--track: no positional effect on the target
+    if (!endOfOptions && a === "--") {
+      endOfOptions = true;
       continue;
     }
+    // A pending `-c`/`--create` value is the branch name even when
+    // dash-leading (`switch -c -feature` creates `-feature`).
     if (newBranchPending) {
       newBranch = a;
       newBranchPending = false;
       skipStartPoint = true; // any following positional is a start point, not the target
       continue;
     }
+    if (!endOfOptions && a.startsWith("-") && a !== "-") {
+      const { name, attached, hasAttached } = flagParts(a);
+      if (name === "-d" || name === "--detach") {
+        detached = true; // detach at HEAD or at an attached commit; either way: move
+      } else if (name === "-c" || name === "--create") {
+        // `-c -feature`: the value is the next token (git takes it even
+        // when dash-leading); only `--` disambiguation is missing here.
+        if (hasAttached) newBranch = attached;
+        else newBranchPending = true;
+      }
+      // -f/-q/-v/-m/--force/--guess/--track: no positional effect on the target
+      continue;
+    }
     if (skipStartPoint) continue;
-    if (a === "-") return { target: "previous branch (-)", landsOnProtected: null };
+    if (a === "-") {
+      return { target: "previous branch (-)", landsOnProtected: null };
+    }
     if (ref === null) ref = a;
+    // A second bare positional is a start point (`switch feat main`);
+    // only the first names the target.
   }
   if (newBranch !== null) {
     // `git switch -c <protected>` succeeds when the branch does not exist
@@ -277,7 +312,7 @@ function switchMove(rest: string[]): BranchMove | null {
  * move (usage, patch mode, path-restore forms, or landing on a protected
  * branch).
  */
-function checkoutMove(rest: string[]): BranchMove | null {
+function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const takesName = new Set(["-b", "-B", "--branch", "--force-create", "--orphan"]);
   let newBranch: string | null = null;
   let newBranchLabel = "new branch";
@@ -287,10 +322,19 @@ function checkoutMove(rest: string[]): BranchMove | null {
   let sawDashDash = false;
   const refs: string[] = [];
   for (const a of rest) {
-    if (sawDashDash) continue; // paths: HEAD never moves in the checkout-path form
+    // Everything after `--` is a pathspec for checkout (unlike `switch`,
+    // `checkout -- <branch>` never switches — it restores that path).
+    if (sawDashDash) continue;
     if (a === "--") {
       sawDashDash = true;
       continue;
+    }
+    // A pending `-b`/`-B`/`--orphan` value is the branch name even when
+    // dash-leading (`checkout -b -feature` creates `-feature`).
+    if (newBranchPending) {
+      newBranch = a;
+      newBranchPending = false;
+      continue; // any following positionals are start points, not refs
     }
     if (a.startsWith("-") && a !== "-") {
       const { name, attached, hasAttached } = flagParts(a);
@@ -305,11 +349,6 @@ function checkoutMove(rest: string[]): BranchMove | null {
       }
       // -f/-q/-m/-M/--force/--no-track: no effect on the target
       continue;
-    }
-    if (newBranchPending) {
-      newBranch = a;
-      newBranchPending = false;
-      continue; // any following positionals are start points, not refs
     }
     refs.push(a);
   }
@@ -326,7 +365,7 @@ function checkoutMove(rest: string[]): BranchMove | null {
   }
   if (detached) return { target: "detached HEAD", landsOnProtected: null };
   if (refs.length === 0) return null; // usage / flags-only
-  if (refs.length === 1 && sawDashDash) return null; // `checkout <ref> -- <paths>`: file restore
+  if (sawDashDash) return null; // `checkout [--] <ref> -- <paths>`: file restore
   if (refs.length >= 2) return null; // legacy `<ref> <paths...>` file restore
   const ref = refs[0];
   if (ref === "HEAD") return null;
@@ -342,7 +381,10 @@ function checkoutMove(rest: string[]): BranchMove | null {
 
 /** Skip a wrapper invocation; return the index of its command slot. Recurses
  * into command-payload flags, appending any moves found. `segmentCwd` is
- * threaded so payload scans resolve `cd` against the right base. */
+ * threaded so payload scans resolve `cd` against the right base. `env`
+ * assignments seen in the wrapper prefix are carried: `GIT_DIR=` applies to
+ * the nested git call (`sudo env GIT_DIR=/x git switch feat` targets /x),
+ * and other assignments are dropped (they cannot redirect git). */
 function skipWrapper(
   toks: string[],
   i: number,
@@ -352,6 +394,8 @@ function skipWrapper(
 ): number {
   const valueFlags = WRAPPER_VALUE_FLAGS[head] ?? new Set<string>();
   let j = i + 1;
+  let wrappedGitDir: string | undefined;
+  const captureEnv = head === "env";
   while (j < toks.length) {
     const a = toks[j];
     if (a === "--") {
@@ -378,7 +422,19 @@ function skipWrapper(
       j++; // one positional slot (lockfile / cpu mask or pid) precedes the command
       break;
     }
+    // A bare `NAME=value` inside an `env` prefix applies to the wrapped
+    // command; anything else is the command slot.
+    if (captureEnv && isEnvAssignment(a)) {
+      if (a.startsWith("GIT_DIR=")) wrappedGitDir = a.slice("GIT_DIR=".length);
+      j++;
+      continue;
+    }
     break;
+  }
+  // The wrapped command is `git` with a carried GIT_DIR: parse it as one.
+  if (wrappedGitDir !== undefined && baseName(toks[j] ?? "") === "git") {
+    parseGitCall(toks, j, movesOut, wrappedGitDir, segmentCwd);
+    return toks.length;
   }
   return j;
 }
@@ -406,9 +462,10 @@ function parseGitCall(
   segmentCwd: CwdState,
 ): void {
   let j = i + 1;
-  // A `-C` chain resolves each relative dir against the previous one (git
-  // semantics); only the accumulated value is recorded. `--git-dir` is the
-  // metadata dir, not a workdir: it is kept as a lookup global instead.
+  // A `-C` chain resolves each dir against the previous one (git
+  // semantics): relative values append, absolute values reset. Only the
+  // accumulated value is recorded. `--git-dir` is the metadata dir, not a
+  // workdir: it is kept as a lookup global instead.
   let workDir: string | undefined;
   let gitDirGlobal: string | undefined;
   const globals: string[] = [];
@@ -418,7 +475,8 @@ function parseGitCall(
     if (t === "-C") {
       const val = toks[j + 1];
       if (val !== undefined && !isOpaque(val)) {
-        workDir = workDir === undefined ? val : `${workDir}/${val}`;
+        // Absolute `-C` resets (git chdirs there); relative appends.
+        workDir = workDir === undefined || isAbsolute(val) ? val : `${workDir}/${val}`;
       } else if (val !== undefined) {
         workDir = val; // opaque: decideBranchGuard fails closed on it
       }
@@ -451,17 +509,79 @@ function parseGitCall(
   }
   const sub = j < toks.length ? toks[j] : undefined;
   // An in-command alias may name the subcommand (`co` -> `checkout`);
-  // builtins are never alias-replaced (git runs the builtin instead).
-  const expanded = sub === "switch" || sub === "checkout" || sub === undefined
-    ? { subcommand: sub ?? null, rest: j < toks.length ? toks.slice(j + 1) : [] }
-    : expandCommandAlias(sub, toks.slice(j + 1), globals);
-  if (expanded.subcommand !== "switch" && expanded.subcommand !== "checkout") return;
-  const move = expanded.subcommand === "switch"
-    ? switchMove(expanded.rest)
-    : checkoutMove(expanded.rest);
+  // builtins are never alias-replaced (git runs the builtin instead). An
+  // alias body may itself start with globals (`-C /trunk checkout feat`),
+  // which git applies — so re-parse the expansion as globals + subcommand
+  // instead of reading only the first token.
+  let subcommand: string | null;
+  let rest: string[];
+  let extraGlobals: string[] = [];
+  if (sub === "switch" || sub === "checkout" || sub === undefined) {
+    subcommand = sub ?? null;
+    rest = j < toks.length ? toks.slice(j + 1) : [];
+  } else {
+    const expanded = expandCommandAlias(sub, toks.slice(j + 1), globals);
+    if (expanded.subcommand === "switch" || expanded.subcommand === "checkout") {
+      // Plain subcommand body (`co` -> `checkout feat`): already resolved.
+      subcommand = expanded.subcommand;
+      rest = expanded.rest;
+    } else {
+      // Body starts with globals (`-C /trunk checkout feat`): re-parse
+      // the whole expansion as globals + subcommand + rest.
+      const all = expanded.subcommand === null ? expanded.rest : [expanded.subcommand, ...expanded.rest];
+      const re = parseExpandedGlobals(all);
+      subcommand = re.subcommand;
+      rest = re.rest;
+      extraGlobals = re.globals;
+    }
+  }
+  if (subcommand !== "switch" && subcommand !== "checkout") return;
+  const move = subcommand === "switch" ? switchMove(rest) : checkoutMove(rest);
   if (move === null) return;
-  attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd);
-  out.push(move);
+  out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
+}
+
+/**
+ * Split expanded alias tokens into leading globals + subcommand + rest.
+ * Handles `-C <dir>`, `--git-dir[=]<dir>` and boolean globals; anything
+ * else ends the global run. Returns empty globals when the first token is
+ * already the subcommand.
+ */
+function parseExpandedGlobals(toks: string[]): { globals: string[]; subcommand: string | null; rest: string[] } {
+  const globals: string[] = [];
+  let j = 0;
+  while (j < toks.length) {
+    const t = toks[j];
+    if (!t.startsWith("-") || t === "-") break;
+    if ((t === "-C" || t === "--git-dir") && j + 1 < toks.length) {
+      globals.push(t, toks[j + 1]);
+      j += 2;
+      continue;
+    }
+    if (t.startsWith("--git-dir=")) {
+      globals.push(t);
+      j++;
+      continue;
+    }
+    if (GIT_GLOBALS_WITH_VALUE.has(t)) {
+      globals.push(t, ...(j + 1 < toks.length ? [toks[j + 1]] : []));
+      j += 2;
+      continue;
+    }
+    if (t === "--") {
+      j++;
+      break;
+    }
+    // A non-value global (`-q`, `--quiet`): carry it, keep scanning.
+    // Anything unrecognized ends the run — the token is the subcommand.
+    if (/^--?[a-z][a-z-]*$/i.test(t)) {
+      globals.push(t);
+      j++;
+      continue;
+    }
+    break;
+  }
+  return { globals, subcommand: j < toks.length ? toks[j] : null, rest: j < toks.length ? toks.slice(j + 1) : [] };
 }
 
 /**
@@ -470,41 +590,85 @@ function parseGitCall(
  * the segment cwd; else the segment cwd itself. Opaque or unresolvable
  * values keep the segment path with an unresolved marker so the decision
  * step fails closed rather than skipping.
+ *
+ * Precedence: an explicit `-C` chain (from the call or an expanded alias
+ * body) resolves against the segment cwd; a `--git-dir`/GIT_DIR (call,
+ * alias body, or `GIT_DIR=` prefix) is carried alongside — even combined
+ * with `-C`, matching git, which applies both.
  */
 function attachRepo(
-  move: BranchMove,
+  move: Omit<BranchMove, "repo">,
   workDir: string | undefined,
   gitDirGlobal: string | undefined,
   envGitDir: string | undefined,
   segmentCwd: CwdState,
-): void {
+  extraGlobals: string[] = [],
+): BranchMove {
+  // Fold alias-body globals into the same slots the call-level globals use.
+  // Call-level `-C` applies first, then the alias body (git applies outer
+  // globals before running the alias body in place).
+  let aliasWorkDir: string | undefined;
+  let aliasGitDir: string | undefined;
+  for (let k = 0; k < extraGlobals.length; k++) {
+    const g = extraGlobals[k];
+    if (g === "-C" && k + 1 < extraGlobals.length) {
+      const val = extraGlobals[++k];
+      if (!isOpaque(val)) {
+        aliasWorkDir = aliasWorkDir === undefined || isAbsolute(val) ? val : `${aliasWorkDir}/${val}`;
+      } else {
+        aliasWorkDir = val;
+      }
+    } else if (g === "--git-dir" && k + 1 < extraGlobals.length) {
+      aliasGitDir = extraGlobals[++k];
+    } else if (g.startsWith("--git-dir=")) {
+      aliasGitDir = g.slice("--git-dir=".length);
+    }
+  }
+  if (aliasWorkDir !== undefined && !isOpaque(aliasWorkDir)) {
+    workDir = workDir === undefined || isAbsolute(aliasWorkDir)
+      ? aliasWorkDir
+      : `${workDir}/${aliasWorkDir}`;
+  } else if (aliasWorkDir !== undefined) {
+    workDir = aliasWorkDir;
+  }
+  gitDirGlobal = aliasGitDir ?? gitDirGlobal;
   const segCwd = segmentCwd.unresolved !== undefined ? undefined : segmentCwd.path;
   const unresolved = segmentCwd.unresolved;
+  const gitDir = gitDirGlobal !== undefined && !isOpaque(gitDirGlobal)
+    ? gitDirGlobal
+    : envGitDir !== undefined && !isOpaque(envGitDir)
+      ? envGitDir
+      : undefined;
+  const gitDirOpaque = (gitDirGlobal !== undefined && isOpaque(gitDirGlobal)) ||
+    (envGitDir !== undefined && isOpaque(envGitDir));
+  let repo: BranchMove["repo"] | undefined;
   if (workDir !== undefined && !isOpaque(workDir)) {
-    if (segCwd !== undefined) move.repo = { cwd: resolve(segCwd, workDir) };
+    // `-C` resolved cwd, with any `--git-dir`/GIT_DIR carried alongside:
+    // git applies both (the dir selects the worktree, the global re-points
+    // the metadata dir).
+    if (segCwd !== undefined) {
+      repo = gitDir === undefined
+        ? { cwd: resolve(segCwd, workDir) }
+        : { cwd: resolve(segCwd, workDir), gitDir };
+    }
   } else if (workDir !== undefined) {
     // Opaque -C dir: fall back to the segment cwd (fails closed when protected).
-    if (segCwd !== undefined) move.repo = { cwd: segCwd };
-  } else if (gitDirGlobal !== undefined && !isOpaque(gitDirGlobal)) {
-    if (segCwd !== undefined) move.repo = { cwd: segCwd, gitDir: gitDirGlobal };
-  } else if (gitDirGlobal !== undefined) {
-    if (segCwd !== undefined) move.repo = { cwd: segCwd };
-  } else if (envGitDir !== undefined && !isOpaque(envGitDir)) {
-    if (segCwd !== undefined) move.repo = { cwd: segCwd, gitDir: envGitDir };
-  } else if (envGitDir !== undefined) {
-    if (segCwd !== undefined) move.repo = { cwd: segCwd };
+    if (segCwd !== undefined) repo = { cwd: segCwd };
+  } else if (gitDir !== undefined) {
+    if (segCwd !== undefined) repo = { cwd: segCwd, gitDir };
+  } else if (gitDirOpaque) {
+    if (segCwd !== undefined) repo = { cwd: segCwd };
   } else if (segCwd !== undefined) {
-    move.repo = { cwd: segCwd };
+    repo = { cwd: segCwd };
   }
-  if (move.repo === undefined) {
+  if (repo === undefined) {
     // No resolvable repo anywhere (unresolved cd, or opaque everything):
     // carry the last-known path with a marker so the decision step fails
     // closed on protected branches rather than skipping the move.
-    move.repo = { cwd: segmentCwd.path };
-    move.unresolvedCwd = unresolved ?? "unresolvable repo location";
-  } else if (unresolved !== undefined) {
-    move.unresolvedCwd = unresolved;
+    return { ...move, repo: { cwd: segmentCwd.path }, unresolvedCwd: unresolved ?? "unresolvable repo location" };
   }
+  if (unresolved !== undefined) return { ...move, repo, unresolvedCwd: unresolved };
+  return { ...move, repo };
 }
 
 /** Shell reserved words that can open a segment before the real command
@@ -559,7 +723,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         i++;
         continue;
       }
-      if (baseName(t) === "cd" || baseName(t) === "pushd") {
+      if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
         cur = applyCd(toks.slice(i), cur);
         break;
       }
@@ -628,7 +792,7 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
         i++;
         continue;
       }
-      if (baseName(t) === "cd" || baseName(t) === "pushd") {
+      if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
         cur = applyCd(toks.slice(i), cur);
         break;
       }
@@ -685,10 +849,28 @@ export async function decideBranchGuard(
   cwd: string,
 ): Promise<{ blocked: true; reason: string } | { blocked: false }> {
   // Effective branch per repo location, seeded from the pre-command lookup
-  // and updated by protected landings as the command executes.
+  // and updated by protected landings as the command executes. Keys sharing
+  // a path-prefix relation resolve to the same worktree (a subdirectory and
+  // its root are one repo), so state is shared across them: the longest
+  // already-seen key that prefixes (or is prefixed by) this repo's cwd —
+  // with equal gitDir — wins over a fresh lookup, which would otherwise see
+  // only the pre-command branch.
   const effective = new Map<string, string | null>();
   const keyOf = (repo: { cwd: string; gitDir?: string }): string =>
     `${repo.cwd}${repo.gitDir === undefined ? "" : `\0${repo.gitDir}`}`;
+  const sharedKey = (repo: { cwd: string; gitDir?: string }): string | undefined => {
+    let best: string | undefined;
+    for (const key of effective.keys()) {
+      const sep = key.indexOf("\0");
+      const keyCwd = sep === -1 ? key : key.slice(0, sep);
+      const keyGitDir = sep === -1 ? undefined : key.slice(sep + 1);
+      if (keyGitDir !== repo.gitDir) continue;
+      if (keyCwd === repo.cwd || repo.cwd.startsWith(keyCwd + "/") || keyCwd.startsWith(repo.cwd + "/")) {
+        if (best === undefined || keyCwd.length > (best.indexOf("\0") === -1 ? best.length : best.indexOf("\0"))) best = key;
+      }
+    }
+    return best;
+  };
   for (const move of moves) {
     if (move.unresolvedCwd !== undefined) {
       return {
@@ -701,24 +883,31 @@ export async function decideBranchGuard(
     }
     const repo = move.repo ?? { cwd };
     const key = keyOf(repo);
+    // Share effective state across paths in one worktree before looking up.
+    // All reads and writes go through the shared key so a landing via one
+    // path is visible to a later move via another.
+    const lookupKey = sharedKey(repo) ?? key;
     let branch: string | null;
-    if (effective.has(key)) {
-      branch = effective.get(key) ?? null;
+    if (effective.has(lookupKey)) {
+      branch = effective.get(lookupKey) ?? null;
     } else {
       branch = await branchAt(repo);
-      effective.set(key, branch);
+      effective.set(lookupKey, branch);
     }
     if (branch === null) {
       // No branch to move off (detached, not a repo, lookup failure).
       // A protected landing still arms the tracker for later moves.
-      if (move.landsOnProtected !== null) effective.set(key, move.landsOnProtected);
+      if (move.landsOnProtected !== null) effective.set(lookupKey, move.landsOnProtected);
       continue;
     }
     if (PROTECTED_BRANCHES.has(branch)) {
-      // A landing on trunk is not itself a move off trunk, but a later
-      // move in the same command must see the trunk state.
-      if (move.landsOnProtected !== null) {
-        effective.set(key, move.landsOnProtected);
+      // Branch creation always leaves the current branch — even a
+      // trunk-named one (`switch -c release` succeeds when the name is new
+      // and moves HEAD off trunk) — so it blocks rather than landing.
+      // Other landings on trunk are not themselves moves off trunk, but a
+      // later move in the same command must see the trunk state.
+      if (move.landsOnProtected !== null && !isCreationTarget(move.target)) {
+        effective.set(lookupKey, move.landsOnProtected);
         continue;
       }
       const quoted =
@@ -739,7 +928,8 @@ export async function decideBranchGuard(
       };
     }
     // Off trunk: a protected landing arms the tracker for later moves.
-    if (move.landsOnProtected !== null) effective.set(key, move.landsOnProtected);
+    // (Creation targets never reach here off trunk — they are plain moves.)
+    if (move.landsOnProtected !== null) effective.set(lookupKey, move.landsOnProtected);
   }
   return { blocked: false };
 }

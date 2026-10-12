@@ -825,10 +825,14 @@ function homeDir(): string | null {
 export interface CwdState {
   path: string;
   unresolved?: string;
+  /** `pushd`-pushed directories, newest last. `popd` restores from it;
+   * an empty stack on `popd` (or a `+N` rotation, which reorders entries
+   * we never saw pushed) marks the cwd unresolved — fail closed. */
+  stack?: string[];
 }
 
 /**
- * Resolve `cd`/`pushd` to a new cwd, skipping options (`-L`/`-P`/`-e`,
+ * Resolve `cd`/`pushd`/`popd` to a new cwd, skipping options (`-L`/`-P`/`-e`,
  * `--`, `pushd +N`). Bare `cd` → `$HOME`; `cd -` / bare `pushd` (previous
  * dir / stack rotation) are unknowable — the cwd is left unchanged, a
  * documented ceiling. A destination the shell would expand (`$VAR`,
@@ -837,11 +841,28 @@ export interface CwdState {
  * commit, so the destination is marked unresolved and commit sites under
  * it fail closed. A no-op cd (`cd ""`, which fails in a real shell)
  * preserves the previous marker: the cwd did not change.
+ * `pushd <dir>` pushes the current path and cds; `popd` restores the
+ * newest pushed entry, or marks unresolved when the stack is empty or a
+ * `+N` rotation reorders entries the scanner never saw pushed.
  */
 export function applyCd(toks: string[], cur: CwdState): CwdState {
   const cmd = base(toks[0]);
   const isPushd = cmd === "pushd";
+  const isPopd = cmd === "popd";
+  const stack = cur.stack === undefined ? [] : [...cur.stack];
+  if (isPopd) {
+    // `popd [+N] [dir]`: any argument form reorders or names entries the
+    // scanner may never have seen pushed — unknowable, fail closed. Bare
+    // `popd` restores the newest pushed entry, or fails closed on an
+    // empty stack (it would pop the real shell's stack, which we lack).
+    const args = toks.slice(1).filter((a) => a !== "--" && a !== "-L" && a !== "-P" && a !== "-e" && a !== "-n");
+    if (args.length > 0) return { path: cur.path, unresolved: "popd with arguments", stack };
+    const prev = stack.pop();
+    if (prev === undefined) return { path: cur.path, unresolved: "popd on an empty directory stack", stack };
+    return { path: prev, stack };
+  }
   let i = 1;
+  let sawRotation = false;
   while (i < toks.length) {
     const a = toks[i];
     if (a === "--") {
@@ -849,6 +870,9 @@ export function applyCd(toks: string[], cur: CwdState): CwdState {
       break;
     }
     if (isPushd && /^\+[0-9]+$/.test(a)) {
+      // `pushd +N`: rotates entries the scanner never saw pushed —
+      // unknowable even with a destination, so fail closed below.
+      sawRotation = true;
       i++;
       continue;
     }
@@ -859,25 +883,34 @@ export function applyCd(toks: string[], cur: CwdState): CwdState {
     break;
   }
   const dest = toks[i];
+  // `pushd +N` rotates entries the scanner never saw pushed — unknowable
+  // even with a destination, so fail closed before resolving anything.
+  if (isPushd && sawRotation) {
+    return { path: cur.path, unresolved: `pushd rotation`, stack };
+  }
   // No argument (bare `cd`) → $HOME. An empty *quoted* argument (`cd ""`)
   // fails in a real shell and leaves cwd unchanged — not $HOME.
   if (dest === undefined) {
     if (!isPushd) {
       const home = homeDir();
-      if (home) return { path: home };
+      if (home) return { path: home, stack };
     }
-    return { ...cur };
+    return { ...cur, stack };
   }
-  if (dest === "" || dest === "-") return { ...cur };
-  if (isUnresolvableTarget(dest)) return { path: cur.path, unresolved: `${cmd} ${dest}` };
+  if (dest === "" || dest === "-") return { ...cur, stack };
+  if (isUnresolvableTarget(dest)) return { path: cur.path, unresolved: `${cmd} ${dest}`, stack };
   if (dest.startsWith("~")) {
     const home = homeDir();
     if (home && (dest === "~" || dest.startsWith("~/"))) {
-      return { path: resolve(home, dest.slice(dest.startsWith("~/") ? 2 : 1)) };
+      const path = resolve(home, dest.slice(dest.startsWith("~/") ? 2 : 1));
+      if (isPushd) stack.push(cur.path);
+      return { path, stack };
     }
-    return { ...cur };
+    return { ...cur, stack };
   }
-  return { path: resolve(cur.path, dest) };
+  const path = resolve(cur.path, dest);
+  if (isPushd) stack.push(cur.path);
+  return { path, stack };
 }
 
 /**

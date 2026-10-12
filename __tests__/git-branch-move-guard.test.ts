@@ -12,7 +12,9 @@ type Repo = { cwd: string; gitDir?: string };
 /** The target field of a single move, or null when the command moves no branch. */
 function targetOf(command: string, cwd = "/sess"): string | null {
   const moves = findBranchMoves(command, cwd);
-  return moves.length === 1 ? moves[0].target : moves.length === 0 ? null : `<${JSON.stringify(moves)}>`;
+  if (moves.length === 1) return moves[0].target;
+  if (moves.length === 0) return null;
+  return `<${JSON.stringify(moves)}>`;
 }
 
 describe("findBranchMoves — git switch", () => {
@@ -24,6 +26,8 @@ describe("findBranchMoves — git switch", () => {
     expect(targetOf("git switch -c newfeat main")).toBe("new branch 'newfeat'");
     expect(targetOf("git switch --create newfeat")).toBe("new branch 'newfeat'");
     expect(targetOf("git switch -cnewfeat")).toBe("new branch 'newfeat'");
+    // Dash-leading names are valid; `-c` takes the next token as its value.
+    expect(targetOf("git switch -c -feature")).toBe("new branch '-feature'");
   });
   it("flags creating a protected branch name (succeeds when it is new)", () => {
     // OCR medium: `switch -c release` on main succeeds when `release` does
@@ -42,6 +46,12 @@ describe("findBranchMoves — git switch", () => {
   it("allows bare usage and HEAD refresh", () => {
     expect(targetOf("git switch")).toBe(null);
     expect(targetOf("git switch HEAD")).toBe(null);
+  });
+  it("flags dash-leading targets after --", () => {
+    expect(targetOf("git switch -- -feature")).toBe("-feature");
+    // Unlike `switch`, `checkout -- <name>` never switches: everything
+    // after `--` is a pathspec, so this is a path restore, not a move.
+    expect(targetOf("git checkout -- -feature")).toBe(null);
   });
   it("reports landings on a protected branch (tracked, not blocked)", () => {
     // OCR high: the decision step tracks the effective branch through
@@ -73,6 +83,7 @@ describe("findBranchMoves — git checkout", () => {
   });
   it("flags creating a protected branch name (succeeds when it is new)", () => {
     expect(targetOf("git checkout -b release")).toBe("new branch 'release'");
+    expect(targetOf("git checkout -b -feature")).toBe("new branch '-feature'");
   });
   it("flags orphan branches", () => {
     expect(targetOf("git checkout --orphan orph")).toBe("orphan branch 'orph'");
@@ -97,6 +108,15 @@ describe("findBranchMoves — git checkout", () => {
     expect(moves).toHaveLength(1);
     expect(moves[0].landsOnProtected).toBe("main");
     expect(findBranchMoves("git checkout main", "/sess")[0].landsOnProtected).toBe("main");
+  });
+  it("fails closed on rev-suffix spellings real git rejects", () => {
+    // Verified against real git: `switch 'refs/heads/main^{}'` and
+    // `switch 'main@{0}'` fail with "a branch is expected, got commit" —
+    // they never land on trunk. `{`/`}` split segments, so `main@{0}`
+    // arrives as `main@`: a plain blocking move, which is fail-closed.
+    // `~`/`^`/`@{` are illegal in branch names, so no real landing is missed.
+    expect(findBranchMoves("git switch main@{0}", "/sess")[0].landsOnProtected).toBe(null);
+    expect(findBranchMoves("git switch main@{0}", "/sess")[0].target).toBe("main@");
   });
   it("allows the path-restore forms (HEAD never moves)", () => {
     expect(targetOf("git checkout -- .")).toBe(null);
@@ -126,6 +146,14 @@ describe("findBranchMoves — in-command aliases", () => {
     expect(targetOf("git -c alias.co='checkout feat' co")).toBe("feat");
     expect(targetOf("git -c alias.sw='switch feat' sw")).toBe("feat");
   });
+  it("expands an alias body that starts with globals", () => {
+    // The body globals apply: `-C /trunk` selects the repo, `checkout feat`
+    // is the subcommand. Without the re-parse this reported no move.
+    const moves = findBranchMoves("git -c alias.co='-C /trunk checkout feat' co", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("feat");
+    expect(moves[0].repo).toEqual({ cwd: "/trunk" });
+  });
   it("expands alias chains and stops on cycles", () => {
     expect(targetOf("git -c alias.outer=co -c alias.co='checkout feat' outer")).toBe("feat");
     expect(targetOf("git -c alias.a=b -c alias.b=a a")).toBe(null);
@@ -153,12 +181,37 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(moves).toHaveLength(1);
     expect(moves[0].repo).toEqual({ cwd: "/proj" });
   });
-  it("tracks cd/pushd per segment", () => {
-    // OCR high: `cd /repo-on-main && git switch feat` must be checked
-    // against /repo-on-main, not the session cwd.
-    const moves = findBranchMoves("cd /proj && git switch feat", "/featrepo");
+  it("resets the -C chain on an absolute value", () => {
+    // OCR high round 2: git chdirs to an absolute -C, it does not append.
+    const moves = findBranchMoves("git -C /feature -C /trunk switch feat", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].repo).toEqual({ cwd: "/trunk" });
+  });
+  it("carries --git-dir alongside -C (git applies both)", () => {
+    const moves = findBranchMoves("git -C . --git-dir /proj/.git switch feat", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].repo).toEqual({ cwd: "/sess", gitDir: "/proj/.git" });
+  });
+  it("tracks pushd and restores on bare popd", () => {
+    const moves = findBranchMoves("pushd /proj && git switch feat", "/featrepo");
     expect(moves).toHaveLength(1);
     expect(moves[0].repo).toEqual({ cwd: "/proj" });
+    const back = findBranchMoves("pushd /proj && popd && git switch feat", "/featrepo");
+    expect(back).toHaveLength(1);
+    expect(back[0].repo).toEqual({ cwd: "/featrepo" });
+  });
+  it("fails closed on popd with arguments or an empty stack", () => {
+    const withArgs = findBranchMoves("pushd /proj && popd +1 && git switch feat", "/featrepo");
+    expect(withArgs).toHaveLength(1);
+    expect(withArgs[0].unresolvedCwd).toContain("popd");
+    const emptyStack = findBranchMoves("popd && git switch feat", "/proj");
+    expect(emptyStack).toHaveLength(1);
+    expect(emptyStack[0].unresolvedCwd).toContain("popd");
+  });
+  it("fails closed on pushd rotation", () => {
+    const moves = findBranchMoves("pushd +1 && git switch feat", "/proj");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].unresolvedCwd).toContain("pushd");
   });
   it("fails closed on an unresolvable cd", () => {
     const moves = findBranchMoves("cd $WHERE && git switch feat", "/proj");
@@ -216,6 +269,16 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(targetOf("flock -c 'git switch feat' true")).toBe("feat");
     expect(targetOf("env -uS git switch feat")).toBe("feat"); // attached wrapper value must not eat the command
     expect(targetOf("env --argv0=sh git switch feat")).toBe("feat");
+  });
+  it("carries GIT_DIR through env wrappers", () => {
+    // `env` wrapping git (directly or under sudo) must not drop the
+    // assignment: it selects the repo the move runs against.
+    expect(findBranchMoves("env GIT_DIR=/proj/.git git switch feat", "/featrepo")).toEqual([
+      { target: "feat", landsOnProtected: null, repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
+    ]);
+    expect(findBranchMoves("sudo env GIT_DIR=/proj/.git git switch feat", "/featrepo")).toEqual([
+      { target: "feat", landsOnProtected: null, repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
+    ]);
   });
   it("does not fire on quoted or echoed commands", () => {
     expect(targetOf('echo "git switch feat"')).toBe(null);
@@ -280,6 +343,25 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
       "/featrepo",
     );
     expect(decision).toEqual({ blocked: false });
+  });
+  it("blocks creating a protected-named branch off trunk", async () => {
+    // Round-2 :259 was right: creation always leaves the current branch,
+    // so `switch -c release` on main blocks instead of landing.
+    for (const cmd of ["git switch -c release", "git checkout -b release"]) {
+      const decision = await decideBranchGuard(findBranchMoves(cmd, "/proj"), branchAt, "/proj");
+      expect(decision.blocked).toBe(true);
+    }
+  });
+  it("shares effective state across subdirectories of one worktree", async () => {
+    // Round-2 :690: `-C /repo/sub` and `-C /repo` are one repo — a landing
+    // via one path is visible to a later move via the other.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git -C /proj/sub switch main && git -C /proj switch feat", "/featrepo"),
+      branchAt,
+      "/featrepo",
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain('"main"');
   });
   it("blocks -C moves that target the protected session repo", async () => {
     const decision = await decideBranchGuard(
