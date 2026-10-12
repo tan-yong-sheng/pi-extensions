@@ -47,6 +47,31 @@ describe("FakeTaskBackend", () => {
 	});
 });
 
+describe("pueueLogDir + logMtimeMs (issue #11)", () => {
+	test("portable resolution: override, XDG, then ~/.local/share fallback", async () => {
+		const { pueueLogDir } = await import("./task-backend.ts");
+		const { homedir } = await import("node:os");
+		expect(pueueLogDir({ BG_TASKS_PUEUE_DIR: "/custom/pueue" } as never)).toBe("/custom/pueue/task_logs");
+		expect(pueueLogDir({ XDG_DATA_HOME: "/xdg" } as never)).toBe("/xdg/pueue/task_logs");
+		expect(pueueLogDir({} as never)).toBe(`${homedir()}/.local/share/pueue/task_logs`);
+	});
+
+	test("mtime reader: real mtime when present, undefined when absent — never throws", async () => {
+		const { mkdtempSync, writeFileSync, utimesSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const { join } = await import("node:path");
+		const { logMtimeMs } = await import("./task-backend.ts");
+		const dir = mkdtempSync(join(tmpdir(), "bg-tasks-logdir-"));
+		writeFileSync(join(dir, "7.log"), "out\n");
+		const stamp = new Date("2026-10-12T11:59:00.000Z");
+		utimesSync(join(dir, "7.log"), stamp, stamp);
+		expect(logMtimeMs(7, dir)).toBe(stamp.getTime());
+		// Absent file and absent dir both degrade to undefined.
+		expect(logMtimeMs(999, dir)).toBeUndefined();
+		expect(logMtimeMs(1, join(dir, "no-such-dir"))).toBeUndefined();
+	});
+});
+
 describe("restartLinks", () => {
 	function deps(over: Record<string, unknown> = {}) {
 		const calls: string[] = [];

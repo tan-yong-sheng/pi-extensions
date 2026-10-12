@@ -1,6 +1,54 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync } from "node:fs";
-import { bgTasksTmpDir, listRowLine } from "./task-state.ts";
+import { bgTasksTmpDir, listRowLine, taskActivity } from "./task-state.ts";
+
+const NOW = Date.parse("2026-10-12T12:00:00.000Z");
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+describe("taskActivity running bucket (issue #11)", () => {
+	test("recent output shows seconds, distinct from started-age", () => {
+		const task = {
+			id: 1,
+			status: { Running: {} },
+			created_at: iso(NOW - 3 * 3_600_000),
+		} as never;
+	 expect(taskActivity(task, NOW, NOW - 20_000)).toEqual({ label: "Last active ", value: "20s ago" });
+	});
+
+	test("long-silent running shows large recency, not started-age", () => {
+		const task = {
+			id: 2,
+			status: { Running: {} },
+			created_at: iso(NOW - 3 * 3_600_000),
+		} as never;
+		expect(taskActivity(task, NOW, NOW - 15 * 60_000)).toEqual({ label: "Last active ", value: "15m ago" });
+	});
+});
+
+describe("taskActivity fallback (issue #11)", () => {
+	test("missing mtime or non-active state omits the row; future mtime clamps, never negative", () => {
+		const runningNoMtime = { id: 8, status: { Running: {} } } as never;
+		const done = { id: 9, status: { Done: { end: iso(NOW - 60_000), result: "Success" } } } as never;
+		const queued = { id: 10, status: { Queued: {} }, created_at: iso(NOW - 60_000) } as never;
+		const futureLog = { id: 11, status: { Running: {} } } as never;
+		expect(taskActivity(runningNoMtime, NOW)).toBeUndefined();
+		expect(taskActivity(done, NOW)).toBeUndefined();
+		expect(taskActivity(queued, NOW)).toBeUndefined();
+		expect(taskActivity(futureLog, NOW, NOW + 60_000)).toEqual({ label: "Last active ", value: "0s ago" });
+	});
+});
+
+describe("taskActivity date-range guard (OCR robustness)", () => {
+	test("out-of-range log mtime omits the row instead of throwing", () => {
+		const running = { id: 11, status: { Running: {} } } as never;
+		expect(taskActivity(running, NOW, 8.64e15 * 2)).toBeUndefined();
+	});
+
+	test("out-of-range nowMs omits the row instead of throwing", () => {
+		const running = { id: 12, status: { Running: {} } } as never;
+		expect(taskActivity(running, 8.64e15 * 2, NOW)).toBeUndefined();
+	});
+});
 
 describe("bgTasksTmpDir", () => {
 	test("creates an owner-only directory", () => {
