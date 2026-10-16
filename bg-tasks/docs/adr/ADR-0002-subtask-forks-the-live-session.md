@@ -86,6 +86,11 @@ Five parts, all inside `bg-tasks/subagent.ts` (+ 2 lines in `index.ts`):
   passes; production seams are unaffected.
 - **A fork is not a worktree.** A fully-privileged child edits the same
   checkout. `/subtask` does not route through the worktree machinery.
+- **No inline fallback when pueue is missing.** The `subagent` *tool* falls
+  back to running in-session; `/subtask` refuses and says so. An inline run
+  could not resume the fork — it would just run the task in the user's own
+  session, consuming the very context the command exists to offload.
+  `runSingleAgent` has no `sessionFile`, so there is nothing to fall back to.
 
 ## Evidence
 
