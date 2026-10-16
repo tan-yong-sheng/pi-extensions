@@ -42,7 +42,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { registerSubagent, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagent.ts";
+import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagent.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./danger-patterns";
 import { TaskInspector } from "./background-task-inspector.ts";
@@ -1479,6 +1479,7 @@ const TOOL_DESCRIPTION =
 
 export default function (pi: ExtensionAPI) {
 	registerSubagent(pi);
+	registerSubtaskCommand(pi);
 	configureCompletionNotifier();
 
 	pi.on("tool_call", async (event, ctx) => {
