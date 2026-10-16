@@ -30,8 +30,10 @@ import {
 	getAgentDir,
 	getMarkdownTheme,
 	parseFrontmatter,
+	SessionManager,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { getPueueBin, runPueue } from "./pueue-process.ts";
@@ -810,7 +812,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string },
+	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
 	| { background: false; fallbackReason: string }
@@ -821,14 +823,21 @@ export async function runSingleAgentBackground(
 	const pueueBin = getPueueBin();
 	if (!pueueBin) {
 		const hint = "Install Pueue from https://github.com/Nukesor/pueue, then ensure both `pueue` and `pueued` are on PATH.";
-		const msg = `Pueue not found — ${hint} Running foreground instead.`;
-		try {
-			ctx.ui.notify(msg, "warning");
-		} catch {}
+		// This reason is echoed verbatim by whichever caller reports the failure.
+		// A fork has no inline fallback — an inline run could not resume the
+		// fork — so it must not promise one.
+		const msg = `Pueue not found — ${hint} ${options?.sessionFile ? "Nothing was queued." : "Running foreground instead."}`;
+		// Only a caller that will actually run inline warns here; the fork caller
+		// reports this refusal itself, and warning twice is noise.
+		if (!options?.sessionFile) {
+			try {
+				ctx.ui.notify(msg, "warning");
+			} catch {}
+		}
 		return { background: false, fallbackReason: msg };
 	}
 	const effectiveModel = overrideModel ?? agent.model ?? dispatchDefaults.model;
-	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	const args: string[] = ["--mode", "json", "-p", ...subtaskSessionArgs(options?.sessionFile)];
 	const perAgentThinkingBg = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
 	const effectiveThinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinkingBg;
 	if (effectiveModel) args.push("--model", effectiveModel);
@@ -912,9 +921,11 @@ export async function runSingleAgentBackground(
 		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		try {
-			ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
-		} catch {}
+		if (!options?.sessionFile) {
+			try {
+				ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
+			} catch {}
+		}
 		return { background: false, fallbackReason: msg };
 	}
 	if (!outcome.ok) {
@@ -933,6 +944,137 @@ export async function runSingleAgentBackground(
 	// chains++: no chain id/note rides the queued text — the daemon id in
 	// `after:"pueue:<n>"` is the only join token, read from the receipt.
 	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source };
+}
+
+// ── /subtask: fork the current conversation into a background child ──
+
+/** CLI session flags: resume a supplied fork, else start blank. */
+export function subtaskSessionArgs(sessionFile?: string): string[] {
+	return sessionFile ? ["--session", sessionFile] : ["--no-session"];
+}
+
+export type ForkSubtaskResult = { ok: true; sessionFile: string } | { ok: false; reason: string };
+
+/**
+ * Branch the parent's current conversation into a fork file the child
+ * resumes. Pure SessionManager, so it is testable without dispatching.
+ *
+ * The fork is nested under `<parent-dir>/<parent-stem>/forks/` deliberately:
+ * Pi's recent-session discovery (`pi -c`) scans one directory
+ * non-recursively and takes the largest mtime, so a fork left beside its
+ * parent would capture the user's next `pi -c` onto a child that keeps
+ * appending after the parent went idle. Nesting is what keeps forks out of
+ * that scanned directory; concurrent forks share the one `forks/` dir and are
+ * kept apart by the unique per-fork filename `createBranchedSession` writes.
+ *
+ * Passing `sessionDir` is what puts the fork there: `createBranchedSession`
+ * writes to `join(this.getSessionDir(), ...)`, and without it `open()` derives
+ * the directory from the parent file, i.e. right beside it. The directory
+ * itself is made by the `SessionManager` constructor.
+ */
+export function resolveForkSubtaskSession(parent: {
+	getSessionFile(): string | undefined;
+	getLeafId(): string | null;
+}): ForkSubtaskResult {
+	const parentSessionFile = parent.getSessionFile();
+	if (!parentSessionFile) {
+		return { ok: false, reason: "this session is not persisted yet, so there is nothing to fork." };
+	}
+	const leafId = parent.getLeafId();
+	if (!leafId) {
+		return { ok: false, reason: "this session has no conversation yet, so there is nothing to fork." };
+	}
+	// `getSessionFile()` returns a path before the file exists (and after it is
+	// deleted), so without this the SDK failure surfaces as a misleading "Entry
+	// <leaf> not found" instead of the real cause. Kept after the leaf check so
+	// each guard keeps its own distinct reason.
+	if (!fs.existsSync(parentSessionFile)) {
+		return { ok: false, reason: "this session is not saved to disk, so there is nothing to fork." };
+	}
+	try {
+		const forksDir = path.join(
+			path.dirname(parentSessionFile),
+			path.basename(parentSessionFile, ".jsonl"),
+			"forks",
+		);
+		const source = SessionManager.open(parentSessionFile, forksDir);
+		const sessionFile = source.createBranchedSession(leafId);
+		if (!sessionFile) return { ok: false, reason: "could not create a forked session." };
+		return { ok: true, sessionFile };
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { ok: false, reason: `could not fork this session: ${message}` };
+	}
+}
+
+/**
+ * Register the human-triggered `/subtask` command: fork the current
+ * conversation, hand the task to a background child, and let the standard
+ * delivery path return the result to this session.
+ *
+ * The dispatch waits only for the pueue enqueue, never for the child, so the
+ * main agent keeps running. Nothing here is model-callable — the point is that
+ * the user fires it.
+ */
+export function registerSubtaskCommand(pi: ExtensionAPI): void {
+	if (typeof pi.registerCommand !== "function") return;
+	pi.registerCommand("subtask", {
+		description: "Fork this conversation into a background subagent; its result returns here on completion",
+		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			const task = (args ?? "").trim();
+			if (!task) {
+				ctx.ui.notify("Usage: /subtask <task>", "warning");
+				return;
+			}
+			const fork = resolveForkSubtaskSession(ctx.sessionManager);
+			if (!fork.ok) {
+				ctx.ui.notify(`/subtask: ${fork.reason}`, "warning");
+				return;
+			}
+			// No agent persona: the fork carries the conversation itself, and
+			// omitting --tools leaves the child on this Pi's default tool set
+			// rather than a narrowed one. That is what makes it a fork rather than
+			// a delegate. Tool selection is not persisted in the session, so a
+			// narrowed parent loadout is not inherited.
+			const forkAgent: AgentConfig = {
+				name: "subtask",
+				description: "Forked subtask (Claude-Code-style /subtask)",
+				systemPrompt: "",
+				source: "inline",
+				filePath: "<subtask>",
+			};
+			const dispatchDefaults: DispatchDefaults = {
+				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+				thinkingLevel: ctx.thinkingLevel,
+			};
+			const outcome = await runSingleAgentBackground(
+				ctx.cwd,
+				dispatchDefaults,
+				[forkAgent],
+				"subtask",
+				task,
+				undefined,
+				ctx,
+				undefined,
+				undefined,
+				{ sessionFile: fork.sessionFile },
+			);
+			if (outcome.background) {
+				ctx.ui.notify(
+					`Subtask ${outcome.taskId} forked from this conversation. Its result returns here on completion.`,
+					"info",
+				);
+			} else {
+				const why = "refused" in outcome ? outcome.refused : outcome.fallbackReason;
+				ctx.ui.notify(`/subtask did not start: ${why}`, "warning");
+				// Nothing will consume this fork, and nothing GCs the forks
+				// directory, so drop it rather than leave an orphan behind.
+				try {
+					fs.rmSync(fork.sessionFile, { force: true });
+				} catch {}
+			}
+		},
+	});
 }
 
 // ── Registration helper called from bg-tasks/index.ts ──
