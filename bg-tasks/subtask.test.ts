@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -24,8 +24,20 @@ import { registerSubtaskCommand, resolveForkSubtaskSession, subtaskSessionArgs }
 // as far as its guards — a fake `pi` captures the registration, and both
 // refusal branches return before any dispatch.
 
+const tmpDirs: string[] = [];
+
+function makeTmpDir(prefix: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	tmpDirs.push(dir);
+	return dir;
+}
+
+afterAll(() => {
+	for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function makeParentSession(): { file: string; dir: string } {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subtask-fork-"));
+	const dir = makeTmpDir("subtask-fork-");
 	const parent = SessionManager.create(process.cwd(), dir);
 	parent.appendMessage({ role: "user", content: "hello from parent", timestamp: Date.now() });
 	const file = parent.getSessionFile();
@@ -52,6 +64,18 @@ describe("subtask fork resolution", () => {
 		expect(resolved.ok).toBe(false);
 		if (resolved.ok) return;
 		expect(resolved.reason.toLowerCase()).toContain("nothing to fork");
+	});
+
+	test("refuses a session file that is not on disk, naming the real cause", () => {
+		const resolved = resolveForkSubtaskSession({
+			getSessionFile: () => path.join(makeTmpDir("subtask-missing-"), "never-written.jsonl"),
+			getLeafId: () => "leaf-1",
+		});
+		expect(resolved.ok).toBe(false);
+		if (resolved.ok) return;
+		// Not the SDK's "Entry <leaf> not found", which names the wrong problem.
+		expect(resolved.reason).toContain("saved to disk");
+		expect(resolved.reason).not.toContain("Entry");
 	});
 
 	test("nests the fork under a per-parent forks/ dir so `pi -c` cannot pick it up", () => {

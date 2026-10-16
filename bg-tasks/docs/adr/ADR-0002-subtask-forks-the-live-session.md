@@ -33,7 +33,7 @@ Five parts, all inside `bg-tasks/subagent.ts` (+ 2 lines in `index.ts`):
 2. **Detached with a receipt.** The handler awaits only the pueue enqueue,
    then returns a `taskId` receipt. The result returns later through the
    existing `Sender`/delivery path. No `await` on the child.
-3. **Fork location `<parent>.jsonl/forks/`.** Derived as
+3. **Fork location `<parent-dir>/<parent-stem>/forks/`.** Derived as
    `dirname(parent)` + `basename(parent, ".jsonl")` + `forks`. The `sessionDir`
    argument to `SessionManager.open()` is what puts it there.
 4. **No recursion, no surface.** No fork-of-fork, no rosters, no chains, no
@@ -60,8 +60,10 @@ Five parts, all inside `bg-tasks/subagent.ts` (+ 2 lines in `index.ts`):
 4. **A second runner would be a one-adapter seam.** ADR-0001's test: an
    interface with one implementation is hypothetical. One option on the
    existing dispatch path is the smaller change.
-5. **Nesting also separates concurrent forks** from each other, so two
-   `/subtask` calls from one session cannot collide.
+5. **Concurrent forks cannot collide** — not because the nesting separates
+   them (two `/subtask` calls from one session share the same `forks/`
+   directory), but because `createBranchedSession` gives every fork its own
+   timestamp+id filename.
 
 ## Consequences
 
@@ -79,8 +81,8 @@ Five parts, all inside `bg-tasks/subagent.ts` (+ 2 lines in `index.ts`):
   that fallback would change semantics for every dispatch path. Observed in
   the dispatch evidence below.
 - **Forks accumulate.** Each `/subtask` leaves a file under
-  `<parent>.jsonl/forks/`. There is no GC; the parent session's own directory
-  is the natural unit for cleanup.
+  `<parent-dir>/<parent-stem>/forks/`. There is no GC; the parent session's
+  own directory is the natural unit for cleanup.
 - **`bg-tasks/subtask.test.ts` is SDK-touching** (it imports `SessionManager`
   to build a real session). The gate counts it (27 -> 28 files scanned) and
   passes; production seams are unaffected.

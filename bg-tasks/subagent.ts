@@ -802,6 +802,15 @@ export const SubagentParams = Type.Object({
 	),
 });
 
+/**
+ * What a failed enqueue actually does next. A fork dispatch has no inline
+ * fallback — running it inline could not resume the fork — so it must not tell
+ * the user that work is proceeding when `/subtask` is about to refuse.
+ */
+function fallbackSentence(hasFork: boolean): string {
+	return hasFork ? "Nothing was queued." : "Running foreground instead.";
+}
+
 export async function runSingleAgentBackground(
 	defaultCwd: string,
 	dispatchDefaults: DispatchDefaults,
@@ -823,7 +832,7 @@ export async function runSingleAgentBackground(
 	const pueueBin = getPueueBin();
 	if (!pueueBin) {
 		const hint = "Install Pueue from https://github.com/Nukesor/pueue, then ensure both `pueue` and `pueued` are on PATH.";
-		const msg = `Pueue not found — ${hint} Running foreground instead.`;
+		const msg = `Pueue not found — ${hint} ${fallbackSentence(Boolean(options?.sessionFile))}`;
 		try {
 			ctx.ui.notify(msg, "warning");
 		} catch {}
@@ -915,7 +924,7 @@ export async function runSingleAgentBackground(
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
 		try {
-			ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
+			ctx.ui.notify(`Pueue add failed — ${msg}. ${fallbackSentence(Boolean(options?.sessionFile))}`, "warning");
 		} catch {}
 		return { background: false, fallbackReason: msg };
 	}
@@ -950,11 +959,13 @@ export type ForkSubtaskResult = { ok: true; sessionFile: string } | { ok: false;
  * Branch the parent's current conversation into a fork file the child
  * resumes. Pure SessionManager, so it is testable without dispatching.
  *
- * The fork is nested under `<parent>.jsonl/forks/` deliberately: Pi's
- * recent-session discovery (`pi -c`) scans one directory non-recursively and
- * takes the largest mtime, so a fork left beside its parent would capture the
- * user's next `pi -c` onto a child that keeps appending after the parent went
- * idle. Nesting also keeps concurrent forks from overwriting each other.
+ * The fork is nested under `<parent-dir>/<parent-stem>/forks/` deliberately:
+ * Pi's recent-session discovery (`pi -c`) scans one directory
+ * non-recursively and takes the largest mtime, so a fork left beside its
+ * parent would capture the user's next `pi -c` onto a child that keeps
+ * appending after the parent went idle. Nesting is what keeps forks out of
+ * that scanned directory; concurrent forks share the one `forks/` dir and are
+ * kept apart by the unique per-fork filename `createBranchedSession` writes.
  *
  * Passing `sessionDir` is what puts the fork there: `createBranchedSession`
  * writes to `join(this.getSessionDir(), ...)`, and without it `open()` derives
@@ -972,6 +983,13 @@ export function resolveForkSubtaskSession(parent: {
 	const leafId = parent.getLeafId();
 	if (!leafId) {
 		return { ok: false, reason: "this session has no conversation yet, so there is nothing to fork." };
+	}
+	// `getSessionFile()` returns a path before the file exists (and after it is
+	// deleted), so without this the SDK failure surfaces as a misleading "Entry
+	// <leaf> not found" instead of the real cause. Kept after the leaf check so
+	// each guard keeps its own distinct reason.
+	if (!fs.existsSync(parentSessionFile)) {
+		return { ok: false, reason: "this session is not saved to disk, so there is nothing to fork." };
 	}
 	try {
 		const forksDir = path.join(
