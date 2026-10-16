@@ -80,9 +80,10 @@ Five parts, all inside `bg-tasks/subagent.ts` (+ 2 lines in `index.ts`):
   (`"low"`) — a fork can run below its parent's level. Left as-is: changing
   that fallback would change semantics for every dispatch path. Observed in
   the dispatch evidence below.
-- **Forks accumulate.** Each `/subtask` leaves a file under
-  `<parent-dir>/<parent-stem>/forks/`. There is no GC; the parent session's
-  own directory is the natural unit for cleanup.
+- **Forks accumulate.** Each dispatched `/subtask` leaves a file under
+  `<parent-dir>/<parent-stem>/forks/`; a dispatch that never queued removes the
+  fork it made instead of orphaning it. For the rest there is no GC, and the
+  parent session's own directory is the natural unit for cleanup.
 - **`bg-tasks/subtask.test.ts` is SDK-touching** (it imports `SessionManager`
   to build a real session). The gate counts it (27 -> 28 files scanned) and
   passes; production seams are unaffected.
@@ -105,7 +106,7 @@ Five parts, all inside `bg-tasks/subagent.ts` (+ 2 lines in `index.ts`):
   fake ctx returned `{background: true, taskId: "pueue:296", group:
   "pi-bg-tasks-s-<hash>"}` with a command containing `--session <fork>`, no
   `--no-session`, and `--thinking low` (the fallback noted above).
-- **Suite.** `bg-tasks/subtask.test.ts` 10 tests; full suite 670/670;
+- **Suite.** `bg-tasks/subtask.test.ts` 11 tests; full suite 671/671;
   `bun run typecheck` clean; `bun run gate` PASS (28 SDK-touching files).
 - **Hazard, harness-only.** Driving the dispatch from a bare `bun` script made
   the child re-invoke that script: the child command resolves the pi binary

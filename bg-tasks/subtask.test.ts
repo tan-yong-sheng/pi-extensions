@@ -57,12 +57,17 @@ describe("subtask fork resolution", () => {
 	});
 
 	test("refuses when the session has no leaf to fork from", () => {
+		// A real file on purpose: with a missing path the disk guard below would
+		// answer instead, and this test would still pass with the leaf guard
+		// deleted.
+		const { file } = makeParentSession();
 		const resolved = resolveForkSubtaskSession({
-			getSessionFile: () => "/tmp/does-not-matter.jsonl",
+			getSessionFile: () => file,
 			getLeafId: () => null,
 		});
 		expect(resolved.ok).toBe(false);
 		if (resolved.ok) return;
+		expect(resolved.reason.toLowerCase()).toContain("no conversation");
 		expect(resolved.reason.toLowerCase()).toContain("nothing to fork");
 	});
 

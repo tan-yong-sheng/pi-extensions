@@ -802,15 +802,6 @@ export const SubagentParams = Type.Object({
 	),
 });
 
-/**
- * What a failed enqueue actually does next. A fork dispatch has no inline
- * fallback — running it inline could not resume the fork — so it must not tell
- * the user that work is proceeding when `/subtask` is about to refuse.
- */
-function fallbackSentence(hasFork: boolean): string {
-	return hasFork ? "Nothing was queued." : "Running foreground instead.";
-}
-
 export async function runSingleAgentBackground(
 	defaultCwd: string,
 	dispatchDefaults: DispatchDefaults,
@@ -832,10 +823,17 @@ export async function runSingleAgentBackground(
 	const pueueBin = getPueueBin();
 	if (!pueueBin) {
 		const hint = "Install Pueue from https://github.com/Nukesor/pueue, then ensure both `pueue` and `pueued` are on PATH.";
-		const msg = `Pueue not found — ${hint} ${fallbackSentence(Boolean(options?.sessionFile))}`;
-		try {
-			ctx.ui.notify(msg, "warning");
-		} catch {}
+		// This reason is echoed verbatim by whichever caller reports the failure.
+		// A fork has no inline fallback — an inline run could not resume the
+		// fork — so it must not promise one.
+		const msg = `Pueue not found — ${hint} ${options?.sessionFile ? "Nothing was queued." : "Running foreground instead."}`;
+		// Only a caller that will actually run inline warns here; the fork caller
+		// reports this refusal itself, and warning twice is noise.
+		if (!options?.sessionFile) {
+			try {
+				ctx.ui.notify(msg, "warning");
+			} catch {}
+		}
 		return { background: false, fallbackReason: msg };
 	}
 	const effectiveModel = overrideModel ?? agent.model ?? dispatchDefaults.model;
@@ -923,9 +921,11 @@ export async function runSingleAgentBackground(
 		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		try {
-			ctx.ui.notify(`Pueue add failed — ${msg}. ${fallbackSentence(Boolean(options?.sessionFile))}`, "warning");
-		} catch {}
+		if (!options?.sessionFile) {
+			try {
+				ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
+			} catch {}
+		}
 		return { background: false, fallbackReason: msg };
 	}
 	if (!outcome.ok) {
@@ -1032,8 +1032,10 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 				return;
 			}
 			// No agent persona: the fork carries the conversation itself, and
-			// omitting --tools gives the child the same full tool set as this
-			// session. That is what makes it a fork rather than a delegate.
+			// omitting --tools leaves the child on this Pi's default tool set
+			// rather than a narrowed one. That is what makes it a fork rather than
+			// a delegate. Tool selection is not persisted in the session, so a
+			// narrowed parent loadout is not inherited.
 			const forkAgent: AgentConfig = {
 				name: "subtask",
 				description: "Forked subtask (Claude-Code-style /subtask)",
@@ -1065,6 +1067,11 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 			} else {
 				const why = "refused" in outcome ? outcome.refused : outcome.fallbackReason;
 				ctx.ui.notify(`/subtask did not start: ${why}`, "warning");
+				// Nothing will consume this fork, and nothing GCs the forks
+				// directory, so drop it rather than leave an orphan behind.
+				try {
+					fs.rmSync(fork.sessionFile, { force: true });
+				} catch {}
 			}
 		},
 	});
