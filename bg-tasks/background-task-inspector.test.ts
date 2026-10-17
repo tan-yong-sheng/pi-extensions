@@ -954,4 +954,14 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		expect(out).toContain("waiting for a slot");
 		expect(out).not.toMatch(/Starts/);
 	});
+
+	test("Details names the task's pueue group for id-free CLI verbs", async () => {
+		const out = await render({ ...task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), group: "pi-bg-tasks-s-1a2b3c4d5e6f7890" });
+		expect(out).toMatch(/Group\s+pi-bg-tasks-s-1a2b3c4d5e6f7890/);
+	});
+
+	test("no Group row when the daemon omits the group", async () => {
+		const out = await render({ ...task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), group: "" });
+		expect(out).not.toMatch(/Group\s/);
+	});
 });

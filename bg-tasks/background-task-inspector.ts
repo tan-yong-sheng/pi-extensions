@@ -1127,6 +1127,11 @@ export class TaskInspector implements Component {
 			// show the raw pueue command instead (truthful + copy-pasteable).
 			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
 			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14), metrics));
+			// pueue group id: the one Details fact that feeds an id-free CLI verb
+			// (`pueue clean --group X`, `pueue status --group X`). Per-task, not a
+			// pane banner: one session can span the preferred and legacy groups
+			// (`resolveSessionGroups`), so a header-level name would lie.
+			if (typeof task.group === "string" && task.group) addWrappedField("Group       ", task.group);
 			// Worktree line (U3 R7, details-not-rows): shown only when the
 			// task's canonical daemon path matches a registry record.
 			// Places live in Details, not in the task list — the list
