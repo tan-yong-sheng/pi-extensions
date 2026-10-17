@@ -815,3 +815,197 @@ describe("firstLineSummary (one-row char budgets)", () => {
 		expect(firstLineSummary("anything", 0)).toBe("");
 	});
 });
+
+describe("scheduled stash status and kind-aware Output block", () => {
+	const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+	const render = async (task: any, logs: Record<number, string> = {}): Promise<string> => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("./task-backend.ts");
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task], logs), () => {});
+		clearInterval(inspector.timer);
+		inspector.tasks = [task];
+		inspector.selected = 0;
+		inspector.expanded = true;
+		inspector.loading = false;
+		await inspector.loadLogForSelected();
+		const out = (inspector.render(100) as string[]).join("\n");
+		return out;
+	};
+	const task = (status: unknown, label: string, created = new Date().toISOString()) => ({
+		id: 1, group: "g", status, label, command: "echo hi", path: "/tmp", created_at: created,
+	});
+
+	test("delayed stash renders Scheduled with a countdown, never Queued", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 40 * 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Scheduled");
+		expect(out).not.toContain("Queued");
+		expect(out).toMatch(/in \d+m/);
+	});
+
+	test("delayed stash puts its trigger time in a Starts field, not the reason line", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 40 * 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toMatch(/Starts\s+(?:tomorrow )?\d{2}:\d{2} \(in \d+m( \d+s)?\)/);
+		expect(out.match(/Starts/g)).toHaveLength(1);
+		expect(out).toContain("(not started yet)");
+		expect(out).not.toContain("— starts");
+	});
+
+	test("row countdown is coarse while Details keeps the precise form", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 40 * 60_000 + 7_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toMatch(/Starts\s+(?:tomorrow )?\d{2}:\d{2} \(in 40m \d+s\)/);
+		const row = out.split("\n").find((line) => line.includes("❯"))!;
+		expect(row).toMatch(/in \d+m\b/);
+		expect(row).not.toMatch(/in \d+m \d+s/);
+	});
+
+	test("row time column never widens past its 9-column budget", async () => {
+		// Every band of the coarse ladder, including the two-digit leading
+		// values that drop their lower unit. A form longer than the column
+		// shifts the command right, so one distinct column == bounded.
+		const cases = [45_000, 11 * 60_000, 45 * 60_000, 210 * 60_000, 25 * 3_600_000, 10 * 86_400_000 + 5 * 3_600_000, 60 * 86_400_000];
+		const columns = new Set<number>();
+		for (const delta of cases) {
+			const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + delta).toISOString() } }, "pi-session:s;completion:follow-up"));
+			const row = out.split("\n").find((line) => line.includes("❯"))!;
+			columns.add(row.indexOf("echo hi"));
+		}
+		expect([...columns]).toHaveLength(1);
+	});
+
+	test("indefinite stash renders Stashed with no countdown", async () => {
+		const out = await render(task({ Stashed: {} }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Stashed");
+		expect(out).not.toContain("Scheduled");
+		expect(out).not.toContain("Queued");
+		expect(out).not.toMatch(/in \d+m/);
+		expect(out).not.toMatch(/Starts/);
+		expect(out).toContain("(no timer — start it manually)");
+	});
+
+	test("queued reason names the dependency it waits on", async () => {
+		const out = await render(task({ Queued: {} }, "pi-session:s;completion:follow-up;chain:9"));
+		expect(out).toContain("waiting on #9");
+		expect(out).not.toMatch(/Starts/);
+	});
+
+	test("successful subagent shows the extracted result under Output", async () => {
+		const log = [
+			JSON.stringify({ type: "message_update", usage: {} }),
+			JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "FINAL ANSWER TEXT" }] } }),
+		].join("\n");
+		const out = await render(task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: log });
+		expect(out).toContain("Output");
+		expect(out).toContain("FINAL ANSWER TEXT");
+		expect(out).not.toContain("Recent Logs");
+	});
+
+	test("failed subagent keeps the raw tail under Recent Logs", async () => {
+		const log = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "PARTIAL" }] } });
+		const out = await render(task({ Done: { result: { Failed: 1 } } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: log });
+		expect(out).toContain("Recent Logs");
+		expect(out).toContain("message_end");
+		expect(out).not.toContain("Output");
+	});
+
+	test("successful shell task labels its raw tail Output", async () => {
+		const out = await render(task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), { 1: "hello-shell-line" });
+		expect(out).toContain("Output");
+		expect(out).toContain("hello-shell-line");
+		expect(out).not.toContain("Recent Logs");
+		expect(out).not.toMatch(/\b\d+ lines\b/);
+	});
+
+	test("delayed stash in the past reads starting…, never in 0s", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() - 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("starting…");
+		expect(out).not.toMatch(/in 0s\b/);
+		expect(out).not.toMatch(/in -/);
+	});
+
+	test("delayed stash under a second out reads starting…, never in 0s", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 400).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("starting…");
+		expect(out).not.toMatch(/in 0s\b/);
+	});
+
+	test("delayed stash with an unparseable stamp keeps Scheduled without a countdown", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: "not-a-date" } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Scheduled");
+		expect(out).not.toMatch(/in \d/);
+		expect(out).not.toContain("starting");
+		expect(out).not.toMatch(/Starts/);
+	});
+
+	test("details stamp is date-aware past today", async () => {
+		const at = (days: number): string => {
+			const value = new Date();
+			value.setDate(value.getDate() + days);
+			value.setHours(9, 0, 0, 0);
+			return value.toISOString();
+		};
+		const label = "pi-session:s;completion:follow-up";
+		expect(await render(task({ Stashed: { enqueue_at: at(1) } }, label))).toMatch(/Starts\s+tomorrow 09:00 \(/);
+		expect(await render(task({ Stashed: { enqueue_at: at(3) } }, label))).toMatch(/Starts\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun) 09:00 \(/);
+		expect(await render(task({ Stashed: { enqueue_at: at(30) } }, label))).toMatch(/Starts\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} 09:00 \(/);
+	});
+
+	test("queued with no dependency waits for a slot", async () => {
+		const out = await render(task({ Queued: {} }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("waiting for a slot");
+		expect(out).not.toMatch(/Starts/);
+	});
+
+	test("Details names the task's pueue group for id-free CLI verbs", async () => {
+		const out = await render({ ...task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), group: "pi-bg-tasks-s-1a2b3c4d5e6f7890" });
+		expect(out).toMatch(/Group\s+pi-bg-tasks-s-1a2b3c4d5e6f7890/);
+	});
+
+	test("no Group row when the daemon omits the group", async () => {
+		const out = await render({ ...task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), group: "" });
+		expect(out).not.toMatch(/Group\s/);
+	});
+
+	test("a finished task gets an Ended stamp and Status carries no clock", async () => {
+		const start = new Date(Date.now() - 5 * 60_000).toISOString();
+		const end = new Date(Date.now() - 60_000).toISOString();
+		const out = await render(task({ Done: { result: "Success", start, end } }, "pi-session:s;completion:follow-up"));
+		const local = new Date(end);
+		const hhmm = `${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
+		expect(out).toMatch(new RegExp(`Ended\\s+${hhmm}\\b`));
+		// The stamp must not ride along on the unwrappable, silently-truncated
+		// Status row (raw `drow`, 13-char prefix, no fitField).
+		const status = out.split("\n").find((line) => line.includes("Status"))!;
+		expect(status).not.toMatch(/\d{2}:\d{2}/);
+	});
+
+	test("Ended is date-aware for a stamp from yesterday", async () => {
+		const end = new Date();
+		end.setDate(end.getDate() - 1);
+		end.setHours(19, 20, 0, 0);
+		const out = await render(task({ Done: { result: "Success", start: new Date(end.getTime() - 60_000).toISOString(), end: end.toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toMatch(/Ended\s+yesterday 19:20/);
+	});
+
+	test("a stopped task gets an Ended stamp too", async () => {
+		const out = await render(task({ Done: { result: "Killed", start: new Date(Date.now() - 5 * 60_000).toISOString(), end: new Date(Date.now() - 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Stopped");
+		expect(out).toMatch(/Ended\s+\d{2}:\d{2}/);
+	});
+
+	test("no Ended row before the task finishes", async () => {
+		const out = await render(task({ Running: { start: new Date(Date.now() - 30_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).not.toMatch(/Ended/);
+		expect(await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 600_000).toISOString() } }, "pi-session:s;completion:follow-up"))).not.toMatch(/Ended/);
+	});
+
+	// Done/Running payloads carry `enqueued_at` (when the daemon dispatched
+	// them), never `enqueue_at` (when a stash will start). Only the latter is a
+	// schedule; folding the two would sprout `Starts` on every finished task.
+	test("a finished task's enqueued_at is a dispatch time, not a schedule", async () => {
+		const start = new Date(Date.now() - 5 * 60_000).toISOString();
+		const end = new Date(Date.now() - 60_000).toISOString();
+		const out = await render(task({ Done: { result: "Success", enqueued_at: start, start, end } }, "pi-session:s;completion:follow-up"));
+		expect(out).not.toMatch(/Starts/);
+		expect(out).toMatch(/Ended\s+\d{2}:\d{2}/);
+	});
+});

@@ -14,6 +14,7 @@ import {
 	type PueueTask,
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
+import { extractSubagentFinalOutput, SUBAGENT_RESULT_MAX_CHARS } from "./subagent-output.ts";
 import { fileWorktreeRegistry, type WorktreeRecord } from "./worktree.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
 
@@ -93,11 +94,20 @@ function shortPath(value: unknown, availableWidth: number, metrics: OverlayTextM
 	return fitRow(tail || display, availableWidth, metrics);
 }
 
+
+
 function statusPresentation(task: PueueTask): StatusPresentation {
 	const status = taskState(task);
 	if (status.state === "running") return { icon: "●", label: "Running", color: "accent" };
 	if (status.state === "paused") return { icon: "Ⅱ", label: "Paused", color: "warning" };
-	if (status.state === "queued" || status.state === "stashed") return { icon: "◷", label: "Queued", color: "warning" };
+	if (status.state === "queued") return { icon: "◷", label: "Queued", color: "warning" };
+	if (status.state === "stashed") {
+		// A `--delay` stash carries an `enqueue_at`; a plain `--stashed` is an
+		// indefinite hold. Both are pre-start, but only the timed one can
+		// promise a start time, so they must not share the word "Queued".
+		if (taskTiming(task).scheduledAt) return { icon: "◷", label: "Scheduled", color: "warning" };
+		return { icon: "⏸", label: "Stashed", color: "warning" };
+	}
 	if (status.state === "done") {
 		if (isStoppedResult(status.result)) {
 			return { icon: "■", label: "Stopped", color: "muted" };
@@ -116,12 +126,67 @@ function statusText(task: PueueTask): string {
 function timeText(task: PueueTask): string {
 	const status = taskState(task);
 	const timing = taskTiming(task);
+	if (status.state === "stashed" && timing.scheduledAt) {
+		const countdown = scheduleCountdown(timing.scheduledAt, true);
+		if (countdown) return countdown;
+	}
 	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
 		const duration = formatDuration(timing.startedAt, timing.finishedAt);
 		if (duration) return duration;
 	}
 	const age = formatAge(timing.createdAt);
 	return age ? `${age} ago` : "";
+}
+
+/** Countdown to a delayed stash's `enqueue_at`: "in 41m". Past-due or
+ * clock-skewed stamps read "starting…", never "in 0s"; a missing/invalid
+ * stamp returns undefined so the row falls back to created-age.
+ *
+ * `coarse` bounds the result to the row's 9-column time budget — Details
+ * keeps the precise form. Seconds appear only in the last minute, and the
+ * lower unit is dropped once the leading value needs two digits, so the
+ * longest form is "in 9h 59m" (9). Widening past that shifts the command
+ * column, so `renderRow`'s hard-coded 9 depends on this bound.
+ *
+ * `now` defaults to `Date.now` but can be overridden for testing. */
+function scheduleCountdown(scheduledAt: string | undefined, coarse = false, now: () => number = Date.now): string | undefined {
+	if (typeof scheduledAt !== "string") return undefined;
+	const atMs = Date.parse(scheduledAt);
+	if (!Number.isFinite(atMs)) return undefined;
+	// Under a second out reads as starting: `formatDuration` floors, so a
+	// 1–999 ms gap would otherwise print the forbidden "in 0s".
+	const nowMs = now();
+	const seconds = Math.floor((atMs - nowMs) / 1000);
+	if (seconds < 1) return "starting…";
+	if (!coarse) {
+		const duration = formatDuration(new Date(nowMs).toISOString(), scheduledAt);
+		return duration ? `in ${duration}` : "starting…";
+	}
+	if (seconds < 60) return `in ${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `in ${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return minutes % 60 > 0 && hours < 10 ? `in ${hours}h ${minutes % 60}m` : `in ${hours}h`;
+	const days = Math.floor(hours / 24);
+	return hours % 24 > 0 && days < 10 ? `in ${days}d ${hours % 24}h` : `in ${days}d`;
+}
+
+/** Date-aware local wall clock for a Starts/Ended stamp, so a bare
+ * "21:20" is never ambiguous across midnight: today, `tomorrow`/`yesterday`,
+ * a weekday inside the week, else `Apr 1 18:30`. */
+function formatWallClock(stamp: string, nowMs: number): string | undefined {
+	const at = new Date(stamp);
+	if (!Number.isFinite(at.getTime())) return undefined;
+	const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+	// Count calendar days, not elapsed ms: a 23h/25h DST day would skew an
+	// elapsed-ms division, while a UTC day index stays exact.
+	const dayIndex = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / 86_400_000;
+	const days = dayIndex(at) - dayIndex(new Date(nowMs));
+	if (days === 0) return time;
+	if (days === 1) return `tomorrow ${time}`;
+	if (days === -1) return `yesterday ${time}`;
+	if (days > 1 && days < 7) return `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][at.getDay()]} ${time}`;
+	return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][at.getMonth()]} ${at.getDate()} ${time}`;
 }
 
 function completionText(task: PueueTask): string {
@@ -439,9 +504,18 @@ export class TaskInspector implements Component {
 	 * (OCR medium — paused-hides-output). */
 	private static preStartReason(task: PueueTask): string | null {
 		const state = taskState(task).state;
-		if (state === "queued") return "Queued — waiting for a slot";
-		if (state === "stashed") return "Stashed — waiting for delay/enqueue";
-		if (state === "paused" && !taskTiming(task).startedAt) return "Paused";
+		if (state === "queued") {
+			const deps = taskMetadata(task).chainAfter ?? [];
+			if (deps.length > 0) return `Queued — waiting on ${deps.map((id) => `#${id}`).join(", ")}`;
+			return "Queued — waiting for a slot";
+		}
+		if (state === "stashed") {
+			// A delayed stash's trigger time is the `Starts` field in Details;
+			// this line only explains why no output exists yet. A plain
+			// `--stashed` hold keeps its actionable "no timer" cue.
+			return taskTiming(task).scheduledAt ? "not started yet" : "no timer — start it manually";
+		}
+		if (state === "paused" && !taskTiming(task).startedAt) return "Paused — not started yet";
 		return null;
 	}
 
@@ -963,6 +1037,8 @@ export class TaskInspector implements Component {
 				const id = `#${task.id}`.padEnd(5);
 				const state = theme.fg(presentation.color, statusText(task).padEnd(13));
 				const time = timeText(task).padEnd(9);
+				// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
+				// a wider value would silently shift the command column right.
 				const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
 				const avail = Math.max(0, contentWidth - prefixVisible - 1);
 				const rawCmd = commandFor(task);
@@ -990,21 +1066,39 @@ export class TaskInspector implements Component {
 			const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
 				? formatDuration(timing.startedAt, timing.finishedAt)
 				: undefined;
-			const allLogLines = this.output ? this.output.split("\n").filter((line, index, lines) => index < lines.length - 1 || line.length > 0) : [];
 			// Whole-Details scroll (f9): the `Details · #id` header row stays
-			// pinned; everything below it (fields + Recent output) is one
+			// pinned; everything below it (fields + output block) is one
 			// windowed block so ↑↓ pages Status→logs together.
 			const detailLines: string[] = [];
 			const drow = (value: string): string => row(value);
 			lines.push(row(""));
 			lines.push(row(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`));
-			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
 			// Label, escape-strip, width budget, hanging indent and the row cap all
 			// live in `fitField` (grill Q1/Q10); this call site supplies only the
 			// label, the value, and the total width it has to work with.
 			const addWrappedField = (label: string, value: string) => {
 				for (const line of fitField(label, value, contentWidth, metrics)) detailLines.push(drow(line));
 			};
+			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
+			// A delayed stash's trigger time is a state fact, not output: it sits
+			// beside Status instead of hiding inside the (log-less) output block.
+			// Absolute first — the row above only ever shows the countdown. One
+			// shared `now` keeps the stamp and the countdown in step.
+			if (timing.scheduledAt) {
+				const now = Date.now();
+				const absolute = formatWallClock(timing.scheduledAt, now);
+				const countdown = scheduleCountdown(timing.scheduledAt, false, () => now);
+				if (absolute && countdown) addWrappedField("Starts      ", `${absolute} (${countdown})`);
+			}
+			// Wall-clock end for a finished task. The row shows runtime
+			// (`Completed · 2m 30s`), never when that was, so nothing anchored a
+			// done task to the clock. From the daemon's `end`: a state-transition
+			// stamp that can lag real exit by a poll tick — hence "Ended", not
+			// "finished at". Never co-occurs with Starts (pre-start vs done).
+			if (timing.finishedAt) {
+				const ended = formatWallClock(timing.finishedAt, Date.now());
+				if (ended) addWrappedField("Ended       ", ended);
+			}
 			const meta = taskMetadata(task);
 			if (meta.chainAfter && meta.chainAfter.length > 0) {
 				const parts = meta.chainAfter.map((depId) => {
@@ -1044,6 +1138,11 @@ export class TaskInspector implements Component {
 			// show the raw pueue command instead (truthful + copy-pasteable).
 			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
 			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14), metrics));
+			// pueue group id: the one Details fact that feeds an id-free CLI verb
+			// (`pueue clean --group X`, `pueue status --group X`). Per-task, not a
+			// pane banner: one session can span the preferred and legacy groups
+			// (`resolveSessionGroups`), so a header-level name would lie.
+			if (typeof task.group === "string" && task.group) addWrappedField("Group       ", task.group);
 			// Worktree line (U3 R7, details-not-rows): shown only when the
 			// task's canonical daemon path matches a registry record.
 			// Places live in Details, not in the task list — the list
@@ -1070,16 +1169,33 @@ export class TaskInspector implements Component {
 				// Best-effort: never break Details on a recency failure.
 			}
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
-			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
+			// Lifecycle label + kind-aware payload: a finished-success task
+			// shows its OUTPUT (the extracted final text for a subagent, the
+			// raw tail for a shell task — a shell command's output *is* its
+			// log); every other state keeps the live RECENT LOGS tail.
+			// Failures stay raw: the diagnostic lives in the log, not in the
+			// shaped success view (and extraction may find no final message).
+			const finishedOk = status.state === "done" && status.result === "success";
+			const outputLabel = finishedOk ? "Output" : "Recent Logs";
+			let bodyText = this.output;
+			let bodyNote: string | undefined;
+			if (finishedOk && meta.subagentAgent && this.output) {
+				const result = extractSubagentFinalOutput(this.output);
+				if (result) bodyText = result;
+				else bodyNote = "no final result found — showing raw log";
+			}
 			detailLines.push(drow(""));
-			detailLines.push(drow(` ${theme.fg("accent", "Recent output")}`));
-			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason} — not started yet)`)}`));
+			detailLines.push(drow(` ${theme.fg("accent", outputLabel)}`));
+			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason})`)}`));
 			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
-			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
+			else if (!bodyText) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
+				if (bodyNote) detailLines.push(drow(` ${theme.fg("dim", `(${bodyNote})`)}`));
 				// Byte bound first, then the seam (which strips escapes). Both are
 				// needed: `boundedText` caps context, `fitBody` paints columns.
-				for (const line of fitBody(boundedText(this.output, 4_000, "overlay log"), contentWidth, metrics)) detailLines.push(row(line));
+				// Subagent results use the 8K cap; shell logs keep the original 4K.
+				const outputLimit = finishedOk && meta.subagentAgent ? SUBAGENT_RESULT_MAX_CHARS : 4_000;
+				for (const line of fitBody(boundedText(bodyText, outputLimit, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
 			}
 			// Single window over fields + logs (header stays pinned above).
 			{

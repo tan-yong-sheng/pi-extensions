@@ -39,7 +39,7 @@ import { Type } from "typebox";
 import { getPueueBin, runPueue } from "./pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "./session-groups.ts";
 
-import { parseCompletionMode, type DispatchWake } from "./task-label.ts";
+import { parseCompletionMode, MAX_TASK_PREVIEW, type DispatchWake } from "./task-label.ts";
 import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "./task-dispatch.ts";
 
 import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "./host-shims.ts";
@@ -860,7 +860,7 @@ export async function runSingleAgentBackground(
 	const groupNames = sessionGroups(sessionId);
 	const group = groupNames[0]!;
 	const workDir = defaultCwd;
-	const taskPreview = stripTerminalEscapes(task.length > 120 ? `${task.slice(0, 120)}...` : task);
+	const taskPreview = stripTerminalEscapes(task.length > MAX_TASK_PREVIEW ? `${task.slice(0, MAX_TASK_PREVIEW)}...` : task);
 	const modelForLabel = (effectiveModel || "").slice(0, 60).replace(/;/g, ",");
 	const thinkingForLabel = (effectiveThinking || "").replace(/;/g, ",");
 	// Shared dispatch (C3): subagent path crosses the same dispatchTask

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync } from "node:fs";
-import { bgTasksTmpDir, listRowLine, taskActivity } from "./task-state.ts";
+import { bgTasksTmpDir, listRowLine, taskActivity, taskTiming } from "./task-state.ts";
 
 const NOW = Date.parse("2026-10-12T12:00:00.000Z");
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -58,6 +58,24 @@ describe("bgTasksTmpDir", () => {
 		expect(stat.mode & 0o777).toBe(0o700);
 		const uid = process.getuid?.();
 		if (typeof uid === "number") expect(stat.uid).toBe(uid);
+	});
+});
+
+describe("taskTiming scheduledAt (delayed stash)", () => {
+	test("reads the Stashed enqueue_at stamp; held/queued/running do not", () => {
+		// pueue 4.0.4: Stashed carries `enqueue_at` (delayed) — the other
+		// states spell it `enqueued_at` and never schedule a start.
+		const at = iso(NOW + 40 * 60_000);
+		const delayed = { id: 1, status: { Stashed: { enqueue_at: at } } } as never;
+		const held = { id: 2, status: { Stashed: {} } } as never;
+		const heldNull = { id: 3, status: { Stashed: { enqueue_at: null } } } as never;
+		const queued = { id: 4, status: { Queued: { enqueued_at: iso(NOW) } } } as never;
+		const running = { id: 5, status: { Running: { enqueued_at: iso(NOW), start: iso(NOW) } } } as never;
+		expect(taskTiming(delayed).scheduledAt).toBe(at);
+		expect(taskTiming(held).scheduledAt).toBeUndefined();
+		expect(taskTiming(heldNull).scheduledAt).toBeUndefined();
+		expect(taskTiming(queued).scheduledAt).toBeUndefined();
+		expect(taskTiming(running).scheduledAt).toBeUndefined();
 	});
 });
 
