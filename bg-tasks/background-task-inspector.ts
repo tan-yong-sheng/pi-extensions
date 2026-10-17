@@ -97,7 +97,14 @@ function statusPresentation(task: PueueTask): StatusPresentation {
 	const status = taskState(task);
 	if (status.state === "running") return { icon: "●", label: "Running", color: "accent" };
 	if (status.state === "paused") return { icon: "Ⅱ", label: "Paused", color: "warning" };
-	if (status.state === "queued" || status.state === "stashed") return { icon: "◷", label: "Queued", color: "warning" };
+	if (status.state === "queued") return { icon: "◷", label: "Queued", color: "warning" };
+	if (status.state === "stashed") {
+		// A `--delay` stash carries an `enqueue_at`; a plain `--stashed` is an
+		// indefinite hold. Both are pre-start, but only the timed one can
+		// promise a start time, so they must not share the word "Queued".
+		if (taskTiming(task).scheduledAt) return { icon: "◷", label: "Scheduled", color: "warning" };
+		return { icon: "⏸", label: "Stashed", color: "warning" };
+	}
 	if (status.state === "done") {
 		if (isStoppedResult(status.result)) {
 			return { icon: "■", label: "Stopped", color: "muted" };
@@ -116,12 +123,47 @@ function statusText(task: PueueTask): string {
 function timeText(task: PueueTask): string {
 	const status = taskState(task);
 	const timing = taskTiming(task);
+	if (status.state === "stashed" && timing.scheduledAt) {
+		const countdown = scheduleCountdown(timing.scheduledAt, Date.now());
+		if (countdown) return countdown;
+	}
 	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
 		const duration = formatDuration(timing.startedAt, timing.finishedAt);
 		if (duration) return duration;
 	}
 	const age = formatAge(timing.createdAt);
 	return age ? `${age} ago` : "";
+}
+
+/** Countdown to a delayed stash's `enqueue_at`: "in 41m". Past-due or
+ * clock-skewed stamps read "starting…", never "in 0s"; a missing/invalid
+ * stamp returns undefined so the row falls back to created-age. */
+function scheduleCountdown(scheduledAt: string | undefined, nowMs: number): string | undefined {
+	if (!scheduledAt) return undefined;
+	const atMs = Date.parse(scheduledAt);
+	if (!Number.isFinite(atMs)) return undefined;
+	// Under a second out reads as starting: `formatDuration` floors, so a
+	// 1–999 ms gap would otherwise print the forbidden "in 0s".
+	if (atMs - nowMs < 1_000) return "starting…";
+	const duration = formatDuration(new Date(nowMs).toISOString(), scheduledAt);
+	return duration ? `in ${duration}` : "starting…";
+}
+
+/** Local-time stamp for a delayed start, date-aware so a bare "21:20" is
+ * never ambiguous across midnight or for an absolute `--delay` date. */
+function formatScheduledAt(scheduledAt: string, nowMs: number): string | undefined {
+	const at = new Date(scheduledAt);
+	if (!Number.isFinite(at.getTime())) return undefined;
+	const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+	// Count calendar days, not elapsed ms: a 23h/25h DST day would skew an
+	// elapsed-ms division, while a UTC day index stays exact.
+	const dayIndex = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / 86_400_000;
+	const days = dayIndex(at) - dayIndex(new Date(nowMs));
+	if (days === 0) return time;
+	if (days === 1) return `tomorrow ${time}`;
+	if (days === -1) return `yesterday ${time}`;
+	if (days > 1 && days < 7) return `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][at.getDay()]} ${time}`;
+	return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][at.getMonth()]} ${at.getDate()} ${time}`;
 }
 
 function completionText(task: PueueTask): string {
@@ -439,8 +481,21 @@ export class TaskInspector implements Component {
 	 * (OCR medium — paused-hides-output). */
 	private static preStartReason(task: PueueTask): string | null {
 		const state = taskState(task).state;
-		if (state === "queued") return "Queued — waiting for a slot";
-		if (state === "stashed") return "Stashed — waiting for delay/enqueue";
+		if (state === "queued") {
+			const deps = taskMetadata(task).chainAfter ?? [];
+			if (deps.length > 0) return `Queued — waiting on ${deps.map((id) => `#${id}`).join(", ")}`;
+			return "Queued — waiting for a slot";
+		}
+		if (state === "stashed") {
+			const at = taskTiming(task).scheduledAt;
+			if (at) {
+				const now = Date.now();
+				const absolute = formatScheduledAt(at, now);
+				const countdown = scheduleCountdown(at, now);
+				return absolute && countdown ? `Scheduled — starts ${absolute} (${countdown})` : "Scheduled";
+			}
+			return "Stashed — start manually (no timer)";
+		}
 		if (state === "paused" && !taskTiming(task).startedAt) return "Paused";
 		return null;
 	}

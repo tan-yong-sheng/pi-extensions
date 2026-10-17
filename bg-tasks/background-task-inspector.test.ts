@@ -815,3 +815,84 @@ describe("firstLineSummary (one-row char budgets)", () => {
 		expect(firstLineSummary("anything", 0)).toBe("");
 	});
 });
+
+describe("scheduled stash status and pre-start reasons", () => {
+	const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+	const render = async (task: any, logs: Record<number, string> = {}): Promise<string> => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("./task-backend.ts");
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task], logs), () => {});
+		clearInterval(inspector.timer);
+		inspector.tasks = [task];
+		inspector.selected = 0;
+		inspector.expanded = true;
+		inspector.loading = false;
+		await inspector.loadLogForSelected();
+		const out = (inspector.render(100) as string[]).join("\n");
+		return out;
+	};
+	const task = (status: unknown, label: string, created = new Date().toISOString()) => ({
+		id: 1, group: "g", status, label, command: "echo hi", path: "/tmp", created_at: created,
+	});
+
+	test("delayed stash renders Scheduled with a countdown, never Queued", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 40 * 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Scheduled");
+		expect(out).not.toContain("Queued");
+		expect(out).toMatch(/in \d+m/);
+	});
+
+	test("indefinite stash renders Stashed with no countdown", async () => {
+		const out = await render(task({ Stashed: {} }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Stashed");
+		expect(out).not.toContain("Scheduled");
+		expect(out).not.toContain("Queued");
+		expect(out).not.toMatch(/in \d+m/);
+	});
+
+	test("queued reason names the dependency it waits on", async () => {
+		const out = await render(task({ Queued: {} }, "pi-session:s;completion:follow-up;chain:9"));
+		expect(out).toContain("waiting on #9");
+	});
+
+
+
+
+	test("delayed stash in the past reads starting…, never in 0s", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() - 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("starting…");
+		expect(out).not.toMatch(/in 0s\b/);
+		expect(out).not.toMatch(/in -/);
+	});
+
+	test("delayed stash under a second out reads starting…, never in 0s", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 400).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("starting…");
+		expect(out).not.toMatch(/in 0s\b/);
+	});
+
+	test("delayed stash with an unparseable stamp keeps Scheduled without a countdown", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: "not-a-date" } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Scheduled");
+		expect(out).not.toMatch(/in \d/);
+		expect(out).not.toContain("starting");
+	});
+
+	test("details stamp is date-aware past today", async () => {
+		const at = (days: number): string => {
+			const value = new Date();
+			value.setDate(value.getDate() + days);
+			value.setHours(9, 0, 0, 0);
+			return value.toISOString();
+		};
+		const label = "pi-session:s;completion:follow-up";
+		expect(await render(task({ Stashed: { enqueue_at: at(1) } }, label))).toContain("starts tomorrow 09:00");
+		expect(await render(task({ Stashed: { enqueue_at: at(3) } }, label))).toMatch(/starts (Mon|Tue|Wed|Thu|Fri|Sat|Sun) 09:00/);
+		expect(await render(task({ Stashed: { enqueue_at: at(30) } }, label))).toMatch(/starts (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} 09:00/);
+	});
+
+	test("queued with no dependency waits for a slot", async () => {
+		const out = await render(task({ Queued: {} }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("waiting for a slot");
+	});
+});

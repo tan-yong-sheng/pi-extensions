@@ -165,6 +165,9 @@ export type TaskTiming = {
 	createdAt?: string;
 	startedAt?: string;
 	finishedAt?: string;
+	/** Delayed stash only: daemon `Stashed.enqueue_at`. Absent for a plain
+	 * `--stashed` hold and for every other state. */
+	scheduledAt?: string;
 };
 
 export function taskTiming(task: PueueTask): TaskTiming {
@@ -177,6 +180,10 @@ export function taskTiming(task: PueueTask): TaskTiming {
 	const details = payload as Record<string, unknown>;
 	if (typeof details.start === "string") timing.startedAt = details.start;
 	if (typeof details.end === "string") timing.finishedAt = details.end;
+	// pueue 4.0.4 spells the Stashed schedule `enqueue_at` (no 'd'); the
+	// other states use `enqueued_at`, a dispatch time, not a start time.
+	// Indefinite `--stashed` serializes it as null/absent.
+	if (typeof details.enqueue_at === "string") timing.scheduledAt = details.enqueue_at;
 	return timing;
 }
 
