@@ -39,14 +39,26 @@ describe("source-tree walker", () => {
 		}
 	});
 
-	test("the probe directory is matched by basename, not by its ROOT-relative path", () => {
+	test("the probe directory is excluded by its path, not by its basename at any depth", () => {
 		// The copies this walker replaced compared `entry` (a basename) against
 		// PROBE_DIR ("lib/.probes"), which never matched — so a crashed
 		// sdk-watch run's leftover probe files were walked as owned source.
+		// Excluding the basename at every depth over-corrects: it also drops
+		// real source from an unrelated nested `.probes/` directory.
 		expect(PROBE_DIR).toContain("/");
-		const dir = fixture([`${PROBE_DIR}/probe-0.ts`, "lib/keep.ts"]);
+		const dir = fixture([
+			`${PROBE_DIR}/probe-0.ts`,
+			`${PROBE_DIR}/nested/deep.ts`,
+			"lib/keep.ts",
+			"plugins/.probes/real.ts",
+			"plugins/keep.ts",
+		]);
 		try {
-			expect(walkSourceFiles(dir)).toEqual(["lib/keep.ts"]);
+			expect(walkSourceFiles(dir).sort()).toEqual([
+				"lib/keep.ts",
+				"plugins/.probes/real.ts",
+				"plugins/keep.ts",
+			]);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
@@ -89,6 +101,21 @@ describe("source-tree walker", () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 			fs.rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	test("dangling and self-referential links are skipped, not returned or thrown out of", () => {
+		// Distinct failure modes from a valid link's: under statSync a dangling
+		// link raises ENOENT and a self-referential one raises ELOOP, either of
+		// which takes the whole scan down. Under lstat both are just link
+		// entries that are never followed.
+		const dir = fixture(["real/a.ts"]);
+		try {
+			fs.symlinkSync(path.join(dir, "missing.ts"), path.join(dir, "dangling.ts"));
+			fs.symlinkSync(path.join(dir, "self.ts"), path.join(dir, "self.ts"));
+			expect(walkSourceFiles(dir)).toEqual(["real/a.ts"]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
 

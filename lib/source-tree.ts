@@ -18,8 +18,10 @@
  *
  * The copies also compared a basename against `PROBE_DIR` ("lib/.probes"),
  * which can never match, so sdk-watch's own generated probe files were walked
- * whenever a crashed run left them behind. Both forms are handled here, in one
- * place, because "what counts as our source" is one fact.
+ * whenever a crashed run left them behind. Here that directory is excluded by
+ * its path instead of its name, so the exclusion does not also swallow real
+ * source from an unrelated nested `.probes` directory. Both forms are handled
+ * in one place, because "what counts as our source" is one fact.
  */
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -28,15 +30,24 @@ import { PROBE_DIR } from "./managed.ts";
 /**
  * Directory names skipped at any depth. `node_modules`, `.git` and `.lavish`
  * hold dependencies and tool artifacts; `.worktrees/` holds sibling checkouts
- * of this same repository; `.probes` is sdk-watch's generated scratch space.
+ * of this same repository. `PROBE_DIR` is deliberately absent: it is one
+ * configured path, not a name, so it is excluded by path instead.
  */
 export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
   "node_modules",
   ".git",
   ".lavish",
   ".worktrees",
-  PROBE_DIR.slice(PROBE_DIR.lastIndexOf("/") + 1),
 ]);
+
+/**
+ * `PROBE_DIR` and everything beneath it, as a path relative to the scan root.
+ * Every caller scans the repository root, so these are the same paths
+ * `lib/managed.ts` creates and gitignores. A caller that scanned a
+ * subdirectory instead would not have this exclusion apply.
+ */
+const isProbePath = (rel: string): boolean =>
+  rel === PROBE_DIR || rel.startsWith(`${PROBE_DIR}/`);
 
 /**
  * Every file under `dir` whose name ends with `ext`, as paths relative to
@@ -54,6 +65,9 @@ export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
  * and its target's bytes are read as this checkout's source. The cost is that
  * a deliberately symlinked source file or directory is skipped rather than
  * scanned; no checkout of this repository has one.
+ *
+ * `PROBE_DIR` is excluded as a path relative to `dir`, not as a directory
+ * name, so only the configured scratch tree is dropped.
  */
 export function walkSourceFiles(dir: string, options: { ext?: string } = {}): string[] {
   const ext = options.ext ?? ".ts";
@@ -63,6 +77,7 @@ export function walkSourceFiles(dir: string, options: { ext?: string } = {}): st
       if (NON_SOURCE_DIRS.has(entry)) continue;
       const full = join(current, entry);
       const relFull = rel === "" ? entry : `${rel}/${entry}`;
+      if (isProbePath(relFull)) continue;
       const stat = lstatSync(full);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) visit(full, relFull);
