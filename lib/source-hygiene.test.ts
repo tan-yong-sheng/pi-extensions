@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { MANAGED_PATHS } from "./managed.ts";
+import { isManaged } from "./managed.ts";
+import { walkSourceFiles } from "./source-tree.ts";
 
 // Retro #3: the "plain text" rule (CODING_STANDARDS.md §6) is enforced
 // here, mechanically. UTF-8 glyphs are allowed; control bytes, ANSI
@@ -11,19 +12,9 @@ import { MANAGED_PATHS } from "./managed.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 
-function walk(dir: string, rel: string, out: string[] = []): string[] {
-	for (const entry of fs.readdirSync(dir)) {
-		if (entry === "node_modules" || entry === ".git" || entry === ".lavish") continue;
-		const full = path.join(dir, entry);
-		const relFull = rel === "" ? entry : `${rel}/${entry}`;
-		// Third-party-managed files (managed.ts) are owned upstream —
-		// never our hygiene burden (e.g. orca braille escapes).
-		if (MANAGED_PATHS.has(entry) || MANAGED_PATHS.has(relFull)) continue;
-		if (fs.statSync(full).isDirectory()) walk(full, relFull, out);
-		else if (entry.endsWith(".ts")) out.push(relFull);
-	}
-	return out;
-}
+/** This checkout's own sources. Third-party-managed files (managed.ts) are
+ * owned upstream — never our hygiene burden (e.g. orca braille escapes). */
+const sourceFiles = (): string[] => walkSourceFiles(ROOT).filter((rel) => !isManaged(rel));
 
 /** String-aware line splitter: collects quoted spans first, so a `//`
  * inside a string (e.g. `"https://host/\u2192"`) is never mistaken for
@@ -131,7 +122,7 @@ describe("plain-text source hygiene (retro #3)", () => {
 
 	test("no control bytes or ANSI escapes in .ts sources (fixtures excluded)", () => {
 		const bad: string[] = [];
-		for (const rel of walk(ROOT, "")) {
+		for (const rel of sourceFiles()) {
 			// Test fixtures deliberately embed hostile bytes (ANSI) to
 			// prove the strippers work — the rule binds prod strings.
 			if (rel.endsWith(".test.ts")) continue;
@@ -149,7 +140,7 @@ describe("plain-text source hygiene (retro #3)", () => {
 
 	test("no \\\\uXXXX escapes for printable glyphs (use real UTF-8 bytes)", () => {
 		const bad: string[] = [];
-		for (const rel of walk(ROOT, "")) {
+		for (const rel of sourceFiles()) {
 			if (rel.endsWith(".test.ts")) continue;
 			const src = fs.readFileSync(path.join(ROOT, rel), "utf-8");
 			src.split("\n").forEach((ln, i) => {
