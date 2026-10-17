@@ -14,6 +14,7 @@ import {
 	type PueueTask,
 } from "./task-state.ts";
 import { taskMetadata } from "./task-label.ts";
+import { extractSubagentFinalOutput, SUBAGENT_RESULT_MAX_CHARS } from "./subagent-output.ts";
 import { fileWorktreeRegistry, type WorktreeRecord } from "./worktree.ts";
 import { bgTasksTmpDir } from "./task-state.ts";
 
@@ -92,6 +93,10 @@ function shortPath(value: unknown, availableWidth: number, metrics: OverlayTextM
 	const tail = parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : `…${display.slice(-Math.max(0, availableWidth - 1))}`;
 	return fitRow(tail || display, availableWidth, metrics);
 }
+
+/** Overlay output byte bound, shared with the subagent cap so both cut at
+ * the same size (one name, one place). */
+const OVERLAY_OUTPUT_MAX_CHARS = SUBAGENT_RESULT_MAX_CHARS;
 
 function statusPresentation(task: PueueTask): StatusPresentation {
 	const status = taskState(task);
@@ -1045,9 +1050,8 @@ export class TaskInspector implements Component {
 			const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
 				? formatDuration(timing.startedAt, timing.finishedAt)
 				: undefined;
-			const allLogLines = this.output ? this.output.split("\n").filter((line, index, lines) => index < lines.length - 1 || line.length > 0) : [];
 			// Whole-Details scroll (f9): the `Details · #id` header row stays
-			// pinned; everything below it (fields + Recent output) is one
+			// pinned; everything below it (fields + output block) is one
 			// windowed block so ↑↓ pages Status→logs together.
 			const detailLines: string[] = [];
 			const drow = (value: string): string => row(value);
@@ -1125,16 +1129,31 @@ export class TaskInspector implements Component {
 				// Best-effort: never break Details on a recency failure.
 			}
 			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
-			detailLines.push(drow(` Output       ${allLogLines.length ? `${allLogLines.length} lines` : this.pendingReason ?? "No output yet"}`));
+			// Lifecycle label + kind-aware payload: a finished-success task
+			// shows its OUTPUT (the extracted final text for a subagent, the
+			// raw tail for a shell task — a shell command's output *is* its
+			// log); every other state keeps the live RECENT LOGS tail.
+			// Failures stay raw: the diagnostic lives in the log, not in the
+			// shaped success view (and extraction may find no final message).
+			const finishedOk = status.state === "done" && status.result === "success";
+			const outputLabel = finishedOk ? "Output" : "Recent Logs";
+			let bodyText = this.output;
+			let bodyNote: string | undefined;
+			if (finishedOk && meta.subagentAgent && this.output) {
+				const result = extractSubagentFinalOutput(this.output);
+				if (result) bodyText = result;
+				else bodyNote = "no final result found — showing raw log";
+			}
 			detailLines.push(drow(""));
-			detailLines.push(drow(` ${theme.fg("accent", "Recent output")}`));
+			detailLines.push(drow(` ${theme.fg("accent", outputLabel)}`));
 			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason} — not started yet)`)}`));
 			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
-			else if (!this.output) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
+			else if (!bodyText) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
+				if (bodyNote) detailLines.push(drow(` ${theme.fg("dim", `(${bodyNote})`)}`));
 				// Byte bound first, then the seam (which strips escapes). Both are
 				// needed: `boundedText` caps context, `fitBody` paints columns.
-				for (const line of fitBody(boundedText(this.output, 4_000, "overlay log"), contentWidth, metrics)) detailLines.push(row(line));
+				for (const line of fitBody(boundedText(bodyText, OVERLAY_OUTPUT_MAX_CHARS, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
 			}
 			// Single window over fields + logs (header stays pinned above).
 			{

@@ -816,7 +816,7 @@ describe("firstLineSummary (one-row char budgets)", () => {
 	});
 });
 
-describe("scheduled stash status and pre-start reasons", () => {
+describe("scheduled stash status and kind-aware Output block", () => {
 	const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
 	const render = async (task: any, logs: Record<number, string> = {}): Promise<string> => {
 		const { TaskInspector } = await import("./background-task-inspector.ts");
@@ -855,8 +855,32 @@ describe("scheduled stash status and pre-start reasons", () => {
 		expect(out).toContain("waiting on #9");
 	});
 
+	test("successful subagent shows the extracted result under Output", async () => {
+		const log = [
+			JSON.stringify({ type: "message_update", usage: {} }),
+			JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "FINAL ANSWER TEXT" }] } }),
+		].join("\n");
+		const out = await render(task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: log });
+		expect(out).toContain("Output");
+		expect(out).toContain("FINAL ANSWER TEXT");
+		expect(out).not.toContain("Recent Logs");
+	});
 
+	test("failed subagent keeps the raw tail under Recent Logs", async () => {
+		const log = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "PARTIAL" }] } });
+		const out = await render(task({ Done: { result: { Failed: 1 } } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: log });
+		expect(out).toContain("Recent Logs");
+		expect(out).toContain("message_end");
+		expect(out).not.toContain("Output");
+	});
 
+	test("successful shell task labels its raw tail Output", async () => {
+		const out = await render(task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), { 1: "hello-shell-line" });
+		expect(out).toContain("Output");
+		expect(out).toContain("hello-shell-line");
+		expect(out).not.toContain("Recent Logs");
+		expect(out).not.toMatch(/\b\d+ lines\b/);
+	});
 
 	test("delayed stash in the past reads starting…, never in 0s", async () => {
 		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() - 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
