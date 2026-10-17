@@ -55,7 +55,7 @@ export type TaskTag = {
 export const LABEL_PREFIX = "pi-session:";
 const MAX_TEXT_FIELD = 300;
 const MAX_MODEL_FIELD = 60;
-const MAX_TASK_PREVIEW = 120;
+const MAX_TASK_PREVIEW = 720;
 // chains++: mint/join grammar deleted (Step 1). New dispatches never mint
 // or join — ordering is `after` alone, the waking link is the last
 // `follow-up` link. Decode below still tolerates legacy `chainid:`/`tail:1`

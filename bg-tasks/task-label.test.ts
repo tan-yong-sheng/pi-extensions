@@ -38,8 +38,9 @@ describe("sanitizing", () => {
 		expect(decode(note).completionInstruction?.length).toBe(300);
 		const model = encode({ sessionId: "s", subagentModel: long })!;
 		expect(decode(model).subagentModel?.length).toBe(60);
-		const preview = encode({ sessionId: "s", subagentTaskPreview: long })!;
-		expect(decode(preview).subagentTaskPreview?.length).toBe(120);
+		const longPreview = "x".repeat(1000);
+		const preview = encode({ sessionId: "s", subagentTaskPreview: longPreview })!;
+		expect(decode(preview).subagentTaskPreview?.length).toBe(720);
 	});
 });
 
