@@ -11,7 +11,7 @@ export type OverlayTextMetrics = {
 /** Rows one wrapped Details field may occupy (grill Q4/Q8). Details shares a
  * single 24-row window with the log output, so an unbounded field would push
  * `Status` out of view. */
-export const DETAIL_FIELD_MAX_ROWS = 4;
+export const DETAIL_FIELD_MAX_ROWS = 12;
 
 /** The three fit policies behind the seam. Each owns its own rules so a caller
  * cannot apply the wrong one:
