@@ -21,7 +21,7 @@
  * whenever a crashed run left them behind. Both forms are handled here, in one
  * place, because "what counts as our source" is one fact.
  */
-import { readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { PROBE_DIR } from "./managed.ts";
 
@@ -42,6 +42,15 @@ export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
  * Every file under `dir` whose name ends with `ext`, as paths relative to
  * `dir` (forward slashes) so callers can compare them against committed
  * path lists without a second normalization step.
+ *
+ * Symlinked directories are not followed, which is `lstatSync` rather than
+ * `statSync` for a measured reason: stat resolves links, so a link to an
+ * ancestor recursed until the kernel failed the lookup with ELOOP and took the
+ * whole scan down with it, and a link pointing out of the tree made the scan
+ * return files that are not this checkout's. Both are the failure this module
+ * exists to prevent, so a symlinked directory is treated as not ours. The cost
+ * is that a deliberately symlinked source directory is skipped rather than
+ * scanned; no checkout of this repository has one.
  */
 export function walkSourceFiles(dir: string, options: { ext?: string } = {}): string[] {
   const ext = options.ext ?? ".ts";
@@ -51,7 +60,7 @@ export function walkSourceFiles(dir: string, options: { ext?: string } = {}): st
       if (NON_SOURCE_DIRS.has(entry)) continue;
       const full = join(current, entry);
       const relFull = rel === "" ? entry : `${rel}/${entry}`;
-      if (statSync(full).isDirectory()) visit(full, relFull);
+      if (lstatSync(full).isDirectory()) visit(full, relFull);
       else if (entry.endsWith(ext)) out.push(relFull);
     }
   };

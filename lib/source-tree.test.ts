@@ -76,4 +76,20 @@ describe("source-tree walker", () => {
 			expect(src).not.toContain("readdirSync");
 		}
 	});
+
+	test("a symlinked directory is not followed, so a link cannot kill or widen the scan", () => {
+		// statSync resolves links: a link to an ancestor recursed until ELOOP
+		// threw out of the scan, and a link out of the tree made the walk
+		// return files that are not this checkout's.
+		const dir = fixture(["real/a.ts"]);
+		const outside = fixture(["outside.ts"]);
+		try {
+			fs.symlinkSync(dir, path.join(dir, "loop"));
+			fs.symlinkSync(outside, path.join(dir, "linkout"));
+			expect(walkSourceFiles(dir).sort()).toEqual(["real/a.ts"]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+	});
 });
