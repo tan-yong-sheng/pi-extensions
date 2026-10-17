@@ -94,9 +94,7 @@ function shortPath(value: unknown, availableWidth: number, metrics: OverlayTextM
 	return fitRow(tail || display, availableWidth, metrics);
 }
 
-/** Overlay output byte bound, shared with the subagent cap so both cut at
- * the same size (one name, one place). */
-const OVERLAY_OUTPUT_MAX_CHARS = SUBAGENT_RESULT_MAX_CHARS;
+
 
 function statusPresentation(task: PueueTask): StatusPresentation {
 	const status = taskState(task);
@@ -129,7 +127,7 @@ function timeText(task: PueueTask): string {
 	const status = taskState(task);
 	const timing = taskTiming(task);
 	if (status.state === "stashed" && timing.scheduledAt) {
-		const countdown = scheduleCountdown(timing.scheduledAt, Date.now(), true);
+		const countdown = scheduleCountdown(timing.scheduledAt, true);
 		if (countdown) return countdown;
 	}
 	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
@@ -148,13 +146,16 @@ function timeText(task: PueueTask): string {
  * keeps the precise form. Seconds appear only in the last minute, and the
  * lower unit is dropped once the leading value needs two digits, so the
  * longest form is "in 9h 59m" (9). Widening past that shifts the command
- * column, so `renderRow`'s hard-coded 9 depends on this bound. */
-function scheduleCountdown(scheduledAt: string | undefined, nowMs: number, coarse = false): string | undefined {
+ * column, so `renderRow`'s hard-coded 9 depends on this bound.
+ *
+ * `now` defaults to `Date.now` but can be overridden for testing. */
+function scheduleCountdown(scheduledAt: string | undefined, coarse = false, now: () => number = Date.now): string | undefined {
 	if (typeof scheduledAt !== "string") return undefined;
 	const atMs = Date.parse(scheduledAt);
 	if (!Number.isFinite(atMs)) return undefined;
 	// Under a second out reads as starting: `formatDuration` floors, so a
 	// 1–999 ms gap would otherwise print the forbidden "in 0s".
+	const nowMs = now();
 	const seconds = Math.floor((atMs - nowMs) / 1000);
 	if (seconds < 1) return "starting…";
 	if (!coarse) {
@@ -1086,7 +1087,7 @@ export class TaskInspector implements Component {
 			if (timing.scheduledAt) {
 				const now = Date.now();
 				const absolute = formatWallClock(timing.scheduledAt, now);
-				const countdown = scheduleCountdown(timing.scheduledAt, now);
+				const countdown = scheduleCountdown(timing.scheduledAt, false, () => now);
 				if (absolute && countdown) addWrappedField("Starts      ", `${absolute} (${countdown})`);
 			}
 			// Wall-clock end for a finished task. The row shows runtime
@@ -1192,7 +1193,7 @@ export class TaskInspector implements Component {
 				if (bodyNote) detailLines.push(drow(` ${theme.fg("dim", `(${bodyNote})`)}`));
 				// Byte bound first, then the seam (which strips escapes). Both are
 				// needed: `boundedText` caps context, `fitBody` paints columns.
-				for (const line of fitBody(boundedText(bodyText, OVERLAY_OUTPUT_MAX_CHARS, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
+				for (const line of fitBody(boundedText(bodyText, SUBAGENT_RESULT_MAX_CHARS, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
 			}
 			// Single window over fields + logs (header stays pinned above).
 			{
