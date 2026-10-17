@@ -3,9 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { registerSubtaskCommand, resolveForkSubtaskSession, subtaskSessionArgs } from "./subagent.ts";
+import { registerSubtaskCommand, resolveSubtaskSession, subtaskSessionArgs } from "./subagent.ts";
 
-// SCOPE — these tests pin the two things a `/subtask` fork can silently get
+// SCOPE — these tests pin the two things a `/subtask` child can silently get
 // wrong, plus the arg swap that carries the fork to the child process.
 //
 // 1. WHERE the fork file lands. Pi's `pi -c` discovery is non-recursive and
@@ -21,8 +21,8 @@ import { registerSubtaskCommand, resolveForkSubtaskSession, subtaskSessionArgs }
 // The dispatch itself is NOT covered: runSingleAgentBackground spawns pueue and
 // a real `pi` process, and this repo has no mocking framework (see
 // subagent.test.ts for the same boundary). The command handler is pinned only
-// as far as its guards — a fake `pi` captures the registration, and both
-// refusal branches return before any dispatch.
+// as far as its guards: the refusal branch returns before any dispatch, and
+// the blank plan's dispatch is pinned at the resolver level instead.
 
 const tmpDirs: string[] = [];
 
@@ -45,39 +45,48 @@ function makeParentSession(): { file: string; dir: string } {
 	return { file, dir };
 }
 
-describe("subtask fork resolution", () => {
-	test("refuses when the session has not been persisted yet", () => {
-		const resolved = resolveForkSubtaskSession({
-			getSessionFile: () => undefined,
-			getLeafId: () => "leaf-1",
-		});
-		expect(resolved.ok).toBe(false);
-		if (resolved.ok) return;
-		expect(resolved.reason).toContain("persist");
-	});
-
-	test("refuses when the session has no leaf to fork from", () => {
-		// A real file on purpose: with a missing path the disk guard below would
-		// answer instead, and this test would still pass with the leaf guard
-		// deleted.
+describe("subtask session resolution", () => {
+	test("plans a blank child when the session has no conversation yet", () => {
+		// A real file on purpose: it pins that a persisted-but-empty session
+		// degrades to blank instead of refusing — the refusal is reserved for
+		// a conversation whose file is gone.
 		const { file } = makeParentSession();
-		const resolved = resolveForkSubtaskSession({
+		const resolved = resolveSubtaskSession({
 			getSessionFile: () => file,
 			getLeafId: () => null,
 		});
-		expect(resolved.ok).toBe(false);
-		if (resolved.ok) return;
-		expect(resolved.reason.toLowerCase()).toContain("no conversation");
-		expect(resolved.reason.toLowerCase()).toContain("nothing to fork");
+		expect(resolved.mode).toBe("blank");
+		if (resolved.mode !== "blank") return;
+		expect(resolved.note).toContain("no conversation");
+	});
+
+	test("plans a blank child when nothing is persisted yet", () => {
+		const resolved = resolveSubtaskSession({
+			getSessionFile: () => undefined,
+			getLeafId: () => null,
+		});
+		expect(resolved.mode).toBe("blank");
+	});
+
+	test("refuses when a conversation exists but no session file is assigned", () => {
+		// Pins the rule the degradation must not cross: context that existed is
+		// never dropped into a blank child.
+		const resolved = resolveSubtaskSession({
+			getSessionFile: () => undefined,
+			getLeafId: () => "leaf-1",
+		});
+		expect(resolved.mode).toBe("refused");
+		if (resolved.mode !== "refused") return;
+		expect(resolved.reason).toContain("saved to disk");
 	});
 
 	test("refuses a session file that is not on disk, naming the real cause", () => {
-		const resolved = resolveForkSubtaskSession({
+		const resolved = resolveSubtaskSession({
 			getSessionFile: () => path.join(makeTmpDir("subtask-missing-"), "never-written.jsonl"),
 			getLeafId: () => "leaf-1",
 		});
-		expect(resolved.ok).toBe(false);
-		if (resolved.ok) return;
+		expect(resolved.mode).toBe("refused");
+		if (resolved.mode !== "refused") return;
 		// Not the SDK's "Entry <leaf> not found", which names the wrong problem.
 		expect(resolved.reason).toContain("saved to disk");
 		expect(resolved.reason).not.toContain("Entry");
@@ -86,10 +95,10 @@ describe("subtask fork resolution", () => {
 	test("nests the fork under a per-parent forks/ dir so `pi -c` cannot pick it up", () => {
 		const { file, dir } = makeParentSession();
 		const parent = SessionManager.open(file, dir);
-		const resolved = resolveForkSubtaskSession({ getSessionFile: () => file, getLeafId: () => parent.getLeafId() });
+		const resolved = resolveSubtaskSession({ getSessionFile: () => file, getLeafId: () => parent.getLeafId() });
 
-		expect(resolved.ok).toBe(true);
-		if (!resolved.ok) return;
+		expect(resolved.mode).toBe("fork");
+		if (resolved.mode !== "fork") return;
 		expect(path.dirname(resolved.sessionFile)).toBe(path.join(dir, path.basename(file, ".jsonl"), "forks"));
 		// The hijack guard: the fork is NOT a sibling of the parent.
 		expect(path.dirname(resolved.sessionFile)).not.toBe(dir);
@@ -98,10 +107,10 @@ describe("subtask fork resolution", () => {
 	test("writes the fork to disk with the parent's conversation and lineage", () => {
 		const { file, dir } = makeParentSession();
 		const parent = SessionManager.open(file, dir);
-		const resolved = resolveForkSubtaskSession({ getSessionFile: () => file, getLeafId: () => parent.getLeafId() });
+		const resolved = resolveSubtaskSession({ getSessionFile: () => file, getLeafId: () => parent.getLeafId() });
 
-		expect(resolved.ok).toBe(true);
-		if (!resolved.ok) return;
+		expect(resolved.mode).toBe("fork");
+		if (resolved.mode !== "fork") return;
 		// The forks/ directory did not exist a moment ago.
 		expect(fs.existsSync(resolved.sessionFile)).toBe(true);
 
@@ -119,10 +128,10 @@ describe("subtask fork resolution", () => {
 		const { file, dir } = makeParentSession();
 		const parent = SessionManager.open(file, dir);
 		const source = { getSessionFile: () => file, getLeafId: () => parent.getLeafId() };
-		const first = resolveForkSubtaskSession(source);
-		const second = resolveForkSubtaskSession(source);
-		expect(first.ok && second.ok).toBe(true);
-		if (!first.ok || !second.ok) return;
+		const first = resolveSubtaskSession(source);
+		const second = resolveSubtaskSession(source);
+		expect(first.mode === "fork" && second.mode === "fork").toBe(true);
+		if (first.mode !== "fork" || second.mode !== "fork") return;
 		expect(first.sessionFile).not.toBe(second.sessionFile);
 	});
 });
@@ -142,6 +151,7 @@ describe("subtask command registration", () => {
 	test("registers a user-fired command whose description promises a result back here", () => {
 		const command = captureCommand();
 		expect(command.description).toContain("Fork this conversation");
+		expect(command.description).toContain("blank start");
 		expect(command.description).toContain("returns here");
 	});
 
@@ -159,15 +169,16 @@ describe("subtask command registration", () => {
 		expect(said).toEqual(["Usage: /subtask <task>"]);
 	});
 
-	test("reports the refusal reason instead of dispatching when there is nothing to fork", async () => {
+	test("reports the refusal reason instead of dispatching when a conversation's file is gone", async () => {
 		const command = captureCommand();
 		const said: string[] = [];
+		const missing = path.join(makeTmpDir("subtask-refused-"), "gone.jsonl");
 		await command.handler("do the thing", {
 			ui: { notify: (m: string) => said.push(m) },
-			sessionManager: { getSessionFile: () => undefined, getLeafId: () => null },
+			sessionManager: { getSessionFile: () => missing, getLeafId: () => "leaf-1" },
 		});
 		expect(said).toHaveLength(1);
-		expect(said[0]).toContain("not persisted");
+		expect(said[0]).toContain("not saved to disk");
 	});
 });
 
