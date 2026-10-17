@@ -129,7 +129,7 @@ function timeText(task: PueueTask): string {
 	const status = taskState(task);
 	const timing = taskTiming(task);
 	if (status.state === "stashed" && timing.scheduledAt) {
-		const countdown = scheduleCountdown(timing.scheduledAt, Date.now());
+		const countdown = scheduleCountdown(timing.scheduledAt, Date.now(), true);
 		if (countdown) return countdown;
 	}
 	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
@@ -142,16 +142,32 @@ function timeText(task: PueueTask): string {
 
 /** Countdown to a delayed stash's `enqueue_at`: "in 41m". Past-due or
  * clock-skewed stamps read "starting…", never "in 0s"; a missing/invalid
- * stamp returns undefined so the row falls back to created-age. */
-function scheduleCountdown(scheduledAt: string | undefined, nowMs: number): string | undefined {
-	if (!scheduledAt) return undefined;
+ * stamp returns undefined so the row falls back to created-age.
+ *
+ * `coarse` bounds the result to the row's 9-column time budget — Details
+ * keeps the precise form. Seconds appear only in the last minute, and the
+ * lower unit is dropped once the leading value needs two digits, so the
+ * longest form is "in 9h 59m" (9). Widening past that shifts the command
+ * column, so `renderRow`'s hard-coded 9 depends on this bound. */
+function scheduleCountdown(scheduledAt: string | undefined, nowMs: number, coarse = false): string | undefined {
+	if (typeof scheduledAt !== "string") return undefined;
 	const atMs = Date.parse(scheduledAt);
 	if (!Number.isFinite(atMs)) return undefined;
 	// Under a second out reads as starting: `formatDuration` floors, so a
 	// 1–999 ms gap would otherwise print the forbidden "in 0s".
-	if (atMs - nowMs < 1_000) return "starting…";
-	const duration = formatDuration(new Date(nowMs).toISOString(), scheduledAt);
-	return duration ? `in ${duration}` : "starting…";
+	const seconds = Math.floor((atMs - nowMs) / 1000);
+	if (seconds < 1) return "starting…";
+	if (!coarse) {
+		const duration = formatDuration(new Date(nowMs).toISOString(), scheduledAt);
+		return duration ? `in ${duration}` : "starting…";
+	}
+	if (seconds < 60) return `in ${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `in ${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return minutes % 60 > 0 && hours < 10 ? `in ${hours}h ${minutes % 60}m` : `in ${hours}h`;
+	const days = Math.floor(hours / 24);
+	return hours % 24 > 0 && days < 10 ? `in ${days}d ${hours % 24}h` : `in ${days}d`;
 }
 
 /** Local-time stamp for a delayed start, date-aware so a bare "21:20" is
@@ -1019,6 +1035,8 @@ export class TaskInspector implements Component {
 				const id = `#${task.id}`.padEnd(5);
 				const state = theme.fg(presentation.color, statusText(task).padEnd(13));
 				const time = timeText(task).padEnd(9);
+				// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
+				// a wider value would silently shift the command column right.
 				const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
 				const avail = Math.max(0, contentWidth - prefixVisible - 1);
 				const rawCmd = commandFor(task);

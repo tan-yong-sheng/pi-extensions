@@ -850,6 +850,28 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		expect(out).not.toContain("— starts");
 	});
 
+	test("row countdown is coarse while Details keeps the precise form", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 40 * 60_000 + 7_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toMatch(/Starts\s+(?:tomorrow )?\d{2}:\d{2} \(in 40m \d+s\)/);
+		const row = out.split("\n").find((line) => line.includes("❯"))!;
+		expect(row).toMatch(/in \d+m\b/);
+		expect(row).not.toMatch(/in \d+m \d+s/);
+	});
+
+	test("row time column never widens past its 9-column budget", async () => {
+		// Every band of the coarse ladder, including the two-digit leading
+		// values that drop their lower unit. A form longer than the column
+		// shifts the command right, so one distinct column == bounded.
+		const cases = [45_000, 11 * 60_000, 45 * 60_000, 210 * 60_000, 25 * 3_600_000, 10 * 86_400_000 + 5 * 3_600_000, 60 * 86_400_000];
+		const columns = new Set<number>();
+		for (const delta of cases) {
+			const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + delta).toISOString() } }, "pi-session:s;completion:follow-up"));
+			const row = out.split("\n").find((line) => line.includes("❯"))!;
+			columns.add(row.indexOf("echo hi"));
+		}
+		expect([...columns]).toHaveLength(1);
+	});
+
 	test("indefinite stash renders Stashed with no countdown", async () => {
 		const out = await render(task({ Stashed: {} }, "pi-session:s;completion:follow-up"));
 		expect(out).toContain("Stashed");
