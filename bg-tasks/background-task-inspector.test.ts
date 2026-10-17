@@ -964,4 +964,48 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		const out = await render({ ...task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), group: "" });
 		expect(out).not.toMatch(/Group\s/);
 	});
+
+	test("a finished task gets an Ended stamp and Status carries no clock", async () => {
+		const start = new Date(Date.now() - 5 * 60_000).toISOString();
+		const end = new Date(Date.now() - 60_000).toISOString();
+		const out = await render(task({ Done: { result: "Success", start, end } }, "pi-session:s;completion:follow-up"));
+		const local = new Date(end);
+		const hhmm = `${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
+		expect(out).toMatch(new RegExp(`Ended\\s+${hhmm}\\b`));
+		// The stamp must not ride along on the unwrappable, silently-truncated
+		// Status row (raw `drow`, 13-char prefix, no fitField).
+		const status = out.split("\n").find((line) => line.includes("Status"))!;
+		expect(status).not.toMatch(/\d{2}:\d{2}/);
+	});
+
+	test("Ended is date-aware for a stamp from yesterday", async () => {
+		const end = new Date();
+		end.setDate(end.getDate() - 1);
+		end.setHours(19, 20, 0, 0);
+		const out = await render(task({ Done: { result: "Success", start: new Date(end.getTime() - 60_000).toISOString(), end: end.toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toMatch(/Ended\s+yesterday 19:20/);
+	});
+
+	test("a stopped task gets an Ended stamp too", async () => {
+		const out = await render(task({ Done: { result: "Killed", start: new Date(Date.now() - 5 * 60_000).toISOString(), end: new Date(Date.now() - 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toContain("Stopped");
+		expect(out).toMatch(/Ended\s+\d{2}:\d{2}/);
+	});
+
+	test("no Ended row before the task finishes", async () => {
+		const out = await render(task({ Running: { start: new Date(Date.now() - 30_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).not.toMatch(/Ended/);
+		expect(await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 600_000).toISOString() } }, "pi-session:s;completion:follow-up"))).not.toMatch(/Ended/);
+	});
+
+	// Done/Running payloads carry `enqueued_at` (when the daemon dispatched
+	// them), never `enqueue_at` (when a stash will start). Only the latter is a
+	// schedule; folding the two would sprout `Starts` on every finished task.
+	test("a finished task's enqueued_at is a dispatch time, not a schedule", async () => {
+		const start = new Date(Date.now() - 5 * 60_000).toISOString();
+		const end = new Date(Date.now() - 60_000).toISOString();
+		const out = await render(task({ Done: { result: "Success", enqueued_at: start, start, end } }, "pi-session:s;completion:follow-up"));
+		expect(out).not.toMatch(/Starts/);
+		expect(out).toMatch(/Ended\s+\d{2}:\d{2}/);
+	});
 });

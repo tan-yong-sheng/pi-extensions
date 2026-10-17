@@ -170,10 +170,11 @@ function scheduleCountdown(scheduledAt: string | undefined, nowMs: number, coars
 	return hours % 24 > 0 && days < 10 ? `in ${days}d ${hours % 24}h` : `in ${days}d`;
 }
 
-/** Local-time stamp for a delayed start, date-aware so a bare "21:20" is
- * never ambiguous across midnight or for an absolute `--delay` date. */
-function formatScheduledAt(scheduledAt: string, nowMs: number): string | undefined {
-	const at = new Date(scheduledAt);
+/** Date-aware local wall clock for a Starts/Ended stamp, so a bare
+ * "21:20" is never ambiguous across midnight: today, `tomorrow`/`yesterday`,
+ * a weekday inside the week, else `Apr 1 18:30`. */
+function formatWallClock(stamp: string, nowMs: number): string | undefined {
+	const at = new Date(stamp);
 	if (!Number.isFinite(at.getTime())) return undefined;
 	const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 	// Count calendar days, not elapsed ms: a 23h/25h DST day would skew an
@@ -1084,9 +1085,18 @@ export class TaskInspector implements Component {
 			// shared `now` keeps the stamp and the countdown in step.
 			if (timing.scheduledAt) {
 				const now = Date.now();
-				const absolute = formatScheduledAt(timing.scheduledAt, now);
+				const absolute = formatWallClock(timing.scheduledAt, now);
 				const countdown = scheduleCountdown(timing.scheduledAt, now);
 				if (absolute && countdown) addWrappedField("Starts      ", `${absolute} (${countdown})`);
+			}
+			// Wall-clock end for a finished task. The row shows runtime
+			// (`Completed · 2m 30s`), never when that was, so nothing anchored a
+			// done task to the clock. From the daemon's `end`: a state-transition
+			// stamp that can lag real exit by a poll tick — hence "Ended", not
+			// "finished at". Never co-occurs with Starts (pre-start vs done).
+			if (timing.finishedAt) {
+				const ended = formatWallClock(timing.finishedAt, Date.now());
+				if (ended) addWrappedField("Ended       ", ended);
 			}
 			const meta = taskMetadata(task);
 			if (meta.chainAfter && meta.chainAfter.length > 0) {
