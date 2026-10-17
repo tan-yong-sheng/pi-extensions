@@ -77,6 +77,21 @@ describe("source-tree walker", () => {
 		}
 	});
 
+	test("a symlinked file is not returned, so a link cannot point at source outside the tree", () => {
+		// A link to a .ts file is not a directory under lstat, so without an
+		// explicit link check it falls through to the extension test and its
+		// target's bytes are read as this checkout's source.
+		const dir = fixture(["real/a.ts"]);
+		const outside = fixture(["outside.ts"]);
+		try {
+			fs.symlinkSync(path.join(outside, "outside.ts"), path.join(dir, "alias.ts"));
+			expect(walkSourceFiles(dir)).toEqual(["real/a.ts"]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
 	test("a symlinked directory is not followed, so a link cannot kill or widen the scan", () => {
 		// statSync resolves links: a link to an ancestor recursed until ELOOP
 		// threw out of the scan, and a link out of the tree made the walk

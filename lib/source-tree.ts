@@ -43,13 +43,16 @@ export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
  * `dir` (forward slashes) so callers can compare them against committed
  * path lists without a second normalization step.
  *
- * Symlinked directories are not followed, which is `lstatSync` rather than
- * `statSync` for a measured reason: stat resolves links, so a link to an
- * ancestor recursed until the kernel failed the lookup with ELOOP and took the
- * whole scan down with it, and a link pointing out of the tree made the scan
- * return files that are not this checkout's. Both are the failure this module
- * exists to prevent, so a symlinked directory is treated as not ours. The cost
- * is that a deliberately symlinked source directory is skipped rather than
+ * Symlinks are never followed, which is `lstatSync` rather than `statSync` for
+ * a measured reason: stat resolves links, so a link to an ancestor recursed
+ * until the kernel failed the lookup with ELOOP and took the whole scan down
+ * with it, and a link pointing out of the tree made the scan return files that
+ * are not this checkout's. Both are the failure this module exists to prevent,
+ * so a symlink is treated as not ours, directory or file. Skipping every link
+ * entry rather than only link directories matters because a link to a `.ts`
+ * file is not a directory under lstat: it falls through to the extension test,
+ * and its target's bytes are read as this checkout's source. The cost is that
+ * a deliberately symlinked source file or directory is skipped rather than
  * scanned; no checkout of this repository has one.
  */
 export function walkSourceFiles(dir: string, options: { ext?: string } = {}): string[] {
@@ -60,7 +63,9 @@ export function walkSourceFiles(dir: string, options: { ext?: string } = {}): st
       if (NON_SOURCE_DIRS.has(entry)) continue;
       const full = join(current, entry);
       const relFull = rel === "" ? entry : `${rel}/${entry}`;
-      if (lstatSync(full).isDirectory()) visit(full, relFull);
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) visit(full, relFull);
       else if (entry.endsWith(ext)) out.push(relFull);
     }
   };
