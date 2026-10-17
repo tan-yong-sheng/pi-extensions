@@ -1193,7 +1193,9 @@ export class TaskInspector implements Component {
 				if (bodyNote) detailLines.push(drow(` ${theme.fg("dim", `(${bodyNote})`)}`));
 				// Byte bound first, then the seam (which strips escapes). Both are
 				// needed: `boundedText` caps context, `fitBody` paints columns.
-				for (const line of fitBody(boundedText(bodyText, SUBAGENT_RESULT_MAX_CHARS, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
+				// Subagent results use the 8K cap; shell logs keep the original 4K.
+				const outputLimit = finishedOk && meta.subagentAgent ? SUBAGENT_RESULT_MAX_CHARS : 4_000;
+				for (const line of fitBody(boundedText(bodyText, outputLimit, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
 			}
 			// Single window over fields + logs (header stays pinned above).
 			{

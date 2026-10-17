@@ -175,6 +175,7 @@ export function taskTiming(task: PueueTask): TaskTiming {
 		...(typeof task.created_at === "string" ? { createdAt: task.created_at } : {}),
 	};
 	if (!task.status || typeof task.status !== "object") return timing;
+	const statusKey = Object.keys(task.status as Record<string, unknown>)[0];
 	const payload = Object.values(task.status as Record<string, unknown>)[0];
 	if (!payload || typeof payload !== "object") return timing;
 	const details = payload as Record<string, unknown>;
@@ -182,8 +183,9 @@ export function taskTiming(task: PueueTask): TaskTiming {
 	if (typeof details.end === "string") timing.finishedAt = details.end;
 	// pueue 4.0.4 spells the Stashed schedule `enqueue_at` (no 'd'); the
 	// other states use `enqueued_at`, a dispatch time, not a start time.
-	// Indefinite `--stashed` serializes it as null/absent.
-	if (typeof details.enqueue_at === "string") timing.scheduledAt = details.enqueue_at;
+	// Indefinite `--stashed` serializes it as null/absent. Gate on status
+	// key so only Stashed tasks can have scheduledAt.
+	if (statusKey === "Stashed" && typeof details.enqueue_at === "string") timing.scheduledAt = details.enqueue_at;
 	return timing;
 }
 
