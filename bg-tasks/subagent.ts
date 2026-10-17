@@ -820,14 +820,17 @@ export async function runSingleAgentBackground(
 > {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) return { background: false, fallbackReason: `Unknown agent "${agentName}"` };
+	// Does this caller actually run inline when the background queue fails?
+	// The subagent tool call does; subtask callers do not — an inline run
+	// cannot resume the fork, and it would run the task in the user's own
+	// session rather than the detached child they asked for. This grounds the
+	// "no promise, no double warning" rule in both failure branches below.
+	const inlineFallback = !options?.sessionFile && !options?.noInlineFallback;
 	const pueueBin = getPueueBin();
 	if (!pueueBin) {
 		const hint = "Install Pueue from https://github.com/Nukesor/pueue, then ensure both `pueue` and `pueued` are on PATH.";
 		// This reason is echoed verbatim by whichever caller reports the failure.
-		// Callers without an inline fallback must not promise one: the subtask
-		// fork could not be resumed by an inline run, and neither could the
-		// blank one (noInlineFallback).
-		const inlineFallback = !options?.sessionFile && !options?.noInlineFallback;
+		// Callers without an inline fallback must not promise one.
 		const msg = `Pueue not found — ${hint} ${inlineFallback ? "Running foreground instead." : "Nothing was queued."}`;
 		// Only a caller that will actually run inline warns here; the subtask
 		// caller reports its refusal itself, and warning twice is noise.
@@ -923,7 +926,9 @@ export async function runSingleAgentBackground(
 		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		if (!options?.sessionFile) {
+		// Only a caller that will actually run inline warns here; the subtask
+		// caller reports its refusal itself, and warning twice is noise.
+		if (inlineFallback) {
 			try {
 				ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
 			} catch {}
