@@ -842,17 +842,28 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		expect(out).toMatch(/in \d+m/);
 	});
 
+	test("delayed stash puts its trigger time in a Starts field, not the reason line", async () => {
+		const out = await render(task({ Stashed: { enqueue_at: new Date(Date.now() + 40 * 60_000).toISOString() } }, "pi-session:s;completion:follow-up"));
+		expect(out).toMatch(/Starts\s+(?:tomorrow )?\d{2}:\d{2} \(in \d+m( \d+s)?\)/);
+		expect(out.match(/Starts/g)).toHaveLength(1);
+		expect(out).toContain("(not started yet)");
+		expect(out).not.toContain("— starts");
+	});
+
 	test("indefinite stash renders Stashed with no countdown", async () => {
 		const out = await render(task({ Stashed: {} }, "pi-session:s;completion:follow-up"));
 		expect(out).toContain("Stashed");
 		expect(out).not.toContain("Scheduled");
 		expect(out).not.toContain("Queued");
 		expect(out).not.toMatch(/in \d+m/);
+		expect(out).not.toMatch(/Starts/);
+		expect(out).toContain("(no timer — start it manually)");
 	});
 
 	test("queued reason names the dependency it waits on", async () => {
 		const out = await render(task({ Queued: {} }, "pi-session:s;completion:follow-up;chain:9"));
 		expect(out).toContain("waiting on #9");
+		expect(out).not.toMatch(/Starts/);
 	});
 
 	test("successful subagent shows the extracted result under Output", async () => {
@@ -900,6 +911,7 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		expect(out).toContain("Scheduled");
 		expect(out).not.toMatch(/in \d/);
 		expect(out).not.toContain("starting");
+		expect(out).not.toMatch(/Starts/);
 	});
 
 	test("details stamp is date-aware past today", async () => {
@@ -910,13 +922,14 @@ describe("scheduled stash status and kind-aware Output block", () => {
 			return value.toISOString();
 		};
 		const label = "pi-session:s;completion:follow-up";
-		expect(await render(task({ Stashed: { enqueue_at: at(1) } }, label))).toContain("starts tomorrow 09:00");
-		expect(await render(task({ Stashed: { enqueue_at: at(3) } }, label))).toMatch(/starts (Mon|Tue|Wed|Thu|Fri|Sat|Sun) 09:00/);
-		expect(await render(task({ Stashed: { enqueue_at: at(30) } }, label))).toMatch(/starts (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} 09:00/);
+		expect(await render(task({ Stashed: { enqueue_at: at(1) } }, label))).toMatch(/Starts\s+tomorrow 09:00 \(/);
+		expect(await render(task({ Stashed: { enqueue_at: at(3) } }, label))).toMatch(/Starts\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun) 09:00 \(/);
+		expect(await render(task({ Stashed: { enqueue_at: at(30) } }, label))).toMatch(/Starts\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} 09:00 \(/);
 	});
 
 	test("queued with no dependency waits for a slot", async () => {
 		const out = await render(task({ Queued: {} }, "pi-session:s;completion:follow-up"));
 		expect(out).toContain("waiting for a slot");
+		expect(out).not.toMatch(/Starts/);
 	});
 });

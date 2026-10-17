@@ -492,16 +492,12 @@ export class TaskInspector implements Component {
 			return "Queued — waiting for a slot";
 		}
 		if (state === "stashed") {
-			const at = taskTiming(task).scheduledAt;
-			if (at) {
-				const now = Date.now();
-				const absolute = formatScheduledAt(at, now);
-				const countdown = scheduleCountdown(at, now);
-				return absolute && countdown ? `Scheduled — starts ${absolute} (${countdown})` : "Scheduled";
-			}
-			return "Stashed — start manually (no timer)";
+			// A delayed stash's trigger time is the `Starts` field in Details;
+			// this line only explains why no output exists yet. A plain
+			// `--stashed` hold keeps its actionable "no timer" cue.
+			return taskTiming(task).scheduledAt ? "not started yet" : "no timer — start it manually";
 		}
-		if (state === "paused" && !taskTiming(task).startedAt) return "Paused";
+		if (state === "paused" && !taskTiming(task).startedAt) return "Paused — not started yet";
 		return null;
 	}
 
@@ -1057,13 +1053,23 @@ export class TaskInspector implements Component {
 			const drow = (value: string): string => row(value);
 			lines.push(row(""));
 			lines.push(row(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`));
-			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
 			// Label, escape-strip, width budget, hanging indent and the row cap all
 			// live in `fitField` (grill Q1/Q10); this call site supplies only the
 			// label, the value, and the total width it has to work with.
 			const addWrappedField = (label: string, value: string) => {
 				for (const line of fitField(label, value, contentWidth, metrics)) detailLines.push(drow(line));
 			};
+			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
+			// A delayed stash's trigger time is a state fact, not output: it sits
+			// beside Status instead of hiding inside the (log-less) output block.
+			// Absolute first — the row above only ever shows the countdown. One
+			// shared `now` keeps the stamp and the countdown in step.
+			if (timing.scheduledAt) {
+				const now = Date.now();
+				const absolute = formatScheduledAt(timing.scheduledAt, now);
+				const countdown = scheduleCountdown(timing.scheduledAt, now);
+				if (absolute && countdown) addWrappedField("Starts      ", `${absolute} (${countdown})`);
+			}
 			const meta = taskMetadata(task);
 			if (meta.chainAfter && meta.chainAfter.length > 0) {
 				const parts = meta.chainAfter.map((depId) => {
@@ -1146,7 +1152,7 @@ export class TaskInspector implements Component {
 			}
 			detailLines.push(drow(""));
 			detailLines.push(drow(` ${theme.fg("accent", outputLabel)}`));
-			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason} — not started yet)`)}`));
+			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason})`)}`));
 			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
 			else if (!bodyText) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
 			else {
