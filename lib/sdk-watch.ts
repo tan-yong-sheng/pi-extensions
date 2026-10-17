@@ -21,12 +21,13 @@
  *   bun run lib/sdk-watch.ts            # diff against the stored snapshot
  *   bun run lib/sdk-watch.ts --accept   # accept the current SDK as the baseline
  */
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { checkSdkMatch, reportSdkMismatch } from "./sdk-version.ts";
 import { PROBE_DIR, HOST_PACKAGES, isManaged } from "./managed.ts";
+import { walkSourceFiles } from "./source-tree.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "lib", ".sdk-contract.json");
@@ -69,22 +70,10 @@ interface Surface {
   filesSkipped: string[];
 }
 
-function walk(dir: string, rel: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir)) {
-    if (entry === "node_modules" || entry === ".git" || entry === ".lavish") continue;
-    if (rel === "" && entry === PROBE_DIR) continue;
-    const full = join(dir, entry);
-    const relFull = rel === "" ? entry : `${rel}/${entry}`;
-    if (statSync(full).isDirectory()) walk(full, relFull, out);
-    else if (entry.endsWith(".ts")) out.push(relFull);
-  }
-  return out;
-}
-
 function discoverSurface(): Surface {
   const specifiers = new Map<string, Map<string, Usage>>();
   const filesSkipped: string[] = [];
-  const all = walk(ROOT, "");
+  const all = walkSourceFiles(ROOT);
   const owned = all.filter((p) => {
     if (isManaged(p)) {
       filesSkipped.push(p);

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { walkSourceFiles } from "./source-tree.ts";
 
 // Retro ENV #1: docs-match-code is required (CODING_STANDARDS.md §7,
 // rule.json `**/*.{md}`) but was enforced only by per-file LLM judgment —
@@ -12,32 +13,13 @@ import * as path from "node:path";
 const ROOT = path.resolve(import.meta.dir, "..");
 
 function mdFiles(): string[] {
-	const out: string[] = [];
-	const walk = (dir: string, rel: string) => {
-		for (const entry of fs.readdirSync(dir)) {
-			if (entry === "node_modules" || entry === ".git" || entry === ".lavish") continue;
-			const full = path.join(dir, entry);
-			const relFull = rel === "" ? entry : `${rel}/${entry}`;
-			if (fs.statSync(full).isDirectory()) walk(full, relFull);
-			else if (entry.endsWith(".md")) out.push(relFull);
-		}
-	};
-	walk(ROOT, "");
-	return out;
+	return walkSourceFiles(ROOT, { ext: ".md" });
 }
 
 function codeText(): string {
-	const chunks: string[] = [];
-	const walk = (dir: string) => {
-		for (const entry of fs.readdirSync(dir)) {
-			if (entry === "node_modules" || entry === ".git" || entry === ".lavish") continue;
-			const full = path.join(dir, entry);
-			if (fs.statSync(full).isDirectory()) { walk(full); continue; }
-			if (entry.endsWith(".ts")) chunks.push(fs.readFileSync(full, "utf-8"));
-		}
-	};
-	walk(ROOT);
-	return chunks.join("\n");
+	return walkSourceFiles(ROOT)
+		.map((rel) => fs.readFileSync(path.join(ROOT, rel), "utf-8"))
+		.join("\n");
 }
 
 describe("docs-match-code pins (retro ENV #1)", () => {

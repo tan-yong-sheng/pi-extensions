@@ -20,11 +20,12 @@
  *   bun run lib/sdk-gate.ts --update-baseline
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkSdkMatch, reportSdkMismatch } from "./sdk-version.ts";
-import { PROBE_DIR, HOST_PACKAGES, isManaged, syncGeneratedTsconfig } from "./managed.ts";
+import { HOST_PACKAGES, isManaged, syncGeneratedTsconfig } from "./managed.ts";
+import { walkSourceFiles } from "./source-tree.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE_PATH = join(ROOT, "lib", ".sdk-gate-baseline.json");
@@ -35,18 +36,10 @@ const updateBaseline = args.has("--update-baseline");
 const sdkOnly = args.has("--tier") && process.argv.includes("sdk");
 
 // ── collect sources ──────────────────────────────────────────────────────────
-function walk(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir)) {
-    if (entry === "node_modules" || entry === ".git" || entry === ".lavish") continue;
-    if (entry === PROBE_DIR) continue;
-    const full = join(dir, entry);
-    if (statSync(full).isDirectory()) walk(full, out);
-    else if (entry.endsWith(".ts")) out.push(full);
-  }
-  return out;
-}
-
-const files = walk(ROOT);
+// Paths are already relative to ROOT, which is the form every consumer below
+// wants (the ratchet baseline, the managed-file check, the tier-1 membership
+// test). relOf stays for diagnostics, which arrive as absolute tsc paths.
+const files = walkSourceFiles(ROOT);
 const relOf = (f: string) => relative(ROOT, f).split("\\").join("/");
 
 /**
@@ -58,16 +51,16 @@ const relOf = (f: string) => relative(ROOT, f).split("\\").join("/");
  * stricter than intended and mislabel its errors as drift.
  */
 const sdkFiles = new Set<string>();
-for (const file of files) {
-  if (isManaged(relOf(file))) continue;
-  const src = readFileSync(file, "utf8");
+for (const rel of files) {
+  if (isManaged(rel)) continue;
+  const src = readFileSync(join(ROOT, rel), "utf8");
   const importsHost = HOST_PACKAGES.some((p) => {
     const esc = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp(
       `(?:from|import|require)\\s*\\(?\\s*["']${esc}(?:/[^"']*)?["']`,
     ).test(src);
   });
-  if (importsHost) sdkFiles.add(relOf(file));
+  if (importsHost) sdkFiles.add(rel);
 }
 
 // ── refresh the generated tsconfig from lib/managed.ts ───────────────────────
