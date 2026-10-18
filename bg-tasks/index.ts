@@ -94,6 +94,7 @@ import {
 import { bgTasksTmpDir } from "./task-state.ts";
 import { firstLineSummary } from "./overlay-layout.ts";
 import {
+	buildWaitArgs,
 	composeListBody,
 	composeStatusTail,
 	composeWaitBlock,
@@ -1297,7 +1298,8 @@ async function handleAction({
 			if (!byName.has(numeric)) return resultText(`Unknown task id: ${token}. Use action=list to see tasks in scope ${listScope}.`);
 			if (!ids.includes(numeric)) ids.push(numeric);
 		}
-		const targets = tokens.length === 0 ? scopeTasks.map((t) => t.id) : ids;
+		const explicitIds = tokens.length > 0;
+		const targets = explicitIds ? ids : scopeTasks.map((t) => t.id);
 		if (targets.length === 0) {
 			await refreshFooter();
 			return resultText("No background tasks to wait for (empty set returns immediately).", { tasks: [] });
@@ -1305,7 +1307,7 @@ async function handleAction({
 		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
 		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
 		const groups = [...new Set(targets.map(groupOf))];
-		const waitArgs = ["wait", "-q", ...(groups.length === 1 ? ["-g", groups[0]!] : []), ...targets.map(String)];
+		const waitArgs = buildWaitArgs({ targets, groups, explicitIds });
 		const controller = new AbortController();
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort);

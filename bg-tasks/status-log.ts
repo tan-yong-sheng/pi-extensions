@@ -56,6 +56,29 @@ export function parseWaitIds(value: string | undefined): string[] {
 	return value.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t.length > 0);
 }
 
+/** Build the `pueue wait` argument vector for the resolved target ids.
+ *
+ * `-g` is emitted only for the implicit whole-scope wait. pueue resolves a
+ * selection as `all` > `group` > `task_ids` (pueue v4.0.4,
+ * `client/commands/mod.rs:selection_from_params`), so pairing `-g` with
+ * explicit ids does not scope the wait to those ids — it silently discards
+ * them and waits for the entire group instead. That pairing is the bug the
+ * "never pairs -g with explicit ids" test in status-log.test.ts pins.
+ *
+ * `explicitIds` is a plain boolean because the call site derives it once
+ * (`tokens.length > 0`) and uses that same local for both `targets` and this
+ * flag, so the two cannot disagree. The call site itself stays outside this
+ * seam: `handleAction` has no unit-test entry point, so swapping the call
+ * for the old inline expression would not fail these tests. */
+export function buildWaitArgs(input: {
+	targets: number[];
+	groups: string[];
+	explicitIds: boolean;
+}): string[] {
+	const groupFlag = !input.explicitIds && input.groups.length === 1 ? ["-g", input.groups[0]!] : [];
+	return ["wait", "-q", ...groupFlag, ...input.targets.map(String)];
+}
+
 /** Render one waited task's result block: state line + tail. Terminal
  * states read as outcomes; anything else reads as still-running (the
  * timeout path) — the caller sees which ids settled and which did not
