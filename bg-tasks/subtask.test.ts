@@ -92,6 +92,21 @@ describe("subtask session resolution", () => {
 		expect(resolved.reason).not.toContain("Entry");
 	});
 
+	test("refuses when branching fails, instead of degrading to a blank child", () => {
+		// A bogus leaf id makes the SDK's createBranchedSession throw
+		// "Entry <leaf> not found"; the resolver's catch must land in
+		// refused — never blank, or a regression would silently drop the
+		// parent's conversation. (OCR review finding on PR #20.)
+		const { file, dir } = makeParentSession();
+		const resolved = resolveSubtaskSession({
+			getSessionFile: () => file,
+			getLeafId: () => "nonexistent-leaf",
+		});
+		expect(resolved.mode).toBe("refused");
+		if (resolved.mode !== "refused") return;
+		expect(resolved.reason).toContain("could not fork this session");
+	});
+
 	test("nests the fork under a per-parent forks/ dir so `pi -c` cannot pick it up", () => {
 		const { file, dir } = makeParentSession();
 		const parent = SessionManager.open(file, dir);
