@@ -5,6 +5,7 @@
     "vision-proxy_read.ts",
     "orca-*.ts",
     "herdr-agent-state.ts",
+    "nono-sandbox.ts",
     "dcg-guard.ts"
   ],
   "rules": [
