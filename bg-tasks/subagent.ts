@@ -812,7 +812,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string },
+	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string; noInlineFallback?: boolean },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
 	| { background: false; fallbackReason: string }
@@ -820,16 +820,21 @@ export async function runSingleAgentBackground(
 > {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) return { background: false, fallbackReason: `Unknown agent "${agentName}"` };
+	// Does this caller actually run inline when the background queue fails?
+	// The subagent tool call does; subtask callers do not — an inline run
+	// cannot resume the fork, and it would run the task in the user's own
+	// session rather than the detached child they asked for. This grounds the
+	// "no promise, no double warning" rule in both failure branches below.
+	const inlineFallback = !options?.sessionFile && !options?.noInlineFallback;
 	const pueueBin = getPueueBin();
 	if (!pueueBin) {
 		const hint = "Install Pueue from https://github.com/Nukesor/pueue, then ensure both `pueue` and `pueued` are on PATH.";
 		// This reason is echoed verbatim by whichever caller reports the failure.
-		// A fork has no inline fallback — an inline run could not resume the
-		// fork — so it must not promise one.
-		const msg = `Pueue not found — ${hint} ${options?.sessionFile ? "Nothing was queued." : "Running foreground instead."}`;
-		// Only a caller that will actually run inline warns here; the fork caller
-		// reports this refusal itself, and warning twice is noise.
-		if (!options?.sessionFile) {
+		// Callers without an inline fallback must not promise one.
+		const msg = `Pueue not found — ${hint} ${inlineFallback ? "Running foreground instead." : "Nothing was queued."}`;
+		// Only a caller that will actually run inline warns here; the subtask
+		// caller reports its refusal itself, and warning twice is noise.
+		if (inlineFallback) {
 			try {
 				ctx.ui.notify(msg, "warning");
 			} catch {}
@@ -921,7 +926,9 @@ export async function runSingleAgentBackground(
 		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		if (!options?.sessionFile) {
+		// Only a caller that will actually run inline warns here; the subtask
+		// caller reports its refusal itself, and warning twice is noise.
+		if (inlineFallback) {
 			try {
 				ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
 			} catch {}
@@ -953,11 +960,26 @@ export function subtaskSessionArgs(sessionFile?: string): string[] {
 	return sessionFile ? ["--session", sessionFile] : ["--no-session"];
 }
 
-export type ForkSubtaskResult = { ok: true; sessionFile: string } | { ok: false; reason: string };
+/**
+ * What session a `/subtask` child starts from:
+ *
+ * - `fork`: a conversation exists and its session file is on disk; branch it
+ *   into a fork file the child resumes.
+ * - `blank`: the session has no conversation yet, so there is nothing to
+ *   carry over; the child starts empty (`--no-session`). `note` is the
+ *   user-facing reason.
+ * - `refused`: a conversation exists but its persisted source is missing or
+ *   cannot be branched. Refused rather than blank: a blank child would
+ *   silently drop the user's context.
+ */
+export type SubtaskSessionPlan =
+	| { mode: "fork"; sessionFile: string }
+	| { mode: "blank"; note: string }
+	| { mode: "refused"; reason: string };
 
 /**
- * Branch the parent's current conversation into a fork file the child
- * resumes. Pure SessionManager, so it is testable without dispatching.
+ * Resolve what session the `/subtask` child starts from. Pure SessionManager,
+ * so it is testable without dispatching.
  *
  * The fork is nested under `<parent-dir>/<parent-stem>/forks/` deliberately:
  * Pi's recent-session discovery (`pi -c`) scans one directory
@@ -972,24 +994,27 @@ export type ForkSubtaskResult = { ok: true; sessionFile: string } | { ok: false;
  * the directory from the parent file, i.e. right beside it. The directory
  * itself is made by the `SessionManager` constructor.
  */
-export function resolveForkSubtaskSession(parent: {
+export function resolveSubtaskSession(parent: {
 	getSessionFile(): string | undefined;
 	getLeafId(): string | null;
-}): ForkSubtaskResult {
-	const parentSessionFile = parent.getSessionFile();
-	if (!parentSessionFile) {
-		return { ok: false, reason: "this session is not persisted yet, so there is nothing to fork." };
-	}
+}): SubtaskSessionPlan {
 	const leafId = parent.getLeafId();
 	if (!leafId) {
-		return { ok: false, reason: "this session has no conversation yet, so there is nothing to fork." };
+		// No conversation: nothing to carry over, so the child starts blank.
+		// Checked before anything file-based — a fresh session may or may not
+		// have a file on disk, and both degrade the same way.
+		return { mode: "blank", note: "this session has no conversation yet" };
 	}
-	// `getSessionFile()` returns a path before the file exists (and after it is
-	// deleted), so without this the SDK failure surfaces as a misleading "Entry
-	// <leaf> not found" instead of the real cause. Kept after the leaf check so
-	// each guard keeps its own distinct reason.
-	if (!fs.existsSync(parentSessionFile)) {
-		return { ok: false, reason: "this session is not saved to disk, so there is nothing to fork." };
+	// A conversation exists, so the fork needs its persisted file.
+	const parentSessionFile = parent.getSessionFile();
+	if (!parentSessionFile || !fs.existsSync(parentSessionFile)) {
+		// A missing path or a deleted file both mean the conversation is not on
+		// disk. `getSessionFile()` returns a path after a file is deleted, so
+		// without the `existsSync` the SDK failure surfaces as a misleading
+		// "Entry <leaf> not found" instead of the real cause. Refused, not
+		// blank: the conversation existed, and a blank child would silently
+		// drop the context the user asked to carry.
+		return { mode: "refused", reason: "this session is not saved to disk, so there is nothing to fork." };
 	}
 	try {
 		const forksDir = path.join(
@@ -999,18 +1024,20 @@ export function resolveForkSubtaskSession(parent: {
 		);
 		const source = SessionManager.open(parentSessionFile, forksDir);
 		const sessionFile = source.createBranchedSession(leafId);
-		if (!sessionFile) return { ok: false, reason: "could not create a forked session." };
-		return { ok: true, sessionFile };
+		if (!sessionFile) return { mode: "refused", reason: "could not create a forked session." };
+		return { mode: "fork", sessionFile };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, reason: `could not fork this session: ${message}` };
+		return { mode: "refused", reason: `could not fork this session: ${message}` };
 	}
 }
 
 /**
  * Register the human-triggered `/subtask` command: fork the current
  * conversation, hand the task to a background child, and let the standard
- * delivery path return the result to this session.
+ * delivery path return the result to this session. When the session has no
+ * conversation yet the fork degrades to a blank child; when a conversation's
+ * persisted file is missing, it refuses instead of silently dropping context.
  *
  * The dispatch waits only for the pueue enqueue, never for the child, so the
  * main agent keeps running. Nothing here is model-callable — the point is that
@@ -1019,16 +1046,16 @@ export function resolveForkSubtaskSession(parent: {
 export function registerSubtaskCommand(pi: ExtensionAPI): void {
 	if (typeof pi.registerCommand !== "function") return;
 	pi.registerCommand("subtask", {
-		description: "Fork this conversation into a background subagent; its result returns here on completion",
+		description: "Fork this conversation into a background subagent (blank start when the session has no conversation yet); its result returns here on completion",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const task = (args ?? "").trim();
 			if (!task) {
 				ctx.ui.notify("Usage: /subtask <task>", "warning");
 				return;
 			}
-			const fork = resolveForkSubtaskSession(ctx.sessionManager);
-			if (!fork.ok) {
-				ctx.ui.notify(`/subtask: ${fork.reason}`, "warning");
+			const plan = resolveSubtaskSession(ctx.sessionManager);
+			if (plan.mode === "refused") {
+				ctx.ui.notify(`/subtask: ${plan.reason}`, "warning");
 				return;
 			}
 			// No agent persona: the fork carries the conversation itself, and
@@ -1047,6 +1074,8 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
 				thinkingLevel: ctx.thinkingLevel,
 			};
+			// A blank plan passes no sessionFile: `subtaskSessionArgs` then gives
+			// the child `--no-session`, and both plans refuse the same way.
 			const outcome = await runSingleAgentBackground(
 				ctx.cwd,
 				dispatchDefaults,
@@ -1057,21 +1086,26 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 				ctx,
 				undefined,
 				undefined,
-				{ sessionFile: fork.sessionFile },
+				{ sessionFile: plan.mode === "fork" ? plan.sessionFile : undefined, noInlineFallback: true },
 			);
 			if (outcome.background) {
 				ctx.ui.notify(
-					`Subtask ${outcome.taskId} forked from this conversation. Its result returns here on completion.`,
+					plan.mode === "fork"
+						? `Subtask ${outcome.taskId} forked from this conversation. Its result returns here on completion.`
+						: `Subtask ${outcome.taskId} started with a blank session (${plan.note}). Its result returns here on completion.`,
 					"info",
 				);
 			} else {
 				const why = "refused" in outcome ? outcome.refused : outcome.fallbackReason;
 				ctx.ui.notify(`/subtask did not start: ${why}`, "warning");
 				// Nothing will consume this fork, and nothing GCs the forks
-				// directory, so drop it rather than leave an orphan behind.
-				try {
-					fs.rmSync(fork.sessionFile, { force: true });
-				} catch {}
+				// directory, so drop it rather than leave an orphan behind. A
+				// blank plan created no fork, so there is nothing to drop.
+				if (plan.mode === "fork") {
+					try {
+						fs.rmSync(plan.sessionFile, { force: true });
+					} catch {}
+				}
 			}
 		},
 	});
