@@ -123,7 +123,7 @@ binary either degrades or blocks.
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+ | a refusal explaining the alternatives | nothing | — |
-| `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals | a tool and a slash command | nothing | — |
+| `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | nothing | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |
 | `rtk.ts` | Rewrites `bash` commands to `rtk` equivalents for token savings | commands rewritten in the transcript | `rtk >= 0.23.0` | logs to stderr, disables itself |

@@ -17,6 +17,29 @@
 // The tool is `model-only`: declared to the model, never callable from
 // codemode. That matches the "this session re-invokes itself" semantics — a
 // codemode script already runs and can schedule its own next turn with a timer.
+//
+// ── Runtime lifetime (why the timers are guarded) ──────────────────────────
+//
+// `/reload` emits `session_shutdown`, then invalidates the extension runner.
+// A captured `pi` or `ctx` is dead from that moment on: `ctx.isIdle()` and
+// `pi.sendUserMessage()` both go through `assertActive()` and throw. A throw
+// from a timer callback reaches the host's `uncaughtException` handler, which
+// exits the process — a stale wakeup must never be able to kill the session.
+// So: every timer path is guarded, `session_shutdown` cancels the timers, and
+// `unref()` is treated as "do not hold the loop open", never as cleanup.
+//
+// ── Reload durability (why the entry exists) ───────────────────────────────
+//
+// A reload also replaces this module, so in-memory timers cannot survive it.
+// The pending work is recorded with `pi.appendEntry` (durable, and excluded
+// from model context) and restored on the next `session_start` for a reload or
+// resume of the same session.
+//
+// The entry is authoritative only while it is still in the future: a wakeup
+// whose deadline has passed is dropped rather than fired late, which is also
+// why delivering one writes nothing. Only an explicit cancel writes
+// `cleared` — a fixed loop carries no deadline, so without a tombstone it
+// would resurrect on the next reload after `/loop stop`.
 
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -25,7 +48,52 @@ const MIN_DELAY_S = 60;
 const MAX_DELAY_S = 3600;
 // setInterval treats a delay above 2^31-1 ms as 1 ms.
 const MAX_LOOP_S = 24 * 86400;
-const IDLE_RETRY_MS = 1000;
+
+/** Session entry type carrying the pending wakeup or loop. Not model-visible. */
+export const WAKEUP_ENTRY = "scheduler-wakeup";
+
+/**
+ * What a scheduler entry holds. Delivering a one-shot wakeup needs no
+ * tombstone: once `fireAt` is in the past the entry restores nothing.
+ */
+export type WakeupEntry =
+  | { cleared: true }
+  | { prompt: string; fireAt: number }
+  | { prompt: string; loopSeconds: number };
+
+/** The subset of a session entry this module reads, so the restore logic stays SDK-free. */
+export interface EntryLike {
+  type: string;
+  customType?: string;
+  data?: unknown;
+}
+
+/** The most recent scheduler entry, or undefined when none was ever written. */
+export function lastWakeupEntry(entries: readonly EntryLike[]): WakeupEntry | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type !== "custom" || entry.customType !== WAKEUP_ENTRY) continue;
+    return entry.data as WakeupEntry | undefined;
+  }
+  return undefined;
+}
+
+export type RestorePlan =
+  | { kind: "none" }
+  | { kind: "wakeup"; prompt: string; delayMs: number }
+  | { kind: "loop"; prompt: string; seconds: number };
+
+/**
+ * What a reload/resume should re-arm. A wakeup already at or past its deadline
+ * returns `none`: either it fired before the reload or the process was down
+ * when it came due, and re-firing an overdue prompt is worse than dropping it.
+ */
+export function restorePlan(entry: WakeupEntry | undefined, now: number): RestorePlan {
+  if (entry === undefined || "cleared" in entry) return { kind: "none" };
+  if ("loopSeconds" in entry) return { kind: "loop", prompt: entry.prompt, seconds: entry.loopSeconds };
+  if (entry.fireAt <= now) return { kind: "none" };
+  return { kind: "wakeup", prompt: entry.prompt, delayMs: entry.fireAt - now };
+}
 
 const wakeupParams = Type.Object({
   delaySeconds: Type.Optional(Type.Number({ description: `Seconds until the wakeup (${MIN_DELAY_S}-${MAX_DELAY_S})` })),
@@ -79,6 +147,10 @@ export class Scheduler {
   private wakeup?: NodeJS.Timeout;
   private loop?: NodeJS.Timeout;
   private selfPaced = false;
+  // A wakeup that came due while a run was in flight. Delivered on the next
+  // `agent_settled` rather than by re-checking on a timer: Pi rejects prompts
+  // during compaction, and polling for that costs a wakeup per second.
+  private due?: string;
   // Set by a /loop command that ends or replaces the loop while a run is in
   // flight, until that run settles.
   sealed = false;
@@ -90,33 +162,110 @@ export class Scheduler {
     this.pi.sendUserMessage(prompt, { deliverAs: "followUp", expandPromptTemplates: true });
   }
 
+  /**
+   * Deliver from a timer or a settled run, where a replaced runtime is a real
+   * possibility. `pi` is asserted active on send, so the throw has to be
+   * caught here: an escaping error exits the whole session.
+   */
+  private tryFire(prompt: string): boolean {
+    try {
+      this.fire(prompt);
+      return true;
+    } catch {
+      this.stopAll();
+      return false;
+    }
+  }
+
+  /** Record the pending work so a reload can restore it. */
+  private persist(entry: WakeupEntry): void {
+    try {
+      this.pi.appendEntry(WAKEUP_ENTRY, entry);
+    } catch {
+      // Stale runtime: nothing to record, and nothing worth crashing over.
+    }
+  }
+
+  /** Tombstone for an explicit cancel; a loop entry has no deadline to expire it. */
+  persistCleared(): void {
+    this.persist({ cleared: true });
+  }
+
   scheduleWakeup(seconds: number, prompt: string, ctx: ExtensionContext): void {
     this.cancelWakeup();
+    this.persist({ prompt, fireAt: Date.now() + seconds * 1000 });
+    this.armWakeup(seconds, prompt, ctx);
+  }
+
+  private armWakeup(seconds: number, prompt: string, ctx: ExtensionContext): void {
     const deliver = () => {
-      // Pi rejects prompts during manual compaction. Keep the wakeup pending
-      // until idle, including while a run or compaction is still finishing.
-      if (!ctx.isIdle()) {
-        this.wakeup = setTimeout(deliver, IDLE_RETRY_MS).unref();
+      this.wakeup = undefined;
+      let idle: boolean;
+      try {
+        idle = ctx.isIdle();
+      } catch {
+        // Runtime replaced: drop the wakeup instead of re-arming against it.
+        this.stopAll();
         return;
       }
-      this.wakeup = undefined;
-      this.fire(prompt);
+      // Not idle yet (a run or a manual compaction is finishing): park the
+      // prompt and let `agent_settled` deliver it.
+      if (!idle) {
+        this.due = prompt;
+        return;
+      }
+      this.tryFire(prompt);
     };
     this.wakeup = setTimeout(deliver, seconds * 1000);
     this.wakeup.unref();
   }
 
+  /** Deliver a wakeup that came due mid-run. Called from `agent_settled`. */
+  flushDue(ctx: ExtensionContext): void {
+    const prompt = this.due;
+    if (prompt === undefined) return;
+    let idle: boolean;
+    try {
+      idle = ctx.isIdle();
+    } catch {
+      this.stopAll();
+      return;
+    }
+    if (!idle) return;
+    this.due = undefined;
+    this.tryFire(prompt);
+  }
+
   cancelWakeup(): boolean {
-    const had = this.wakeup !== undefined;
+    const had = this.wakeup !== undefined || this.due !== undefined;
     clearTimeout(this.wakeup);
     this.wakeup = undefined;
+    this.due = undefined;
     return had;
   }
 
   startLoop(seconds: number, prompt: string, ctx: ExtensionContext): void {
+    this.persist({ prompt, loopSeconds: seconds });
+    this.armLoop(seconds, prompt, ctx);
+  }
+
+  /** Re-arm a loop restored from the session file, without a second entry. */
+  private armLoop(seconds: number, prompt: string, ctx: ExtensionContext): void {
     // A tick that lands mid-run is dropped, so a slow iteration cannot pile up.
-    this.loop = setInterval(() => ctx.isIdle() && this.fire(prompt), seconds * 1000);
+    this.loop = setInterval(() => {
+      try {
+        if (ctx.isIdle()) this.tryFire(prompt);
+      } catch {
+        this.stopAll();
+      }
+    }, seconds * 1000);
     this.loop.unref();
+  }
+
+  /** Restore a loop found in the session file after a reload or resume. */
+  restoreLoop(seconds: number, prompt: string, ctx: ExtensionContext): void {
+    this.stopAll();
+    this.armLoop(seconds, prompt, ctx);
   }
 
   private stopLoop(): boolean {
@@ -144,18 +293,20 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
     name: "schedule_wakeup",
     label: "Schedule wakeup",
     exposure: "model-only",
-    description: `Schedule this session to be re-invoked with a prompt after delaySeconds (clamped to ${MIN_DELAY_S}-${MAX_DELAY_S}), once the session is idle. One wakeup is pending at a time: a new call replaces it, and stop: true cancels it. Used by /loop's self-paced mode.`,
+    description: `Schedule this session to be re-invoked with a prompt after delaySeconds (clamped to ${MIN_DELAY_S}-${MAX_DELAY_S}), once the session is idle. One wakeup is pending at a time: a new call replaces it, and stop: true cancels it. A pending wakeup survives /reload and /resume. Used by /loop's self-paced mode.`,
     parameters: wakeupParams,
     promptSnippet: "Re-invoke this session with a prompt after a delay",
     promptGuidelines: [
       `Use schedule_wakeup when you need to act later: a follow-up, a poll for a state change you cannot subscribe to, or a self-paced loop.`,
       `One wakeup is pending at a time. A new call replaces any earlier one; stop: true cancels it.`,
       `The delay is clamped to ${MIN_DELAY_S}-${MAX_DELAY_S} seconds. Shorter delays round up; longer ones round down.`,
+      `A pending wakeup survives /reload; a deadline that passed while Pi was down is dropped rather than fired late.`,
       `Do not poll by sleeping in bash. Use schedule_wakeup or bg_task instead.`,
     ],
     async execute(_id, params, _signal, _onUpdate, ctx) {
       if (params.stop) {
         const had = !scheduler.sealed && scheduler.cancelWakeup();
+        if (had) scheduler.persistCleared();
         const text = had ? "Pending wakeup cancelled." : "No wakeup was pending.";
         return { content: [{ type: "text", text }], details: { cancelled: had } };
       }
@@ -187,9 +338,46 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   pi.on("agent_start", () => {
     scheduler.running = true;
   });
-  pi.on("agent_settled", () => {
+  // A wakeup that came due mid-run parks until the session is idle again.
+  // `agent_settled` covers a run finishing; `session_compact` covers a manual
+  // compaction, which ends without one and would otherwise strand the prompt.
+  pi.on("agent_settled", (_event, ctx) => {
     scheduler.running = false;
     scheduler.sealed = false;
+    scheduler.flushDue(ctx);
+  });
+  pi.on("session_compact", (_event, ctx) => {
+    scheduler.flushDue(ctx);
+  });
+
+  // A reload or resume replaces the runtime, and with it every timer this
+  // module holds. Restore the pending work from the session file.
+  pi.on("session_start", (event, ctx) => {
+    // `new` and `fork` are different sessions: a forked copy of the entries
+    // must not inherit a wakeup the original session still owns.
+    if (event.reason !== "reload" && event.reason !== "resume") return;
+    const plan = restorePlan(lastWakeupEntry(ctx.sessionManager.getEntries()), Date.now());
+    switch (plan.kind) {
+      case "none":
+        return;
+      case "loop":
+        scheduler.restoreLoop(plan.seconds, plan.prompt, ctx);
+        ctx.ui.notify(`Loop resumed after ${event.reason}: every ${plan.seconds}s. /loop stop ends it.`, "info");
+        return;
+      case "wakeup":
+        scheduler.scheduleWakeup(plan.delayMs / 1000, plan.prompt, ctx);
+        ctx.ui.notify(`Wakeup restored after ${event.reason}: fires in ${Math.round(plan.delayMs / 1000)}s.`, "info");
+        return;
+    }
+  });
+
+  // Emitted before the runner is invalidated, so this is the last moment the
+  // timers can be cleared safely. Deliberately does NOT write a tombstone:
+  // the entry is what the reload restores.
+  pi.on("session_shutdown", () => {
+    scheduler.stopAll();
+    scheduler.sealed = false;
+    scheduler.running = false;
   });
 
   pi.registerCommand("loop", {
@@ -211,9 +399,12 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
         case "usage":
           ctx.ui.notify(`${cmd.reason ? `${cmd.reason} ` : ""}Usage: /loop [interval like 5m or 1h] <prompt>, or /loop stop`, "info");
           return;
-        case "stop":
-          ctx.ui.notify(scheduler.stopAll(scheduler.running) ? "Loop stopped." : "No loop was running.", "info");
+        case "stop": {
+          const had = scheduler.stopAll(scheduler.running);
+          if (had) scheduler.persistCleared();
+          ctx.ui.notify(had ? "Loop stopped." : "No loop was running.", "info");
           return;
+        }
         case "fixed": {
           const seconds = Math.max(MIN_DELAY_S, cmd.seconds);
           scheduler.stopAll(scheduler.running);
