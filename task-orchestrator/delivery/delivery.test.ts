@@ -667,8 +667,9 @@ describe("durable-outbox", () => {
 	});
 
 	test("an in-flight capture that outlives the grace opens the gate", () => {
-		// The startedAt branch of the bound: a live read that never settles must
-		// still let the notify through at expiry (no timer, next flushable()).
+		// A live capture must still let the notify through once its hold expires
+		// (no timer: the bound is re-read on the next flushable()). Which epoch
+		// the bound uses is pinned separately by the old-pending-row test above.
 		const store = memoryPendingStore([blob(72)]);
 		const outbox = memorySettledOutbox([
 			{

@@ -59,10 +59,12 @@ attempt.
 Evidence: `delivery/delivery.test.ts` — nine durable-outbox cases fail against
 the 40fb3a4 source once the new `CAPTURE_GRACE_MS` export is stubbed in (the
 base does not export it; the unmodified head test file does not load there).
-Against the layer's first commit (7b14fda) the two M1/M2 gate cases fail. They
-cover restart-inside-capture, a 300s-old rehydrated row, and the purge
-non-resurrection guard. The `dropSession`-release case is a hazard pin for the
-new read dedupe and passes on the base, which had no dedupe to leak. `.tmp/reload-loss-probe.ts` is gitignored, so it is not
+Against the layer's first commit (7b14fda) three cases fail: the two M1/M2
+gate cases (restart-inside-capture, a 300s-old rehydrated row) and the
+`dropSession`-release case, since 7b14fda deduped reads without ever releasing
+the key. That case therefore passes on the 40fb3a4 source, which had no dedupe
+to leak, and fails on 7b14fda — it is a hazard pin for the dedupe, not for the
+fix. The purge non-resurrection guard fails on the base but passes on 7b14fda. `.tmp/reload-loss-probe.ts` is gitignored, so it is not
 reviewable from the tree: it recorded 6/6 (loss) before the fix and 4/6 after,
 with exactly the two loss assertions flipping. A reload after the bound has
 elapsed still delivers output-less; the fix does not extend that window. One
