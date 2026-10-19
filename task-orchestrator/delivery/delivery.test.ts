@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	CAPTURE_GRACE_MS,
 	Delivery,
 	TOMBSTONE_MAX_AGE_MS,
 	memoryPendingStore,
@@ -458,8 +459,11 @@ describe("durable-outbox", () => {
 		const task = shellTask(40, "Done", "success");
 		d.enqueueFollowUp(task, SID);
 		expect(outbox.load().map((e) => e.numericId)).toEqual([40]);
-		// Reload: new Delivery on the same outbox file rehydrates.
+		// Reload: new Delivery on the same outbox file rehydrates. The
+		// capture was still in flight, so the row is gated until
+		// beginSession resolves it (no reader here ⇒ release).
 		const reloaded = new Delivery({ store, outbox });
+		reloaded.beginSession(SID);
 		expect(reloaded.flushable().map((e) => e.numericId)).toEqual([40]);
 		// Confirm drains both memory and outbox.
 		reloaded.confirmFollowUp(SID, 40, "OUT40", "success");
@@ -480,6 +484,8 @@ describe("durable-outbox", () => {
 		d.enqueueFollowUp(shellTask(41, "Done", "success"), SID);
 		expect(d.flushable()).toEqual([]);
 		expect(outbox.load().map((e) => e.numericId)).toEqual([41]);
+		// The pending-capture gate must be durable, not just in-memory.
+		expect(outbox.load()[0]).toMatchObject({ numericId: 41, outputReady: false });
 		resolveLog("LATE_OUT");
 		await gate;
 		await Promise.resolve();
@@ -497,11 +503,91 @@ describe("durable-outbox", () => {
 		await new Promise((r) => setTimeout(r, 0));
 		expect(d.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
 		// Reload after the async capture resolved: the new process sees
-		// the output, not an empty placeholder. (Reload *during* capture
-		// still loses output — old process dead, stampBlob never ran —
-		// the notify survives, the output doesn't. Known gap, see M3.)
+		// the output, not an empty placeholder. Reload *during* capture is
+		// the case below — the gate is durable and the log is re-read.
 		const reloaded = new Delivery({ store, outbox });
 		expect(reloaded.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
+	});
+
+	test("reload during capture re-reads the log instead of dropping the output", async () => {
+		const store = memoryPendingStore([blob(60)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(60, "Done", "success"), SID);
+		expect(a.flushable()).toEqual([]);
+		expect(outbox.load()[0]).toMatchObject({ numericId: 60, outputReady: false });
+		a.shutdown(); // reload kills the old process mid-capture
+		const b = new Delivery({ store, outbox, readLog: async () => "RECOVERED_OUT" });
+		b.beginSession(SID);
+		// Gated while the resumed read is in flight, never output-less.
+		expect(b.flushable()).toEqual([]);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable().find((e) => e.numericId === 60)?.output).toBe("RECOVERED_OUT");
+	});
+
+	test("a resumed capture that fails still delivers the notify", async () => {
+		const store = memoryPendingStore([blob(61)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(61, "Done", "success"), SID);
+		a.shutdown();
+		const b = new Delivery({
+			store,
+			outbox,
+			readLog: async () => {
+				throw new Error("log gone");
+			},
+		});
+		b.beginSession(SID);
+		expect(b.flushable()).toEqual([]);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable().map((e) => e.numericId)).toEqual([61]);
+		expect(b.flushable()[0]?.output).toBeUndefined();
+	});
+
+	test("no reader bound: the reloaded placeholder is released, not stranded", () => {
+		const store = memoryPendingStore([blob(62)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(62, "Done", "success"), SID);
+		a.shutdown();
+		const b = new Delivery({ store, outbox });
+		b.beginSession(SID);
+		expect(b.flushable().map((e) => e.numericId)).toEqual([62]);
+		expect(outbox.load()[0]?.outputReady).toBe(true);
+	});
+
+	test("a hung resumed capture cannot strand the notify (grace release)", () => {
+		const store = memoryPendingStore([blob(64)]);
+		const outbox = memorySettledOutbox([
+			{
+				numericId: 64,
+				sessionId: SID,
+				task: shellTask(64, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now() - CAPTURE_GRACE_MS - 1,
+			},
+		]);
+		const b = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		b.beginSession(SID);
+		// Older than the grace bound: flush output-less rather than strand.
+		expect(b.flushable().map((e) => e.numericId)).toEqual([64]);
+	});
+
+	test("a resumed capture never resurrects a purged foreign row", async () => {
+		const store = memoryPendingStore([blob(63)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(63, "Done", "success"), SID);
+		a.shutdown();
+		const b = new Delivery({ store, outbox });
+		// bindHostAdapters resumes the capture, then the new session id
+		// purges the row before the log read resolves (prod order).
+		b.bindHostAdapters(async () => true, async () => "LATE_OUT");
+		b.beginSession("other-session");
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable()).toEqual([]);
+		expect(outbox.load()).toEqual([]);
 	});
 });
 

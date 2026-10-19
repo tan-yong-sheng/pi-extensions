@@ -39,9 +39,20 @@ edit.
 ### PROPOSED NEXT — background management
 
 _(empty)_ — nothing is approved for build right now. Every remaining candidate
-is gated, not queued: see *RESEARCHED, NOT BUILT* and *DEFERRED* below. The
-next-up candidate is the conditional file trace; its gate (one `tail` probe
-proving reload-loss) is the only thing between it and a build.
+is gated, not queued: see *RESEARCHED, NOT BUILT* and *DEFERRED* below.
+
+**Reload-loss output drop — FIXED 2026-10-19** (layer above the layout move,
+branch `fix/reload-loss`). The settled outbox persists the pending-capture
+gate (`outputReady:false`) instead of dropping it, and
+`Delivery.resumePendingCaptures()` (called from `bindHostAdapters` and
+`beginSession`, both before any flush) re-reads the daemon log in the new
+process. The gate is released output-less only when no reader is bound or the
+read fails, so the notify can never be stranded. Gate probe
+(`.tmp/reload-loss-probe.ts`, 6/6) proved the loss before the fix: a reloaded
+row was flushable with `output === undefined` while the captured text existed
+only in a file the probe itself wrote. That narrows the conditional file
+trace's remaining value to diagnostics — see *Deferred: conditional file
+trace*.
 
 ### SHIPPED — background management batch (2026-09-26/27, the `Next` track)
 
@@ -65,9 +76,9 @@ detail in *Next (background-management only)* below). Index-level facts:
   same window.
 - Delivery-sender + host gateway (`delivery/delivery-sender.ts`) shipped
   2026-09-27: receipts are in-memory trace, file-backed truth only, no new
-  timers. Known gap unchanged — reload during the `readLog` capture keeps the
-  notification and loses the output. That gap is what the conditional file
-  trace above targets.
+  timers. The gap it recorded — reload during the `readLog` capture keeps the
+  notification and loses the output — closed 2026-10-19 (durable
+  `outputReady:false` + resume re-read, `delivery.ts`).
 
 ### Session-scoped settled flush — SHIPPED 2026-10-05 (`5e3e1ef`)
 
@@ -83,7 +94,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Item | Gate that unblocks it |
 |---|---|
-| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | One concrete `tail` probe proving reload-loss → file recovers. See *Deferred: conditional file trace* |
+| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | Its original gate (one probe proving reload-loss → file recovers) is **spent**: reload-loss is proven (`.tmp/reload-loss-probe.ts`, 6/6) and fixed 2026-10-19 by a log re-read, not a file. The trace now has to justify itself as a *diagnostic* event log (`state→state` + 4k text for `console.error`-lost-on-reload cases), so the re-entry gate is a concrete diagnosis someone cannot get today. See *Deferred: conditional file trace* |
 
 ### DEFERRED — with the re-entry gate (not backlog)
 
@@ -115,6 +126,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Decision | Record |
 |---|---|
+| Reload-loss recovery is a daemon re-read, not a file trace | **2026-10-19.** The lost output was never written anywhere (the process died while `pueue log` was in flight), so a trace file cannot hold it. Persisting the `outputReady:false` gate and re-reading the log in the new process recovers the real text; the file trace's "recovery" only ever covered the microtask between the read resolving and `persistOutbox`. Gate release stays bounded: no reader bound, a failed read, or a capture pending past the 30s grace ⇒ deliver output-less, never strand the notify. |
 | Runtime identifiers are a frozen compatibility contract | **2026-10-19.** `BG_TASKS_*`, `bg_task`, the `bg-tasks` pueue group base, `<tmp>/pi-bg-tasks/`, `bg-tasks-notification` and the footer key `bg-tasks` do not change with the folder or module layout. They are persisted live in pueue groups, `/tmp` blobs, session files, prompts and skills, so a rename needs a concrete external reason **plus** aliases → dual-read window → startup migration → deprecation. Module and file names are free to change — that is what the 2026-10-19 layout move did. A full ADR is warranted only when someone proposes a rename and needs the migration design. |
 
 ### OPEN QUESTIONS — no build proposed
@@ -607,6 +619,18 @@ payload matters, say so rather than trusting the status view.
 - **Sandbox:** reuse `bgTasksTmpDir()` → no new `nono --allow`; fresh `/tmp/whatever` would need `nono run --allow`.
 - Why needed: `console.error` lost on `reload` before flush (vanish 97/98, 170→171 retention, `wait rc=124` for `--delay`). Why gated: preserves stateless/single-file invariant, no factory timer/watcher per `docs/extensions.md`.
 - Gate to ship: one concrete `tail` probe proving reload-loss → file recovers; ~40 LoC sketch above.
+- **2026-10-19 update — the gate is spent and the premise narrowed.** The
+  probe exists (`.tmp/reload-loss-probe.ts`, 6/6) and proved reload-loss, but
+  the "file recovers" half was simulated *inside the probe's own `readLog`*:
+  the probe wrote the payload to a file before hanging, which no production
+  code path does. The real window is a process death while `pueue log` is in
+  flight — nothing has been captured yet, so a trace file cannot hold it. The
+  drop is now fixed by persisting the capture gate and re-reading the log
+  after reload (`delivery.ts` `persistOutbox` + `resumePendingCaptures`). What
+  remains for this item is the diagnostic event log (`ISO session:short
+  pueue:id state→state` + `boundedText(4k)`) that survives reload for cases
+  where `console.error` is gone — useful, but no longer a delivery fix, and
+  not approved for build.
 
 ## Explicitly not next
 
