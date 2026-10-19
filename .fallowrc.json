@@ -14,7 +14,9 @@
     "orca-titlebar-spinner.ts",
     "pi-perf.ts",
     "protected-paths.ts",
+    "scheduler.ts",
     "sdk-presence.ts",
+    "sleep-guard.ts",
     "vision-proxy_read.ts"
   ],
   "ignorePatterns": [
