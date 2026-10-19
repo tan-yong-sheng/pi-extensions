@@ -1,5 +1,6 @@
 # Dependencies — 608 MB against a ~14 MB commit candidate. Without this line
 # a `git add -A` stages the entire install.
+node_modules
 node_modules/
 **/node_modules/
 
