@@ -172,11 +172,11 @@ export function memoryPendingStore(seed: PendingEntry[] = []): PendingStore {
 // (a later dispatch bumps runSeq past them).
 export const TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Upper bound on a pending output capture. Past this the row flushes
- * output-less: the codebase rule is that an output-less notify always beats a
- * queue that never drains (`captureOutput`), and the prod reader is already
- * bounded by the pueue CLI's 15s timeout. Passive Date.now() comparison, not a
- * timer — delivery owns no timers. */
+/** Upper bound on a pending output capture. With a read in flight the bound
+ * runs from that read's start; with no read running it runs from the row's
+ * `settledAt`. Expiry is passive — `flushable()` opens on the next read, not on
+ * a timer (this module owns no timers) — and the prod reader is already bounded
+ * by the pueue CLI's 15s timeout. */
 export const CAPTURE_GRACE_MS = 30_000;
 // One file, two row kinds: the generation ledger (every minted runSeq)
 // and vanish markers. They MUST stay distinct fields: rehydrate restores
@@ -407,10 +407,13 @@ export class Delivery {
 	// U5-removed: hold-claim registry deleted with the park. claimedAt blobs
 	// from before the change degrade to inert extra keys (never read).
 	private readonly settled = new Map<string, SettledEntry>();
-	// In-flight capture keys (enqueue + resumed after reload). bindHostAdapters
-	// runs on every deliveryHost() call, so the resume scan must not kick a
-	// second log read for a key whose capture is still pending.
-	private readonly capturing = new Set<string>();
+	// In-flight captures (enqueue + resumed after reload), keyed like the
+	// settled row. The token lets a read whose row was replaced (restart,
+	// purge, confirm) be discarded instead of stamping the next run;
+	// `startedAt` bounds the flush gate from the read's own start rather than
+	// the row's age, so a long process downtime cannot defeat the recovery.
+	private readonly captures = new Map<string, { token: number; startedAt: number }>();
+	private captureSeq = 0;
 	// Session-scoped flush (2026-10-05 leak fix): the settled queue + outbox
 	// file are shared across sessions (keyed by GROUP, not session). Only
 	// the current session's rows may flush. Undefined = pre-session_start
@@ -502,6 +505,7 @@ export class Delivery {
 		this.closed = true;
 		this.observed.clear();
 		this.notified.clear();
+		this.captures.clear();
 	}
 
 	beginSession(sessionId?: string): void {
@@ -517,6 +521,7 @@ export class Delivery {
 			for (const [key, entry] of this.settled) {
 				if (entry.sessionId !== sessionId) {
 					this.settled.delete(key);
+					this.captures.delete(key);
 					purged = true;
 				}
 			}
@@ -980,12 +985,15 @@ export class Delivery {
 	 * re-reads the log pueue keeps until task removal. */
 	private captureOutput(key: string, task: PueueTask, sessionId: string, live: PueueTask[]): void {
 		const readLog = this.readLog;
-		if (!readLog || this.closed || this.capturing.has(key)) return;
-		this.capturing.add(key);
-		// Drop the outcome if the row is gone (session purge, confirm, drop):
-		// a late capture must never resurrect a dropped row.
+		if (!readLog || this.closed || this.captures.has(key)) return;
+		const token = ++this.captureSeq;
+		this.captures.set(key, { token, startedAt: Date.now() });
+		// Drop the outcome if this read was superseded (restart, purge, confirm)
+		// or the row is gone: a late capture must never stamp the next run's row
+		// or resurrect a dropped one.
 		const settle = (): boolean => {
-			this.capturing.delete(key);
+			if (this.captures.get(key)?.token !== token) return false;
+			this.captures.delete(key);
 			return !this.closed && this.settled.has(key);
 		};
 		void Promise.resolve()
@@ -1002,6 +1010,7 @@ export class Delivery {
 						output: output ?? existing?.output,
 						result: result ?? existing?.result,
 						live: existing?.live ?? live,
+						settledAt: existing?.settledAt ?? Date.now(),
 						outputReady: true,
 					});
 					this.stampBlob(task.id, output, result);
@@ -1023,8 +1032,9 @@ export class Delivery {
 	 * Called from bindHostAdapters and beginSession, both of which run before
 	 * any flush can observe the queue. With no reader bound the gate is
 	 * released instead of stranding the notify: an output-less delivery
-	 * always beats a queue that never drains (`captureOutput`). A reader that
-	 * hangs is caught by the CAPTURE_GRACE_MS bound in `flushable`. */
+	 * always beats a queue that never drains. A reader that hangs is caught by
+	 * the CAPTURE_GRACE_MS bound in `flushable`, which opens on the next flush
+	 * attempt rather than on a timer. */
 	resumePendingCaptures(): void {
 		let released = false;
 		for (const [key, entry] of [...this.settled]) {
@@ -1043,17 +1053,21 @@ export class Delivery {
 	}
 	// Entries due for flush (skips already-delivered so a racing confirm
 	// can't double-send; skips foreign-session rows so a new session id
-	// never delivers another session's notifies; skips a capture still inside
-	// CAPTURE_GRACE_MS). Host builds bodies, sends, then confirms.
+	// never delivers another session's notifies; holds a pending capture).
+	// The hold is bounded from the read's own start when one is running, else
+	// from the row's age. Host builds bodies, sends, then confirms.
 	flushable(): SettledEntry[] {
 		const current = this.currentSession;
 		const now = Date.now();
-		return [...this.settled.values()].filter(
-			(e) =>
-				!this.isDelivered(e.sessionId, e.numericId) &&
-				!(e.outputReady === false && now - (e.settledAt ?? 0) < CAPTURE_GRACE_MS) &&
-				(current === undefined || e.sessionId === current),
-		);
+		return [...this.settled.values()].filter((e) => {
+			if (this.isDelivered(e.sessionId, e.numericId)) return false;
+			if (e.outputReady === false) {
+				const capture = this.captures.get(finishedKey(e.sessionId, e.numericId));
+				const since = capture ? capture.startedAt : (e.settledAt ?? 0);
+				if (now - since < CAPTURE_GRACE_MS) return false;
+			}
+			return current === undefined || e.sessionId === current;
+		});
 	}
 
 	/** Non-reload shutdown: the closing session will never flush again —
@@ -1064,6 +1078,7 @@ export class Delivery {
 		for (const [key, entry] of this.settled) {
 			if (entry.sessionId === sessionId) {
 				this.settled.delete(key);
+				this.captures.delete(key);
 				dropped = true;
 			}
 		}
@@ -1071,7 +1086,11 @@ export class Delivery {
 	}
 
 	dropSettled(sessionId: string, numericId: number): void {
-		this.settled.delete(finishedKey(sessionId, numericId));
+		const key = finishedKey(sessionId, numericId);
+		this.settled.delete(key);
+		// Release the key so a re-enqueued row (restart) starts its own read;
+		// the old read keeps a stale token and its outcome is discarded.
+		this.captures.delete(key);
 		this.persistOutbox();
 	}
 	// Mirror the in-memory settled queue to the outbox file. Runs on every

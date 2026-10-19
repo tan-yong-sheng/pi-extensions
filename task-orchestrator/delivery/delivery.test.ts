@@ -557,21 +557,88 @@ describe("durable-outbox", () => {
 		expect(outbox.load()[0]?.outputReady).toBe(true);
 	});
 
-	test("a hung resumed capture cannot strand the notify (grace release)", () => {
-		const store = memoryPendingStore([blob(64)]);
+	test("an old pending row is not sent output-less while its resumed read runs", async () => {
+		// The gate must be bounded from the read's own start, not the row's
+		// age: a long downtime would otherwise open the gate in the same tick
+		// the read starts, losing the output this layer exists to recover.
+		const store = memoryPendingStore([blob(65)]);
 		const outbox = memorySettledOutbox([
 			{
-				numericId: 64,
+				numericId: 65,
 				sessionId: SID,
-				task: shellTask(64, "Done", "success"),
+				task: shellTask(65, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now() - CAPTURE_GRACE_MS * 10,
+			},
+		]);
+		let release!: (v: string) => void;
+		const read = new Promise<string>((r) => {
+			release = r;
+		});
+		const b = new Delivery({ store, outbox, readLog: () => read });
+		b.beginSession(SID);
+		expect(b.flushable()).toEqual([]);
+		release("LATE_RECOVERED");
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable().find((e) => e.numericId === 65)?.output).toBe("LATE_RECOVERED");
+	});
+
+	test("the grace backstop releases a gate that has no read running", () => {
+		// Defensive path: a row can carry the gate with no capture in flight
+		// (resume never ran). Old rows open, young rows stay gated.
+		const store = memoryPendingStore([blob(66), blob(67)]);
+		const old = memorySettledOutbox([
+			{
+				numericId: 66,
+				sessionId: SID,
+				task: shellTask(66, "Done", "success"),
 				outputReady: false,
 				settledAt: Date.now() - CAPTURE_GRACE_MS - 1,
 			},
 		]);
-		const b = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
-		b.beginSession(SID);
-		// Older than the grace bound: flush output-less rather than strand.
-		expect(b.flushable().map((e) => e.numericId)).toEqual([64]);
+		expect(new Delivery({ store, outbox: old }).flushable().map((e) => e.numericId)).toEqual([66]);
+		const young = memorySettledOutbox([
+			{
+				numericId: 67,
+				sessionId: SID,
+				task: shellTask(67, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now(),
+			},
+		]);
+		expect(new Delivery({ store, outbox: young }).flushable()).toEqual([]);
+	});
+
+	test("a restarted run reads its own log, not the previous run's output", async () => {
+		// Restart inside the capture window reuses the key. The dropped row
+		// must release the key (so the re-run starts a read) and the old read
+		// must not stamp the new run's row.
+		const store = memoryPendingStore([blob(70)]);
+		const outbox = memorySettledOutbox();
+		const pending: Array<(v: string) => void> = [];
+		const d = new Delivery({
+			store,
+			outbox,
+			readLog: () =>
+				new Promise<string>((r) => {
+					pending.push(r);
+				}),
+		});
+		const task = shellTask(70, "Done", "success");
+		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(1);
+		d.resetForRestart(SID, 70);
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(2);
+		pending[0]("OLD_RUN_OUTPUT");
+		await tick();
+		expect(d.flushable()).toEqual([]);
+		pending[1]("NEW_RUN_OUTPUT");
+		await tick();
+		expect(d.flushable().find((e) => e.numericId === 70)?.output).toBe("NEW_RUN_OUTPUT");
 	});
 
 	test("a resumed capture never resurrects a purged foreign row", async () => {
@@ -581,11 +648,18 @@ describe("durable-outbox", () => {
 		a.enqueueFollowUp(shellTask(63, "Done", "success"), SID);
 		a.shutdown();
 		const b = new Delivery({ store, outbox });
+		let reads = 0;
+		b.bindHostAdapters(async () => true, async () => {
+			reads++;
+			return "LATE_OUT";
+		});
 		// bindHostAdapters resumes the capture, then the new session id
 		// purges the row before the log read resolves (prod order).
-		b.bindHostAdapters(async () => true, async () => "LATE_OUT");
 		b.beginSession("other-session");
+		// The read is started on a microtask; let it run, then confirm it was
+		// issued and that its late result was discarded with the purged row.
 		await new Promise((r) => setTimeout(r, 0));
+		expect(reads).toBe(1);
 		expect(b.flushable()).toEqual([]);
 		expect(outbox.load()).toEqual([]);
 	});

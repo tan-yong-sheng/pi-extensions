@@ -41,18 +41,31 @@ edit.
 _(empty)_ — nothing is approved for build right now. Every remaining candidate
 is gated, not queued: see *RESEARCHED, NOT BUILT* and *DEFERRED* below.
 
-**Reload-loss output drop — FIXED 2026-10-19** (layer above the layout move,
-branch `fix/reload-loss`). The settled outbox persists the pending-capture
-gate (`outputReady:false`) instead of dropping it, and
-`Delivery.resumePendingCaptures()` (called from `bindHostAdapters` and
-`beginSession`, both before any flush) re-reads the daemon log in the new
-process. The gate is released output-less only when no reader is bound or the
-read fails, so the notify can never be stranded. Gate probe
-(`.tmp/reload-loss-probe.ts`, 6/6) proved the loss before the fix: a reloaded
-row was flushable with `output === undefined` while the captured text existed
-only in a file the probe itself wrote. That narrows the conditional file
-trace's remaining value to diagnostics — see *Deferred: conditional file
-trace*.
+### Reload-loss output drop — FIXED 2026-10-19 (layer `fix/reload-loss`)
+
+The settled outbox persists the pending-capture gate (`outputReady:false`)
+instead of dropping it, and `Delivery.resumePendingCaptures()` — called from
+`bindHostAdapters` and `beginSession`, both of which run before any flush can
+observe the queue — re-reads the daemon log in the new process. Each read
+carries a token: if its row was dropped (restart, purge, confirm) the outcome is
+discarded instead of stamping the next run. The gate is bounded by
+`CAPTURE_GRACE_MS` (30s) counted from the read's own start, or from the row's
+age when no read is running, and is released output-less when no reader is
+bound, the read fails, or the bound elapses — an output-less notify always
+beats a stuck queue. Expiry is passive (the next `flushable()` opens it; the
+module owns no timers), so a hung reader's notify waits for the next flush
+attempt.
+
+Evidence: `delivery/delivery.test.ts` — eight cases fail on the base commit,
+including restart-inside-capture, a 300s-old rehydrated row, and the purge
+non-resurrection guard. `.tmp/reload-loss-probe.ts` is gitignored, so it is not
+reviewable from the tree: it recorded 6/6 (loss) before the fix and 4/6 after,
+with exactly the two loss assertions flipping. A reload after the bound has
+elapsed still delivers output-less; the fix does not extend that window.
+Rolling back to the base branch strands any row persisted with
+`outputReady:false` (base honours the gate and has no release path) — delete
+`settled-<hash>.json` for the group. That narrows the conditional file trace's
+remaining value to diagnostics — see *Deferred: conditional file trace*.
 
 ### SHIPPED — background management batch (2026-09-26/27, the `Next` track)
 
@@ -94,7 +107,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Item | Gate that unblocks it |
 |---|---|
-| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | Its original gate (one probe proving reload-loss → file recovers) is **spent**: reload-loss is proven (`.tmp/reload-loss-probe.ts`, 6/6) and fixed 2026-10-19 by a log re-read, not a file. The trace now has to justify itself as a *diagnostic* event log (`state→state` + 4k text for `console.error`-lost-on-reload cases), so the re-entry gate is a concrete diagnosis someone cannot get today. See *Deferred: conditional file trace* |
+| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | Its original gate (one probe proving reload-loss → file recovers) is **spent**: reload-loss is proven and pinned by the committed `delivery.test.ts` reload/restart cases (the local `.tmp` probe is gitignored), and fixed 2026-10-19 by a log re-read, not a file. The trace now has to justify itself as a *diagnostic* event log (`state→state` + 4k text for `console.error`-lost-on-reload cases), so the re-entry gate is a concrete diagnosis someone cannot get today. See *Deferred: conditional file trace* |
 
 ### DEFERRED — with the re-entry gate (not backlog)
 
@@ -620,7 +633,8 @@ payload matters, say so rather than trusting the status view.
 - Why needed: `console.error` lost on `reload` before flush (vanish 97/98, 170→171 retention, `wait rc=124` for `--delay`). Why gated: preserves stateless/single-file invariant, no factory timer/watcher per `docs/extensions.md`.
 - Gate to ship: one concrete `tail` probe proving reload-loss → file recovers; ~40 LoC sketch above.
 - **2026-10-19 update — the gate is spent and the premise narrowed.** The
-  probe exists (`.tmp/reload-loss-probe.ts`, 6/6) and proved reload-loss, but
+  probe exists (`.tmp/reload-loss-probe.ts`, 6/6, gitignored local evidence) and
+  proved reload-loss, but
   the "file recovers" half was simulated *inside the probe's own `readLog`*:
   the probe wrote the payload to a file before hanging, which no production
   code path does. The real window is a process death while `pueue log` is in
