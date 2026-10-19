@@ -46,7 +46,7 @@ design. On conflict, shared rules win — then update this file.
 - Binaries are `pueue` / `pueued`; overrides `BG_TASKS_PUEUE_BIN` /
   `BG_TASKS_PUEUED_BIN`.
 - Tunables carry the `BG_TASKS_*` prefix.
-- Only `pueue-process.ts` spawns pueue; nothing else spawns it directly.
+- Only `backend/pueue-process.ts` spawns pueue; nothing else spawns it directly.
 - Never dispatch destructive or orphan-escape commands (`rm -rf`, `sudo`,
   `setsid`, `tmux new-session -d`, `screen -dmS`, …). The
   `danger-patterns` block is best-effort, not a sandbox — quoting tricks
@@ -78,7 +78,7 @@ design. On conflict, shared rules win — then update this file.
 ## 6. Model-visible output
 
 - Notification bodies are assembled in exactly one place
-  (`notification-format.ts` via kind-aware `formatOutput`). Callers pass
+  (`delivery/notification-format.ts` via kind-aware `formatOutput`). Callers pass
   raw data only and never reassemble a body.
 - XML-escape via the single shared `escapeXml`; do not duplicate it.
 - Task-derived text reaching a `display:true` sink is stripped of

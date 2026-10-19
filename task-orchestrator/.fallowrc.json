@@ -3,11 +3,12 @@
 	// Entry points: the extension host loads index.ts; bun runs *.test.ts
 	// at any depth. Without this, fallow flags every test file as unused-file
 	// and undercounts exports consumed only via tests or the host runtime
-	// (subagent.ts, overlay-layout.ts, task-state.ts same-file uses).
+	// (subagents/subagent.ts, ui/overlay-layout.ts, model/task-state.ts
+	// same-file uses).
 	"entry": ["index.ts", "**/*.test.ts"],
-	// Same-file uses count: subagent.ts helpers (discoverAgents,
+	// Same-file uses count: subagents/subagent.ts helpers (discoverAgents,
 	// runSingleAgentBackground, format/display fns, prompt + invocation
-	// builders) are consumed within subagent.ts itself; only index.ts
+	// builders) are consumed within subagents/subagent.ts itself; only index.ts
 	// imports the module (registerSubagent). Same for VANISH_*,
 	// fileSettledOutbox, markReadinessSeen, formatAge/Duration. Without
 	// this, fallow reports them as unused-exports by construction.
