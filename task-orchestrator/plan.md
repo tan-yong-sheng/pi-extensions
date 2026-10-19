@@ -56,7 +56,7 @@ beats a stuck queue. Expiry is passive (the next `flushable()` opens it; the
 module owns no timers), so a hung reader's notify waits for the next flush
 attempt.
 
-Evidence: `delivery/delivery.test.ts` — nine durable-outbox cases fail against
+Evidence: `delivery/delivery.test.ts` — ten durable-outbox cases fail against
 the 40fb3a4 source once the new `CAPTURE_GRACE_MS` export is stubbed in (the
 base does not export it; the unmodified head test file does not load there).
 Against the layer's first commit (7b14fda) three cases fail: the two M1/M2
