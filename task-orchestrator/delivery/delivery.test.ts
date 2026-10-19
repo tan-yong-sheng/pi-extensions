@@ -666,6 +666,27 @@ describe("durable-outbox", () => {
 		expect(pending).toHaveLength(2);
 	});
 
+	test("a second enqueue for a row already being captured starts no second read", async () => {
+		const store = memoryPendingStore([blob(73)]);
+		const outbox = memorySettledOutbox();
+		const pending: Array<(v: string) => void> = [];
+		const d = new Delivery({
+			store,
+			outbox,
+			readLog: () =>
+				new Promise<string>((r) => {
+					pending.push(r);
+				}),
+		});
+		const task = shellTask(73, "Done", "success");
+		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(1);
+	});
+
 	test("an in-flight capture that outlives the grace opens the gate", () => {
 		// A live capture must still let the notify through once its hold expires
 		// (no timer: the bound is re-read on the next flushable()). Which epoch

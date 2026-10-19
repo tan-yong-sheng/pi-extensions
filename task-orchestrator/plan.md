@@ -63,10 +63,12 @@ Against the layer's first commit (7b14fda) three cases fail: the two M1/M2
 gate cases (restart-inside-capture, a 300s-old rehydrated row) and the
 `dropSession`-release case, since 7b14fda deduped reads without ever releasing
 the key. That case therefore passes on the 40fb3a4 source, which had no dedupe
-to leak, and fails on 7b14fda — it is a hazard pin for the dedupe, not for the
-fix. The purge non-resurrection guard fails on the base but passes on 7b14fda. `.tmp/reload-loss-probe.ts` is gitignored, so it is not
+to leak, and fails on 7b14fda — it pins the key release the dedupe needs, not
+the dedupe itself (with the guard gone a duplicate enqueue only costs one extra
+bounded read; that dedupe is pinned by its own case). The purge non-resurrection
+guard fails on the base but passes on 7b14fda. `.tmp/reload-loss-probe.ts` is gitignored, so it is not
 reviewable from the tree: it recorded 6/6 (loss) before the fix and 4/6 after,
-with exactly the two loss assertions flipping. A reload after the bound has
+with the persisted-flag assertion and the loss assertion flipping. A reload after the bound has
 elapsed still delivers output-less; the fix does not extend that window. One
 trade is accepted: a restart inside the capture window discards the old read's
 result (pueue `restart` overwrites the log, so that text is not reliably the
