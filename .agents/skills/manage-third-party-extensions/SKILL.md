@@ -1,5 +1,5 @@
 ---
-name: managed-extensions
+name: manage-third-party-extensions
 description: Maintain the third-party-managed Pi extension list (MANAGED_BY_THIRD_PARTY in lib/managed.ts) and keep every derived exclusion in sync. Use when adding or removing a repo-root .ts owned by an external tool (Orca, herdr, vp, nono, dcg, ...) that is overwritten on reinstall, or when lib/managed-coverage.test.ts reports an uncovered or stale path.
 ---
 
