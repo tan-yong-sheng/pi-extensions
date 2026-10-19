@@ -38,6 +38,37 @@ edit.
 
 ### PROPOSED NEXT — background management
 
+_(empty)_ — nothing is approved for build right now. Every remaining candidate
+is gated, not queued: see *RESEARCHED, NOT BUILT* and *DEFERRED* below. The
+next-up candidate is the conditional file trace; its gate (one `tail` probe
+proving reload-loss) is the only thing between it and a build.
+
+### SHIPPED — background management batch (2026-09-26/27, the `Next` track)
+
+The whole `follow → bulk → chain rows → Chains/WASD → green re-run → pre-start
+copy → delivery-sender` sequence closed on 2026-09-26/27 (verdict and per-row
+detail in *Next (background-management only)* below). Index-level facts:
+
+- `pueue follow` — **overlay half shipped** 2026-09-26: `f` on an expanded
+  `running` Details row (`backend/pueue-process.ts:followArgs`/`spawnFollow`,
+  `ui/background-task-inspector.ts:startFollow`/`stopFollow`; live
+  `FOLLOW_LINE_1..8`). The `bg_task action=follow` tool half stays DEFERRED —
+  it is not a member of `Action` (`index.ts:136`).
+- Bulk chain restart (#R) — **shipped** 2026-09-26 as the stateless variant A:
+  `model/chain-graph.ts:collectDescendants` +
+  `backend/task-backend.ts:restartLinks` (`restartClosure` at `index.ts:919`,
+  tool `bulk:true` at `index.ts:1407-1431`, overlay `b`/`B`). This supersedes
+  the *Deferred cascade* text and the "promote `#R` to `Next` only after 3
+  probes" sentence further down; both stay as the record of why A beat B.
+- Chain-sequence row prefix, `Chains` section + downstream walk (WASD), green
+  re-run at the `b` key, and the pre-start log short-circuit shipped in the
+  same window.
+- Delivery-sender + host gateway (`delivery/delivery-sender.ts`) shipped
+  2026-09-27: receipts are in-memory trace, file-backed truth only, no new
+  timers. Known gap unchanged — reload during the `readLog` capture keeps the
+  notification and loses the output. That gap is what the conditional file
+  trace above targets.
+
 ### Session-scoped settled flush — SHIPPED 2026-10-05 (`5e3e1ef`)
 
 `Delivery.flushable()` filters by `currentSession` (set via `beginSession(sessionId)` on `session_start`; a new id purges foreign settled+outbox rows, same id keeps them). Non-`reload` `session_shutdown` calls `dropSession(closingId)` so the closing session's rows can never flush into the next session. Fixes 2026-10-05 leak: `pueue:59/63` (session `01a10aa5…`) delivered into `01a10b5d…` via the unfiltered flush (`index.ts:flushSettledNotifies`, `delivery.ts:flushable`). Task kill on non-reload shutdown already existed (`stopSessionTasks`); this closes the notify half. Verified: typecheck + `bun test` 480/0 (3 new `session-scoped-flush` tests) + `bun run gate` PASS + live file-level probe against the real GROUP-keyed outbox (old-session row queued → new-id `beginSession` purges to 0, same-id reload still flushes 1, residue 0).
@@ -58,7 +89,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Item | Re-entry gate |
 |---|---|
-| `pueue follow` action | A human actually asks. The 15-line poll already covers the agent loop (`fail→inspect→restart→verify`). *Pueue feature coverage → Tier 1* |
+| `pueue follow` **tool action** (`bg_task action=follow`) | Overlay half is already SHIPPED (see the batch above). Tool half: a human actually asks. The 15-line poll covers the agent loop (`fail→inspect→restart→verify`). *Pueue feature coverage → Tier 1* |
 | `pueue send` action | Concrete stall-probe evidence: `\n` into a running task produces an output delta. Both original use cases still unproven. *Tier 1*, *Tier 3* |
 | `--stashed` / `enqueue` | A separate lifecycle feature decision. Live constraint: `Running`/`Paused` cannot be retro-stashed, so the `Queued` window is tiny. *Tier 3*, *Research backlog* |
 | `pueue edit` / `pueue switch` | Ship `--stashed`/`enqueue` first, **or** prove a `Queued` backlog >2 at `PARALLEL=16`. *Research backlog* |
@@ -80,6 +111,12 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 | Exposing `pueue group` management | Each session already gets its own group. *Tier 3* |
 | `pueue reset` / `shutdown` | Destructive per Boundaries. *Research backlog* |
 
+### DECIDED — recorded, not open
+
+| Decision | Record |
+|---|---|
+| Runtime identifiers are a frozen compatibility contract | **2026-10-19.** `BG_TASKS_*`, `bg_task`, the `bg-tasks` pueue group base, `<tmp>/pi-bg-tasks/`, `bg-tasks-notification` and the footer key `bg-tasks` do not change with the folder or module layout. They are persisted live in pueue groups, `/tmp` blobs, session files, prompts and skills, so a rename needs a concrete external reason **plus** aliases → dual-read window → startup migration → deprecation. Module and file names are free to change — that is what the 2026-10-19 layout move did. A full ADR is warranted only when someone proposes a rename and needs the migration design. |
+
 ### OPEN QUESTIONS — no build proposed
 
 | Question | Blocker |
@@ -87,7 +124,6 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 | Hint for orphan RUNNING tasks in dead sessions | Needs a dead-session signal that does not exist: pi writes no durable "closed" fact, and resume reuses the session id under a new pid |
 | ~150 MB of log files with no task row | `clean` cannot reach a row that is gone; deleting files with no state row has no cross-check to validate against |
 | Red-team #2 — session-death-before-delivery strands dirty worktrees | Plan records it as a separate, larger track: rescue must be defined per effect-kind first. *Red-team review 2026-09-27* |
-| Extension config surface | Env vars are sufficient for now; revisit if the surface grows |
 
 ### OPEN VERIFICATIONS — human eyes, no code
 
