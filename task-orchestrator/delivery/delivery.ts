@@ -174,7 +174,7 @@ export const TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Upper bound on a pending output capture. With a read in flight the bound
  * runs from that read's start; with no read running it runs from the row's
- * `settledAt`. Expiry is passive — `flushable()` opens on the next read, not on
+ * `settledAt`. Expiry is passive — `flushable()` opens on its next call, not on
  * a timer (this module owns no timers) — and the prod reader is already bounded
  * by the pueue CLI's 15s timeout. */
 export const CAPTURE_GRACE_MS = 30_000;

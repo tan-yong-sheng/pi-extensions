@@ -641,6 +641,56 @@ describe("durable-outbox", () => {
 		expect(d.flushable().find((e) => e.numericId === 70)?.output).toBe("NEW_RUN_OUTPUT");
 	});
 
+	test("dropping a session releases its capture keys", async () => {
+		// Without the release the re-enqueued row would reuse a key whose read
+		// is still in flight and never start its own.
+		const store = memoryPendingStore([blob(71)]);
+		const outbox = memorySettledOutbox();
+		const pending: Array<(v: string) => void> = [];
+		const d = new Delivery({
+			store,
+			outbox,
+			readLog: () =>
+				new Promise<string>((r) => {
+					pending.push(r);
+				}),
+		});
+		const task = shellTask(71, "Done", "success");
+		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(1);
+		d.dropSession(SID);
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(2);
+	});
+
+	test("an in-flight capture that outlives the grace opens the gate", () => {
+		// The startedAt branch of the bound: a live read that never settles must
+		// still let the notify through at expiry (no timer, next flushable()).
+		const store = memoryPendingStore([blob(72)]);
+		const outbox = memorySettledOutbox([
+			{
+				numericId: 72,
+				sessionId: SID,
+				task: shellTask(72, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now(),
+			},
+		]);
+		const b = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		b.beginSession(SID);
+		expect(b.flushable()).toEqual([]);
+		const realNow = Date.now;
+		Date.now = () => realNow() + CAPTURE_GRACE_MS + 1;
+		try {
+			expect(b.flushable().map((e) => e.numericId)).toEqual([72]);
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
 	test("a resumed capture never resurrects a purged foreign row", async () => {
 		const store = memoryPendingStore([blob(63)]);
 		const outbox = memorySettledOutbox();
