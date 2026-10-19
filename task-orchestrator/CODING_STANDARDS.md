@@ -1,6 +1,6 @@
-# bg-tasks Coding Standards
+# task-orchestrator Coding Standards
 
-Deltas for `extensions/bg-tasks/`. Shared rules in the parent
+Deltas for `extensions/task-orchestrator/`. Shared rules in the parent
 `CODING_STANDARDS.md` apply throughout; the ADR below locks the seam
 design. On conflict, shared rules win — then update this file.
 
@@ -9,13 +9,16 @@ design. On conflict, shared rules win — then update this file.
 - Multi-file exception to the shared single-file rule: daemon adapter,
   delivery, dispatch, overlay, and worktree policy are inseparable, plus
   colocated tests.
+- Modules are grouped by seam: `backend/`, `model/`, `dispatch/`,
+  `subagents/`, `delivery/`, `ui/`. `index.ts` and `host-shims.ts` stay at
+  the root because Pi loads one entry and binds the host shim once.
 - One toolchain: the parent `package.json`. No local `package.json`,
   `node_modules`, or build output here.
 
 ## 2. SDK seam
 
-- SDK touch stays in `index.ts` + `subagent.ts` +
-  `background-task-inspector.ts` (`Component` only). Everything else is
+- SDK touch stays in `index.ts` + `subagents/subagent.ts` +
+  `ui/background-task-inspector.ts` (`Component` only). Everything else is
   SDK-free. Budget rationale lives in ADR-0001.
 - Host seams here: `HostGateway`, `Sender`, `TaskBackend`, dispatch
   runners. Test fakes serve as the second adapter where they exist.

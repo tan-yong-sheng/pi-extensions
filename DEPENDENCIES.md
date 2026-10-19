@@ -7,7 +7,7 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 
 | File / directory | External dependency | Source (GitHub) | Install |
 |---|---|---|---|
-| `bg-tasks/` | `pueue` + `pueued` (plus `git` for worktree paths) | https://github.com/Nukesor/pueue | `brew install pueue` |
+| `task-orchestrator/` | `pueue` + `pueued` (plus `git` for worktree paths) | https://github.com/Nukesor/pueue | `brew install pueue` |
 | `dcg-guard.ts` | `dcg` CLI | https://github.com/Dicklesworthstone/destructive_command_guard | `brew install dicklesworthstone/tap/dcg` |
 | `secret-guard/` | `betterleaks` CLI | https://github.com/betterleaks/betterleaks | `brew install betterleaks` or `go install github.com/betterleaks/betterleaks@latest` |
 | `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
@@ -28,7 +28,7 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
   | `betterleaks` | `BETTERLEAKS_BIN` |
   | `vp` | `VP_BIN` |
 
-- `bg-tasks/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
+- `task-orchestrator/subagents/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
 - `dcg-guard.ts` fails open if `dcg` is missing, so a broken install never wedges Pi.
 - `secret-guard/` disables scanning with a warning if `betterleaks` is missing; it fails closed on prompts under TUI/RPC and fails open in headless modes. A missing binary is not cached, so installing it mid-session recovers on the next scan. Headless warnings are written to stderr — print/json modes bind a no-op UI, so `ctx.ui.notify` there discards them. Set `PI_SECRET_GUARD_STRICT=1` to withhold unscannable prompts and tool results in headless too (banner on stderr; the process exit code is still the host's, so CI must assert on stderr).
 - The `betterleaks` child process gets an **allowlisted environment** (`PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, locale vars, and Windows `SystemRoot`/`ComSpec`) — not the parent environment, so no credential in Pi's env is visible to the scanner. Consequence to respect: anything else `betterleaks` needs shows up as a scan failure, which is `unavailable` and therefore fail-closed in the TUI. If scans start failing on a new platform, add the variable to `SCANNER_ENV_KEYS` in `secret-guard/src/core/scanner.ts` rather than passing the parent environment through; `secret-guard/__tests__/scanner-env.test.ts` runs the real binary with the stripped env to catch that.
@@ -41,10 +41,10 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 All extensions import the Pi platform packages, which ship with Pi itself (no separate install). The authoritative list is `HOST_PACKAGES` in `lib/managed.ts` — it is the single source of truth for both the SDK gate and the drift watcher:
 
 - `@earendil-works/pi-coding-agent` (extension API)
-- `@earendil-works/pi-tui` (`Text` and friends, used by `bg-tasks/`)
+- `@earendil-works/pi-tui` (`Text` and friends, used by `task-orchestrator/`)
 - `@earendil-works/pi-ai` (`StringEnum` and the `Message` / `AssistantMessage` types)
 - `@earendil-works/pi-agent-core` (`AgentToolResult`, `ThinkingLevel`)
-- `typebox` (tool parameter schemas, e.g. `bg-tasks/subagent.ts`)
+- `typebox` (tool parameter schemas, e.g. `task-orchestrator/subagents/subagent.ts`)
 
 Do not copy this list into another file. Add a package to `HOST_PACKAGES` in `lib/managed.ts` and both the gate and the watcher pick it up; a second hand-maintained copy is how `dcg-guard.ts` drifted out of the exclusion set.
 

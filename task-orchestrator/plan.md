@@ -1,4 +1,10 @@
-# bg-tasks plan (subagent + background tasks)
+# task-orchestrator plan (subagent + background tasks)
+
+> Layout note 2026-10-19: the extension moved from `bg-tasks/` to
+> `task-orchestrator/` with modules grouped by seam. Paths and file names in
+> this plan are historical unless a section says otherwise. Runtime
+> identifiers (`BG_TASKS_*`, `bg_task`, the `bg-tasks` pueue group,
+> `pi-bg-tasks/`) did not change.
 
 > Status 2026-09-24: minimal feature set DONE and live-verified. This file is
 > the source of truth; `.lavish/bg-queue-review.html` predates most patches
