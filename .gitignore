@@ -1,5 +1,6 @@
 # Dependencies — 608 MB against a ~14 MB commit candidate. Without this line
 # a `git add -A` stages the entire install.
+node_modules
 node_modules/
 **/node_modules/
 
@@ -9,6 +10,7 @@ node_modules/
 # Scratch space for sdk-watch's generated probe files. Written and deleted
 # within a single run; never committed.
 lib/.probes/
+.tmp/
 
 # Written from lib/managed.ts by the gate, and rebuilt by `pretypecheck`.
 # Derived state, so it is not history. The baseline files beside it

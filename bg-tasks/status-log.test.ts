@@ -4,6 +4,7 @@ import {
 	MAX_LOG_LINES,
 	MAX_WAIT_TIMEOUT_MS,
 	WAIT_TIMEOUT_MS,
+	buildWaitArgs,
 	composeListBody,
 	composeStatusTail,
 	composeWaitBlock,
@@ -270,5 +271,29 @@ describe("action=wait helpers (ticket #9)", () => {
 			settled: false,
 		});
 		expect(running).toContain("pueue:3: running (still running — timeout reached)");
+	});
+
+	test("buildWaitArgs never pairs -g with explicit ids (pueue resolves group before task_ids)", () => {
+		// Regression (2026-10-18): `pueue wait -q -g <group> <id>` waits for the
+		// WHOLE group. pueue's selection_from_params resolves `group` before
+		// `task_ids`, so -g silently discards the caller's ids. An explicit-id
+		// wait must therefore carry ids alone.
+		const one = buildWaitArgs({ targets: [454], groups: ["pi-bg-tasks-s-abc"], explicitIds: true });
+		expect(one).toEqual(["wait", "-q", "454"]);
+		expect(one).not.toContain("-g");
+
+		const many = buildWaitArgs({ targets: [454, 455], groups: ["pi-bg-tasks-s-abc"], explicitIds: true });
+		expect(many).toEqual(["wait", "-q", "454", "455"]);
+	});
+
+	test("buildWaitArgs keeps -g for the implicit whole-scope wait, single group only", () => {
+		// The call site computes one `explicitIds` local and uses it for both
+		// `targets` and this flag, so group scope needs a genuinely tokenless
+		// call. The call site itself is outside this seam — see status-log.ts.
+		const oneGroup = buildWaitArgs({ targets: [454, 455], groups: ["pi-bg-tasks-s-abc"], explicitIds: false });
+		expect(oneGroup).toEqual(["wait", "-q", "-g", "pi-bg-tasks-s-abc", "454", "455"]);
+
+		const twoGroups = buildWaitArgs({ targets: [454, 500], groups: ["g-a", "g-b"], explicitIds: false });
+		expect(twoGroups).toEqual(["wait", "-q", "454", "500"]);
 	});
 });
