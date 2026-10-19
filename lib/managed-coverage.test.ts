@@ -44,6 +44,26 @@ function isPlainPath(entry: string): boolean {
 	return !/[*?[\]{}]/.test(entry);
 }
 
+/**
+ * Does a config pattern cover a path? Exact match, or a flat-file glob.
+ * rule.json `exclude` uses globs (e.g. `orca-*.ts`), so membership is a
+ * match test, not an equality test.
+ */
+function matchesPattern(pattern: string, p: string): boolean {
+	if (pattern === p) return true;
+	if (!pattern.includes("*")) return false;
+	// Flat-file glob: `*` is the only wildcard. Escape every other regex
+	// metacharacter in each literal segment, then turn `*` into `.*` — so a
+	// glob like `foo+*.ts` keeps its `+` literal instead of reading it as a
+	// quantifier. METACHARS is a plain string (not a regex character class),
+	// so there is no class-escaping ambiguity.
+	const METACHARS = "\\.+?^${}()|[]";
+	const escapeSegment = (seg: string): string =>
+		seg.split("").map((c) => (METACHARS.includes(c) ? "\\" + c : c)).join("");
+	const re = pattern.split("*").map(escapeSegment).join(".*");
+	return new RegExp("^" + re + "$").test(p);
+}
+
 describe("managed-file config coverage (retro #1+#2)", () => {
 	test("every MANAGED_BY_THIRD_PARTY path is covered by fallowrc + generated tsconfig", () => {
 		const fallowrc = readJson(".fallowrc.json");
@@ -60,14 +80,33 @@ describe("managed-file config coverage (retro #1+#2)", () => {
 		expect(tsUncovered).toEqual([]);
 	});
 
+	test("every MANAGED_BY_THIRD_PARTY path is excluded from ocr review (rule.json)", () => {
+		const ocr = readJson(".opencodereview/rule.json");
+		const patterns = asStringList(ocr.exclude);
+		const uncovered = MANAGED_BY_THIRD_PARTY.map((m) => m.path).filter(
+			(p) => !patterns.some((pat) => matchesPattern(pat, p)),
+		);
+		expect(uncovered).toEqual([]);
+	});
+
+	test("matchesPattern treats glob metacharacters as literals", () => {
+		expect(matchesPattern("foo+*.ts", "foo+bar.ts")).toBe(true);
+		expect(matchesPattern("foo+*.ts", "fooxbar.ts")).toBe(false);
+		expect(matchesPattern("a.b*.ts", "aXb.ts")).toBe(false);
+		expect(matchesPattern("a.b*.ts", "a.b-c.ts")).toBe(true);
+		expect(matchesPattern("x|y*.ts", "x|y2.ts")).toBe(true);
+	});
+
 	test("every managed path and every plain config path resolves on disk", () => {
 		const fallowrc = readJson(".fallowrc.json");
 		const generated = readJson("tsconfig.generated.json");
+		const ocr = readJson(".opencodereview/rule.json");
 		const candidates = [
 			...MANAGED_BY_THIRD_PARTY.map((m) => m.path),
 			...asStringList(fallowrc.entry).filter(isPlainPath),
 			...asStringList(fallowrc.ignorePatterns).filter(isPlainPath),
 			...asStringList(generated.exclude).filter(isPlainPath),
+			...asStringList(ocr.exclude).filter(isPlainPath),
 		];
 		const missing = [...new Set(candidates)].filter(
 			(p) => !fs.existsSync(path.join(ROOT, p)),
