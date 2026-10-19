@@ -47,13 +47,21 @@ function isPlainPath(entry: string): boolean {
 /**
  * Does a config pattern cover a path? Exact match, or a flat-file glob.
  * rule.json `exclude` uses globs (e.g. `orca-*.ts`), so membership is a
- * match test, not an equality test. This config carries no `?`/`[]`/`**`.
+ * match test, not an equality test.
  */
 function matchesPattern(pattern: string, p: string): boolean {
 	if (pattern === p) return true;
 	if (!pattern.includes("*")) return false;
-	const re = "^" + pattern.replace(/\./g, "\\.").replace(/\*/g, ".*") + "$";
-	return new RegExp(re).test(p);
+	// Flat-file glob: `*` is the only wildcard. Escape every other regex
+	// metacharacter in each literal segment, then turn `*` into `.*` — so a
+	// glob like `foo+*.ts` keeps its `+` literal instead of reading it as a
+	// quantifier. METACHARS is a plain string (not a regex character class),
+	// so there is no class-escaping ambiguity.
+	const METACHARS = "\\.+?^${}()|[]";
+	const escapeSegment = (seg: string): string =>
+		seg.split("").map((c) => (METACHARS.includes(c) ? "\\" + c : c)).join("");
+	const re = pattern.split("*").map(escapeSegment).join(".*");
+	return new RegExp("^" + re + "$").test(p);
 }
 
 describe("managed-file config coverage (retro #1+#2)", () => {
@@ -79,6 +87,14 @@ describe("managed-file config coverage (retro #1+#2)", () => {
 			(p) => !patterns.some((pat) => matchesPattern(pat, p)),
 		);
 		expect(uncovered).toEqual([]);
+	});
+
+	test("matchesPattern treats glob metacharacters as literals", () => {
+		expect(matchesPattern("foo+*.ts", "foo+bar.ts")).toBe(true);
+		expect(matchesPattern("foo+*.ts", "fooxbar.ts")).toBe(false);
+		expect(matchesPattern("a.b*.ts", "aXb.ts")).toBe(false);
+		expect(matchesPattern("a.b*.ts", "a.b-c.ts")).toBe(true);
+		expect(matchesPattern("x|y*.ts", "x|y2.ts")).toBe(true);
 	});
 
 	test("every managed path and every plain config path resolves on disk", () => {

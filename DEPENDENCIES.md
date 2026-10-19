@@ -12,6 +12,7 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 | `secret-guard/` | `betterleaks` CLI | https://github.com/betterleaks/betterleaks | `brew install betterleaks` or `go install github.com/betterleaks/betterleaks@latest` |
 | `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
 | `herdr-agent-state.ts` | None — talks to the Herdr runtime over `$HERDR_SOCKET_PATH` | — | Managed by `herdr` (reinstall/update of the integration overwrites this file) |
+| `nono-sandbox.ts` | None — the nono security-sandbox integration | https://registry.nono.sh/packages/nolabs-ai/pi | Managed by `nono` (reinstall/update of the integration overwrites this file) |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |
 | `vision-proxy_read.ts` | `vp` CLI (vision-proxy) | Local project (no public repo): `/home/tys203831/Documents/Coding/vision-proxy` | Build the project; regenerate this file with `vp integration install pi` |
 | `bash-timeout.ts`, `protected-paths.ts`, `pi-perf.ts`, `sdk-presence.ts`, `lib/` | None | — | — |
