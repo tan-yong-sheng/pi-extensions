@@ -38,8 +38,8 @@ function settled(ids: number[]): Delivery {
 	return d;
 }
 
-// Explicit paths keep the file stores off $TMPDIR, so these tests never mutate
-// a process-global variable and never race a parallel test over the defaults.
+// Explicit paths keep these stores off the default ones, so a test cannot read
+// another test's rows; the temp directory itself still comes from tmpdir().
 function fileStores(dir: string) {
 	return {
 		store: filePendingStore(join(dir, "pending.json")),
@@ -1004,7 +1004,8 @@ describe("process-wiring", () => {
 			// Catches a resume that marks the row ready before the read returns
 			// (an output-less notify); on its own it cannot tell "gated" from
 			// "rehydrated nothing", nor from a fresh row still inside the age
-			// grace. The identity check below covers provenance.
+			// grace. The `settledAt` comparison later in this test covers
+			// provenance, to within a millisecond.
 			expect(b.flushable()).toEqual([]);
 			// Restore TMPDIR before yielding: the stores resolved their paths at
 			// construction, but the variable is process-global and another file
@@ -1049,9 +1050,12 @@ describe("process-wiring", () => {
 			b.beginSession(SID);
 			expect(b.flushable()).toEqual([]);
 			await new Promise((r) => setTimeout(r, 0));
-			// Released output-less: a lost log must not strand the notify.
-			const released = b.flushable().find((e) => e.numericId === 904);
-			expect(released?.output).toBeUndefined();
+			// Released output-less: a lost log must not strand the notify. The row
+			// has to be IN the flush set — `released?.output` alone would pass on an
+			// empty set, which is the failure mode this test exists to catch.
+			const released = b.flushable();
+			expect(released.map((e) => e.numericId)).toEqual([904]);
+			expect(released[0]?.output).toBeUndefined();
 			// The release is durable, so a third process cannot re-gate the row.
 			expect(fileSettledOutbox(join(dir, "settled.json")).load()[0]?.outputReady).toBe(true);
 		} finally {

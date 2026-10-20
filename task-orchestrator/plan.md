@@ -103,11 +103,11 @@ alone, which is why the wiring is pinned as well: a behavioural test (the
 process singleton writes `settled-<hash>.json` under `$TMPDIR`), a file-outbox
 round trip (the capture gate on disk, then a second `Delivery` on the same files
 resumes the read and delivers that row with the output captured on resume), a
-file-store tombstone lifecycle test (write to disk, construct a second `Delivery` on the
-same file, observe the rehydrated marker), and a structural test (index.ts,
-with block and full-line comments stripped, must not contain `new Delivery(`
-and must match an anchored `const delivery = processDelivery();` on its own
-line; delegating to a reverted call site fails it, and a commented-out call —
+file-store tombstone lifecycle test (write to disk, construct a second
+`Delivery` on the same file, observe the rehydrated marker), and a structural
+test: with block and full-line comments stripped, `index.ts` must not contain
+`new Delivery(`, and its `const delivery = processDelivery();` must sit on a
+line of its own. A reverted call site fails it, and a commented-out call —
 full-line or trailing — cannot satisfy the anchored match).
 
 One consequence to keep in mind: the vanish tombstones were also memory-only in
@@ -118,9 +118,9 @@ suppressed for that long. A new dispatch is unaffected — `noteDispatch` mints 
 `runSeq` above the tombstone — so the blast radius is same-generation retries
 only. The window is per task id: with no later dispatch it starts at the vanish,
 and each later persist for that id refreshes `at` while keeping the vanished
-generation's `vanishedSeq`, so the old generation's tombstone outlives a new
-dispatch by the rest of its 7 days. Expired and malformed rows are dropped at
-rehydrate.
+generation's `vanishedSeq`, so a new dispatch leaves the old generation's
+tombstone alive for a full 7 days from that dispatch. Expired and malformed
+rows are dropped at rehydrate.
 
 Re-measured live after the fix, same shim: the settled row is on disk while the
 read is in flight, the post-restart process issues a second `log --json --lines
