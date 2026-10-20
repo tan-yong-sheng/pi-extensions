@@ -12,6 +12,13 @@ Personal Pi extensions in `~/.pi/agent/extensions/`. Start with `README.md` for 
 
 ## Agent skills
 
+### Verifying an extension
+
+`.agents/skills/verify-extensions/` — prove an extension in a real Pi session
+(guards that refuse, tools that register, tasks that start and stop), not only in
+unit tests. `bun test` proves the predicates; `scripts/drive.ts` proves the
+extension loaded and fired.
+
 ### Issue tracker
 
 Issues live in this repo's GitHub Issues via `gh`. See `docs/agents/issue-tracker.md`.
