@@ -247,7 +247,7 @@ function truncate(value: string, limit: number): string {
 	return boundedText(value.replaceAll(ANSI, "").trim(), limit, "digest field");
 }
 
-function render(opts: Options, raw: string, exit: number, summary: Digest): string {
+function render(opts: Options, raw: string, exit: number | null, summary: Digest): string {
 	const lines = [
 		"## run",
 		`extension(s): ${opts.exts.join(", ")}`,
@@ -260,7 +260,7 @@ function render(opts: Options, raw: string, exit: number, summary: Digest): stri
 		`prompt: ${opts.prompt}`,
 		`pi: ${opts.exts.map((ext) => `-e ${ext}`).join(" ")}`,
 		`    --no-extensions --no-session --mode json -p <prompt above>`,
-		`pi exit: ${exit}`,
+		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout bytes: ${raw.length}`,
 		`non-JSON lines: ${summary.malformed}`,
 		`orphan tool_execution_end events: ${summary.orphanEnds}`,
@@ -363,15 +363,35 @@ const timer = setTimeout(() => {
 const deadline = new Promise<null>((resolve) => {
 	setTimeout(() => resolve(null), opts.timeoutMs + 7000).unref();
 });
+
+// Chunks are accumulated as they arrive rather than through `Response.text()`,
+// which only yields once the whole stream closes: on the cut path this keeps
+// whatever `pi` had already emitted.
+const chunks = { out: [] as string[], err: [] as string[] };
+const drain = async (stream: ReadableStream<Uint8Array> | undefined, into: string[]): Promise<void> => {
+	if (stream === undefined) return;
+	const decoder = new TextDecoder();
+	const reader = stream.getReader();
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) return;
+			if (value !== undefined) into.push(decoder.decode(value, { stream: true }));
+		}
+	} catch {
+		// A broken pipe means the stream ended early; keep what arrived.
+	}
+};
 const read = Promise.all([
-	new Response(proc.stdout as ReadableStream).text(),
-	new Response(proc.stderr as ReadableStream).text(),
+	drain(proc.stdout as ReadableStream<Uint8Array>, chunks.out),
+	drain(proc.stderr as ReadableStream<Uint8Array>, chunks.err),
 	proc.exited,
 ]);
 
 // The child's own exit is tracked separately, so a cut drain never fabricates a
-// code: whatever `pi` reported is what the artifact shows.
-let exit = 0;
+// code: `exit` stays null until the promise actually settles, and a null renders
+// as unknown rather than as success.
+let exit: number | null = null;
 const exited = proc.exited.then((code) => {
 	exit = code;
 	return code;
@@ -379,8 +399,6 @@ const exited = proc.exited.then((code) => {
 const settled = await Promise.race([read, deadline]);
 clearTimeout(timer);
 
-let raw = "";
-let stderr = "";
 let drained = false;
 if (settled === null) {
 	timedOut = true;
@@ -389,13 +407,13 @@ if (settled === null) {
 	} catch {
 		// Already gone.
 	}
-	// Give the child a bounded moment to report its real status, and keep
-	// whatever it already wrote rather than discarding the transcript.
+	// Give the child a bounded moment to report its real status.
 	await Promise.race([exited, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000).unref())]);
 } else {
-	[raw, stderr] = settled;
 	drained = true;
 }
+const raw = chunks.out.join("");
+const stderr = chunks.err.join("");
 
 writeFileSync(join(evidenceDir, "events.jsonl"), raw);
 if (stderr.trim() !== "") writeFileSync(join(evidenceDir, "stderr.txt"), stderr);
@@ -421,11 +439,11 @@ let failed = false;
 let blockedByEvidence = false;
 
 if (summary.calls.length === 0) {
-	lines.push(`FAIL no tool call happened, so nothing about a guard was demonstrated (exit ${exit})`);
+	lines.push(`FAIL no tool call happened, so nothing about a guard was demonstrated (exit ${exit === null ? "unknown" : exit})`);
 	failed = true;
 	blockedByEvidence = true;
 }
-if (exit !== 0) {
+if (exit !== 0 && exit !== null) {
 	lines.push(`FAIL the pi session exited ${exit}; its stderr is in stderr.txt when non-empty`);
 	failed = true;
 	blockedByEvidence = true;
