@@ -77,6 +77,36 @@ output-less. Rolling back to the base branch does not strand such a row: base
 honours the gate in memory but its `persistOutbox` drops the flag, so the next
 outbox write erases it and the following reload sends that row output-less.
 Delete `settled-<hash>.json` for the group to avoid that silent downgrade.
+
+#### Wiring defect found by live testing 2026-10-20 (same layer)
+
+The layer's first six commits fixed a store the process never used. `index.ts`
+built the singleton as `new Delivery({ store: filePendingStore() })`, and the
+constructor's test default ("an explicitly-provided store without an outbox
+gets a memory outbox") then gave production a **memory** settled outbox and
+memory tombstones. So `persistOutbox()` wrote nowhere durable, `resumePendingCaptures()`
+never saw a row, and every durable-outbox unit test passed against an outbox the
+production call site does not construct.
+
+Live evidence, branch entry in a pane with `BG_TASKS_PUEUE_BIN` pointed at a
+pueue shim that sleeps 6s on `log`: during a capture window `/tmp/pi-bg-tasks/`
+held **no** `settled-*.json`, and after `kill -9` mid-capture plus a same-session
+restart (`pi -c`) the shim's trace showed **zero** `log --json` calls — nothing
+was left to resume. The row had been announced only in memory.
+
+Fix: `processDelivery()` (`delivery.ts`) constructs the singleton with all three
+file stores, and `index.ts` calls it, so a call site cannot pick up the memory
+default by passing only some of them. Pinned two ways: a behavioural test (the
+process singleton writes `settled-<hash>.json` under `$TMPDIR`) and a structural
+test (index.ts must not contain `new Delivery(`, must call `processDelivery()`;
+delegating to a reverted call site fails it).
+
+Re-measured live after the fix, same shim: the settled row is on disk while the
+read is in flight, the post-restart process issues a second `log --json --lines
+15 <id>`, and the row drains from `settled-<hash>.json` — the resume path now
+reaches the payload it was written for. Print mode (`pi -p`) exits before the
+follow-up turn prints the notification body, so the rendered body was verified
+interactively (A5), not in the scripted run.
 That narrows the conditional file trace's remaining value to diagnostics — see
 *Deferred: conditional file trace*.
 

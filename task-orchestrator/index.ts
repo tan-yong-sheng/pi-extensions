@@ -181,6 +181,7 @@ import {
 	Delivery,
 	emptyObserveResult,
 	filePendingStore,
+	processDelivery,
 	type ObserveResult,
 } from "./delivery/delivery.ts";
 import {
@@ -200,7 +201,9 @@ import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery/del
 // vanish detection (Step 1, C2). index.ts keeps the host wiring — footer,
 // sends, waiter loops, snapshots — and performs the effects Delivery
 // returns. One Delivery per process; sessions multiplex by sessionId keys.
-const delivery = new Delivery({ store: filePendingStore() });
+// All three stores are file-backed: the settled outbox carries the durable
+// capture gate, so a reload must find it on disk, not a memory object.
+const delivery = processDelivery();
 function deliveryWaitRunner(numericId: number): Promise<boolean> {
 	return runPueue(["wait", "-q", String(numericId)], undefined, 0)
 		.then((waited) => waited.code === 0)

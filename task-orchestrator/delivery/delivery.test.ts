@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	CAPTURE_GRACE_MS,
 	Delivery,
@@ -6,6 +9,7 @@ import {
 	memoryPendingStore,
 	memorySettledOutbox,
 	memoryVanishTombstones,
+	processDelivery,
 	type PendingEntry,
 } from "./delivery.ts";
 import {
@@ -935,4 +939,37 @@ describe("ocr-record-only-reconcile", () => {
 		expect(out.immediate).toEqual([]);
 	});
 
+});
+describe("process-wiring", () => {
+	test("the process singleton keeps the settled queue on disk", () => {
+		// The durable capture gate only works if the process singleton's outbox
+		// is the file store. The constructor's memory default exists for tests,
+		// so a call site that passes only `store` silently loses the gate.
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-wiring-"));
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = dir;
+		try {
+			const d = processDelivery();
+			d.beginSession(SID);
+			d.enqueueFollowUp(shellTask(901, "Done", "success"), SID);
+			const written = readdirSync(join(dir, "pi-bg-tasks"));
+			expect(written.some((name) => name.startsWith("settled-"))).toBe(true);
+		} finally {
+			// Assigning `undefined` to process.env stringifies to "undefined",
+			// which would repoint tmpdir() at ./undefined for the whole run.
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("index.ts wires delivery through processDelivery, not a partial constructor", () => {
+		// Structural pin for the 2026-10-20 defect: the singleton passed only
+		// `store`, so Delivery fell back to its test default and the settled
+		// outbox was a memory object in production. A behavioural test cannot
+		// see index.ts's call site, so assert the call site itself.
+		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+		expect(src).not.toContain("new Delivery(");
+		expect(src).toContain("processDelivery()");
+	});
 });
