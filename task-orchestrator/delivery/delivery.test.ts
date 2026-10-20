@@ -9,6 +9,8 @@ import {
 	memoryPendingStore,
 	memorySettledOutbox,
 	memoryVanishTombstones,
+	filePendingStore,
+	fileSettledOutbox,
 	fileVanishTombstones,
 	processDelivery,
 	type PendingEntry,
@@ -959,6 +961,38 @@ describe("process-wiring", () => {
 		} finally {
 			// Assigning `undefined` to process.env stringifies to "undefined",
 			// which would repoint tmpdir() at ./undefined for the whole run.
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the capture gate survives the file outbox and resumes in a new process", async () => {
+		// The behavioural test above proves a settled file appears; it cannot see
+		// whether the row inside still carries the pending-capture gate, and every
+		// reload-during-capture test uses a memory outbox. A broken file round
+		// trip (serialize, parse, rehydrate) would leave them all green — the same
+		// blind spot as the defect this layer fixes, found live rather than here.
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-gate-"));
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = dir;
+		try {
+			const durable = { store: filePendingStore(), outbox: fileSettledOutbox(), tombstones: fileVanishTombstones() };
+			const a = new Delivery({ ...durable, readLog: () => new Promise<string>(() => {}) });
+			a.beginSession(SID);
+			a.enqueueFollowUp(shellTask(903, "Done", "success"), SID);
+			expect(a.flushable()).toEqual([]);
+			a.shutdown(); // the reload kills this process mid-capture
+
+			const onDisk = fileSettledOutbox().load();
+			expect(onDisk.find((e) => e.numericId === 903)?.outputReady).toBe(false);
+
+			const b = new Delivery({ ...durable, readLog: async () => "ROUND_TRIP_OUT" });
+			b.beginSession(SID);
+			expect(b.flushable()).toEqual([]);
+			await new Promise((r) => setTimeout(r, 0));
+			expect(b.flushable().find((e) => e.numericId === 903)?.output).toBe("ROUND_TRIP_OUT");
+		} finally {
 			if (previous === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = previous;
 			rmSync(dir, { recursive: true, force: true });
