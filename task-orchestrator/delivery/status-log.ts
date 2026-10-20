@@ -63,13 +63,11 @@ export function parseWaitIds(value: string | undefined): string[] {
  * `client/commands/mod.rs:selection_from_params`), so pairing `-g` with
  * explicit ids does not scope the wait to those ids — it silently discards
  * them and waits for the entire group instead. `groupScoped` is therefore
- * false for an explicit-id wait, and also false when the caller dropped a
- * `Stashed` target from the wait scope: naming the remaining ids is the only
- * way to keep `-g` from re-admitting the stashed task. That pairing is what
- * the "never pairs -g with scoped ids" tests in status-log.test.ts pin.
+ * false for an explicit-id wait, and false whenever the wait's group holds a
+ * `Stashed` task: `-g` re-admits it whether or not it was in the caller's
+ * scope, so naming the remaining ids is the only way to leave it out.
  *
- * `planWait` is the caller: it owns the order — split, then decide scope —
- * because `handleAction` has no unit-test entry point. See its note. */
+ * `planWait` is the caller: it owns the order — split, then decide scope. */
 export function buildWaitArgs(input: {
 	targets: number[];
 	groups: string[];
@@ -82,14 +80,14 @@ export function buildWaitArgs(input: {
 /** Split wait targets into the ones `pueue wait` can settle and the ones it
  * cannot. A stashed task settles only once it is enqueued — a `delay:` stash
  * re-enqueues at `enqueue_at`, a plain stash waits for `pueue enqueue` — and
- * neither happens inside the caller's window. Until then the daemon holds the
- * wait, so the caller only ever sees its own timeout (measured: rc=124 held to
- * the cap).
+ * `pueue wait` returns only once the task is done, so waiting on one hands the
+ * caller its own timeout unless the enqueue happens first.
  *
- * The dispatch side is a weaker guard, not the same one: `delivery.ts` skips
- * its waiter only while the task still carries a recorded `delay:`, and
- * `task-backend.ts` skips it when a delay was passed. Both are about
- * `enqueue_at`; a plain stash keeps its waiter there.
+ * The dispatch and reload paths are weaker guards, not the same one: both key
+ * on a recorded `delay:`, not on the state. `task-dispatch.ts` skips its
+ * waiter when `delayExpr` is set, `restartLinks` (in `task-backend.ts`) when a
+ * delay was passed, and `delivery.ts` when the task is still `stashed` *and*
+ * carries a delay. A plain stash keeps its waiter on all three.
  *
  * Unrecognized states stay waitable: the split removes only what pueue will
  * demonstrably not settle. */
@@ -107,11 +105,16 @@ export function splitWaitTargets(
  * targets, or the ids and argument vector to wait on.
  *
  * This is a module of its own because `handleAction` has no unit-test entry
- * point. Left inline, the two rules that make the wait safe — drop `Stashed`
- * targets, and emit `-g` only for a wait that still covers the whole group —
- * were reachable only through a live session: reverting the `-g` condition at
- * the call site left every test green. Keeping the ordered composition here
- * means the handler executes a plan instead of recomputing one. */
+ * point: the rules only hold when applied in order — drop `Stashed` targets,
+ * then decide group scope — and neither step is reachable through a test or a
+ * live session without a daemon. Keeping the composition here means the
+ * handler executes a plan instead of recomputing one.
+ *
+ * `stashedGroups` must describe the wait's whole group, not just the caller's
+ * scope: `-g` selects every task in the group, so a stashed task outside the
+ * scope is re-admitted by the flag. Dropping the flag narrows the wait to the
+ * caller's own ids — the only direction available, since `-g` cannot exclude
+ * anything. */
 export type WaitPlan =
 	| { kind: "empty" }
 	| { kind: "nothing-to-wait-for"; stashed: number[] }
@@ -122,16 +125,22 @@ export function planWait(input: {
 	explicitIds: boolean;
 	states: Map<number, string>;
 	groupOf: (id: number) => string;
+	stashedGroups: ReadonlySet<string>;
 }): WaitPlan {
 	if (input.targets.length === 0) return { kind: "empty" };
 	const { waitable, stashed } = splitWaitTargets(input.targets, (id) => input.states.get(id) ?? "unknown");
 	if (waitable.length === 0) return { kind: "nothing-to-wait-for", stashed };
 	const groups = [...new Set(waitable.map((id) => input.groupOf(id)))];
+	const groupHoldsStashed = groups.some((group) => input.stashedGroups.has(group));
 	return {
 		kind: "wait",
 		ids: waitable,
 		stashed,
-		args: buildWaitArgs({ targets: waitable, groups, groupScoped: !input.explicitIds && stashed.length === 0 }),
+		args: buildWaitArgs({
+			targets: waitable,
+			groups,
+			groupScoped: !input.explicitIds && stashed.length === 0 && !groupHoldsStashed,
+		}),
 	};
 }
 

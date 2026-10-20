@@ -299,11 +299,9 @@ describe("action=wait helpers (ticket #9)", () => {
 	});
 
 	test("splitWaitTargets drops Stashed targets, which pueue wait never settles", () => {
-		// Regression: a `delay:` stash holds the daemon's wait until its
-		// `enqueue_at`, so the caller only ever sees WAIT_TIMEOUT_MS. Measured on
-		// pueue 4.0.4: `pueue wait -q -g <group> <done-id>` with a stashed sibling
-		// held the full 6 s probe cap (rc=124), while the same wait without the
-		// group selector returned in 44 ms.
+		// Regression: `pueue wait` returns only once every target is done, so a
+		// `delay:` stash holds the wait until its `enqueue_at` — past the caller's
+		// timeout in the common case.
 		const states = new Map<number, string>([[9, "stashed"], [10, "done"], [11, "queued"], [12, "running"]]);
 		const split = splitWaitTargets([9, 10, 11, 12], (id) => states.get(id) ?? "unknown");
 		expect(split.waitable).toEqual([10, 11, 12]);
@@ -332,11 +330,28 @@ describe("action=wait helpers (ticket #9)", () => {
 			explicitIds: false,
 			states,
 			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set(["pi-bg-tasks"]),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
 		expect(plan.args).toEqual(["wait", "-q", "10"]);
 		expect(plan.stashed).toEqual([9]);
+	});
+
+	// `-g` resolves to the whole group, so the scope's own stashed set is not
+	// enough: a stashed task the scope filtered out comes back through the flag.
+	test("planWait drops -g for a stashed sibling outside the wait scope", () => {
+		const plan = planWait({
+			targets: [10, 11],
+			explicitIds: false,
+			states: new Map<number, string>([[10, "done"], [11, "running"]]),
+			groupOf: () => "pi-bg-tasks-s-abc",
+			stashedGroups: new Set(["pi-bg-tasks-s-abc"]),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "10", "11"]);
+		expect(plan.stashed).toEqual([]);
 	});
 
 	test("planWait keeps -g for a whole-group wait with nothing dropped", () => {
@@ -345,6 +360,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			explicitIds: false,
 			states: new Map<number, string>([[10, "done"], [11, "done"]]),
 			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -357,6 +373,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			explicitIds: true,
 			states: new Map<number, string>([[10, "stashed"]]),
 			groupOf: () => "g",
+			stashedGroups: new Set(["g"]),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -365,13 +382,20 @@ describe("action=wait helpers (ticket #9)", () => {
 
 	test("planWait reports a scope where every target is stashed", () => {
 		const stashed = new Map<number, string>([[9, "stashed"], [14, "stashed"]]);
-		const plan = planWait({ targets: [9, 14], explicitIds: true, states: stashed, groupOf: () => "g" });
+		const plan = planWait({
+			targets: [9, 14],
+			explicitIds: true,
+			states: stashed,
+			groupOf: () => "g",
+			stashedGroups: new Set(["g"]),
+		});
 		expect(plan.kind).toBe("nothing-to-wait-for");
 		if (plan.kind !== "nothing-to-wait-for") return;
 		expect(plan.stashed).toEqual([9, 14]);
 	});
 
 	test("planWait treats an empty scope as empty", () => {
-		expect(planWait({ targets: [], explicitIds: false, states: new Map(), groupOf: () => "g" }).kind).toBe("empty");
+		const plan = planWait({ targets: [], explicitIds: false, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
+		expect(plan.kind).toBe("empty");
 	});
 });
