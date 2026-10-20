@@ -77,6 +77,8 @@ output-less. Rolling back to the base branch does not strand such a row: base
 honours the gate in memory but its `persistOutbox` drops the flag, so the next
 outbox write erases it and the following reload sends that row output-less.
 Delete `settled-<hash>.json` for the group to avoid that silent downgrade.
+That narrows the conditional file trace's remaining value to diagnostics — see
+*Deferred: conditional file trace*.
 
 #### Wiring defect found by live testing 2026-10-20 (same layer)
 
@@ -95,11 +97,21 @@ restart (`pi -c`) the shim's trace showed **zero** `log --json` calls — nothin
 was left to resume. The row had been announced only in memory.
 
 Fix: `processDelivery()` (`delivery.ts`) constructs the singleton with all three
-file stores, and `index.ts` calls it, so a call site cannot pick up the memory
-default by passing only some of them. Pinned two ways: a behavioural test (the
-process singleton writes `settled-<hash>.json` under `$TMPDIR`) and a structural
-test (index.ts must not contain `new Delivery(`, must call `processDelivery()`;
+file stores, and `index.ts` calls it. That protects the callers that use it; the
+constructor's memory default is still reachable by anything passing `store`
+alone, which is why the wiring is pinned as well: a behavioural test (the
+process singleton writes `settled-<hash>.json` under `$TMPDIR`), a file-store
+tombstone lifecycle test, and a structural test (index.ts, with comments
+stripped, must not contain `new Delivery(` and must call `processDelivery()`;
 delegating to a reverted call site fails it).
+
+One consequence to keep in mind: the vanish tombstones were also memory-only in
+production before this fix, so persisting them newly extends the false-vanish
+suppression window from "until the process exits" to `TOMBSTONE_MAX_AGE_MS`
+(7 days). A same-generation retry of a run that was wrongly vanish-noted stays
+suppressed for that long. A new dispatch is unaffected — `noteDispatch` mints a
+`runSeq` above the tombstone — so the blast radius is same-generation retries
+only. Expired and malformed rows are dropped at rehydrate.
 
 Re-measured live after the fix, same shim: the settled row is on disk while the
 read is in flight, the post-restart process issues a second `log --json --lines
@@ -107,8 +119,6 @@ read is in flight, the post-restart process issues a second `log --json --lines
 reaches the payload it was written for. Print mode (`pi -p`) exits before the
 follow-up turn prints the notification body, so the rendered body was verified
 interactively (A5), not in the scripted run.
-That narrows the conditional file trace's remaining value to diagnostics — see
-*Deferred: conditional file trace*.
 
 ### SHIPPED — background management batch (2026-09-26/27, the `Next` track)
 

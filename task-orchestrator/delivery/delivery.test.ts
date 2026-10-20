@@ -969,10 +969,41 @@ describe("process-wiring", () => {
 		// Structural pin for the 2026-10-20 defect: the singleton passed only
 		// `store`, so Delivery fell back to its test default and the settled
 		// outbox was a memory object in production. A behavioural test cannot
-		// see index.ts's call site, so assert the call site itself.
-		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+		// see index.ts's call site, so assert the call site itself. Strip
+		// comments first: a commented-out call must not satisfy the pin.
+		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replace(/^\s*\/\/.*$/gm, "");
 		expect(src).not.toContain("new Delivery(");
-		expect(src).toContain("processDelivery()");
+		expect(src).toContain("const delivery = processDelivery();");
+	});
+
+	test("a vanish tombstone survives a reload only through the file store", () => {
+		// processDelivery makes the file tombstone store reachable, so the
+		// write+rehydrate round trip is now a production path. A lost marker
+		// re-notifies a same-run retry; a marker that leaks into a NEW run
+		// suppresses a legitimate notification. Pin both across a restart.
+		const dir = mkdtempSync(join(tmpdir(), "pi-vanish-lifecycle-"));
+		const path = join(dir, "vanished.json");
+		try {
+			const store = memoryPendingStore([]);
+			const before = new Delivery({ store, tombstones: fileVanishTombstones(path) });
+			before.noteDispatch(SID, 71, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+			before.confirmVanish(SID, 71);
+			expect(before.vanishTombstonedSeq(SID, 71)).toBe(1);
+
+			const after = new Delivery({ store, tombstones: fileVanishTombstones(path) });
+			expect(after.vanishTombstonedSeq(SID, 71)).toBe(1);
+
+				// Same run resurfacing: suppressed. A new dispatch mints a newer
+			// seq, so its terminal Success still notifies.
+			expect(after.reconcile([shellTask(71, "Done", "success")], SID).followUp).toEqual([]);
+			after.noteDispatch(SID, 71, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+			expect(after.blob(71)?.runSeq).toBe(2);
+			expect(after.reconcile([shellTask(71, "Done", "success")], SID).followUp.map((t) => t.task.id)).toEqual([71]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("the file tombstone store round-trips valid rows and rejects junk", () => {

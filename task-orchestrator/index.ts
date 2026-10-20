@@ -180,7 +180,6 @@ let shuttingDown = false;
 import {
 	Delivery,
 	emptyObserveResult,
-	filePendingStore,
 	processDelivery,
 	type ObserveResult,
 } from "./delivery/delivery.ts";

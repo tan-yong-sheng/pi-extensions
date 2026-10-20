@@ -130,8 +130,10 @@ function pendingFilePath(): string {
 }
 
 /** The process singleton's stores: every durable side of delivery on disk.
- * One constructor so a call site cannot pick up the memory default by
- * passing only some of them. */
+ * One constructor so the production call site names all three together.
+ * This protects callers that use it; the constructor's memory default is
+ * still reachable by any code that passes `store` alone, which is why the
+ * wiring is pinned by a test as well. */
 export function processDelivery(): Delivery {
 	return new Delivery({
 		store: filePendingStore(),
@@ -434,12 +436,12 @@ export class Delivery {
 
 	constructor(options: DeliveryOptions = {}) {
 		this.store = options.store ?? filePendingStore();
-		// Test default: an explicitly-provided store without an outbox gets
-		// a memory outbox. Stops tests leaking queued placeholders via the
-		// shared tmpfile. Production must not rely on this branch: pass all
-		// three stores explicitly, or use processDelivery() (2026-10-20: the
-		// process singleton passed only `store`, so the settled outbox was a
-		// memory object and the durable capture gate never reached disk).
+		// Test default: an explicitly-provided store without an outbox or
+		// tombstones gets the in-memory versions. Stops tests leaking queued
+		// placeholders via the shared tmpfile. Production must not rely on this
+		// branch (2026-10-20: the process singleton passed only `store`, so the
+		// settled outbox was a memory object and the durable capture gate never
+		// reached disk) — use processDelivery().
 		this.outbox = options.outbox ?? (options.store ? memorySettledOutbox() : fileSettledOutbox());
 		this.tombstoneStore = options.tombstones ?? (options.store ? memoryVanishTombstones() : fileVanishTombstones());
 		// Rehydrate tombstones + generations first: vanish→reload→Success
