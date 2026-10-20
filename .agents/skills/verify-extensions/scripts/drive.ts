@@ -300,11 +300,16 @@ try {
 } catch (error) {
 	const reason = error instanceof Error ? error.message : String(error);
 	// Leave a verdict behind: an evidence directory with a transcript and no
-	// judgement is the one thing this artifact must never be.
-	writeFileSync(
-		join(evidenceDir, "digest.md"),
-		`## run\ncwd: ${opts.cwd}\npi: ${displayCommand(opts)}\n\n## verdict\nBLOCKED (spawn failed)\n\n${reason}\n`,
-	);
+	// judgement is the one thing this artifact must never be. A failed write here
+	// must not replace the spawn error and its exit code, so it is swallowed.
+	try {
+		writeFileSync(
+			join(evidenceDir, "digest.md"),
+			`## run\ncwd: ${opts.cwd}\npi: ${displayCommand(opts)}\n\n## verdict\nBLOCKED (spawn failed)\n\n${reason}\n`,
+		);
+	} catch {
+		// The spawn error and exit code matter more than the artifact.
+	}
 	fail(`could not spawn pi: ${reason}`);
 }
 

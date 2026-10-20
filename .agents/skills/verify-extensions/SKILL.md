@@ -125,12 +125,12 @@ rather than what a tool returned. When the default scope passes but the model
 also echoed the expected text, `drive.ts` prints a `note` saying so, so a reader
 can tell the evidence from the narration.
 
-`--on all` matches raw substrings in the model's prose, so a negation counts. Asked
-to report `sleep 1` and to mention `NOT-BLOCKED-AT-ALL`, a model that writes
-"the command was **not** blocked" satisfies `--expect-absent 'NOT-BLOCKED-AT-ALL'`
-if the words happen to appear, and a sentence like "nothing was blocked" can fail
-`--expect 'blocked'` for the opposite reason. There is no negation analysis here,
-and there should not be: that is why prose is not the default scope.
+`--on all` matches raw substrings in the model's prose, so a negation is invisible.
+`"the command was not blocked".includes("blocked")` is `true`, so prose that
+denies the thing you are looking for still satisfies `--expect 'blocked'`. The
+hazard is a false positive, not a false negative: an `--expect` can be satisfied
+by the sentence that says the opposite. There is no negation analysis here, and
+there should not be — that is why prose is not the default scope.
 
 ## Evidence
 
@@ -143,9 +143,11 @@ survives cleanup):
   when non-empty. `--env` keys are recorded, not their values; `flags.txt`
   records the driver flags that decide what the verdict means.
 - `digest.md` ends with a `## verdict` section: `PASS`, `FAIL`,
-  `BLOCKED (no evidence)`, or `TIMED OUT (exit 3)`. A run with no expectation at
-  all is a smoke run: it records the transcript, and its verdict is only as
-  meaningful as what you asked for.
+  `BLOCKED (no evidence)`, `BLOCKED (spawn failed)`, or `TIMED OUT (exit 3)`.
+  Every run that reaches the driver leaves one, including the spawn failure that
+  never started a session. A run with no expectation at all is a smoke run: it
+  records the transcript, and its verdict is only as meaningful as what you asked
+  for.
 
 Proof standards for this repo:
 
