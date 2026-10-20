@@ -477,15 +477,12 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
 	})();
 
-	// Exactly what `git rev-parse --local-env-vars` reports on git 2.43: the
-	// variables git reads as naming a repository, an index, an object store or
-	// config. A hook inherits them (git exports GIT_DIR to `pre-push` on
-	// purpose), and the ones that name a repository, index, object store or
-	// config outrank `-C`, so a fixture that shells out with `git -C <tmpdir>`
-	// silently retargets the operator's real repository. Measured on one
-	// unchecked run: that repository's core.hooksPath moved to a temp fixture dir
-	// (bypassing its hooks repo-wide), two junk worktrees were registered and two
-	// stray branches were left behind, while the suite reported 758 pass / 0 fail.
+	// Exactly what `git rev-parse --local-env-vars` reports on git 2.43 — the
+	// GIT_* variables git itself calls local to the repository, taken whole rather
+	// than filtered to the names that look dangerous. `GIT_DIR` shows why: with it
+	// set, `git -C <tmpdir>` still resolves the repository it names, so a fixture
+	// that shells out under a git hook writes to the operator's repository instead
+	// of its own.
 	const LOCAL_REPO_ENV_VARS = [
 		"GIT_DIR",
 		"GIT_WORK_TREE",
