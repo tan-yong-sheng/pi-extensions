@@ -19,10 +19,12 @@ turn never returning. With `PI_BASH_DEFAULT_TIMEOUT=300` the ceiling moves.
 ## Driving it with drive.ts
 
 **Not driven by a session run, deliberately.** `drive.ts` launches a live model,
-and the observed session supplied its own argument — a digested run showed
-`{"command":"sleep 4; echo \"exit=$?\"","timeout":30}`. The extension was
-correctly inert, so a session journey cannot prove the contract; it can only show
-that the model happened to provide a value.
+which chooses its own tool arguments. In one observed run the model supplied
+`"timeout": 30` itself, so the extension was correctly inert and the session
+proved nothing about it. In another, the extension did fill the default — and the
+injected value was still invisible in the recorded args, which carried only
+`command`. A session journey therefore cannot show this contract either way; at
+best it shows what the model happened to send.
 
 Drive the registered handler instead (proven: 3 `PASS`, exit 0, at both the env
 override and the built-in default):
@@ -34,12 +36,15 @@ env -u PI_BASH_DEFAULT_TIMEOUT bun .agents/skills/verify-extensions/scripts/prob
 
 ## Gotchas
 
-- A live model usually supplies `timeout` itself, which makes the extension
-  invisible in a session run. Absence of a timeout in a digest is not evidence
-  that the extension failed to load.
-- The injected value is not visible in `tool_execution_start` args either — the
-  observed start event showed only `command`, even when the handler had filled
-  `timeout`. So the digest is doubly blind here; the in-process probe is the only
-  honest tier B for this extension.
+- A live model may supply `timeout` itself, which makes the extension invisible in
+  a session run. Absence of an effect in a digest is not evidence that the
+  extension failed to load.
+- Even when the handler fills the value, it is not visible in
+  `tool_execution_start` args — an observed start event carried only `command`.
+  So the digest is doubly blind here, and the in-process probe is the only honest
+  tier B for this extension.
+- Those two observations come from specific runs recorded under
+  `.tmp/verify-runs/`. They are observations of those runs, not a claim about how
+  often a model supplies its own timeout.
 - `bash-timeout.ts` has no unit test file under `__tests__/` to pair with; the
   probe is its tier A and B at once. If you add behaviour, add the file first.

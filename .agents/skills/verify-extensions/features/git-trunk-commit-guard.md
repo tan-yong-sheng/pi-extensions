@@ -45,8 +45,9 @@ Tier A beside it: `bun test __tests__/git-trunk-commit-guard.test.ts`.
 - **Invoke this journey as a file, not inline.** The command under test is a
   literal `git commit` on trunk, and the operator's own session has the same guard
   loaded — an inline wrapper is refused by the operator guard before the probe
-  runs. `drive.ts` passes the prompt as argv, so this is only a hazard if you
-  hand-roll the `script -q -c` line.
+  runs. `drive.ts` spawns `pi` directly with the prompt as one argv element, so
+  nothing is re-parsed by a shell; this is only a hazard if you hand-roll the
+  `pi ... -p '...'` command inside a call that itself contains `git commit`.
 - The refusal is attributed by its wording. A run whose `bash` result says
   `fatal: not a git repository` proves nothing about the guard.
 - Check the side effect: the guard blocks before execution, so

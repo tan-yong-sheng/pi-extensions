@@ -25,18 +25,22 @@ There is no server to keep alive. "Launch" means one one-shot Pi process per
 journey, with only the extension under test loaded:
 
 ```sh
-script -q -c "pi --no-extensions --no-session -e <abs path to extension> --mode json -p '<prompt>'" /dev/null
+pi --no-extensions --no-session -e <abs path to extension> --mode json -p '<prompt>'
 ```
 
-- `script` is not decoration: `--mode json` needs a tty, and without the pty
-  wrapper the run does not produce a usable event stream.
+- `--mode json` needs **no** tty: `resolveAppMode` returns `"json"` whenever the
+  flag is given (`pi-coding-agent/dist/main.js:81`). An earlier draft of this
+  skill wrapped the call in `script` on the belief that it did; measured, a
+  direct spawn produced 395 valid JSON lines and 0 bytes of stderr.
 - `--no-extensions` skips discovery, so the operator's own guards cannot shadow
   or pre-empt the behaviour under test. `-e` still works alongside it.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
   is still allocated, so session-scoped state (pueue groups, notification stores)
   is fresh too.
-- Ready means: the process exits and `events.jsonl` holds `tool_execution_start`
-  events. A run that produced zero tool calls proved nothing about a guard.
+- Ready means: the process exits 0, `events.jsonl` holds `tool_execution_start`
+  events, and at least one `tool_execution_end` paired with them. A run that
+  produced zero tool calls cannot demonstrate anything about a guard, and
+  `drive.ts` fails it with exit 4 rather than reporting a pass.
 
 `scripts/drive.ts` builds exactly this command; prefer it over hand-rolling.
 
@@ -70,15 +74,25 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 | flag | meaning |
 |---|---|
 | `--ext <file>` | extension to load, repeatable; relative to the repo root or absolute |
-| `--label <name>` | evidence directory suffix |
-| `--prompt <text>` | the user turn, single-quoted for the `sh -c` layer that `script` adds |
+| `--label <name>` | evidence directory suffix, `[A-Za-z0-9._-]` only |
+| `--prompt <text>` | the user turn, passed as one argv element (no shell quoting involved) |
 | `--cwd <dir>` | session working directory (default: repo root) — use a scratch repo to test repo-state guards |
-| `--env K=V` | environment for the session, repeatable (e.g. `BG_TASKS_GROUP=verify-probe`) |
-| `--expect <substr>` | must appear in some tool result or the final assistant text |
-| `--expect-absent <substr>` | must appear nowhere — the negative half of a guard |
+| `--env K=V` | environment for the session, repeatable (e.g. `BG_TASKS_GROUP=verify-probe`); keys are recorded, values are not |
+| `--on tool-results\|all` | what `--expect` matches against (default `tool-results`) |
+| `--expect <substr>` | must appear in that scope |
+| `--expect-absent <substr>` | must appear nowhere in that scope — the negative half of a guard |
 | `--timeout-ms <n>` | kill the run after this long (default 300000) |
 
-Exit codes: 0 pass, 1 an expectation failed, 2 usage/spawn error, 3 timed out.
+Exit codes: 0 pass, 1 an expectation failed, 2 usage or spawn error, 3 timed
+out, **4 no tool call happened or the session itself failed**.
+
+`--on` exists because the two scopes answer different questions. The default,
+`tool-results`, is the honest one for a guard: it cannot be satisfied by the
+model merely repeating a refusal it was told to expect. `--on all` adds the final
+assistant text, and is only right when the claim is about what the model reported
+rather than what a tool returned. When the default scope passes but the model
+also echoed the expected text, `drive.ts` prints a `note` saying so, so a reader
+can tell the evidence from the narration.
 
 ## Evidence
 
@@ -87,14 +101,19 @@ survives cleanup):
 
 - `events.jsonl` — the raw `--mode json` stream, the primary artifact;
 - `digest.md` — tool calls with their inputs and results, plus the final text;
-- `prompt.txt`, `extensions.txt`, and `stderr.txt` when non-empty.
+- `command.txt`, `prompt.txt`, `extensions.txt`, and `stderr.txt` when non-empty.
+  `--env` keys are recorded, not their values.
+- `digest.md` ends with a `## verdict` section (`PASS` / `FAIL` / `BLOCKED`), so
+  the artifact records the judgment, not just the transcript.
 
 Proof standards for this repo:
 
 - Drive the real user path. The extension must be reached through `pi`, not by
   calling its handler from a test — that is tier A.
 - Assert on the tool **result**, not on the command string: the model routinely
-  appends `; echo "EXIT: $?"` and sometimes supplies its own arguments.
+  appends `; echo "EXIT: $?"` and sometimes supplies its own arguments. Use the
+  default `--on tool-results`; see above for why that is not the same question
+  as what the model said.
 - Verify side effects independently of the transcript. A refused `git commit`
   must be confirmed by `git rev-list --count HEAD` in the scratch repo; a started
   task by `Killed task pueue:N` or a `bg_task status` follow-up.
@@ -134,8 +153,13 @@ PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bas
 ## Gotchas
 
 - **A model-supplied argument masks the extension.** `bash-timeout.ts` fills a
-  `timeout` only when absent; an observed run produced `"timeout": 30` and the
-  guard was correctly inert. Check the digested args before calling a guard dead.
+  `timeout` only when absent. Two raw session runs are the evidence for why this
+  one needs a probe: in one the model supplied `"timeout": 30` itself (so the
+  guard was correctly inert), and in the other the injected default never appears
+  in `tool_execution_start` args either — the digest shows only `command`. Both
+  observations live in the run artifacts under `.tmp/verify-runs/`, not in the
+  skill text; treat them as observations of those runs, not as facts about every
+  run.
 - **Never name a denied path in your own command.** `protected-paths.ts` denies
   access to its own source, so a `wc -l protected-paths.ts` in this session is
   refused by the operator's guard, not by the extension under test. Probe the
@@ -147,6 +171,10 @@ PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bas
 - **`--no-session` is not stateless.** It still allocates a session id and a
   session group. Isolate with `BG_TASKS_GROUP=<probe-name>` and expect the
   observable group to be `pi-<probe-name>-s-<sid>`.
+- **The default `--cwd` is the operator's repo**, with `--no-extensions` (so the
+  operator's guards are off) and Pi's write and edit tools live. A journey prompt
+  that modifies files would modify the real tree. Pass `--cwd "$SCRATCH"` for
+  anything that touches repo state, and check `git status` afterwards.
 - **A journey is a prompt, so it can drift.** Re-prove a journey after the model
   or the prompt changes; a prompt that no longer causes the call proves nothing.
 - **Gap: `/reload` survival is not covered.** A `-p` run has no interactive
