@@ -368,22 +368,33 @@ const read = Promise.all([
 	new Response(proc.stderr as ReadableStream).text(),
 	proc.exited,
 ]);
+
+// The child's own exit is tracked separately, so a cut drain never fabricates a
+// code: whatever `pi` reported is what the artifact shows.
+let exit = 0;
+const exited = proc.exited.then((code) => {
+	exit = code;
+	return code;
+});
 const settled = await Promise.race([read, deadline]);
 clearTimeout(timer);
 
 let raw = "";
 let stderr = "";
-let exit = 0;
+let drained = false;
 if (settled === null) {
 	timedOut = true;
-	exit = 124;
 	try {
 		proc.kill(9);
 	} catch {
 		// Already gone.
 	}
+	// Give the child a bounded moment to report its real status, and keep
+	// whatever it already wrote rather than discarding the transcript.
+	await Promise.race([exited, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000).unref())]);
 } else {
-	[raw, stderr, exit] = settled;
+	[raw, stderr] = settled;
+	drained = true;
 }
 
 writeFileSync(join(evidenceDir, "events.jsonl"), raw);
@@ -393,7 +404,8 @@ const summary = digest(raw);
 const report = render(opts, raw, exit, summary);
 
 if (timedOut) {
-	writeFileSync(join(evidenceDir, "digest.md"), `${report}\n## verdict\nTIMED OUT (exit 3) after ${opts.timeoutMs} ms\n`);
+	const how = drained ? `after ${opts.timeoutMs} ms` : `after ${opts.timeoutMs} ms (output stream cut: a descendant still held it)`;
+	writeFileSync(join(evidenceDir, "digest.md"), `${report}\n## verdict\nTIMED OUT (exit 3) ${how}\n`);
 	console.log(report);
 	console.log(`evidence: ${evidenceDir}`);
 	console.error(`drive.ts: run exceeded ${opts.timeoutMs} ms and was killed`);
