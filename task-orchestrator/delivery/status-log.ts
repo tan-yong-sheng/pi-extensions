@@ -58,25 +58,46 @@ export function parseWaitIds(value: string | undefined): string[] {
 
 /** Build the `pueue wait` argument vector for the resolved target ids.
  *
- * `-g` is emitted only for the implicit whole-scope wait. pueue resolves a
- * selection as `all` > `group` > `task_ids` (pueue v4.0.4,
+ * `-g` is emitted only for a wait that covers the caller's whole group.
+ * pueue resolves a selection as `all` > `group` > `task_ids` (pueue v4.0.4,
  * `client/commands/mod.rs:selection_from_params`), so pairing `-g` with
  * explicit ids does not scope the wait to those ids — it silently discards
- * them and waits for the entire group instead. That pairing is the bug the
- * "never pairs -g with explicit ids" test in status-log.test.ts pins.
+ * them and waits for the entire group instead. `groupScoped` is therefore
+ * false for an explicit-id wait, and also false when the caller dropped a
+ * `Stashed` target from the wait scope: naming the remaining ids is the only
+ * way to keep `-g` from re-admitting the stashed task. That pairing is what
+ * the "never pairs -g with scoped ids" tests in status-log.test.ts pin.
  *
- * `explicitIds` is a plain boolean because the call site derives it once
- * (`tokens.length > 0`) and uses that same local for both `targets` and this
- * flag, so the two cannot disagree. The call site itself stays outside this
- * seam: `handleAction` has no unit-test entry point, so swapping the call
- * for the old inline expression would not fail these tests. */
+ * The call site stays outside this seam: `handleAction` has no unit-test
+ * entry point, so swapping the call for the old inline expression would not
+ * fail these tests. */
 export function buildWaitArgs(input: {
 	targets: number[];
 	groups: string[];
-	explicitIds: boolean;
+	groupScoped: boolean;
 }): string[] {
-	const groupFlag = !input.explicitIds && input.groups.length === 1 ? ["-g", input.groups[0]!] : [];
+	const groupFlag = input.groupScoped && input.groups.length === 1 ? ["-g", input.groups[0]!] : [];
 	return ["wait", "-q", ...groupFlag, ...input.targets.map(String)];
+}
+
+/** Split wait targets into the ones `pueue wait` can settle and the ones it
+ * cannot. A `Stashed` task is not done, so the daemon holds the wait for it
+ * — a `delay:` stash re-enqueues at `enqueue_at`, which is typically hours
+ * away, and a plain stash never re-enqueues at all. Either way the caller
+ * only sees its own timeout (measured: rc=124 held to the cap). The dispatch
+ * side already skips its waiter for exactly this state; this is the same
+ * guard on the wait path rather than a second opinion about it.
+ *
+ * Unrecognized states stay waitable: the split removes only what pueue will
+ * demonstrably not settle. */
+export function splitWaitTargets(
+	targets: number[],
+	stateOf: (id: number) => string,
+): { waitable: number[]; stashed: number[] } {
+	const waitable: number[] = [];
+	const stashed: number[] = [];
+	for (const id of targets) (stateOf(id) === "stashed" ? stashed : waitable).push(id);
+	return { waitable, stashed };
 }
 
 /** Render one waited task's result block: state line + tail. Terminal

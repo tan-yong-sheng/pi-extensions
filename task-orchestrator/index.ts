@@ -105,6 +105,7 @@ import {
 	parseLogLines,
 	parseWaitIds,
 	parseWaitTimeout,
+	splitWaitTargets,
 	statusTruncationNote,
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
@@ -1306,10 +1307,22 @@ async function handleAction({
 			await refreshFooter();
 			return resultText("No background tasks to wait for (empty set returns immediately).", { tasks: [] });
 		}
+		// A stashed task never settles on its own — a `delay:` stash re-enqueues
+		// at its scheduled time, a plain stash not at all — so waiting on it only
+		// burns the caller's timeout. Drop it from the wait scope and say so.
+		const stateById = new Map(scopeTasks.map((task) => [task.id, taskState(task).state]));
+		const { waitable, stashed } = splitWaitTargets(targets, (id) => stateById.get(id) ?? "unknown");
+		if (waitable.length === 0) {
+			await refreshFooter();
+			return resultText(`Nothing to wait for: ${stashed.map(displayId).join(", ")} ${stashed.length === 1 ? "is" : "are"} stashed, and a stashed task never settles on its own — enqueue it, or let its \`delay:\` elapse.`);
+		}
 		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
 		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
-		const groups = [...new Set(targets.map(groupOf))];
-		const waitArgs = buildWaitArgs({ targets, groups, explicitIds });
+		const groups = [...new Set(waitable.map(groupOf))];
+		// `-g` outranks task_ids in pueue, so it may only be emitted for a wait that
+		// still covers the whole group. Naming ids is what keeps a dropped stashed
+		// task from re-entering the wait through the group selector.
+		const waitArgs = buildWaitArgs({ targets: waitable, groups, groupScoped: !explicitIds && stashed.length === 0 });
 		const controller = new AbortController();
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort);
@@ -1339,7 +1352,7 @@ async function handleAction({
 		const cap = logLinesArg(logLines, LOG_LINES);
 		const blocks: string[] = [];
 		const settledTasks: unknown[] = [];
-		for (const id of targets) {
+		for (const id of waitable) {
 			const after = await statusSnapshot(signal, groupOf(id));
 			const task = Object.values(after.tasks || {}).find((item) => item.id === id);
 			if (!task) { blocks.push(`Task pueue:${id}: vanished before the wait completed.`); continue; }
@@ -1372,8 +1385,11 @@ async function handleAction({
 			? `Wait failed (${waitFailed}) — states below are current, not settled; retry the wait once the daemon is healthy.`
 			: timedOut
 				? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
-				: `All ${targets.length} task${targets.length === 1 ? "" : "s"} settled.`;
-		return resultText(`${head}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
+				: `All ${waitable.length} task${waitable.length === 1 ? "" : "s"} settled.`;
+		const stashedNote = stashed.length > 0
+			? `\nNot waited on: ${stashed.map(displayId).join(", ")} ${stashed.length === 1 ? "is" : "are"} stashed, so ${stashed.length === 1 ? "it" : "they"} could never have settled.`
+			: "";
+		return resultText(`${head}${stashedNote}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
 	}
 
 	// agent:// address resolver for session actions (ticket #5): resolves over
