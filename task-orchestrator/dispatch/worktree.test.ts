@@ -522,4 +522,63 @@ describe("runGit hardening (layer 2: hooks)", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	// Regression for a demonstrated bug: `git push` runs the pre-push hook with
+	// git's local-repo environment exported (`git rev-parse --local-env-vars`).
+	// GIT_DIR outranks cwd, so a fixture that shells out to `git -C <tmpdir>`
+	// silently retargets the operator's real repository. Measured on one
+	// unchecked run: that repo's core.hooksPath moved to a temp fixture dir (so
+	// hooks were bypassed repo-wide), core.bare became true, two junk worktrees
+	// were registered and two stray branches were left behind, while the suite
+	// reported 758 pass / 0 fail.
+	test.skipIf(!hasGit)("the fixture cannot retarget a repository inherited through GIT_DIR", async () => {
+		const victim = mkdtempSync(join(tmpdir(), "wt-victim-"));
+		const root = mkdtempSync(join(tmpdir(), "wt-hook-"));
+		const victimGit = (args: string[]) =>
+			execFileSync("git", ["-C", victim, ...args], {
+				stdio: "pipe",
+				// Read the victim honestly. Without this the snapshot itself would be
+				// retargeted by the environment under test.
+				env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))),
+			}).toString();
+		// `git config --get` exits 1 when the key is unset, so "unset" is a value.
+		const victimConfig = (key: string) => {
+			try {
+				return victimGit(["config", "--get", key]).trim();
+			} catch {
+				return "";
+			}
+		};
+		const snapshot = () => ({
+			hooksPath: victimConfig("core.hooksPath"),
+			bare: victimConfig("core.bare"),
+			worktrees: victimGit(["worktree", "list", "--porcelain"]),
+			branches: victimGit(["branch", "--list"]),
+		});
+		try {
+			for (const dir of [victim, root]) {
+				execFileSync("git", ["init", "-q", dir]);
+				execFileSync("git", ["-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+			}
+			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });
+			const before = snapshot();
+
+			// The pre-push environment: git names the repository it is operating on.
+			// The suite runs this way on every push from a linked worktree.
+			process.env.GIT_DIR = join(victim, ".git");
+			process.env.GIT_WORK_TREE = victim;
+			try {
+				execFileSync("git", ["-C", root, "config", "core.hooksPath", join(root, ".git", "fixture-hooks")]);
+				await createEphemeralTree(runGit, root, "victimcheck", join(root, ".pi", "worktrees", "victimcheck"));
+			} finally {
+				delete process.env.GIT_DIR;
+				delete process.env.GIT_WORK_TREE;
+			}
+
+			expect(snapshot()).toEqual(before);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(victim, { recursive: true, force: true });
+		}
+	});
 });
