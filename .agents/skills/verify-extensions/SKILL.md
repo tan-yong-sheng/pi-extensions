@@ -125,6 +125,13 @@ rather than what a tool returned. When the default scope passes but the model
 also echoed the expected text, `drive.ts` prints a `note` saying so, so a reader
 can tell the evidence from the narration.
 
+`--on all` matches raw substrings in the model's prose, so a negation counts. Asked
+to report `sleep 1` and to mention `NOT-BLOCKED-AT-ALL`, a model that writes
+"the command was **not** blocked" satisfies `--expect-absent 'NOT-BLOCKED-AT-ALL'`
+if the words happen to appear, and a sentence like "nothing was blocked" can fail
+`--expect 'blocked'` for the opposite reason. There is no negation analysis here,
+and there should not be: that is why prose is not the default scope.
+
 ## Evidence
 
 Every run writes to `.tmp/verify-runs/<UTC stamp>-<label>/` (gitignored, and it

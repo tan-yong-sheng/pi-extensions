@@ -298,7 +298,14 @@ try {
 		stderr: "pipe",
 	});
 } catch (error) {
-	fail(`could not spawn pi: ${error instanceof Error ? error.message : String(error)}`);
+	const reason = error instanceof Error ? error.message : String(error);
+	// Leave a verdict behind: an evidence directory with a transcript and no
+	// judgement is the one thing this artifact must never be.
+	writeFileSync(
+		join(evidenceDir, "digest.md"),
+		`## run\ncwd: ${opts.cwd}\npi: ${displayCommand(opts)}\n\n## verdict\nBLOCKED (spawn failed)\n\n${reason}\n`,
+	);
+	fail(`could not spawn pi: ${reason}`);
 }
 
 let timedOut = false;
