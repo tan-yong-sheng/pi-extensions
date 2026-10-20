@@ -37,6 +37,7 @@ type Options = {
 	expectAbsent: string[];
 	timeoutMs: number;
 	on: "tool-results" | "all";
+	expectSuccess: boolean;
 };
 
 const USAGE = [
@@ -55,6 +56,8 @@ const USAGE = [
 	"  --on tool-results|all    what --expect matches against (default: tool-results)",
 	"  --expect <substr>        must appear (or, with --on all, may appear in the final text)",
 	"  --expect-absent <substr> must appear nowhere in the chosen scope",
+	"  --expect-success         declare that an absence-only journey expects every tool call to succeed;",
+	"                           without it (or a positive --expect) an absence-only run fails",
 	"  --timeout-ms <n>         kill the run after this long (default 300000)",
 	"",
 	"exit: 0 pass, 1 an expectation failed, 2 usage/spawn error, 3 timed out,",
@@ -88,10 +91,15 @@ function parseArgs(argv: string[]): Parsed {
 		expectAbsent: [],
 		timeoutMs: 300000,
 		on: "tool-results",
+		expectSuccess: false,
 	};
 	for (let i = 0; i < argv.length; i += 1) {
 		const flag = argv[i];
 		if (flag === undefined) break;
+		if (flag === "--expect-success") {
+			opts.expectSuccess = true;
+			continue;
+		}
 		// A flag may legitimately take a value that starts with "-", so read the
 		// next argument positionally rather than inspecting it.
 		const value = argv[i + 1];
@@ -167,7 +175,7 @@ function asText(result: unknown): string {
 		.join("\n");
 }
 
-type Digest = { calls: ToolCall[]; finalText: string; malformed: number; sessionError: string | null };
+type Digest = { calls: ToolCall[]; finalText: string; malformed: number };
 
 /**
  * Pair starts with ends by `toolCallId`.
@@ -180,7 +188,6 @@ function digest(events: string): Digest {
 	const calls: ToolCall[] = [];
 	let finalText = "";
 	let malformed = 0;
-	let sessionError: string | null = null;
 	for (const line of events.split("\n")) {
 		const trimmed = line.trim();
 		if (trimmed === "") continue;
@@ -219,11 +226,8 @@ function digest(events: string): Digest {
 				if (text !== "") finalText = text;
 			}
 		}
-		if (type === "error") {
-			sessionError = String(event.message ?? event.error ?? "session reported an error");
-		}
 	}
-	return { calls, finalText, malformed, sessionError };
+	return { calls, finalText, malformed };
 }
 
 function truncate(value: string, limit: number): string {
@@ -303,7 +307,7 @@ const summary = digest(raw);
 const report = render(opts, raw, exit, summary);
 
 if (timedOut) {
-	writeFileSync(join(evidenceDir, "digest.md"), `${report}\n## verdict\nTIMED OUT after ${opts.timeoutMs} ms\n`);
+	writeFileSync(join(evidenceDir, "digest.md"), `${report}\n## verdict\nTIMED OUT (exit 3) after ${opts.timeoutMs} ms\n`);
 	console.log(report);
 	console.log(`evidence: ${evidenceDir}`);
 	console.error(`drive.ts: run exceeded ${opts.timeoutMs} ms and was killed`);
@@ -311,6 +315,8 @@ if (timedOut) {
 }
 
 const scope = opts.on === "all" ? summary.calls.map((call) => call.result).concat([summary.finalText]).join("\n") : summary.calls.map((call) => call.result).join("\n");
+
+const isErrorAny = summary.calls.some((call) => call.isError);
 
 const lines: string[] = [];
 let failed = false;
@@ -322,17 +328,14 @@ if (summary.calls.length === 0) {
 	blockedByEvidence = true;
 }
 if (exit !== 0) {
-	lines.push(`FAIL the pi session exited ${exit}${summary.sessionError === null ? "" : `: ${summary.sessionError}`}`);
+	lines.push(`FAIL the pi session exited ${exit}; its stderr is in stderr.txt when non-empty`);
 	failed = true;
 	blockedByEvidence = true;
 }
 if (opts.on === "tool-results" && summary.calls.length > 0) {
-	const echoed = summary.finalText
-		.split("\n")
-		.filter((line) => opts.expect.some((needle) => line.includes(needle)))
-		.slice(0, 3);
-	if (echoed.length > 0) {
-		lines.push(`note the assistant also reproduced the expected text in prose; --on tool-results ignores that (§${echoed.length} line(s))`);
+	const echoedLines = summary.finalText.split("\n").filter((line) => opts.expect.some((needle) => line.includes(needle)));
+	if (echoedLines.length > 0) {
+		lines.push(`note the assistant also reproduced the expected text in prose (${echoedLines.length} line(s)); --on tool-results ignores that`);
 	}
 }
 
@@ -347,11 +350,28 @@ for (const needle of opts.expectAbsent) {
 	failed ||= hit;
 }
 
+// A journey that only asserts an absence cannot distinguish a permissive guard
+// from one that never loaded: both leave the same tool result. Require a
+// positive signal, so `--expect-absent` alone cannot be mistaken for proof.
+const absenceOnly = opts.expect.length === 0 && opts.expectAbsent.length > 0;
+if (absenceOnly && summary.calls.length > 0 && !failed) {
+	if (opts.expectSuccess) {
+		if (isErrorAny) {
+			lines.push("FAIL --expect-success: a tool call reported an error, which a permissive journey must not produce");
+			failed = true;
+		}
+	} else if (!isErrorAny) {
+		lines.push("FAIL expected-absent-only journey: every tool call succeeded, which is also what an extension that never loaded produces — add a positive --expect, or declare --expect-success");
+		failed = true;
+	}
+}
+
+const verdict = blockedByEvidence ? "BLOCKED (no evidence)" : failed ? "FAIL" : "PASS";
+
 console.log(report);
 for (const line of lines) console.log(line);
 console.log(`scope: ${opts.on}`);
 console.log(`evidence: ${evidenceDir}`);
 
-const verdict = blockedByEvidence ? "BLOCKED (no evidence)" : failed ? "FAIL" : "PASS";
 writeFileSync(join(evidenceDir, "digest.md"), `${report}\n## verdict\n${verdict}\n\n${lines.join("\n")}\n`);
 process.exit(blockedByEvidence ? 4 : failed ? 1 : 0);

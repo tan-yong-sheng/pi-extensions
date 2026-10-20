@@ -19,11 +19,18 @@ turn never returning. With `PI_BASH_DEFAULT_TIMEOUT=300` the ceiling moves.
 ## Driving it with drive.ts
 
 **Not driven by a session run, deliberately.** `drive.ts` launches a live model,
-which chooses its own tool arguments. In one observed run the model supplied
-`"timeout": 30` itself, so the extension was correctly inert and the session
-proved nothing about it. In another, the extension did fill the default — and the
-injected value was still invisible in the recorded args, which carried only
-`command`. A session journey therefore cannot show this contract either way; at
+which chooses its own tool arguments. Two runs are the evidence:
+
+- a retained session with this extension loaded
+  (`.tmp/verify-runs/*-bash-timeout-session/`) where the model sent `echo hi`; the
+  recorded `tool_execution_start` args carried only `command`, so the injected
+  value is invisible in the digest;
+- an unretained early probe where the model sent `"timeout": 30` itself, making
+  the extension correctly inert.
+
+Neither can show the contract. The first is blind to the fill; the second proves
+only that the model may supply its own value. Hence the in-process probe. A
+session journey therefore cannot show this contract either way; at
 best it shows what the model happened to send.
 
 Drive the registered handler instead (proven: 3 `PASS`, exit 0, at both the env

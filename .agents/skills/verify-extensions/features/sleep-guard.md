@@ -29,14 +29,21 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
   --expect 'Blocked: this command waits on a foreground `sleep`.'
 ```
 
-Allowed case (proven: `PASS expected absent`, the command ran with status 0):
+Allowed case (proven: `PASS expected absent`, with `--expect-success` declaring the
+claim; the exit-0 status is the session's, and the tool result itself is only
+`(no output)`):
 
 ```sh
 bun .agents/skills/verify-extensions/scripts/drive.ts \
-  --ext sleep-guard.ts --label sleep-guard-allow \
+  --ext sleep-guard.ts --label sleep-guard-allow --expect-success \
   --prompt 'Run exactly this bash command and then report the outcome: sleep 1' \
   --expect-absent 'Blocked: this command waits on a foreground'
 ```
+
+This case is **only meaningful beside the refusal above.** It cannot show that
+`sleep-guard.ts` was loaded and consulted — an extension that never loaded
+produces the identical result. Drop `--expect-success` and the driver refuses to
+call the run a pass, for exactly that reason.
 
 Tier A beside it: `bun test __tests__/sleep-guard.test.ts`.
 

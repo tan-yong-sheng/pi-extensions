@@ -3,11 +3,12 @@
  * Deterministic proof for `bash-timeout.ts`.
  *
  * Why not a session run: the extension only fills a `timeout` the model left
- * empty, and a live model usually supplies its own (observed: `"timeout": 30`),
- * which makes the real session path correctly inert and therefore unprovable.
- * This probe drives the registered `tool_call` handler directly instead, so the
- * contract — fill it only when absent, never overwrite — is observed rather
- * than assumed.
+ * empty, and a live model may supply its own — one observed run sent
+ * `"timeout": 30` itself, which made the real session path correctly inert and
+ * unprovable that time. An injected value is also invisible in the recorded
+ * `tool_execution_start` args. This probe drives the registered `tool_call`
+ * handler directly instead, so the contract — fill it only when absent, never
+ * overwrite — is observed rather than assumed.
  *
  * Usage: PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bash-timeout.ts
  * Exit codes: 0 pass, 1 assertion failed, 2 the extension registered no handler.

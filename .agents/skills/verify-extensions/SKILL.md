@@ -31,7 +31,9 @@ pi --no-extensions --no-session -e <abs path to extension> --mode json -p '<prom
 - `--mode json` needs **no** tty: `resolveAppMode` returns `"json"` whenever the
   flag is given (`pi-coding-agent/dist/main.js:81`). An earlier draft of this
   skill wrapped the call in `script` on the belief that it did; measured, a
-  direct spawn produced 395 valid JSON lines and 0 bytes of stderr.
+  direct spawn yields a clean stream of JSON events with empty stderr. The line
+  count varies per run (it tracks how much the model says), so it is not a figure
+  to quote — the property is `0` invalid lines and `0` stderr bytes.
 - `--no-extensions` skips discovery, so the operator's own guards cannot shadow
   or pre-empt the behaviour under test. `-e` still works alongside it.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
@@ -54,6 +56,13 @@ which pueue pueued                   # task-orchestrator only
 bun run typecheck                    # the tree itself: wrong SDK shape shows up here first
 git rev-parse --short HEAD           # the tree you think you are verifying
 ```
+
+Two limits of that typecheck, both verified: `tsconfig.json` includes `**/*.ts`
+but TypeScript skips dot-directories, so `tsc --listFilesOnly` contains no
+`.agents/**` — the two scripts in this skill are outside it, and outside fallow
+and `ocr` as well. They do typecheck cleanly under `strict` when included
+explicitly, but nothing in `bun run validate` would catch a regression in them.
+Treat them as unverified by the repo's gates and lean on running them.
 
 If a run shows no tool call at all, check the digest for a load failure before
 concluding the guard is inert: a missing `lib/` import fails at load and the
@@ -81,7 +90,21 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 | `--on tool-results\|all` | what `--expect` matches against (default `tool-results`) |
 | `--expect <substr>` | must appear in that scope |
 | `--expect-absent <substr>` | must appear nowhere in that scope — the negative half of a guard |
+| `--expect-success` | for an absence-only journey: declares that every tool call should succeed, and fails if one errored |
 | `--timeout-ms <n>` | kill the run after this long (default 300000) |
+
+Permissive journeys need one more thing. An `--expect-absent`-only journey cannot
+distinguish a guard that correctly allowed the command from a guard that never
+loaded — both leave the same tool result. So `drive.ts` refuses to call such a
+run a pass unless you either add a positive `--expect` or declare
+`--expect-success`, which records that the journey's claim is exactly "nothing
+blocked this", and fails if any tool call reported an error.
+
+Even then, the honest reading is limited: `--expect-success` proves the command
+ran, not that the extension was consulted. Pair every permissive journey with a
+refusal journey on the same extension, so the loaded-and-fired half is proven
+somewhere. `features/sleep-guard.md` does this — its allow case is only
+meaningful beside its refusal case.
 
 Exit codes: 0 pass, 1 an expectation failed, 2 usage or spawn error, 3 timed
 out, **4 no tool call happened or the session itself failed**.
@@ -103,8 +126,10 @@ survives cleanup):
 - `digest.md` — tool calls with their inputs and results, plus the final text;
 - `command.txt`, `prompt.txt`, `extensions.txt`, and `stderr.txt` when non-empty.
   `--env` keys are recorded, not their values.
-- `digest.md` ends with a `## verdict` section (`PASS` / `FAIL` / `BLOCKED`), so
-  the artifact records the judgment, not just the transcript.
+- `digest.md` ends with a `## verdict` section: `PASS`, `FAIL`,
+  `BLOCKED (no evidence)`, or `TIMED OUT (exit 3)`. A run with no expectation at
+  all is a smoke run: it records the transcript, and its verdict is only as
+  meaningful as what you asked for.
 
 Proof standards for this repo:
 
