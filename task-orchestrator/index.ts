@@ -94,7 +94,7 @@ import {
 import { bgTasksTmpDir } from "./model/task-state.ts";
 import { firstLineSummary } from "./ui/overlay-layout.ts";
 import {
-	buildWaitArgs,
+	planWait,
 	composeListBody,
 	composeStatusTail,
 	composeWaitBlock,
@@ -105,7 +105,6 @@ import {
 	parseLogLines,
 	parseWaitIds,
 	parseWaitTimeout,
-	splitWaitTargets,
 	statusTruncationNote,
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
@@ -1303,26 +1302,24 @@ async function handleAction({
 		}
 		const explicitIds = tokens.length > 0;
 		const targets = explicitIds ? ids : scopeTasks.map((t) => t.id);
-		if (targets.length === 0) {
+		const stateById = new Map(scopeTasks.map((task) => [task.id, taskState(task).state]));
+		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
+		const plan = planWait({
+			targets,
+			explicitIds,
+			states: stateById,
+			groupOf,
+		});
+		if (plan.kind === "empty") {
 			await refreshFooter();
 			return resultText("No background tasks to wait for (empty set returns immediately).", { tasks: [] });
 		}
-		// A stashed task never settles on its own — a `delay:` stash re-enqueues
-		// at its scheduled time, a plain stash not at all — so waiting on it only
-		// burns the caller's timeout. Drop it from the wait scope and say so.
-		const stateById = new Map(scopeTasks.map((task) => [task.id, taskState(task).state]));
-		const { waitable, stashed } = splitWaitTargets(targets, (id) => stateById.get(id) ?? "unknown");
-		if (waitable.length === 0) {
+		if (plan.kind === "nothing-to-wait-for") {
 			await refreshFooter();
-			return resultText(`Nothing to wait for: ${stashed.map(displayId).join(", ")} ${stashed.length === 1 ? "is" : "are"} stashed, and a stashed task never settles on its own — enqueue it, or let its \`delay:\` elapse.`);
+			return resultText(`Nothing to wait for: ${plan.stashed.map(displayId).join(", ")} ${plan.stashed.length === 1 ? "is" : "are"} stashed. A stashed task settles only once it is enqueued — a \`delay:\` stash when its delay elapses, a plain one when it is enqueued — so a wait would only have run to its timeout.`);
 		}
 		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
-		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
-		const groups = [...new Set(waitable.map(groupOf))];
-		// `-g` outranks task_ids in pueue, so it may only be emitted for a wait that
-		// still covers the whole group. Naming ids is what keeps a dropped stashed
-		// task from re-entering the wait through the group selector.
-		const waitArgs = buildWaitArgs({ targets: waitable, groups, groupScoped: !explicitIds && stashed.length === 0 });
+		const waitArgs = plan.args;
 		const controller = new AbortController();
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort);
@@ -1352,7 +1349,7 @@ async function handleAction({
 		const cap = logLinesArg(logLines, LOG_LINES);
 		const blocks: string[] = [];
 		const settledTasks: unknown[] = [];
-		for (const id of waitable) {
+		for (const id of plan.ids) {
 			const after = await statusSnapshot(signal, groupOf(id));
 			const task = Object.values(after.tasks || {}).find((item) => item.id === id);
 			if (!task) { blocks.push(`Task pueue:${id}: vanished before the wait completed.`); continue; }
@@ -1385,9 +1382,9 @@ async function handleAction({
 			? `Wait failed (${waitFailed}) — states below are current, not settled; retry the wait once the daemon is healthy.`
 			: timedOut
 				? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
-				: `All ${waitable.length} task${waitable.length === 1 ? "" : "s"} settled.`;
-		const stashedNote = stashed.length > 0
-			? `\nNot waited on: ${stashed.map(displayId).join(", ")} ${stashed.length === 1 ? "is" : "are"} stashed, so ${stashed.length === 1 ? "it" : "they"} could never have settled.`
+				: `All ${plan.ids.length} task${plan.ids.length === 1 ? "" : "s"} settled.`;
+		const stashedNote = plan.stashed.length > 0
+			? `\nNot waited on: ${plan.stashed.map(displayId).join(", ")} ${plan.stashed.length === 1 ? "is" : "are"} stashed, so the wait would only have run to its timeout.`
 			: "";
 		return resultText(`${head}${stashedNote}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
 	}

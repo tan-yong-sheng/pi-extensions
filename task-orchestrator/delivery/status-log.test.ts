@@ -17,6 +17,7 @@ import {
 	parseWaitIds,
 	parseWaitTimeout,
 	splitWaitTargets,
+	planWait,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -319,5 +320,58 @@ describe("action=wait helpers (ticket #9)", () => {
 		const split = splitWaitTargets([9, 14], () => "stashed");
 		expect(split.waitable).toEqual([]);
 		expect(split.stashed).toEqual([9, 14]);
+	});
+
+	// The composition, not just the helpers: hand-rolling it at the call site is
+	// what let a stashed sibling hold the wait, and the handler has no unit-test
+	// entry point of its own.
+	test("planWait drops -g once a stashed target leaves the wait scope", () => {
+		const states = new Map<number, string>([[9, "stashed"], [10, "done"]]);
+		const plan = planWait({
+			targets: [9, 10],
+			explicitIds: false,
+			states,
+			groupOf: () => "pi-bg-tasks",
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "10"]);
+		expect(plan.stashed).toEqual([9]);
+	});
+
+	test("planWait keeps -g for a whole-group wait with nothing dropped", () => {
+		const plan = planWait({
+			targets: [10, 11],
+			explicitIds: false,
+			states: new Map<number, string>([[10, "done"], [11, "done"]]),
+			groupOf: () => "pi-bg-tasks",
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "-g", "pi-bg-tasks", "10", "11"]);
+	});
+
+	test("planWait keeps a target absent from the state map waitable", () => {
+		const plan = planWait({
+			targets: [10, 12],
+			explicitIds: true,
+			states: new Map<number, string>([[10, "stashed"]]),
+			groupOf: () => "g",
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.ids).toEqual([12]);
+	});
+
+	test("planWait reports a scope where every target is stashed", () => {
+		const stashed = new Map<number, string>([[9, "stashed"], [14, "stashed"]]);
+		const plan = planWait({ targets: [9, 14], explicitIds: true, states: stashed, groupOf: () => "g" });
+		expect(plan.kind).toBe("nothing-to-wait-for");
+		if (plan.kind !== "nothing-to-wait-for") return;
+		expect(plan.stashed).toEqual([9, 14]);
+	});
+
+	test("planWait treats an empty scope as empty", () => {
+		expect(planWait({ targets: [], explicitIds: false, states: new Map(), groupOf: () => "g" }).kind).toBe("empty");
 	});
 });
