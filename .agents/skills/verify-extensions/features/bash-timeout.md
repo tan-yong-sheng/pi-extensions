@@ -50,8 +50,9 @@ env -u PI_BASH_DEFAULT_TIMEOUT bun .agents/skills/verify-extensions/scripts/prob
   `tool_execution_start` args — an observed start event carried only `command`.
   So the digest is doubly blind here, and the in-process probe is the only honest
   tier B for this extension.
-- Those two observations come from specific runs recorded under
-  `.tmp/verify-runs/`. They are observations of those runs, not a claim about how
-  often a model supplies its own timeout.
+- Those two observations come from different places, and only the first can be
+  re-checked here: the session run is retained under `.tmp/verify-runs/`, while
+  the `"timeout": 30` probe predates the evidence directory and is **not**
+  retained — it is reported as an observation, not as reproducible evidence.
 - `bash-timeout.ts` has no unit test file under `__tests__/` to pair with; the
   probe is its tier A and B at once. If you add behaviour, add the file first.

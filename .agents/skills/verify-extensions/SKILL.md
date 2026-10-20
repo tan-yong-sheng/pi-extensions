@@ -90,15 +90,18 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 | `--on tool-results\|all` | what `--expect` matches against (default `tool-results`) |
 | `--expect <substr>` | must appear in that scope |
 | `--expect-absent <substr>` | must appear nowhere in that scope — the negative half of a guard |
-| `--expect-success` | for an absence-only journey: declares that every tool call should succeed, and fails if one errored |
+| `--expect-success` | for an absence-only journey: declares that every tool call should succeed, and fails if one errored. Required for such a journey to pass at all |
 | `--timeout-ms <n>` | kill the run after this long (default 300000) |
 
 Permissive journeys need one more thing. An `--expect-absent`-only journey cannot
 distinguish a guard that correctly allowed the command from a guard that never
-loaded — both leave the same tool result. So `drive.ts` refuses to call such a
-run a pass unless you either add a positive `--expect` or declare
-`--expect-success`, which records that the journey's claim is exactly "nothing
-blocked this", and fails if any tool call reported an error.
+loaded — both leave the same tool result. So an absence-only run **fails outright**
+unless it declares `--expect-success`. That declaration says the journey's claim
+is exactly "nothing blocked this", and it is recorded in the artifact
+(`flags.txt`, and the `driver flags:` header line) so a later reader can tell a
+declared pass from one that should never have passed. A declared run fails if any
+tool call reported an error, and an undeclared one fails regardless of whether the
+calls succeeded or errored — there is no branch that lets it through.
 
 Even then, the honest reading is limited: `--expect-success` proves the command
 ran, not that the extension was consulted. Pair every permissive journey with a
@@ -124,8 +127,9 @@ survives cleanup):
 
 - `events.jsonl` — the raw `--mode json` stream, the primary artifact;
 - `digest.md` — tool calls with their inputs and results, plus the final text;
-- `command.txt`, `prompt.txt`, `extensions.txt`, and `stderr.txt` when non-empty.
-  `--env` keys are recorded, not their values.
+- `command.txt`, `prompt.txt`, `extensions.txt`, `flags.txt`, and `stderr.txt`
+  when non-empty. `--env` keys are recorded, not their values; `flags.txt`
+  records the driver flags that decide what the verdict means.
 - `digest.md` ends with a `## verdict` section: `PASS`, `FAIL`,
   `BLOCKED (no evidence)`, or `TIMED OUT (exit 3)`. A run with no expectation at
   all is a smoke run: it records the transcript, and its verdict is only as
@@ -178,13 +182,13 @@ PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bas
 ## Gotchas
 
 - **A model-supplied argument masks the extension.** `bash-timeout.ts` fills a
-  `timeout` only when absent. Two raw session runs are the evidence for why this
-  one needs a probe: in one the model supplied `"timeout": 30` itself (so the
-  guard was correctly inert), and in the other the injected default never appears
-  in `tool_execution_start` args either — the digest shows only `command`. Both
-  observations live in the run artifacts under `.tmp/verify-runs/`, not in the
-  skill text; treat them as observations of those runs, not as facts about every
-  run.
+  `timeout` only when absent. That makes a session run a weak probe of it, twice
+  over: a model may supply the value itself, and even when the handler does fill
+  it, the injected value does not appear in `tool_execution_start` args — a
+  retained run shows only `command`. So the digest is blind either way, and
+  `probe-bash-timeout.ts` is the honest tier B. See
+  `features/bash-timeout.md`, which separates the one retained run from the
+  earlier unretained probe.
 - **Never name a denied path in your own command.** `protected-paths.ts` denies
   access to its own source, so a `wc -l protected-paths.ts` in this session is
   refused by the operator's guard, not by the extension under test. Probe the

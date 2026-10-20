@@ -157,9 +157,7 @@ function argvFor(opts: Options): string[] {
 }
 
 function displayCommand(opts: Options): string {
-	return ["pi", ...argvFor(opts)]
-		.map((part) => (part === opts.prompt || part.startsWith("/") ? `'${part}'` : part))
-		.join(" ");
+	return ["pi", ...argvFor(opts)].join(" ");
 }
 
 type ToolCall = { id: string; name: string; input: unknown; result: string; isError: boolean };
@@ -240,7 +238,12 @@ function render(opts: Options, raw: string, exit: number, summary: Digest): stri
 		`extension(s): ${opts.exts.join(", ")}`,
 		`cwd: ${opts.cwd}`,
 		`env keys: ${Object.keys(opts.env).length === 0 ? "(none)" : Object.keys(opts.env).join(", ")}`,
-		`pi: ${displayCommand(opts)}`,
+		// The driver's own flags decide what the verdict means, so they belong in
+		// the artifact: without them a reader cannot tell a declared absence-only
+		// pass from one that should never have passed.
+		`driver flags: scope=${opts.on} expectSuccess=${opts.expectSuccess} expect=${opts.expect.length} expectAbsent=${opts.expectAbsent.length} timeoutMs=${opts.timeoutMs}`,
+		`prompt: ${opts.prompt}`,
+		`pi: ${opts.exts.map((ext) => `-e ${ext}`).join(" ")} --mode json -p <prompt above>`,
 		`pi exit: ${exit}`,
 		`stdout bytes: ${raw.length}`,
 		`non-JSON lines: ${summary.malformed}`,
@@ -272,6 +275,10 @@ mkdirSync(evidenceDir, { recursive: true });
 writeFileSync(join(evidenceDir, "command.txt"), `${displayCommand(opts)}\n`);
 writeFileSync(join(evidenceDir, "extensions.txt"), `${opts.exts.join("\n")}\n`);
 writeFileSync(join(evidenceDir, "prompt.txt"), `${opts.prompt}\n`);
+writeFileSync(
+	join(evidenceDir, "flags.txt"),
+	`scope=${opts.on}\nexpectSuccess=${opts.expectSuccess}\nexpect=${JSON.stringify(opts.expect)}\nexpectAbsent=${JSON.stringify(opts.expectAbsent)}\ntimeoutMs=${opts.timeoutMs}\n`,
+);
 
 let proc: ReturnType<typeof Bun.spawn>;
 try {
@@ -351,17 +358,18 @@ for (const needle of opts.expectAbsent) {
 }
 
 // A journey that only asserts an absence cannot distinguish a permissive guard
-// from one that never loaded: both leave the same tool result. Require a
-// positive signal, so `--expect-absent` alone cannot be mistaken for proof.
+// from one that never loaded: both leave the same tool result. So an
+// absence-only journey fails unless the caller declares --expect-success, and a
+// declared one fails if any tool call reported an error. There is deliberately
+// no branch here that lets an undeclared absence-only run pass: a green run that
+// demonstrates nothing is the exact failure this skill exists to prevent.
 const absenceOnly = opts.expect.length === 0 && opts.expectAbsent.length > 0;
-if (absenceOnly && summary.calls.length > 0 && !failed) {
-	if (opts.expectSuccess) {
-		if (isErrorAny) {
-			lines.push("FAIL --expect-success: a tool call reported an error, which a permissive journey must not produce");
-			failed = true;
-		}
-	} else if (!isErrorAny) {
-		lines.push("FAIL expected-absent-only journey: every tool call succeeded, which is also what an extension that never loaded produces — add a positive --expect, or declare --expect-success");
+if (absenceOnly && !failed) {
+	if (!opts.expectSuccess) {
+		lines.push("FAIL expected-absent-only journey without --expect-success: this run cannot show the extension was loaded or consulted, since an extension that never loaded leaves the same result — add a positive --expect, or declare --expect-success");
+		failed = true;
+	} else if (isErrorAny) {
+		lines.push("FAIL --expect-success: a tool call reported an error, which a permissive journey must not produce");
 		failed = true;
 	}
 }
