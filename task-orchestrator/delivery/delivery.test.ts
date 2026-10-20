@@ -967,7 +967,7 @@ describe("process-wiring", () => {
 		}
 	});
 
-	test("the capture gate survives the file outbox and resumes in a new process", async () => {
+	test("the capture gate written by the file outbox is what a second Delivery resumes from", async () => {
 		// The behavioural test above proves a settled file appears; it cannot see
 		// whether the row inside still carries the pending-capture gate, and every
 		// reload-during-capture test uses a memory outbox. A broken file round
@@ -985,13 +985,22 @@ describe("process-wiring", () => {
 			a.shutdown(); // the reload kills this process mid-capture
 
 			const onDisk = fileSettledOutbox().load();
-			expect(onDisk.find((e) => e.numericId === 903)?.outputReady).toBe(false);
+			const persisted = onDisk.find((e) => e.numericId === 903);
+			expect(persisted?.outputReady).toBe(false);
 
 			const b = new Delivery({ ...durable, readLog: async () => "ROUND_TRIP_OUT" });
 			b.beginSession(SID);
+			// Catches a resume that marks the row ready before the read returns
+			// (an output-less notify); on its own it cannot tell "gated" from
+			// "rehydrated nothing", which the identity check below covers.
 			expect(b.flushable()).toEqual([]);
 			await new Promise((r) => setTimeout(r, 0));
-			expect(b.flushable().find((e) => e.numericId === 903)?.output).toBe("ROUND_TRIP_OUT");
+			const resumed = b.flushable().find((e) => e.numericId === 903);
+			expect(resumed?.output).toBe("ROUND_TRIP_OUT");
+			// settledAt is stamped once, by the process that enqueued the row, so a
+			// match proves b's entry came back off the disk rather than from any
+			// in-process leftover.
+			expect(resumed?.settledAt).toBe(persisted?.settledAt);
 		} finally {
 			if (previous === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = previous;
