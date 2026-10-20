@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -477,6 +477,63 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
 	})();
 
+	// Exactly what `git rev-parse --local-env-vars` reports on git 2.43 — the
+	// GIT_* variables git itself calls local to the repository, taken whole rather
+	// than filtered to the names that look dangerous. `GIT_DIR` shows why: with it
+	// set, `git -C <tmpdir>` still resolves the repository it names, so a fixture
+	// that shells out under a git hook writes to the operator's repository instead
+	// of its own.
+	const LOCAL_REPO_ENV_VARS = [
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_IMPLICIT_WORK_TREE",
+		"GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_COMMON_DIR",
+		"GIT_PREFIX",
+		"GIT_GRAFT_FILE",
+		"GIT_SHALLOW_FILE",
+		"GIT_REPLACE_REF_BASE",
+		"GIT_NO_REPLACE_OBJECTS",
+		"GIT_CONFIG",
+		"GIT_CONFIG_COUNT",
+		"GIT_CONFIG_PARAMETERS",
+	] as const;
+
+	function fixtureEnv(): NodeJS.ProcessEnv {
+		const env = { ...process.env };
+		for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+		return env;
+	}
+
+	// One git call that can only ever see its own fixture. `stdio: "pipe"` only
+	// keeps fixture output out of the test log; execFileSync throws on a non-zero
+	// exit regardless of stdio.
+	function fixtureGit(args: string[], cwd?: string): string {
+		return execFileSync("git", args, { cwd, stdio: "pipe", env: fixtureEnv() }).toString();
+	}
+
+	// createEphemeralTree runs the production runner, which spreads process.env and
+	// takes no env argument, so for that one call the variables have to be gone
+	// from the process. Restored in a `finally`, and restored exactly including
+	// "was unset" (`process.env[key] = undefined` would store the literal string).
+	async function withoutLocalRepoEnv<T>(run: () => T | Promise<T>): Promise<T> {
+		const saved = LOCAL_REPO_ENV_VARS.map((key) => [key, process.env[key]] as const);
+		for (const [key] of saved) delete process.env[key];
+		try {
+			return await run();
+		} finally {
+			for (const [key, value] of saved) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	}
+
+	const resolvedRepo = (cwd: string) => realpathSync(fixtureGit(["-C", cwd, "rev-parse", "--absolute-git-dir"]).trim());
+	const fixtureRepo = (root: string) => realpathSync(join(root, ".git"));
+
 	// Regression for a demonstrated bug: a post-checkout hook that exits 1 makes
 	// `git worktree add` return non-zero EVEN THOUGH the tree was created, and
 	// createEphemeralTree read that as failure -> rollback of a healthy tree.
@@ -484,8 +541,12 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		const root = mkdtempSync(join(tmpdir(), "wt-hook-"));
 		const marker = join(root, "hook-ran");
 		try {
-			execFileSync("git", ["init", "-q", root]);
-			execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+			fixtureGit(["init", "-q", root]);
+			fixtureGit(["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+			// Pin the target. A mis-targeted run used to reach a repository where
+			// `worktree add` can fail for reasons unrelated to the hook, which made the
+			// control below pass for the wrong reason.
+			expect(resolvedRepo(root)).toBe(fixtureRepo(root));
 			// A fixture hook dir selected by REPO-LOCAL config, so it runs
 			// regardless of the operator's global core.hooksPath or git's init
 			// template. Without this the control below depends on ambient config:
@@ -500,26 +561,86 @@ describe("runGit hardening (layer 2: hooks)", () => {
 			const quotedMarker = `'${marker.replace(/'/g, `'\\''`)}'`;
 			writeFileSync(hook, `#!/bin/sh\ntouch ${quotedMarker}\nexit 1\n`);
 			chmodSync(hook, 0o755);
-			execFileSync("git", ["-C", root, "config", "core.hooksPath", hookDir]);
+			fixtureGit(["-C", root, "config", "core.hooksPath", hookDir]);
 			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });
 
 			// CONTROL: unhardened git must fail here. Without this the test would
 			// pass even if our hardening did nothing. (command-line -c from
 			// runGit outranks this repo-local core.hooksPath, so the hardened
 			// run below still suppresses hooks.)
-			expect(() =>
-				execFileSync("git", ["worktree", "add", "-b", "control-branch", join(root, "ctl"), "HEAD"], { cwd: root, stdio: "pipe" }),
-			).toThrow();
+			expect(() => fixtureGit(["worktree", "add", "-b", "control-branch", join(root, "ctl"), "HEAD"], root)).toThrow();
 			expect(existsSync(marker)).toBe(true); // the hostile hook really did run
 			rmSync(marker, { force: true });
 
 			// The fix: our runner suppresses hooks, so this must succeed cleanly.
-			const res = await createEphemeralTree(runGit, root, "hooktest", join(root, ".pi", "worktrees", "hooktest"));
+			const res = await withoutLocalRepoEnv(() => createEphemeralTree(runGit, root, "hooktest", join(root, ".pi", "worktrees", "hooktest")));
 			expect(res.ok).toBe(true);
 			expect(existsSync(join(root, ".pi", "worktrees", "hooktest", ".git"))).toBe(true);
 			expect(existsSync(marker)).toBe(false); // hooks never ran
+			expect(resolvedRepo(root)).toBe(fixtureRepo(root)); // the hardened run stayed in the fixture
 		} finally {
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	// Regression: a push runs the suite with a repository exported in the
+	// environment, so a fixture that inherits it retargets that repository. This
+	// injects the leak and asserts a bystander repo comes out untouched.
+	test.skipIf(!hasGit)("the fixture cannot retarget a repository inherited through GIT_DIR", async () => {
+		const victim = mkdtempSync(join(tmpdir(), "wt-victim-"));
+		const root = mkdtempSync(join(tmpdir(), "wt-hook-"));
+		const victimGit = (args: string[]) => fixtureGit(["-C", victim, ...args]);
+		// `git config --get` exits 1 when the key is unset, so "unset" is a value.
+		const victimConfig = (key: string) => {
+			try {
+				return victimGit(["config", "--get", key]).trim();
+			} catch {
+				return "";
+			}
+		};
+		const snapshot = () => ({
+			hooksPath: victimConfig("core.hooksPath"),
+			bare: victimConfig("core.bare"),
+			worktrees: victimGit(["worktree", "list", "--porcelain"]),
+			branches: victimGit(["branch", "--list"]),
+		});
+		try {
+			for (const dir of [victim, root]) {
+				fixtureGit(["init", "-q", dir]);
+				fixtureGit(["-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+			}
+			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });
+			const before = snapshot();
+
+			// The pre-push environment: git names the repository it is operating on.
+			// The suite runs this way on every push from a linked worktree.
+			const inherited = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+			process.env.GIT_DIR = join(victim, ".git");
+			process.env.GIT_WORK_TREE = victim;
+			try {
+				// The hazard is live here, so the assertions below cannot pass merely
+				// because the victim is out of reach: this raw call ignores cwd and
+				// lands on the repository the environment named.
+				expect(realpathSync(execFileSync("git", ["-C", root, "rev-parse", "--absolute-git-dir"]).toString().trim())).toBe(realpathSync(join(victim, ".git")));
+
+				fixtureGit(["-C", root, "config", "core.hooksPath", join(root, ".git", "fixture-hooks")]);
+				const tree = join(root, ".pi", "worktrees", "victimcheck");
+				const res = await withoutLocalRepoEnv(() => createEphemeralTree(runGit, root, "victimcheck", tree));
+				// Without these the test would pass on a failed create: an untouched
+				// victim is indistinguishable from a run that never got as far as writing.
+				expect(res.ok).toBe(true);
+				expect(existsSync(join(tree, ".git"))).toBe(true);
+			} finally {
+				for (const [key, value] of Object.entries(inherited)) {
+					if (value === undefined) delete process.env[key];
+					else process.env[key] = value;
+				}
+			}
+
+			expect(snapshot()).toEqual(before);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(victim, { recursive: true, force: true });
 		}
 	});
 });
