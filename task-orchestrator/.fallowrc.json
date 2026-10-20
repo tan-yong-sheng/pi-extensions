@@ -1,0 +1,56 @@
+{
+	"$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+	// Entry points: the extension host loads index.ts; bun runs *.test.ts
+	// at any depth. Without this, fallow flags every test file as unused-file
+	// and undercounts exports consumed only via tests or the host runtime
+	// (subagents/subagent.ts, ui/overlay-layout.ts, model/task-state.ts
+	// same-file uses).
+	"entry": ["index.ts", "**/*.test.ts"],
+	// Same-file uses count: subagents/subagent.ts helpers (discoverAgents,
+	// runSingleAgentBackground, format/display fns, prompt + invocation
+	// builders) are consumed within subagents/subagent.ts itself; only index.ts
+	// imports the module (registerSubagent). Same for VANISH_*,
+	// fileSettledOutbox, markReadinessSeen, formatAge/Duration. Without
+	// this, fallow reports them as unused-exports by construction.
+	"ignoreExportsUsedInFile": true,
+	// pi-tui Component contract: the TUI runtime invokes these
+	// reflectively via ctx.ui.custom — never statically imported.
+	"usedClassMembers": ["handleInput", "invalidate", "dispose"],
+	"rules": {
+		"unused-files": "error",
+		"unused-exports": "warn",
+		"unused-types": "warn",
+		"circular-dependency": "error"
+	},
+	// Gate discipline (why bare `fallow` still prints Failed — by design):
+	// - `fallow dead-code` is the CI gate (exit 1 only on error-severity
+	//   findings; today exit 0 — the 1 remaining export is warn-level).
+	// - `fallow review --base main` is PR orientation (always exit 0).
+	// - Bare `fallow` (combined) sums advisory signals — dupes groups +
+	//   health complexity findings — into one Failed line. Those two are
+	//   descriptive, not gating: dupes are triaged symmetries (only act
+	//   on --trace-verified shared logic), health 129/1077 tracks
+	//   inherent state-machine/TUI complexity (MI 88.9 good). Never gate
+	//   CI on bare `fallow`; gate on `dead-code` instead.
+	// Health gate discipline: CRAP without coverage data is
+	// complexity-by-another-name (coverage_source estimated, tier none —
+	// every crap score here is cyclomatic × churn, and churn is high
+	// because C1-C3 just landed). Gating on it would fail any active
+	// refactor branch by construction. maxCrap below keeps genuinely
+	// unbounded growth visible while the branch is hot; revisit after
+	// the C1-C3 churn settles. NOTE: with no Istanbul coverage wired,
+	// fallow estimates coverage from the module graph, so the score
+	// punishes untested-by-graph complex functions even when bun covers
+	// them (suite 150/150). Wire `health.coverage` before tightening.
+	// Threshold overrides for known-inherent complexity (kept visible
+	// under higher ceilings, not hidden): single-frame TUI render +
+	// input state machine, tool dispatch, vanish grace state machine.
+	"health": {
+		"maxCrap": 9000,
+		"thresholdOverrides": [
+			{ "files": ["ui/background-task-inspector.ts"], "maxCognitive": 250, "maxCyclomatic": 100, "reason": "single-frame TUI render + input state machine over shared closure; split in C2 (renderRow/runOp/loadLogInto/resetSelection/stepTo)" },
+			{ "files": ["index.ts"], "maxCognitive": 150, "reason": "tool dispatch fan-out (6 actions) + lifecycle wiring; dispatch/notify/restart extracted in C1-C3" },
+			{ "files": ["delivery/delivery.ts"], "maxCognitive": 60, "reason": "vanish-grace + reconcile state machines; pure and fully tested" }
+		]
+	}
+}

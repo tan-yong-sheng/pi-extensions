@@ -1,0 +1,321 @@
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { Value } from "typebox/value";
+import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagents/subagent.ts";
+
+// SCOPE — read this before extending.
+//
+// Ticket #6 is docs-and-display only: the call card shows the effective
+// execution mode (inline vs background) and both tool descriptions carry
+// the dispatch guidance block. Zero production behavior ships here, so
+// these tests pin *registration artifacts* (captured description strings,
+// rendered call text) — not dispatch behavior, which #4/#5 already cover.
+//
+// The Text/component shape of renderCall output is read off the live TUI:
+// render(width) returns string[]; identity theme.fg functions keep the
+// assertions on plain text.
+
+type CapturedTool = {
+	name: string;
+	description: string;
+	promptGuidelines?: string[];
+	renderCall: (args: any, theme: any, context: any) => { render: (width: number) => string[] };
+};
+
+function captureRegistrations(register: (pi: any) => void): CapturedTool[] {
+	const tools: CapturedTool[] = [];
+	register({ registerTool: (tool: CapturedTool) => tools.push(tool) });
+	return tools;
+}
+
+const identityTheme = {
+	bold: (s: string) => s,
+	fg: (_color: string, s: string) => s,
+};
+
+describe("shared chains++ guideline (C4)", () => {
+	test("both tools' guidelines carry the CHAIN_GUIDELINE core verbatim", async () => {
+		// C4: the ordering/fan-in rule both tools teach lives once in
+		// CHAIN_GUIDELINE; each tool appends its own example tail.
+		// Pin verbatim inclusion so the shared core cannot drift.
+		const [subagent] = captureRegistrations(registerSubagent);
+		const subGuide = (subagent!.promptGuidelines ?? []).join("\n");
+		expect(subGuide).toContain(CHAIN_GUIDELINE);
+		expect(subGuide).toContain("N worker subagents");
+
+		const index = await import("./index.ts");
+		const tools: CapturedTool[] = [];
+		(index.default as (pi: any) => void)({
+			registerTool: (tool: CapturedTool) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		});
+		const bgGuide = (tools.find((t) => t.name === "bg_task")!.promptGuidelines ?? []).join("\n");
+		expect(bgGuide).toContain(CHAIN_GUIDELINE);
+		expect(bgGuide).toContain("N follow-up scouts in one block (first stage — standalone silent is refused)");
+	});
+});
+
+describe("tool guidance block (#6)", () => {
+	test("subagent description carries the full DISPATCH_GUIDANCE block", () => {
+		const [subagent] = captureRegistrations(registerSubagent);
+		expect(subagent!.name).toBe("subagent");
+		expect(subagent!.description).toContain(DISPATCH_GUIDANCE);
+	});
+
+	test("bg_task registration carries the same block (verbatim, not paraphrased)", async () => {
+		// index.ts is import-safe under plain bun (verified: default export
+		// is a function; no top-level host access). The fake pi only needs
+		// registerTool + the lifecycle hooks the default export touches.
+		const index = await import("./index.ts");
+		const tools: CapturedTool[] = [];
+		const calls: string[] = [];
+		const fakePi = {
+			registerTool: (tool: CapturedTool) => tools.push(tool),
+			registerCommand: () => {},
+			on: (event: string) => calls.push(event),
+		};
+		(index.default as (pi: any) => void)(fakePi);
+		const bgTask = tools.find((t) => t.name === "bg_task");
+		expect(bgTask).toBeDefined();
+		expect(bgTask!.description).toContain(DISPATCH_GUIDANCE);
+		// Same block in both tools: one source of truth, no drift.
+		const [subagent] = captureRegistrations(registerSubagent);
+		expect(bgTask!.description).toContain(subagent!.description.slice(subagent!.description.indexOf("Ordering:")));
+	});
+});
+
+describe("call-card mode rendering (#6)", () => {
+	test("subagent card shows [inline] for blocking agents, [background] otherwise", () => {
+		// Isolated cwd + project scope: `user` scope reads the real
+		// ~/.pi/agent/agents dir, where a local scout.md would flip
+		// these (same isolation as resolveCallMode tests in
+		// subagent.test.ts). Empty temp dir resolves builtins only.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agents-render-"));
+		try {
+			const [subagent] = captureRegistrations(registerSubagent);
+			const render = (args: any) =>
+				subagent!.renderCall({ agentScope: "project", ...args }, identityTheme, { cwd: dir }).render(120).join("\n");
+			expect(render({ agent: "scout", task: "recon the auth flow" })).toContain("[inline]");
+			expect(render({ agent: "planner", task: "plan the migration" })).toContain("[inline]");
+			expect(render({ agent: "worker", task: "implement the plan" })).toContain("[background]");
+			// Explicit per-call flag wins both ways (mirrors resolveExecutionMode).
+			expect(render({ agent: "scout", task: "t", background: true })).toContain("[background]");
+			expect(render({ agent: "worker", task: "t", background: false })).toContain("[inline]");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("bg_task card shows [background] on start, nothing extra on reads", async () => {
+		const index = await import("./index.ts");
+		const tools: CapturedTool[] = [];
+		const fakePi = {
+			registerTool: (tool: CapturedTool) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		};
+		(index.default as (pi: any) => void)(fakePi);
+		const bgTask = tools.find((t) => t.name === "bg_task")!;
+		const render = (args: any) =>
+			bgTask.renderCall(args, identityTheme, {}).render(120).join("\n");
+		expect(render({ action: "start", command: "bun test" })).toContain("[background]");
+		expect(render({ action: "status", id: "pueue:3" })).not.toContain("[background]");
+		expect(render({ action: "list" })).not.toContain("[background]");
+	});
+});
+
+describe("receipt mode marker (#3 US6)", () => {
+	test("background subagent receipt states its mode", async () => {
+		// #3 US6: the receipt states which mode ran. The inline path
+		// returns the agent output directly; the background path marks
+		// the queued receipt [background] (mirrors the call card).
+		// Pinned on source (not dispatch): execute() needs a live Pueue
+		// daemon + host ctx, so a behavioral pin belongs in a probe,
+		// not this registration-artifact suite — the marker string is
+		// the contract, and the branch is covered by the OCR-verified
+		// mutation (removing [background] fails this test).
+		const src = await Bun.file(new URL("./subagents/subagent.ts", import.meta.url)).text();
+		expect(src).toContain("Queued ${bg.taskId} [background]");
+	});
+});
+
+describe("chain-only silent rule (#7 strict)", () => {
+	test("DISPATCH_GUIDANCE states the chain-only rule (no confirmation param)", () => {
+		// Both tool descriptions carry the block verbatim (pinned above),
+		// so pinning the wording once covers both tools.
+		expect(DISPATCH_GUIDANCE).toContain("Chain-only silent");
+		expect(DISPATCH_GUIDANCE).not.toContain("fireAndForget");
+	});
+
+	test("both tool schemas reject notify: only silent|follow-up are LLM-fillable", async () => {
+		// `notify` is decode-only legacy (like `hold`): old daemon labels
+		// and retained blobs still parse + render, but new dispatches can
+		// never emit it — the schema refuses it before execute() runs.
+		expect(Value.Check(SubagentParams, { task: "t", onCompletion: "notify" })).toBe(false);
+		expect(Value.Check(SubagentParams, { task: "t", onCompletion: "silent" })).toBe(true);
+		expect(Value.Check(SubagentParams, { task: "t", onCompletion: "follow-up" })).toBe(true);
+		expect(Value.Check(SubagentParams, { task: "t" })).toBe(true);
+
+		const index = await import("./index.ts");
+		const tools: Array<{ name: string; parameters: any }> = [];
+		(index.default as (pi: any) => void)({
+			registerTool: (tool: { name: string; parameters: any }) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		});
+		const bgParams = tools.find((t) => t.name === "bg_task")!.parameters;
+		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "notify" })).toBe(false);
+		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "silent" })).toBe(true);
+		expect(Value.Check(bgParams, { action: "start", command: "echo hi", onCompletion: "follow-up" })).toBe(true);
+	});
+
+	test("neither tool schema exposes fireAndForget (chain-only, no bypass)", async () => {
+		// Strict chain-only: no confirmation param exists to bypass the
+		// plan refusal. If either schema ever regrows it, this fails.
+		const { SubagentParams } = await import("./subagents/subagent.ts");
+		expect("fireAndForget" in SubagentParams.properties).toBe(false);
+
+		const index = await import("./index.ts");
+		const tools: Array<{ name: string; parameters: any }> = [];
+		(index.default as (pi: any) => void)({
+			registerTool: (tool: { name: string; parameters: any }) => tools.push(tool),
+			registerCommand: () => {},
+			on: () => {},
+		});
+		const bgTask = tools.find((t) => t.name === "bg_task")!;
+		expect("fireAndForget" in bgTask.parameters.properties).toBe(false);
+	});
+});
+
+// #10 display-fidelity contract (umbrella, append-only, US1-15): every
+// user-supplied behavior-changing param renders on the call card when
+// supplied and is omitted when absent. Same seam as #6 (identity theme,
+// fake pi, rendered text only, no live daemon, no Pi host). US16-18
+// (chain graph / exactly-once / vanished pins) are OUT OF SCOPE.
+
+describe("display fidelity (#10 US1-15)", () => {
+		async function renderBgTask(args: any): Promise<string> {
+			const index = await import("./index.ts");
+			const tools: CapturedTool[] = [];
+			(index.default as (pi: any) => void)({
+				registerTool: (tool: CapturedTool) => tools.push(tool),
+				registerCommand: () => {},
+				on: () => {},
+			});
+			const bgTask = tools.find((t) => t.name === "bg_task")!;
+			return bgTask.renderCall(args, identityTheme, {}).render(120).join("\n");
+		}
+
+		test("US1: wait card shows the timeout when supplied", async () => {
+			expect(await renderBgTask({ action: "wait", id: "pueue:1", timeout: 60 })).toContain("timeout=60");
+		});
+
+		test("US2: wait card omits the timeout when absent", async () => {
+			expect(await renderBgTask({ action: "wait", id: "pueue:1" })).not.toContain("timeout=");
+		});
+
+		test("US3: status card shows the log depth when requested", async () => {
+			expect(await renderBgTask({ action: "status", id: "pueue:3", logLines: 50 })).toContain("logLines=50");
+			expect(await renderBgTask({ action: "status", id: "pueue:3", logLines: "all" })).toContain("logLines=all");
+			expect(await renderBgTask({ action: "status", id: "pueue:3" })).not.toContain("logLines=");
+		});
+
+		test("US4: start card shows the scheduling priority when passed", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test", priority: 80 })).toContain("priority=80");
+			// Boundary: 0 is a valid priority (schema minimum) — a future
+			// truthiness refactor (`args.priority ? ...`) would drop it.
+			expect(await renderBgTask({ action: "start", command: "bun test", priority: 0 })).toContain("priority=0");
+			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("priority=");
+		});
+
+		test("US5: start card shows the one-shot delay when passed", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test", delay: "10 seconds" })).toContain("delay=10 seconds");
+			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("delay=");
+		});
+
+		test("US6: start card shows the worktree location when passed", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test", worktree: "/tmp/wt-feature" })).toContain("worktree=/tmp/wt-feature");
+			expect(await renderBgTask({ action: "start", command: "bun test" })).not.toContain("worktree=");
+		});
+
+		test("US7/US8: [background] stays on start, stays off reads", async () => {
+			expect(await renderBgTask({ action: "start", command: "bun test" })).toContain("[background]");
+			expect(await renderBgTask({ action: "status", id: "pueue:3" })).not.toContain("[background]");
+			expect(await renderBgTask({ action: "wait", id: "pueue:1", timeout: 60 })).not.toContain("[background]");
+			expect(await renderBgTask({ action: "list" })).not.toContain("[background]");
+		});
+
+		test("US9: long card values stay on one physical line", async () => {
+				const longCommand = `${"x".repeat(200)}\nsecond line that must not tear the row`;
+				const card = await renderBgTask({ action: "start", command: longCommand });
+				expect(card.split("\n").length).toBe(1);
+				expect(card).toContain("(+");
+				const longWorktree = `/tmp/${"w".repeat(200)}\nsecond line that must not tear the row`;
+				const wtCard = await renderBgTask({ action: "start", command: "bun test", worktree: longWorktree });
+				expect(wtCard.split("\n").length).toBe(1);
+			});
+
+		test("US10/US11/US12/US13: card renders declared params only — daemon/host-shaped extras never leak", async () => {
+			// Behavioral pin for the seam contract (append-only cases here,
+			// one shared helper, no daemon/host, rendered text only): even
+			// when the args object carries daemon/host-shaped extras, only
+			// declared card params reach the visible text.
+			const card = await renderBgTask({
+				action: "status",
+				id: "pueue:3",
+				daemon: "DAEMON_MARKER_NEVER_RENDERED",
+				host: "HOST_MARKER_NEVER_RENDERED",
+				sessionId: "SESSION_MARKER_NEVER_RENDERED",
+			});
+			expect(card).toContain("id=pueue:3");
+			expect(card).not.toContain("DAEMON_MARKER_NEVER_RENDERED");
+			expect(card).not.toContain("HOST_MARKER_NEVER_RENDERED");
+			expect(card).not.toContain("SESSION_MARKER_NEVER_RENDERED");
+		});
+
+		test("US14: shared dispatch guidance stays verbatim on both tools", async () => {
+				const [subagent] = captureRegistrations(registerSubagent);
+				expect(subagent!.description).toContain(DISPATCH_GUIDANCE);
+				const index = await import("./index.ts");
+				const tools: CapturedTool[] = [];
+				(index.default as (pi: any) => void)({
+					registerTool: (tool: CapturedTool) => tools.push(tool),
+					registerCommand: () => {},
+					on: () => {},
+				});
+				const bgTask = tools.find((t) => t.name === "bg_task")!;
+				expect(bgTask!.description).toContain(DISPATCH_GUIDANCE);
+			});
+
+		test("US15: chain-only silent rule stays visible in the guidance", () => {
+			expect(DISPATCH_GUIDANCE).toContain("Chain-only silent");
+				expect(Value.Check(SubagentParams, { task: "t", onCompletion: "silent" })).toBe(true);
+			});
+	});
+
+describe("multi-wait registration (#9)", () => {
+		test("bg_task schema exposes wait with timeout and no default fill", async () => {
+			// Registration artifact only: execute() needs a live daemon
+			// (runPueue is a direct import, no injection seam), so the
+			// orchestration paths (scope/timeout/race/partial states)
+			// stay covered by live verification, same contract as the
+			// receipt-mode pin above. This pins the shape the guidance
+			// promises: wait exists, timeout is optional seconds.
+			const index = await import("./index.ts");
+			const tools: Array<{ name: string; parameters: any }> = [];
+			(index.default as (pi: any) => void)({
+				registerTool: (tool: { name: string; parameters: any }) => tools.push(tool),
+				registerCommand: () => {},
+				on: () => {},
+			});
+			const bgParams = tools.find((t) => t.name === "bg_task")!.parameters;
+			expect(Value.Check(bgParams, { action: "wait", id: "pueue:1, pueue:2" })).toBe(true);
+			expect(Value.Check(bgParams, { action: "wait" })).toBe(true);
+			expect(bgParams.properties.timeout).toBeDefined();
+			const defaulted = Value.Default(bgParams, { action: "wait" }) as Record<string, unknown>;
+			expect("timeout" in defaulted).toBe(false);
+		});
+	});

@@ -26,7 +26,7 @@ conflict, shared rules win — then update this file.
     via the `pi.extensions` manifest in the local `package.json`, not this
     file.
   - `__tests__/` — suite plus `fake-key.ts` helper. Tests are *not*
-    colocated here, unlike `bg-tasks/`.
+    colocated here, unlike `task-orchestrator/`.
 
 ## 2. Scope: pure-betterleaks content block only
 

@@ -35,7 +35,7 @@
       "merge_system_rule": true
     },
     {
-      "path": "bg-tasks/**",
+      "path": "task-orchestrator/**",
       "rule": "Pueue-backed process supervision. Every spawn must be cancellable and must clean up its whole process group on kill or restart, and stdout/stderr must be bounded — a detached or daemonized child that outlives the session is a leak, not a feature. Subagent re-invocation re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` only under a generic node/bun runtime; do not hardcode a `pi` path (`bun run` prepends a `node_modules/.bin` shim that points at the local devDependency). Keep output plain text, no ANSI escapes.",
       "merge_system_rule": true
     },

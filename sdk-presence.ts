@@ -54,7 +54,7 @@ const REQUIRED: Record<string, Record<string, unknown>> = {
 		withFileMutationQueue,
 	},
 	"@earendil-works/pi-tui": {
-		// Layout helpers used by the bg-tasks overlay.
+		// Layout helpers used by the task-orchestrator overlay.
 		matchesKey,
 		truncateToWidth,
 		visibleWidth,
@@ -100,7 +100,7 @@ export default function sdkPresence(pi: ExtensionAPI): void {
 			`Run \`bun run watch-sdk\` and review before using extensions.`;
 
 		// notify lives on ExtensionUIContext, not on ExtensionAPI — see
-		// secret-guard/src/index.ts and bg-tasks/index.ts for the same call.
+		// secret-guard/src/index.ts and task-orchestrator/index.ts for the same call.
 		if (ctx.ui.notify) ctx.ui.notify(message, "error");
 		else console.error(message);
 	});
