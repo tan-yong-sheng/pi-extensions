@@ -53,11 +53,11 @@ is missing it warns and runs without, so a broken install never wedges Pi.
 
 ```sh
 brew install pueue
-cp -r bg-tasks lib ~/.pi/agent/extensions/
+cp -r task-orchestrator lib ~/.pi/agent/extensions/
 cp bash-timeout.ts pi-perf.ts ~/.pi/agent/extensions/
 ```
 
-`bg-tasks/` runs durable background shell tasks and subagents that survive
+`task-orchestrator/` runs durable background shell tasks and subagents that survive
 `/reload` and stop on session exit; needs `pueue` **and** `pueued`. `pi-perf.ts`
 adds a footer with wall time, TTFT, and token throughput.
 
@@ -85,13 +85,13 @@ Rules (per [Pi docs](https://pi.dev)):
 - A **single `.ts`/`.js` file** directly under `extensions/` is one extension.
   Example: copy `dcg-guard.ts` to `~/.pi/agent/extensions/dcg-guard.ts`.
 - A **subdirectory with `index.ts`/`index.js`** is one extension.
-  Example: copy the whole `bg-tasks/` or `secret-guard/` folder.
+  Example: copy the whole `task-orchestrator/` or `secret-guard/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
 > **Most extensions need `lib/` too.** Eight of the ten copyable extensions
 > import a helper from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
 > `git-branch-move-guard.ts`,
-> `protected-paths.ts`, `bg-tasks/`, `secret-guard/`, `web-browser/`. Copy the
+> `protected-paths.ts`, `task-orchestrator/`, `secret-guard/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
 > nothing.
@@ -127,7 +127,7 @@ binary either degrades or blocks.
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |
 | `rtk.ts` | Rewrites `bash` commands to `rtk` equivalents for token savings | commands rewritten in the transcript | `rtk >= 0.23.0` | logs to stderr, disables itself |
-| `bg-tasks/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload` | `pueue` + `pueued` | startup warning, extension inert |
+| `task-orchestrator/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload` | `pueue` + `pueued` | startup warning, extension inert |
 | `secret-guard/` | Scans prompts and tool results for secrets with `betterleaks` | a warning per finding; under TUI the content is withheld | `betterleaks` | warns, but **fails closed under TUI/RPC** |
 | `web-browser/` | Browser automation (`open`, `snapshot`, `click`, `fill`, …), agent-browser or Orca backend | tools reachable through the `web_browser` loader | `agent-browser` + Chrome, or Orca IDE | startup warning, tools unavailable |
 | `sdk-presence.ts` | Startup check that the Pi SDK symbols used here exist at runtime | a warning listing any missing symbol | nothing | — |
@@ -161,7 +161,7 @@ Not extensions at all:
 Install only what your chosen extensions need. Full map: `DEPENDENCIES.md`.
 
 ```sh
-brew install pueue                                    # bg-tasks/
+brew install pueue                                    # task-orchestrator/
 brew install dicklesworthstone/tap/dcg                # dcg-guard.ts
 brew install betterleaks                              # secret-guard/
 npm i -g agent-browser && agent-browser install       # web-browser/ (agent-browser backend)
@@ -185,7 +185,7 @@ Binaries resolve lazily: an env-var override wins, then known bin dirs and
 Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_SLEEP_GUARD_MIN_S` (seconds, 0 disables the foreground-sleep block, default 2),
 `WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
-(see header of `bg-tasks/index.ts`), `PI_SECRET_GUARD_STRICT=1` (withhold
+(see header of `task-orchestrator/index.ts`), `PI_SECRET_GUARD_STRICT=1` (withhold
 unscannable content in headless mode too). Backend/selection details:
 `web-browser/README.md`.
 
@@ -201,7 +201,7 @@ Five minutes, in order:
 3. Trigger the cheapest thing you copied: make a throwaway `git commit` in a
    scratch repo on `main` (for `git-trunk-commit-guard.ts`), or ask the agent to run a
    long `sleep` (for `bash-timeout.ts`).
-4. Look at the footer. `pi-perf.ts` and `bg-tasks/` both report there.
+4. Look at the footer. `pi-perf.ts` and `task-orchestrator/` both report there.
 5. For `web-browser/`, ask the agent for a browser tool by capability rather
    than by name — it should come back through the `web_browser` loader.
 
@@ -232,7 +232,7 @@ For code and extension conventions, see
 - `README.md` (this file) — install and use.
 - `AGENTS.md` — contributor/plugin-development guide.
 - `DEPENDENCIES.md` — which file needs which binary, and how binaries resolve.
-- `web-browser/README.md`, `bg-tasks/plan.md`, `secret-guard/plan.md` —
+- `web-browser/README.md`, `task-orchestrator/plan.md`, `secret-guard/plan.md` —
   per-extension depth.
 - `plan.md` — history of repo-level decisions (e.g. why this stays personal,
   not a package).
