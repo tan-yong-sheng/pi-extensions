@@ -39,9 +39,95 @@ edit.
 ### PROPOSED NEXT — background management
 
 _(empty)_ — nothing is approved for build right now. Every remaining candidate
-is gated, not queued: see *RESEARCHED, NOT BUILT* and *DEFERRED* below. The
-next-up candidate is the conditional file trace; its gate (one `tail` probe
-proving reload-loss) is the only thing between it and a build.
+is gated, not queued: see *RESEARCHED, NOT BUILT* and *DEFERRED* below.
+
+### Reload-loss output drop — FIXED 2026-10-19 (layer `fix/reload-loss`)
+
+The settled outbox persists the pending-capture gate (`outputReady:false`)
+instead of dropping it, and `Delivery.resumePendingCaptures()` — called from
+`bindHostAdapters` and `beginSession`, both of which run before any flush can
+observe the queue — re-reads the daemon log in the new process. Each read
+carries a token: if its row was dropped (restart, purge, confirm) the outcome is
+discarded instead of stamping the next run. The gate is bounded by
+`CAPTURE_GRACE_MS` (30s) counted from the read's own start, or from the row's
+age when no read is running, and is released output-less when no reader is
+bound, the read fails, or the bound elapses — an output-less notify always
+beats a stuck queue. Expiry is passive (the next `flushable()` opens it; the
+module owns no timers), so a hung reader's notify waits for the next flush
+attempt.
+
+Evidence: `delivery/delivery.test.ts` — ten durable-outbox cases fail against
+the 40fb3a4 source once the new `CAPTURE_GRACE_MS` export is stubbed in (the
+base does not export it; the unmodified head test file does not load there).
+Against the layer's first commit (7b14fda) three cases fail: the two M1/M2
+gate cases (restart-inside-capture, a 300s-old rehydrated row) and the
+`dropSession`-release case, since 7b14fda deduped reads without ever releasing
+the key. That case therefore passes on the 40fb3a4 source, which had no dedupe
+to leak, and fails on 7b14fda — it pins the key release the dedupe needs, not
+the dedupe itself (with the guard gone a duplicate enqueue only costs one extra
+bounded read; that dedupe is pinned by its own case). The purge non-resurrection
+guard fails on the base but passes on 7b14fda. `.tmp/reload-loss-probe.ts` is gitignored, so it is not
+reviewable from the tree: it recorded 6/6 (loss) before the fix and 4/6 after,
+with the persisted-flag assertion and the loss assertion flipping. A reload after the bound has
+elapsed still delivers output-less; the fix does not extend that window. One
+trade is accepted: a restart inside the capture window discards the old read's
+result (pueue `restart` overwrites the log, so that text is not reliably the
+new run's), and if the new run's own read fails the notify goes out
+output-less. Rolling back to the base branch does not strand such a row: base
+honours the gate in memory but its `persistOutbox` drops the flag, so the next
+outbox write erases it and the following reload sends that row output-less.
+Delete `settled-<hash>.json` for the group to avoid that silent downgrade.
+That gap leaves the conditional file trace with little value beyond
+diagnostics — see *Deferred: conditional file trace (background-management only)*.
+
+#### Wiring defect found by live testing 2026-10-20 (same layer)
+
+The layer's first six commits fixed a store the process never used. `index.ts`
+built the singleton as `new Delivery({ store: filePendingStore() })`, and the
+constructor's test default ("an explicitly-provided store without an outbox
+gets a memory outbox") then gave production a **memory** settled outbox and
+memory tombstones. So `persistOutbox()` wrote nowhere durable, `resumePendingCaptures()`
+never saw a row, and every durable-outbox unit test passed against an outbox the
+production call site does not construct.
+
+Live evidence, branch entry in a pane with `BG_TASKS_PUEUE_BIN` pointed at a
+pueue shim that sleeps 6s on `log`: during a capture window `/tmp/pi-bg-tasks/`
+held **no** `settled-*.json`, and after `kill -9` mid-capture plus a same-session
+restart (`pi -c`) the shim's trace showed **zero** `log --json` calls — nothing
+was left to resume. The row had been announced only in memory.
+
+Fix: `processDelivery()` (`delivery.ts`) constructs the singleton with all three
+file stores, and `index.ts` calls it. That protects the callers that use it; the
+constructor's memory default is still reachable by anything passing `store`
+alone, which is why the wiring is pinned as well: a behavioural test (the
+process singleton writes `settled-<hash>.json` under `$TMPDIR`), a file-outbox
+round trip (the capture gate on disk, then a second `Delivery` on the same files
+resumes the read and delivers that row with its captured output), a file-store
+tombstone lifecycle test (write to disk, construct a second `Delivery` on the
+same file, observe the rehydrated marker), and a structural test (index.ts,
+with block and full-line comments stripped, must not contain `new Delivery(`
+and must match an anchored `const delivery = processDelivery();` on its own
+line; delegating to a reverted call site fails it, and a commented-out call —
+full-line or trailing — cannot satisfy the anchored match).
+
+One consequence to keep in mind: the vanish tombstones were also memory-only in
+production before this fix, so persisting them newly extends the false-vanish
+suppression window from "until the process exits" to `TOMBSTONE_MAX_AGE_MS`
+(7 days). A same-generation retry of a run that was wrongly vanish-noted stays
+suppressed for that long. A new dispatch is unaffected — `noteDispatch` mints a
+`runSeq` above the tombstone — so the blast radius is same-generation retries
+only. The window is per task id: with no later dispatch it starts at the vanish,
+and each later persist for that id refreshes `at` while keeping the vanished
+generation's `vanishedSeq`, so a new dispatch lifts the *new* run's suppression
+but leaves the old generation's tombstone alive for another 7 days. Expired and
+malformed rows are dropped at rehydrate.
+
+Re-measured live after the fix, same shim: the settled row is on disk while the
+read is in flight, the post-restart process issues a second `log --json --lines
+15 <id>`, and the row drains from `settled-<hash>.json` — the resume path now
+reaches the payload it was written for. Print mode (`pi -p`) exits before the
+follow-up turn prints the notification body, so the rendered body was verified
+interactively (A5), not in the scripted run.
 
 ### SHIPPED — background management batch (2026-09-26/27, the `Next` track)
 
@@ -65,9 +151,9 @@ detail in *Next (background-management only)* below). Index-level facts:
   same window.
 - Delivery-sender + host gateway (`delivery/delivery-sender.ts`) shipped
   2026-09-27: receipts are in-memory trace, file-backed truth only, no new
-  timers. Known gap unchanged — reload during the `readLog` capture keeps the
-  notification and loses the output. That gap is what the conditional file
-  trace above targets.
+  timers. The gap it recorded — reload during the `readLog` capture keeps the
+  notification and loses the output — closed 2026-10-19 (durable
+  `outputReady:false` + resume re-read, `delivery.ts`).
 
 ### Session-scoped settled flush — SHIPPED 2026-10-05 (`5e3e1ef`)
 
@@ -83,7 +169,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Item | Gate that unblocks it |
 |---|---|
-| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | One concrete `tail` probe proving reload-loss → file recovers. See *Deferred: conditional file trace* |
+| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | Its original gate (one probe proving reload-loss → file recovers) is **spent**: reload-loss is proven and pinned by the committed `delivery.test.ts` reload/restart cases (the local `.tmp` probe is gitignored), and fixed 2026-10-19 by a log re-read, not a file. The trace now has to justify itself as a *diagnostic* event log (`state→state` + 4k text for `console.error`-lost-on-reload cases), so the re-entry gate is a concrete diagnosis someone cannot get today. See *Deferred: conditional file trace (background-management only)* |
 
 ### DEFERRED — with the re-entry gate (not backlog)
 
@@ -107,7 +193,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 | Cron / recurring scheduling | Inherently stateful; breaks the stateless single-file invariant. *Explicitly not next*, *Tier 3* |
 | DAG engine, daemon-side output piping, dynamic mid-run enqueue, array-command chains, timeout params, `onFailure`/`onManualStop` | Explicit scope decisions. *Explicitly not next* |
 | Generic `BackgroundManager` abstraction over pueue | No second backend exists; extract `TaskBackend` when one does. *Explicitly not next* |
-| `BG_TASKS_LOG` literal form | Superseded by the amended trace design above. *Deferred: conditional file trace* |
+| `BG_TASKS_LOG` literal form | Superseded by the amended trace design above. *Deferred: conditional file trace (background-management only)* |
 | Exposing `pueue group` management | Each session already gets its own group. *Tier 3* |
 | `pueue reset` / `shutdown` | Destructive per Boundaries. *Research backlog* |
 
@@ -115,6 +201,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Decision | Record |
 |---|---|
+| Reload-loss recovery is a daemon re-read, not a file trace | **2026-10-19.** The lost output was never written anywhere (the process died while `pueue log` was in flight), so a trace file cannot hold it. Persisting the `outputReady:false` gate and re-reading the log in the new process recovers the real text; the file trace's "recovery" only ever covered the microtask between the read resolving and `persistOutbox`. Gate release stays bounded: no reader bound, a failed read, or a capture pending past the 30s grace ⇒ deliver output-less, never strand the notify. |
 | Runtime identifiers are a frozen compatibility contract | **2026-10-19.** `BG_TASKS_*`, `bg_task`, the `bg-tasks` pueue group base, `<tmp>/pi-bg-tasks/`, `bg-tasks-notification` and the footer key `bg-tasks` do not change with the folder or module layout. They are persisted live in pueue groups, `/tmp` blobs, session files, prompts and skills, so a rename needs a concrete external reason **plus** aliases → dual-read window → startup migration → deprecation. Module and file names are free to change — that is what the 2026-10-19 layout move did. A full ADR is warranted only when someone proposes a rename and needs the migration design. |
 
 ### OPEN QUESTIONS — no build proposed
@@ -607,6 +694,19 @@ payload matters, say so rather than trusting the status view.
 - **Sandbox:** reuse `bgTasksTmpDir()` → no new `nono --allow`; fresh `/tmp/whatever` would need `nono run --allow`.
 - Why needed: `console.error` lost on `reload` before flush (vanish 97/98, 170→171 retention, `wait rc=124` for `--delay`). Why gated: preserves stateless/single-file invariant, no factory timer/watcher per `docs/extensions.md`.
 - Gate to ship: one concrete `tail` probe proving reload-loss → file recovers; ~40 LoC sketch above.
+- **2026-10-19 update — the gate is spent and the premise narrowed.** The
+  probe exists (`.tmp/reload-loss-probe.ts`, 6/6, gitignored local evidence) and
+  proved reload-loss, but
+  the "file recovers" half was simulated *inside the probe's own `readLog`*:
+  the probe wrote the payload to a file before hanging, which no production
+  code path does. The real window is a process death while `pueue log` is in
+  flight — nothing has been captured yet, so a trace file cannot hold it. The
+  drop is now fixed by persisting the capture gate and re-reading the log
+  after reload (`delivery.ts` `persistOutbox` + `resumePendingCaptures`). What
+  remains for this item is the diagnostic event log (`ISO session:short
+  pueue:id state→state` + `boundedText(4k)`) that survives reload for cases
+  where `console.error` is gone — useful, but no longer a delivery fix, and
+  not approved for build.
 
 ## Explicitly not next
 
@@ -787,7 +887,7 @@ TTL boundary (±1 min around the cutoff), preserve-set with both group names, re
 | 3 — SHIPPED 2026-09-26 | chain-sequence row prefix | `overlay-layout.ts:chainDepths`/`chainSiblingLast`/`chainRowPrefix`/`fitChainRow` + inspector wiring: depth from `chainAfter` walk (cycle-safe, cap 3), sibling `├─`/`└─`, first-dep status glyph (`✓`/`✗`/`●`/`◷`/`■`/`?`), fan-in `+N`, prefix never clips (command truncates first), non-chain rows unchanged. Replaces flat `· after #id` suffix. Tests: depth/fan-in/cycle. | ~150 LoC |
 | 4 — SHIPPED 2026-09-26 | `Chains` overlay section + downstream nav + WASD | `overlay-layout.ts:chainGroups`/`downstreamIds` + inspector `chainPartition`/`orderedTasks`/`stepChain`: members MOVE out (chainId/chainAfter/ancestor-root), topo depth-then-id, `chain <8hex> · N links` subheader when >1, splice-first render, `tab` cycles 3. Details `Needed by #ids` under `Waits on`. Expanded `a`/`d` chain-walk (`→` next downstream, `←` first upstream, fallback visual). `w`/`a`/`s`/`d` mirror arrows; stop `s`→`k` clean cut (confirm `k`/`y`/`x`/`esc`). Hints updated (`wasd/…`, `k stop`, `a/d walk chain`). Tests: cross-type grouping + downstream scan. `104 pass`. LIVE 2026-09-26: mixed `bash 18 → subagent 19 → bash 20 → subagent tail 21` all Success (prompt-prefix carried context); 9-task cleanup via single `clean --successful-only`. Follow-up: list hint now advertises `R bulk` on chain rows (`3920411`). | ~260 LoC |
 | 5 — SHIPPED 2026-09-26 | green re-run bulk + `b` key (no Shift) | SHIPPED (`ba953bc`, 106 pass): extend bulk to success chains + drop `R` as bulk: red root offer stays (`Restart #22 + failed downstream?`); green root gains `Re-run #18 + downstream (N links, logs overwritten)?`. `restartClosure` mode `failed` vs `all` (topo, skips, 1× createdAt unchanged); tool `bulk:true` stays failed-only, overlay `b` picks mode by offer. Keys: `r`/`R` arm same modal, modal `r`/`R`/`y` = single, `b`/`B` = bulk (`b` mnemonic bulk/below, single-key like `k/y vs x` stop modal; `R`-twice stops doing bulk but key never dead). Copy: `r/y = single · b = + downstream`. ~25 LoC: `wantBulkKey = b/B`, offer scan `hasFailedDownstream` + `hasSuccessDownstream`, modal copy. | ~25 LoC |
-| 7 — SHIPPED 2026-09-27 | delivery-sender + host gateway (reload-survival is a requirement) | SHIPPED (`93092ce` + `7804b0c` through-path + `f2b57ea` sendNotify split, 115 pass): `delivery-sender.ts` `ReceiptLedger` (ring last 50, trace-only) + `HostGateway` (Pi adapter + test fake, no backend port) + `restartClosure` calls `supersede(session, id, "restarted")` before `resetForRestart` + flush marks queued→sent→confirmed/dropped + `bg_task list` `receipts:` line + bind/clear on session start/shutdown. Through-path: `deliverImmediate` + `sendVanishNote` share the receipt trace; `sendSupersededNote` emits one coalesced `superseded` note on restart-with-queued-note; settled flush goes through the bound gateway (`sendFollowUpBody` seam, direct-`extensionPi` fallback pre-session). §2b implemented: `HostGateway.sendNotify` (no turn) + single `wakeFor(kind)` — `followUp` turns, `immediate`/`vanish`/manual-stop do not; 4 call sites deleted inline `triggerTurn` logic. **Reload rules (requirement):** file-backed truth only (`pending-<hash>.json` + `settled-<hash>.json`); receipts in-memory trace; gateway stateless; no new timers. Known gap unchanged: reload-during-`readLog`-capture keeps notify, loses output (M3/M4). Report: `.lavish/delivery-trace-20260927.html` §§1–5 + decision form. | ~210 LoC |
+| 7 — SHIPPED 2026-09-27 | delivery-sender + host gateway (reload-survival is a requirement) | SHIPPED (`93092ce` + `7804b0c` through-path + `f2b57ea` sendNotify split, 115 pass): `delivery-sender.ts` `ReceiptLedger` (ring last 50, trace-only) + `HostGateway` (Pi adapter + test fake, no backend port) + `restartClosure` calls `supersede(session, id, "restarted")` before `resetForRestart` + flush marks queued→sent→confirmed/dropped + `bg_task list` `receipts:` line + bind/clear on session start/shutdown. Through-path: `deliverImmediate` + `sendVanishNote` share the receipt trace; `sendSupersededNote` emits one coalesced `superseded` note on restart-with-queued-note; settled flush goes through the bound gateway (`sendFollowUpBody` seam, direct-`extensionPi` fallback pre-session). §2b implemented: `HostGateway.sendNotify` (no turn) + single `wakeFor(kind)` — `followUp` turns, `immediate`/`vanish`/manual-stop do not; 4 call sites deleted inline `triggerTurn` logic. **Reload rules (requirement):** file-backed truth only (`pending-<hash>.json` + `settled-<hash>.json`); receipts in-memory trace; gateway stateless; no new timers. Known gap unchanged: reload-during-`readLog`-capture keeps notify, loses output (M3/M4) — closed 2026-10-19, see *Reload-loss output drop*. Report: `.lavish/delivery-trace-20260927.html` §§1–5 + decision form. | ~210 LoC |
 | 6 — SHIPPED 2026-09-27 | pre-start log short-circuit + honest pending copy | SHIPPED (`470153e`, 108 pass): skip `pueue log` for queued/stashed/paused Details (`preStartReason` in `loadLogForSelected` + `refresh` + `toggleDetails`, `pendingReason` copy); render `(pending — not started yet)` with reason (waiting for slot / delay-enqueue / paused) instead of ambiguous `No output yet`. `done` empty keeps `No output yet`; `running` empty keeps poll. Inspector-only, no daemon/Delivery change. | ~40 LoC |
 | park — gate on `stashed` (Running cannot be retro-stashed) | `edit` #18 `pueue edit` / `switch` #19 `pueue switch` | High→Low / Med→Low at `PARALLEL=16` — `edit: Only stashed or queued` + `$EDITOR` temp-file only, no `--command` (`edit --help`, live `You can only edit a queued/stashed task` for `Running`/`Paused`); `switch: Only works on queued and stashed` (`switch --help`); `pueue stash <Running>` → `The command failed for tasks: 18` (live `edit-probe`). `Queued` only when `running>=16` or `chain:after:`/`delay` gate (window ~`POLL_MS 3s`); no `bg_task --stashed` today (`add --stashed` not exposed). `remove+add` preserves `chainId`/`chain:after` stateless already, `Running` fix is `kill`/`restart -i`. **Gate: ship `add --stashed`/`enqueue` first** or prove `Queued` backlog >2 at 16. | ~10 LoC each |
 | park | `env` #20, `send` stall-probe #15 | `env` pairs with `varlock` but `command` already carries env at `add`; `send` needs `prove \n noop` research (non-interactive `bash` noop, `log` before/after delta). | — |

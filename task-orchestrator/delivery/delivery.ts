@@ -129,6 +129,19 @@ function pendingFilePath(): string {
 	);
 }
 
+/** The process singleton's stores: every durable side of delivery on disk.
+ * One constructor so the production call site names all three together.
+ * This protects callers that use it; the constructor's memory default is
+ * still reachable by any code that passes `store` alone, which is why the
+ * wiring is pinned by a test as well. */
+export function processDelivery(): Delivery {
+	return new Delivery({
+		store: filePendingStore(),
+		outbox: fileSettledOutbox(),
+		tombstones: fileVanishTombstones(),
+	});
+}
+
 export function filePendingStore(path: string = pendingFilePath()): PendingStore {
 	return {
 		load(): PendingEntry[] {
@@ -171,6 +184,13 @@ export function memoryPendingStore(seed: PendingEntry[] = []): PendingStore {
 // Same file-backed pattern as the pending store; old entries are inert
 // (a later dispatch bumps runSeq past them).
 export const TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Upper bound on a pending output capture. With a read in flight the bound
+ * runs from that read's start; with no read running it runs from the row's
+ * `settledAt`. Expiry is passive — `flushable()` opens on its next call, not on
+ * a timer (this module owns no timers) — and the prod reader is already bounded
+ * by the pueue CLI's 15s timeout. */
+export const CAPTURE_GRACE_MS = 30_000;
 // One file, two row kinds: the generation ledger (every minted runSeq)
 // and vanish markers. They MUST stay distinct fields: rehydrate restores
 // runGenerations from every row but vanishTombstones only from rows
@@ -400,6 +420,13 @@ export class Delivery {
 	// U5-removed: hold-claim registry deleted with the park. claimedAt blobs
 	// from before the change degrade to inert extra keys (never read).
 	private readonly settled = new Map<string, SettledEntry>();
+	// In-flight captures (enqueue + resumed after reload), keyed like the
+	// settled row. The token lets a read whose row was replaced (restart,
+	// purge, confirm) be discarded instead of stamping the next run;
+	// `startedAt` bounds the flush gate from the read's own start rather than
+	// the row's age, so a long process downtime cannot defeat the recovery.
+	private readonly captures = new Map<string, { token: number; startedAt: number }>();
+	private captureSeq = 0;
 	// Session-scoped flush (2026-10-05 leak fix): the settled queue + outbox
 	// file are shared across sessions (keyed by GROUP, not session). Only
 	// the current session's rows may flush. Undefined = pre-session_start
@@ -409,9 +436,13 @@ export class Delivery {
 
 	constructor(options: DeliveryOptions = {}) {
 		this.store = options.store ?? filePendingStore();
-		// Test default: an explicitly-provided store without an outbox gets
-		// a memory outbox (prod passes neither and gets both files). Stops
-		// future tests leaking queued placeholders via the shared tmpfile.
+		// Test default: an explicitly-provided store without an outbox or
+		// tombstones gets the in-memory versions (with no store at all, the file
+		// stores are used). Stops tests leaking queued placeholders via the
+		// shared tmpfile. Production must not rely on this branch (2026-10-20:
+		// the process singleton passed only `store`, so the settled outbox was a
+		// memory object and the durable capture gate never reached disk) — use
+		// processDelivery().
 		this.outbox = options.outbox ?? (options.store ? memorySettledOutbox() : fileSettledOutbox());
 		this.tombstoneStore = options.tombstones ?? (options.store ? memoryVanishTombstones() : fileVanishTombstones());
 		// Rehydrate tombstones + generations first: vanish→reload→Success
@@ -479,6 +510,10 @@ export class Delivery {
 		this.waitFor = waitFor;
 		this.readLog = readLog;
 		this.onFollowUpReady = onFollowUpReady;
+		// Rehydrated rows whose capture was in flight when the previous process
+		// died re-read the daemon log here, before any flush can observe them
+		// (deliveryHost() binds adapters before it reads flushable()).
+		this.resumePendingCaptures();
 	}
 
 	// -- lifecycle -------------------------------------------------------
@@ -487,6 +522,7 @@ export class Delivery {
 		this.closed = true;
 		this.observed.clear();
 		this.notified.clear();
+		this.captures.clear();
 	}
 
 	beginSession(sessionId?: string): void {
@@ -502,11 +538,14 @@ export class Delivery {
 			for (const [key, entry] of this.settled) {
 				if (entry.sessionId !== sessionId) {
 					this.settled.delete(key);
+					this.captures.delete(key);
 					purged = true;
 				}
 			}
 			if (purged) this.persistOutbox();
 		}
+		// Same recovery on the reload path that reuses this session id.
+		this.resumePendingCaptures();
 	}
 
 	// -- dispatch ----------------------------------------------------------
@@ -932,46 +971,11 @@ export class Delivery {
 	enqueueFollowUp(task: PueueTask, sessionId: string, live: PueueTask[] = []): void {
 		if (this.closed) return;
 		const key = finishedKey(sessionId, task.id);
-		const readLog = this.readLog;
-		// Gate every entry on capture (shell + subagent alike): the
-		// follow-up body shapes <recent-output> / <subagent-result> from
-		// entry.output, so flushing before readLog resolves would send a
-		// permanently output-less notify (confirmed, never re-sent).
-		const waitsForOutput = !!readLog;
-		if (readLog) {
-			void Promise.resolve()
-				.then(() => readLog(task.id))
-				.then(
-					(output) => {
-						if (this.closed) return;
-						const result = taskState(task).result;
-						const existing = this.settled.get(key);
-						this.settled.set(key, {
-							task: existing?.task ?? task,
-							sessionId,
-							numericId: task.id,
-							output: output ?? existing?.output,
-							result: result ?? existing?.result,
-							live: existing?.live ?? live,
-							outputReady: true,
-						});
-						this.stampBlob(task.id, output, result);
-						this.persistOutbox();
-						this.onFollowUpReady?.();
-					},
-					() => {
-						if (this.closed) return;
-						const existing = this.settled.get(key);
-						if (existing) existing.outputReady = true;
-						this.persistOutbox();
-						this.debug(`child output read failed pueue:${task.id} — delivering completion without result`);
-						this.onFollowUpReady?.();
-					},
-				);
-		}
 		// Placeholder so a racing flush still delivers (without output)
-		// rather than dropping the notify. Persisted: a reload between
-		// enqueue and flush must not lose the queued notify.
+		// rather than dropping the notify. Persisted, pending flag included:
+		// a reload between enqueue and flush must neither lose the queued
+		// notify nor let it flush output-less — the resumed capture below
+		// re-reads the log in the new process.
 		if (!this.settled.has(key)) {
 			this.settled.set(key, {
 				task,
@@ -979,23 +983,108 @@ export class Delivery {
 				numericId: task.id,
 				live,
 				settledAt: Date.now(),
-				...(waitsForOutput ? { outputReady: false } : {}),
+				...(this.readLog ? { outputReady: false } : {}),
 			});
 		}
 		this.persistOutbox();
+		// Gate every entry on capture (shell + subagent alike): the follow-up
+		// body shapes <recent-output> / <subagent-result> from entry.output,
+		// so flushing before readLog resolves would send a permanently
+		// output-less notify (confirmed, never re-sent).
+		this.captureOutput(key, task, sessionId, live);
+	}
+
+	/** Read the daemon log tail into the settled row, then open the flush
+	 * gate. Shared by enqueueFollowUp and resumePendingCaptures: a reload
+	 * between enqueue and capture resolution used to strand the notify with
+	 * no output (persistOutbox dropped `outputReady:false`, so the reloaded
+	 * row looked ready). The gate is durable now and the resumed capture
+	 * re-reads the log pueue keeps until task removal. */
+	private captureOutput(key: string, task: PueueTask, sessionId: string, live: PueueTask[]): void {
+		const readLog = this.readLog;
+		if (!readLog || this.closed || this.captures.has(key)) return;
+		const token = ++this.captureSeq;
+		this.captures.set(key, { token, startedAt: Date.now() });
+		// Drop the outcome if this read was superseded (restart, purge, confirm)
+		// or the row is gone: a late capture must never stamp the next run's row
+		// or resurrect a dropped one.
+		const settle = (): boolean => {
+			if (this.captures.get(key)?.token !== token) return false;
+			this.captures.delete(key);
+			return !this.closed && this.settled.has(key);
+		};
+		void Promise.resolve()
+			.then(() => readLog(task.id))
+			.then(
+				(output) => {
+					if (!settle()) return;
+					const existing = this.settled.get(key);
+					const result = taskState(task).result;
+					this.settled.set(key, {
+						task: existing?.task ?? task,
+						sessionId,
+						numericId: task.id,
+						output: output ?? existing?.output,
+						result: result ?? existing?.result,
+						live: existing?.live ?? live,
+						settledAt: existing?.settledAt ?? Date.now(),
+						outputReady: true,
+					});
+					this.stampBlob(task.id, output, result);
+					this.persistOutbox();
+					this.onFollowUpReady?.();
+				},
+				() => {
+					if (!settle()) return;
+					const existing = this.settled.get(key);
+					if (existing) existing.outputReady = true;
+					this.persistOutbox();
+					this.debug(`child output read failed pueue:${task.id} — delivering completion without result`);
+					this.onFollowUpReady?.();
+				},
+			);
+	}
+
+	/** Reload recovery for rows persisted with the capture still in flight.
+	 * Called from bindHostAdapters and beginSession, both of which run before
+	 * any flush can observe the queue. With no reader bound the gate is
+	 * released instead of stranding the notify: an output-less delivery
+	 * always beats a queue that never drains. A reader that hangs is caught by
+	 * the CAPTURE_GRACE_MS bound in `flushable`, which opens on the next flush
+	 * attempt rather than on a timer. */
+	resumePendingCaptures(): void {
+		let released = false;
+		for (const [key, entry] of [...this.settled]) {
+			if (entry.outputReady !== false) continue;
+			if (this.readLog) {
+				this.captureOutput(key, entry.task, entry.sessionId, entry.live ?? []);
+				continue;
+			}
+			entry.outputReady = true;
+			released = true;
+		}
+		if (released) {
+			this.persistOutbox();
+			this.onFollowUpReady?.();
+		}
 	}
 	// Entries due for flush (skips already-delivered so a racing confirm
 	// can't double-send; skips foreign-session rows so a new session id
-	// never delivers another session's notifies). Host builds bodies,
-	// sends, then confirms.
+	// never delivers another session's notifies; holds a pending capture).
+	// The hold is bounded from the read's own start when one is running, else
+	// from the row's age. Host builds bodies, sends, then confirms.
 	flushable(): SettledEntry[] {
 		const current = this.currentSession;
-		return [...this.settled.values()].filter(
-			(e) =>
-				!this.isDelivered(e.sessionId, e.numericId) &&
-				e.outputReady !== false &&
-				(current === undefined || e.sessionId === current),
-		);
+		const now = Date.now();
+		return [...this.settled.values()].filter((e) => {
+			if (this.isDelivered(e.sessionId, e.numericId)) return false;
+			if (e.outputReady === false) {
+				const capture = this.captures.get(finishedKey(e.sessionId, e.numericId));
+				const since = capture ? capture.startedAt : (e.settledAt ?? 0);
+				if (now - since < CAPTURE_GRACE_MS) return false;
+			}
+			return current === undefined || e.sessionId === current;
+		});
 	}
 
 	/** Non-reload shutdown: the closing session will never flush again —
@@ -1006,6 +1095,7 @@ export class Delivery {
 		for (const [key, entry] of this.settled) {
 			if (entry.sessionId === sessionId) {
 				this.settled.delete(key);
+				this.captures.delete(key);
 				dropped = true;
 			}
 		}
@@ -1013,7 +1103,11 @@ export class Delivery {
 	}
 
 	dropSettled(sessionId: string, numericId: number): void {
-		this.settled.delete(finishedKey(sessionId, numericId));
+		const key = finishedKey(sessionId, numericId);
+		this.settled.delete(key);
+		// Release the key so a re-enqueued row (restart) starts its own read;
+		// the old read keeps a stale token and its outcome is discarded.
+		this.captures.delete(key);
 		this.persistOutbox();
 	}
 	// Mirror the in-memory settled queue to the outbox file. Runs on every
@@ -1021,10 +1115,10 @@ export class Delivery {
 	// placeholder + captured output (previously lost: in-memory only).
 	// M3: live snapshots are NOT persisted (chain tails would embed the
 	// whole ancestry per row on every write). Memory keeps them for the
-	// graph walk; the file keeps task+output. Reload-during-capture gap:
-	// if the old process dies between enqueue and the async readLog
-	// resolving, the notify survives but the output doesn't (stampBlob
-	// never ran) — accepted, documented, covered by the M4 test's inverse.
+	// graph walk; the file keeps task+output. Reload-during-capture
+	// (2026-10-19 fix): `outputReady:false` persists too, so a reloaded row
+	// carries the pending-capture gate instead of looking ready;
+	// resumePendingCaptures re-reads the daemon log in the new process.
 	private persistOutbox(): void {
 		try {
 			this.outbox.save(
@@ -1034,7 +1128,7 @@ export class Delivery {
 					task: e.task,
 					...(e.output !== undefined ? { output: e.output } : {}),
 					...(e.result !== undefined ? { result: e.result } : {}),
-					...(e.outputReady === true ? { outputReady: true } : {}),
+					...(e.outputReady !== undefined ? { outputReady: e.outputReady } : {}),
 					settledAt: e.settledAt ?? Date.now(),
 				})),
 			);

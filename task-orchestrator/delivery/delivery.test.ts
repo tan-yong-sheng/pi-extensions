@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+	CAPTURE_GRACE_MS,
 	Delivery,
 	TOMBSTONE_MAX_AGE_MS,
 	memoryPendingStore,
 	memorySettledOutbox,
 	memoryVanishTombstones,
+	filePendingStore,
+	fileSettledOutbox,
+	fileVanishTombstones,
+	processDelivery,
 	type PendingEntry,
+	type VanishTombstone,
 } from "./delivery.ts";
 import {
 	GROUP,
@@ -458,8 +467,11 @@ describe("durable-outbox", () => {
 		const task = shellTask(40, "Done", "success");
 		d.enqueueFollowUp(task, SID);
 		expect(outbox.load().map((e) => e.numericId)).toEqual([40]);
-		// Reload: new Delivery on the same outbox file rehydrates.
+		// Reload: new Delivery on the same outbox file rehydrates. The
+		// capture was still in flight, so the row is gated until
+		// beginSession resolves it (no reader here ⇒ release).
 		const reloaded = new Delivery({ store, outbox });
+		reloaded.beginSession(SID);
 		expect(reloaded.flushable().map((e) => e.numericId)).toEqual([40]);
 		// Confirm drains both memory and outbox.
 		reloaded.confirmFollowUp(SID, 40, "OUT40", "success");
@@ -480,6 +492,8 @@ describe("durable-outbox", () => {
 		d.enqueueFollowUp(shellTask(41, "Done", "success"), SID);
 		expect(d.flushable()).toEqual([]);
 		expect(outbox.load().map((e) => e.numericId)).toEqual([41]);
+		// The pending-capture gate must be durable, not just in-memory.
+		expect(outbox.load()[0]).toMatchObject({ numericId: 41, outputReady: false });
 		resolveLog("LATE_OUT");
 		await gate;
 		await Promise.resolve();
@@ -496,12 +510,238 @@ describe("durable-outbox", () => {
 		await Promise.resolve();
 		await new Promise((r) => setTimeout(r, 0));
 		expect(d.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
-		// Reload after the async capture resolved: the new process sees
-		// the output, not an empty placeholder. (Reload *during* capture
-		// still loses output — old process dead, stampBlob never ran —
-		// the notify survives, the output doesn't. Known gap, see M3.)
+		// Reload after the async capture resolved: the reloaded instance sees
+		// the output, not an empty placeholder. Reload *during* capture is
+		// the case below — the gate is durable and the log is re-read.
 		const reloaded = new Delivery({ store, outbox });
 		expect(reloaded.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
+	});
+
+	test("reload during capture re-reads the log instead of dropping the output", async () => {
+		const store = memoryPendingStore([blob(60)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(60, "Done", "success"), SID);
+		expect(a.flushable()).toEqual([]);
+		expect(outbox.load()[0]).toMatchObject({ numericId: 60, outputReady: false });
+		a.shutdown(); // reload kills the old process mid-capture
+		const b = new Delivery({ store, outbox, readLog: async () => "RECOVERED_OUT" });
+		b.beginSession(SID);
+		// Gated while the resumed read is in flight, never output-less.
+		expect(b.flushable()).toEqual([]);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable().find((e) => e.numericId === 60)?.output).toBe("RECOVERED_OUT");
+	});
+
+	test("a resumed capture that fails still delivers the notify", async () => {
+		const store = memoryPendingStore([blob(61)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(61, "Done", "success"), SID);
+		a.shutdown();
+		const b = new Delivery({
+			store,
+			outbox,
+			readLog: async () => {
+				throw new Error("log gone");
+			},
+		});
+		b.beginSession(SID);
+		expect(b.flushable()).toEqual([]);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable().map((e) => e.numericId)).toEqual([61]);
+		expect(b.flushable()[0]?.output).toBeUndefined();
+	});
+
+	test("no reader bound: the reloaded placeholder is released, not stranded", () => {
+		const store = memoryPendingStore([blob(62)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(62, "Done", "success"), SID);
+		a.shutdown();
+		const b = new Delivery({ store, outbox });
+		b.beginSession(SID);
+		expect(b.flushable().map((e) => e.numericId)).toEqual([62]);
+		expect(outbox.load()[0]?.outputReady).toBe(true);
+	});
+
+	test("an old pending row is not sent output-less while its resumed read runs", async () => {
+		// The gate must be bounded from the read's own start, not the row's
+		// age: a long downtime would otherwise open the gate in the same tick
+		// the read starts, losing the output this layer exists to recover.
+		const store = memoryPendingStore([blob(65)]);
+		const outbox = memorySettledOutbox([
+			{
+				numericId: 65,
+				sessionId: SID,
+				task: shellTask(65, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now() - CAPTURE_GRACE_MS * 10,
+			},
+		]);
+		let release!: (v: string) => void;
+		const read = new Promise<string>((r) => {
+			release = r;
+		});
+		const b = new Delivery({ store, outbox, readLog: () => read });
+		b.beginSession(SID);
+		expect(b.flushable()).toEqual([]);
+		release("LATE_RECOVERED");
+		await new Promise((r) => setTimeout(r, 0));
+		expect(b.flushable().find((e) => e.numericId === 65)?.output).toBe("LATE_RECOVERED");
+	});
+
+	test("the grace backstop releases a gate that has no read running", () => {
+		// Defensive path: a row can carry the gate with no capture in flight
+		// (resume never ran). Old rows open, young rows stay gated.
+		const store = memoryPendingStore([blob(66), blob(67)]);
+		const old = memorySettledOutbox([
+			{
+				numericId: 66,
+				sessionId: SID,
+				task: shellTask(66, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now() - CAPTURE_GRACE_MS - 1,
+			},
+		]);
+		expect(new Delivery({ store, outbox: old }).flushable().map((e) => e.numericId)).toEqual([66]);
+		const young = memorySettledOutbox([
+			{
+				numericId: 67,
+				sessionId: SID,
+				task: shellTask(67, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now(),
+			},
+		]);
+		expect(new Delivery({ store, outbox: young }).flushable()).toEqual([]);
+	});
+
+	test("a restarted run reads its own log, not the previous run's output", async () => {
+		// Restart inside the capture window reuses the key. The dropped row
+		// must release the key (so the re-run starts a read) and the old read
+		// must not stamp the new run's row.
+		const store = memoryPendingStore([blob(70)]);
+		const outbox = memorySettledOutbox();
+		const pending: Array<(v: string) => void> = [];
+		const d = new Delivery({
+			store,
+			outbox,
+			readLog: () =>
+				new Promise<string>((r) => {
+					pending.push(r);
+				}),
+		});
+		const task = shellTask(70, "Done", "success");
+		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(1);
+		d.resetForRestart(SID, 70);
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(2);
+		pending[0]("OLD_RUN_OUTPUT");
+		await tick();
+		expect(d.flushable()).toEqual([]);
+		pending[1]("NEW_RUN_OUTPUT");
+		await tick();
+		expect(d.flushable().find((e) => e.numericId === 70)?.output).toBe("NEW_RUN_OUTPUT");
+	});
+
+	test("dropping a session releases its capture keys", async () => {
+		// Without the release the re-enqueued row would reuse a key whose read
+		// is still in flight and never start its own.
+		const store = memoryPendingStore([blob(71)]);
+		const outbox = memorySettledOutbox();
+		const pending: Array<(v: string) => void> = [];
+		const d = new Delivery({
+			store,
+			outbox,
+			readLog: () =>
+				new Promise<string>((r) => {
+					pending.push(r);
+				}),
+		});
+		const task = shellTask(71, "Done", "success");
+		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(1);
+		d.dropSession(SID);
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(2);
+	});
+
+	test("a second enqueue for a row already being captured starts no second read", async () => {
+		const store = memoryPendingStore([blob(73)]);
+		const outbox = memorySettledOutbox();
+		const pending: Array<(v: string) => void> = [];
+		const d = new Delivery({
+			store,
+			outbox,
+			readLog: () =>
+				new Promise<string>((r) => {
+					pending.push(r);
+				}),
+		});
+		const task = shellTask(73, "Done", "success");
+		const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		d.enqueueFollowUp(task, SID);
+		await tick();
+		expect(pending).toHaveLength(1);
+	});
+
+	test("an in-flight capture that outlives the grace opens the gate", () => {
+		// A live capture must still let the notify through once its hold expires
+		// (no timer: the bound is re-read on the next flushable()). Which epoch
+		// the bound uses is pinned separately by the old-pending-row test above.
+		const store = memoryPendingStore([blob(72)]);
+		const outbox = memorySettledOutbox([
+			{
+				numericId: 72,
+				sessionId: SID,
+				task: shellTask(72, "Done", "success"),
+				outputReady: false,
+				settledAt: Date.now(),
+			},
+		]);
+		const b = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		b.beginSession(SID);
+		expect(b.flushable()).toEqual([]);
+		const realNow = Date.now;
+		Date.now = () => realNow() + CAPTURE_GRACE_MS + 1;
+		try {
+			expect(b.flushable().map((e) => e.numericId)).toEqual([72]);
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
+	test("a resumed capture never resurrects a purged foreign row", async () => {
+		const store = memoryPendingStore([blob(63)]);
+		const outbox = memorySettledOutbox();
+		const a = new Delivery({ store, outbox, readLog: () => new Promise<string>(() => {}) });
+		a.enqueueFollowUp(shellTask(63, "Done", "success"), SID);
+		a.shutdown();
+		const b = new Delivery({ store, outbox });
+		let reads = 0;
+		b.bindHostAdapters(async () => true, async () => {
+			reads++;
+			return "LATE_OUT";
+		});
+		// bindHostAdapters resumes the capture, then the new session id
+		// purges the row before the log read resolves (prod order).
+		b.beginSession("other-session");
+		// The read is started on a microtask; let it run, then confirm it was
+		// issued and that its late result was discarded with the purged row.
+		await new Promise((r) => setTimeout(r, 0));
+		expect(reads).toBe(1);
+		expect(b.flushable()).toEqual([]);
+		expect(outbox.load()).toEqual([]);
 	});
 });
 
@@ -703,4 +943,149 @@ describe("ocr-record-only-reconcile", () => {
 		expect(out.immediate).toEqual([]);
 	});
 
+});
+describe("process-wiring", () => {
+	test("the process singleton keeps the settled queue on disk", () => {
+		// The durable capture gate only works if the process singleton's outbox
+		// is the file store. The constructor's memory default exists for tests,
+		// so a call site that passes only `store` silently loses the gate.
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-wiring-"));
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = dir;
+		try {
+			const d = processDelivery();
+			d.beginSession(SID);
+			d.enqueueFollowUp(shellTask(901, "Done", "success"), SID);
+			const written = readdirSync(join(dir, "pi-bg-tasks"));
+			expect(written.some((name) => name.startsWith("settled-"))).toBe(true);
+		} finally {
+			// Assigning `undefined` to process.env stringifies to "undefined",
+			// which would repoint tmpdir() at ./undefined for the whole run.
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the capture gate written by the file outbox is what a second Delivery resumes from", async () => {
+		// The behavioural test above proves a settled file appears; it cannot see
+		// whether the row inside still carries the pending-capture gate, and every
+		// reload-during-capture test uses a memory outbox. A broken file round
+		// trip (serialize, parse, rehydrate) would leave them all green — the same
+		// blind spot as the defect this layer fixes, found live rather than here.
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-gate-"));
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = dir;
+		try {
+			const durable = { store: filePendingStore(), outbox: fileSettledOutbox(), tombstones: fileVanishTombstones() };
+			const a = new Delivery({ ...durable, readLog: () => new Promise<string>(() => {}) });
+			a.beginSession(SID);
+			a.enqueueFollowUp(shellTask(903, "Done", "success"), SID);
+			expect(a.flushable()).toEqual([]);
+			a.shutdown(); // reload: this instance stops mid-capture
+
+			const onDisk = fileSettledOutbox().load();
+			const persisted = onDisk.find((e) => e.numericId === 903);
+			expect(persisted?.outputReady).toBe(false);
+			expect(persisted?.settledAt).toBeDefined();
+
+			const b = new Delivery({ ...durable, readLog: async () => "ROUND_TRIP_OUT" });
+			b.beginSession(SID);
+			// Catches a resume that marks the row ready before the read returns
+			// (an output-less notify); on its own it cannot tell "gated" from
+			// "rehydrated nothing", nor from a fresh row still inside the age
+			// grace. The identity check below covers provenance.
+			expect(b.flushable()).toEqual([]);
+			// Restore TMPDIR before yielding: the stores resolved their paths at
+			// construction, but the variable is process-global and another file
+			// could read tmpdir() during the suspension.
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			await new Promise((r) => setTimeout(r, 0));
+			const resumed = b.flushable().find((e) => e.numericId === 903);
+			expect(resumed?.output).toBe("ROUND_TRIP_OUT");
+			// settledAt is stamped once, at enqueue, and carried through the file
+			// unchanged; a match proves it was not re-stamped on resume.
+			expect(resumed?.settledAt).toBe(persisted?.settledAt);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("index.ts wires delivery through processDelivery, not a partial constructor", () => {
+		// Structural pin for the 2026-10-20 defect: the singleton passed only
+		// `store`, so Delivery fell back to its test default and the settled
+		// outbox was a memory object in production. A behavioural test cannot
+		// see index.ts's call site, so assert the call site itself. Strip
+		// block and full-line comments first, then anchor at line start: a
+		// trailing `// const delivery = processDelivery();` must not satisfy
+		// the pin either, since trailing comments are left intact.
+		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replace(/^\s*\/\/.*$/gm, "");
+		expect(src).not.toContain("new Delivery(");
+		expect(src).toMatch(/^\s*const delivery = processDelivery\(\);\s*(\/\/.*)?$/m);
+	});
+
+	test("a vanish tombstone written to disk rehydrates on a new Delivery", () => {
+		// processDelivery makes the file tombstone store reachable, so the
+		// write+rehydrate round trip is now a production path. A lost marker
+		// re-notifies a same-run retry; a marker that leaks into a NEW run
+		// suppresses a legitimate notification. Pin both across a restart.
+		// The memory-store twin above covers the same behaviour in-process; the
+		// increment here is the constructor rehydrating from the file.
+		const dir = mkdtempSync(join(tmpdir(), "pi-vanish-lifecycle-"));
+		const path = join(dir, "vanished.json");
+		try {
+			const store = memoryPendingStore([]);
+			const before = new Delivery({ store, tombstones: fileVanishTombstones(path) });
+			before.noteDispatch(SID, 71, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+			before.confirmVanish(SID, 71);
+			expect(before.vanishTombstonedSeq(SID, 71)).toBe(1);
+
+			const after = new Delivery({ store, tombstones: fileVanishTombstones(path) });
+			expect(after.vanishTombstonedSeq(SID, 71)).toBe(1);
+
+			// Same run resurfacing: suppressed. The blob was consumed by
+			// confirmVanish, so this hits the record-only path, not the
+			// blobSeq<=tombstoned gate. A new dispatch mints a newer seq, so its
+			// terminal Success still notifies.
+			expect(after.reconcile([shellTask(71, "Done", "success")], SID).followUp).toEqual([]);
+			after.noteDispatch(SID, 71, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
+			expect(after.blob(71)?.runSeq).toBe(2);
+			expect(after.reconcile([shellTask(71, "Done", "success")], SID).followUp.map((t) => t.task.id)).toEqual([71]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the file tombstone store round-trips valid rows and rejects junk", () => {
+		// processDelivery makes the file store reachable in production, and it
+		// loads a file that a user or a crash could have written. Invalid rows
+		// must never become tombstones that suppress a later run's notify.
+		const dir = mkdtempSync(join(tmpdir(), "pi-vanish-store-"));
+		const path = join(dir, "vanished.json");
+		try {
+			const store = fileVanishTombstones(path);
+			const rows: VanishTombstone[] = [
+				{ sessionId: "s1", numericId: 7, runSeq: 2, at: 1_000 },
+				{ sessionId: "s1", numericId: 8, runSeq: 3, at: 2_000, vanishedSeq: 4 },
+			];
+			store.save(rows);
+			expect(store.load()).toEqual(rows);
+
+			writeFileSync(
+				path,
+				JSON.stringify([{ sessionId: "s1" }, { numericId: 9, runSeq: 1, at: 1 }, null, "x"]),
+			);
+			expect(store.load()).toEqual([]);
+
+			writeFileSync(path, "not json");
+			expect(store.load()).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
