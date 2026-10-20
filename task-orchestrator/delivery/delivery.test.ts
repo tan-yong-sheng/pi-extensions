@@ -980,7 +980,7 @@ describe("process-wiring", () => {
 		expect(src).toMatch(/^\s*const delivery = processDelivery\(\);\s*(\/\/.*)?$/m);
 	});
 
-	test("a vanish tombstone written to disk survives a reload of the process", () => {
+	test("a vanish tombstone written to disk rehydrates on a new Delivery", () => {
 		// processDelivery makes the file tombstone store reachable, so the
 		// write+rehydrate round trip is now a production path. A lost marker
 		// re-notifies a same-run retry; a marker that leaks into a NEW run

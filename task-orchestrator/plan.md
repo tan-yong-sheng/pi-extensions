@@ -114,9 +114,10 @@ suppression window from "until the process exits" to `TOMBSTONE_MAX_AGE_MS`
 (7 days). A same-generation retry of a run that was wrongly vanish-noted stays
 suppressed for that long. A new dispatch is unaffected — `noteDispatch` mints a
 `runSeq` above the tombstone — so the blast radius is same-generation retries
-only. The window is per task id and runs from that id's last activity, not from
-the vanish: `at` is refreshed on each persist for that id, but a refresh only
-accompanies a new dispatch, which lifts the suppression anyway. Expired and
+only. The window is per task id: with no later dispatch it starts at the vanish,
+and each later persist for that id refreshes `at` while keeping the vanished
+generation's `vanishedSeq`, so a new dispatch lifts the *new* run's suppression
+but leaves the old generation's tombstone alive for another 7 days. Expired and
 malformed rows are dropped at rehydrate.
 
 Re-measured live after the fix, same shim: the settled row is on disk while the
@@ -166,7 +167,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 
 | Item | Gate that unblocks it |
 |---|---|
-| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | Its original gate (one probe proving reload-loss → file recovers) is **spent**: reload-loss is proven and pinned by the committed `delivery.test.ts` reload/restart cases (the local `.tmp` probe is gitignored), and fixed 2026-10-19 by a log re-read, not a file. The trace now has to justify itself as a *diagnostic* event log (`state→state` + 4k text for `console.error`-lost-on-reload cases), so the re-entry gate is a concrete diagnosis someone cannot get today. See *Deferred: conditional file trace* |
+| Conditional file trace — **amended form only** (`BG_TASKS_DEBUG=/path` or `BG_TASKS_TRACE_FILE=/path`, `trace/` child of `bgTasksTmpDir()`, redaction, `0700`, 1 MB rotate). ~40 LoC | Its original gate (one probe proving reload-loss → file recovers) is **spent**: reload-loss is proven and pinned by the committed `delivery.test.ts` reload/restart cases (the local `.tmp` probe is gitignored), and fixed 2026-10-19 by a log re-read, not a file. The trace now has to justify itself as a *diagnostic* event log (`state→state` + 4k text for `console.error`-lost-on-reload cases), so the re-entry gate is a concrete diagnosis someone cannot get today. See *Deferred: conditional file trace (background-management only)* |
 
 ### DEFERRED — with the re-entry gate (not backlog)
 
@@ -190,7 +191,7 @@ Last shipped item before this: the age-TTL session group sweep (`3e0e165`).
 | Cron / recurring scheduling | Inherently stateful; breaks the stateless single-file invariant. *Explicitly not next*, *Tier 3* |
 | DAG engine, daemon-side output piping, dynamic mid-run enqueue, array-command chains, timeout params, `onFailure`/`onManualStop` | Explicit scope decisions. *Explicitly not next* |
 | Generic `BackgroundManager` abstraction over pueue | No second backend exists; extract `TaskBackend` when one does. *Explicitly not next* |
-| `BG_TASKS_LOG` literal form | Superseded by the amended trace design above. *Deferred: conditional file trace* |
+| `BG_TASKS_LOG` literal form | Superseded by the amended trace design above. *Deferred: conditional file trace (background-management only)* |
 | Exposing `pueue group` management | Each session already gets its own group. *Tier 3* |
 | `pueue reset` / `shutdown` | Destructive per Boundaries. *Research backlog* |
 
