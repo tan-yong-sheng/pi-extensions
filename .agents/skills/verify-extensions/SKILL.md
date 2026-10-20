@@ -125,14 +125,14 @@ rather than what a tool returned. When the default scope passes but the model
 also echoed the expected text, `drive.ts` prints a `note` saying so, so a reader
 can tell the evidence from the narration.
 
-`--on all` matches raw substrings in the model's prose, so a negation is invisible.
-`"the command was not blocked".includes("blocked")` is `true`, so prose that
-denies the thing you are looking for still satisfies `--expect 'blocked'`. The
-hazard is a false positive, not a false negative: an `--expect` can be satisfied
-by the sentence that says the opposite. The mirror holds for the absence check:
-prose saying "nothing was blocked" contains `blocked`, so
-`--expect-absent 'blocked'` fails on a sentence that asserts the absence. There is
-no negation analysis here, and there should not be — that is why prose is not the
+`--on all` matches raw substrings in the model's prose, so a negation is
+invisible. `"the command was not blocked".includes("blocked")` is `true`, so prose
+that denies the thing you are looking for still satisfies `--expect 'blocked'`.
+For `--expect`, the hazard is a false positive, not a false negative: it can be
+satisfied by the sentence that says the opposite. The mirror holds for the
+absence check — prose saying "nothing was blocked" contains `blocked`, so
+`--expect-absent 'blocked'` fails on a sentence asserting the absence. There is no
+negation analysis here, and there should not be: that is why prose is not the
 default scope.
 
 ## Evidence
