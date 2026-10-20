@@ -261,7 +261,8 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 		`pi: ${opts.exts.map((ext) => `-e ${ext}`).join(" ")}`,
 		`    --no-extensions --no-session --mode json -p <prompt above>`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
-		`stdout bytes: ${raw.length}`,
+		`stdout chars: ${raw.length}`,
+		`stdout bytes: ${Buffer.byteLength(raw, "utf8")}`,
 		`non-JSON lines: ${summary.malformed}`,
 		`orphan tool_execution_end events: ${summary.orphanEnds}`,
 		"",
@@ -428,7 +429,7 @@ const summary = digest(raw);
 const report = render(opts, raw, exit, summary);
 
 if (timedOut) {
-	const how = drained ? `after ${opts.timeoutMs} ms` : `after ${opts.timeoutMs} ms (output stream cut: a descendant still held it)`;
+	const how = drained ? `after ${opts.timeoutMs} ms` : `after ${opts.timeoutMs} ms (output stream cut before the child closed it)`;
 	writeFileSync(join(evidenceDir, "digest.md"), `${report}\n## verdict\nTIMED OUT (exit 3) ${how}\n`);
 	console.log(report);
 	console.log(`evidence: ${evidenceDir}`);
@@ -449,8 +450,10 @@ if (summary.calls.length === 0) {
 	failed = true;
 	blockedByEvidence = true;
 }
-if (exit !== 0 && exit !== null) {
-	lines.push(`FAIL the pi session exited ${exit}; its stderr is in stderr.txt when non-empty`);
+if (exit !== 0) {
+	// An unknown exit is a failure too: treating it as "not failed" would let a
+	// future null slip through as a pass.
+	lines.push(`FAIL the pi session exited ${exit === null ? "unknown (did not settle before the read deadline)" : exit}; its stderr is in stderr.txt when non-empty`);
 	failed = true;
 	blockedByEvidence = true;
 }
