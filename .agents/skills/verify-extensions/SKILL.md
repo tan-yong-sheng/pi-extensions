@@ -90,7 +90,7 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 | `--on tool-results\|all` | what `--expect` matches against (default `tool-results`) |
 | `--expect <substr>` | must appear in that scope |
 | `--expect-absent <substr>` | must appear nowhere in that scope — the negative half of a guard |
-| `--expect-success` | for an absence-only journey: declares that every tool call should succeed, and fails if one errored. Required for such a journey to pass at all |
+| `--expect-success` | declares that no tool call may error, and fails if one did. Enforced whenever the flag is given, not only on absence-only journeys |
 | `--timeout-ms <n>` | kill the run after this long (default 300000) |
 
 Permissive journeys need one more thing. An `--expect-absent`-only journey cannot
@@ -99,9 +99,14 @@ loaded — both leave the same tool result. So an absence-only run **fails outri
 unless it declares `--expect-success`. That declaration says the journey's claim
 is exactly "nothing blocked this", and it is recorded in the artifact
 (`flags.txt`, and the `driver flags:` header line) so a later reader can tell a
-declared pass from one that should never have passed. A declared run fails if any
-tool call reported an error, and an undeclared one fails regardless of whether the
-calls succeeded or errored — there is no branch that lets it through.
+declared pass from one that should never have passed. `--expect-success` is
+enforced whenever it is passed — a run that declares it and has an errored tool
+call fails, whatever else it asserts. An undeclared absence-only run fails whether
+its calls succeeded or errored; there is no branch that lets it through.
+
+Empty needles are rejected: `--expect ''` would match any output, and
+`--expect-absent ''` could never be absent, so either one would make the verdict
+meaningless rather than strict.
 
 Even then, the honest reading is limited: `--expect-success` proves the command
 ran, not that the extension was consulted. Pair every permissive journey with a

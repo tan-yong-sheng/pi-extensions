@@ -128,9 +128,11 @@ function parseArgs(argv: string[]): Parsed {
 				opts.on = value;
 				break;
 			case "--expect":
+				if (value === "") fail("--expect needs a non-empty needle; an empty one matches any output and proves nothing");
 				opts.expect.push(value);
 				break;
 			case "--expect-absent":
+				if (value === "") fail("--expect-absent needs a non-empty needle; an empty one can never be absent");
 				opts.expectAbsent.push(value);
 				break;
 			case "--timeout-ms":
@@ -156,8 +158,14 @@ function argvFor(opts: Options): string[] {
 	return argv;
 }
 
+/** Single-quote for display, so a reader sees the argv that actually ran. */
+function shQuote(value: string): string {
+	return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
 function displayCommand(opts: Options): string {
-	return ["pi", ...argvFor(opts)].join(" ");
+	const parts = ["pi", ...argvFor(opts)];
+	return parts.map((part) => (part === opts.prompt ? shQuote(part) : part)).join(" ");
 }
 
 type ToolCall = { id: string; name: string; input: unknown; result: string; isError: boolean };
@@ -243,7 +251,8 @@ function render(opts: Options, raw: string, exit: number, summary: Digest): stri
 		// pass from one that should never have passed.
 		`driver flags: scope=${opts.on} expectSuccess=${opts.expectSuccess} expect=${opts.expect.length} expectAbsent=${opts.expectAbsent.length} timeoutMs=${opts.timeoutMs}`,
 		`prompt: ${opts.prompt}`,
-		`pi: ${opts.exts.map((ext) => `-e ${ext}`).join(" ")} --mode json -p <prompt above>`,
+		`pi: ${opts.exts.map((ext) => `-e ${ext}`).join(" ")}`,
+		`    --no-extensions --no-session --mode json -p <prompt above>`,
 		`pi exit: ${exit}`,
 		`stdout bytes: ${raw.length}`,
 		`non-JSON lines: ${summary.malformed}`,
@@ -359,19 +368,22 @@ for (const needle of opts.expectAbsent) {
 
 // A journey that only asserts an absence cannot distinguish a permissive guard
 // from one that never loaded: both leave the same tool result. So an
-// absence-only journey fails unless the caller declares --expect-success, and a
-// declared one fails if any tool call reported an error. There is deliberately
-// no branch here that lets an undeclared absence-only run pass: a green run that
-// demonstrates nothing is the exact failure this skill exists to prevent.
+// absence-only journey fails unless the caller declares --expect-success. There
+// is deliberately no branch that lets an undeclared absence-only run pass: a
+// green run demonstrating nothing is the exact failure this skill exists to
+// prevent.
 const absenceOnly = opts.expect.length === 0 && opts.expectAbsent.length > 0;
-if (absenceOnly && !failed) {
-	if (!opts.expectSuccess) {
-		lines.push("FAIL expected-absent-only journey without --expect-success: this run cannot show the extension was loaded or consulted, since an extension that never loaded leaves the same result — add a positive --expect, or declare --expect-success");
-		failed = true;
-	} else if (isErrorAny) {
-		lines.push("FAIL --expect-success: a tool call reported an error, which a permissive journey must not produce");
-		failed = true;
-	}
+if (absenceOnly && !failed && !opts.expectSuccess) {
+	lines.push("FAIL expected-absent-only journey without --expect-success: this run cannot show the extension was loaded or consulted, since an extension that never loaded leaves the same result — add a positive --expect, or declare --expect-success");
+	failed = true;
+}
+
+// --expect-success is enforced whenever it is passed, not only on absence-only
+// journeys. Enforcing it conditionally would let the flag be recorded as a check
+// that never ran.
+if (opts.expectSuccess && isErrorAny) {
+	lines.push("FAIL --expect-success: a tool call reported an error, which this declaration forbids");
+	failed = true;
 }
 
 const verdict = blockedByEvidence ? "BLOCKED (no evidence)" : failed ? "FAIL" : "PASS";
