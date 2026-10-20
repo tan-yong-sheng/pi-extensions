@@ -477,15 +477,15 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
 	})();
 
-	// Derived from `git rev-parse --local-env-vars`: the variables git itself may
-	// treat as naming a repository, an index, an object store or config. A hook
-	// inherits them (git exports GIT_DIR to `pre-push` on purpose). Every one of
-	// them outranks cwd, so a fixture that shells out with `git -C <tmpdir>`
+	// Exactly what `git rev-parse --local-env-vars` reports on git 2.43: the
+	// variables git reads as naming a repository, an index, an object store or
+	// config. A hook inherits them (git exports GIT_DIR to `pre-push` on
+	// purpose), and the ones that name a repository, index, object store or
+	// config outrank `-C`, so a fixture that shells out with `git -C <tmpdir>`
 	// silently retargets the operator's real repository. Measured on one
 	// unchecked run: that repository's core.hooksPath moved to a temp fixture dir
-	// (so its hooks were bypassed repo-wide), core.bare became true, two junk
-	// worktrees were registered and two stray branches were left behind, while
-	// the suite reported 758 pass / 0 fail.
+	// (bypassing its hooks repo-wide), two junk worktrees were registered and two
+	// stray branches were left behind, while the suite reported 758 pass / 0 fail.
 	const LOCAL_REPO_ENV_VARS = [
 		"GIT_DIR",
 		"GIT_WORK_TREE",
@@ -510,16 +510,17 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		return env;
 	}
 
-	// One git call that can only ever see its own fixture. `stdio: "pipe"` keeps
-	// the throw that the control assertions below depend on.
+	// One git call that can only ever see its own fixture. `stdio: "pipe"` only
+	// keeps fixture output out of the test log; execFileSync throws on a non-zero
+	// exit regardless of stdio.
 	function fixtureGit(args: string[], cwd?: string): string {
 		return execFileSync("git", args, { cwd, stdio: "pipe", env: fixtureEnv() }).toString();
 	}
 
 	// createEphemeralTree runs the production runner, which spreads process.env and
 	// takes no env argument, so for that one call the variables have to be gone
-	// from the process. Restored exactly, including "was unset": assigning back the
-	// string "undefined" is how a previous leak bug was born.
+	// from the process. Restored in a `finally`, and restored exactly including
+	// "was unset" (`process.env[key] = undefined` would store the literal string).
 	async function withoutLocalRepoEnv<T>(run: () => T | Promise<T>): Promise<T> {
 		const saved = LOCAL_REPO_ENV_VARS.map((key) => [key, process.env[key]] as const);
 		for (const [key] of saved) delete process.env[key];
@@ -563,16 +564,14 @@ describe("runGit hardening (layer 2: hooks)", () => {
 			const quotedMarker = `'${marker.replace(/'/g, `'\\''`)}'`;
 			writeFileSync(hook, `#!/bin/sh\ntouch ${quotedMarker}\nexit 1\n`);
 			chmodSync(hook, 0o755);
-			execFileSync("git", ["-C", root, "config", "core.hooksPath", hookDir], { stdio: "pipe", env: fixtureEnv() });
+			fixtureGit(["-C", root, "config", "core.hooksPath", hookDir]);
 			mkdirSync(join(root, ".pi", "worktrees"), { recursive: true });
 
 			// CONTROL: unhardened git must fail here. Without this the test would
 			// pass even if our hardening did nothing. (command-line -c from
 			// runGit outranks this repo-local core.hooksPath, so the hardened
 			// run below still suppresses hooks.)
-			expect(() =>
-				execFileSync("git", ["worktree", "add", "-b", "control-branch", join(root, "ctl"), "HEAD"], { cwd: root, stdio: "pipe", env: fixtureEnv() }),
-			).toThrow();
+			expect(() => fixtureGit(["worktree", "add", "-b", "control-branch", join(root, "ctl"), "HEAD"], root)).toThrow();
 			expect(existsSync(marker)).toBe(true); // the hostile hook really did run
 			rmSync(marker, { force: true });
 
@@ -628,7 +627,12 @@ describe("runGit hardening (layer 2: hooks)", () => {
 				expect(realpathSync(execFileSync("git", ["-C", root, "rev-parse", "--absolute-git-dir"]).toString().trim())).toBe(realpathSync(join(victim, ".git")));
 
 				fixtureGit(["-C", root, "config", "core.hooksPath", join(root, ".git", "fixture-hooks")]);
-				await withoutLocalRepoEnv(() => createEphemeralTree(runGit, root, "victimcheck", join(root, ".pi", "worktrees", "victimcheck")));
+				const tree = join(root, ".pi", "worktrees", "victimcheck");
+				const res = await withoutLocalRepoEnv(() => createEphemeralTree(runGit, root, "victimcheck", tree));
+				// Without these the test would pass on a failed create: an untouched
+				// victim is indistinguishable from a run that never got as far as writing.
+				expect(res.ok).toBe(true);
+				expect(existsSync(join(tree, ".git"))).toBe(true);
 			} finally {
 				for (const [key, value] of Object.entries(inherited)) {
 					if (value === undefined) delete process.env[key];
