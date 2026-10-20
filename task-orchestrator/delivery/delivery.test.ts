@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,8 +9,10 @@ import {
 	memoryPendingStore,
 	memorySettledOutbox,
 	memoryVanishTombstones,
+	fileVanishTombstones,
 	processDelivery,
 	type PendingEntry,
+	type VanishTombstone,
 } from "./delivery.ts";
 import {
 	GROUP,
@@ -971,5 +973,33 @@ describe("process-wiring", () => {
 		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
 		expect(src).not.toContain("new Delivery(");
 		expect(src).toContain("processDelivery()");
+	});
+
+	test("the file tombstone store round-trips valid rows and rejects junk", () => {
+		// processDelivery makes the file store reachable in production, and it
+		// loads a file that a user or a crash could have written. Invalid rows
+		// must never become tombstones that suppress a later run's notify.
+		const dir = mkdtempSync(join(tmpdir(), "pi-vanish-store-"));
+		const path = join(dir, "vanished.json");
+		try {
+			const store = fileVanishTombstones(path);
+			const rows: VanishTombstone[] = [
+				{ sessionId: "s1", numericId: 7, runSeq: 2, at: 1_000 },
+				{ sessionId: "s1", numericId: 8, runSeq: 3, at: 2_000, vanishedSeq: 4 },
+			];
+			store.save(rows);
+			expect(store.load()).toEqual(rows);
+
+			writeFileSync(
+				path,
+				JSON.stringify([{ sessionId: "s1" }, { numericId: 9, runSeq: 1, at: 1 }, null, "x"]),
+			);
+			expect(store.load()).toEqual([]);
+
+			writeFileSync(path, "not json");
+			expect(store.load()).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
