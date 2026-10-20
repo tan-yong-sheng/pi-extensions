@@ -21,10 +21,11 @@ turn never returning. With `PI_BASH_DEFAULT_TIMEOUT=300` the ceiling moves.
 **Not proven by a session run, deliberately.** The probe below calls the registered
 handler in-process, so it bypasses Pi's loader and event dispatch: it shows the
 handler's behaviour, **not** that `bash-timeout.ts` registers and fires inside a
-live Pi. That keeps it tier A by this skill's own definition, and the tier-B
-evidence is a session run showing the extension loaded. For a guard where the two
-cannot be separated, read this file's `Gotchas` before treating a probe pass as a
-verification.
+live Pi. That keeps it tier A by this skill's own definition. No retained run
+shows this extension registering and being consulted — the session run below shows
+the session is blind to the fill, not that the handler ran — so **this extension
+has no tier-B proof**. For a guard where the two cannot be separated, read this
+file's `Gotchas` before treating a probe pass as a verification.
 
 `drive.ts` launches a live model, which chooses its own tool arguments. Two runs
 are the evidence:
@@ -56,11 +57,13 @@ env -u PI_BASH_DEFAULT_TIMEOUT bun .agents/skills/verify-extensions/scripts/prob
   extension failed to load.
 - Even when the handler fills the value, it is not visible in
   `tool_execution_start` args — an observed start event carried only `command`.
-  So the digest is doubly blind here, and the in-process probe is the only honest
-  tier B for this extension.
+  So the digest is doubly blind here. The in-process probe shows the handler's
+  behaviour; it does **not** show registration or dispatch in a live Pi, so it is
+  tier A by this skill's definition, not tier B.
 - Those two observations come from different places, and only the first can be
   re-checked here: the session run is retained under `.tmp/verify-runs/`, while
   the `"timeout": 30` probe predates the evidence directory and is **not**
   retained — it is reported as an observation, not as reproducible evidence.
 - `bash-timeout.ts` has no unit test file under `__tests__/` to pair with; the
-  probe is its tier A and B at once. If you add behaviour, add the file first.
+  probe carries the handler-level burden alone. If you add behaviour, add the
+  file first.

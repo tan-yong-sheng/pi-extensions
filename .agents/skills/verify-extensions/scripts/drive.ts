@@ -284,7 +284,11 @@ function stamp(): string {
 
 /** A fresh directory, never an existing one. */
 function freshEvidenceDir(label: string): string {
-	const base = join(REPO_ROOT, ".tmp", "verify-runs", `${stamp()}-${label}`);
+	const parent = join(REPO_ROOT, ".tmp", "verify-runs");
+	// The parent is created recursively: `.tmp/` is gitignored, so on a fresh
+	// checkout it does not exist and a bare mkdir would die with ENOENT.
+	mkdirSync(parent, { recursive: true });
+	const base = join(parent, `${stamp()}-${label}`);
 	for (let attempt = 0; attempt < 100; attempt += 1) {
 		const candidate = attempt === 0 ? base : `${base}-${attempt}`;
 		try {
@@ -341,8 +345,9 @@ let timedOut = false;
 const timer = setTimeout(() => {
 	timedOut = true;
 	proc.kill();
-	// Escalate: a child that ignores SIGTERM (or a descendant holding a pipe open)
-	// would otherwise keep the readers below waiting forever.
+	// Escalate to SIGKILL: a child that ignores SIGTERM would otherwise keep the
+	// readers below waiting. A grandchild holding a pipe is handled by the read
+	// deadline, not by this signal, which reaches the child only.
 	setTimeout(() => {
 		try {
 			proc.kill(9);
@@ -352,14 +357,34 @@ const timer = setTimeout(() => {
 	}, 5000).unref();
 }, opts.timeoutMs);
 
-// Read both pipes concurrently: a child that fills stderr while we block on
-// stdout would otherwise deadlock.
-const [raw, stderr, exit] = await Promise.all([
+// A deadline on the reads themselves. Killing the child does not close a pipe a
+// surviving grandchild still holds, so awaiting the streams without a bound can
+// hang forever and the run never reaches its exit code.
+const deadline = new Promise<null>((resolve) => {
+	setTimeout(() => resolve(null), opts.timeoutMs + 7000).unref();
+});
+const read = Promise.all([
 	new Response(proc.stdout as ReadableStream).text(),
 	new Response(proc.stderr as ReadableStream).text(),
 	proc.exited,
 ]);
+const settled = await Promise.race([read, deadline]);
 clearTimeout(timer);
+
+let raw = "";
+let stderr = "";
+let exit = 0;
+if (settled === null) {
+	timedOut = true;
+	exit = 124;
+	try {
+		proc.kill(9);
+	} catch {
+		// Already gone.
+	}
+} else {
+	[raw, stderr, exit] = settled;
+}
 
 writeFileSync(join(evidenceDir, "events.jsonl"), raw);
 if (stderr.trim() !== "") writeFileSync(join(evidenceDir, "stderr.txt"), stderr);

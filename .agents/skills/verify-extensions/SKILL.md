@@ -203,7 +203,8 @@ PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bas
   over: a model may supply the value itself, and even when the handler does fill
   it, the injected value does not appear in `tool_execution_start` args — a
   retained run shows only `command`. So the digest is blind either way, and
-  `probe-bash-timeout.ts` is the honest tier B. See
+  `probe-bash-timeout.ts` covers the handler level (tier A): it does not show
+  registration or dispatch in a live Pi. See
   `features/bash-timeout.md`, which separates the one retained run from the
   earlier unretained probe.
 - **Never name a denied path in your own command.** `protected-paths.ts` denies
