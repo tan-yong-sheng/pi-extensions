@@ -437,11 +437,12 @@ export class Delivery {
 	constructor(options: DeliveryOptions = {}) {
 		this.store = options.store ?? filePendingStore();
 		// Test default: an explicitly-provided store without an outbox or
-		// tombstones gets the in-memory versions. Stops tests leaking queued
-		// placeholders via the shared tmpfile. Production must not rely on this
-		// branch (2026-10-20: the process singleton passed only `store`, so the
-		// settled outbox was a memory object and the durable capture gate never
-		// reached disk) — use processDelivery().
+		// tombstones gets the in-memory versions (with no store at all, the file
+		// stores are used). Stops tests leaking queued placeholders via the
+		// shared tmpfile. Production must not rely on this branch (2026-10-20:
+		// the process singleton passed only `store`, so the settled outbox was a
+		// memory object and the durable capture gate never reached disk) — use
+		// processDelivery().
 		this.outbox = options.outbox ?? (options.store ? memorySettledOutbox() : fileSettledOutbox());
 		this.tombstoneStore = options.tombstones ?? (options.store ? memoryVanishTombstones() : fileVanishTombstones());
 		// Rehydrate tombstones + generations first: vanish→reload→Success

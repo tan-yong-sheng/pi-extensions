@@ -77,8 +77,8 @@ output-less. Rolling back to the base branch does not strand such a row: base
 honours the gate in memory but its `persistOutbox` drops the flag, so the next
 outbox write erases it and the following reload sends that row output-less.
 Delete `settled-<hash>.json` for the group to avoid that silent downgrade.
-That narrows the conditional file trace's remaining value to diagnostics — see
-*Deferred: conditional file trace*.
+That gap leaves the conditional file trace with little value beyond
+diagnostics — see *Deferred: conditional file trace (background-management only)*.
 
 #### Wiring defect found by live testing 2026-10-20 (same layer)
 
@@ -101,9 +101,12 @@ file stores, and `index.ts` calls it. That protects the callers that use it; the
 constructor's memory default is still reachable by anything passing `store`
 alone, which is why the wiring is pinned as well: a behavioural test (the
 process singleton writes `settled-<hash>.json` under `$TMPDIR`), a file-store
-tombstone lifecycle test, and a structural test (index.ts, with comments
-stripped, must not contain `new Delivery(` and must call `processDelivery()`;
-delegating to a reverted call site fails it).
+tombstone lifecycle test (write to disk, construct a second `Delivery` on the
+same file, observe the rehydrated marker), and a structural test (index.ts,
+with block and full-line comments stripped, must not contain `new Delivery(`
+and must match an anchored `const delivery = processDelivery();` on its own
+line; delegating to a reverted call site fails it, and a commented-out call —
+full-line or trailing — cannot satisfy the anchored match).
 
 One consequence to keep in mind: the vanish tombstones were also memory-only in
 production before this fix, so persisting them newly extends the false-vanish
@@ -111,7 +114,10 @@ suppression window from "until the process exits" to `TOMBSTONE_MAX_AGE_MS`
 (7 days). A same-generation retry of a run that was wrongly vanish-noted stays
 suppressed for that long. A new dispatch is unaffected — `noteDispatch` mints a
 `runSeq` above the tombstone — so the blast radius is same-generation retries
-only. Expired and malformed rows are dropped at rehydrate.
+only. The window is per task id and runs from that id's last activity, not from
+the vanish: `at` is refreshed on each persist for that id, but a refresh only
+accompanies a new dispatch, which lifts the suppression anyway. Expired and
+malformed rows are dropped at rehydrate.
 
 Re-measured live after the fix, same shim: the settled row is on disk while the
 read is in flight, the post-restart process issues a second `log --json --lines

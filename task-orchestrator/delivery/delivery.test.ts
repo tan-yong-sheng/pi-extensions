@@ -970,19 +970,23 @@ describe("process-wiring", () => {
 		// `store`, so Delivery fell back to its test default and the settled
 		// outbox was a memory object in production. A behavioural test cannot
 		// see index.ts's call site, so assert the call site itself. Strip
-		// comments first: a commented-out call must not satisfy the pin.
+		// block and full-line comments first, then anchor at line start: a
+		// trailing `// const delivery = processDelivery();` must not satisfy
+		// the pin either, since trailing comments are left intact.
 		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
 			.replace(/\/\*[\s\S]*?\*\//g, "")
 			.replace(/^\s*\/\/.*$/gm, "");
 		expect(src).not.toContain("new Delivery(");
-		expect(src).toContain("const delivery = processDelivery();");
+		expect(src).toMatch(/^\s*const delivery = processDelivery\(\);\s*(\/\/.*)?$/m);
 	});
 
-	test("a vanish tombstone survives a reload only through the file store", () => {
+	test("a vanish tombstone written to disk survives a reload of the process", () => {
 		// processDelivery makes the file tombstone store reachable, so the
 		// write+rehydrate round trip is now a production path. A lost marker
 		// re-notifies a same-run retry; a marker that leaks into a NEW run
 		// suppresses a legitimate notification. Pin both across a restart.
+		// The memory-store twin above covers the same behaviour in-process; the
+		// increment here is the constructor rehydrating from the file.
 		const dir = mkdtempSync(join(tmpdir(), "pi-vanish-lifecycle-"));
 		const path = join(dir, "vanished.json");
 		try {
@@ -995,8 +999,10 @@ describe("process-wiring", () => {
 			const after = new Delivery({ store, tombstones: fileVanishTombstones(path) });
 			expect(after.vanishTombstonedSeq(SID, 71)).toBe(1);
 
-				// Same run resurfacing: suppressed. A new dispatch mints a newer
-			// seq, so its terminal Success still notifies.
+			// Same run resurfacing: suppressed. The blob was consumed by
+			// confirmVanish, so this hits the record-only path, not the
+			// blobSeq<=tombstoned gate. A new dispatch mints a newer seq, so its
+			// terminal Success still notifies.
 			expect(after.reconcile([shellTask(71, "Done", "success")], SID).followUp).toEqual([]);
 			after.noteDispatch(SID, 71, { onCompletion: "follow-up", command: "x", queuedAt: 1 });
 			expect(after.blob(71)?.runSeq).toBe(2);
