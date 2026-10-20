@@ -16,6 +16,7 @@ import {
 	parseLogLines,
 	parseWaitIds,
 	parseWaitTimeout,
+	splitWaitTargets,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -273,27 +274,50 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(running).toContain("pueue:3: running (still running — timeout reached)");
 	});
 
-	test("buildWaitArgs never pairs -g with explicit ids (pueue resolves group before task_ids)", () => {
+	test("buildWaitArgs never pairs -g with scoped ids (pueue resolves group before task_ids)", () => {
 		// Regression (2026-10-18): `pueue wait -q -g <group> <id>` waits for the
 		// WHOLE group. pueue's selection_from_params resolves `group` before
-		// `task_ids`, so -g silently discards the caller's ids. An explicit-id
-		// wait must therefore carry ids alone.
-		const one = buildWaitArgs({ targets: [454], groups: ["pi-bg-tasks-s-abc"], explicitIds: true });
+		// `task_ids`, so -g silently discards the caller's ids. A wait that names
+		// its ids must therefore carry ids alone.
+		const one = buildWaitArgs({ targets: [454], groups: ["pi-bg-tasks-s-abc"], groupScoped: false });
 		expect(one).toEqual(["wait", "-q", "454"]);
 		expect(one).not.toContain("-g");
 
-		const many = buildWaitArgs({ targets: [454, 455], groups: ["pi-bg-tasks-s-abc"], explicitIds: true });
+		const many = buildWaitArgs({ targets: [454, 455], groups: ["pi-bg-tasks-s-abc"], groupScoped: false });
 		expect(many).toEqual(["wait", "-q", "454", "455"]);
 	});
 
-	test("buildWaitArgs keeps -g for the implicit whole-scope wait, single group only", () => {
-		// The call site computes one `explicitIds` local and uses it for both
-		// `targets` and this flag, so group scope needs a genuinely tokenless
-		// call. The call site itself is outside this seam — see status-log.ts.
-		const oneGroup = buildWaitArgs({ targets: [454, 455], groups: ["pi-bg-tasks-s-abc"], explicitIds: false });
+	test("buildWaitArgs keeps -g for a whole-group wait, single group only", () => {
+		// Group scope needs a genuinely unscoped call. The call site itself is
+		// outside this seam — see status-log.ts.
+		const oneGroup = buildWaitArgs({ targets: [454, 455], groups: ["pi-bg-tasks-s-abc"], groupScoped: true });
 		expect(oneGroup).toEqual(["wait", "-q", "-g", "pi-bg-tasks-s-abc", "454", "455"]);
 
-		const twoGroups = buildWaitArgs({ targets: [454, 500], groups: ["g-a", "g-b"], explicitIds: false });
+		const twoGroups = buildWaitArgs({ targets: [454, 500], groups: ["g-a", "g-b"], groupScoped: true });
 		expect(twoGroups).toEqual(["wait", "-q", "454", "500"]);
+	});
+
+	test("splitWaitTargets drops Stashed targets, which pueue wait never settles", () => {
+		// Regression: a `delay:` stash holds the daemon's wait until its
+		// `enqueue_at`, so the caller only ever sees WAIT_TIMEOUT_MS. Measured on
+		// pueue 4.0.4: `pueue wait -q -g <group> <done-id>` with a stashed sibling
+		// held the full 6 s probe cap (rc=124), while the same wait without the
+		// group selector returned in 44 ms.
+		const states = new Map<number, string>([[9, "stashed"], [10, "done"], [11, "queued"], [12, "running"]]);
+		const split = splitWaitTargets([9, 10, 11, 12], (id) => states.get(id) ?? "unknown");
+		expect(split.waitable).toEqual([10, 11, 12]);
+		expect(split.stashed).toEqual([9]);
+	});
+
+	test("splitWaitTargets keeps unrecognized states waitable (fail-open)", () => {
+		const split = splitWaitTargets([7], () => "mystery");
+		expect(split.waitable).toEqual([7]);
+		expect(split.stashed).toEqual([]);
+	});
+
+	test("splitWaitTargets can leave nothing to wait for", () => {
+		const split = splitWaitTargets([9, 14], () => "stashed");
+		expect(split.waitable).toEqual([]);
+		expect(split.stashed).toEqual([9, 14]);
 	});
 });
