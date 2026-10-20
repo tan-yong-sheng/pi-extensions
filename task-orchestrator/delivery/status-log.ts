@@ -80,14 +80,15 @@ export function buildWaitArgs(input: {
 /** Split wait targets into the ones `pueue wait` can settle and the ones it
  * cannot. A stashed task settles only once it is enqueued — a `delay:` stash
  * re-enqueues at `enqueue_at`, a plain stash waits for `pueue enqueue` — and
- * `pueue wait` returns only once the task is done, so waiting on one hands the
- * caller its own timeout unless the enqueue happens first.
+ * `pueue wait` returns when its targets are done, not when they are enqueued,
+ * so a stashed target can only ever cost the caller its whole timeout.
  *
- * The dispatch and reload paths are weaker guards, not the same one: both key
- * on a recorded `delay:`, not on the state. `task-dispatch.ts` skips its
- * waiter when `delayExpr` is set, `restartLinks` (in `task-backend.ts`) when a
- * delay was passed, and `delivery.ts` when the task is still `stashed` *and*
- * carries a delay. A plain stash keeps its waiter on all three.
+ * The dispatch, restart and reload paths are weaker guards, not the same one:
+ * each keys on a recorded `delay:`, not on the state. `task-dispatch.ts` skips
+ * its waiter when `delayExpr` is set, `restartLinks` (in `task-backend.ts`)
+ * when the previous run recorded a delay, and `delivery.ts` when the task is
+ * still `stashed` *and* carries a delay. A plain stash keeps its waiter on all
+ * three.
  *
  * Unrecognized states stay waitable: the split removes only what pueue will
  * demonstrably not settle. */
@@ -105,10 +106,9 @@ export function splitWaitTargets(
  * targets, or the ids and argument vector to wait on.
  *
  * This is a module of its own because `handleAction` has no unit-test entry
- * point: the rules only hold when applied in order — drop `Stashed` targets,
- * then decide group scope — and neither step is reachable through a test or a
- * live session without a daemon. Keeping the composition here means the
- * handler executes a plan instead of recomputing one.
+ * point: without it, both rules that keep the wait short — drop `Stashed`
+ * targets, and emit `-g` only for a group with nothing stashed in it — are
+ * reachable only through a live session.
  *
  * `stashedGroups` must describe the wait's whole group, not just the caller's
  * scope: `-g` selects every task in the group, so a stashed task outside the

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync } from "node:fs";
-import { bgTasksTmpDir, listRowLine, taskActivity, taskTiming } from "./task-state.ts";
+import { bgTasksTmpDir, listRowLine, stashedGroupsOf, taskActivity, taskTiming } from "./task-state.ts";
 
 const NOW = Date.parse("2026-10-12T12:00:00.000Z");
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -99,5 +99,32 @@ describe("listRowLine", () => {
 		const row = listRowLine({ id: "pueue:1", state: "done", command: "x".repeat(150) }).split(" :: ")[1]!;
 		expect(row.length).toBeLessThanOrEqual(100);
 		expect(row.endsWith("…")).toBe(true);
+	});
+});
+
+describe("stashedGroupsOf (issue #29)", () => {
+	const state = (tasks: Record<string, unknown>) => ({ tasks }) as never;
+
+	test("collects the group of a stashed task, not just the ones inside a scope", () => {
+		// The scope filter (session label, working directory) can hide a stashed
+		// task from a caller's target list while leaving it inside the group a
+		// `-g` would select, so this reads the whole snapshot.
+		const groups = stashedGroupsOf(
+			state({
+				"1": { id: 1, group: "pi-bg-tasks-s-abc", status: { Done: {} } },
+				"2": { id: 2, group: "pi-bg-tasks-s-abc", status: { Stashed: {} } },
+				"3": { id: 3, group: "pi-bg-tasks-s-xyz", status: { Stashed: { enqueue_at: "2026-10-20T12:00:00Z" } } },
+				"4": { id: 4, group: "pi-bg-tasks-s-xyz", status: { Running: {} } },
+			}),
+		);
+		expect([...groups].sort()).toEqual(["pi-bg-tasks-s-abc", "pi-bg-tasks-s-xyz"]);
+	});
+
+	test("ignores a stashed task with no group, which no managed-group flag can select", () => {
+		expect([...stashedGroupsOf(state({ "1": { id: 1, status: { Stashed: {} } } }))]).toEqual([]);
+	});
+
+	test("an empty snapshot yields no groups", () => {
+		expect(stashedGroupsOf({} as never).size).toBe(0);
 	});
 });
