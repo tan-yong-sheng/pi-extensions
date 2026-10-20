@@ -81,7 +81,9 @@ export function buildWaitArgs(input: {
  * cannot. A stashed task settles only once it is enqueued — a `delay:` stash
  * re-enqueues at `enqueue_at`, a plain stash waits for `pueue enqueue` — and
  * `pueue wait` returns when its targets are done, not when they are enqueued,
- * so a stashed target can only ever cost the caller its whole timeout.
+ * so a stashed target can cost the caller up to its whole timeout: all of it if
+ * the stash is never enqueued or is enqueued after the caller's window, none of
+ * it if a `delay:` elapses early enough to finish inside that window.
  *
  * The dispatch, restart and reload paths are weaker guards, not the same one:
  * each keys on a recorded `delay:`, not on the state. `task-dispatch.ts` skips
