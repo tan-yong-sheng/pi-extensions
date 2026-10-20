@@ -375,11 +375,17 @@ const drain = async (stream: ReadableStream<Uint8Array> | undefined, into: strin
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
-			if (done) return;
+			if (done) {
+				// Flush: a trailing partial UTF-8 sequence would otherwise be held
+				// back by the streaming decoder and lost.
+				into.push(decoder.decode());
+				return;
+			}
 			if (value !== undefined) into.push(decoder.decode(value, { stream: true }));
 		}
 	} catch {
 		// A broken pipe means the stream ended early; keep what arrived.
+		into.push(decoder.decode());
 	}
 };
 const read = Promise.all([
