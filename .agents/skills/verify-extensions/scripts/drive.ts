@@ -181,7 +181,7 @@ function asText(result: unknown): string {
 		.join("\n");
 }
 
-type Digest = { calls: ToolCall[]; finalText: string; malformed: number };
+type Digest = { calls: ToolCall[]; finalText: string; malformed: number; orphanEnds: number };
 
 /**
  * Pair starts with ends by `toolCallId`.
@@ -194,6 +194,7 @@ function digest(events: string): Digest {
 	const calls: ToolCall[] = [];
 	let finalText = "";
 	let malformed = 0;
+	let orphanEnds = 0;
 	for (const line of events.split("\n")) {
 		const trimmed = line.trim();
 		if (trimmed === "") continue;
@@ -217,10 +218,16 @@ function digest(events: string): Digest {
 			const id = String(event.toolCallId ?? "");
 			const start = pending.get(id);
 			pending.delete(id);
+			// An end with no recorded start is an orphan: counting it as a tool call
+			// would let the "no tool call happened" guard pass on malformed input.
+			if (start === undefined) {
+				orphanEnds += 1;
+				continue;
+			}
 			calls.push({
 				id,
-				name: start?.name ?? String(event.toolName ?? "?"),
-				input: start?.input ?? {},
+				name: start.name,
+				input: start.input,
 				result: asText(event.result ?? event.content),
 				isError: event.isError === true,
 			});
@@ -233,7 +240,7 @@ function digest(events: string): Digest {
 			}
 		}
 	}
-	return { calls, finalText, malformed };
+	return { calls, finalText, malformed, orphanEnds };
 }
 
 function truncate(value: string, limit: number): string {
@@ -256,6 +263,7 @@ function render(opts: Options, raw: string, exit: number, summary: Digest): stri
 		`pi exit: ${exit}`,
 		`stdout bytes: ${raw.length}`,
 		`non-JSON lines: ${summary.malformed}`,
+		`orphan tool_execution_end events: ${summary.orphanEnds}`,
 		"",
 		`## tool calls (${summary.calls.length})`,
 	];
@@ -269,7 +277,24 @@ function render(opts: Options, raw: string, exit: number, summary: Digest): stri
 }
 
 function stamp(): string {
-	return new Date().toISOString().replaceAll(":", "").replace(/\..*$/, "Z");
+	// Milliseconds are kept: two runs with the same --label inside one second would
+	// otherwise share a directory and overwrite each other's evidence.
+	return new Date().toISOString().replaceAll(":", "").replace(/[-.]/g, "");
+}
+
+/** A fresh directory, never an existing one. */
+function freshEvidenceDir(label: string): string {
+	const base = join(REPO_ROOT, ".tmp", "verify-runs", `${stamp()}-${label}`);
+	for (let attempt = 0; attempt < 100; attempt += 1) {
+		const candidate = attempt === 0 ? base : `${base}-${attempt}`;
+		try {
+			mkdirSync(candidate);
+			return candidate;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+	}
+	fail(`could not create a fresh evidence directory under ${base}`);
 }
 
 const parsed = parseArgs(process.argv.slice(2));
@@ -279,8 +304,7 @@ if ("help" in parsed) {
 }
 const opts = parsed;
 
-const evidenceDir = join(REPO_ROOT, ".tmp", "verify-runs", `${stamp()}-${opts.label}`);
-mkdirSync(evidenceDir, { recursive: true });
+const evidenceDir = freshEvidenceDir(opts.label);
 writeFileSync(join(evidenceDir, "command.txt"), `${displayCommand(opts)}\n`);
 writeFileSync(join(evidenceDir, "extensions.txt"), `${opts.exts.join("\n")}\n`);
 writeFileSync(join(evidenceDir, "prompt.txt"), `${opts.prompt}\n`);
@@ -317,6 +341,15 @@ let timedOut = false;
 const timer = setTimeout(() => {
 	timedOut = true;
 	proc.kill();
+	// Escalate: a child that ignores SIGTERM (or a descendant holding a pipe open)
+	// would otherwise keep the readers below waiting forever.
+	setTimeout(() => {
+		try {
+			proc.kill(9);
+		} catch {
+			// Already gone.
+		}
+	}, 5000).unref();
 }, opts.timeoutMs);
 
 // Read both pipes concurrently: a child that fills stderr while we block on

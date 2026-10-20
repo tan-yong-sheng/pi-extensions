@@ -18,8 +18,16 @@ turn never returning. With `PI_BASH_DEFAULT_TIMEOUT=300` the ceiling moves.
 
 ## Driving it with drive.ts
 
-**Not driven by a session run, deliberately.** `drive.ts` launches a live model,
-which chooses its own tool arguments. Two runs are the evidence:
+**Not proven by a session run, deliberately.** The probe below calls the registered
+handler in-process, so it bypasses Pi's loader and event dispatch: it shows the
+handler's behaviour, **not** that `bash-timeout.ts` registers and fires inside a
+live Pi. That keeps it tier A by this skill's own definition, and the tier-B
+evidence is a session run showing the extension loaded. For a guard where the two
+cannot be separated, read this file's `Gotchas` before treating a probe pass as a
+verification.
+
+`drive.ts` launches a live model, which chooses its own tool arguments. Two runs
+are the evidence:
 
 - a retained session with this extension loaded
   (`.tmp/verify-runs/*-bash-timeout-session/`) where the model sent `echo hi`; the
@@ -33,7 +41,7 @@ only that the model may supply its own value. Hence the in-process probe. A
 session journey therefore cannot show this contract either way; at
 best it shows what the model happened to send.
 
-Drive the registered handler instead (proven: 3 `PASS`, exit 0, at both the env
+Probe the registered handler deterministically (3 `PASS`, exit 0, at both the env
 override and the built-in default):
 
 ```sh
