@@ -43,7 +43,30 @@ function usage(message: string): never {
 	process.exit(2);
 }
 
+const HELP = [
+	"drive.ts — run one real `pi` session with chosen extensions and digest what it did.",
+	"",
+	"usage: drive.ts --ext <file> [--ext …] --label <name> --prompt <text>",
+	"                 [--cwd <dir>] [--env K=V]… [--expect <substring>]…",
+	"                 [--expect-absent <substring>]… [--timeout-ms N]",
+	"",
+	"  --ext <file>            extension to load, repeatable; repo-relative or absolute (required)",
+	"  --label <name>          evidence directory suffix (required)",
+	"  --prompt <text>         the user turn (required)",
+	"  --cwd <dir>             session working directory (default: repo root)",
+	"  --env K=V               environment for the session, repeatable",
+	"  --expect <substr>       must appear in a tool result or the final assistant text",
+	"  --expect-absent <substr> must appear nowhere",
+	"  --timeout-ms <n>        kill the run after this long (default 300000)",
+	"",
+	"exit: 0 pass, 1 an expectation failed, 2 usage/spawn error, 3 timed out",
+].join("\n");
+
 function parseArgs(argv: string[]): Options {
+	if (argv.includes("--help") || argv.includes("-h")) {
+		console.log(HELP);
+		process.exit(0);
+	}
 	const opts: Options = {
 		exts: [],
 		prompt: "",

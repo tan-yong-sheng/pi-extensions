@@ -119,10 +119,11 @@ There is no server, and `drive.ts` kills its own child on timeout. What remains:
 
 ## Helpers
 
-All three ship in `scripts/` and are executable as shown:
+Two helpers ship in `scripts/`. They run under `bun`; they are not marked
+executable, so invoke them as shown rather than relying on the shebang:
 
 ```sh
-bun .agents/skills/verify-extensions/scripts/drive.ts --help   # flags above
+bun .agents/skills/verify-extensions/scripts/drive.ts --help   # every flag, exit codes
 PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bash-timeout.ts
 ```
 
