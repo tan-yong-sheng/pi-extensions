@@ -102,7 +102,7 @@ constructor's memory default is still reachable by anything passing `store`
 alone, which is why the wiring is pinned as well: a behavioural test (the
 process singleton writes `settled-<hash>.json` under `$TMPDIR`), a file-outbox
 round trip (the capture gate on disk, then a second `Delivery` on the same files
-resumes the read and returns the row that was persisted), a file-store
+resumes the read and delivers that row with its captured output), a file-store
 tombstone lifecycle test (write to disk, construct a second `Delivery` on the
 same file, observe the rehydrated marker), and a structural test (index.ts,
 with block and full-line comments stripped, must not contain `new Delivery(`

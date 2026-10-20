@@ -510,7 +510,7 @@ describe("durable-outbox", () => {
 		await Promise.resolve();
 		await new Promise((r) => setTimeout(r, 0));
 		expect(d.flushable().find((e) => e.numericId === 42)?.output).toBe("CAPTURED_OUT");
-		// Reload after the async capture resolved: the new process sees
+		// Reload after the async capture resolved: the reloaded instance sees
 		// the output, not an empty placeholder. Reload *during* capture is
 		// the case below — the gate is durable and the log is re-read.
 		const reloaded = new Delivery({ store, outbox });
@@ -982,24 +982,30 @@ describe("process-wiring", () => {
 			a.beginSession(SID);
 			a.enqueueFollowUp(shellTask(903, "Done", "success"), SID);
 			expect(a.flushable()).toEqual([]);
-			a.shutdown(); // the reload kills this process mid-capture
+			a.shutdown(); // reload: this instance stops mid-capture
 
 			const onDisk = fileSettledOutbox().load();
 			const persisted = onDisk.find((e) => e.numericId === 903);
 			expect(persisted?.outputReady).toBe(false);
+			expect(persisted?.settledAt).toBeDefined();
 
 			const b = new Delivery({ ...durable, readLog: async () => "ROUND_TRIP_OUT" });
 			b.beginSession(SID);
 			// Catches a resume that marks the row ready before the read returns
 			// (an output-less notify); on its own it cannot tell "gated" from
-			// "rehydrated nothing", which the identity check below covers.
+			// "rehydrated nothing", nor from a fresh row still inside the age
+			// grace. The identity check below covers provenance.
 			expect(b.flushable()).toEqual([]);
+			// Restore TMPDIR before yielding: the stores resolved their paths at
+			// construction, but the variable is process-global and another file
+			// could read tmpdir() during the suspension.
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
 			await new Promise((r) => setTimeout(r, 0));
 			const resumed = b.flushable().find((e) => e.numericId === 903);
 			expect(resumed?.output).toBe("ROUND_TRIP_OUT");
-			// settledAt is stamped once, by the process that enqueued the row, so a
-			// match proves b's entry came back off the disk rather than from any
-			// in-process leftover.
+			// settledAt is stamped once, at enqueue, and carried through the file
+			// unchanged; a match proves it was not re-stamped on resume.
 			expect(resumed?.settledAt).toBe(persisted?.settledAt);
 		} finally {
 			if (previous === undefined) delete process.env.TMPDIR;
