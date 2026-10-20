@@ -108,7 +108,7 @@ file-store tombstone lifecycle test (write to disk, construct a second
 test: with block and full-line comments stripped, `index.ts` must not contain
 `new Delivery(`, and its `const delivery = processDelivery();` must sit on a
 line of its own. A reverted call site fails it, and a commented-out call —
-full-line or trailing — cannot satisfy the anchored match).
+full-line or trailing — cannot satisfy the anchored match.
 
 One consequence to keep in mind: the vanish tombstones were also memory-only in
 production before this fix, so persisting them newly extends the false-vanish
