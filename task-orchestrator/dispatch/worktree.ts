@@ -696,8 +696,8 @@ function defaultPathFs(): {
 /** Every variable `git rev-parse --local-env-vars` reported when this list was
  * captured (git 2.43 here) — the GIT_* set git itself calls local to a repository,
  * taken whole rather than filtered to the names that look dangerous. The version is
- * where the snapshot came from, not a contract: the drift test below is what keeps
- * it honest across upgrades.
+ * where the snapshot came from, not a contract: the drift test in
+ * `worktree.test.ts` is what keeps it honest across upgrades.
  *
  * `runGit` removes these from the CHILD's environment (#43). They outrank `-C`, so
  * in any process that inherited one — a git hook, a wrapper script, an editor
