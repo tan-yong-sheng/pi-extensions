@@ -57,9 +57,10 @@ the flag you passed.
   is fresh too.
 - `--model` is optional but earns its place: without it the child resolves the
   model from its effective agent dir — the operator default when neither
-  `--agent-dir` nor `--env PI_CODING_AGENT_DIR` redirects it, otherwise whatever
-  that dir's `settings.json` names — which may need a key it does not have. Pass
-  one explicitly when a run exits 1 with `No API key found`.
+  `--agent-dir` nor `--env PI_CODING_AGENT_DIR` redirects it, otherwise that dir's
+  own `settings.json` default (or Pi's built-in per-provider default when it names
+  none) — which may need a key it does not have. Pass one explicitly when a run
+  exits 1 with `No API key found`.
 - `--agent-dir <dir>` runs the child against an isolated Pi agent dir (its own
   `settings.json`, packages, and `auth.json`). Use it when the extension under
   test is *also* installed in the operator's agent dir: loading it again with `-e`
