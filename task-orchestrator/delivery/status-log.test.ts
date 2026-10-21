@@ -18,6 +18,9 @@ import {
 	parseWaitTimeout,
 	splitWaitTargets,
 	planWait,
+	pausedSentence,
+	stashedSentence,
+	describeUnsettleable,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -308,6 +311,117 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(split.stashed).toEqual([9]);
 	});
 
+	test("splitWaitTargets drops Paused targets, which pueue wait never settles", () => {
+		// Regression (#41): a Paused task is equally not-done, so a wait that includes
+		// one burns the caller's whole timeout. Measured on a real daemon: task
+		// Running -> Paused, then `timeout 6 pueue wait -q <id>` -> rc=124 at 6007ms.
+		const states = new Map<number, string>([
+			[9, "stashed"],
+			[10, "done"],
+			[11, "queued"],
+			[12, "running"],
+			[13, "paused"],
+		]);
+		const split = splitWaitTargets([9, 10, 11, 12, 13], (id) => states.get(id) ?? "unknown");
+		expect(split.waitable).toEqual([10, 11, 12]);
+		expect(split.stashed).toEqual([9]);
+		expect(split.paused).toEqual([13]);
+	});
+
+	test("splitWaitTargets keeps Queued and Locked waitable", () => {
+		// Queued will run, and Locked is dependency-transient, so both settle. The
+		// classification is not "not-done = skip", and this pins that line.
+		const states = new Map<number, string>([[20, "queued"], [21, "locked"]]);
+		const split = splitWaitTargets([20, 21], (id) => states.get(id) ?? "unknown");
+		expect(split.waitable).toEqual([20, 21]);
+		expect(split.paused).toEqual([]);
+	});
+
+	test("planWait reports paused and stashed separately", () => {
+		// The two get different sentences: a stash waits for a human `enqueue`, a
+		// pause will continue once resumed. Collapsing them would misdescribe one.
+		const states = new Map<number, string>([[9, "stashed"], [10, "done"], [13, "paused"]]);
+		const plan = planWait({
+			targets: [9, 10, 13],
+			explicitIds: true,
+			scopeIsSession: true,
+			isolatedGroup: undefined,
+			states,
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set<string>(),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.ids).toEqual([10]);
+		expect(plan.paused).toEqual([13]);
+		expect(plan.stashed).toEqual([9]);
+	});
+
+	test("planWait with only paused targets reports nothing to wait for", () => {
+		const plan = planWait({
+			targets: [13],
+			explicitIds: true,
+			scopeIsSession: true,
+			isolatedGroup: undefined,
+			states: new Map([[13, "paused"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set<string>(),
+		});
+		expect(plan.kind).toBe("nothing-to-wait-for");
+		if (plan.kind !== "nothing-to-wait-for") return;
+		expect(plan.paused).toEqual([13]);
+	});
+
+	test("pausedSentence says resume, stashedSentence says enqueue, and neither merges", () => {
+		// #41: the two states need different words. A stash waits for a human
+		// `enqueue`; a pause continues once resumed. Telling a paused caller to
+		// "enqueue" would be wrong advice, and vice versa.
+		const paused = pausedSentence([13]);
+		expect(paused).toContain("paused");
+		expect(paused).toContain("resume");
+		expect(paused).not.toContain("enqueued");
+
+		const stashed = stashedSentence([9]);
+		expect(stashed).toContain("stashed");
+		expect(stashed).toContain("enqueued");
+		expect(stashed).not.toContain("resume");
+	});
+
+	test("the sentences are plural-correct and empty when the bucket is empty", () => {
+		expect(pausedSentence([])).toBe("");
+		expect(stashedSentence([])).toBe("");
+		expect(pausedSentence([1])).toContain("is paused");
+		expect(pausedSentence([1, 2])).toContain("are paused");
+		expect(stashedSentence([3])).toContain("is stashed");
+		expect(stashedSentence([3, 4])).toContain("are stashed");
+	});
+
+	test("describeUnsettleable lists paused before stashed", () => {
+		expect(describeUnsettleable({ paused: [13], stashed: [9] })).toBe("13, 9");
+		expect(describeUnsettleable({ paused: [], stashed: [9] })).toBe("9");
+		expect(describeUnsettleable({ paused: [], stashed: [] })).toBe("");
+	});
+
+	test("groupScoped drops -g when the GROUP holds a paused task", () => {
+		// `-g` selects every task in the group, so a paused task outside the caller's
+		// scope would be re-admitted by the flag and hold the wait.
+		const plan = planWait({
+			targets: [10],
+			explicitIds: false,
+			scopeIsSession: true,
+			isolatedGroup: "pi-bg-tasks",
+			states: new Map([[10, "done"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set(["pi-bg-tasks"]),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "10"]);
+	});
+
 	test("splitWaitTargets keeps unrecognized states waitable (fail-open)", () => {
 		const split = splitWaitTargets([7], () => "mystery");
 		expect(split.waitable).toEqual([7]);
@@ -333,6 +447,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states,
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(["pi-bg-tasks"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -351,6 +466,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks-s-abc",
 			stashedGroups: new Set(["pi-bg-tasks-s-abc"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -367,6 +483,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "done"], [11, "done"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -388,6 +505,7 @@ describe("action=wait helpers (ticket #9)", () => {
 				states: new Map<number, string>([[10, "done"], [11, "running"]]),
 				groupOf: () => group,
 				stashedGroups: new Set(),
+				pausedGroups: new Set(),
 			});
 			expect(plan.kind).toBe("wait");
 			if (plan.kind !== "wait") return;
@@ -408,6 +526,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
+			pausedGroups: new Set(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -424,6 +543,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "stashed"]]),
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -440,6 +560,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: stashed,
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("nothing-to-wait-for");
 		if (plan.kind !== "nothing-to-wait-for") return;
@@ -447,7 +568,7 @@ describe("action=wait helpers (ticket #9)", () => {
 	});
 
 	test("planWait treats an empty scope as empty", () => {
-		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, isolatedGroup: undefined, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
+		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, isolatedGroup: undefined, states: new Map(), groupOf: () => "g", stashedGroups: new Set(), pausedGroups: new Set() });
 		expect(plan.kind).toBe("empty");
 	});
 });

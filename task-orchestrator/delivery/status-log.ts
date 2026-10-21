@@ -92,16 +92,34 @@ export function buildWaitArgs(input: {
  * still `stashed` *and* carries a delay. A plain stash keeps its waiter on all
  * three.
  *
+ * `Paused` is the same shape for a different reason (#41): a paused task is not
+ * done, so `pueue wait` blocks until the caller's timeout — measured on a real
+ * daemon, `Running` → `Paused`, then `timeout 6 pueue wait -q <id>` → rc=124 at
+ * 6007ms. It is kept in its own bucket rather than merged into `stashed` because
+ * the two call for different words: a stash settles when a human enqueues it,
+ * a pause continues when it (or its group) is resumed. Collapsing them would
+ * describe one of the two wrongly.
+ *
+ * `Queued` and `Locked` deliberately stay waitable — the rule is not "not-done
+ * means skip". A queued task will run, and a lock is dependency-transient, so
+ * both settle on their own; waiting on them is correct, not a hang.
+ *
  * Unrecognized states stay waitable: the split removes only what pueue will
  * demonstrably not settle. */
 export function splitWaitTargets(
 	targets: number[],
 	stateOf: (id: number) => string,
-): { waitable: number[]; stashed: number[] } {
+): { waitable: number[]; stashed: number[]; paused: number[] } {
 	const waitable: number[] = [];
 	const stashed: number[] = [];
-	for (const id of targets) (stateOf(id) === "stashed" ? stashed : waitable).push(id);
-	return { waitable, stashed };
+	const paused: number[] = [];
+	for (const id of targets) {
+		const state = stateOf(id);
+		if (state === "stashed") stashed.push(id);
+		else if (state === "paused") paused.push(id);
+		else waitable.push(id);
+	}
+	return { waitable, stashed, paused };
 }
 
 /** The whole wait decision as data: nothing to wait for, only stashed
@@ -132,8 +150,8 @@ export function splitWaitTargets(
  * waits for tasks this session never asked about. The ids are named instead. */
 export type WaitPlan =
 	| { kind: "empty" }
-	| { kind: "nothing-to-wait-for"; stashed: number[] }
-	| { kind: "wait"; ids: number[]; stashed: number[]; args: string[] };
+	| { kind: "nothing-to-wait-for"; stashed: number[]; paused: number[] }
+	| { kind: "wait"; ids: number[]; stashed: number[]; paused: number[]; args: string[] };
 
 export function planWait(input: {
 	targets: number[];
@@ -143,12 +161,17 @@ export function planWait(input: {
 	states: Map<number, string>;
 	groupOf: (id: number) => string;
 	stashedGroups: ReadonlySet<string>;
+	pausedGroups: ReadonlySet<string>;
 }): WaitPlan {
 	if (input.targets.length === 0) return { kind: "empty" };
-	const { waitable, stashed } = splitWaitTargets(input.targets, (id) => input.states.get(id) ?? "unknown");
-	if (waitable.length === 0) return { kind: "nothing-to-wait-for", stashed };
+	const { waitable, stashed, paused } = splitWaitTargets(input.targets, (id) => input.states.get(id) ?? "unknown");
+	if (waitable.length === 0) return { kind: "nothing-to-wait-for", stashed, paused };
 	const groups = [...new Set(waitable.map((id) => input.groupOf(id)))];
-	const groupHoldsStashed = groups.some((group) => input.stashedGroups.has(group));
+	// Any unsettleable task in the group would be re-admitted by `-g`, so the flag
+	// has to go for a paused one too.
+	const groupHoldsUnsettleable = groups.some(
+		(group) => input.stashedGroups.has(group) || input.pausedGroups.has(group),
+	);
 	// `-g` stands for every task in the group, so it may stand in for the ids
 	// only when the group holds this session's tasks and no one else's.
 	const groupIsIsolated =
@@ -159,6 +182,7 @@ export function planWait(input: {
 		kind: "wait",
 		ids: waitable,
 		stashed,
+		paused,
 		args: buildWaitArgs({
 			targets: waitable,
 			groups,
@@ -167,9 +191,32 @@ export function planWait(input: {
 				input.scopeIsSession &&
 				groupIsIsolated &&
 				stashed.length === 0 &&
-				!groupHoldsStashed,
+				paused.length === 0 &&
+				!groupHoldsUnsettleable,
 		}),
 	};
+}
+
+/** The paused targets, named with the reason they were not waited on. Empty
+ * string when none, so callers can drop the clause entirely. */
+export function pausedSentence(ids: number[], display: (id: number) => string = String): string {
+	if (ids.length === 0) return "";
+	return `${ids.map(display).join(", ")} ${ids.length === 1 ? "is" : "are"} paused — a paused task is not done, so a wait would have run to the timeout; resume it (or its group) to continue.`;
+}
+
+/** The stashed targets, same contract as `pausedSentence`. */
+export function stashedSentence(ids: number[], display: (id: number) => string = String): string {
+	if (ids.length === 0) return "";
+	return `${ids.map(display).join(", ")} ${ids.length === 1 ? "is" : "are"} stashed — stashed tasks settle only once enqueued, so a wait would have ended at whichever came first: the task finishing, or the timeout.`;
+}
+
+/** Both buckets as one list, for the "Nothing to wait for" / "Not waited on"
+ * prefix. Paused first: it is the state the caller most often caused. */
+export function describeUnsettleable(
+	plan: { paused: number[]; stashed: number[] },
+	display: (id: number) => string = String,
+): string {
+	return [...plan.paused, ...plan.stashed].map(display).join(", ");
 }
 
 /** Render one waited task's result block: state line + tail. Terminal

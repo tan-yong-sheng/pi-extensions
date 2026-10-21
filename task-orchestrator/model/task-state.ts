@@ -419,13 +419,25 @@ export function groupTasks(state: PueueState, groupName?: string): PueueTask[] {
  *
  * Only tasks carrying a group are counted: an ungrouped task lives in the
  * default group, which no flag naming a managed group can select. */
-export function stashedGroupsOf(state: PueueState): Set<string> {
+/** Groups holding any task in `state`. Used to decide whether `-g` may be emitted:
+ * `-g` selects every task in the group, so it re-admits any task the wait has to
+ * exclude — a stashed one (#29) or a paused one (#41) — regardless of the caller's
+ * scope. */
+function groupsHolding(state: PueueState, wanted: string): Set<string> {
 	const groups = new Set<string>();
 	for (const task of Object.values(state.tasks || {})) {
-		if (!task || taskState(task).state !== "stashed") continue;
+		if (!task || taskState(task).state !== wanted) continue;
 		if (typeof task.group === "string") groups.add(task.group);
 	}
 	return groups;
+}
+
+export function stashedGroupsOf(state: PueueState): Set<string> {
+	return groupsHolding(state, "stashed");
+}
+
+export function pausedGroupsOf(state: PueueState): Set<string> {
+	return groupsHolding(state, "paused");
 }
 
 function isManagedGroup(groupName: unknown): boolean {

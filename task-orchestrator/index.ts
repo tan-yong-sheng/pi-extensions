@@ -73,6 +73,7 @@ import {
 	normalizeTask,
 	scopedTasks,
 	stallSummary,
+	pausedGroupsOf,
 	stashedGroupsOf,
 	taskId,
 	taskState,
@@ -105,6 +106,9 @@ import {
 	logReadShape,
 	parseLogLines,
 	parseWaitIds,
+	describeUnsettleable,
+	pausedSentence,
+	stashedSentence,
 	parseWaitTimeout,
 	statusTruncationNote,
 	DEEP_READ_LINES,
@@ -1313,6 +1317,7 @@ async function handleAction({
 			states: stateById,
 			groupOf,
 			stashedGroups: stashedGroupsOf(waitState),
+			pausedGroups: pausedGroupsOf(waitState),
 		});
 		if (plan.kind === "empty") {
 			await refreshFooter();
@@ -1320,7 +1325,8 @@ async function handleAction({
 		}
 		if (plan.kind === "nothing-to-wait-for") {
 			await refreshFooter();
-			return resultText(`Nothing to wait for: ${plan.stashed.map(displayId).join(", ")} ${plan.stashed.length === 1 ? "is" : "are"} stashed. A stashed task settles only once it is enqueued — a \`delay:\` stash when its delay elapses, a plain one when it is enqueued — so a wait would have ended at whichever came first: the task finishing, or the timeout.`, { tasks: [] });
+			const why = [pausedSentence(plan.paused), stashedSentence(plan.stashed)].filter((part) => part.length > 0).join(" ");
+			return resultText(`Nothing to wait for: ${describeUnsettleable(plan)}. ${why}`, { tasks: [] });
 		}
 		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
 		const waitArgs = plan.args;
@@ -1387,10 +1393,16 @@ async function handleAction({
 			: timedOut
 				? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
 				: `All ${plan.ids.length} task${plan.ids.length === 1 ? "" : "s"} settled.`;
-		const stashedNote = plan.stashed.length > 0
-			? `\nNot waited on: ${plan.stashed.map(displayId).join(", ")} ${plan.stashed.length === 1 ? "is" : "are"} stashed — stashed tasks settle only once enqueued, so a wait would have ended at whichever came first: the task finishing, or the timeout.`
-			: "";
-		return resultText(`${head}${stashedNote}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
+		// Both buckets are named, each in its own words: a stash waits for a human
+		// `enqueue`, a pause continues once resumed. Merging the sentences would tell
+		// one of the two callers something untrue about their task.
+		const skipped: string[] = [];
+		const pausedWhy = pausedSentence(plan.paused);
+		if (pausedWhy.length > 0) skipped.push(pausedWhy);
+		const stashedWhy = stashedSentence(plan.stashed);
+		if (stashedWhy.length > 0) skipped.push(stashedWhy);
+		const notWaitedNote = skipped.length > 0 ? `\nNot waited on: ${describeUnsettleable(plan)} — ${skipped.join(" ")}` : "";
+		return resultText(`${head}${notWaitedNote}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
 	}
 
 	// agent:// address resolver for session actions (ticket #5): resolves over
