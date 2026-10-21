@@ -2,10 +2,59 @@ import { describe, expect, test } from "bun:test";
 import {
 	makeWorktreeRunners,
 	repoRootFor,
+	recreateWorktreeForRestart,
 	removeRegistryRecord,
 } from "./worktree-lifecycle.ts";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { memoryWorktreeRegistry } from "./worktree.ts";
 import { OWNERSHIP_MARKER } from "./worktree-placement.ts";
+
+describe("recreateWorktreeForRestart — accepts the fallback layout", () => {
+	const fakeGit = (calls: string[][]) => async (args: string[]) => {
+		calls.push(args);
+		return { code: 0, stdout: "", stderr: "" };
+	};
+	const taskAt = (path: string) => ({ path }) as unknown as Parameters<typeof recreateWorktreeForRestart>[0];
+
+	test("a tree inside a CLAIMED fallback dir is recreated", async () => {
+		// Regression (gate rounds 5-6): the gate required the parent to be
+		// worktrees-like, which `<repo>` in `<base>/<repo>/<slug>` is not, so restart
+		// recreation silently returned recreated:false for the ladder's own step-4
+		// output. A REAL marker dir is used, so the actual read is exercised.
+		const base = `${mkdtempSync(join(tmpdir(), "wt-fb-"))}/worktrees/myrepo`;
+		mkdirSync(`${base}/feat`, { recursive: true });
+		writeFileSync(`${base}/${OWNERSHIP_MARKER}`, "/srv/real/repo", "utf8");
+		const calls: string[][] = [];
+		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls));
+		expect(r.recreated).toBe(true);
+	});
+
+	test("an UNCLAIMED fallback-shaped dir is refused", async () => {
+		// Same shape, no marker: `<repo>` is not worktrees-like, so it must not be
+		// treated as a worktrees container.
+		const base = `${mkdtempSync(join(tmpdir(), "wt-fb-"))}/worktrees/unclaimed`;
+		mkdirSync(`${base}/feat`, { recursive: true });
+		const calls: string[][] = [];
+		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls));
+		expect(r.recreated).toBe(false);
+	});
+
+	test("a tree directly in a worktrees container is still recreated", async () => {
+		const calls: string[][] = [];
+		const r = await recreateWorktreeForRestart(taskAt("/r/.worktrees/feat"), fakeGit(calls));
+		expect(r.recreated).toBe(true);
+		expect(calls.length).toBeGreaterThan(0);
+	});
+
+	test("an unrelated path is refused without touching git", async () => {
+		const calls: string[][] = [];
+		const r = await recreateWorktreeForRestart(taskAt("/r/src/feat"), fakeGit(calls));
+		expect(r.recreated).toBe(false);
+		expect(calls).toEqual([]);
+	});
+});
 
 describe("repoRootFor — the global fallback layout", () => {
 	test("resolves via the ownership marker, not by shape", () => {
