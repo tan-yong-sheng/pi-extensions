@@ -110,9 +110,9 @@ function defaultMarkerFs(): { readFile: (p: string) => string | null } {
 	};
 }
 
-export function removeRegistryRecord(path: string): void {
+export function removeRegistryRecord(path: string, registry?: WorktreeRegistryStore): void {
 	try {
-		const store = fileWorktreeRegistry(bgTasksTmpDir());
+		const store = registry ?? fileWorktreeRegistry(bgTasksTmpDir());
 		store.save(store.load().filter((r) => r.path !== path));
 	} catch {
 		// Best-effort; GC treats the leftover as unowned-but-kept.

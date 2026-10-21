@@ -126,19 +126,28 @@ describe("worktree-lifecycle factory (Candidate 1)", () => {
 		const named = makeWorktreeRunners({ anchorDir: "/r", worktreeSelector: "feat" });
 		expect(typeof named.claimEphemeral).toBe("function");
 	});
-	test("removeRegistryRecord drops by path (best-effort, never throws)", async () => {
-		// Real tmp store: write then drop, proving the file round-trip.
-		const { fileWorktreeRegistry } = await import("./worktree.ts");
-		const { bgTasksTmpDir } = await import("../model/task-state.ts");
-		const store = fileWorktreeRegistry(bgTasksTmpDir());
-		const before = store.load().length;
-		store.save([...store.load(), {
+	test("removeRegistryRecord drops by path (best-effort, never throws)", () => {
+		// In-memory store, not the real one: this test used to write a probe row into
+		// the operator's live registry at <tmp>/pi-bg-tasks and rely on the delete to
+		// drop it. Net-zero (md5 unchanged), but it mutated a live file on every run
+		// and would leave the row behind if the delete path ever regressed.
+		const store = memoryWorktreeRegistry([{
 			slug: "probe-lifecycle-test", path: "/probe/lifecycle-test",
-			branch: "worktree-probe", owner: "task", createdMs: Date.now(),
+			branch: "worktree-probe", owner: "task", createdMs: 1,
 		}]);
-		removeRegistryRecord("/probe/lifecycle-test");
-		expect(store.load().length).toBe(before);
+		expect(store.load().length).toBe(1);
+		removeRegistryRecord("/probe/lifecycle-test", store);
+		expect(store.load().length).toBe(0);
 		expect(store.load().some((r) => r.path === "/probe/lifecycle-test")).toBe(false);
-		expect(memoryWorktreeRegistry).toBeDefined();
+	});
+
+	test("removeRegistryRecord leaves other rows alone", () => {
+		// The filter must be by PATH, not a blanket clear — the "never throws" shape
+		// alone would pass even if it dropped everything.
+		const keep = { slug: "keep", path: "/probe/keep", branch: "b", owner: "task" as const, createdMs: 1 };
+		const drop = { slug: "drop", path: "/probe/drop", branch: "b", owner: "task" as const, createdMs: 2 };
+		const store = memoryWorktreeRegistry([keep, drop]);
+		removeRegistryRecord("/probe/drop", store);
+		expect(store.load().map((r) => r.path)).toEqual(["/probe/keep"]);
 	});
 });
