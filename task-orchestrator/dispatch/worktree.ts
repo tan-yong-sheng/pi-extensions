@@ -710,6 +710,13 @@ function defaultPathFs(): {
  * Reused by the #33 tests rather than duplicated there, so the list a test asserts
  * against is the list the runner actually applies.
  *
+ * Scope: this covers `runGit`, which is the only place THIS extension spawns git
+ * directly. `pi.exec("git", …)` call sites elsewhere in the repo (`lib/bash-tool-call.ts`,
+ * `dirty-repo-guard.ts`) take no `env` option from the SDK, so they still inherit
+ * the ambient variables and can be retargeted the same way. Scrubbing those needs
+ * an SDK change or a wrapper at their call sites; tracked separately rather than
+ * claimed fixed here.
+ *
  * This is a snapshot, and a snapshot can fall behind git: a future version may add
  * a repository-local variable that this list does not name, and `runGit` would
  * inherit it. A test that only compares this constant against itself cannot catch
