@@ -300,14 +300,33 @@ describe("resolveWorktreePlacement — a durable override rescues a volatile rep
 	});
 
 	test("a ~ override is expanded before being judged", () => {
+		// The refusal half below only proves the guard fired, not that `~` was
+		// expanded — a /tmp home refuses either way. The durable half is the pin: an
+		// unexpanded `~/trees` would be a literal `~` dir inside the volatile repo.
 		const { probe } = probeWith({ home: "/tmp/home" });
 		const r = resolveWorktreePlacement({ root: "/tmp/repo", explicitDir: "~/trees", probe });
 		expect(r.ok).toBe(false);
-		if (!r.ok) expect(r.reason).toMatch(/volatile/);
+		// Deliberately specific: `/volatile/` alone also matches step 1's message, so
+		// it could not tell which refusal fired.
+		if (!r.ok) expect(r.reason).toMatch(/repo root .* is in volatile storage/);
 		const durable = placed({ root: "/tmp/repo", explicitDir: "~/trees", probe: probeWith({ home: "/home/u" }).probe });
 		expect(durable.dir).toBe("/home/u/trees");
+		expect(durable.step).toBe("explicit");
 	});
 
+	test("a relative override that climbs out of the volatile root is resolved first", () => {
+		// The relative branch of `isDurableExplicitOverride` is reachable after all: a
+		// plain relative name lands under the /tmp root and is refused, but a traversal
+		// one resolves to durable storage. Judging the raw string would call every
+		// relative override volatile and refuse this legitimate pin.
+		const { probe } = probeWith({ home: "/home/u" });
+		const plain = resolveWorktreePlacement({ root: "/tmp/repo", explicitDir: "trees", probe });
+		expect(plain.ok).toBe(false);
+		if (!plain.ok) expect(plain.reason).toMatch(/repo root .* is in volatile storage/);
+		const climb = placed({ root: "/tmp/repo", explicitDir: "../../mnt/durable", probe });
+		expect(climb.dir).toBe("/mnt/durable");
+		expect(climb.step).toBe("explicit");
+	});
 });
 
 describe("resolveWorktreePlacement — any-name discovery", () => {
