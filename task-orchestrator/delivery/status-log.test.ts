@@ -21,6 +21,8 @@ import {
 	pausedReason,
 	stashedReason,
 	unsettleableClause,
+	composeNothingToWaitFor,
+	composeNotWaitedOn,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -392,6 +394,27 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(unsettleableClause({ paused: [13, 14], stashed: [] })).toBe("are paused");
 		expect(unsettleableClause({ paused: [], stashed: [9] })).toBe("is stashed");
 		expect(unsettleableClause({ paused: [13], stashed: [9] })).toBe("are paused and stashed");
+	});
+
+	test("the composed lines name each id once, with the pueue: prefix", () => {
+		// Regression (review round 1): the real output was
+		//   "Not waited on: 13, 9 - 13 is paused ..."
+		// - ids repeated, and the `pueue:` prefix gone, though the issue's acceptance
+		// asks for `pueue:N is paused`. Pinning the COMPOSED string is the point: the
+		// bug lived in the assembly, not in any one helper.
+		const display = (id: number) => `pueue:${id}`;
+		const nothing = composeNothingToWaitFor({ paused: [13], stashed: [] }, display);
+		expect(nothing).toContain("Nothing to wait for: pueue:13 is paused.");
+		expect(nothing.match(/pueue:13/g)?.length).toBe(1);
+
+		const notWaited = composeNotWaitedOn({ paused: [13], stashed: [9] }, display);
+		expect(notWaited).toContain("Not waited on: pueue:13, pueue:9 are paused and stashed");
+		expect(notWaited.match(/pueue:13/g)?.length).toBe(1);
+		expect(notWaited.match(/pueue:9/g)?.length).toBe(1);
+	});
+
+	test("the composed Not-waited-on line is empty when nothing was skipped", () => {
+		expect(composeNotWaitedOn({ paused: [], stashed: [] })).toBe("");
 	});
 
 	test("the clause carries no ids of its own, so the caller names them once", () => {

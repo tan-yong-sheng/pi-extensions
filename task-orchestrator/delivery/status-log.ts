@@ -223,6 +223,36 @@ export function unsettleableClause(plan: { paused: number[]; stashed: number[] }
 	return `${plural ? "are" : "is"} ${states.join(" and ")}`;
 }
 
+/** The whole "nothing to wait for" line, composed from the plan. Exists as one
+ * function because the round-1 bug lived in this composition, not in the parts:
+ * the ids were rendered by the helpers AND by the prefix, which duplicated them and
+ * dropped the `pueue:` prefix the issue asks for. A caller that assembles the
+ * string inline cannot be tested, so it is assembled here. */
+export function composeNothingToWaitFor(
+	plan: { paused: number[]; stashed: number[] },
+	display: (id: number) => string = String,
+): string {
+	const ids = [...plan.paused, ...plan.stashed].map(display).join(", ");
+	const reasons = [plan.paused.length > 0 ? pausedReason() : "", plan.stashed.length > 0 ? stashedReason() : ""]
+		.filter((part) => part.length > 0)
+		.join(" ");
+	return `Nothing to wait for: ${ids} ${unsettleableClause(plan)}. ${reasons}`;
+}
+
+/** The "Not waited on:" fragment appended to a settled wait's header. Same reason
+ * as `composeNothingToWaitFor` for living here. */
+export function composeNotWaitedOn(
+	plan: { paused: number[]; stashed: number[] },
+	display: (id: number) => string = String,
+): string {
+	const reasons = [plan.paused.length > 0 ? pausedReason() : "", plan.stashed.length > 0 ? stashedReason() : ""].filter(
+		(part) => part.length > 0,
+	);
+	if (reasons.length === 0) return "";
+	const ids = [...plan.paused, ...plan.stashed].map(display).join(", ");
+	return `\nNot waited on: ${ids} ${unsettleableClause(plan)} — ${reasons.join(" ")}`;
+}
+
 /** Render one waited task's result block: state line + tail. Terminal
  * states read as outcomes; anything else reads as still-running (the
  * timeout path) — the caller sees which ids settled and which did not
