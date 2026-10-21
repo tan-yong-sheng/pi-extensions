@@ -48,6 +48,7 @@ const USAGE = [
 	"usage: drive.ts --ext <file> [--ext …] --label <name> --prompt <text>",
 	"                 [--cwd <dir>] [--env K=V]… [--on <tool results|all>]",
 	"                 [--expect <substring>]… [--expect-absent <substring>]…",
+	"                 [--model <provider/model>] [--agent-dir <dir>] [--expect-success]",
 	"                 [--timeout-ms N]",
 	"",
 	"  --ext <file>             extension to load, repeatable; repo-relative or absolute (required)",
@@ -291,7 +292,13 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 		// Not "inherited default": under --agent-dir the isolated dir may resolve a
 		// different model entirely, which this driver cannot know.
 		`model: ${opts.model ?? "(not pinned; resolved by the child)"}`,
-		`agent dir: ${opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? "(operator default)"}`,
+		`agent dir: ${(() => {
+			// An empty value is unset to pi (getAgentDir falls back to ~/.pi/agent), so
+			// report the default rather than a blank that reads like a real path.
+			const candidate =
+				opts.env.PI_CODING_AGENT_DIR || opts.agentDir || process.env.PI_CODING_AGENT_DIR || null;
+			return candidate === null || candidate === "" ? "(operator default)" : candidate;
+		})()}`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout UTF-16 units: ${raw.length}`,
 		`stdout code points: ${[...raw].length}`,
