@@ -183,13 +183,12 @@ function argvFor(opts: Options): string[] {
 }
 
 /** Single-quote for display, so a reader sees the argv that actually ran. */
-function shQuote(value: string): string {
-	return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
 function displayCommand(opts: Options): string {
+	// Only the LAST element is the prompt, so redact by position: matching by
+	// value would also quote a real argument that happens to equal the prompt.
 	const parts = ["pi", ...argvFor(opts)];
-	return parts.map((part) => (part === opts.prompt ? shQuote(part) : part)).join(" ");
+	parts[parts.length - 1] = "<prompt above>";
+	return parts.join(" ");
 }
 
 type ToolCall = { id: string; name: string; input: unknown; result: string; isError: boolean };
