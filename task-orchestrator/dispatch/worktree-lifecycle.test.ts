@@ -143,6 +143,24 @@ describe("worktree-lifecycle factory (Candidate 1)", () => {
 		expect(store.load().some((r) => r.path === "/probe/lifecycle-test")).toBe(false);
 	});
 
+	test("removeRegistryRecord swallows a failing store, never throws", () => {
+		// The title promised this and nothing asserted it (round 10). It matters: GC
+		// calls this on a fire-and-forget path, so a throw here would surface as an
+		// unhandled rejection during settle. Verified against the real implementation —
+		// both a throwing load() and a throwing save() are swallowed.
+		const loadThrows = {
+			load: () => { throw new Error("registry unreadable"); },
+			save: () => {},
+		} as unknown as Parameters<typeof removeRegistryRecord>[1];
+		expect(() => removeRegistryRecord("/probe/x", loadThrows)).not.toThrow();
+
+		const saveThrows = {
+			load: () => [],
+			save: () => { throw new Error("registry unwritable"); },
+		} as unknown as Parameters<typeof removeRegistryRecord>[1];
+		expect(() => removeRegistryRecord("/probe/x", saveThrows)).not.toThrow();
+	});
+
 	test("removeRegistryRecord leaves other rows alone", () => {
 		// The filter must be by PATH, not a blanket clear — the "never throws" shape
 		// alone would pass even if it dropped everything.
