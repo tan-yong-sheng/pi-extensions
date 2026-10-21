@@ -5,6 +5,7 @@ import {
 	IN_REPO_DEFAULT,
 	isVolatilePath,
 	isWorktreesLikeDir,
+	OWNERSHIP_MARKER,
 	resolveWorktreePlacement,
 	type PlacementProbe,
 } from "./worktree-placement";
@@ -135,7 +136,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		const { probe, writes } = probeWith({ unwritable: ["/repo", "/other/repo"], home: "/home/u" });
 		const first = placed({ root: "/repo", probe });
 		expect(first.dir).toBe("/home/u/.pi/agent/worktrees/repo");
-		expect(writes).toEqual([["/home/u/.pi/agent/worktrees/repo/.root", "/repo"]]);
+		expect(writes).toEqual([[`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`, "/repo"]]);
 	});
 
 	test("step 4: the first claimant creates the dir before writing its marker", () => {
@@ -152,7 +153,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		const { probe } = probeWith({
 			unwritable: ["/repo", "/other/repo"],
 			home: "/home/u",
-			files: { "/home/u/.pi/agent/worktrees/repo/.root": "/repo" },
+			files: { [`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`]: "/repo" },
 		});
 		const r = placed({ root: "/other/repo", probe });
 		expect(r.dir.startsWith("/home/u/.pi/agent/worktrees/repo--other-")).toBe(true);
@@ -163,7 +164,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		// Regression (ocr): the suffix used only the parent basename, so
 		// /one/team/repo and /two/team/repo both became `repo--team` and two
 		// unrelated repos shared one worktree dir.
-		const files = { "/home/u/.pi/agent/worktrees/repo/.root": "/one/team/repo" };
+		const files = { [`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`]: "/one/team/repo" };
 		const { probe } = probeWith({
 			unwritable: ["/one/team/repo", "/two/team/repo"],
 			home: "/home/u",
@@ -188,7 +189,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		const { probe } = probeWith({
 			unwritable: ["/repo"],
 			home: "/home/u",
-			files: { "/home/u/.pi/agent/worktrees/repo/.root": "/repo" },
+			files: { [`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`]: "/repo" },
 		});
 		expect(placed({ root: "/repo", probe }).dir).toBe("/home/u/.pi/agent/worktrees/repo");
 	});
@@ -200,6 +201,27 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		// `{ ok: false }`, which would stop guarding this case at all.
 		expect(r.ok).toBe(false);
 		if (!r.ok) expect(r.reason).toMatch(/no home directory/);
+	});
+});
+
+describe("resolveWorktreePlacement — ~ in an explicit override", () => {
+	test("~/trees expands to the home dir, not a literal ~ inside the repo", () => {
+		// Regression (gate round 5): git config values commonly use ~, and this
+		// produced `<root>/~/trees` — a directory named "~".
+		const { probe } = probeWith({ home: "/home/u" });
+		const r = placed({ root: "/repo", explicitDir: "~/trees", probe });
+		expect(r.dir).toBe("/home/u/trees");
+		expect(r.step).toBe("explicit");
+	});
+
+	test("a bare ~ expands to the home dir itself", () => {
+		const { probe } = probeWith({ home: "/home/u" });
+		expect(placed({ root: "/repo", explicitDir: "~", probe }).dir).toBe("/home/u");
+	});
+
+	test("a path that merely contains ~ is left alone", () => {
+		const { probe } = probeWith({ home: "/home/u" });
+		expect(placed({ root: "/repo", explicitDir: "a~/b", probe }).dir).toBe("/repo/a~/b");
 	});
 });
 
@@ -309,7 +331,7 @@ describe("disambiguate — ownership is claimed, not inferred from the name", ()
 		// The suffix includes a digest, but separation must not DEPEND on the digest:
 		// each candidate is verified by its .root marker, so any number of repos land
 		// in distinct dirs.
-		const files = { "/home/u/.pi/agent/worktrees/repo/.root": "/a/team/repo" };
+		const files = { [`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`]: "/a/team/repo" };
 		const { probe } = probeWith({
 			unwritable: ["/a/team/repo", "/b/team/repo", "/c/team/repo"],
 			home: "/home/u",
@@ -326,15 +348,15 @@ describe("disambiguate — ownership is claimed, not inferred from the name", ()
 		// Pre-claim every name a second root might try; it must refuse rather than
 		// return a directory owned by someone else.
 		const root = "/b/team/repo";
-		const files: Record<string, string> = { "/home/u/.pi/agent/worktrees/repo/.root": "/a/team/repo" };
+		const files: Record<string, string> = { [`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`]: "/a/team/repo" };
 		for (let i = 0; i < 64; i += 1) {
-			files[`/home/u/.pi/agent/worktrees/repo--team-${i}/.root`] = "/someone/else";
+			files[`/home/u/.pi/agent/worktrees/repo--team-${i}/${OWNERSHIP_MARKER}`] = "/someone/else";
 		}
 		const { probe, files: live } = probeWith({ unwritable: [root], home: "/home/u", files });
 		const r = resolveWorktreePlacement({ root, probe });
 		// Either a fresh dir or a refusal — never an aliased one. Read the marker from
 		// the probe's live map, since claims written during the call land there.
-		if (r.ok) expect(live.get(`${r.placement.dir}/.root`)).toBe(root);
+		if (r.ok) expect(live.get(`${r.placement.dir}/${OWNERSHIP_MARKER}`)).toBe(root);
 		else expect(r.reason).toMatch(/no free worktree directory/);
 	});
 });
@@ -355,7 +377,7 @@ describe("disambiguate — the attempt cap is intentional and reported", () => {
 			// The repo root is writable enough to reach the fallback path only because
 			// we report it unwritable; every candidate dir below is "already owned".
 			isWritable: (p: string) => p !== root,
-			readFile: (p: string) => (p === `${base}/.root` ? "/a/team/repo" : "/someone/else"),
+			readFile: (p: string) => (p === `${base}/${OWNERSHIP_MARKER}` ? "/a/team/repo" : "/someone/else"),
 			writeFile: () => {
 				throw new Error("claim denied");
 			},

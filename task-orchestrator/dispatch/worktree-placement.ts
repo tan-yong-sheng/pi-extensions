@@ -63,6 +63,17 @@ export function isWorktreesLikeDir(name: string): boolean {
 	return /^worktrees$/i.test(name) || /[.\-_/]worktrees$/i.test(name);
 }
 
+/** Expand a leading `~` the way git does for `worktree.dir`. `~/x` means the home
+ * dir; a bare `~` means home itself. Without this, `~/trees` became a literal
+ * `~/trees` directory inside the repo. A `~` with no known home is left alone so
+ * the volatile and absolute checks still see something sane. */
+function expandHome(value: string | undefined, probe: PlacementProbe): string | undefined {
+	if (value === undefined) return undefined;
+	if (value !== "~" && !value.startsWith("~/")) return value;
+	if (probe.home === null) return value;
+	return value === "~" ? probe.home : probe.join(probe.home, value.slice(2));
+}
+
 export function isVolatilePath(dir: string): boolean {
 	return VOLATILE_ROOTS.some((root) => dir === root || dir.startsWith(`${root}/`));
 }
@@ -112,7 +123,7 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 	}
 
 	// Step 1: an explicit preference beats every inferred rule.
-	const explicit = input.explicitDir?.trim();
+	const explicit = expandHome(input.explicitDir?.trim(), probe);
 	if (explicit) {
 		const dir = explicit.startsWith("/") ? explicit : probe.join(root, explicit);
 		if (isVolatilePath(dir)) {
@@ -186,21 +197,21 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 }
 
 /** Two repos can share a basename. Each candidate directory is CLAIMED with a
- * `.root` marker that records which root owns it, and a candidate is only accepted
+ * `${OWNERSHIP_MARKER}` marker that records which root owns it, and a candidate is only accepted
  * when it is free or already owned by the same root. That makes aliasing
  * impossible by construction: the digest in the name is for readability, not the
  * separation mechanism, so a hash collision just means the probe moves on to the
  * next suffix rather than silently sharing a directory. */
 function disambiguate(base: string, root: string, probe: PlacementProbe): string {
 	const owned = (candidate: string): "free" | "mine" | "taken" => {
-		const owner = probe.readFile(`${candidate}/.root`);
+		const owner = probe.readFile(`${candidate}/${OWNERSHIP_MARKER}`);
 		if (owner === null) return "free";
 		return owner === root ? "mine" : "taken";
 	};
 	const claim = (candidate: string): boolean => {
 		try {
 			probe.mkdirp(candidate);
-			probe.writeFile(`${candidate}/.root`, root);
+			probe.writeFile(`${candidate}/${OWNERSHIP_MARKER}`, root);
 			return true;
 		} catch {
 			return false;
@@ -235,12 +246,18 @@ function disambiguate(base: string, root: string, probe: PlacementProbe): string
  * spin forever. Exhausting it is a refusal, never a shared directory. */
 const MAX_FALLBACK_ATTEMPTS = 64;
 
+/** Ownership marker filename. Deliberately outside the worktree slug charset
+ * (`^[a-zA-Z0-9._-]+$`), which accepts `.root`, so a tree named `.root` could
+ * otherwise collide with the marker and make its own claim fail. The `+` keeps it
+ * un-sluggable. */
+export const OWNERSHIP_MARKER = ".root+owner";
+
 /** A refusal the ladder cannot express as a candidate, raised only when the names
  * a caller could use are exhausted. Callers convert it to a normal refusal. */
 export class PlacementError extends Error {}
 
 /** Stable short digest of a root path. Only a naming aid — ownership is decided by
- * the `.root` marker, so two roots that hash alike still get separate dirs. */
+ * the ownership marker, so two roots that hash alike still get separate dirs. */
 function rootDigest(root: string): string {
 	let hash = 0;
 	for (let i = 0; i < root.length; i += 1) {

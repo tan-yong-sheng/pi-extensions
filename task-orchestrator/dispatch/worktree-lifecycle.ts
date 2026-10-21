@@ -9,7 +9,7 @@
 // POLICY over them. Static imports only (worktree.ts + task-state.ts) —
 // the C3 cycle ban holds: neither index.ts nor subagent.ts is imported.
 
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import nodePath from "node:path";
 import {
 	claimEphemeralDir,
@@ -33,9 +33,20 @@ import {
 } from "./worktree.ts";
 import { bgTasksTmpDir, runningHoldersIn, type PueueTask } from "../model/task-state.ts";
 import { worktreeKindFor, type DispatchRunners } from "./task-dispatch.ts";
-import { isWorktreesLikeDir } from "./worktree-placement.ts";
+import { isWorktreesLikeDir, OWNERSHIP_MARKER } from "./worktree-placement.ts";
 
-export function repoRootFor(worktreePath: string): string {
+export function repoRootFor(
+	worktreePath: string,
+	fs: { readFile: (p: string) => string | null } = defaultMarkerFs(),
+): string {
+	// The global fallback layout is `<home>/.pi/agent/worktrees/<repo>/<slug>`, which
+	// inserts an extra `<repo>` segment, so shape alone cannot identify the root.
+	// The ownership marker at `<repo>/` records it, and reading it is exact. Tried
+	// first because it is the only layout that needs it; every other layout falls
+	// through to the purely structural walk below.
+	const marked = rootFromOwnershipMarker(worktreePath, fs);
+	if (marked !== null) return marked;
+
 	// Trees live at <root>/<worktrees container>/<slug>. The container's name varies:
 	// `.worktrees` (current default, one segment), `.pi/worktrees` (legacy, two),
 	// `.claude/worktrees` (two), or anything else step 2 of the placement ladder
@@ -59,6 +70,43 @@ export function repoRootFor(worktreePath: string): string {
 	const containerStart = parent === ".pi" || parent === ".claude" ? idx - 1 : idx;
 	const root = parts.slice(0, containerStart).join("/");
 	return root.length > 0 ? root : "/";
+}
+
+/** Walk up from a tree path looking for a directory that carries the ownership
+ * marker; its contents ARE the repo root. This is what makes the global-fallback
+ * layout readable — that layout has an extra `<repo>` segment no shape rule can
+ * interpret. Returns null when no ancestor is claimed. */
+export function rootFromOwnershipMarker(
+	worktreePath: string,
+	fs: { readFile: (p: string) => string | null } = defaultMarkerFs(),
+): string | null {
+	const parts = worktreePath.split("/");
+	// Start at the tree's parent and climb; a marker at the tree itself would be the
+	// tree's own container only if the tree is a bare dir, so parent-first is right.
+	for (let i = parts.length - 1; i >= 1; i -= 1) {
+		const dir = parts.slice(0, i).join("/");
+		if (dir.length === 0) break;
+		let owner: string | null = null;
+		try {
+			owner = fs.readFile(`${dir}/${OWNERSHIP_MARKER}`);
+		} catch {
+			owner = null;
+		}
+		if (owner !== null && owner.trim().length > 0) return owner.trim();
+	}
+	return null;
+}
+
+function defaultMarkerFs(): { readFile: (p: string) => string | null } {
+	return {
+		readFile: (p: string) => {
+			try {
+				return readFileSync(p, "utf8");
+			} catch {
+				return null;
+			}
+		},
+	};
 }
 
 export function removeRegistryRecord(path: string): void {
@@ -134,7 +182,13 @@ export async function recreateWorktreeForRestart(
 	// The container is the immediate parent in both, so its name is the whole test.
 	// Same predicate as the placement ladder and repoRootFor — imported, not
 	// re-implemented, so the three cannot drift apart again.
-	if (!isWorktreesLikeDir(nodePath.basename(parentDir))) return { recreated: false };
+	// Two accepted shapes: a tree directly inside a worktrees container, or a tree
+	// inside a CLAIMED fallback dir (`~/.pi/agent/worktrees/<repo>/<slug>`, where the
+	// parent is `<repo>` and carries the ownership marker). The marker is what makes
+	// the second shape identifiable, since no name rule can interpret `<repo>`.
+	const inContainer = isWorktreesLikeDir(nodePath.basename(parentDir));
+	const inClaimedFallback = rootFromOwnershipMarker(taskPath) !== null;
+	if (!inContainer && !inClaimedFallback) return { recreated: false };
 	const slug = dirName;
 	const slugValid = slug.split("+").every((seg) => validateWorktreeSlug(seg) === undefined);
 	if (!slugValid && !slug.startsWith("ephemeral-pending-")) {
