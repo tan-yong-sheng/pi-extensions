@@ -58,8 +58,10 @@ describe("recreateWorktreeForRestart — accepts the fallback layout", () => {
 	test("the recreated row lands in the INJECTED registry, never the live one", async () => {
 		// Regression (gate round 7): the recreate path built its own
 		// `fileWorktreeRegistry(bgTasksTmpDir())`, so every test invocation wrote a real
-		// row into the operator's live registry at <tmp>/pi-bg-tasks. 29 junk rows
-		// accumulated. The registry is now an injectable parameter; this pins it.
+		// row into the operator's live registry at <tmp>/pi-bg-tasks — test paths like
+		// `/tmp/wt-fb-*`, accumulating one per run. No count is quoted here because the
+		// live file's contents drift as tests run; the point is that no run should add
+		// to it. The registry is now an injectable parameter; this pins it.
 		const base = `${mkdtempSync(join(tmpdir(), "wt-fb-"))}/worktrees/myrepo`;
 		mkdirSync(`${base}/feat`, { recursive: true });
 		writeFileSync(`${base}/${OWNERSHIP_MARKER}`, "/srv/real/repo", "utf8");
