@@ -32,6 +32,11 @@ export type PlacementProbe = {
 	/** Create a directory and its parents. Needed before claiming the fallback
 	 * marker: the dir does not exist on first use. */
 	mkdirp: (p: string) => void;
+	/** Write a file only if it does not already exist; throw if it does. This is the
+	 * atomic primitive the claim needs — `mkdirp` + `writeFile` cannot distinguish
+	 * "I created it" from "someone else did", so two roots racing on the same base
+	 * would both believe they owned it. */
+	writeFileExclusive: (p: string, body: string) => void;
 	/** Entry names directly under a dir, or [] when unreadable. Lets step 2 find a
 	 * worktrees dir under a name this file has never heard of. */
 	listDir: (p: string) => string[];
@@ -78,6 +83,15 @@ function expandHome(value: string | undefined, probe: PlacementProbe): string | 
 	return value === "~" ? probe.home : probe.join(probe.home, value.slice(2));
 }
 
+/** True when the caller named an explicit directory that is NOT on volatile
+ * storage. Used to let a durable override rescue a repo that itself sits in /tmp. */
+function isDurableExplicitOverride(input: PlacementInput, probe: PlacementProbe): boolean {
+	const explicit = expandHome(input.explicitDir?.trim(), probe);
+	if (!explicit) return false;
+	const dir = explicit.startsWith("/") ? explicit : probe.join(input.root, explicit);
+	return !isVolatilePath(dir);
+}
+
 export function isVolatilePath(dir: string): boolean {
 	return VOLATILE_ROOTS.some((root) => dir === root || dir.startsWith(`${root}/`));
 }
@@ -100,6 +114,12 @@ export type PlacementInput = {
 	 * a git runner; keeping it an input keeps this function pure. */
 	explicitDir?: string | null;
 	probe: PlacementProbe;
+	/** Decide where a tree WOULD go without claiming anything. The plan path runs
+	 * before any claim, and on the fallback branch claiming means creating a
+	 * directory and writing a marker under `$HOME` — a plan must not touch the
+	 * operator's filesystem to answer "which path would this use?". With `preview`,
+	 * an unclaimed base is reported as the answer and nothing is written. */
+	preview?: boolean;
 };
 
 /** Resolve where a new worktree belongs.
@@ -119,7 +139,12 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 	// A repo that itself sits on volatile storage is not a durable home for a tree,
 	// whichever step would have won. Checked before every step, so no step can
 	// smuggle a /tmp tree through — including step 1.
-	if (isVolatilePath(root)) {
+	// A volatile repo is only a problem if the tree would land in volatile storage
+	// too. An explicit override pointing somewhere durable is the one legitimate
+	// escape hatch (a checkout under /tmp whose work must survive, pinned to a real
+	// disk), so it is allowed to answer first; every other step is then checked
+	// against the volatile rule below.
+	if (isVolatilePath(root) && !isDurableExplicitOverride(input, probe)) {
 		return {
 			ok: false,
 			reason: `repo root ${root} is in volatile storage; a durable worktree needs a repo on persistent storage`,
@@ -196,7 +221,7 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 	// exception, because the ladder promises to report rather than throw.
 	let dir: string;
 	try {
-		dir = disambiguate(base, root, probe);
+		dir = disambiguate(base, root, probe, input.preview === true);
 	} catch (error) {
 		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
 	}
@@ -212,7 +237,7 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
  * impossible by construction: the digest in the name is for readability, not the
  * separation mechanism, so a hash collision just means the probe moves on to the
  * next suffix rather than silently sharing a directory. */
-function disambiguate(base: string, root: string, probe: PlacementProbe): string {
+function disambiguate(base: string, root: string, probe: PlacementProbe, preview = false): string {
 	const owned = (candidate: string): "free" | "mine" | "taken" => {
 		const owner = probe.readFile(`${candidate}/${OWNERSHIP_MARKER}`);
 		if (owner === null) return "free";
@@ -221,7 +246,9 @@ function disambiguate(base: string, root: string, probe: PlacementProbe): string
 	const claim = (candidate: string): boolean => {
 		try {
 			probe.mkdirp(candidate);
-			probe.writeFile(`${candidate}/${OWNERSHIP_MARKER}`, root);
+			// Exclusive create: the winner is decided by the filesystem, so two roots
+			// racing on one base cannot both come away thinking they own it.
+			probe.writeFileExclusive(`${candidate}/${OWNERSHIP_MARKER}`, root);
 			return true;
 		} catch {
 			return false;
@@ -236,14 +263,14 @@ function disambiguate(base: string, root: string, probe: PlacementProbe): string
 	const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
 	const first = owned(base);
 	if (first === "mine") return base;
-	if (first === "free" && claim(base)) return base;
+	if (first === "free" && (preview || claim(base))) return base;
 	for (let attempt = 0; attempt < MAX_FALLBACK_ATTEMPTS; attempt += 1) {
 		const tag = attempt === 0 ? `${parent}-${rootDigest(root)}` : `${parent}-${rootDigest(root)}-${attempt}`;
 		const candidate = `${base}--${tag}`;
 		const state = owned(candidate);
 		if (state === "mine") return candidate;
 		if (state === "taken") continue;
-		if (claim(candidate)) return candidate;
+		if (preview || claim(candidate)) return candidate;
 		// A failed claim is a lost race, not a licence to share: try the next name.
 	}
 	throw new PlacementError(

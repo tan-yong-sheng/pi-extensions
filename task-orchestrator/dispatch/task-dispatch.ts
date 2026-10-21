@@ -299,6 +299,9 @@ export function resolveWorktreeSelector(
 				root: seen.canonical,
 				explicitDir: explicitDir,
 				probe: placementProbe,
+				// Planning answers "where would this go"; it must not create a directory
+				// or write a marker under $HOME to find out. The claim does that.
+				preview: true,
 			});
 			if (!placement.ok) return { ok: false, error: placement.reason, refused: true };
 			return { ok: true, directory: join(placement.placement.dir, trimmed.replaceAll("/", "+")) };

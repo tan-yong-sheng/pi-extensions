@@ -397,6 +397,7 @@ describe("resolveWorktreeSelector (U2 R10-named)", () => {
 			isWritable: (p: string) => !unwritable.has(p),
 			readFile: () => null,
 			writeFile: () => {},
+			writeFileExclusive: () => {},
 			mkdirp: () => {},
 			listDir: (p: string) =>
 				[...dirs]

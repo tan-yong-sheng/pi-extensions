@@ -130,6 +130,11 @@ export function defaultPlacementProbe(): PlacementProbe {
 		mkdirp: (p: string) => {
 			mkdirSync(p, { recursive: true });
 		},
+		writeFileExclusive: (p: string, body: string) => {
+			// `wx` is the atomic claim: it fails if the file exists, so the winner is
+			// decided by the filesystem rather than by a read-then-write race.
+			writeFileSync(p, body, { encoding: "utf8", flag: "wx" });
+		},
 		listDir: (p: string) => {
 			try {
 				return readdirSync(p);

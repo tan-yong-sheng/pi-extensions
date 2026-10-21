@@ -34,6 +34,11 @@ function probeWith(input: {
 			writes.push([p, body]);
 			files.set(p, body);
 		},
+		writeFileExclusive: (p, body) => {
+			if (files.has(p)) throw new Error("exists");
+			writes.push([p, body]);
+			files.set(p, body);
+		},
 		mkdirp: (p) => {
 			dirs.add(p);
 			// A real mkdir -p creates every ancestor too; the claim path depends on it.
@@ -319,6 +324,90 @@ describe("defaultWorktreePaths — a refusal is surfaced, not swallowed", () => 
 		if (r.ok) {
 			expect(r.paths.worktreePathFor("/srv/app", "user/feat")).toContain("user+feat");
 		}
+	});
+});
+
+describe("fallback claim is atomic, and the plan path never claims", () => {
+	/** A probe that always reports "free" — the STALE READ both racers see when they
+	 * interleave before either marker is visible. A sequential read-after-write would
+	 * never exercise the property, which is what made the first version of this test
+	 * vacuous. */
+	const staleProbe = (shared: Map<string, string>, counters: { writes: number; mkdirs: number }) => ({
+		join: (...parts: string[]) => parts.join("/"),
+		basename: (p: string) => p.split("/").filter(Boolean).pop() ?? "",
+		dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+		isDir: () => false,
+		isWritable: () => false, // force the global fallback
+		readFile: () => null,
+		writeFile: (p: string, v: string) => {
+			counters.writes += 1;
+			shared.set(p, v);
+		},
+		writeFileExclusive: (p: string, v: string) => {
+			counters.writes += 1;
+			if (shared.has(p)) throw new Error("EEXIST");
+			shared.set(p, v);
+		},
+		mkdirp: () => { counters.mkdirs += 1; },
+		listDir: () => [],
+		home: "/home/u",
+	});
+
+	test("two roots racing on one base do not both win it", () => {
+		// Regression (gate round 4): `claim` was mkdirp + unconditional writeFile, so
+		// two racers with a stale read both believed they owned the same base and
+		// returned the same directory. Exclusive create lets the filesystem decide.
+		const shared = new Map<string, string>();
+		const counters = { writes: 0, mkdirs: 0 };
+		const a = resolveWorktreePlacement({ root: "/one/team/repo", probe: staleProbe(shared, counters) });
+		const b = resolveWorktreePlacement({ root: "/two/team/repo", probe: staleProbe(shared, counters) });
+		expect(a.ok && b.ok).toBe(true);
+		if (!a.ok || !b.ok) return;
+		expect(a.placement.dir).not.toBe(b.placement.dir);
+	});
+
+	test("preview claims nothing on the base path when the base is free", () => {
+		// The companion test below starts with the base already held, so it only ever
+		// exercises the candidate guard. This one starts free, and is therefore the
+		// only test that fails if the base-path guard is dropped.
+		const counters = { writes: 0, mkdirs: 0 };
+		const probe = {
+			join: (...parts: string[]) => parts.join("/"),
+			basename: (p: string) => p.split("/").filter(Boolean).pop() ?? "",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isDir: () => false,
+			isWritable: () => false,
+			readFile: () => null,
+			writeFile: () => { counters.writes += 1; },
+			writeFileExclusive: () => { counters.writes += 1; },
+			mkdirp: () => { counters.mkdirs += 1; },
+			listDir: () => [],
+			home: "/home/u",
+		};
+		const r = resolveWorktreePlacement({ root: "/repo", probe, preview: true });
+		expect(r.ok).toBe(true);
+		if (r.ok) expect(r.placement.dir).not.toContain("--");
+		expect(counters).toEqual({ writes: 0, mkdirs: 0 });
+	});
+
+	test("preview claims nothing, on the base path and on the candidate path", () => {
+		// Regression (gate round 4): planDispatch runs the ladder before any claim, and
+		// on the fallback branch claiming creates a dir + marker inside the operator's
+		// home. A plan must answer the question without touching the filesystem.
+		//
+		// Both paths are exercised: with the base already held by another root, the
+		// scan moves to a candidate, so mutating either guard alone must fail this.
+		const shared = new Map<string, string>();
+		const counters = { writes: 0, mkdirs: 0 };
+		const held = staleProbe(shared, counters);
+		const taken = { ...held, readFile: (p: string) => (p.endsWith(".owner:root") && !p.includes("--") ? "/someone/else" : null) };
+		const r = resolveWorktreePlacement({ root: "/repo", probe: taken, preview: true });
+		expect(r.ok).toBe(true);
+		if (r.ok) {
+			expect(r.placement.step).toBe("global-fallback");
+			expect(r.placement.dir).toContain("--");
+		}
+		expect(counters).toEqual({ writes: 0, mkdirs: 0 });
 	});
 });
 
