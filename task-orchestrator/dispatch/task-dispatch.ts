@@ -282,7 +282,14 @@ export function resolveWorktreeSelector(
 		if (slugError !== undefined) return { ok: false, error: slugError };
 			const seen = probe(sessionCwd);
 			if (seen === null || !seen.inGitRepo) {
-				return { ok: false, error: "worktree:<name> needs a git repository session cwd to anchor the canonical root." };
+				// `refused` too: this is a deliberate refusal, not "the dir does not
+				// exist yet", so the named-selector tolerance in planDispatch must not
+				// swallow it and report a holder conflict instead.
+				return {
+					ok: false,
+					error: "worktree:<name> needs a git repository session cwd to anchor the canonical root.",
+					refused: true,
+				};
 			}
 			// Same ladder as the ephemeral path: a named selector must land where a
 			// lifecycle-created tree would, or the two consumers fragment the
@@ -443,12 +450,14 @@ export function planDispatch(
 	// the claim writes `<override>/<slug>`.
 	//
 	// `dispatchTask` does not read the override before planning, so when
-	// `worktree.dir` is set the plan-time `wt.directory` is a prediction. It is only
-	// a preview: `dispatchTask` rewrites `--working-directory` from the claimed dir
-	// before the add, so the task never spawns in the predicted path. The holder
-	// check does read `worktreeDir` from the plan, which is why the caller should
-	// pass the override when it has already read it. Closing the gap properly means
-	// giving this module a git runner — a larger change than the preview is worth.
+	// `worktree.dir` is set the plan-time `wt.directory` is a prediction. It stays a
+	// preview: `dispatchTask` rewrites `--working-directory` from the claimed dir
+	// before the add, and the named holder check also uses the claimed path, so the
+	// predicted dir never decides where a task runs or what it collides with.
+	//
+	// The parameter exists for callers that HAVE already read the override, and so
+	// the signature states the dependency. Closing the gap properly means giving this
+	// module a git runner — a larger change than the preview is worth.
 	explicitWorktreeDir: string | null = null,
 ): DispatchPlan {
 	const afterList = parseAfterIds(input.after);

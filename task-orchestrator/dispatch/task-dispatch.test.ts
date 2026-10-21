@@ -437,6 +437,14 @@ describe("resolveWorktreeSelector (U2 R10-named)", () => {
 			resolveWorktreeSelector("perf-fix", "/sess", probe, placementProbe(), "/custom/trees"),
 		).toEqual({ ok: true, directory: "/custom/trees/perf-fix" });
 	});
+	test("a non-git session cwd is marked refused, not just ok:false", () => {
+		// Otherwise planDispatch's named-selector tolerance treats it as "dir not
+		// created yet" and the refusal surfaces as a holder conflict.
+		const noRepo = (dir: string) => (dir === "/sess" ? { canonical: "/sess", isDir: true, inGitRepo: false } : null);
+		const r = resolveWorktreeSelector("perf-fix", "/sess", noRepo, placementProbe());
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.refused).toBe(true);
+	});
 	test("a volatile repo is a refusal at plan time, never a throw", () => {
 		const tmpProbe = (dir: string) =>
 			dir === "/sess" ? { canonical: "/tmp/repo", isDir: true, inGitRepo: true } : null;
