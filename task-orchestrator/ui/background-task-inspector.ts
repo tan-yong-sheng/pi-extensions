@@ -3,18 +3,14 @@ import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Compo
 import { boundedText } from "../../lib/output-limits.ts";
 import { getPueueBin, spawnFollow } from "../backend/pueue-process.ts";
 import {
-	formatAge,
-	formatDuration,
 	isActiveTask,
 	isFailedTask,
 	isStoppedResult,
-	taskActivity,
 	taskState,
 	taskTiming,
 	type PueueTask,
 } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
-import { extractSubagentFinalOutput, SUBAGENT_RESULT_MAX_CHARS } from "../delivery/subagent-output.ts";
 import { fileWorktreeRegistry, type WorktreeRecord } from "../dispatch/worktree.ts";
 import { bgTasksTmpDir } from "../model/task-state.ts";
 
@@ -28,27 +24,10 @@ export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined
 	return records.find((r) => r.path === taskPath);
 }
 import { POLL_MS } from "../backend/pueue-process.ts";
-import {
-	fitBody,
-	fitField,
-	fitRow,
-	fitTaskSummary,
-	padOverlayRow,
-	type OverlayTextMetrics,
-} from "./overlay-layout.ts";
+import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
 import { composeFrame, frameTailRows } from "./overlay-frame.ts";
-import {
-	agentThinkingSuffix,
-	commandFor,
-	completionText,
-	formatWallClock,
-	scheduleCountdown,
-	shortPath,
-	statusPresentation,
-	statusText,
-	timeText,
-	wakeText,
-} from "./task-row-format.ts";
+import { buildDetailsRows } from "./overlay-details.ts";
+import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
 	detailWindow,
 	listDetailsShare,
@@ -1062,130 +1041,23 @@ export class TaskInspector implements Component {
 		};
 
 		// ── Details ─────────────────────────────────────────────────────
-		const detailCell: string[] = [];
-		if (hasDetails) {
-			const task = selectedTask!;
-			const status = taskState(task);
-			const presentation = statusPresentation(task);
-			const timing = taskTiming(task);
-			const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
-				? formatDuration(timing.startedAt, timing.finishedAt)
-				: undefined;
-			// Label, escape-strip, width budget, hanging indent and the row cap all
-			// live in `fitField` (grill Q1/Q10); this call site supplies only the
-			// label, the value, and the total width it has to work with.
-			const addWrappedField = (label: string, value: string) => {
-				for (const line of fitField(label, value, detailWidth, metrics)) detailCell.push(line);
-			};
-			// Pinned header: the one line that says which task these fields
-			// describe, so a scrolled pane never loses its subject.
-			detailCell.push(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`);
-			detailCell.push(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`);
-			// A delayed stash's trigger time is a state fact, not output: it sits
-			// beside Status instead of hiding inside the (log-less) output block.
-			// Absolute first — the row above only ever shows the countdown. One
-			// shared `now` keeps the stamp and the countdown in step.
-			if (timing.scheduledAt) {
-				const now = Date.now();
-				const absolute = formatWallClock(timing.scheduledAt, now);
-				const countdown = scheduleCountdown(timing.scheduledAt, false, () => now);
-				if (absolute && countdown) addWrappedField("Starts      ", `${absolute} (${countdown})`);
-			}
-			// Wall-clock end for a finished task. The row shows runtime
-			// (`Completed · 2m 30s`), never when that was, so nothing anchored a
-			// done task to the clock. From the daemon's `end`: a state-transition
-			// stamp that can lag real exit by a poll tick — hence "Ended", not
-			// "finished at". Never co-occurs with Starts (pre-start vs done).
-			if (timing.finishedAt) {
-				const ended = formatWallClock(timing.finishedAt, Date.now());
-				if (ended) addWrappedField("Ended       ", ended);
-			}
-			const meta = taskMetadata(task);
-			const depIcon = (depId: number): string => {
-				const dep = this.tasks.find((t) => t.id === depId);
-				if (!dep) return `#${depId} (unknown)`;
-				const st = taskState(dep);
-				const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
-				return `#${depId} (${icon})`;
-			};
-			if (meta.chainAfter && meta.chainAfter.length > 0) {
-				addWrappedField("Waits on     ", meta.chainAfter.map(depIcon).join(", "));
-			}
-			// Downstream (plan row 4): who waits on ME — reverse
-			// `chainAfter` scan, session-local, no daemon call.
-			const down = this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(task.id)).map((t) => t.id).sort((a, b) => a - b);
-			if (down.length > 0) addWrappedField("Needed by    ", down.map(depIcon).join(", "));
-			// chains++ (Step 1): "Chain inputs" row deleted with chain-inputs.ts.
-			// Upstream context is pull-on-demand via the log op; the
-			// Waits-on / Needed-by rows above carry the edges.
-			if (meta.subagentAgent) {
-				addWrappedField("Agent       ", `${meta.subagentAgent}${meta.subagentModel ? ` · ${meta.subagentModel}` : ""}${agentThinkingSuffix(meta)}`);
-				if (meta.subagentTaskPreview) addWrappedField("Task        ", meta.subagentTaskPreview);
-			}
-			// Subagent display-command is identical to the Agent line above;
-			// show the raw pueue command instead (truthful + copy-pasteable).
-			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
-			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, detailWidth - 14), metrics));
-			// pueue group id: the one Details fact that feeds an id-free CLI verb
-			// (`pueue clean --group X`, `pueue status --group X`). Per-task, not a
-			// pane banner: one session can span the preferred and legacy groups
-			// (`resolveSessionGroups`), so a header-level name would lie.
-			if (typeof task.group === "string" && task.group) addWrappedField("Group       ", task.group);
-			// Worktree line (U3 R7, details-not-rows): shown only when the
-			// task's canonical daemon path matches a registry record.
-			// Places live in Details, not in the task list — the list
-			// stays purely processes. Registry read is best-effort and
-			// synchronous (file store); failure renders no line.
-			try {
-				const wtRecord = findWorktreeRecord(String(task.path ?? ""));
-				if (wtRecord) addWrappedField("Worktree    ", `${wtRecord.path} (${wtRecord.branch})`);
-			} catch {
-				// Best-effort: never break Details on registry failure.
-			}
-			addWrappedField("Completion  ", completionText(task));
-			addWrappedField("Wake        ", wakeText(task, theme));
-			// Activity recency (issue #11, Last-active-only): running/paused →
-			// last log-output time via the task log file's mtime (pueue
-			// 4.0.4 exposes no per-task updated stamp). Read-time only —
-			// the overlay's normal poll interval refreshes it.
-			// Missing/stale → no row (never a crash, never negative).
-			// Details only: list rows already surface started-age.
-			try {
-				const activity = taskActivity(task, Date.now(), this.activityMtimeCache.get(task.id));
-				if (activity) addWrappedField(activity.label, activity.value);
-			} catch {
-				// Best-effort: never break Details on a recency failure.
-			}
-			if (status.exitCode !== undefined) detailCell.push(` Exit code    ${status.exitCode}`);
-			// Lifecycle label + kind-aware payload: a finished-success task
-			// shows its OUTPUT (the extracted final text for a subagent, the
-			// raw tail for a shell task — a shell command's output *is* its
-			// log); every other state keeps the live RECENT LOGS tail.
-			// Failures stay raw: the diagnostic lives in the log, not in the
-			// shaped success view (and extraction may find no final message).
-			const finishedOk = status.state === "done" && status.result === "success";
-			const outputLabel = finishedOk ? "Output" : "Recent Logs";
-			let bodyText = this.output;
-			let bodyNote: string | undefined;
-			if (finishedOk && meta.subagentAgent && this.output) {
-				const result = extractSubagentFinalOutput(this.output);
-				if (result) bodyText = result;
-				else bodyNote = "no final result found — showing raw log";
-			}
-			detailCell.push("");
-			detailCell.push(` ${theme.fg("accent", outputLabel)}`);
-			if (this.pendingReason) detailCell.push(` ${theme.fg("dim", `(${this.pendingReason})`)}`);
-			else if (this.loading) detailCell.push(` ${theme.fg("dim", "Loading output...")}`);
-			else if (!bodyText) detailCell.push(` ${theme.fg("dim", "No output yet")}`);
-			else {
-				if (bodyNote) detailCell.push(` ${theme.fg("dim", `(${bodyNote})`)}`);
-				// Byte bound first, then the seam (which strips escapes). Both are
-				// needed: `boundedText` caps context, `fitBody` paints columns.
-				// Subagent results use the 8K cap; shell logs keep the original 4K.
-				const outputLimit = finishedOk && meta.subagentAgent ? SUBAGENT_RESULT_MAX_CHARS : 4_000;
-				for (const line of fitBody(boundedText(bodyText, outputLimit, "overlay output"), detailWidth, metrics)) detailCell.push(line);
-			}
-		}
+		// The field block and log body live in `buildDetailsRows`; the pager and
+		// the scroll window stay here, because they depend on the row budget the
+		// frame composer owns.
+		const detailCell: string[] = hasDetails
+			? buildDetailsRows({
+				task: selectedTask!,
+				siblings: this.tasks,
+				theme,
+				metrics,
+				width: detailWidth,
+				output: this.output,
+				pendingReason: this.pendingReason,
+				loading: this.loading,
+				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
+			})
+			: [];
+
 
 		// ── Compose ─────────────────────────────────────────────────────
 		// Frame, padding and the pane interleave belong to `composeFrame`; this
