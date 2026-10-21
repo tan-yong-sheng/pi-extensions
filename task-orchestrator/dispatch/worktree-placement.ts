@@ -162,6 +162,15 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 		};
 	}
 	const base = probe.join(probe.home, ".pi", "agent", "worktrees", sanitizeSegment(probe.basename(root), "repo"));
+	// A home under /tmp is common in containers and CI images. The fallback must not
+	// smuggle a volatile tree in through its own path — the invariant is that the
+	// ladder never RETURNS a volatile dir, not merely that it never selects one.
+	if (isVolatilePath(base)) {
+		return {
+			ok: false,
+			reason: `the global fallback ${base} is on volatile storage; no durable location is available`,
+		};
+	}
 	return {
 		ok: true,
 		placement: { dir: disambiguate(base, root, probe), step: "global-fallback", reason: "repo root not writable" },
@@ -169,26 +178,37 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 }
 
 /** Two repos can share a basename. The first claimant keeps the plain name and
- * records its root; a second root gets a parent-dir suffix. "Loser" is decided
- * by arrival order, which is deterministic given the marker file. */
+ * records its root; any other root gets a suffix. The suffix must distinguish
+ * *roots*, not just parents: `/one/team/repo` and `/two/team/repo` share the
+ * basename AND the parent basename, so `--team` alone would alias them. A short
+ * digest of the full root is collision-resistant and stable across runs. */
 function disambiguate(base: string, root: string, probe: PlacementProbe): string {
-	// A root directly under `/` has no parent segment to disambiguate with, so
-	// fall back to "root" rather than repeating the basename (`repo--repo`).
-	const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
+	const suffixed = (): string => {
+		const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
+		return `${base}--${parent}-${rootDigest(root)}`;
+	};
 	const marker = `${base}/.root`;
 	const owner = probe.readFile(marker);
-	if (owner === null || owner === root) {
-		if (owner === null) {
-			try {
-				probe.mkdirp(base);
-				probe.writeFile(marker, root);
-			} catch {
-				// A failed claim must not silently alias two repos; fall through to
-				// the suffixed name instead of returning a shared directory.
-				return `${base}--${parent}`;
-			}
+	if (owner !== null && owner !== root) return suffixed();
+	if (owner === null) {
+		try {
+			probe.mkdirp(base);
+			probe.writeFile(marker, root);
+		} catch {
+			// A failed claim must not silently alias two repos.
+			return suffixed();
 		}
-		return base;
 	}
-	return `${base}--${parent}`;
+	return base;
+}
+
+/** Stable short digest of a root path, so the suffix disambiguates two repos that
+ * share both their basename and their parent's basename. Not cryptographic — it
+ * only has to separate sibling layouts cheaply and deterministically. */
+function rootDigest(root: string): string {
+	let hash = 0;
+	for (let i = 0; i < root.length; i += 1) {
+		hash = (hash * 31 + root.charCodeAt(i)) | 0;
+	}
+	return (hash >>> 0).toString(36).slice(0, 6);
 }

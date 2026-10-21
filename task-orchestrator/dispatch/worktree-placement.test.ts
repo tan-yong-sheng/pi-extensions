@@ -148,15 +148,40 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		expect(dirs.has("/home/u/.pi/agent/worktrees/repo")).toBe(true);
 	});
 
-	test("step 4: a second repo with the same basename gets a parent suffix", () => {
+	test("step 4: a second repo with the same basename gets a distinguishing suffix", () => {
 		const { probe } = probeWith({
 			unwritable: ["/repo", "/other/repo"],
 			home: "/home/u",
 			files: { "/home/u/.pi/agent/worktrees/repo/.root": "/repo" },
 		});
 		const r = placed({ root: "/other/repo", probe });
-		expect(r.dir).toBe("/home/u/.pi/agent/worktrees/repo--other");
+		expect(r.dir.startsWith("/home/u/.pi/agent/worktrees/repo--other-")).toBe(true);
 		expect(r.step).toBe("global-fallback");
+	});
+
+	test("step 4: two roots sharing basename AND parent still get distinct dirs", () => {
+		// Regression (ocr): the suffix used only the parent basename, so
+		// /one/team/repo and /two/team/repo both became `repo--team` and two
+		// unrelated repos shared one worktree dir.
+		const files = { "/home/u/.pi/agent/worktrees/repo/.root": "/one/team/repo" };
+		const { probe } = probeWith({
+			unwritable: ["/one/team/repo", "/two/team/repo"],
+			home: "/home/u",
+			files,
+		});
+		const a = resolveWorktreePlacement({ root: "/one/team/repo", probe });
+		const b = resolveWorktreePlacement({ root: "/two/team/repo", probe });
+		expect(a.ok && b.ok).toBe(true);
+		if (a.ok && b.ok) expect(a.placement.dir).not.toBe(b.placement.dir);
+	});
+
+	test("step 4: a volatile home refuses rather than returning a /tmp tree", () => {
+		// Regression (ocr): with HOME under /tmp the fallback path was itself
+		// volatile, so the ladder returned a durable-looking tree on volatile storage.
+		const { probe } = probeWith({ unwritable: ["/repo"], home: "/tmp/home" });
+		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.reason).toMatch(/volatile/);
 	});
 
 	test("step 4: the same root re-resolves to the same plain dir (idempotent)", () => {
