@@ -61,15 +61,20 @@ the flag you passed.
   own `settings.json` default (or Pi's built-in per-provider default when it names
   none) — which may need a key it does not have. Pass one explicitly when a run
   exits 1 with `No API key found`.
-- `--agent-dir <dir>` runs the child against an isolated Pi agent dir (its own
-  `settings.json` and packages). Use it when the extension under test is *also*
+- `--agent-dir <dir>` runs the child against an isolated Pi agent dir: it reads
+  that dir's `settings.json`, installs the packages named there, and loads nothing
+  from the operator's `extensions/`. Use it when the extension under test is *also*
   installed in the operator's agent dir: loading it again with `-e` fails with
-  `Tool "…" conflicts with …`. A scratch dir holding copies of the operator's
-  `settings.json` and `models.json` loads no operator extensions, and the models
-  it resolves come from `models.json` alone — so it **loses** any provider whose
-  models are supplied by an extension package (here `cliproxyapi`), and pinning
-  `--model` to one of those breaks. Pass `--model` naming a model the isolated dir
-  can still resolve, or omit `--agent-dir` when no collision forces it.
+  `Tool "…" conflicts with …`. Isolation is not inert — Pi installs those packages
+  into the scratch dir over the network on first run — and it does not keep every
+  model. Measured here with a scratch dir holding only the operator's
+  `settings.json` and `models.json`: 34 models against the operator's 55, both
+  holding `bansos`' 22 and `magpie`'s 12, with `cliproxyapi`'s 21 absent because
+  that package registers its models only once it has credentials (`not configured
+  yet … /login cliproxyapi`) and the scratch dir has no `auth.json`. Registry is
+  therefore credential-gated, not package-gated: a package that needs no key still
+  contributes. Pin `--model` to a model the isolated dir can still resolve, or omit
+  `--agent-dir` when no collision forces it.
 - **Do not copy `auth.json`.** The operator's own `protected-paths` guard denies
   reading it, so a recipe that copies it fails with `"…/auth.json" is denied by
   protected-paths`. Measured here: an isolated dir holding only `settings.json`
