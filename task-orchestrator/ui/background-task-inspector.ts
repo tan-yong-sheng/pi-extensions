@@ -1017,9 +1017,10 @@ export class TaskInspector implements Component {
 		 * caller can rely on it to stay inside the budget. */
 		const detailWindowRows = (rows: number): string[] => {
 			if (!hasDetails || rows <= 0) return [];
-			// Below two rows nothing useful survives beside the header, so the
-			// header yields to the body rather than rendering a lone title.
-			if (rows === 1) return [detailCell[0] ?? ""];
+			// Two rows is header + ONE body line, and that is the floor. A heading
+			// with nothing under it claims content that is not there, so below two
+			// rows the pane renders nothing at all rather than a lie.
+			if (rows < 2) return [];
 			const headerLine = detailCell[0] ?? "";
 			const body = detailCell.slice(1);
 			// Capacity depends on whether the pager is needed, so decide that
@@ -1027,8 +1028,11 @@ export class TaskInspector implements Component {
 			// header, with one it must give a row back. Computing the window
 			// against the wrong capacity leaves the final body line reachable
 			// only at a scroll position the clamp forbids, i.e. never.
-			const needsPager = body.length > rows - 1;
-			const capacity = needsPager ? Math.max(0, rows - 2) : rows - 1;
+			// Two rows is header + ONE body line, and that is the floor: spending the
+			// second row on a pager instead rendered a heading, a pager reading
+			// "1-0 of N", and no content at all.
+			const wantsPager = body.length > rows - 1;
+			const needsPager = wantsPager && rows - 2 >= 1;			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
 			const windowed = detailWindow(body.length, capacity, this.detailsScroll);
 			this.detailsScroll = windowed.start;
 			const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
@@ -1055,8 +1059,16 @@ export class TaskInspector implements Component {
 		} else if (!hasDetails) {
 			listRows = buildList(contentRowCount);
 			detailRowList = [];
+		} else if (twoPaneSplit(contentWidth) === null) {
+			// Too narrow for two columns, so Details gets a full-height PAGE of its
+			// own rather than being stacked into a sliver. Esc collapses back to
+			// the list (the same key that closes an expanded task), so the narrow
+			// path needs no new binding.
+			listRows = [];
+			detailRowList = detailWindowRows(contentRowCount);
 		} else {
-			// Stacked: the list takes its demand-driven share, Details the rest.
+			// Stacked (wide enough to split, but Details is closed): the list takes
+			// its demand-driven share.
 			const share = listDetailsShare(contentRowCount, listDemand, true);
 			listRows = buildList(share.list);
 			detailRowList = detailWindowRows(Math.max(0, contentRowCount - listRows.length));

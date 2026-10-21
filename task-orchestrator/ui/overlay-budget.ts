@@ -35,10 +35,26 @@ export const OVERLAY_MARGIN = 1;
 /** Below this many inner columns two panes stop being readable: the list
  * rows carry a 32-column prefix before their command (`❯ #767  ● Running
  *   23m 38s  `), so a narrower list column shows no command at all. */
-export const TWO_PANE_MIN_INNER_WIDTH = 110;
 
 /** Narrowest list column a two-pane layout may produce. */
 const TWO_PANE_MIN_LIST = 30;
+
+/** Columns the list needs before a command is readable at all: the row prefix
+ * (`❯ #800  ✓ Completed   12s        `) is 32 wide, plus ten characters of
+ * command. Narrower than this and the list says nothing about what runs. */
+const LIST_MIN_WIDTH = 42;
+
+/** Columns Details needs for its label column plus a readable value. The
+ * widest label is `Completion  `, so below this the fields wrap into noise. */
+const DETAILS_MIN_WIDTH = 52;
+
+/** Two panes need both minima plus the separator between them. Derived, not
+ * rounded: 42 + 1 + 52 = 95 contentWidth, i.e. terminal ~98 columns. */
+const TWO_PANE_GATE = LIST_MIN_WIDTH + 1 + DETAILS_MIN_WIDTH;
+
+/** Content width at which two panes become viable. Exported for tests and for
+ * the page-fallback threshold; `twoPaneSplit` derives it from the minima. */
+export const TWO_PANE_MIN_INNER_WIDTH = TWO_PANE_GATE;
 
 /** Details never shrinks below this while the list is stacked above it:
  * the floor that keeps Status + Agent + a few log lines on screen. */
@@ -186,15 +202,22 @@ export function listDetailsShare(contentRows: number, listDemand: number, expand
 	return { list, details };
 }
 
-/** Side-by-side split when the term is wide enough for both panes to say
- * something. One column goes to the separator. Null means "stack instead",
- * which the narrow-width path turns into a full-height Details page. */export function twoPaneSplit(innerWidth: number): { list: number; details: number } | null {
-	if (innerWidth < TWO_PANE_MIN_INNER_WIDTH) return null;
-	// Details carries the label column (`Command     `, `Directory   `) and
-	// needs the wider share; the list only ever shows one-line rows.
-	const details = Math.max(TWO_PANE_MIN_LIST, Math.floor((innerWidth - 1) * 0.6));
-	const list = innerWidth - 1 - details;
-	if (list < TWO_PANE_MIN_LIST || details <= list) return null;
+/** Side-by-side split, or null when the terminal is too narrow for both panes
+ * to say anything — the caller then shows one column at a time (Details on its
+ * own full-height page). One column goes to the separator.
+ *
+ * Adaptive, not a fixed ratio: the list is pinned at its own minimum and
+ * Details absorbs every surplus column. The list stops gaining from width past
+ * ~60 columns (id, status, time and a readable command all fit), while Details
+ * keeps benefiting, so the surplus belongs there. At the 95-column gate this
+ * is 42|52 = 45%; at 200 columns it is 42|157 = 21%. */
+export function twoPaneSplit(innerWidth: number): { list: number; details: number } | null {
+	if (innerWidth < TWO_PANE_GATE) return null;
+	const list = Math.max(TWO_PANE_MIN_LIST, LIST_MIN_WIDTH);
+	const details = innerWidth - 1 - list;
+	// The gate guarantees this, but keep the invariant local: a pane below its
+	// minimum is worse than stacking.
+	if (details < DETAILS_MIN_WIDTH) return null;
 	return { list, details };
 }
 

@@ -283,9 +283,12 @@ describe("details activity-recency row (issue #11)", () => {
 			inspector.tasks = tasks;
 			inspector.selected = 0;
 			inspector.expanded = true;
-			const out = (inspector.render(100) as string[]).join("\n");
+			// Render at a width below the two-pane gate so Details gets its own
+			// full-height page. Splitting on "Details · " only isolates the Details
+			// half when the panes are stacked: in two-pane mode the rows interleave,
+			// so a list row's created-age would leak into the slice.
+			const out = (inspector.render(90) as string[]).join("\n");
 			clearInterval(inspector.timer);
-			// Details-only: everything below the pinned header.
 			return out.split("Details · ")[1] ?? "";
 		};
 		const doneDetails = showDetails([done]);

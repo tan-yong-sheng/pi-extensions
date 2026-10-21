@@ -166,13 +166,16 @@ describe("the two-pane split only exists while Details is open", () => {
 		expect(collapsed.every((line: string) => (line.match(/│/g) ?? []).length === 2)).toBe(true);
 	});
 
-	test("a narrow terminal stays single-column either way", async () => {
+	test("a narrow terminal with Details open shows the full-height page", async () => {
+		// Below the derived gate the list is not drawn at all: Details gets the
+		// whole height rather than a sliver under a stacked list.
 		const inspector = await inspectorWith(sixteenRunning(), () => 40);
 		inspector.expanded = true;
 		inspector.output = "line";
-		const framed = inspector.render(100).filter((line: string) => !/[╭╰]/.test(line));
+		const rows = inspector.render(90).map((line: string) => line.replace(/\u001b\[[0-9;]*m/g, ""));
 
-		for (const line of framed) expect((line.match(/│/g) ?? []).length).toBe(2);
+		expect(rows.some((line: string) => line.includes("Details ·"))).toBe(true);
+		expect(rows.some((line: string) => /Agents \(\d+\)/.test(line))).toBe(false);
 	});
 });
 

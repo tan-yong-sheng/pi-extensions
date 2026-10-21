@@ -342,13 +342,15 @@ describe("two-pane split", () => {
 
 	test("narrow terminals keep one column so the page fallback takes over", () => {
 		expect(twoPaneSplit(TWO_PANE_MIN_INNER_WIDTH - 1)).toBeNull();
-		// 108 inner columns is below the 110 breakpoint: one column, and the
-		// page fallback puts Details on its own screen.
-		expect(twoPaneSplit(108)).toBeNull();
+		// 94 content columns is one below the derived gate: single column, and
+		// the page fallback puts Details on its own screen.
+		expect(twoPaneSplit(94)).toBeNull();
 		expect(twoPaneSplit(TWO_PANE_MIN_INNER_WIDTH)).not.toBeNull();
 	});
 
-	test("the breakpoint is the documented one", () => {
-		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(110);
+	test("the breakpoint is derived from the two pane minima", () => {
+		// Was a round 110, which put two-pane out of reach on a 110-column
+		// terminal (90% width leaves only 96 content columns). Now 42 + 1 + 52.
+		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(95);
 	});
 });

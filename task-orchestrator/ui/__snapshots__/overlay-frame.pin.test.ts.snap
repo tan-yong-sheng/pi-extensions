@@ -118,33 +118,35 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, empty sess
 exports[`render behaviour pin (pre-refactor golden frames) details open, narrow (stacked): details-stacked 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                      │
-│ w/s scroll · a/d switch task · Enter collapse · Esc collapse · k stop · f watch live             │
+│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                      │
 │                                                                                                  │
-│ Background 2 active · 1 agents · 1 shell                                                         │
-│                                                                                                  │
-│ Agents (4)                                                                                       │
-│ ❯ #1    ● Running     0s        subagent reviewer                                                │
-│   #2    ✗ Failed      0s        subagent reviewer                                                │
-│   #3    ■ Stopped     0s        subagent reviewer                                                │
-│   #4    ✓ Completed   0s        subagent reviewer                                                │
-│                                                                                                  │
-│ Background tasks (2)                                                                             │
-│   #5    ● Running     0s        sh /tmp/gate.sh                                                  │
-│   #6    ✓ Completed   0s        sh /tmp/gate.sh                                                  │
-│ Details · #1                                                                                     │
-│ Status       ● Running · 0s                                                                      │
-│ Agent        reviewer                                                                            │
-│ Command      pi --subagent reviewer                                                              │
-│ Directory    ~/.pi/agent/extensions                                                              │
-│ Group        pi-bg-tasks-s-test                                                                  │
-│ Completion   Continue automatically                                                              │
-│ Wake         ● wake — follow-up turn on completion                                               │
-│                                                                                                  │
-│ Recent Logs                                                                                      │
-│ line a                                                                                           │
-│ line b                                                                                           │
-│ line c                                                                                           │
-│                                                                                                  │
+│ Background 2 active · 1 agents · 1 shell │ Details · #1                                          │
+│                                          │ Status       ● Running · 0s                           │
+│ Agents (4)                               │ Agent        reviewer                                 │
+│ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                   │
+│   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                   │
+│   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                       │
+│   #4    ✓ Completed   0s        subagent…│ Completion   Continue automatically                   │
+│                                          │ Wake         ● wake — follow-up turn on completion    │
+│ Background tasks (2)                     │                                                       │
+│   #5    ● Running     0s        sh /tmp/…│ Recent Logs                                           │
+│   #6    ✓ Completed   0s        sh /tmp/…│ line a                                                │
+│                                          │ line b                                                │
+│                                          │ line c                                                │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
+│                                          │                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -153,33 +155,33 @@ exports[`render behaviour pin (pre-refactor golden frames) details open, wide (t
 │ Tasks · Current session (6)                                                                                                              │
 │ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                                              │
 │                                                                                                                                          │
-│ Background 2 active · 1 agents · 1 shell              │ Details · #1                                                                     │
-│                                                       │ Status       ● Running · 0s                                                      │
-│ Agents (4)                                            │ Agent        reviewer                                                            │
-│ ❯ #1    ● Running     0s        subagent reviewer     │ Command      pi --subagent reviewer                                              │
-│   #2    ✗ Failed      0s        subagent reviewer     │ Directory    ~/.pi/agent/extensions                                              │
-│   #3    ■ Stopped     0s        subagent reviewer     │ Group        pi-bg-tasks-s-test                                                  │
-│   #4    ✓ Completed   0s        subagent reviewer     │ Completion   Continue automatically                                              │
-│                                                       │ Wake         ● wake — follow-up turn on completion                               │
-│ Background tasks (2)                                  │                                                                                  │
-│   #5    ● Running     0s        sh /tmp/gate.sh       │ Recent Logs                                                                      │
-│   #6    ✓ Completed   0s        sh /tmp/gate.sh       │ line a                                                                           │
-│                                                       │ line b                                                                           │
-│                                                       │ line c                                                                           │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
-│                                                       │                                                                                  │
+│ Background 2 active · 1 agents · 1 shell │ Details · #1                                                                                  │
+│                                          │ Status       ● Running · 0s                                                                   │
+│ Agents (4)                               │ Agent        reviewer                                                                         │
+│ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                                           │
+│   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                                                           │
+│   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                                                               │
+│   #4    ✓ Completed   0s        subagent…│ Completion   Continue automatically                                                           │
+│                                          │ Wake         ● wake — follow-up turn on completion                                            │
+│ Background tasks (2)                     │                                                                                               │
+│   #5    ● Running     0s        sh /tmp/…│ Recent Logs                                                                                   │
+│   #6    ✓ Completed   0s        sh /tmp/…│ line a                                                                                        │
+│                                          │ line b                                                                                        │
+│                                          │ line c                                                                                        │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
+│                                          │                                                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -188,33 +190,33 @@ exports[`render behaviour pin (pre-refactor golden frames) details open, long lo
 │ Tasks · Current session (1)                                                                                          │
 │ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
 │                                                                                                                      │
-│ Background 1 active · 1 agents                │ Details · #1                                                         │
-│                                               │ Status       ● Running · 0s                                          │
-│ Agents (1)                                    │ Agent        reviewer                                                │
-│ ❯ #1    ● Running     0s        subagent revi…│ Command      pi --subagent reviewer                                  │
-│                                               │ Directory    ~/.pi/agent/extensions                                  │
-│                                               │ Group        pi-bg-tasks-s-test                                      │
-│                                               │ Completion   Continue automatically                                  │
-│                                               │ Wake         ● wake — follow-up turn on completion                   │
-│                                               │                                                                      │
-│                                               │ Recent Logs                                                          │
-│                                               │ log line 0                                                           │
-│                                               │ log line 1                                                           │
-│                                               │ log line 2                                                           │
-│                                               │ log line 3                                                           │
-│                                               │ log line 4                                                           │
-│                                               │ log line 5                                                           │
-│                                               │ log line 6                                                           │
-│                                               │ log line 7                                                           │
-│                                               │ log line 8                                                           │
-│                                               │ log line 9                                                           │
-│                                               │ log line 10                                                          │
-│                                               │ log line 11                                                          │
-│                                               │ log line 12                                                          │
-│                                               │ log line 13                                                          │
-│                                               │ log line 14                                                          │
-│                                               │ ↕ 1-24 of 89 · 65 more below                                         │
-│                                               │                                                                      │
+│ Background 1 active · 1 agents           │ Details · #1                                                              │
+│                                          │ Status       ● Running · 0s                                               │
+│ Agents (1)                               │ Agent        reviewer                                                     │
+│ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
+│                                          │ Directory    ~/.pi/agent/extensions                                       │
+│                                          │ Group        pi-bg-tasks-s-test                                           │
+│                                          │ Completion   Continue automatically                                       │
+│                                          │ Wake         ● wake — follow-up turn on completion                        │
+│                                          │                                                                           │
+│                                          │ Recent Logs                                                               │
+│                                          │ log line 0                                                                │
+│                                          │ log line 1                                                                │
+│                                          │ log line 2                                                                │
+│                                          │ log line 3                                                                │
+│                                          │ log line 4                                                                │
+│                                          │ log line 5                                                                │
+│                                          │ log line 6                                                                │
+│                                          │ log line 7                                                                │
+│                                          │ log line 8                                                                │
+│                                          │ log line 9                                                                │
+│                                          │ log line 10                                                               │
+│                                          │ log line 11                                                               │
+│                                          │ log line 12                                                               │
+│                                          │ log line 13                                                               │
+│                                          │ log line 14                                                               │
+│                                          │ ↕ 1-24 of 89 · 65 more below                                              │
+│                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -223,33 +225,33 @@ exports[`render behaviour pin (pre-refactor golden frames) stopped task shows a 
 │ Tasks · Current session (1)                                                                                          │
 │ w/s scroll · a/d switch task · Esc close · r restart                                                                 │
 │                                                                                                                      │
-│ Agents (1)                                    │ Details · #9                                                         │
-│ ❯ #9    ■ Stopped     0s        subagent revi…│ Status       ■ Stopped · 0s                                          │
-│                                               │ Ended        tomorrow 00:00                                          │
-│                                               │ Agent        reviewer                                                │
-│                                               │ Command      pi --subagent reviewer                                  │
-│                                               │ Directory    ~/.pi/agent/extensions                                  │
-│                                               │ Group        pi-bg-tasks-s-test                                      │
-│                                               │ Completion   Continue automatically                                  │
-│                                               │ Wake         ● wake — follow-up turn on completion                   │
-│                                               │                                                                      │
-│                                               │ Recent Logs                                                          │
-│                                               │ No output yet                                                        │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
-│                                               │                                                                      │
+│ Agents (1)                               │ Details · #9                                                              │
+│ ❯ #9    ■ Stopped     0s        subagent…│ Status       ■ Stopped · 0s                                               │
+│                                          │ Ended        tomorrow 00:00                                               │
+│                                          │ Agent        reviewer                                                     │
+│                                          │ Command      pi --subagent reviewer                                       │
+│                                          │ Directory    ~/.pi/agent/extensions                                       │
+│                                          │ Group        pi-bg-tasks-s-test                                           │
+│                                          │ Completion   Continue automatically                                       │
+│                                          │ Wake         ● wake — follow-up turn on completion                        │
+│                                          │                                                                           │
+│                                          │ Recent Logs                                                               │
+│                                          │ No output yet                                                             │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
+│                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -354,7 +356,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 20 row
 exports[`render behaviour pin (pre-refactor golden frames) short terminal 6 rows (details open): short-6-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ ❯ #1    ● Running     0s        subagent revi…│ Details · #1                                                         │
+│ ❯ #1    ● Running     0s        subagent…│                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -363,9 +365,9 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 10 row
 │ Tasks · Current session (6)                                                                                          │
 │ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
 │                                                                                                                      │
-│ ❯ #1    ● Running     0s        subagent revi…│ Details · #1                                                         │
-│                                               │ ↕ 1-0 of 11 · 11 more below                                          │
-│                                               │                                                                      │
+│ ❯ #1    ● Running     0s        subagent…│ Details · #1                                                              │
+│                                          │ Status       ● Running · 0s                                               │
+│                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -374,12 +376,12 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 14 row
 │ Tasks · Current session (6)                                                                                          │
 │ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
 │                                                                                                                      │
-│ Agents (4)                                    │ Details · #1                                                         │
-│ ❯ #1    ● Running     0s        subagent revi…│ Status       ● Running · 0s                                          │
-│   #2    ✗ Failed      0s        subagent revi…│ Agent        reviewer                                                │
-│   1-2 of 4 · 2 below                          │ Command      pi --subagent reviewer                                  │
-│                                               │ ↕ 1-3 of 11 · 8 more below                                           │
-│                                               │                                                                      │
+│ Agents (4)                               │ Details · #1                                                              │
+│ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
+│   #2    ✗ Failed      0s        subagent…│ Agent        reviewer                                                     │
+│   1-2 of 4 · 2 below                     │ Command      pi --subagent reviewer                                       │
+│                                          │ ↕ 1-3 of 11 · 8 more below                                                │
+│                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -388,17 +390,17 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 20 row
 │ Tasks · Current session (6)                                                                                          │
 │ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
 │                                                                                                                      │
-│ Background 2 active · 1 agents · 1 shell      │ Details · #1                                                         │
-│                                               │ Status       ● Running · 0s                                          │
-│ Agents (4)                                    │ Agent        reviewer                                                │
-│ ❯ #1    ● Running     0s        subagent revi…│ Command      pi --subagent reviewer                                  │
-│   1-1 of 4 · 3 below                          │ Directory    ~/.pi/agent/extensions                                  │
-│                                               │ Group        pi-bg-tasks-s-test                                      │
-│ Background tasks (2)                          │ Completion   Continue automatically                                  │
-│   #5    ● Running     0s        sh /tmp/gate.…│ Wake         ● wake — follow-up turn on completion                   │
-│   #6    ✓ Completed   0s        sh /tmp/gate.…│                                                                      │
-│                                               │ ↕ 1-8 of 11 · 3 more below                                           │
-│                                               │                                                                      │
+│ Background 2 active · 1 agents · 1 shell │ Details · #1                                                              │
+│                                          │ Status       ● Running · 0s                                               │
+│ Agents (4)                               │ Agent        reviewer                                                     │
+│ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
+│   1-1 of 4 · 3 below                     │ Directory    ~/.pi/agent/extensions                                       │
+│                                          │ Group        pi-bg-tasks-s-test                                           │
+│ Background tasks (2)                     │ Completion   Continue automatically                                       │
+│   #5    ● Running     0s        sh /tmp/…│ Wake         ● wake — follow-up turn on completion                        │
+│   #6    ✓ Completed   0s        sh /tmp/…│                                                                           │
+│                                          │ ↕ 1-8 of 11 · 3 more below                                                │
+│                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 

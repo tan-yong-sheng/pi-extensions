@@ -70,7 +70,9 @@ describe("buildDetailsRows: state stamps", () => {
 		const at = new Date(Date.now() + 40 * 60_000).toISOString();
 		const rows = text(buildDetailsRows(input({ task: task({ Stashed: { enqueue_at: at } }) })));
 
-		expect(rows).toMatch(/Starts\s+(tomorrow |\d{2}:\d{2})/);
+		// The stamp is date-aware, so a run near midnight legitimately says
+		// "tomorrow HH:MM" or even a weekday. Pin the shape, not the hour.
+		expect(rows).toMatch(/Starts\s+((tomorrow|yesterday) )?((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{2}:\d{2}/);
 		expect(rows).toMatch(/\(in \d+m\)/);
 	});
 
