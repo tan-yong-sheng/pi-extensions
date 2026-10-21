@@ -27,6 +27,7 @@ import { POLL_MS } from "../backend/pueue-process.ts";
 import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
 import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { buildDetailsRows } from "./overlay-details.ts";
+import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
 	detailWindow,
@@ -87,15 +88,14 @@ export class TaskInspector implements Component {
 	private error: string | undefined;
 	private refreshing = false;
 	private detailsScroll = 0;
-	// Inline stop confirm armed by `s`: task id being confirmed, or null.
-	private confirmStopId: number | null = null;
-	// Inline restart confirm armed by `r` (done tasks only): id or null.
-	private confirmRestartId: number | null = null;
+	// The one armed confirmation, if any. A discriminated union rather than one
+	// field per modal: two armed at once was representable before, and the `f`
+	// key meant different things depending on check order (see overlay-modal.ts).
+	private modal: Modal | null = null;
 	// Which operation set `busy`: drives the busy render line so a confirmed
 	// restart shows "Restarting task..." instead of "Stopping task...".
 	private busyOp: "stop" | "restart" | null = null;
-	// Inline clear confirm armed by `c`: 'all' | 'successful' | null.
-	private confirmClear: 'all' | 'successful' | null = null;
+
 	// Live watch (`f` on expanded running Details): single `pueue follow -l`
 	// stream for the selected id. Opt-in only — polling stays the default
 	// for all states. Killed on selection change, esc-collpase, errors/exit.
@@ -163,7 +163,7 @@ export class TaskInspector implements Component {
 
 	private async clearConfirmed(successfulOnly: boolean): Promise<void> {
 		if (this.busy) return;
-		this.confirmClear = null;
+		this.modal = null;
 		await this.runOp(null, () => this.backend.clean(successfulOnly), () => { this.selected = 0; });
 	}
 
@@ -171,76 +171,32 @@ export class TaskInspector implements Component {
 	// focus — no production caller by design, since deleting this kills keyboard
 	// input. The overlay-fit tests drive it through Enter/Esc.
 	handleInput(data: string): void {
-		// Inline clear confirm takes precedence over all other keys.
-		if (this.confirmClear !== null) {
-			if (matchesKey(data, 'escape')) {
-				this.confirmClear = null;
-				this.requestRender();
-				return;
+		// An armed confirmation owns the keyboard: one modal, resolved by the
+		// pure `modalKey` table rather than by the order of these checks.
+		if (this.modal !== null) {
+			const intent = modalKey(this.modal, data);
+			switch (intent.type) {
+				case "cancel":
+					this.modal = null;
+					this.requestRender();
+					return;
+				case "clear":
+					this.modal = null;
+					void this.clearConfirmed(intent.successfulOnly);
+					return;
+				case "stop":
+					this.modal = null;
+					void this.killConfirmed(intent.taskId, intent.silent);
+					return;
+				case "restart":
+					this.modal = null;
+					void this.restartConfirmed(intent.taskId, intent.bulk);
+					return;
+				case "ignore":
+				case "swallow":
+					// The modal keeps the keystroke; nothing falls through.
+					return;
 			}
-			// `c` = clear all finished, `f` = successful only (keep failed/stopped).
-			if (data === 'c' || data === 'C') {
-				this.confirmClear = null;
-				void this.clearConfirmed(false);
-				return;
-			}
-			if (data === 'f' || data === 'F') {
-				this.confirmClear = null;
-				void this.clearConfirmed(true);
-				return;
-			}
-			return;
-		}
-		// Inline restart confirm takes precedence over stop/clear.
-		// Single `r` entry: the modal offers single vs +downstream when
-		// downstream exists. Second key decides: `r`/`R`/`y` = single,
-		// `b`/`B` = bulk (`b` mnemonic bulk/below, no Shift).
-		if (this.confirmRestartId !== null) {
-			if (matchesKey(data, "escape")) {
-				this.confirmRestartId = null;
-				this.confirmRestartBulk = false;
-				this.confirmBulkMode = null;
-				this.bulkOffer = null;
-				this.requestRender();
-				return;
-			}
-			const bulkAvailable = this.bulkOffer !== null;
-			const wantBulkKey = data === "b" || data === "B";
-			if (wantBulkKey && !bulkAvailable) return; // nothing downstream: ignore
-			if (data === "r" || data === "R" || data === "y" || data === "Y" || wantBulkKey) {
-				const id = this.confirmRestartId;
-				this.confirmRestartId = null;
-				// Bulk runs in the offered mode (`failed` red chain,
-				// `all` green re-run); anything else is single.
-				this.confirmBulkMode = wantBulkKey ? this.bulkOffer : null;
-				this.confirmRestartBulk = wantBulkKey;
-				this.bulkOffer = null;
-				void this.restartConfirmed(id);
-				return;
-			}
-			return;
-		}
-		// Inline stop confirm takes precedence over all other keys.
-		if (this.confirmStopId !== null) {
-			if (matchesKey(data, "escape")) {
-				this.confirmStopId = null;
-			this.requestRender();
-			return;
-			}
-			// `k`/`y` = stop with reply, `x` = silent kill (no reply to agent).
-			if (data === "k" || data === "K" || data === "y" || data === "Y") {
-				const id = this.confirmStopId;
-				this.confirmStopId = null;
-				void this.killConfirmed(id, false);
-				return;
-			}
-			if (data === "x" || data === "X") {
-				const id = this.confirmStopId;
-				this.confirmStopId = null;
-				void this.killConfirmed(id, true);
-				return;
-			}
-			return;
 		}
 		if (matchesKey(data, "escape")) {
 			if (this.expanded) {
@@ -319,21 +275,17 @@ export class TaskInspector implements Component {
 		}
 		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
 		if (data === "k" || data === "K") {
-			this.confirmClear = null;
 			this.armStopConfirm();
 			return;
 		}
 		if (data === "r" || data === "R") {
-			this.confirmClear = null;
-			this.confirmStopId = null;
 			// One entry: `R` lands in the same modal (muscle memory).
 			this.armRestartConfirm();
 			return;
 		}
 		if (data === "c" || data === "C") {
 			if (!this.busy && this.finishedCount(false) > 0) {
-				this.confirmStopId = null;
-				this.confirmClear = 'all';
+				this.modal = { kind: "clear" };
 				this.requestRender();
 			}
 			return;
@@ -410,7 +362,7 @@ export class TaskInspector implements Component {
 	/** Shared selection reset: confirm cleared, follow killed, output
 	 * cleared, scroll home. `collapse` additionally closes Details. */
 	private resetSelection(collapse: boolean): void {
-		this.confirmStopId = null;
+		this.modal = null;
 		this.stopFollow();
 		if (collapse) this.expanded = false;
 		this.output = "";
@@ -474,7 +426,7 @@ export class TaskInspector implements Component {
 		const idx = ordered.findIndex((t) => this.groupOf(t) === group);
 		if (idx < 0) return;
 		this.selected = idx;
-		this.confirmStopId = null;
+		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;
 		this.output = "";
@@ -530,22 +482,21 @@ export class TaskInspector implements Component {
 					this.activityMtimeCache.set(task.id, undefined);
 				}
 			}
-			// Clear stale inline confirm if the task finished or vanished.
-			if (this.confirmStopId !== null) {
-				const pending = tasks.find((t) => t.id === this.confirmStopId);
-				if (!pending || !isActiveTask(pending)) this.confirmStopId = null;
-			}
-			if (this.confirmRestartId !== null) {
-				const pending = tasks.find((t) => t.id === this.confirmRestartId);
-				if (!pending) { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
-				else {
-					const st = taskState(pending);
-					if (st.state !== 'done') { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
-					else if (this.bulkOffer !== null) {
-						// Recompute the offer on fresh poll data: downstream
-						// may have healed or failed since arming.
-						this.bulkOffer = this.downstreamOffer(pending.id);
-					}
+			// A confirm must not outlive the state that justified it.
+			// `modalIsStale` owns that rule; this poll merely applies it.
+			if (this.modal !== null) {
+				const live = this.modal;
+				const stale = modalIsStale(
+					live,
+					(id) => tasks.find((t) => t.id === id),
+					(t: PueueTask) => isActiveTask(t),
+					(t: PueueTask) => taskState(t).state === "done",
+				);
+				if (stale) this.modal = null;
+				// Recompute the bulk offer on fresh poll data: downstream may have
+				// healed or failed since arming.
+				else if (live.kind === "restart" && live.bulkOffer !== null) {
+					this.modal = { kind: "restart", taskId: live.taskId, bulkOffer: this.downstreamOffer(live.taskId) };
 				}
 			}
 			if (this.expanded && this.selectedTask() && !this.following) {
@@ -703,16 +654,11 @@ export class TaskInspector implements Component {
 	private armStopConfirm(): void {
 		const task = this.selectedTask();
 		if (!task || this.busy || !isActiveTask(task)) return;
-		this.confirmStopId = task.id;
+		this.modal = { kind: "stop", taskId: task.id };
 		this.requestRender();
 	}
 
-	private confirmRestartBulk = false;
-	// Offered bulk mode when the armed confirm shows +downstream:
-	// `failed` = red chain (failed links downstream), `all` = green
-	// re-run (success links downstream). Null = single-only modal.
-	private bulkOffer: BulkRestartMode | null = null;
-	private confirmBulkMode: BulkRestartMode | null = null;
+
 	private armRestartConfirm(): void {
 		const task = this.selectedTask();
 		if (!task || this.busy) return;
@@ -722,13 +668,10 @@ export class TaskInspector implements Component {
 		// edges included) is preserved — killing a root no longer
 		// orphans its chain with no recovery path.
 		if (state.state !== "done") return;
-		this.confirmRestartId = task.id;
-		this.confirmRestartBulk = false;
-		this.confirmBulkMode = null;
-		// Offer bulk when restartable downstream exists (in-memory
-		// scan, no daemon call): otherwise the modal stays single-option,
-		// byte-identical to the non-chain case.
-		this.bulkOffer = this.downstreamOffer(task.id);
+		// Offer bulk when restartable downstream exists (in-memory scan, no
+		// daemon call): otherwise the modal stays single-option, identical to
+		// the non-chain case.
+		this.modal = { kind: "restart", taskId: task.id, bulkOffer: this.downstreamOffer(task.id) };
 		this.requestRender();
 	}
 	/** Bulk offer for id: `failed` when a failed link sits downstream
@@ -765,27 +708,56 @@ export class TaskInspector implements Component {
 		return sawRestartable ? "all" : null;
 	}
 
-	private async restartConfirmed(taskId: number): Promise<void> {
+	private async restartConfirmed(taskId: number, bulkMode: BulkRestartMode | undefined): Promise<void> {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy) return;
 		const state = taskState(task);
 		if (state.state !== "done") return;
-		const bulkMode = this.confirmRestartBulk ? (this.confirmBulkMode ?? undefined) : undefined;
-		const bulk = bulkMode !== undefined;
-		const clearRestartConfirm = () => {
-			this.confirmRestartId = null;
-			this.confirmRestartBulk = false;
-			this.confirmBulkMode = null;
-			this.bulkOffer = null;
-		};
-		if (bulk) await this.runOp("restart", () => this.backend.bulkRestart(task, bulkMode!), clearRestartConfirm);
-		else await this.runOp("restart", () => this.backend.restart(task), clearRestartConfirm);
+		const clearModal = () => { this.modal = null; };
+		// `bulkMode` arrives from the modal intent, so the mode the user picked is
+		// the mode that runs: no second field can disagree with it.
+		if (bulkMode !== undefined) await this.runOp("restart", () => this.backend.bulkRestart(task, bulkMode), clearModal);
+		else await this.runOp("restart", () => this.backend.restart(task), clearModal);
 	}
 
-	private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
+	/** The prompt line for the armed modal. Extracted from `render` so the
+	 * banner text and the keys `modalKey` accepts are read together: the hint
+	 * names exactly the keys that resolve to a non-`swallow` intent. */
+	private modalBanner(modal: Modal, theme: Theme): string {
+		const hint = (value: string) => theme.fg("dim", value);
+		if (modal.kind === "clear") {
+			const n = this.finishedCount(false);
+			return ` ${theme.fg("warning", theme.bold(`Clear ${n} finished? `))}` + hint("c = all finished · f = successful only · esc = cancel");
+		}
+		if (modal.kind === "stop") {
+			return ` ${theme.fg("warning", theme.bold(`Stop #${modal.taskId}? `))}` + hint("k/y = stop · x = silent kill · esc = cancel");
+		}
+		const target = this.tasks.find((t) => t.id === modal.taskId);
+		const failed = target ? isFailedTask(target) : true;
+		const stopped = target ? isStoppedResult(taskState(target).result) : false;
+		const offer = modal.bulkOffer;
+		const offerBulk = offer !== null;
+		const downCount = offerBulk && target
+			? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
+			: 0;
+		const bulkCopy = offer === "failed"
+			? " + failed downstream (upstream-first)"
+			: offer === "all"
+			? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
+			: "";
+		const title = stopped
+			? `Re-run stopped #${modal.taskId}${bulkCopy}? `
+			: failed
+			? `Restart #${modal.taskId}${bulkCopy}? `
+			: `Re-run successful #${modal.taskId}${bulkCopy}? `;
+		return ` ${theme.fg("warning", theme.bold(title))}` +
+			hint(offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel");
+	}
+
+		private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy || !isActiveTask(task)) return;
-		await this.runOp("stop", () => this.backend.kill(task, silent), () => { this.confirmStopId = null; });
+		await this.runOp("stop", () => this.backend.kill(task, silent), () => { this.modal = null; });
 	}
 
 	render(width: number): string[] {
@@ -875,44 +847,12 @@ export class TaskInspector implements Component {
 				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
 			}
 		}
-		if (this.confirmClear !== null) {
-			const n = this.finishedCount(this.confirmClear === "successful");
+		// One modal, so at most one banner: the union makes "two prompts at once"
+		// impossible to render, not merely unlikely.
+		if (this.modal !== null) {
+			const banner = this.modalBanner(this.modal, theme);
 			tail.push(tailRow(""));
-			tail.push(tailRow(
-				` ${theme.fg("warning", theme.bold(`Clear ${n} finished? `))}` +
-					theme.fg("dim", "c = all finished · f = successful only · esc = cancel"),
-			));
-		} else if (this.confirmStopId !== null) {
-			tail.push(tailRow(""));
-			tail.push(tailRow(
-				` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
-					theme.fg("dim", "k/y = stop · x = silent kill · esc = cancel"),
-			));
-		} else if (this.confirmRestartId !== null) {
-			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
-			const failed = target ? isFailedTask(target) : true;
-			const stopped = target ? isStoppedResult(taskState(target).result) : false;
-			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
-			const offerBulk = offer !== null;
-			// chains++: reverse chainAfter scan inline (no overlay-layout import).
-			const downCount = offerBulk && target
-				? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
-				: 0;
-			const bulkCopy = offer === "failed"
-				? " + failed downstream (upstream-first)"
-				: offer === "all"
-				? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
-				: "";
-			const title = stopped
-				? `Re-run stopped #${this.confirmRestartId}${bulkCopy}? `
-				: failed
-				? `Restart #${this.confirmRestartId}${bulkCopy}? `
-				: `Re-run successful #${this.confirmRestartId}${bulkCopy}? `;
-			tail.push(tailRow(""));
-			tail.push(tailRow(
-				` ${theme.fg("warning", theme.bold(title))}` +
-					theme.fg("dim", offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
-			));
+			tail.push(tailRow(banner));
 		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
 
 		// How much of the frame survives on a short terminal, and what is left for

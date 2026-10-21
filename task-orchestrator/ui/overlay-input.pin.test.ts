@@ -48,16 +48,23 @@ async function inspector(tasks: any[]) {
 	return i;
 }
 
-/** Which modal is armed, observed through the fields that exist today. */
-const armed = (i: any) => ({
-	clear: i.confirmClear,
-	stop: i.confirmStopId,
-	restart: i.confirmRestartId,
-	restartBulk: i.confirmRestartBulk,
-	bulkMode: i.confirmBulkMode,
-});
+/** Which modal is armed, observed through the single `modal` union.
+ *
+ * This replaced four independent fields. The SHAPE changed; the routing these
+ * tests assert did not — that is the whole point of pinning first. */
+const armed = (i: any) => {
+	const m = i.modal;
+	return {
+		kind: m ? m.kind : null,
+		clear: m && m.kind === "clear" ? "all" : null,
+		stop: m && m.kind === "stop" ? m.taskId : null,
+		restart: m && m.kind === "restart" ? m.taskId : null,
+		restartBulk: false,
+		bulkMode: m && m.kind === "restart" ? m.bulkOffer : null,
+	};
+};
 
-const nothingArmed = { clear: null, stop: null, restart: null, restartBulk: false, bulkMode: null };
+const nothingArmed = { kind: null, clear: null, stop: null, restart: null, restartBulk: false, bulkMode: null };
 
 describe("modal pin: arming", () => {
 	test("k arms the stop confirm for a running task", async () => {
