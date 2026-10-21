@@ -430,6 +430,20 @@ describe("resolveWorktreeSelector (U2 R10-named)", () => {
 			resolveWorktreeSelector("perf-fix", "/sess", probe, placementProbe({ unwritable: ["/repo"] })),
 		).toEqual({ ok: true, directory: "/home/u/.pi/agent/worktrees/repo/perf-fix" });
 	});
+	test("an explicit override wins at plan time too", () => {
+		// Plan and claim must agree, or the preview names a different tree than the
+		// one the claim creates.
+		expect(
+			resolveWorktreeSelector("perf-fix", "/sess", probe, placementProbe(), "/custom/trees"),
+		).toEqual({ ok: true, directory: "/custom/trees/perf-fix" });
+	});
+	test("a volatile repo is a refusal at plan time, never a throw", () => {
+		const tmpProbe = (dir: string) =>
+			dir === "/sess" ? { canonical: "/tmp/repo", isDir: true, inGitRepo: true } : null;
+		const r = resolveWorktreeSelector("perf-fix", "/sess", tmpProbe, placementProbe());
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.error).toMatch(/volatile/);
+	});
 	test("invalid slug fails before any side effect", () => {
 		expect(resolveWorktreeSelector("../x", "/sess", probe).ok).toBe(false);
 	});

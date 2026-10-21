@@ -156,9 +156,10 @@ export async function readExplicitWorktreeDir(
 	return value.length > 0 ? value : null;
 }
 
-/** The one derivation new worktrees go through (issue #34). `explicitDir` is the
 /** Build the two path accessors from an already-decided directory. Pure, so the
- * decision (which may refuse) stays separate from the arithmetic. */
+ * decision (which may refuse) stays separate from the arithmetic. The dir is fixed
+ * at construction, which is why the accessors ignore their `repoRoot` argument —
+ * callers pass it only because `WorktreePaths` is used in map/filter positions. */
 export function worktreePathsForDir(
 	join: (...parts: string[]) => string,
 	dir: string,

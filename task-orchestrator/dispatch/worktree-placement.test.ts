@@ -170,7 +170,11 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 
 	test("step 4: no home and an unwritable root is an error, not a guess", () => {
 		const { probe } = probeWith({ unwritable: ["/repo"], home: null });
-		expect(resolveWorktreePlacement({ root: "/repo", probe })).toMatchObject({ ok: false });
+		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		// Assert the WHY, not just that something refused: any refusal would satisfy
+		// `{ ok: false }`, which would stop guarding this case at all.
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.reason).toMatch(/no home directory/);
 	});
 });
 
@@ -207,10 +211,16 @@ describe("resolveWorktreePlacement — repo on volatile storage", () => {
 		// Regression: the volatile check used to guard only the explicit override, so a
 		// repo living in /tmp got a durable-looking tree via steps 2-3.
 		for (const root of ["/tmp/repo", "/var/tmp/repo", "/dev/shm/repo"]) {
-			expect(resolveWorktreePlacement({ root, probe: probeWith({}).probe })).toMatchObject({ ok: false });
-			expect(
-				resolveWorktreePlacement({ root, probe: probeWith({ dirs: [`${root}/.worktrees`] }).probe }),
-			).toMatchObject({ ok: false });
+			for (const probe of [
+				probeWith({}).probe,
+				probeWith({ dirs: [`${root}/.worktrees`] }).probe,
+			]) {
+				const r = resolveWorktreePlacement({ root, probe });
+				// The refusal must be the volatile one. `{ ok: false }` alone would also
+				// pass if the ladder refused for an unrelated reason.
+				expect(r.ok).toBe(false);
+				if (!r.ok) expect(r.reason).toMatch(/volatile/);
+			}
 		}
 	});
 });

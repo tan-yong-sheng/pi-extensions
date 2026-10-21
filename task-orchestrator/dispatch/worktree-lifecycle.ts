@@ -33,6 +33,7 @@ import {
 } from "./worktree.ts";
 import { bgTasksTmpDir, runningHoldersIn, type PueueTask } from "../model/task-state.ts";
 import { worktreeKindFor, type DispatchRunners } from "./task-dispatch.ts";
+import { isWorktreesLikeDir } from "./worktree-placement.ts";
 
 export function repoRootFor(worktreePath: string): string {
 	// Trees live at <root>/<worktrees container>/<slug>. The container's name varies:
@@ -44,10 +45,10 @@ export function repoRootFor(worktreePath: string): string {
 	const parts = worktreePath.split("/");
 	let idx = -1;
 	for (let i = parts.length - 1; i >= 0; i -= 1) {
-		// Same rule as the placement ladder: the segment is "worktrees" or ends in a
-		// separator + "worktrees". A bare endsWith also matches `notworktrees`, which
-		// would drop a real path segment from the computed root.
-		if (/^worktrees$/i.test(parts[i]) || /[.\-_]worktrees$/i.test(parts[i])) {
+		// Same predicate the ladder and the recreate gate use, imported so the three
+		// cannot drift. A bare endsWith also matches `notworktrees`, which would drop
+		// a real path segment from the computed root.
+		if (isWorktreesLikeDir(parts[i])) {
 			idx = i;
 			break;
 		}
@@ -131,11 +132,9 @@ export async function recreateWorktreeForRestart(
 	// (legacy). Restart recovery must keep accepting the legacy shape until those
 	// trees are reaped, or a pre-standard tree silently loses its recreate path.
 	// The container is the immediate parent in both, so its name is the whole test.
-	const containerName = nodePath.basename(parentDir);
-	// Same predicate as the placement ladder and repoRootFor. A bare endsWith also
-	// accepts `notworktrees`, which then runs git with the tree itself as cwd.
-	const isContainer = /^worktrees$/i.test(containerName) || /[.\-_]worktrees$/i.test(containerName);
-	if (!isContainer) return { recreated: false };
+	// Same predicate as the placement ladder and repoRootFor — imported, not
+	// re-implemented, so the three cannot drift apart again.
+	if (!isWorktreesLikeDir(nodePath.basename(parentDir))) return { recreated: false };
 	const slug = dirName;
 	const slugValid = slug.split("+").every((seg) => validateWorktreeSlug(seg) === undefined);
 	if (!slugValid && !slug.startsWith("ephemeral-pending-")) {
