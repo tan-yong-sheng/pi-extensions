@@ -36,6 +36,7 @@ import {
 	padOverlayRow,
 	type OverlayTextMetrics,
 } from "./overlay-layout.ts";
+import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import {
 	detailWindow,
 	listDetailsShare,
@@ -973,17 +974,6 @@ export class TaskInspector implements Component {
 			truncate: (value: string, width: number, ellipsis: string) => truncateToWidth(value, width, ellipsis),
 			wrap: (value: string, width: number) => wrapTextWithAnsi(value, width),
 		};
-		const border = (...cells: string[]): string => {
-			// One row, N cells. Widths come from the geometry above:
-			// `border(content)` is a full-width row, `border(left, right)` is a
-			// two-pane row. The two-pane share divides `contentWidth`
-			// (= innerWidth - rightPadding), so the last cell also carries the
-			// reserved padding column back; without it every two-pane row is one
-			// column short and pi-tui pads a gutter outside the border.
-			const widths = cells.length > 1 ? [listWidth, detailWidth + rightPadding] : [innerWidth];
-			const padded = widths.map((w, i) => padOverlayRow(cells[i] ?? "", w, 0, metrics));
-			return theme.fg("border", "│") + padded.join(theme.fg("border", "│")) + theme.fg("border", "│");
-		};
 		const count = this.tasks.length;
 		const hasAgents = this.tasks.some((t) => !!taskMetadata(t).subagentAgent);
 		const hasShell = this.tasks.some((t) => !taskMetadata(t).subagentAgent);
@@ -1028,8 +1018,10 @@ export class TaskInspector implements Component {
 			: this.expanded ? detailsHint : listHint;
 
 		// ── Tail: error banner, inline confirm, busy line ────────────────
+		// Banners sit outside both panes, so they span the full inner width; the
+		// composer's `frameTailRows` owns that padding.
 		const tail: string[] = [];
-		const tailRow = (value: string): string => border(value);
+		const tailRow = (value: string): string => frameTailRows([value], theme, metrics, innerWidth, rightPadding)[0]!;
 		if (this.error) {
 			// A backend error is arbitrary text (a daemon dump can be dozens of
 			// lines), so it cannot be appended unbounded: it would push the frame
@@ -1342,19 +1334,13 @@ export class TaskInspector implements Component {
 		}
 
 		// ── Compose ─────────────────────────────────────────────────────
-		// On a terminal too short for the frame, the spacer and hint rows are
-		// dropped (see `chromeRows`) so the box still fits the budget.
-		const lines: string[] = [
-			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
-			border(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
-		];
-		if (showHint) lines.push(border(` ${theme.fg("dim", headerHint)}`));
-		if (showSpacers) lines.push(border(""));
+		// Frame, padding and the pane interleave belong to `composeFrame`; this
+		// method only supplies the content cells and the chrome decisions.
 
 		/** Rows for the Details pane: its pinned header, a windowed body, and a
 		 * pager when the body is taller than the window. Exact height, so the
 		 * caller can rely on it to stay inside the budget. */
-		const detailRows = (rows: number): string[] => {
+		const detailWindowRows = (rows: number): string[] => {
 			if (!hasDetails || rows <= 0) return [];
 			// Below two rows nothing useful survives beside the header, so the
 			// header yields to the body rather than rendering a lone title.
@@ -1381,33 +1367,41 @@ export class TaskInspector implements Component {
 			return out;
 		};
 
+		// Content cells for each shape. The composer owns framing, padding and the
+		// row interleave; this method only decides WHAT each pane contains.
+		let listRows: string[];
+		let detailRowList: string[];
 		if (pane) {
 			// Side by side: each pane owns the full content height, so a long
 			// list can never squeeze Details into unreadability. Both are
 			// windowed to the same count, keeping the panes aligned row for row.
-			const left = buildList(contentRowCount);
-			const right = detailRows(contentRowCount);
-			for (let i = 0; i < contentRowCount; i++) {
-				lines.push(border(left[i] ?? "", right[i] ?? ""));
-			}
+			listRows = buildList(contentRowCount);
+			detailRowList = detailWindowRows(contentRowCount);
 		} else if (!hasDetails) {
-			const listOnly = buildList(contentRowCount);
-			for (const line of listOnly) lines.push(border(line));
+			listRows = buildList(contentRowCount);
+			detailRowList = [];
 		} else {
 			// Stacked: the list takes its demand-driven share, Details the rest.
 			const share = listDetailsShare(contentRowCount, listDemand, true);
-			const listLines = buildList(share.list);
-			for (const line of listLines) lines.push(border(line));
-			for (const line of detailRows(Math.max(0, contentRowCount - listLines.length))) lines.push(border(line));
+			listRows = buildList(share.list);
+			detailRowList = detailWindowRows(Math.max(0, contentRowCount - listRows.length));
 		}
 
-		for (const line of tail) lines.push(line);
-		// Bottom padding (f6): breathing room between content and border. It is
-		// the same optional spacer as the one above, so a short terminal drops
-		// it rather than overflowing the budget.
-		if (showSpacers) lines.push(pane ? border("", "") : border(""));
-		lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
-		return lines;
+		return composeFrame({
+			theme,
+			metrics,
+			innerWidth,
+			rightPadding,
+			pane,
+			title: `Tasks · Current session (${count})`,
+			hint: showHint ? headerHint : null,
+			topSpacer: showSpacers,
+			listRows,
+			detailRows: detailRowList,
+			contentRows: contentRowCount,
+			tail,
+			bottomSpacer: showSpacers,
+		});
 	}
 
 	// Host-invoked: pi-tui `Component.invalidate()`, called on theme change.
