@@ -25,7 +25,7 @@ There is no server to keep alive. "Launch" means one one-shot Pi process per
 journey, with only the extension under test loaded:
 
 ```sh
-pi --no-extensions --no-session -e <abs path to extension> --mode json -p '<prompt>'
+pi --no-session -e <abs path to extension> [--model <provider/model>] --mode json -p '<prompt>'
 ```
 
 - `--mode json` needs **no** tty: `resolveAppMode` returns `"json"` whenever the
@@ -34,11 +34,30 @@ pi --no-extensions --no-session -e <abs path to extension> --mode json -p '<prom
   direct spawn yields a clean stream of JSON events with empty stderr. The line
   count varies per run (it tracks how much the model says), so it is not a figure
   to quote — the property is `0` invalid lines and `0` stderr bytes.
-- `--no-extensions` skips discovery, so the operator's own guards cannot shadow
-  or pre-empt the behaviour under test. `-e` still works alongside it.
+- **`--no-extensions` is not passed, and must not be.** It disables extension
+  discovery *and the packages that register model providers*, so on an install
+  whose models come from a package the child reports `No models available` and
+  never starts. Measured here: `pi --list-models` lists 44 rows, and
+  `pi --no-extensions --list-models` falls to `No models available`. An earlier
+  draft of this skill used `--no-extensions` and the journey silently degraded to
+  "no tool call happened".
+- Isolation therefore comes from `-e`, which pins the extension under test.
+  Other extensions still load, so a journey must not assert on a command their
+  guards would also refuse — check the digest's refusal text names the guard you
+  meant to test.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
   is still allocated, so session-scoped state (pueue groups, notification stores)
   is fresh too.
+- `--model` is optional but earns its place: without it the child inherits the
+  operator default, which may point at a provider that needs a key it does not
+  have. Pass one explicitly when a run exits 1 with `No API key found`.
+- `--agent-dir <dir>` runs the child against an isolated Pi agent dir (its own
+  `settings.json`, packages, and `auth.json`). Use it when the extension under
+  test is *also* installed in the operator's agent dir: loading it again with `-e`
+  fails with `Tool "…" conflicts with …`. Measured: a copy of the operator's
+  `settings.json`/`models.json`/`auth.json` in a scratch dir lists 44 models and
+  loads no operator extensions, so the journey runs in isolation while keeping
+  model resolution.
 - Ready means: the process exits 0, `events.jsonl` holds `tool_execution_start`
   events, and at least one `tool_execution_end` paired with them. A run that
   produced zero tool calls cannot demonstrate anything about a guard, and
@@ -218,10 +237,11 @@ PI_BASH_DEFAULT_TIMEOUT=7 bun .agents/skills/verify-extensions/scripts/probe-bas
 - **`--no-session` is not stateless.** It still allocates a session id and a
   session group. Isolate with `BG_TASKS_GROUP=<probe-name>` and expect the
   observable group to be `pi-<probe-name>-s-<sid>`.
-- **The default `--cwd` is the operator's repo**, with `--no-extensions` (so the
-  operator's guards are off) and Pi's write and edit tools live. A journey prompt
-  that modifies files would modify the real tree. Pass `--cwd "$SCRATCH"` for
-  anything that touches repo state, and check `git status` afterwards.
+- **The default `--cwd` is the operator's repo**, and the operator's own
+  extensions load alongside the one under test, so a guard they both cover can
+  fire from either. Pi's write and edit tools are live too: a journey prompt that
+  modifies files would modify the real tree. Pass `--cwd "$SCRATCH"` for anything
+  that touches repo state, and check `git status` afterwards.
 - **A journey is a prompt, so it can drift.** Re-prove a journey after the model
   or the prompt changes; a prompt that no longer causes the call proves nothing.
 - **Gap: `/reload` survival is not covered.** A `-p` run has no interactive

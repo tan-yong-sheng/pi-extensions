@@ -38,6 +38,8 @@ type Options = {
 	timeoutMs: number;
 	on: "tool-results" | "all";
 	expectSuccess: boolean;
+	model: string | null;
+	agentDir: string | null;
 };
 
 const USAGE = [
@@ -59,6 +61,12 @@ const USAGE = [
 	"  --expect-success         declares that no tool call may error, and fails if one did;",
 	"                           required for an --expect-absent-only journey to pass at all",
 	"  --timeout-ms <n>         kill the run after this long (default 300000)",
+	"  --model <provider/model> model for the child session; without it the child",
+	"                           inherits the operator default, which may not resolve",
+	"  --agent-dir <dir>        run the child against an isolated Pi agent dir (its own",
+	"                           settings/packages/auth), so the operator's extensions",
+	"                           and the same extension loaded via -e cannot collide",
+	"                           under --no-extensions",
 	"",
 	"exit: 0 pass, 1 an expectation failed, 2 usage/spawn error, 3 timed out,",
 	"      4 no tool call happened or the session failed",
@@ -92,6 +100,8 @@ function parseArgs(argv: string[]): Parsed {
 		timeoutMs: 300000,
 		on: "tool-results",
 		expectSuccess: false,
+		model: null,
+		agentDir: null,
 	};
 	for (let i = 0; i < argv.length; i += 1) {
 		const flag = argv[i];
@@ -138,6 +148,12 @@ function parseArgs(argv: string[]): Parsed {
 			case "--timeout-ms":
 				opts.timeoutMs = Number(value);
 				break;
+			case "--model":
+				opts.model = value;
+				break;
+			case "--agent-dir":
+				opts.agentDir = isAbsolute(value) ? value : join(REPO_ROOT, value);
+				break;
 			default:
 				fail(`unknown flag ${flag}`);
 		}
@@ -152,8 +168,16 @@ function parseArgs(argv: string[]): Parsed {
 }
 
 function argvFor(opts: Options): string[] {
-	const argv = ["--no-extensions", "--no-session"];
+	// `--no-extensions` is deliberately NOT passed: it disables extension discovery
+	// AND the packages that register model providers, so on an install whose models
+	// come from a package the child sees "No models available" and cannot run at all.
+	// Isolation comes from `-e`, which pins exactly the extension under test; other
+	// operators' guards remain loaded, so a journey must not assert on a command
+	// another guard would also refuse.
+	const argv = ["--no-session"];
 	for (const ext of opts.exts) argv.push("-e", ext);
+	// An explicit model avoids inheriting an operator default that may not resolve.
+	if (opts.model !== null) argv.push("--model", opts.model);
 	argv.push("--mode", "json", "-p", opts.prompt);
 	return argv;
 }
@@ -323,7 +347,11 @@ let proc: ReturnType<typeof Bun.spawn>;
 try {
 	proc = Bun.spawn(["pi", ...argvFor(opts)], {
 		cwd: opts.cwd,
-		env: { ...process.env, ...opts.env },
+		env: {
+			...process.env,
+			...(opts.agentDir === null ? {} : { PI_CODING_AGENT_DIR: opts.agentDir }),
+			...opts.env,
+		},
 		stdout: "pipe",
 		stderr: "pipe",
 	});
