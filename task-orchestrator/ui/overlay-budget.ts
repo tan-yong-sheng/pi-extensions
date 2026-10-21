@@ -65,6 +65,41 @@ export function overlayRowBudget(termRows: number): number {
 	return Math.max(MIN_FRAME_ROWS, Math.min(usable, availHeight));
 }
 
+export type FrameChrome = {
+	/** Draw the hint line under the title. */
+	hint: boolean;
+	/** Draw the blank spacer above and below the content. */
+	spacers: boolean;
+	/** Rows the frame itself costs, outside content and the tail banners. */
+	rows: number;
+};
+
+/** How much of the frame survives on a short terminal.
+ *
+ * A terminal too short for the frame cannot honour the budget by shrinking
+ * content — the frame rows are the floor. So the optional rows are dropped in
+ * order (both spacers first, then the hint) and the caller renders only what
+ * survives. Keeping this beside `overlayRowBudget` means the answer to "how
+ * many content rows do I get?" lives in one module instead of being restated
+ * by the view. */
+export function frameChrome(budget: number): FrameChrome {
+	const withHint = budget >= MIN_FRAME_ROWS + 1 + 2;
+	const withSpacers = budget >= MIN_FRAME_ROWS + 2 + 2;
+	return {
+		hint: withHint,
+		spacers: withSpacers,
+		rows: MIN_FRAME_ROWS + (withHint ? 1 : 0) + (withSpacers ? 2 : 0),
+	};
+}
+
+/** Content rows left after the frame and the tail banners (error line, confirm
+ * prompt, busy note). Never negative: a tail that outgrows the budget yields
+ * zero content rather than a frame taller than the host will composite. */
+export function contentRows(budget: number, tailRows: number): { rows: number; chrome: FrameChrome } {
+	const chrome = frameChrome(budget);
+	return { rows: Math.max(0, budget - chrome.rows - Math.max(0, tailRows)), chrome };
+}
+
 /** Rows one list group costs outside its task rows: its title and the blank
  * line under it. The allocator subtracts these before sharing out task rows,
  * and the inspector spends the same amount when it decides whether group

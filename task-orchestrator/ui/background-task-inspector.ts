@@ -41,6 +41,7 @@ import {
 	listDetailsShare,
 	listWindow,
 	allocateGroupRows,
+	contentRows,
 	GROUP_CHROME_ROWS,
 	MIN_FRAME_ROWS,
 	overlayRowBudget,
@@ -1089,17 +1090,12 @@ export class TaskInspector implements Component {
 			));
 		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
 
-		// A terminal too short for the frame itself cannot honour the budget by
-		// shrinking content — the frame rows are the floor. Drop the optional
-		// rows (both spacers, then the hint) until the frame fits, so a tiny
-		// terminal shows a truncated box instead of one pi-tui silently clips.
-		// Irreducible frame: top border + title + bottom border.
-		const IRREDUCIBLE_FRAME = MIN_FRAME_ROWS;
-		const dropHint = budget < IRREDUCIBLE_FRAME + 1 + 2;
-		const dropSpacer = budget < IRREDUCIBLE_FRAME + 2 + 2;
-		const spacers = dropSpacer ? 0 : 2;
-		const chromeRows = IRREDUCIBLE_FRAME + (dropHint ? 0 : 1) + spacers;
-		const contentRows = Math.max(0, budget - chromeRows - tail.length);
+		// How much of the frame survives on a short terminal, and what is left for
+		// content, both come from the budget module (see `frameChrome` there).
+		// The view only asks; it no longer restates the arithmetic.
+		const layout = contentRows(budget, tail.length);
+		const contentRowCount = layout.rows;
+		const { hint: showHint, spacers: showSpacers } = layout.chrome;
 
 		// ── List ────────────────────────────────────────────────────────
 		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
@@ -1352,8 +1348,8 @@ export class TaskInspector implements Component {
 			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
 			border(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
 		];
-		if (!dropHint) lines.push(border(` ${theme.fg("dim", headerHint)}`));
-		if (!dropSpacer) lines.push(border(""));
+		if (showHint) lines.push(border(` ${theme.fg("dim", headerHint)}`));
+		if (showSpacers) lines.push(border(""));
 
 		/** Rows for the Details pane: its pinned header, a windowed body, and a
 		 * pager when the body is taller than the window. Exact height, so the
@@ -1389,27 +1385,27 @@ export class TaskInspector implements Component {
 			// Side by side: each pane owns the full content height, so a long
 			// list can never squeeze Details into unreadability. Both are
 			// windowed to the same count, keeping the panes aligned row for row.
-			const left = buildList(contentRows);
-			const right = detailRows(contentRows);
-			for (let i = 0; i < contentRows; i++) {
+			const left = buildList(contentRowCount);
+			const right = detailRows(contentRowCount);
+			for (let i = 0; i < contentRowCount; i++) {
 				lines.push(border(left[i] ?? "", right[i] ?? ""));
 			}
 		} else if (!hasDetails) {
-			const listOnly = buildList(contentRows);
+			const listOnly = buildList(contentRowCount);
 			for (const line of listOnly) lines.push(border(line));
 		} else {
 			// Stacked: the list takes its demand-driven share, Details the rest.
-			const share = listDetailsShare(contentRows, listDemand, true);
+			const share = listDetailsShare(contentRowCount, listDemand, true);
 			const listLines = buildList(share.list);
 			for (const line of listLines) lines.push(border(line));
-			for (const line of detailRows(Math.max(0, contentRows - listLines.length))) lines.push(border(line));
+			for (const line of detailRows(Math.max(0, contentRowCount - listLines.length))) lines.push(border(line));
 		}
 
 		for (const line of tail) lines.push(line);
 		// Bottom padding (f6): breathing room between content and border. It is
 		// the same optional spacer as the one above, so a short terminal drops
 		// it rather than overflowing the budget.
-		if (!dropSpacer) lines.push(pane ? border("", "") : border(""));
+		if (showSpacers) lines.push(pane ? border("", "") : border(""));
 		lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
 		return lines;
 	}

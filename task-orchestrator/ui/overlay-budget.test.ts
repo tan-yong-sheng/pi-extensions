@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
 	allocateGroupRows,
+	contentRows,
 	detailWindow,
+	frameChrome,
 	listDetailsShare,
 	listWindow,
 	MIN_DETAILS_ROWS,
@@ -56,6 +58,48 @@ describe("overlay row budget", () => {
 		expect(overlayRowBudget(4)).toBe(MIN_FRAME_ROWS);
 		// 10 rows: 80% is 8 and the clamp leaves 8, so both agree.
 		expect(overlayRowBudget(10)).toBe(8);
+	});
+});
+
+describe("frame chrome and content rows", () => {
+	test("a roomy terminal keeps the hint and both spacers", () => {
+		const c = frameChrome(32);
+
+		expect(c).toEqual({ hint: true, spacers: true, rows: MIN_FRAME_ROWS + 3 });
+	});
+
+	test("spacers go before the hint as the frame runs out of room", () => {
+		// Dropping order is load-bearing: the hint names the keys, so it is the
+		// last thing to go when the terminal shrinks. Hint needs 1 more row than
+		// the frame, spacers 4 more (hint + two blanks).
+		const tight = frameChrome(MIN_FRAME_ROWS + 3);
+		expect(tight.hint).toBe(true);
+		expect(tight.spacers).toBe(false);
+
+		const tighter = frameChrome(MIN_FRAME_ROWS + 2);
+		expect(tighter.hint).toBe(false);
+		expect(tighter.spacers).toBe(false);
+	});
+
+	test("the frame never costs less than the irreducible rows", () => {
+		for (const budget of [1, 2, 3, MIN_FRAME_ROWS]) {
+			expect(frameChrome(budget).rows).toBe(MIN_FRAME_ROWS);
+		}
+	});
+
+	test("content rows subtract the frame and the tail, never going negative", () => {
+		const roomy = contentRows(32, 0);
+		expect(roomy.rows).toBe(32 - roomy.chrome.rows);
+		// A tail longer than the budget yields zero content, not a negative slice.
+		expect(contentRows(10, 50).rows).toBe(0);
+		expect(contentRows(3, 0).rows).toBe(0);
+	});
+
+	test("an empty tail leaves the whole remainder to content", () => {
+		const a = contentRows(40, 0).rows;
+		const b = contentRows(40, 2).rows;
+
+		expect(a - b).toBe(2);
 	});
 });
 
