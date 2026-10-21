@@ -290,7 +290,7 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 			return argv.join(" ");
 		})()}`,
 		`model: ${opts.model ?? "(inherited default)"}`,
-		`agent dir: ${opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? "(operator default)"}`,
+		`agent dir: ${opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? "(operator default)"}`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout UTF-16 units: ${raw.length}`,
 		`stdout code points: ${[...raw].length}`,
