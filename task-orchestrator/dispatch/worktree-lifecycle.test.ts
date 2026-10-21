@@ -58,7 +58,7 @@ describe("recreateWorktreeForRestart — accepts the fallback layout", () => {
 	test("the recreated row lands in the INJECTED registry, never the live one", async () => {
 		// Regression (gate round 7): the recreate path built its own
 		// `fileWorktreeRegistry(bgTasksTmpDir())`, so every test invocation wrote a real
-		// row into the operator's live registry at <tmp>/pi-bg-tasks. 27 junk rows
+		// row into the operator's live registry at <tmp>/pi-bg-tasks. 29 junk rows
 		// accumulated. The registry is now an injectable parameter; this pins it.
 		const base = `${mkdtempSync(join(tmpdir(), "wt-fb-"))}/worktrees/myrepo`;
 		mkdirSync(`${base}/feat`, { recursive: true });

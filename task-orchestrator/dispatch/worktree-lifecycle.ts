@@ -172,7 +172,7 @@ export function rescueWorktreeIfOwned(
 export async function recreateWorktreeForRestart(
 	task: PueueTask,
 	git: GitRunner = runGit,
-	registry: WorktreeRegistryStore = fileWorktreeRegistry(bgTasksTmpDir()),
+	registry?: WorktreeRegistryStore,
 ): Promise<{ recreated: true } | { recreated: false; error?: string }> {
 	const taskPath = typeof task.path === "string" ? task.path : undefined;
 	if (!taskPath) return { recreated: false };
@@ -200,7 +200,11 @@ export async function recreateWorktreeForRestart(
 	const created = await createEphemeralTree(git, repoRoot, slug, taskPath);
 	if (!created.ok) return { recreated: false, error: created.error };
 	try {
-		const store = registry;
+		// Resolved HERE, not as a default parameter: a default is evaluated before the
+		// body, so it would build the registry on early-return paths too and place a
+		// `bgTasksTmpDir()` throw outside this catch — where it escaped the function
+		// instead of becoming a refusal.
+		const store = registry ?? fileWorktreeRegistry(bgTasksTmpDir());
 		const rows = store.load();
 		const ix = rows.findIndex((r) => r.path === taskPath);
 		const row: WorktreeRecord = ix >= 0
