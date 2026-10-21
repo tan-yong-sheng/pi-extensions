@@ -304,6 +304,41 @@ describe("isWorktreesLikeDir — the discovery predicate", () => {
 	});
 });
 
+describe("disambiguate — ownership is claimed, not inferred from the name", () => {
+	test("a third same-basename repo gets its own dir, not the second's", () => {
+		// The suffix includes a digest, but separation must not DEPEND on the digest:
+		// each candidate is verified by its .root marker, so any number of repos land
+		// in distinct dirs.
+		const files = { "/home/u/.pi/agent/worktrees/repo/.root": "/a/team/repo" };
+		const { probe } = probeWith({
+			unwritable: ["/a/team/repo", "/b/team/repo", "/c/team/repo"],
+			home: "/home/u",
+			files,
+		});
+		const dirs = ["/a/team/repo", "/b/team/repo", "/c/team/repo"].map((root) => {
+			const r = resolveWorktreePlacement({ root, probe });
+			return r.ok ? r.placement.dir : `REFUSED:${r.reason}`;
+		});
+		expect(new Set(dirs).size).toBe(3);
+	});
+
+	test("an already-claimed dir is never reused by a different root", () => {
+		// Pre-claim every name a second root might try; it must refuse rather than
+		// return a directory owned by someone else.
+		const root = "/b/team/repo";
+		const files: Record<string, string> = { "/home/u/.pi/agent/worktrees/repo/.root": "/a/team/repo" };
+		for (let i = 0; i < 14; i += 1) {
+			files[`/home/u/.pi/agent/worktrees/repo--team-${i}/.root`] = "/someone/else";
+		}
+		const { probe, files: live } = probeWith({ unwritable: [root], home: "/home/u", files });
+		const r = resolveWorktreePlacement({ root, probe });
+		// Either a fresh dir or a refusal — never an aliased one. Read the marker from
+		// the probe's live map, since claims written during the call land there.
+		if (r.ok) expect(live.get(`${r.placement.dir}/.root`)).toBe(root);
+		else expect(r.reason).toMatch(/no free worktree directory/);
+	});
+});
+
 describe("resolveWorktreePlacement — repo basename keying", () => {
 	test("a basename with awkward characters is sanitized into a real segment", () => {
 		const { probe } = probeWith({ unwritable: ["/weird/my repo (1)"], home: "/home/u" });

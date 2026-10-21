@@ -171,40 +171,70 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 			reason: `the global fallback ${base} is on volatile storage; no durable location is available`,
 		};
 	}
+	// `disambiguate` can exhaust its candidate names; that is still a refusal, not an
+	// exception, because the ladder promises to report rather than throw.
+	let dir: string;
+	try {
+		dir = disambiguate(base, root, probe);
+	} catch (error) {
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+	}
 	return {
 		ok: true,
-		placement: { dir: disambiguate(base, root, probe), step: "global-fallback", reason: "repo root not writable" },
+		placement: { dir, step: "global-fallback", reason: "repo root not writable" },
 	};
 }
 
-/** Two repos can share a basename. The first claimant keeps the plain name and
- * records its root; any other root gets a suffix. The suffix must distinguish
- * *roots*, not just parents: `/one/team/repo` and `/two/team/repo` share the
- * basename AND the parent basename, so `--team` alone would alias them. A short
- * digest of the full root is collision-resistant and stable across runs. */
+/** Two repos can share a basename. Each candidate directory is CLAIMED with a
+ * `.root` marker that records which root owns it, and a candidate is only accepted
+ * when it is free or already owned by the same root. That makes aliasing
+ * impossible by construction: the digest in the name is for readability, not the
+ * separation mechanism, so a hash collision just means the probe moves on to the
+ * next suffix rather than silently sharing a directory. */
 function disambiguate(base: string, root: string, probe: PlacementProbe): string {
-	const suffixed = (): string => {
-		const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
-		return `${base}--${parent}-${rootDigest(root)}`;
+	const owned = (candidate: string): "free" | "mine" | "taken" => {
+		const owner = probe.readFile(`${candidate}/.root`);
+		if (owner === null) return "free";
+		return owner === root ? "mine" : "taken";
 	};
-	const marker = `${base}/.root`;
-	const owner = probe.readFile(marker);
-	if (owner !== null && owner !== root) return suffixed();
-	if (owner === null) {
+	const claim = (candidate: string): boolean => {
 		try {
-			probe.mkdirp(base);
-			probe.writeFile(marker, root);
+			probe.mkdirp(candidate);
+			probe.writeFile(`${candidate}/.root`, root);
+			return true;
 		} catch {
-			// A failed claim must not silently alias two repos.
-			return suffixed();
+			return false;
+		}
+	};
+
+	// The plain name is preferred, then a readable parent+digest suffix, then a
+	// counter — each verified by marker, so any number of collisions is handled.
+	const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
+	const candidates: string[] = [base];
+	if (owned(base) !== "mine") {
+		for (let attempt = 0; candidates.length < 12; attempt += 1) {
+			const tag = attempt === 0 ? `${parent}-${rootDigest(root)}` : `${parent}-${rootDigest(root)}-${attempt}`;
+			candidates.push(`${base}--${tag}`);
 		}
 	}
-	return base;
+	for (const candidate of candidates) {
+		const state = owned(candidate);
+		if (state === "mine") return candidate;
+		if (state === "taken") continue;
+		if (claim(candidate)) return candidate;
+		// A failed claim is a lost race, not a licence to share: try the next name.
+	}
+	throw new PlacementError(
+		`no free worktree directory under ${base}: every candidate is claimed by another repository`,
+	);
 }
 
-/** Stable short digest of a root path, so the suffix disambiguates two repos that
- * share both their basename and their parent's basename. Not cryptographic — it
- * only has to separate sibling layouts cheaply and deterministically. */
+/** A refusal the ladder cannot express as a candidate, raised only when the names
+ * a caller could use are exhausted. Callers convert it to a normal refusal. */
+export class PlacementError extends Error {}
+
+/** Stable short digest of a root path. Only a naming aid — ownership is decided by
+ * the `.root` marker, so two roots that hash alike still get separate dirs. */
 function rootDigest(root: string): string {
 	let hash = 0;
 	for (let i = 0; i < root.length; i += 1) {
