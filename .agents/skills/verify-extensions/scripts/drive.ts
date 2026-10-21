@@ -293,11 +293,12 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 		// different model entirely, which this driver cannot know.
 		`model: ${opts.model ?? "(not pinned; resolved by the child)"}`,
 		`agent dir: ${(() => {
-			// An empty value is unset to pi (getAgentDir falls back to ~/.pi/agent), so
-			// report the default rather than a blank that reads like a real path.
-			const candidate =
-				opts.env.PI_CODING_AGENT_DIR || opts.agentDir || process.env.PI_CODING_AGENT_DIR || null;
-			return candidate === null || candidate === "" ? "(operator default)" : candidate;
+			// Mirror the spawn order exactly: process.env, then --agent-dir, then
+			// --env last (so an --env value wins even when empty). An empty value is
+			// unset to pi, which falls back to ~/.pi/agent.
+			const spawned =
+				opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? null;
+			return spawned === null || spawned === "" ? "(operator default)" : spawned;
 		})()}`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout UTF-16 units: ${raw.length}`,
