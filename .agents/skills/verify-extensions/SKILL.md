@@ -39,19 +39,18 @@ pi --no-session -e <abs path to extension> [--model <provider/model>] --mode jso
   packages that register model providers*, so it can leave the child with no
   usable model even though the operator's own sessions work fine. That is what
   happened when this skill first used it: the journey degraded to "no tool call
-  happened" because the child could not start a session at all. The flag is also
-  unstable as a claim: on this install `pi --list-models` showed 44 rows against
-  `--no-extensions`'s `No models available` at one point, and later 56 against 13,
-  as packages came and went. Measure it on your install if you want the numbers —
-  they are not a stable fact worth quoting.
+  happened", and the child's exit 1 read as an inert extension rather than a
+  missing model. The flag is also unstable as a claim: on this install
+  `pi --list-models` showed 44 rows against `--no-extensions`'s `No models
+  available` at one point, and later 56 against 13, as packages came and went.
+  Measure it on your install — the numbers are not stable enough to quote.
 - Isolation therefore comes from `-e`, which pins the extension under test.
   Other extensions still load, so a journey must not assert on a command their
   guards would also refuse — and where the operator has a byte-identical copy of
   the extension under test, the refusal text cannot tell you which one fired.
   `--agent-dir` is the reliable attribution in that case — unless the invocation
-also passes `--env PI_CODING_AGENT_DIR=…`, which wins over `--agent-dir`; the
-  digest reports the effective value, so check the `agent dir:` line rather than
-the flag you passed.
+  also passes `--env PI_CODING_AGENT_DIR=…`, which wins over `--agent-dir`.
+  Check the digest's `agent dir:` line, not the flag you passed.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
   is still allocated, so session-scoped state (pueue groups, notification stores)
   is fresh too.

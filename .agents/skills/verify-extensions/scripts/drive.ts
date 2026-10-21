@@ -174,8 +174,9 @@ function parseArgs(argv: string[]): Parsed {
 
 function argvFor(opts: Options): string[] {
 	// `--no-extensions` is deliberately NOT passed: it disables extension discovery
-	// AND the packages that register model providers, so on an install whose models
-	// come from a package the child sees "No models available" and cannot run at all.
+	// AND the packages that register model providers, so the child loses every model
+	// those packages supply (measured here: 56 rows -> 13) and can fail to start at
+	// all on an install whose only models come from a package.
 	// Isolation comes from `-e`, which pins exactly the extension under test; other
 	// operators' guards remain loaded, so a journey must not assert on a command
 	// another guard would also refuse.
