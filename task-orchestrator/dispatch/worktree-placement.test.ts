@@ -288,6 +288,28 @@ describe("resolveWorktreePlacement — repo on volatile storage", () => {
 	});
 });
 
+describe("resolveWorktreePlacement — a durable override rescues a volatile repo", () => {
+	test("an absolute override on durable storage is honoured for a repo in /tmp", () => {
+		// Regression (gate round 5): the volatile-root guard ran before step 1, so a
+		// checkout under /tmp that pinned its trees to a real disk was refused and the
+		// only escape hatch was closed.
+		const { probe } = probeWith({ home: "/home/u" });
+		const r = placed({ root: "/tmp/repo", explicitDir: "/mnt/durable/trees", probe });
+		expect(r.dir).toBe("/mnt/durable/trees");
+		expect(r.step).toBe("explicit");
+	});
+
+	test("a ~ override is expanded before being judged", () => {
+		const { probe } = probeWith({ home: "/tmp/home" });
+		const r = resolveWorktreePlacement({ root: "/tmp/repo", explicitDir: "~/trees", probe });
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.reason).toMatch(/volatile/);
+		const durable = placed({ root: "/tmp/repo", explicitDir: "~/trees", probe: probeWith({ home: "/home/u" }).probe });
+		expect(durable.dir).toBe("/home/u/trees");
+	});
+
+});
+
 describe("resolveWorktreePlacement — any-name discovery", () => {
 	test("a worktrees container this file has never heard of is reused", () => {
 		const { probe } = probeWith({ dirs: ["/repo/trees/worktrees", "/repo/custom-worktrees"] });
