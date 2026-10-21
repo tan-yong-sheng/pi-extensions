@@ -290,6 +290,28 @@ describe("group allocation (review findings)", () => {
 		expect(shares[0]).toBe(3);
 	});
 
+	test("the selected group is never released, even when others want the rows", () => {
+		// 20 live agents vs 5 live shell tasks holding the cursor: without this
+		// the shell group got 0 and the highlight vanished from the list.
+		for (const budget of [4, 5, 6, 7, 8]) {
+			const shares = allocateGroupRows([{ total: 20, priority: 20 }, { total: 5, priority: 5 }], budget, 1);
+
+			expect({ budget, shell: shares[1]! > 0 }).toEqual({ budget, shell: true });
+		}
+	});
+
+	test("the selection wins the remainder when nothing can show a title plus a task", () => {
+		const shares = allocateGroupRows([{ total: 20, priority: 20 }, { total: 5, priority: 5 }], 6, 1);
+
+		expect(shares[1]).toBeGreaterThan(0);
+	});
+
+	test("without a selection the largest group still takes the remainder", () => {
+		const shares = allocateGroupRows([{ total: 3, priority: 0 }, { total: 40, priority: 0 }], 6);
+
+		expect(shares[1]).toBeGreaterThan(0);
+	});
+
 	test("a group pushed below its total still shows its priority count", () => {
 		// Two all-active groups: neither knows it will be truncated up front, so
 		// reserving a pager from `priority >= total` cost each one a live task.

@@ -62,7 +62,9 @@ export function subagentLabel(task: PueueTask): string | undefined {
  * column clamp is a fitting concern, so it delegates to the seam (grill Q11) —
  * which is also what makes it newline-safe. */
 export function shortPath(value: unknown, availableWidth: number, metrics: OverlayTextMetrics): string {
-	if (typeof value !== "string" || !value) return "Unknown directory";
+	// The fallback is clamped like any other value: "Unknown directory" is 17
+	// columns, which overflows a narrow Details pane if returned bare.
+	if (typeof value !== "string" || !value) return fitRow("Unknown directory", availableWidth, metrics);
 	const home = process.env.HOME || process.env.USERPROFILE;
 	const display = home && (value === home || value.startsWith(`${home}/`) || value.startsWith(`${home}\\`))
 		? `~${value.slice(home.length)}`
@@ -147,6 +149,11 @@ export function scheduleCountdown(scheduledAt: string | undefined, coarse = fals
 	const hours = Math.floor(minutes / 60);
 	if (hours < 24) return minutes % 60 > 0 && hours < 10 ? `in ${hours}h ${minutes % 60}m` : `in ${hours}h`;
 	const days = Math.floor(hours / 24);
+	// The row hard-codes 9 columns for this field, so the form must stay under
+	// it even for an absurd `--delay`: a 5-digit day count would push the
+	// command column right. Past 99 days the exact number stops being useful
+	// anyway, so it saturates.
+	if (days > 99) return "in 99d+";
 	return hours % 24 > 0 && days < 10 ? `in ${days}d ${hours % 24}h` : `in ${days}d`;
 }
 

@@ -161,3 +161,23 @@ describe("shortPath", () => {
 		expect(shortPath("", 40, metrics)).toBe("Unknown directory");
 	});
 });
+
+describe("review findings", () => {
+	test("the coarse countdown saturates instead of outgrowing its 9 columns", () => {
+		// A `--delay` far in the future produced "in 100000d" (10 columns),
+		// which shifted the whole command column right.
+		const farFuture = new Date(Date.now() + 100_000 * 86_400_000).toISOString();
+		const out = scheduleCountdown(farFuture, true)!;
+
+		expect(out.length).toBeLessThanOrEqual(9);
+		expect(out).toMatch(/^in 99d\+?$/);
+	});
+
+	test("the unknown-directory fallback is clamped like any other value", () => {
+		// "Unknown directory" is 17 columns; a 10-column Details pane used to
+		// receive it whole and overflow the field.
+		const out = shortPath(undefined, 10, metrics);
+
+		expect(metrics.visibleWidth(out)).toBeLessThanOrEqual(10);
+	});
+});

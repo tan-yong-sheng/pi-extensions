@@ -966,7 +966,10 @@ export class TaskInspector implements Component {
 			const out: string[] = [];
 			if (groups.length === 0) {
 				// No tasks at all: the list still has to say whether it is still
-				// loading or genuinely empty, or the overlay looks broken.
+				// loading or genuinely empty, or the overlay looks broken. Nothing
+				// renders without a row to spend (a short terminal may give the
+				// frame and the tail the whole budget).
+				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
 				return out;
 			}
@@ -988,9 +991,15 @@ export class TaskInspector implements Component {
 			const shares = allocateGroupRows(
 				groups.map((g) => ({
 					total: g.tasks.length,
-					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length,
+					// Live work first, then the group holding the cursor: without the
+					// selection the highlight can vanish on a short list while some
+					// other group renders, so the user cannot see what `k`/`r` target.
+					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
+						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
 				})),
 				Math.max(0, rows - summaryCost),
+				// The group holding the cursor is never released.
+				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
 			);
 			let renderedTasks = 0;
 			groups.forEach((group, index) => {

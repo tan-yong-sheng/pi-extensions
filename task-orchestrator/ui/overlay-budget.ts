@@ -255,13 +255,16 @@ export type GroupDemand = {
  *   truncated it shows `share - 1`. So a group that must show `priority` live
  *   tasks needs `priority + 1` rows of share, not `priority`.
  * - A share of 1 on a long group renders a bare title and nothing else, so
- *   that group's claim is released and its rows go to the others. If every
- *   group would be released, the largest one takes the whole remainder
- *   instead: showing one truncated group beats showing none.
+ *   that group's claim is released and its rows go to the others.
+ *
+ * `selectedGroup` (optional) is never released: the cursor has to stay visible,
+ * or the user cannot see what `k`/`r`/`Enter` act on. When the budget cannot
+ * show the selection's group beside the others, that group wins the whole
+ * remainder.
  *
  * Returns share rows per group, in group order; a dropped group gets 0 and the
  * caller must skip its title too. */
-export function allocateGroupRows(groups: GroupDemand[], rows: number): number[] {
+export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedGroup?: number): number[] {
 	if (groups.length === 0 || rows <= 0) return groups.map(() => 0);
 	let active = groups.map((_, i) => i);
 	for (let guard = 0; guard <= groups.length + 1; guard++) {
@@ -287,18 +290,29 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number): number[]
 			for (const i of newlyTruncated) needsPager.add(i);
 		}
 		const viable = active.filter((i, k) => {
+			// The selection's group is never released: a hidden cursor makes the
+			// next keypress unpredictable.
+			if (i === selectedGroup) return true;
 			const share = shares[k] ?? 0;
 			// Rows of real content this share buys.
 			const contentRows = groups[i]!.total > share ? share - 1 : share;
 			return contentRows >= 1;
 		});
 		if (viable.length === 0) {
-			// Nothing can show a task beside its title. Let the largest group
-			// take the whole remainder so the list is not mysteriously empty.
-			if (room < 2) return groups.map(() => 0);
-			const biggest = active.reduce((best, i) => (groups[i]!.total > groups[best]!.total ? i : best), active[0]!);
+			// Nothing can show a task beside its title. Prefer the selection's
+			// group, else the largest, so the list is never mysteriously empty.
+			if (room < 2) {
+				// No room for a title plus a task: give a selected group a bare
+				// task row's worth, which the caller renders without a title.
+				const out = new Array<number>(groups.length).fill(0);
+				if (selectedGroup !== undefined && room > 0) out[selectedGroup] = room;
+				return out;
+			}
+			const pick = selectedGroup !== undefined && active.includes(selectedGroup)
+				? selectedGroup
+				: active.reduce((best, i) => (groups[i]!.total > groups[best]!.total ? i : best), active[0]!);
 			const out = new Array<number>(groups.length).fill(0);
-			out[biggest] = room;
+			out[pick] = room;
 			return out;
 		}
 		if (viable.length === active.length) {
