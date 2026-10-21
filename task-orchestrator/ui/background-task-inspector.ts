@@ -41,8 +41,10 @@ import {
 	listDetailsShare,
 	listWindow,
 	allocateGroupRows,
+	GROUP_CHROME_ROWS,
 	MIN_FRAME_ROWS,
 	overlayRowBudget,
+	SUMMARY_ROWS,
 	twoPaneSplit,
 } from "./overlay-budget.ts";
 // chains++ (Step 1): chain row/grouping helpers no longer imported — the
@@ -1109,7 +1111,7 @@ export class TaskInspector implements Component {
 			{ title: "Agents", tasks: localAgents },
 			{ title: "Background tasks", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
-		const summaryRows = activeCount > 0 ? 2 : 0;
+		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
 		const groupStartIndex = (tasks: PueueTask[]): number => {
 			if (tasks.length === 0) return 0;
 			const firstId = tasks[0]!.id;
@@ -1134,7 +1136,7 @@ export class TaskInspector implements Component {
 
 		/** List rows the content would like, before any windowing: the summary
 		 * block, then one title + one blank per group, then its tasks. */
-		const listDemand = summaryRows + groups.reduce((total, g) => total + g.tasks.length + 2, 0);
+		const listDemand = summaryRows + groups.reduce((total, g) => total + g.tasks.length + GROUP_CHROME_ROWS, 0);
 
 		/** Compose the list into at most `rows` rows. Titles and blanks are
 		 * fixed; the remainder is split between groups, and a truncated group
@@ -1152,9 +1154,9 @@ export class TaskInspector implements Component {
 			// task at all. The fence only shows when what is left can still render
 			// a group title plus a task, and the allocator agrees (see the fallback
 			// below), so short terminals never render an empty box.
-			const chromeNeeded = groups.length * 2 + 1;
-			const showSummary = activeCount > 0 && rows - 2 >= chromeNeeded;
-			const summaryCost = showSummary ? 2 : 0;
+			const chromeNeeded = groups.length * GROUP_CHROME_ROWS + 1;
+			const showSummary = activeCount > 0 && rows - SUMMARY_ROWS >= chromeNeeded;
+			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
 			if (showSummary) {
 				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`);
 				out.push("");

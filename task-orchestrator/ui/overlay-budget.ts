@@ -65,6 +65,15 @@ export function overlayRowBudget(termRows: number): number {
 	return Math.max(MIN_FRAME_ROWS, Math.min(usable, availHeight));
 }
 
+/** Rows one list group costs outside its task rows: its title and the blank
+ * line under it. The allocator subtracts these before sharing out task rows,
+ * and the inspector spends the same amount when it decides whether group
+ * titles fit at all — one constant so the two cannot drift apart. */
+export const GROUP_CHROME_ROWS = 2;
+
+/** Rows the "Background N active" summary block costs: its line and a blank. */
+export const SUMMARY_ROWS = 2;
+
 export type Window = { start: number; count: number; above: number; below: number };
 
 /** Shared tail of both window policies: clamp a desired start into the last
@@ -222,7 +231,7 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number): number[]
 	let active = groups.map((_, i) => i);
 	for (let guard = 0; guard <= groups.length + 1; guard++) {
 		// Title + trailing blank per active group come off the top.
-		const room = Math.max(0, rows - active.length * 2);
+		const room = Math.max(0, rows - active.length * GROUP_CHROME_ROWS);
 		// Whether a group spends a share row on a pager depends on whether it ends
 		// up truncated — which depends on the shares — which depend on the pager
 		// reservations. Converge instead of guessing: start with every group that
