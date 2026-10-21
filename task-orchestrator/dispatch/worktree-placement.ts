@@ -15,6 +15,12 @@ export type Placement = {
 	reason: string;
 };
 
+/** A refusal is a value, not an exception. Callers differ in what they must do
+ * about it — the plan path reports an error, the claim path refuses with
+ * `claimed:false` — and a throw forced one of them to swallow it, which is how
+ * a volatile tree slipped back into the production path. */
+export type PlacementResult = { ok: true; placement: Placement } | { ok: false; reason: string };
+
 export type PlacementProbe = {
 	join: (...parts: string[]) => string;
 	basename: (p: string) => string;
@@ -92,35 +98,40 @@ export type PlacementInput = {
  * A step whose target is volatile storage is skipped rather than honoured:
  * /tmp trees lose uncommitted work on reboot, which is the failure this
  * standard exists to prevent. */
-export function resolveWorktreePlacement(input: PlacementInput): Placement {
+export function resolveWorktreePlacement(input: PlacementInput): PlacementResult {
 	const { root, probe } = input;
+
+	// A repo that itself sits on volatile storage is not a durable home for a tree,
+	// whichever step would have won. Checked before every step, so no step can
+	// smuggle a /tmp tree through — including step 1.
+	if (isVolatilePath(root)) {
+		return {
+			ok: false,
+			reason: `repo root ${root} is in volatile storage; a durable worktree needs a repo on persistent storage`,
+		};
+	}
 
 	// Step 1: an explicit preference beats every inferred rule.
 	const explicit = input.explicitDir?.trim();
 	if (explicit) {
 		const dir = explicit.startsWith("/") ? explicit : probe.join(root, explicit);
 		if (isVolatilePath(dir)) {
-			throw new Error(
-				`worktree.dir points at volatile storage (${dir}); durable worktrees must not live in ${VOLATILE_ROOTS.join(", ")}`,
-			);
+			return {
+				ok: false,
+				reason: `worktree.dir points at volatile storage (${dir}); durable worktrees must not live in ${VOLATILE_ROOTS.join(", ")}`,
+			};
 		}
-		return { dir, step: "explicit", reason: "explicit override (worktree.dir or project AGENTS.md)" };
-	}
-
-	// A repo that itself sits on volatile storage is not a durable home for a tree,
-	// whichever step would have won. Checked once, up front, so no later step can
-	// smuggle a /tmp tree through.
-	if (isVolatilePath(root)) {
-		throw new Error(
-			`repo root ${root} is in volatile storage; a durable worktree needs a repo on persistent storage`,
-		);
+		return {
+			ok: true,
+			placement: { dir, step: "explicit", reason: "explicit override (worktree.dir or project AGENTS.md)" },
+		};
 	}
 
 	// Step 2: an existing in-repo worktrees dir is the established convention.
 	for (const name of EXISTING_WORKTREE_DIRS) {
 		const dir = probe.join(root, name);
 		if (probe.isDir(dir)) {
-			return { dir, step: "existing", reason: `existing worktrees dir ${name}` };
+			return { ok: true, placement: { dir, step: "existing", reason: `existing worktrees dir ${name}` } };
 		}
 	}
 	// The spec says "any name", which a fixed list cannot honour. One `readdir` of
@@ -130,24 +141,31 @@ export function resolveWorktreePlacement(input: PlacementInput): Placement {
 		if (EXISTING_WORKTREE_DIRS.some((known) => known === name)) continue;
 		const dir = probe.join(root, name);
 		if (probe.isDir(dir) && isWorktreesLikeDir(name)) {
-			return { dir, step: "existing", reason: `existing worktrees dir ${name}` };
+			return { ok: true, placement: { dir, step: "existing", reason: `existing worktrees dir ${name}` } };
 		}
 	}
 
 	// Step 3: the in-repo default, unless the root is not writable.
 	const inRepo = probe.join(root, IN_REPO_DEFAULT);
 	if (probe.isWritable(root)) {
-		return { dir: inRepo, step: "in-repo-default", reason: `in-repo default ${IN_REPO_DEFAULT}` };
+		return {
+			ok: true,
+			placement: { dir: inRepo, step: "in-repo-default", reason: `in-repo default ${IN_REPO_DEFAULT}` },
+		};
 	}
 
 	// Step 4: documented escape hatch, and only on a real writability failure.
 	if (probe.home === null) {
-		throw new Error(
-			`repo root ${root} is not writable and no home directory is known, so the global fallback has nowhere to point`,
-		);
+		return {
+			ok: false,
+			reason: `repo root ${root} is not writable and no home directory is known, so the global fallback has nowhere to point`,
+		};
 	}
 	const base = probe.join(probe.home, ".pi", "agent", "worktrees", sanitizeSegment(probe.basename(root), "repo"));
-	return { dir: disambiguate(base, root, probe), step: "global-fallback", reason: "repo root not writable" };
+	return {
+		ok: true,
+		placement: { dir: disambiguate(base, root, probe), step: "global-fallback", reason: "repo root not writable" },
+	};
 }
 
 /** Two repos can share a basename. The first claimant keeps the plain name and

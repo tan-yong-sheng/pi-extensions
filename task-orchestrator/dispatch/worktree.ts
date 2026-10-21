@@ -22,7 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { IN_REPO_DEFAULT, resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
+import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
 
@@ -157,33 +157,37 @@ export async function readExplicitWorktreeDir(
 }
 
 /** The one derivation new worktrees go through (issue #34). `explicitDir` is the
+/** Build the two path accessors from an already-decided directory. Pure, so the
+ * decision (which may refuse) stays separate from the arithmetic. */
+export function worktreePathsForDir(
+	join: (...parts: string[]) => string,
+	dir: string,
+): WorktreePaths {
+	return {
+		worktreesDir: (_repoRoot: string) => dir,
+		worktreePathFor: (_repoRoot: string, slug: string) => join(dir, flattenWorktreeSlug(slug)),
+	};
+}
+
+/** The one derivation new worktrees go through (issue #34). `explicitDir` is the
  * caller's `worktree.dir` read (see `readExplicitWorktreeDir`); undefined means
- * "no override configured". */
+ * "no override configured".
+ *
+ * A ladder refusal is returned, never swallowed and never thrown. Swallowing it is
+ * what let a volatile tree through the production claim path while the unit tests
+ * still passed; throwing escapes callers whose contracts say "never throws". */
 export function defaultWorktreePaths(
 	fs: { join: (...parts: string[]) => string },
+	repoRoot: string,
 	placement: { explicitDir?: string | null; probe?: PlacementProbe } = {},
-): WorktreePaths {
-	// These two accessors are consumed by `claimNamedDir`/`claimEphemeralDir`, whose
-	// contracts say "never throws" (a rollback must not mask the original failure).
-	// So a ladder that refuses — volatile repo, no home, unreadable probe — degrades
-	// to the in-repo default here rather than escaping as an exception. Callers that
-	// need the refusal itself call `resolveWorktreePlacement` directly.
-	const decide = (repoRoot: string): string => {
-		try {
-			return resolveWorktreePlacement({
-				root: repoRoot,
-				explicitDir: placement.explicitDir,
-				probe: placement.probe ?? defaultPlacementProbe(),
-			}).dir;
-		} catch {
-			return fs.join(repoRoot, IN_REPO_DEFAULT);
-		}
-	};
-	return {
-		worktreesDir: (repoRoot: string) => decide(repoRoot),
-		worktreePathFor: (repoRoot: string, slug: string) =>
-			fs.join(decide(repoRoot), flattenWorktreeSlug(slug)),
-	};
+): { ok: true; paths: WorktreePaths } | { ok: false; reason: string } {
+	const decided = resolveWorktreePlacement({
+		root: repoRoot,
+		explicitDir: placement.explicitDir,
+		probe: placement.probe ?? defaultPlacementProbe(),
+	});
+	if (!decided.ok) return { ok: false, reason: decided.reason };
+	return { ok: true, paths: worktreePathsForDir(fs.join, decided.placement.dir) };
 }
 
 /** Remove an ephemeral tree by RECORD path+branch. Single `-f` cap —

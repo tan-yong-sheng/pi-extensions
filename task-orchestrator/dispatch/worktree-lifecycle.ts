@@ -132,7 +132,10 @@ export async function recreateWorktreeForRestart(
 	// trees are reaped, or a pre-standard tree silently loses its recreate path.
 	// The container is the immediate parent in both, so its name is the whole test.
 	const containerName = nodePath.basename(parentDir);
-	if (!containerName.endsWith("worktrees")) return { recreated: false };
+	// Same predicate as the placement ladder and repoRootFor. A bare endsWith also
+	// accepts `notworktrees`, which then runs git with the tree itself as cwd.
+	const isContainer = /^worktrees$/i.test(containerName) || /[.\-_]worktrees$/i.test(containerName);
+	if (!isContainer) return { recreated: false };
 	const slug = dirName;
 	const slugValid = slug.split("+").every((seg) => validateWorktreeSlug(seg) === undefined);
 	if (!slugValid && !slug.startsWith("ephemeral-pending-")) {
@@ -181,7 +184,12 @@ export function makeWorktreeRunners(deps: WorktreeRunnerDeps): Pick<DispatchRunn
 			// Step 1 of the ladder is `git config worktree.dir`; read it here so the
 			// explicit rung is reachable in production, not just in tests.
 			const explicitDir = await readExplicitWorktreeDir(runGit, root);
-			const paths = defaultWorktreePaths(nodePath, { explicitDir });
+			const resolved = defaultWorktreePaths(nodePath, root, { explicitDir });
+			// A refusal (volatile repo, unwritable root with no home) must refuse the
+			// claim. Degrading to the in-repo default here is what silently created a
+			// /tmp tree in an earlier round.
+			if (!resolved.ok) return { claimed: false as const };
+			const paths = resolved.paths;
 			if (kind?.kind === "named") {
 				return claimNamedDir(
 					fileWorktreeRegistry(bgTasksTmpDir()),

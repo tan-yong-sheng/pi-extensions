@@ -261,6 +261,7 @@ export function resolveWorktreeSelector(
 	sessionCwd: string,
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null,
 	placementProbe: PlacementProbe = defaultPlacementProbe(),
+	explicitDir: string | null = null,
 ): WorktreeSelector {
 	if (typeof value === "string") {
 		const trimmed = value.trim().replace(/;/g, ",");
@@ -281,9 +282,15 @@ export function resolveWorktreeSelector(
 			}
 			// Same ladder as the ephemeral path: a named selector must land where a
 			// lifecycle-created tree would, or the two consumers fragment the
-			// convention this standard exists to fix (issue #34).
-			const placement = resolveWorktreePlacement({ root: seen.canonical, probe: placementProbe });
-			return { ok: true, directory: join(placement.dir, trimmed.replaceAll("/", "+")) };
+			// convention this standard exists to fix (issue #34). A refusal is
+			// reported like every other planning failure, never thrown.
+			const placement = resolveWorktreePlacement({
+				root: seen.canonical,
+				explicitDir: explicitDir,
+				probe: placementProbe,
+			});
+			if (!placement.ok) return { ok: false, error: placement.reason };
+			return { ok: true, directory: join(placement.placement.dir, trimmed.replaceAll("/", "+")) };
 		}
 	}
 	return resolveWorktreePathSelector(value, probe);

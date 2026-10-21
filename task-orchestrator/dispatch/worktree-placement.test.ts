@@ -8,7 +8,7 @@ import {
 	resolveWorktreePlacement,
 	type PlacementProbe,
 } from "./worktree-placement";
-import { readExplicitWorktreeDir } from "./worktree";
+import { defaultWorktreePaths, readExplicitWorktreeDir } from "./worktree";
 
 /** A probe over an in-memory directory set. Writability is per-path, so a test
  * can make a repo root unwritable without touching a real filesystem. */
@@ -50,17 +50,25 @@ function probeWith(input: {
 	return { probe, dirs, files, writes };
 }
 
+/** Unwrap a successful placement, failing loudly on a refusal. Keeps the
+ * assertions readable now that the ladder returns a result instead of throwing. */
+function placed(input: Parameters<typeof resolveWorktreePlacement>[0]) {
+	const r = resolveWorktreePlacement(input);
+	if (!r.ok) throw new Error(`expected a placement, got refusal: ${r.reason}`);
+	return r.placement;
+}
+
 describe("resolveWorktreePlacement — ladder precedence", () => {
 	test("step 1: an explicit override beats an existing dir and the default", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees"], home: "/home/u" });
-		const r = resolveWorktreePlacement({ root: "/repo", explicitDir: "/elsewhere/trees", probe });
+		const r = placed({ root: "/repo", explicitDir: "/elsewhere/trees", probe });
 		expect(r.dir).toBe("/elsewhere/trees");
 		expect(r.step).toBe("explicit");
 	});
 
 	test("step 1: a relative override resolves against the repo root", () => {
 		const { probe } = probeWith({ home: "/home/u" });
-		const r = resolveWorktreePlacement({ root: "/repo", explicitDir: "trees", probe });
+		const r = placed({ root: "/repo", explicitDir: "trees", probe });
 		expect(r.dir).toBe("/repo/trees");
 		expect(r.step).toBe("explicit");
 	});
@@ -68,7 +76,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 	test("step 1: an empty or blank override is ignored, not treated as a path", () => {
 		const { probe } = probeWith({ home: "/home/u" });
 		for (const explicitDir of ["", "   ", null, undefined]) {
-			const r = resolveWorktreePlacement({ root: "/repo", explicitDir, probe });
+			const r = placed({ root: "/repo", explicitDir, probe });
 			expect(r.step).toBe("in-repo-default");
 			expect(r.dir).toBe("/repo/.worktrees");
 		}
@@ -76,56 +84,56 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 
 	test("step 2: an existing .worktrees dir wins over the default", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.worktrees");
 		expect(r.step).toBe("existing");
 	});
 
 	test("step 2: a legacy .pi/worktrees dir is reused, not abandoned", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.pi/worktrees"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.pi/worktrees");
 		expect(r.step).toBe("existing");
 	});
 
 	test("step 2: a foreign convention is reused too", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.claude/worktrees"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.claude/worktrees");
 		expect(r.step).toBe("existing");
 	});
 
 	test("step 2: preference order when several exist — .worktrees wins", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees", "/repo/.pi/worktrees", "/repo/.claude/worktrees"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.worktrees");
 		expect(EXISTING_WORKTREE_DIRS[0]).toBe(IN_REPO_DEFAULT);
 	});
 
 	test("step 3: clean repo gets the in-repo default", () => {
 		const { probe } = probeWith({});
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.worktrees");
 		expect(r.step).toBe("in-repo-default");
 	});
 
 	test("step 3 beats step 4: an existing dir is used even when the root is unwritable", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees"], unwritable: ["/repo"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.worktrees");
 		expect(r.step).toBe("existing");
 	});
 
 	test("step 4: unwritable root with no existing dir falls back under home", () => {
 		const { probe } = probeWith({ unwritable: ["/repo"], home: "/home/u" });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/home/u/.pi/agent/worktrees/repo");
 		expect(r.step).toBe("global-fallback");
 	});
 
 	test("step 4: the fallback records its claim so the first root keeps the plain name", () => {
 		const { probe, writes } = probeWith({ unwritable: ["/repo", "/other/repo"], home: "/home/u" });
-		const first = resolveWorktreePlacement({ root: "/repo", probe });
+		const first = placed({ root: "/repo", probe });
 		expect(first.dir).toBe("/home/u/.pi/agent/worktrees/repo");
 		expect(writes).toEqual([["/home/u/.pi/agent/worktrees/repo/.root", "/repo"]]);
 	});
@@ -135,7 +143,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 		// treats it as a lost claim, and the FIRST repo is wrongly suffixed
 		// (repo3--wt34-fb2 instead of repo3).
 		const { probe, dirs } = probeWith({ unwritable: ["/repo"], home: "/home/u" });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/home/u/.pi/agent/worktrees/repo");
 		expect(dirs.has("/home/u/.pi/agent/worktrees/repo")).toBe(true);
 	});
@@ -146,7 +154,7 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 			home: "/home/u",
 			files: { "/home/u/.pi/agent/worktrees/repo/.root": "/repo" },
 		});
-		const r = resolveWorktreePlacement({ root: "/other/repo", probe });
+		const r = placed({ root: "/other/repo", probe });
 		expect(r.dir).toBe("/home/u/.pi/agent/worktrees/repo--other");
 		expect(r.step).toBe("global-fallback");
 	});
@@ -157,12 +165,12 @@ describe("resolveWorktreePlacement — ladder precedence", () => {
 			home: "/home/u",
 			files: { "/home/u/.pi/agent/worktrees/repo/.root": "/repo" },
 		});
-		expect(resolveWorktreePlacement({ root: "/repo", probe }).dir).toBe("/home/u/.pi/agent/worktrees/repo");
+		expect(placed({ root: "/repo", probe }).dir).toBe("/home/u/.pi/agent/worktrees/repo");
 	});
 
 	test("step 4: no home and an unwritable root is an error, not a guess", () => {
 		const { probe } = probeWith({ unwritable: ["/repo"], home: null });
-		expect(() => resolveWorktreePlacement({ root: "/repo", probe })).toThrow(/no home directory/);
+		expect(resolveWorktreePlacement({ root: "/repo", probe })).toMatchObject({ ok: false });
 	});
 });
 
@@ -170,7 +178,7 @@ describe("resolveWorktreePlacement — volatile storage is never durable", () =>
 	test("an explicit override into /tmp is refused", () => {
 		const { probe } = probeWith({});
 		for (const dir of ["/tmp/trees", "/var/tmp/t", "/dev/shm/t", "/tmp"]) {
-			expect(() => resolveWorktreePlacement({ root: "/repo", explicitDir: dir, probe })).toThrow(/volatile/);
+			expect(() => placed({ root: "/repo", explicitDir: dir, probe })).toThrow(/volatile/);
 		}
 	});
 
@@ -189,7 +197,7 @@ describe("resolveWorktreePlacement — volatile storage is never durable", () =>
 			probeWith({ unwritable: ["/repo"], home: "/home/u" }),
 		];
 		for (const { probe } of cases) {
-			expect(isVolatilePath(resolveWorktreePlacement({ root: "/repo", probe }).dir)).toBe(false);
+			expect(isVolatilePath(placed({ root: "/repo", probe }).dir)).toBe(false);
 		}
 	});
 });
@@ -199,10 +207,10 @@ describe("resolveWorktreePlacement — repo on volatile storage", () => {
 		// Regression: the volatile check used to guard only the explicit override, so a
 		// repo living in /tmp got a durable-looking tree via steps 2-3.
 		for (const root of ["/tmp/repo", "/var/tmp/repo", "/dev/shm/repo"]) {
-			expect(() => resolveWorktreePlacement({ root, probe: probeWith({}).probe })).toThrow(/volatile/);
-			expect(() =>
+			expect(resolveWorktreePlacement({ root, probe: probeWith({}).probe })).toMatchObject({ ok: false });
+			expect(
 				resolveWorktreePlacement({ root, probe: probeWith({ dirs: [`${root}/.worktrees`] }).probe }),
-			).toThrow(/volatile/);
+			).toMatchObject({ ok: false });
 		}
 	});
 });
@@ -210,21 +218,39 @@ describe("resolveWorktreePlacement — repo on volatile storage", () => {
 describe("resolveWorktreePlacement — any-name discovery", () => {
 	test("a worktrees container this file has never heard of is reused", () => {
 		const { probe } = probeWith({ dirs: ["/repo/trees/worktrees", "/repo/custom-worktrees"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/custom-worktrees");
 		expect(r.step).toBe("existing");
 	});
 
 	test("a plain unrelated dir is NOT adopted", () => {
 		const { probe } = probeWith({ dirs: ["/repo/src", "/repo/docs"] });
-		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		const r = placed({ root: "/repo", probe });
 		expect(r.dir).toBe("/repo/.worktrees");
 		expect(r.step).toBe("in-repo-default");
 	});
 
 	test("known names still win over a discovered one", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees", "/repo/other-worktrees"] });
-		expect(resolveWorktreePlacement({ root: "/repo", probe }).dir).toBe("/repo/.worktrees");
+		expect(placed({ root: "/repo", probe }).dir).toBe("/repo/.worktrees");
+	});
+});
+
+describe("defaultWorktreePaths — a refusal is surfaced, not swallowed", () => {
+	test("a volatile repo returns ok:false instead of silently picking .worktrees", () => {
+		// Regression: an earlier version caught the refusal and degraded to the
+		// in-repo default, which put a durable tree in /tmp through the claim path.
+		const r = defaultWorktreePaths({ join }, "/tmp/repo");
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.reason).toMatch(/volatile/);
+	});
+
+	test("a normal repo returns paths built from the decided dir", () => {
+		const r = defaultWorktreePaths({ join: (a, b) => `${a}/${b}` }, "/srv/app");
+		expect(r.ok).toBe(true);
+		if (r.ok) {
+			expect(r.paths.worktreePathFor("/srv/app", "user/feat")).toContain("user+feat");
+		}
 	});
 });
 
@@ -246,13 +272,13 @@ describe("isWorktreesLikeDir — the discovery predicate", () => {
 describe("resolveWorktreePlacement — repo basename keying", () => {
 	test("a basename with awkward characters is sanitized into a real segment", () => {
 		const { probe } = probeWith({ unwritable: ["/weird/my repo (1)"], home: "/home/u" });
-		const r = resolveWorktreePlacement({ root: "/weird/my repo (1)", probe });
+		const r = placed({ root: "/weird/my repo (1)", probe });
 		expect(r.dir).toBe("/home/u/.pi/agent/worktrees/my-repo--1");
 	});
 
 	test("a repo whose basename sanitizes to nothing still gets a usable dir", () => {
 		const { probe } = probeWith({ unwritable: ["/x/..."], home: "/home/u" });
-		const r = resolveWorktreePlacement({ root: "/x/...", probe });
+		const r = placed({ root: "/x/...", probe });
 		expect(r.dir.startsWith("/home/u/.pi/agent/worktrees/")).toBe(true);
 		expect(r.dir).not.toBe("/home/u/.pi/agent/worktrees/");
 	});
@@ -289,7 +315,7 @@ describe("readExplicitWorktreeDir — ladder step 1 is actually reachable", () =
 		const { git } = gitReturning({ code: 0, stdout: "/custom/trees\n", stderr: "" });
 		const explicitDir = await readExplicitWorktreeDir(git, "/repo");
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees"] });
-		const r = resolveWorktreePlacement({ root: "/repo", explicitDir, probe });
+		const r = placed({ root: "/repo", explicitDir, probe });
 		expect(r.step).toBe("explicit");
 		expect(r.dir).toBe("/custom/trees");
 	});
