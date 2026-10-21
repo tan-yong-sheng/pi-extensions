@@ -67,10 +67,14 @@ the flag you passed.
   `Tool "…" conflicts with …`. A scratch dir holding copies of the operator's
   `settings.json` and `models.json` lists the same models and loads no operator
   extensions, so the journey runs in isolation while keeping model resolution.
-- **Do not copy `auth.json`.** It is not needed for this (credentials are read from
-  the process environment and the pinned `--model`), and the operator's own
-  `protected-paths` guard denies reading it — a recipe that says to copy it fails
-  with `"…/auth.json" is denied by protected-paths`.
+- **Do not copy `auth.json`.** The operator's own `protected-paths` guard denies
+  reading it, so a recipe that copies it fails with `"…/auth.json" is denied by
+  protected-paths`. Measured here: an isolated dir holding only `settings.json`
+  and `models.json` ran the refusal journey to `PASS` with `pi exit: 0` and no
+  `No API key found`. Whether that holds for every provider is unverified — if a
+  journey does exit 1 with that message, supply credentials the way your install
+  normally does (an environment key, or a provider needing none) rather than
+  copying the file.
 - Ready means: the process exits 0, `events.jsonl` holds `tool_execution_start`
   events, and at least one `tool_execution_end` paired with them. A run that
   produced zero tool calls cannot demonstrate anything about a guard, and
