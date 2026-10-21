@@ -1065,8 +1065,17 @@ export class TaskInspector implements Component {
 			// own rather than being stacked into a sliver. Esc collapses back to
 			// the list (the same key that closes an expanded task), so the narrow
 			// path needs no new binding.
-			listRows = [];
-			detailRowList = detailWindowRows(contentRowCount);
+			const page = detailWindowRows(contentRowCount);
+			if (page.length > 0) {
+				listRows = [];
+				detailRowList = page;
+			} else {
+				// No room even for a heading plus one line. Showing the list's
+				// selected row beats showing nothing at all: the overlay would
+				// otherwise render an empty box on a very short terminal.
+				listRows = buildList(contentRowCount);
+				detailRowList = [];
+			}
 		} else {
 			// Stacked (wide enough to split, but Details is closed): the list takes
 			// its demand-driven share.

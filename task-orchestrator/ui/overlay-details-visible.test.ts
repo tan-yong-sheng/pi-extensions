@@ -1,0 +1,94 @@
+import { describe, expect, test } from "bun:test";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { TaskInspector } from "./background-task-inspector.ts";
+import { FakeTaskBackend } from "../backend/task-backend.ts";
+import { buildDetailsRows } from "./overlay-details.ts";
+
+/**
+ * Regressions from the operator's screenshots v6/v7.
+ *
+ * v7 showed `Details · #778` at the bottom of a short overlay with its fields
+ * cut off. Reproduced at 9ce757c: at 20 rows the stacked layout gave Details
+ * three rows — a heading and nothing else. Two separate causes were fixed
+ * since: Details pages at narrow widths, and no pane renders a heading it
+ * cannot follow with a line.
+ *
+ * These assert the property the screenshots violated: with Details open, the
+ * pane must show at least one FIELD (not just its heading), at every terminal
+ * size where the overlay can be drawn at all.
+ */
+
+const theme = { fg: (_c: string, v: string) => v, bold: (v: string) => v } as unknown as Theme;
+const metrics = {
+	visibleWidth: (v: string) => v.length,
+	truncate: (v: string, w: number, e: string) => (w <= 0 ? "" : v.length <= w ? v : v.slice(0, Math.max(0, w - e.length)) + e),
+	wrap: (v: string, w: number) => {
+		if (w <= 0) return [];
+		const out: string[] = [];
+		for (const line of v.split("\n")) {
+			if (line.length <= w) { out.push(line); continue; }
+			for (let i = 0; i < line.length; i += w) out.push(line.slice(i, i + w));
+		}
+		return out;
+	},
+};
+
+const NOW = "2026-10-22T00:00:00.000Z";
+const task = (id: number) => ({
+	id, group: "g", status: { Done: { result: "Success", start: NOW, end: NOW } },
+	label: "pi-session:s;subagent:scout;completion:follow-up",
+	command: "subagent scout", original_command: "pi x", path: "/tmp", created_at: NOW,
+});
+
+async function frame(cols: number, rows: number) {
+	const tasks = [task(778), task(777)];
+	const i: any = new TaskInspector(theme, () => {}, new FakeTaskBackend(tasks as never, {}), () => {}, undefined, () => rows);
+	clearInterval(i.timer);
+	await i.refresh();
+	i.loading = false;
+	i.tasks = tasks;
+	i.selected = 0;
+	i.expanded = true;
+	i.output = "line";
+	return (i.render(cols) as string[]).map((l) => l.replace(/\u001b\[[0-9;]*m/g, ""));
+}
+
+describe("screenshot v7: Details fields are never cut off", () => {
+	test("a heading is always followed by at least one field", async () => {
+		for (const rows of [7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 30, 40]) {
+			for (const cols of [80, 100, 120, 140]) {
+				const out = await frame(cols, rows);
+				const at = out.findIndex((l) => l.includes("Details · #"));
+				if (at < 0) continue; // no heading, so nothing can be cut off
+				// At least one rendered row after the heading, before the border.
+				const after = out.slice(at + 1, out.length - 1).filter((l) => l.trim() !== "│" && l.trim() !== "│" && l.replace(/[│\s]/g, "") !== "");
+				expect({ cols, rows, hasField: after.length > 0 }).toEqual({ cols, rows, hasField: true });
+			}
+		}
+	});
+
+	test("the overlay is never an empty box: something is always shown", async () => {
+		for (const rows of [5, 6, 7, 8, 9, 10]) {
+			const out = await frame(80, rows);
+			const content = out.slice(1, out.length - 1).filter((l) => l.replace(/[│\s]/g, "") !== "");
+			// At least the title, and never a frame with no content row at all.
+			expect({ rows, shown: content.length >= 1 }).toEqual({ rows, shown: true });
+		}
+	});
+});
+
+describe("status row fits the pane", () => {
+	test("a multi-day runtime wraps instead of overflowing", () => {
+		const start = new Date(Date.now() - 3 * 86_400_000).toISOString();
+		const long = { ...task(1), status: { Running: { start } } } as never;
+
+		for (const width of [30, 40, 52, 64]) {
+			const rows = buildDetailsRows({
+				task: long, siblings: [], theme, metrics, width,
+				output: "", pendingReason: null, loading: false, activityMtime: undefined,
+			});
+			const worst = Math.max(...rows.map((r) => metrics.visibleWidth(r)));
+			expect({ width, fits: worst <= width }).toEqual({ width, fits: true });
+		}
+	});
+});

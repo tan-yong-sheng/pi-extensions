@@ -85,7 +85,10 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
 		? formatDuration(timing.startedAt, timing.finishedAt)
 		: undefined;
-	rows.push(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`);
+	// Routed through the field fitter like every other value: a long runtime
+	// (`· 3d 4h`) or a narrow pane would otherwise emit a Status row wider than
+	// the pane, which the frame then clips mid-word.
+	addField("Status      ", `${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`);
 
 	// A delayed stash's trigger time is a state fact, not output: it sits
 	// beside Status instead of hiding inside the (log-less) output block.
