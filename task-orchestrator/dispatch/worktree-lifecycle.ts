@@ -115,7 +115,9 @@ export function removeRegistryRecord(path: string, registry?: WorktreeRegistrySt
 		const store = registry ?? fileWorktreeRegistry(bgTasksTmpDir());
 		store.save(store.load().filter((r) => r.path !== path));
 	} catch {
-		// Best-effort; GC treats the leftover as unowned-but-kept.
+		// Best-effort: a leftover row is harmless (the tree is already gone), so a
+		// failing registry must not turn a completed removal into a warning. There is
+		// no GC to hand it to — gcDecide/gcSweep were removed as unwired.
 	}
 }
 

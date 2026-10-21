@@ -109,9 +109,10 @@ function sanitizeSegment(value: string, fallback: string): string {
 export type PlacementInput = {
 	/** Canonical repo root (see findCanonicalGitRoot). */
 	root: string;
-	/** Step 1 value, already resolved by the caller: `git config worktree.dir`
-	 * or a project AGENTS.md entry. The caller reads config because that needs
-	 * a git runner; keeping it an input keeps this function pure. */
+	/** Step 1 value, already resolved by the caller: `git config worktree.dir`.
+	 * The caller reads config because that needs a git runner; keeping it an input
+	 * keeps this function pure. A project AGENTS.md is NOT read here — an agent may
+	 * honour its own wording, but this ladder only understands git config. */
 	explicitDir?: string | null;
 	probe: PlacementProbe;
 	/** Decide where a tree WOULD go without claiming anything. The plan path runs
@@ -125,7 +126,7 @@ export type PlacementInput = {
 /** Resolve where a new worktree belongs.
  *
  * Ladder:
- *   1. explicit override (config / AGENTS.md), used verbatim
+ *   1. explicit override (`git config worktree.dir`), used verbatim
  *   2. any worktrees dir already present in the repo, whichever name it uses
  *   3. `.worktrees/` in the repo, the in-repo default
  *   4. `~/.pi/agent/worktrees/<repo>/`, only when step 3 is not writable
@@ -169,7 +170,7 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 		}
 		return {
 			ok: true,
-			placement: { dir, step: "explicit", reason: "explicit override (worktree.dir or project AGENTS.md)" },
+			placement: { dir, step: "explicit", reason: "explicit override (git config worktree.dir)" },
 		};
 	}
 

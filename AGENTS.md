@@ -15,8 +15,11 @@ Personal Pi extensions in `~/.pi/agent/extensions/`. Start with `README.md` for 
 Where a new worktree goes is decided by one fixed-precedence ladder, not by
 discovery (`git worktree list` feeds inventory and cleanup, never placement):
 
-1. **Explicit override** — `git config worktree.dir`, or a project AGENTS.md
-   entry, or the user's own words. Beats every inferred rule.
+1. **Explicit override** — `git config worktree.dir`, a project AGENTS.md
+   entry, or the user's own words. Beats every inferred rule. Only the git
+   config is read by the ladder; an AGENTS.md entry or an instruction takes
+   effect by being turned into `git config worktree.dir`, not by the code
+   parsing prose.
 2. **An existing worktrees dir in the repo** — any name: `.worktrees`,
    `.pi/worktrees`, `.claude/worktrees`. An existing dir *is* the convention;
    reuse it rather than forcing a new one.
