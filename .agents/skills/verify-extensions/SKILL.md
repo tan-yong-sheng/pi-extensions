@@ -74,7 +74,7 @@ the flag you passed.
   (`not configured yet … /login cliproxyapi`), and the scratch dir has none — Pi
   creates an empty `auth.json` there on first run. No `CLIPROXYAPI_API_KEY` is
   exported here either; with one set, that provider would register and the counts
-  below would shift. The credential a copied `models.json` carries in its provider
+  above would shift. The credential a copied `models.json` carries in its provider
   block still works; deleting that `apiKey` from the copy fails the run with `No
   API key found for magpie`. So what decides registration is whether a credential
   exists, not whether the provider came from a package: a package needing no key
