@@ -5,6 +5,7 @@ import {
 	removeRegistryRecord,
 } from "./worktree-lifecycle.ts";
 import { memoryWorktreeRegistry } from "./worktree.ts";
+import { OWNERSHIP_MARKER } from "./worktree-placement.ts";
 
 describe("repoRootFor — the global fallback layout", () => {
 	test("resolves via the ownership marker, not by shape", () => {
@@ -13,13 +14,13 @@ describe("repoRootFor — the global fallback layout", () => {
 		// structural walk return <home>/.pi/agent — so rescue ran git in the wrong cwd.
 		const tree = "/home/u/.pi/agent/worktrees/myrepo/feat";
 		const markerAt = "/home/u/.pi/agent/worktrees/myrepo";
-		const fs = { readFile: (p: string) => (p.endsWith(".root+owner") && p.startsWith(markerAt) ? "/srv/real/repo" : null) };
+		const fs = { readFile: (p: string) => (p.endsWith(OWNERSHIP_MARKER) && p.startsWith(markerAt) ? "/srv/real/repo" : null) };
 		expect(repoRootFor(tree, fs)).toBe("/srv/real/repo");
 	});
 
 	test("a suffixed fallback dir resolves too", () => {
 		const tree = "/home/u/.pi/agent/worktrees/myrepo--team-abc/feat";
-		const fs = { readFile: (p: string) => (p.startsWith("/home/u/.pi/agent/worktrees/myrepo--team-abc/") && p.endsWith(".root+owner") ? "/srv/other/repo" : null) };
+		const fs = { readFile: (p: string) => (p.startsWith("/home/u/.pi/agent/worktrees/myrepo--team-abc/") && p.endsWith(OWNERSHIP_MARKER) ? "/srv/other/repo" : null) };
 		expect(repoRootFor(tree, fs)).toBe("/srv/other/repo");
 	});
 

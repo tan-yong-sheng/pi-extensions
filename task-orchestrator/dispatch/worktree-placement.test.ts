@@ -9,7 +9,7 @@ import {
 	resolveWorktreePlacement,
 	type PlacementProbe,
 } from "./worktree-placement";
-import { defaultWorktreePaths, readExplicitWorktreeDir } from "./worktree";
+import { defaultWorktreePaths, flattenWorktreeSlug, readExplicitWorktreeDir, validateWorktreeSlug } from "./worktree";
 
 /** A probe over an in-memory directory set. Writability is per-path, so a test
  * can make a repo root unwritable without touching a real filesystem. */
@@ -225,6 +225,17 @@ describe("resolveWorktreePlacement — ~ in an explicit override", () => {
 	});
 });
 
+describe("resolveWorktreePlacement — ~ with no known home", () => {
+	test("refuses rather than creating a literal ~ directory in the repo", () => {
+		// Regression (gate round 6): the previous fallback returned the raw value, which
+		// produced `<root>/~` — the exact bug `expandHome` exists to prevent.
+		const { probe } = probeWith({ home: null });
+		const r = resolveWorktreePlacement({ root: "/repo", explicitDir: "~/trees", probe });
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.reason).toMatch(/no home directory is known/);
+	});
+});
+
 describe("resolveWorktreePlacement — volatile storage is never durable", () => {
 	test("an explicit override into /tmp is refused", () => {
 		const { probe } = probeWith({});
@@ -311,6 +322,20 @@ describe("defaultWorktreePaths — a refusal is surfaced, not swallowed", () => 
 	});
 });
 
+describe("OWNERSHIP_MARKER — unreachable as a worktree dir name", () => {
+	test("the marker name is not a legal slug, and no flatten can produce it", () => {
+		// Regression (gate round 6): `.root` was legal, and `.root+owner` was reachable
+		// as the flatten of slug `.root/owner` — so a tree could collide with the
+		// marker file. The marker must contain a character the slug charset rejects
+		// AND the flattener cannot emit.
+		expect(validateWorktreeSlug(OWNERSHIP_MARKER)).toBeDefined();
+		expect(OWNERSHIP_MARKER).toContain(":");
+		// The flattener only maps "/" -> "+", so it can never emit ":".
+		expect(flattenWorktreeSlug(".owner/root")).not.toBe(OWNERSHIP_MARKER);
+		expect(flattenWorktreeSlug(`.owner/${OWNERSHIP_MARKER}`)).not.toBe(OWNERSHIP_MARKER);
+	});
+});
+
 describe("isWorktreesLikeDir — the discovery predicate", () => {
 	test("accepts real container names, including two-segment ones", () => {
 		for (const name of [".worktrees", ".pi/worktrees", "worktrees", "custom-worktrees", "my_worktrees", "Worktrees"]) {
@@ -329,7 +354,7 @@ describe("isWorktreesLikeDir — the discovery predicate", () => {
 describe("disambiguate — ownership is claimed, not inferred from the name", () => {
 	test("a third same-basename repo gets its own dir, not the second's", () => {
 		// The suffix includes a digest, but separation must not DEPEND on the digest:
-		// each candidate is verified by its .root marker, so any number of repos land
+		// each candidate is verified by its ownership marker, so any number of repos land
 		// in distinct dirs.
 		const files = { [`/home/u/.pi/agent/worktrees/repo/${OWNERSHIP_MARKER}`]: "/a/team/repo" };
 		const { probe } = probeWith({

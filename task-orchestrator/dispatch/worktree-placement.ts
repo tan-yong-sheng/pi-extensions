@@ -67,10 +67,14 @@ export function isWorktreesLikeDir(name: string): boolean {
  * dir; a bare `~` means home itself. Without this, `~/trees` became a literal
  * `~/trees` directory inside the repo. A `~` with no known home is left alone so
  * the volatile and absolute checks still see something sane. */
-function expandHome(value: string | undefined, probe: PlacementProbe): string | undefined {
+function expandHome(value: string | undefined, probe: PlacementProbe): string | null | undefined {
 	if (value === undefined) return undefined;
 	if (value !== "~" && !value.startsWith("~/")) return value;
-	if (probe.home === null) return value;
+	// With no known home there is nothing correct to expand to. Returning the raw
+	// value would create a literal `~` directory inside the repo — the exact bug this
+	// function exists to prevent — so null marks it unexpandable and the caller
+	// refuses.
+	if (probe.home === null) return null;
 	return value === "~" ? probe.home : probe.join(probe.home, value.slice(2));
 }
 
@@ -124,6 +128,12 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 
 	// Step 1: an explicit preference beats every inferred rule.
 	const explicit = expandHome(input.explicitDir?.trim(), probe);
+	if (explicit === null) {
+		return {
+			ok: false,
+			reason: `worktree.dir is ${JSON.stringify(input.explicitDir)} but no home directory is known, so ~ cannot be expanded`,
+		};
+	}
 	if (explicit) {
 		const dir = explicit.startsWith("/") ? explicit : probe.join(root, explicit);
 		if (isVolatilePath(dir)) {
@@ -246,11 +256,13 @@ function disambiguate(base: string, root: string, probe: PlacementProbe): string
  * spin forever. Exhausting it is a refusal, never a shared directory. */
 const MAX_FALLBACK_ATTEMPTS = 64;
 
-/** Ownership marker filename. Deliberately outside the worktree slug charset
- * (`^[a-zA-Z0-9._-]+$`), which accepts `.root`, so a tree named `.root` could
- * otherwise collide with the marker and make its own claim fail. The `+` keeps it
- * un-sluggable. */
-export const OWNERSHIP_MARKER = ".root+owner";
+/** Ownership marker filename. It must be a name NO worktree directory can take.
+ * The dir name comes from a flattened slug: the slug charset is
+ * `[a-zA-Z0-9._-]` (plus `/`, flattened to `+`), so the reachable dir names are
+ * `[a-zA-Z0-9._-+]`. A `:` appears in neither set, which is what makes this
+ * genuinely unreachable — `.root` was legal, and `.root+owner` was reachable as
+ * the flatten of slug `.root/owner`. */
+export const OWNERSHIP_MARKER = ".owner:root";
 
 /** A refusal the ladder cannot express as a candidate, raised only when the names
  * a caller could use are exhausted. Callers convert it to a normal refusal. */
