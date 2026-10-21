@@ -114,6 +114,68 @@ describe("every running task is reachable", () => {
 	});
 });
 
+describe("the two-pane split only exists while Details is open", () => {
+	test("a collapsed list uses the full width on a wide terminal", async () => {
+		// The split used to be a function of width alone, so a wide terminal drew
+		// the divider with nothing expanded: the right half was empty space and
+		// the list lost ~60% of its columns for no reason.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		const rows = inspector.render(140);
+		const framed = rows.filter((line: string) => !/[╭╰]/.test(line));
+
+		// One column: only the two outer borders, no inner separator.
+		for (const line of framed) expect((line.match(/│/g) ?? []).length).toBe(2);
+	});
+
+	test("a collapsed row is laid out against the whole inner width", async () => {
+		// A collapsed row must be fitted against the full inner width, not the
+		// narrow pane column: the divider being gone is not proof the command
+		// column got its width back. Measured by where the command text ends.
+		const longCommand = "sh /tmp/a-really-long-verification-command-name.sh --flag value";
+		const task = { ...mkTask(900, false, { running: true }), command: longCommand, original_command: longCommand };
+		const collapsed = await inspectorWith([task], () => 40);
+		const expanded = await inspectorWith([task], () => 40);
+		expanded.expanded = true;
+		expanded.output = "line";
+		const plain = (rows: string[]): number => {
+			const row = rows.find((line: string) => line.includes("#900"))!;
+			return row.replace(/\u001b\[[0-9;]*m/g, "").indexOf("--flag");
+		};
+
+		// The collapsed row shows more of the command, so `--flag` sits further
+		// right (or is visible only there).
+		expect(plain(collapsed.render(140))).toBeGreaterThan(plain(expanded.render(140)));
+	});
+
+	test("pressing Enter is what brings the divider in", async () => {
+		// Driven through handleInput (not by setting `expanded`) so the binding
+		// itself is covered: Enter is the documented way in.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		const before = inspector.render(140).filter((line: string) => !/[╭╰]/.test(line));
+		expect(before.every((line: string) => (line.match(/│/g) ?? []).length === 2)).toBe(true);
+
+		inspector.handleInput("\r");
+		// toggleDetails awaits the log fetch; settle it before rendering.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const after = inspector.render(140).filter((line: string) => !/[╭╰]/.test(line));
+
+		expect(after.some((line: string) => (line.match(/│/g) ?? []).length === 3)).toBe(true);
+		// And Esc brings the single column back.
+		inspector.handleInput("\u001b");
+		const collapsed = inspector.render(140).filter((line: string) => !/[╭╰]/.test(line));
+		expect(collapsed.every((line: string) => (line.match(/│/g) ?? []).length === 2)).toBe(true);
+	});
+
+	test("a narrow terminal stays single-column either way", async () => {
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		inspector.output = "line";
+		const framed = inspector.render(100).filter((line: string) => !/[╭╰]/.test(line));
+
+		for (const line of framed) expect((line.match(/│/g) ?? []).length).toBe(2);
+	});
+});
+
 describe("wide terminals go two-pane", () => {
 	test("list and Details share one screen at 140 columns", async () => {
 		const inspector = await inspectorWith(sixteenRunning(), () => 40);
@@ -233,6 +295,30 @@ describe("very short terminals", () => {
 		expect(rows.length).toBe(3);
 		expect(rows[0]).toContain("╭");
 		expect(rows[2]).toContain("╰");
+	});
+
+	test("a tiny budget shows a task, not just the summary fence", async () => {
+		// Two content rows spent on "Background / blank" would carry no task at
+		// all. Swept across every short height because the fence and the group
+		// chrome interact: 12-14 rows used to render an empty box while 6-11
+		// rendered a task.
+		const tasks = [mkTask(900, true, { running: true }), mkTask(899, true)];
+		for (let termRows = 6; termRows <= 16; termRows++) {
+			const inspector = await inspectorWith(tasks, () => termRows);
+			const out = inspector.render(120).join("\n");
+
+			expect({ termRows, hasTask: out.includes("#900") || out.includes("#899") }).toEqual({ termRows, hasTask: true });
+		}
+	});
+
+	test("a terminal too short for any content still closes the box", async () => {
+		// 5 rows leaves only the three frame rows; nothing can be shown, and the
+		// frame must still be intact rather than clipped.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 5);
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(5));
+		expect(rows[rows.length - 1]).toContain("╰");
 	});
 });
 

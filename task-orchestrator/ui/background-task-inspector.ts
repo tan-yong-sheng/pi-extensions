@@ -332,8 +332,8 @@ export class TaskInspector implements Component {
 	}
 
 	// Host-invoked: pi-tui `Component.handleInput?`, called when the overlay has
-	// focus. No in-repo caller by design — deleting this kills keyboard input.
-	// fallow-ignore-next-line unused-class-member
+	// focus — no production caller by design, since deleting this kills keyboard
+	// input. The overlay-fit tests drive it through Enter/Esc.
 	handleInput(data: string): void {
 		// Inline clear confirm takes precedence over all other keys.
 		if (this.confirmClear !== null) {
@@ -1006,7 +1006,13 @@ export class TaskInspector implements Component {
 		// burst cannot squeeze Details out. Narrow terminals stack them and
 		// divide the rows instead.
 		const budget = overlayRowBudget(this.terminalRows());
-		const pane = twoPaneSplit(contentWidth);
+		const ordered = this.orderedTasks();
+		const selectedTask = ordered[this.selected];
+		const hasDetails = this.expanded && !!selectedTask;
+		// The pane split is a function of BOTH width and whether Details is open.
+		// Keying it on width alone drew the divider on a collapsed list, leaving
+		// an empty right half and stealing most of the list's columns.
+		const pane = hasDetails ? twoPaneSplit(contentWidth) : null;
 		const listWidth = pane ? pane.list : contentWidth;
 		const detailWidth = pane ? pane.details : contentWidth;
 		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
@@ -1014,14 +1020,10 @@ export class TaskInspector implements Component {
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		// Two-pane keeps both surfaces live at once, so the header describes
-		// both instead of switching with the collapsed/expanded flag.
+		// both; every other shape describes whichever single surface is up.
 		const headerHint = pane
 			? `w/s ${this.expanded ? "scroll" : "move"} · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Esc close${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch" : ""}`
 			: this.expanded ? detailsHint : listHint;
-
-		const ordered = this.orderedTasks();
-		const selectedTask = ordered[this.selected];
-		const hasDetails = this.expanded && !!selectedTask;
 
 		// ── Tail: error banner, inline confirm, busy line ────────────────
 		const tail: string[] = [];
@@ -1146,7 +1148,15 @@ export class TaskInspector implements Component {
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
 				return out;
 			}
-			if (activeCount > 0) {
+			// A budget too small for the summary fence AND a task row must not
+			// spend itself on the fence: two rows of "Background / blank" carry no
+			// task at all. The fence only shows when what is left can still render
+			// a group title plus a task, and the allocator agrees (see the fallback
+			// below), so short terminals never render an empty box.
+			const chromeNeeded = groups.length * 2 + 1;
+			const showSummary = activeCount > 0 && rows - 2 >= chromeNeeded;
+			const summaryCost = showSummary ? 2 : 0;
+			if (showSummary) {
 				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`);
 				out.push("");
 			}
@@ -1158,8 +1168,9 @@ export class TaskInspector implements Component {
 					total: g.tasks.length,
 					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length,
 				})),
-				Math.max(0, rows - summaryRows),
+				Math.max(0, rows - summaryCost),
 			);
+			let renderedTasks = 0;
 			groups.forEach((group, index) => {
 				const share = shares[index] ?? 0;
 				if (share <= 0) return;
@@ -1171,7 +1182,10 @@ export class TaskInspector implements Component {
 				const rel = selectedTask ? this.selected - base : -1;
 				const inGroup = rel >= 0 && rel < group.tasks.length;
 				const window = listWindow(group.tasks.length, windowRows, inGroup ? rel : 0);
-				for (const task of group.tasks.slice(window.start, window.start + window.count)) out.push(renderRow(task));
+				for (const task of group.tasks.slice(window.start, window.start + window.count)) {
+					out.push(renderRow(task));
+					renderedTasks++;
+				}
 				if (truncated) {
 					const pos = `${window.start + 1}-${window.start + window.count} of ${group.tasks.length}`;
 					const more = window.above > 0 && window.below > 0 ? ` · ${window.above} above · ${window.below} below`
@@ -1183,7 +1197,25 @@ export class TaskInspector implements Component {
 			});
 			// A dropped trailing group leaves a blank nobody needs.
 			while (out.length > 0 && out[out.length - 1] === "") out.pop();
-			return out;
+			// Tiny-budget floor: on a very short terminal the group chrome (title,
+			// blank) can consume every row the allocator sees, leaving no task at
+			// all. Showing the selected row with no chrome is strictly more useful
+			// than an empty box, and it is never silent: the header still reports
+			// the total session count.
+			if (renderedTasks === 0 && rows >= 1) {
+				const focus = selectedTask ?? groups[0]!.tasks[0];
+				if (focus) {
+					// Drop whatever chrome was emitted (fence and/or a group title): the
+					// task outranks all of it, and keeping a title would let the final
+					// `slice(0, rows)` drop the task instead of the heading.
+					out.length = 0;
+					out.push(renderRow(focus));
+				}
+			}
+			// Hard guarantee: the summary block alone can exceed a tiny budget
+			// (it is emitted before any group allocation runs), and the frame must
+			// never be taller than the host will composite.
+			return out.slice(0, rows);
 		};
 
 		// ── Details ─────────────────────────────────────────────────────
