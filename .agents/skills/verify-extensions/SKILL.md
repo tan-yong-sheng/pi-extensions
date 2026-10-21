@@ -55,9 +55,11 @@ the flag you passed.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
   is still allocated, so session-scoped state (pueue groups, notification stores)
   is fresh too.
-- `--model` is optional but earns its place: without it the child inherits the
-  operator default, which may point at a provider that needs a key it does not
-  have. Pass one explicitly when a run exits 1 with `No API key found`.
+- `--model` is optional but earns its place: without it the child resolves the
+  model from its own agent dir — the operator default when `--agent-dir` is not
+  used, and whatever that dir's `settings.json` names when it is — which may point
+  at a provider that needs a key it does not have. Pass one explicitly when a run
+  exits 1 with `No API key found`.
 - `--agent-dir <dir>` runs the child against an isolated Pi agent dir (its own
   `settings.json`, packages, and `auth.json`). Use it when the extension under
   test is *also* installed in the operator's agent dir: loading it again with `-e`

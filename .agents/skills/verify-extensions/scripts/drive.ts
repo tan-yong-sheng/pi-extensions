@@ -176,7 +176,7 @@ function argvFor(opts: Options): string[] {
 	// another guard would also refuse.
 	const argv = ["--no-session"];
 	for (const ext of opts.exts) argv.push("-e", ext);
-	// An explicit model avoids inheriting an operator default that may not resolve.
+	// An explicit model avoids depending on whatever the child's agent dir resolves.
 	if (opts.model !== null) argv.push("--model", opts.model);
 	argv.push("--mode", "json", "-p", opts.prompt);
 	return argv;
