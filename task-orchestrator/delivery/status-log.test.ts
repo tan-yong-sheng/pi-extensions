@@ -428,6 +428,27 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(clause).not.toMatch(/[0-9]/);
 	});
 
+	test("an explicit-id wait never gets -g, even with nothing else to drop", () => {
+		// Regression (review): rewriting `buildWaitArgs` to take `groupScoped` moved the
+		// "never pair -g with explicit ids" policy into `planWait`, and no test pinned it
+		// — every other explicitIds:true case also dropped -g for a stashed/paused
+		// reason, so deleting `!input.explicitIds` would have broken nothing. `-g`
+		// discards explicit ids and waits for the whole group
+		// (pueue v4.0.4 `selection_from_params`), so this is the case that matters.
+		const plan = planWait({
+			targets: [10],
+			explicitIds: true,
+			states: new Map([[10, "running"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set<string>(),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "10"]);
+		expect(plan.args).not.toContain("-g");
+	});
+
 	test("groupScoped drops -g when the GROUP holds a paused task", () => {
 		// `-g` selects every task in the group, so a paused task outside the caller's
 		// scope would be re-admitted by the flag and hold the wait.

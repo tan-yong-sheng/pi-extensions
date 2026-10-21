@@ -206,7 +206,8 @@ export function pausedReason(): string {
 }
 
 /** Why a stashed target was not waited on. Kept separate from `pausedReason` for
- * the reason above; #29 established this wording and its `delay:` distinction. */
+ * the reason above. The `delay:`-vs-plain distinction is new here — #29's line said
+ * only "settle only once enqueued", which is true of a plain stash only. */
 export function stashedReason(): string {
 	return "Stashed tasks settle only once enqueued — a `delay:` stash when its delay elapses, a plain one when it is enqueued — so a wait would have ended at whichever came first: the task finishing, or the timeout.";
 }

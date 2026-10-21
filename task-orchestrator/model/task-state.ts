@@ -411,14 +411,6 @@ export function groupTasks(state: PueueState, groupName?: string): PueueTask[] {
 	return Object.values(state.tasks || {}).filter((task) => task && task.group === group).sort((left, right) => left.id - right.id);
 }
 
-/** Every group holding at least one `Stashed` task, across the whole
- * snapshot. `pueue wait -g <group>` selects every task in the group, so a
- * caller deciding whether the flag is safe needs the group's stashed
- * population — the stashed tasks inside one scope are not enough, because
- * the scope filter can hide one that the flag re-admits.
- *
- * Only tasks carrying a group are counted: an ungrouped task lives in the
- * default group, which no flag naming a managed group can select. */
 /** Groups holding any task in `state`. Used to decide whether `-g` may be emitted:
  * `-g` selects every task in the group, so it re-admits any task the wait has to
  * exclude — a stashed one (#29) or a paused one (#41) — regardless of the caller's
@@ -432,6 +424,14 @@ function groupsHolding(state: PueueState, wanted: string): Set<string> {
 	return groups;
 }
 
+/** Every group holding at least one `Stashed` task, across the whole
+ * snapshot. `pueue wait -g <group>` selects every task in the group, so a
+ * caller deciding whether the flag is safe needs the group's stashed
+ * population — the stashed tasks inside one scope are not enough, because
+ * the scope filter can hide one that the flag re-admits.
+ *
+ * Only tasks carrying a group are counted: an ungrouped task lives in the
+ * default group, which no flag naming a managed group can select. */
 export function stashedGroupsOf(state: PueueState): Set<string> {
 	return groupsHolding(state, "stashed");
 }
