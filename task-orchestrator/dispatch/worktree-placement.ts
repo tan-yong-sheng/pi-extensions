@@ -208,16 +208,17 @@ function disambiguate(base: string, root: string, probe: PlacementProbe): string
 	};
 
 	// The plain name is preferred, then a readable parent+digest suffix, then a
-	// counter — each verified by marker, so any number of collisions is handled.
+	// counter — each verified by marker, so a digest collision costs one name, not
+	// the fallback. The scan is bounded because an unbounded loop that keeps losing
+	// claims would spin forever; the cap is far above any real repo count and is
+	// reported as a refusal rather than a silent alias.
 	const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
-	const candidates: string[] = [base];
-	if (owned(base) !== "mine") {
-		for (let attempt = 0; candidates.length < 12; attempt += 1) {
-			const tag = attempt === 0 ? `${parent}-${rootDigest(root)}` : `${parent}-${rootDigest(root)}-${attempt}`;
-			candidates.push(`${base}--${tag}`);
-		}
-	}
-	for (const candidate of candidates) {
+	const first = owned(base);
+	if (first === "mine") return base;
+	if (first === "free" && claim(base)) return base;
+	for (let attempt = 0; attempt < MAX_FALLBACK_ATTEMPTS; attempt += 1) {
+		const tag = attempt === 0 ? `${parent}-${rootDigest(root)}` : `${parent}-${rootDigest(root)}-${attempt}`;
+		const candidate = `${base}--${tag}`;
 		const state = owned(candidate);
 		if (state === "mine") return candidate;
 		if (state === "taken") continue;
@@ -225,9 +226,14 @@ function disambiguate(base: string, root: string, probe: PlacementProbe): string
 		// A failed claim is a lost race, not a licence to share: try the next name.
 	}
 	throw new PlacementError(
-		`no free worktree directory under ${base}: every candidate is claimed by another repository`,
+		`no free worktree directory under ${base} after ${MAX_FALLBACK_ATTEMPTS} names: every candidate is claimed by another repository`,
 	);
 }
+
+/** How many suffixed names to try before giving up. Far above any plausible number
+ * of repos sharing one basename; exists so a pathological claim-losing loop cannot
+ * spin forever. Exhausting it is a refusal, never a shared directory. */
+const MAX_FALLBACK_ATTEMPTS = 64;
 
 /** A refusal the ladder cannot express as a candidate, raised only when the names
  * a caller could use are exhausted. Callers convert it to a normal refusal. */

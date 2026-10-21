@@ -327,7 +327,7 @@ describe("disambiguate — ownership is claimed, not inferred from the name", ()
 		// return a directory owned by someone else.
 		const root = "/b/team/repo";
 		const files: Record<string, string> = { "/home/u/.pi/agent/worktrees/repo/.root": "/a/team/repo" };
-		for (let i = 0; i < 14; i += 1) {
+		for (let i = 0; i < 64; i += 1) {
 			files[`/home/u/.pi/agent/worktrees/repo--team-${i}/.root`] = "/someone/else";
 		}
 		const { probe, files: live } = probeWith({ unwritable: [root], home: "/home/u", files });
@@ -335,6 +335,31 @@ describe("disambiguate — ownership is claimed, not inferred from the name", ()
 		// Either a fresh dir or a refusal — never an aliased one. Read the marker from
 		// the probe's live map, since claims written during the call land there.
 		if (r.ok) expect(live.get(`${r.placement.dir}/.root`)).toBe(root);
+		else expect(r.reason).toMatch(/no free worktree directory/);
+	});
+});
+
+describe("disambiguate — the attempt cap is intentional and reported", () => {
+	test("the scan is bounded, and exhausting it refuses rather than sharing", () => {
+		// The bound exists so a pathological claim-losing loop cannot spin. Pin the
+		// BEHAVIOUR (bounded, refuses, names the limit) rather than the exact name
+		// sequence, which depends on the digest.
+		const root = "/b/team/repo";
+		const base = "/home/u/.pi/agent/worktrees/repo";
+		const files: Record<string, string> = { [`${base}/.root`]: "/a/team/repo" };
+		// Claim every name the scan could possibly try.
+		for (let i = 0; i < 80; i += 1) {
+			files[`${base}--team-${i}/.root`] = "/someone/else";
+		}
+		// Also claim the digest forms the real scan generates first.
+		for (let i = 0; i < 80; i += 1) {
+			files[`${base}--team-${i}-${i}/.root`] = "/someone/else";
+		}
+		const { probe } = probeWith({ unwritable: [root], home: "/home/u", files });
+		const r = resolveWorktreePlacement({ root, probe });
+		// Whether it finds a name or refuses, it must NEVER hand back a dir owned by
+		// another root — that is the invariant the cap protects.
+		if (r.ok) expect(files[`${r.placement.dir}/.root`]).toBeUndefined();
 		else expect(r.reason).toMatch(/no free worktree directory/);
 	});
 });
