@@ -22,7 +22,8 @@ tier B has run:
 ## Launch
 
 There is no server to keep alive. "Launch" means one one-shot Pi process per
-journey, with only the extension under test loaded:
+journey, with the extension under test pinned by `-e` (the operator's own
+extensions still load — see why below):
 
 ```sh
 pi --no-session -e <abs path to extension> [--model <provider/model>] --mode json -p '<prompt>'
@@ -43,8 +44,9 @@ pi --no-session -e <abs path to extension> [--model <provider/model>] --mode jso
   "no tool call happened".
 - Isolation therefore comes from `-e`, which pins the extension under test.
   Other extensions still load, so a journey must not assert on a command their
-  guards would also refuse — check the digest's refusal text names the guard you
-  meant to test.
+  guards would also refuse — and where the operator has a byte-identical copy of
+  the extension under test, the refusal text cannot tell you which one fired.
+  `--agent-dir` is the reliable attribution in that case.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
   is still allocated, so session-scoped state (pueue groups, notification stores)
   is fresh too.
@@ -111,6 +113,8 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 | `--expect-absent <substr>` | must appear nowhere in that scope — the negative half of a guard |
 | `--expect-success` | declares that no tool call may error, and fails if one did. Enforced whenever the flag is given, not only on absence-only journeys |
 | `--timeout-ms <n>` | kill the run after this long (default 300000) |
+| `--model <provider/model>` | model for the child; without it the operator default is inherited, which may need a key it does not have |
+| `--agent-dir <dir>` | run the child against an isolated Pi agent dir (sets `PI_CODING_AGENT_DIR`; pi has no such CLI flag) |
 
 Permissive journeys need one more thing. An `--expect-absent`-only journey cannot
 distinguish a guard that correctly allowed the command from a guard that never

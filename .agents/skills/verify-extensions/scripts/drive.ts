@@ -66,7 +66,7 @@ const USAGE = [
 	"  --agent-dir <dir>        run the child against an isolated Pi agent dir (its own",
 	"                           settings/packages/auth), so the operator's extensions",
 	"                           and the same extension loaded via -e cannot collide",
-	"                           under --no-extensions",
+	"                           (implemented as PI_CODING_AGENT_DIR; pi has no such flag)",
 	"",
 	"exit: 0 pass, 1 an expectation failed, 2 usage/spawn error, 3 timed out,",
 	"      4 no tool call happened or the session failed",
@@ -282,8 +282,9 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 		// pass from one that should never have passed.
 		`driver flags: scope=${opts.on} expectSuccess=${opts.expectSuccess} expect=${opts.expect.length} expectAbsent=${opts.expectAbsent.length} timeoutMs=${opts.timeoutMs}`,
 		`prompt: ${opts.prompt}`,
-		`pi: ${opts.exts.map((ext) => `-e ${ext}`).join(" ")}`,
-		`    --no-extensions --no-session --mode json -p <prompt above>`,
+		`pi: ${["pi", ...argvFor(opts)].map((part) => (part === opts.prompt ? "<prompt above>" : part)).join(" ")}`,
+		`model: ${opts.model ?? "(inherited default)"}`,
+		`agent dir: ${opts.agentDir ?? "(operator default)"}`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout UTF-16 units: ${raw.length}`,
 		`stdout code points: ${[...raw].length}`,
@@ -340,7 +341,7 @@ writeFileSync(join(evidenceDir, "extensions.txt"), `${opts.exts.join("\n")}\n`);
 writeFileSync(join(evidenceDir, "prompt.txt"), `${opts.prompt}\n`);
 writeFileSync(
 	join(evidenceDir, "flags.txt"),
-	`scope=${opts.on}\nexpectSuccess=${opts.expectSuccess}\nexpect=${JSON.stringify(opts.expect)}\nexpectAbsent=${JSON.stringify(opts.expectAbsent)}\ntimeoutMs=${opts.timeoutMs}\n`,
+	`scope=${opts.on}\nexpectSuccess=${opts.expectSuccess}\nexpect=${JSON.stringify(opts.expect)}\nexpectAbsent=${JSON.stringify(opts.expectAbsent)}\ntimeoutMs=${opts.timeoutMs}\nmodel=${opts.model ?? ""}\nagentDir=${opts.agentDir ?? ""}\n`,
 );
 
 let proc: ReturnType<typeof Bun.spawn>;
