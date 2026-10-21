@@ -20,9 +20,10 @@ discovery (`git worktree list` feeds inventory and cleanup, never placement):
    config is read by the ladder; an AGENTS.md entry or an instruction takes
    effect by being turned into `git config worktree.dir`, not by the code
    parsing prose.
-2. **An existing worktrees dir in the repo** — any name: `.worktrees`,
-   `.pi/worktrees`, `.claude/worktrees`. An existing dir *is* the convention;
-   reuse it rather than forcing a new one.
+2. **An existing worktrees dir in the repo** — any name that reads as one:
+   `worktrees` itself, or a name ending in a separator plus `worktrees`
+   (`.worktrees`, `.pi/worktrees`, `.claude/worktrees`, `my-worktrees`). An
+   existing dir *is* the convention; reuse it rather than forcing a new one.
 3. **In-repo default** — create `.worktrees/`.
 4. **Global fallback** — `~/.pi/agent/worktrees/<repo>/`, only when the repo
    root is not writable. Not auto-reaped; the tree belongs to its creator.

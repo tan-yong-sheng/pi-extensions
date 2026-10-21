@@ -181,7 +181,9 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 			return { ok: true, placement: { dir, step: "existing", reason: `existing worktrees dir ${name}` } };
 		}
 	}
-	// The spec says "any name", which a fixed list cannot honour. One `readdir` of
+	// The spec says "any name", which a fixed list cannot honour — though the name
+	// must still read as a worktrees container (`isWorktreesLikeDir`), not literally
+	// any dir. One `readdir` of
 	// the root is bounded, and adopting a name we have not seen beats stranding the
 	// trees already under it. Sorted, so the winner is deterministic.
 	for (const name of probe.listDir(root).sort()) {
