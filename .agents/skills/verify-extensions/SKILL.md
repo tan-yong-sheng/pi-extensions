@@ -46,7 +46,10 @@ pi --no-session -e <abs path to extension> [--model <provider/model>] --mode jso
   Other extensions still load, so a journey must not assert on a command their
   guards would also refuse — and where the operator has a byte-identical copy of
   the extension under test, the refusal text cannot tell you which one fired.
-  `--agent-dir` is the reliable attribution in that case.
+  `--agent-dir` is the reliable attribution in that case — unless the invocation
+also passes `--env PI_CODING_AGENT_DIR=…`, which wins over `--agent-dir`; the
+  digest reports the effective value, so check the `agent dir:` line rather than
+the flag you passed.
 - `--no-session` keeps the operator's session files untouched. A fresh session id
   is still allocated, so session-scoped state (pueue groups, notification stores)
   is fresh too.

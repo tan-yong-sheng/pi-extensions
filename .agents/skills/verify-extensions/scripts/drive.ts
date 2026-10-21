@@ -282,9 +282,15 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 		// pass from one that should never have passed.
 		`driver flags: scope=${opts.on} expectSuccess=${opts.expectSuccess} expect=${opts.expect.length} expectAbsent=${opts.expectAbsent.length} timeoutMs=${opts.timeoutMs}`,
 		`prompt: ${opts.prompt}`,
-		`pi: ${["pi", ...argvFor(opts)].map((part) => (part === opts.prompt ? "<prompt above>" : part)).join(" ")}`,
+		`pi: ${(() => {
+			// Only the LAST element is the prompt: matching by value would also redact
+			// any other argument that happens to equal it.
+			const argv = ["pi", ...argvFor(opts)];
+			argv[argv.length - 1] = "<prompt above>";
+			return argv.join(" ");
+		})()}`,
 		`model: ${opts.model ?? "(inherited default)"}`,
-		`agent dir: ${opts.agentDir ?? "(operator default)"}`,
+		`agent dir: ${opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? "(operator default)"}`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout UTF-16 units: ${raw.length}`,
 		`stdout code points: ${[...raw].length}`,
@@ -351,6 +357,7 @@ try {
 		env: {
 			...process.env,
 			...(opts.agentDir === null ? {} : { PI_CODING_AGENT_DIR: opts.agentDir }),
+			// `--env` wins over `--agent-dir`; the digest reports the effective value.
 			...opts.env,
 		},
 		stdout: "pipe",
