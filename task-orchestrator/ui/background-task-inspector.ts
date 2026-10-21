@@ -726,8 +726,13 @@ export class TaskInspector implements Component {
 	private modalBanner(modal: Modal, theme: Theme): string {
 		const hint = (value: string) => theme.fg("dim", value);
 		if (modal.kind === "clear") {
-			const n = this.finishedCount(false);
-			return ` ${theme.fg("warning", theme.bold(`Clear ${n} finished? `))}` + hint("c = all finished · f = successful only · esc = cancel");
+			// The prompt names BOTH scopes with their own counts. A single total
+			// misdescribed the `f` action whenever failures or stopped tasks were
+			// present, so a user could confirm a scope they had not read.
+			const all = this.finishedCount(false);
+			const successful = this.finishedCount(true);
+			return ` ${theme.fg("warning", theme.bold(`Clear finished? `))}`
+				+ hint(`c = all ${all} · f = successful only ${successful} · esc = cancel`);
 		}
 		if (modal.kind === "stop") {
 			return ` ${theme.fg("warning", theme.bold(`Stop #${modal.taskId}? `))}` + hint("k/y = stop · x = silent kill · esc = cancel");
@@ -947,7 +952,12 @@ export class TaskInspector implements Component {
 				if (share <= 0) return;
 				out.push(` ${theme.fg("accent", theme.bold(`${group.title} (${group.tasks.length})`))}`);
 				const truncated = group.tasks.length > share;
-				const windowRows = truncated ? Math.max(0, share - 1) : share;
+				// A share of 1 on a truncated group would render its title and its
+				// pager and no task — which is exactly what happens to the SELECTED
+				// group, since the allocator never releases it. Column order matters
+				// more than the pager: spend the row on the task and let the missing
+				// pager be the lesser silence.
+				const windowRows = truncated ? Math.max(1, share - 1) : share;
 				if (windowRows <= 0) return;
 				const base = groupStartIndex(group.tasks);
 				const rel = selectedTask ? this.selected - base : -1;
@@ -957,7 +967,8 @@ export class TaskInspector implements Component {
 					out.push(renderRow(task));
 					renderedTasks++;
 				}
-				if (truncated) {
+				// Only claim the pager row when the share actually paid for it.
+				if (truncated && share - 1 >= 1) {
 					const pos = `${window.start + 1}-${window.start + window.count} of ${group.tasks.length}`;
 					const more = window.above > 0 && window.below > 0 ? ` · ${window.above} above · ${window.below} below`
 						: window.below > 0 ? ` · ${window.below} below`

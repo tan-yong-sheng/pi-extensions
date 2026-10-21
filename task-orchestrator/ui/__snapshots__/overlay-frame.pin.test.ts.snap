@@ -303,6 +303,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 12 row
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
 │                                                                                                                      │
+│ Agents (4)                                                                                                           │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -427,7 +428,7 @@ exports[`render behaviour pin (pre-refactor golden frames) confirm modal: clear 
 │ Agents (1)                                                                                                           │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
-│ Clear 1 finished? c = all finished · f = successful only · esc = cancel                                              │
+│ Clear finished? c = all 1 · f = successful only 1 · esc = cancel                                                     │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
