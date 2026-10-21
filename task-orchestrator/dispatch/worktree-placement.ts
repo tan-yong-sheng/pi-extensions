@@ -1,0 +1,143 @@
+// worktree-placement.ts
+//
+// The one place that decides *where* a new worktree goes (issue #34). Fixed
+// precedence, evaluated top-down; the first satisfiable step wins. Discovery
+// (`git worktree list`) never feeds this decision — it feeds inventory and
+// lifecycle, which live elsewhere.
+
+export type PlacementStep = "explicit" | "existing" | "in-repo-default" | "global-fallback";
+
+export type Placement = {
+	/** Directory new worktrees go in. Not created here. */
+	dir: string;
+	step: PlacementStep;
+	/** Why this step won, for the digest and for tests. */
+	reason: string;
+};
+
+export type PlacementProbe = {
+	join: (...parts: string[]) => string;
+	basename: (p: string) => string;
+	dirname: (p: string) => string;
+	isDir: (p: string) => boolean;
+	isWritable: (p: string) => boolean;
+	readFile: (p: string) => string | null;
+	writeFile: (p: string, body: string) => void;
+	/** Create a directory and its parents. Needed before claiming the fallback
+	 * marker: the dir does not exist on first use. */
+	mkdirp: (p: string) => void;
+	home: string | null;
+};
+
+/** In-repo worktrees dirs, in the order we prefer them when more than one
+ * exists. `.worktrees` is the standard; `.pi/worktrees` is this repo's legacy
+ * layout and stays second so an existing legacy tree is reused rather than
+ * abandoned; the rest are conventions other agents leave behind. An existing
+ * dir *is* the convention — reusing it beats forcing a new one. */
+export const EXISTING_WORKTREE_DIRS = [".worktrees", ".pi/worktrees", ".claude/worktrees"] as const;
+
+/** New trees default here when nothing already exists. */
+export const IN_REPO_DEFAULT = ".worktrees";
+
+/** Durable trees never live on volatile storage: the whole point is that
+ * uncommitted agent work survives shutdown and reboot. */
+const VOLATILE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm"];
+
+export function isVolatilePath(dir: string): boolean {
+	return VOLATILE_ROOTS.some((root) => dir === root || dir.startsWith(`${root}/`));
+}
+
+/** Sanitize a path segment so it can name a directory: no separators, no
+ * traversal, nothing a shell would reinterpret. */
+function sanitizeSegment(value: string, fallback: string): string {
+	const cleaned = value
+		.replace(/[^A-Za-z0-9._-]/g, "-")
+		.replace(/^[.-]+/, "")
+		.replace(/[.-]+$/, "");
+	return cleaned.length > 0 ? cleaned : fallback;
+}
+
+export type PlacementInput = {
+	/** Canonical repo root (see findCanonicalGitRoot). */
+	root: string;
+	/** Step 1 value, already resolved by the caller: `git config worktree.dir`
+	 * or a project AGENTS.md entry. The caller reads config because that needs
+	 * a git runner; keeping it an input keeps this function pure. */
+	explicitDir?: string | null;
+	probe: PlacementProbe;
+};
+
+/** Resolve where a new worktree belongs.
+ *
+ * Ladder:
+ *   1. explicit override (config / AGENTS.md), used verbatim
+ *   2. any worktrees dir already present in the repo, whichever name it uses
+ *   3. `.worktrees/` in the repo, the in-repo default
+ *   4. `~/.pi/agent/worktrees/<repo>/`, only when step 3 is not writable
+ *
+ * A step whose target is volatile storage is skipped rather than honoured:
+ * /tmp trees lose uncommitted work on reboot, which is the failure this
+ * standard exists to prevent. */
+export function resolveWorktreePlacement(input: PlacementInput): Placement {
+	const { root, probe } = input;
+
+	// Step 1: an explicit preference beats every inferred rule.
+	const explicit = input.explicitDir?.trim();
+	if (explicit) {
+		const dir = explicit.startsWith("/") ? explicit : probe.join(root, explicit);
+		if (isVolatilePath(dir)) {
+			throw new Error(
+				`worktree.dir points at volatile storage (${dir}); durable worktrees must not live in ${VOLATILE_ROOTS.join(", ")}`,
+			);
+		}
+		return { dir, step: "explicit", reason: "explicit override (worktree.dir or project AGENTS.md)" };
+	}
+
+	// Step 2: an existing in-repo worktrees dir is the established convention.
+	for (const name of EXISTING_WORKTREE_DIRS) {
+		const dir = probe.join(root, name);
+		if (probe.isDir(dir)) {
+			return { dir, step: "existing", reason: `existing worktrees dir ${name}` };
+		}
+	}
+
+	// Step 3: the in-repo default, unless the root is not writable.
+	const inRepo = probe.join(root, IN_REPO_DEFAULT);
+	if (probe.isWritable(root)) {
+		return { dir: inRepo, step: "in-repo-default", reason: `in-repo default ${IN_REPO_DEFAULT}` };
+	}
+
+	// Step 4: documented escape hatch, and only on a real writability failure.
+	if (probe.home === null) {
+		throw new Error(
+			`repo root ${root} is not writable and no home directory is known, so the global fallback has nowhere to point`,
+		);
+	}
+	const base = probe.join(probe.home, ".pi", "agent", "worktrees", sanitizeSegment(probe.basename(root), "repo"));
+	return { dir: disambiguate(base, root, probe), step: "global-fallback", reason: "repo root not writable" };
+}
+
+/** Two repos can share a basename. The first claimant keeps the plain name and
+ * records its root; a second root gets a parent-dir suffix. "Loser" is decided
+ * by arrival order, which is deterministic given the marker file. */
+function disambiguate(base: string, root: string, probe: PlacementProbe): string {
+	// A root directly under `/` has no parent segment to disambiguate with, so
+	// fall back to "root" rather than repeating the basename (`repo--repo`).
+	const parent = sanitizeSegment(probe.basename(probe.dirname(root)), "root");
+	const marker = `${base}/.root`;
+	const owner = probe.readFile(marker);
+	if (owner === null || owner === root) {
+		if (owner === null) {
+			try {
+				probe.mkdirp(base);
+				probe.writeFile(marker, root);
+			} catch {
+				// A failed claim must not silently alias two repos; fall through to
+				// the suffixed name instead of returning a shared directory.
+				return `${base}--${parent}`;
+			}
+		}
+		return base;
+	}
+	return `${base}--${parent}`;
+}

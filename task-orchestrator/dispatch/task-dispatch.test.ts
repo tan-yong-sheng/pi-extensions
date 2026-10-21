@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { dispatchTask, planDispatch, rejectedForegroundOptions, validateDispatchParams, formatDispatchRejection, composeSilentNote, guardDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
 import { runningHoldersIn, type PueueTask } from "../model/task-state.ts";
 
@@ -383,11 +384,47 @@ describe("resolveWorktreeSelector (U2 R10-named)", () => {
 		if (dir === "/repo/wt") return { canonical: "/repo/wt", isDir: true, inGitRepo: true };
 		return null;
 	};
-	test("bare name resolves under the canonical root worktrees dir", () => {
-		expect(resolveWorktreeSelector("perf-fix", "/sess", probe)).toEqual({ ok: true, directory: "/repo/.pi/worktrees/perf-fix" });
+	// A probe over an in-memory tree, so these pin the ladder without touching a
+	// real filesystem: /repo exists and is writable, and nothing else does.
+	const placementProbe = (extra: { dirs?: string[]; unwritable?: string[] } = {}) => {
+		const dirs = new Set(["/repo", ...(extra.dirs ?? [])]);
+		const unwritable = new Set(extra.unwritable ?? []);
+		return {
+			join: join,
+			basename: (p: string) => p.split("/").filter(Boolean).pop() ?? "",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isDir: (p: string) => dirs.has(p),
+			isWritable: (p: string) => !unwritable.has(p),
+			readFile: () => null,
+			writeFile: () => {},
+			mkdirp: () => {},
+			home: "/home/u",
+		};
+	};
+
+	test("bare name resolves under the in-repo default", () => {
+		expect(resolveWorktreeSelector("perf-fix", "/sess", probe, placementProbe())).toEqual({
+			ok: true,
+			directory: "/repo/.worktrees/perf-fix",
+		});
 	});
 	test("nested name flattens", () => {
-		expect(resolveWorktreeSelector("user/feat", "/sess", probe)).toEqual({ ok: true, directory: "/repo/.pi/worktrees/user+feat" });
+		expect(resolveWorktreeSelector("user/feat", "/sess", probe, placementProbe())).toEqual({
+			ok: true,
+			directory: "/repo/.worktrees/user+feat",
+		});
+	});
+	test("an existing worktrees dir of any name wins over the default", () => {
+		// The selector and the lifecycle must agree, or one consumer writes to
+		// .worktrees while the other reads from .pi/worktrees (issue #34).
+		expect(
+			resolveWorktreeSelector("perf-fix", "/sess", probe, placementProbe({ dirs: ["/repo/.pi/worktrees"] })),
+		).toEqual({ ok: true, directory: "/repo/.pi/worktrees/perf-fix" });
+	});
+	test("an unwritable root puts named trees in the global fallback", () => {
+		expect(
+			resolveWorktreeSelector("perf-fix", "/sess", probe, placementProbe({ unwritable: ["/repo"] })),
+		).toEqual({ ok: true, directory: "/home/u/.pi/agent/worktrees/repo/perf-fix" });
 	});
 	test("invalid slug fails before any side effect", () => {
 		expect(resolveWorktreeSelector("../x", "/sess", probe).ok).toBe(false);

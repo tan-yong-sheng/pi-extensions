@@ -10,6 +10,25 @@ Personal Pi extensions in `~/.pi/agent/extensions/`. Start with `README.md` for 
 - Working in `task-orchestrator/` → `task-orchestrator/AGENTS.md`.
 - Working in `secret-guard/` → `secret-guard/AGENTS.md`.
 
+## Worktree placement
+
+Where a new worktree goes is decided by one fixed-precedence ladder, not by
+discovery (`git worktree list` feeds inventory and cleanup, never placement):
+
+1. **Explicit override** — `git config worktree.dir`, or a project AGENTS.md
+   entry, or the user's own words. Beats every inferred rule.
+2. **An existing worktrees dir in the repo** — any name: `.worktrees`,
+   `.pi/worktrees`, `.claude/worktrees`. An existing dir *is* the convention;
+   reuse it rather than forcing a new one.
+3. **In-repo default** — create `.worktrees/`.
+4. **Global fallback** — `~/.pi/agent/worktrees/<repo>/`, only when the repo
+   root is not writable. Not auto-reaped; the tree belongs to its creator.
+
+Durable trees never go in `/tmp`, `/var/tmp`, or `/dev/shm` — uncommitted agent
+work has to survive a reboot. The code side lives in
+`task-orchestrator/dispatch/worktree-placement.ts`, which both consumers (the
+ephemeral lifecycle and the `worktree:` selector) call, so they cannot drift.
+
 ## Agent skills
 
 ### Issue tracker

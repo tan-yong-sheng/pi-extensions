@@ -32,7 +32,8 @@ import type { NoteDispatchEntry } from "../model/dispatch-entry.ts";
 import type { ExecutionConflict } from "./execution-policy.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
+import { defaultPlacementProbe, validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
+import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement.ts";
 
 // DispatchWake lives in task-label.ts beside CompletionMode, so the wide and
 // narrow unions cannot drift; re-exported here for existing importers.
@@ -259,6 +260,7 @@ export function resolveWorktreeSelector(
 	value: unknown,
 	sessionCwd: string,
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null,
+	placementProbe: PlacementProbe = defaultPlacementProbe(),
 ): WorktreeSelector {
 	if (typeof value === "string") {
 		const trimmed = value.trim().replace(/;/g, ",");
@@ -277,7 +279,11 @@ export function resolveWorktreeSelector(
 			if (seen === null || !seen.inGitRepo) {
 				return { ok: false, error: "worktree:<name> needs a git repository session cwd to anchor the canonical root." };
 			}
-			return { ok: true, directory: join(seen.canonical, ".pi", "worktrees", trimmed.replaceAll("/", "+")) };
+			// Same ladder as the ephemeral path: a named selector must land where a
+			// lifecycle-created tree would, or the two consumers fragment the
+			// convention this standard exists to fix (issue #34).
+			const placement = resolveWorktreePlacement({ root: seen.canonical, probe: placementProbe });
+			return { ok: true, directory: join(placement.dir, trimmed.replaceAll("/", "+")) };
 		}
 	}
 	return resolveWorktreePathSelector(value, probe);

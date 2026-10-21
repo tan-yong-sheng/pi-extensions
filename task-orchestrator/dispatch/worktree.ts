@@ -11,8 +11,9 @@
 // spikes validated.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
 
@@ -83,13 +84,69 @@ export type WorktreePaths = {
 	worktreePathFor: (repoRoot: string, slug: string) => string;
 };
 
-export function defaultWorktreePaths(fs: {
-	join: (...parts: string[]) => string;
-}): WorktreePaths {
+/** Real-filesystem probe for the placement ladder. Writable means "could create
+ * a child dir here", not "the inode has the w bit" — the ladder asks a practical
+ * question, and a root-owned dir the process cannot write into is unwritable for
+ * our purposes even when the mode says otherwise. */
+export function defaultPlacementProbe(): PlacementProbe {
 	return {
-		worktreesDir: (repoRoot: string) => fs.join(repoRoot, ".pi", "worktrees"),
+		join,
+		basename,
+		dirname,
+		isDir: (p: string) => {
+			try {
+				return statSync(p).isDirectory();
+			} catch {
+				return false;
+			}
+		},
+		isWritable: (p: string) => {
+			try {
+				accessSync(p, constants.W_OK);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		readFile: (p: string) => {
+			try {
+				return readFileSync(p, "utf8");
+			} catch {
+				return null;
+			}
+		},
+		writeFile: (p: string, body: string) => {
+			writeFileSync(p, body, "utf8");
+		},
+		mkdirp: (p: string) => {
+			mkdirSync(p, { recursive: true });
+		},
+		home: homeDir(),
+	};
+}
+
+/** The one derivation new worktrees go through (issue #34). `explicitDir` is the
+ * caller's `worktree.dir` read; undefined means "no override configured". */
+export function defaultWorktreePaths(
+	fs: { join: (...parts: string[]) => string },
+	placement: { explicitDir?: string | null; probe?: PlacementProbe } = {},
+): WorktreePaths {
+	return {
+		worktreesDir: (repoRoot: string) =>
+			resolveWorktreePlacement({
+				root: repoRoot,
+				explicitDir: placement.explicitDir,
+				probe: placement.probe ?? defaultPlacementProbe(),
+			}).dir,
 		worktreePathFor: (repoRoot: string, slug: string) =>
-			fs.join(repoRoot, ".pi", "worktrees", flattenWorktreeSlug(slug)),
+			fs.join(
+				resolveWorktreePlacement({
+					root: repoRoot,
+					explicitDir: placement.explicitDir,
+					probe: placement.probe ?? defaultPlacementProbe(),
+				}).dir,
+				flattenWorktreeSlug(slug),
+			),
 	};
 }
 
