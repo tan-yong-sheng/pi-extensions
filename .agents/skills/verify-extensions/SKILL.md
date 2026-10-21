@@ -65,8 +65,11 @@ the flag you passed.
   `settings.json` and packages). Use it when the extension under test is *also*
   installed in the operator's agent dir: loading it again with `-e` fails with
   `Tool "…" conflicts with …`. A scratch dir holding copies of the operator's
-  `settings.json` and `models.json` lists the same models and loads no operator
-  extensions, so the journey runs in isolation while keeping model resolution.
+  `settings.json` and `models.json` loads no operator extensions, and the models
+  it resolves come from `models.json` alone — so it **loses** any provider whose
+  models are supplied by an extension package (here `cliproxyapi`), and pinning
+  `--model` to one of those breaks. Pass `--model` naming a model the isolated dir
+  can still resolve, or omit `--agent-dir` when no collision forces it.
 - **Do not copy `auth.json`.** The operator's own `protected-paths` guard denies
   reading it, so a recipe that copies it fails with `"…/auth.json" is denied by
   protected-paths`. Measured here: an isolated dir holding only `settings.json`
