@@ -413,6 +413,21 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(notWaited.match(/pueue:9/g)?.length).toBe(1);
 	});
 
+	test("the composed Not-waited-on line carries the stashed reason, not just the ids", () => {
+		// Round 6 gap, mutation-proven: deleting the stashed reason from
+		// `composeNotWaitedOn` left every test green, because the composed-line test
+		// above only sent a mixed set — where the paused reason alone still satisfied
+		// `toContain`. That is the round-1 bug class (composition silently losing
+		// content), so it needs its own pin: a STASHED-ONLY skip, whose reason is the
+		// only thing the line can say.
+		const display = (id: number) => `pueue:${id}`;
+		const stashedOnly = composeNotWaitedOn({ paused: [], stashed: [9] }, display);
+		expect(stashedOnly).toContain("pueue:9");
+		expect(stashedOnly).toContain("`delay:`");
+		expect(stashedOnly).toContain("enqueued");
+		expect(stashedOnly).not.toContain("resume");
+	});
+
 	test("the composed Not-waited-on line is empty when nothing was skipped", () => {
 		expect(composeNotWaitedOn({ paused: [], stashed: [] })).toBe("");
 	});
