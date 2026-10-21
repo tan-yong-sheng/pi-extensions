@@ -693,9 +693,11 @@ function defaultPathFs(): {
   return { existsSync, dirname };
 }
 
-/** Every variable `git rev-parse --local-env-vars` reports on git 2.43 — the
- * GIT_* set git itself calls local to a repository, taken whole rather than
- * filtered to the names that look dangerous.
+/** Every variable `git rev-parse --local-env-vars` reported when this list was
+ * captured (git 2.43 here) — the GIT_* set git itself calls local to a repository,
+ * taken whole rather than filtered to the names that look dangerous. The version is
+ * where the snapshot came from, not a contract: the drift test below is what keeps
+ * it honest across upgrades.
  *
  * `runGit` removes these from the CHILD's environment (#43). They outrank `-C`, so
  * in any process that inherited one — a git hook, a wrapper script, an editor
@@ -714,8 +716,8 @@ function defaultPathFs(): {
  * directly. `pi.exec("git", …)` call sites elsewhere in the repo (`lib/bash-tool-call.ts`,
  * `dirty-repo-guard.ts`) take no `env` option from the SDK, so they still inherit
  * the ambient variables and can be retargeted the same way. Scrubbing those needs
- * an SDK change or a wrapper at their call sites; tracked separately rather than
- * claimed fixed here.
+ * an SDK change or a wrapper at their call sites — issue #49 — rather than claimed
+ * fixed here.
  *
  * This is a snapshot, and a snapshot can fall behind git: a future version may add
  * a repository-local variable that this list does not name, and `runGit` would
