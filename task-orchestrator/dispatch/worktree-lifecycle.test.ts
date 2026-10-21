@@ -27,7 +27,7 @@ describe("recreateWorktreeForRestart — accepts the fallback layout", () => {
 		mkdirSync(`${base}/feat`, { recursive: true });
 		writeFileSync(`${base}/${OWNERSHIP_MARKER}`, "/srv/real/repo", "utf8");
 		const calls: string[][] = [];
-		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls));
+		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls), memoryWorktreeRegistry());
 		expect(r.recreated).toBe(true);
 	});
 
@@ -37,22 +37,39 @@ describe("recreateWorktreeForRestart — accepts the fallback layout", () => {
 		const base = `${mkdtempSync(join(tmpdir(), "wt-fb-"))}/worktrees/unclaimed`;
 		mkdirSync(`${base}/feat`, { recursive: true });
 		const calls: string[][] = [];
-		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls));
+		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls), memoryWorktreeRegistry());
 		expect(r.recreated).toBe(false);
 	});
 
 	test("a tree directly in a worktrees container is still recreated", async () => {
 		const calls: string[][] = [];
-		const r = await recreateWorktreeForRestart(taskAt("/r/.worktrees/feat"), fakeGit(calls));
+		const r = await recreateWorktreeForRestart(taskAt("/r/.worktrees/feat"), fakeGit(calls), memoryWorktreeRegistry());
 		expect(r.recreated).toBe(true);
 		expect(calls.length).toBeGreaterThan(0);
 	});
 
 	test("an unrelated path is refused without touching git", async () => {
 		const calls: string[][] = [];
-		const r = await recreateWorktreeForRestart(taskAt("/r/src/feat"), fakeGit(calls));
+		const r = await recreateWorktreeForRestart(taskAt("/r/src/feat"), fakeGit(calls), memoryWorktreeRegistry());
 		expect(r.recreated).toBe(false);
 		expect(calls).toEqual([]);
+	});
+
+	test("the recreated row lands in the INJECTED registry, never the live one", async () => {
+		// Regression (gate round 7): the recreate path built its own
+		// `fileWorktreeRegistry(bgTasksTmpDir())`, so every test invocation wrote a real
+		// row into the operator's live registry at <tmp>/pi-bg-tasks. 27 junk rows
+		// accumulated. The registry is now an injectable parameter; this pins it.
+		const base = `${mkdtempSync(join(tmpdir(), "wt-fb-"))}/worktrees/myrepo`;
+		mkdirSync(`${base}/feat`, { recursive: true });
+		writeFileSync(`${base}/${OWNERSHIP_MARKER}`, "/srv/real/repo", "utf8");
+		const registry = memoryWorktreeRegistry();
+		const calls: string[][] = [];
+		const r = await recreateWorktreeForRestart(taskAt(`${base}/feat`), fakeGit(calls), registry);
+		expect(r.recreated).toBe(true);
+		const rows = registry.load();
+		expect(rows.length).toBe(1);
+		if (rows[0]) expect(rows[0].path).toBe(`${base}/feat`);
 	});
 });
 

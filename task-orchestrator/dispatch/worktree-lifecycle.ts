@@ -30,6 +30,7 @@ import {
 	worktreeBranchName,
 	type GitRunner,
 	type WorktreeRecord,
+	type WorktreeRegistryStore,
 } from "./worktree.ts";
 import { bgTasksTmpDir, runningHoldersIn, type PueueTask } from "../model/task-state.ts";
 import { worktreeKindFor, type DispatchRunners } from "./task-dispatch.ts";
@@ -171,6 +172,7 @@ export function rescueWorktreeIfOwned(
 export async function recreateWorktreeForRestart(
 	task: PueueTask,
 	git: GitRunner = runGit,
+	registry: WorktreeRegistryStore = fileWorktreeRegistry(bgTasksTmpDir()),
 ): Promise<{ recreated: true } | { recreated: false; error?: string }> {
 	const taskPath = typeof task.path === "string" ? task.path : undefined;
 	if (!taskPath) return { recreated: false };
@@ -198,7 +200,7 @@ export async function recreateWorktreeForRestart(
 	const created = await createEphemeralTree(git, repoRoot, slug, taskPath);
 	if (!created.ok) return { recreated: false, error: created.error };
 	try {
-		const store = fileWorktreeRegistry(bgTasksTmpDir());
+		const store = registry;
 		const rows = store.load();
 		const ix = rows.findIndex((r) => r.path === taskPath);
 		const row: WorktreeRecord = ix >= 0
