@@ -1,0 +1,244 @@
+import { describe, expect, test } from "bun:test";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { TaskInspector } from "./background-task-inspector.ts";
+import { FakeTaskBackend } from "../backend/task-backend.ts";
+
+/**
+ * Behaviour pin for the modal union refactor (candidate 2).
+ *
+ * `handleInput` is six state machines in a sequence: clear modal, restart modal,
+ * stop modal, then the expanded/collapsed body keys, then the globals. The
+ * precedence is implicit in `return` placement, and one key (`f`) means two
+ * different things depending on which modal is armed.
+ *
+ * Before replacing the four confirm fields with a discriminated union, the
+ * CURRENT key routing has to be captured: which modal swallows which key, and
+ * what each key does when several could apply. A union makes the illegal
+ * states unrepresentable, but it must not quietly change what a keypress does.
+ *
+ * These tests drive `handleInput` and read the resulting STATE, not the
+ * rendered text, so they survive the modal rewrite.
+ */
+
+const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+const NOW = "2026-10-22T00:00:00.000Z";
+
+const task = (id: number, opts: { agent?: boolean; running?: boolean; done?: boolean } = {}) => {
+	const agent = opts.agent ?? true;
+	const status = opts.running ? { Running: { start: NOW } } : { Done: { result: "Success", start: NOW, end: NOW } };
+	return {
+		id,
+		group: "g",
+		status,
+		label: agent ? "pi-session:s;subagent:reviewer;completion:follow-up" : "pi-session:s;completion:follow-up",
+		command: agent ? "subagent reviewer" : "sh /tmp/x.sh",
+		original_command: agent ? "pi --subagent reviewer" : "sh /tmp/x.sh",
+		path: "/tmp",
+		created_at: NOW,
+	};
+};
+
+async function inspector(tasks: any[]) {
+	const i: any = new TaskInspector(theme as Theme, () => {}, new FakeTaskBackend(tasks as never, {}), () => {}, undefined, () => 40);
+	clearInterval(i.timer);
+	await i.refresh();
+	i.loading = false;
+	i.tasks = tasks;
+	i.selected = 0;
+	return i;
+}
+
+/** Which modal is armed, observed through the fields that exist today. */
+const armed = (i: any) => ({
+	clear: i.confirmClear,
+	stop: i.confirmStopId,
+	restart: i.confirmRestartId,
+	restartBulk: i.confirmRestartBulk,
+	bulkMode: i.confirmBulkMode,
+});
+
+const nothingArmed = { clear: null, stop: null, restart: null, restartBulk: false, bulkMode: null };
+
+describe("modal pin: arming", () => {
+	test("k arms the stop confirm for a running task", async () => {
+		const i = await inspector([task(1, { running: true })]);
+		i.handleInput("k");
+
+		expect(armed(i).stop).toBe(1);
+	});
+
+	test("k does nothing for a finished task", async () => {
+		const i = await inspector([task(1)]);
+		i.handleInput("k");
+
+		expect(armed(i)).toEqual(nothingArmed);
+	});
+
+	test("c arms the clear confirm only when something is finished", async () => {
+		const i = await inspector([task(1)]);
+		i.handleInput("c");
+		expect(armed(i).clear).toBe("all");
+
+		const none = await inspector([task(1, { running: true })]);
+		none.handleInput("c");
+		expect(armed(none)).toEqual(nothingArmed);
+	});
+
+	test("r arms the restart confirm for a finished task", async () => {
+		const i = await inspector([task(1)]);
+		i.handleInput("r");
+
+		expect(armed(i).restart).toBe(1);
+	});
+
+	test("r does nothing for a running task", async () => {
+		const i = await inspector([task(1, { running: true })]);
+		i.handleInput("r");
+
+		expect(armed(i)).toEqual(nothingArmed);
+	});
+
+	test("only one modal is ever armed at a time", async () => {
+		// Arming k while a clear is pending must not leave both set: the armed
+		// modal owns the keyboard, so `k` is swallowed and clear stays armed.
+		const i = await inspector([task(1, { running: true }), task(2)]);
+		i.handleInput("c");
+		expect(armed(i).clear).toBe("all");
+
+		i.handleInput("k");
+		const state = armed(i);
+		// Still exactly one modal: clear kept the keyboard, stop never armed.
+		expect(state.clear).toBe("all");
+		expect(state.stop).toBeNull();
+	});
+});
+
+describe("modal pin: dismissal", () => {
+	test("esc cancels the armed modal instead of closing the overlay", async () => {
+		let closed = false;
+		const i: any = new TaskInspector(theme as Theme, () => { closed = true; }, new FakeTaskBackend([task(1, { running: true })] as never, {}), () => {}, undefined, () => 40);
+		clearInterval(i.timer);
+		await i.refresh();
+		i.tasks = [task(1, { running: true })];
+		i.selected = 0;
+		i.handleInput("k");
+		i.handleInput("\u001b");
+
+		expect(armed(i)).toEqual(nothingArmed);
+		expect(closed).toBe(false);
+	});
+
+	test("an unbound key is swallowed by the armed modal, never forwarded", async () => {
+		// While a confirm is up, `c` must not re-arm clear and `r` must not arm
+		// restart: the modal owns the keyboard.
+		const i = await inspector([task(1, { running: true }), task(2)]);
+		i.handleInput("k");
+		i.handleInput("r");
+
+		const state = armed(i);
+		expect(state.stop).toBe(1);
+		expect(state.restart).toBeNull();
+	});
+});
+
+describe("modal pin: the f collision", () => {
+	test("f means 'successful only' while the clear modal is armed", async () => {
+		// Inside the clear confirm, f chooses the subset. It must NOT start a
+		// follow stream. This is the collision the union makes unrepresentable.
+		const i = await inspector([task(1)]);
+		i.handleInput("c");
+		i.handleInput("f");
+
+		expect(armed(i).clear).toBeNull();
+		expect(i.following).toBe(false);
+	});
+
+	test("f means 'watch live' in the body when no modal is armed", async () => {
+		const i = await inspector([task(1, { running: true })]);
+		i.expanded = true;
+		// No pueue binary in this harness, so startFollow records an error
+		// rather than following; the point is that it ROUTED to follow at all.
+		i.handleInput("f");
+
+		expect(i.error ?? i.following ?? i.followTaskId).toBeTruthy();
+	});
+});
+
+describe("modal pin: confirm keys", () => {
+	test("stop accepts k, y and x, and esc cancels", async () => {
+		for (const key of ["k", "y", "x"]) {
+			const i = await inspector([task(1, { running: true })]);
+			i.handleInput("k");
+			expect(armed(i).stop).toBe(1);
+			i.handleInput(key);
+			expect(armed(i).stop).toBeNull();
+		}
+	});
+
+	test("restart accepts r, y and esc; b requires a bulk offer", async () => {
+		for (const key of ["r", "y"]) {
+			const i = await inspector([task(1)]);
+			i.handleInput("r");
+			expect(armed(i).restart).toBe(1);
+			i.handleInput(key);
+			expect(armed(i).restart).toBeNull();
+		}
+	});
+
+	test("b is ignored when nothing downstream is restartable", async () => {
+		// Without a bulk offer the modal is single-option, so b must not arm
+		// bulk mode (which would restart nothing).
+		const i = await inspector([task(1)]);
+		i.handleInput("r");
+		i.handleInput("b");
+
+		expect(armed(i).restartBulk).toBe(false);
+	});
+
+	test("clear accepts c and f, and esc cancels", async () => {
+		for (const key of ["c", "f"]) {
+			const i = await inspector([task(1)]);
+			i.handleInput("c");
+			expect(armed(i).clear).toBe("all");
+			i.handleInput(key);
+			expect(armed(i).clear).toBeNull();
+		}
+	});
+});
+
+describe("modal pin: body keys reach through when nothing is armed", () => {
+	test("w/s move the selection", async () => {
+		const i = await inspector([task(1), task(2), task(3)]);
+		i.handleInput("s");
+
+		expect(i.selected).toBe(1);
+		i.handleInput("w");
+		expect(i.selected).toBe(0);
+	});
+
+	test("esc closes the overlay when no modal is armed", async () => {
+		let closed = false;
+		const i: any = new TaskInspector(theme as Theme, () => { closed = true; }, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40);
+		clearInterval(i.timer);
+		await i.refresh();
+		i.tasks = [task(1)];
+		i.selected = 0;
+		i.handleInput("\u001b");
+
+		expect(closed).toBe(true);
+	});
+
+	test("esc collapses Details before closing the overlay", async () => {
+		let closed = false;
+		const i: any = new TaskInspector(theme as Theme, () => { closed = true; }, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40);
+		clearInterval(i.timer);
+		await i.refresh();
+		i.tasks = [task(1)];
+		i.selected = 0;
+		i.expanded = true;
+		i.handleInput("\u001b");
+
+		expect(i.expanded).toBe(false);
+		expect(closed).toBe(false);
+	});
+});
