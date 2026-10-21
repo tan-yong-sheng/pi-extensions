@@ -62,7 +62,7 @@ const USAGE = [
 	"                           required for an --expect-absent-only journey to pass at all",
 	"  --timeout-ms <n>         kill the run after this long (default 300000)",
 	"  --model <provider/model> model for the child session; without it the child",
-	"                           inherits the operator default, which may not resolve",
+	"                           resolves its own, which may not resolve here",
 	"  --agent-dir <dir>        run the child against an isolated Pi agent dir (its own",
 	"                           settings/packages/auth), so the operator's extensions",
 	"                           and the same extension loaded via -e cannot collide",

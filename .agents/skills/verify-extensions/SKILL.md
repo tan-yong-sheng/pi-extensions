@@ -118,7 +118,7 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 | `--expect-absent <substr>` | must appear nowhere in that scope — the negative half of a guard |
 | `--expect-success` | declares that no tool call may error, and fails if one did. Enforced whenever the flag is given, not only on absence-only journeys |
 | `--timeout-ms <n>` | kill the run after this long (default 300000) |
-| `--model <provider/model>` | model for the child; without it the operator default is inherited, which may need a key it does not have |
+| `--model <provider/model>` | model for the child. Without it the child resolves its own model, which may need a key it does not have, or (with `--agent-dir`) one that differs from the operator default |
 | `--agent-dir <dir>` | run the child against an isolated Pi agent dir (sets `PI_CODING_AGENT_DIR`; pi has no such CLI flag) |
 
 Permissive journeys need one more thing. An `--expect-absent`-only journey cannot
