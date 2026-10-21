@@ -44,7 +44,10 @@ export function repoRootFor(worktreePath: string): string {
 	const parts = worktreePath.split("/");
 	let idx = -1;
 	for (let i = parts.length - 1; i >= 0; i -= 1) {
-		if (parts[i].endsWith("worktrees")) {
+		// Same rule as the placement ladder: the segment is "worktrees" or ends in a
+		// separator + "worktrees". A bare endsWith also matches `notworktrees`, which
+		// would drop a real path segment from the computed root.
+		if (/^worktrees$/i.test(parts[i]) || /[.\-_]worktrees$/i.test(parts[i])) {
 			idx = i;
 			break;
 		}

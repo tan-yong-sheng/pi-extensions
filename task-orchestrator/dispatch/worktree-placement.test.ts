@@ -4,6 +4,7 @@ import {
 	EXISTING_WORKTREE_DIRS,
 	IN_REPO_DEFAULT,
 	isVolatilePath,
+	isWorktreesLikeDir,
 	resolveWorktreePlacement,
 	type PlacementProbe,
 } from "./worktree-placement";
@@ -224,6 +225,21 @@ describe("resolveWorktreePlacement — any-name discovery", () => {
 	test("known names still win over a discovered one", () => {
 		const { probe } = probeWith({ dirs: ["/repo/.worktrees", "/repo/other-worktrees"] });
 		expect(resolveWorktreePlacement({ root: "/repo", probe }).dir).toBe("/repo/.worktrees");
+	});
+});
+
+describe("isWorktreesLikeDir — the discovery predicate", () => {
+	test("accepts real container names, including two-segment ones", () => {
+		for (const name of [".worktrees", ".pi/worktrees", "worktrees", "custom-worktrees", "my_worktrees", "Worktrees"]) {
+			expect(isWorktreesLikeDir(name)).toBe(true);
+		}
+	});
+	test("rejects a bare endsWith false positive", () => {
+		// `notworktrees` ends in "worktrees" but is not a container; adopting it would
+		// also make repoRootFor drop a real path segment.
+		for (const name of ["notworktrees", "src", "docs", "worktrees-old", "worktrees.bak"]) {
+			expect(isWorktreesLikeDir(name)).toBe(false);
+		}
 	});
 });
 

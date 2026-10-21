@@ -51,7 +51,10 @@ const VOLATILE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm"];
  * `my-worktrees` qualify) and must not be a plain file-like name. This is how
  * step 2 honours "whatever its name" without adopting every unrelated dir. */
 export function isWorktreesLikeDir(name: string): boolean {
-	return /worktrees$/i.test(name);
+	// The segment must BE "worktrees" or end in a separator + "worktrees".
+	// A bare `endsWith` also matches `notworktrees`, which would adopt a repo that
+	// merely has the word in its name.
+	return /^worktrees$/i.test(name) || /[.\-_/]worktrees$/i.test(name);
 }
 
 export function isVolatilePath(dir: string): boolean {
