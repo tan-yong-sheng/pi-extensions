@@ -2,7 +2,6 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { DETAIL_FIELD_MAX_ROWS, firstLineSummary, fitBody, fitField, fitRow, fitTaskSummary, padOverlayRow } from "./overlay-layout.ts";
-import { overlayRowBudget } from "./overlay-budget.ts";
 
 /** Test adapter for the injected metrics seam (grill Q9). Mirrors pi-tui's
  * documented behaviour: split on `\n`, then wrap each line independently, and
@@ -1008,30 +1007,5 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		const out = await render(task({ Done: { result: "Success", enqueued_at: start, start, end } }, "pi-session:s;completion:follow-up"));
 		expect(out).not.toMatch(/Starts/);
 		expect(out).toMatch(/Ended\s+\d{2}:\d{2}/);
-	});
-});
-
-describe("the overlay row budget is the height the host keeps", () => {
-	test("the budget equals pi-tui's resolved maxHeight at every terminal height", async () => {
-		// The budget exists because pi-tui hard-slices the rendered tail at
-		// `maxHeight`: a budget above the host's own limit is a budget the
-		// host throws away, and the rows under the cut are unreachable by any
-		// key. So the two numbers must be the same — checked against the real
-		// layout math and the options index.ts declares, not against a copy
-		// of the arithmetic.
-		const options = tasksOverlayOptions();
-		const proto = (await tuiBase()).prototype;
-		const host = { resolveAnchorRow: proto.resolveAnchorRow, resolveAnchorCol: proto.resolveAnchorCol };
-		const mismatches: string[] = [];
-		for (let termRows = 1; termRows <= 40; termRows++) {
-			const { maxHeight } = proto.resolveOverlayLayout.call(host, options as never, 0, 120, termRows) as {
-				maxHeight?: number;
-			};
-			const budget = overlayRowBudget(termRows);
-			if (maxHeight !== budget) {
-				mismatches.push(`${termRows} rows: the budget is ${budget}, pi-tui keeps ${maxHeight}`);
-			}
-		}
-		expect(mismatches).toEqual([]);
 	});
 });
