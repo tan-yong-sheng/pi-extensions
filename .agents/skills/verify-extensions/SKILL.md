@@ -70,14 +70,14 @@ the flag you passed.
   model. Measured here with a scratch dir holding only the operator's
   `settings.json` and `models.json`: 34 models against the operator's 55, both
   holding `bansos`' 22 and `magpie`'s 12, with `cliproxyapi`'s 21 absent because
-  that package registers its models only once it has a stored login (`not
-  configured yet … /login cliproxyapi`), and the scratch dir has none — Pi creates
-  an empty `auth.json` there on first run. The credential a copied `models.json`
-  carries in its provider block still works; deleting that `apiKey` from the copy
-  fails the run with `No API key found for magpie`. So registration is gated on a
-  credential it can find, not on whether the provider came from a package: a
-  package needing no key still contributes, and a provider keyed inline in
-  `models.json` still works. Pin `--model` to a model the isolated dir can still
+  that package registers its models only once it has a credential it can find
+  (`not configured yet … /login cliproxyapi`), and the scratch dir has none — Pi
+  creates an empty `auth.json` there on first run. The credential a copied
+  `models.json` carries in its provider block still works; deleting that `apiKey`
+  from the copy fails the run with `No API key found for magpie`. So what decides
+  registration is whether a credential exists, not whether the provider came from a
+  package: a package needing no key still contributes, and a provider keyed inline
+  in `models.json` still works. Pin `--model` to a model the isolated dir can still
   resolve, or omit `--agent-dir` when no collision forces it.
 - **Do not copy `auth.json`.** The operator's own `protected-paths` guard denies
   reading it, so a recipe that copies it fails with `"…/auth.json" is denied by
