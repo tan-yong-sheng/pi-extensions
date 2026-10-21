@@ -18,9 +18,9 @@ import {
 	parseWaitTimeout,
 	splitWaitTargets,
 	planWait,
-	pausedSentence,
-	stashedSentence,
-	describeUnsettleable,
+	pausedReason,
+	stashedReason,
+	unsettleableClause,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -374,34 +374,35 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(plan.paused).toEqual([13]);
 	});
 
-	test("pausedSentence says resume, stashedSentence says enqueue, and neither merges", () => {
+	test("the paused and stashed reasons say resume vs enqueue, and never merge", () => {
 		// #41: the two states need different words. A stash waits for a human
-		// `enqueue`; a pause continues once resumed. Telling a paused caller to
-		// "enqueue" would be wrong advice, and vice versa.
-		const paused = pausedSentence([13]);
-		expect(paused).toContain("paused");
-		expect(paused).toContain("resume");
-		expect(paused).not.toContain("enqueued");
-
-		const stashed = stashedSentence([9]);
-		expect(stashed).toContain("stashed");
-		expect(stashed).toContain("enqueued");
-		expect(stashed).not.toContain("resume");
+		// `enqueue`; a pause continues once resumed. One merged sentence would give
+		// half the callers the wrong remedy.
+		expect(pausedReason()).toContain("resume");
+		expect(pausedReason()).not.toContain("enqueued");
+		expect(stashedReason()).toContain("enqueued");
+		expect(stashedReason()).not.toContain("resume");
+		// #29's `delay:` distinction must survive: a plain stash never self-enqueues.
+		expect(stashedReason()).toContain("`delay:`");
 	});
 
-	test("the sentences are plural-correct and empty when the bucket is empty", () => {
-		expect(pausedSentence([])).toBe("");
-		expect(stashedSentence([])).toBe("");
-		expect(pausedSentence([1])).toContain("is paused");
-		expect(pausedSentence([1, 2])).toContain("are paused");
-		expect(stashedSentence([3])).toContain("is stashed");
-		expect(stashedSentence([3, 4])).toContain("are stashed");
+	test("unsettleableClause renders the states present, with correct number", () => {
+		expect(unsettleableClause({ paused: [], stashed: [] })).toBe("");
+		expect(unsettleableClause({ paused: [13], stashed: [] })).toBe("is paused");
+		expect(unsettleableClause({ paused: [13, 14], stashed: [] })).toBe("are paused");
+		expect(unsettleableClause({ paused: [], stashed: [9] })).toBe("is stashed");
+		expect(unsettleableClause({ paused: [13], stashed: [9] })).toBe("are paused and stashed");
 	});
 
-	test("describeUnsettleable lists paused before stashed", () => {
-		expect(describeUnsettleable({ paused: [13], stashed: [9] })).toBe("13, 9");
-		expect(describeUnsettleable({ paused: [], stashed: [9] })).toBe("9");
-		expect(describeUnsettleable({ paused: [], stashed: [] })).toBe("");
+	test("the clause carries no ids of its own, so the caller names them once", () => {
+		// Regression (review round 1): the helpers took a display function and emitted
+		// their own id list, so the real line read "Not waited on: 13, 9 - 13 is
+		// paused ..." - ids repeated AND the `pueue:` prefix lost, which the issue's
+		// acceptance asks for ("pueue:N is paused"). The clause now says only the
+		// state words; the caller supplies `displayId`.
+		const clause = unsettleableClause({ paused: [13], stashed: [] });
+		expect(clause).toBe("is paused");
+		expect(clause).not.toMatch(/[0-9]/);
 	});
 
 	test("groupScoped drops -g when the GROUP holds a paused task", () => {

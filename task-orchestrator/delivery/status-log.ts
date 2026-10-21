@@ -197,26 +197,30 @@ export function planWait(input: {
 	};
 }
 
-/** The paused targets, named with the reason they were not waited on. Empty
- * string when none, so callers can drop the clause entirely. */
-export function pausedSentence(ids: number[], display: (id: number) => string = String): string {
-	if (ids.length === 0) return "";
-	return `${ids.map(display).join(", ")} ${ids.length === 1 ? "is" : "are"} paused — a paused task is not done, so a wait would have run to the timeout; resume it (or its group) to continue.`;
+/** Why a paused target was not waited on. The caller names the ids once, so this
+ * says only the reason — a stash waits for a human `enqueue`, a pause continues
+ * once it or its group is resumed, and mixing the two sentences would tell half
+ * the callers something untrue about their task. */
+export function pausedReason(): string {
+	return "A paused task is not done, so a wait would have run to the timeout; resume it (or its group) to continue.";
 }
 
-/** The stashed targets, same contract as `pausedSentence`. */
-export function stashedSentence(ids: number[], display: (id: number) => string = String): string {
-	if (ids.length === 0) return "";
-	return `${ids.map(display).join(", ")} ${ids.length === 1 ? "is" : "are"} stashed — stashed tasks settle only once enqueued, so a wait would have ended at whichever came first: the task finishing, or the timeout.`;
+/** Why a stashed target was not waited on. Kept separate from `pausedReason` for
+ * the reason above; #29 established this wording and its `delay:` distinction. */
+export function stashedReason(): string {
+	return "Stashed tasks settle only once enqueued — a `delay:` stash when its delay elapses, a plain one when it is enqueued — so a wait would have ended at whichever came first: the task finishing, or the timeout.";
 }
 
-/** Both buckets as one list, for the "Nothing to wait for" / "Not waited on"
- * prefix. Paused first: it is the state the caller most often caused. */
-export function describeUnsettleable(
-	plan: { paused: number[]; stashed: number[] },
-	display: (id: number) => string = String,
-): string {
-	return [...plan.paused, ...plan.stashed].map(display).join(", ");
+/** The idle states present in a plan, as `is`/`are` + state words, so a caller can
+ * say `pueue:1 is paused` or `pueue:1, pueue:2 are paused and stashed`. Ids are
+ * rendered by the caller with whatever display function the surface uses. */
+export function unsettleableClause(plan: { paused: number[]; stashed: number[] }): string {
+	const states: string[] = [];
+	if (plan.paused.length > 0) states.push("paused");
+	if (plan.stashed.length > 0) states.push("stashed");
+	if (states.length === 0) return "";
+	const plural = plan.paused.length + plan.stashed.length > 1;
+	return `${plural ? "are" : "is"} ${states.join(" and ")}`;
 }
 
 /** Render one waited task's result block: state line + tail. Terminal

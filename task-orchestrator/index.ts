@@ -106,9 +106,9 @@ import {
 	logReadShape,
 	parseLogLines,
 	parseWaitIds,
-	describeUnsettleable,
-	pausedSentence,
-	stashedSentence,
+	pausedReason,
+	stashedReason,
+	unsettleableClause,
 	parseWaitTimeout,
 	statusTruncationNote,
 	DEEP_READ_LINES,
@@ -1325,8 +1325,11 @@ async function handleAction({
 		}
 		if (plan.kind === "nothing-to-wait-for") {
 			await refreshFooter();
-			const why = [pausedSentence(plan.paused), stashedSentence(plan.stashed)].filter((part) => part.length > 0).join(" ");
-			return resultText(`Nothing to wait for: ${describeUnsettleable(plan)}. ${why}`, { tasks: [] });
+			const ids = [...plan.paused, ...plan.stashed].map(displayId).join(", ");
+			const reasons = [plan.paused.length > 0 ? pausedReason() : "", plan.stashed.length > 0 ? stashedReason() : ""]
+				.filter((part) => part.length > 0)
+				.join(" ");
+			return resultText(`Nothing to wait for: ${ids} ${unsettleableClause(plan)}. ${reasons}`, { tasks: [] });
 		}
 		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
 		const waitArgs = plan.args;
@@ -1396,12 +1399,9 @@ async function handleAction({
 		// Both buckets are named, each in its own words: a stash waits for a human
 		// `enqueue`, a pause continues once resumed. Merging the sentences would tell
 		// one of the two callers something untrue about their task.
-		const skipped: string[] = [];
-		const pausedWhy = pausedSentence(plan.paused);
-		if (pausedWhy.length > 0) skipped.push(pausedWhy);
-		const stashedWhy = stashedSentence(plan.stashed);
-		if (stashedWhy.length > 0) skipped.push(stashedWhy);
-		const notWaitedNote = skipped.length > 0 ? `\nNot waited on: ${describeUnsettleable(plan)} — ${skipped.join(" ")}` : "";
+		const skipped = [plan.paused.length > 0 ? pausedReason() : "", plan.stashed.length > 0 ? stashedReason() : ""].filter((part) => part.length > 0);
+		const skippedIds = [...plan.paused, ...plan.stashed].map(displayId).join(", ");
+		const notWaitedNote = skipped.length > 0 ? `\nNot waited on: ${skippedIds} ${unsettleableClause(plan)} — ${skipped.join(" ")}` : "";
 		return resultText(`${head}${notWaitedNote}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
 	}
 
