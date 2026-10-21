@@ -289,7 +289,9 @@ function render(opts: Options, raw: string, exit: number | null, summary: Digest
 			argv[argv.length - 1] = "<prompt above>";
 			return argv.join(" ");
 		})()}`,
-		`model: ${opts.model ?? "(inherited default)"}`,
+		// Not "inherited default": under --agent-dir the isolated dir may resolve a
+		// different model entirely, which this driver cannot know.
+		`model: ${opts.model ?? "(not pinned; resolved by the child)"}`,
 		`agent dir: ${opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? "(operator default)"}`,
 		`pi exit: ${exit === null ? "unknown (did not settle before the read deadline)" : exit}`,
 		`stdout UTF-16 units: ${raw.length}`,

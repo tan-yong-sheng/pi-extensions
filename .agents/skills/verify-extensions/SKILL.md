@@ -35,13 +35,15 @@ pi --no-session -e <abs path to extension> [--model <provider/model>] --mode jso
   direct spawn yields a clean stream of JSON events with empty stderr. The line
   count varies per run (it tracks how much the model says), so it is not a figure
   to quote — the property is `0` invalid lines and `0` stderr bytes.
-- **`--no-extensions` is not passed, and must not be.** It disables extension
-  discovery *and the packages that register model providers*, so on an install
-  whose models come from a package the child reports `No models available` and
-  never starts. Measured here: `pi --list-models` lists 44 rows, and
-  `pi --no-extensions --list-models` falls to `No models available`. An earlier
-  draft of this skill used `--no-extensions` and the journey silently degraded to
-  "no tool call happened".
+- **`--no-extensions` is not passed.** It disables extension discovery *and the
+  packages that register model providers*, so it can leave the child with no
+  usable model even though the operator's own sessions work fine. That is what
+  happened when this skill first used it: the journey degraded to "no tool call
+  happened" because the child could not start a session at all. The flag is also
+  unstable as a claim: on this install `pi --list-models` showed 44 rows against
+  `--no-extensions`'s `No models available` at one point, and later 56 against 13,
+  as packages came and went. Measure it on your install if you want the numbers —
+  they are not a stable fact worth quoting.
 - Isolation therefore comes from `-e`, which pins the extension under test.
   Other extensions still load, so a journey must not assert on a command their
   guards would also refuse — and where the operator has a byte-identical copy of
