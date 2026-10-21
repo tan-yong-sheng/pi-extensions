@@ -62,12 +62,15 @@ the flag you passed.
   none) — which may need a key it does not have. Pass one explicitly when a run
   exits 1 with `No API key found`.
 - `--agent-dir <dir>` runs the child against an isolated Pi agent dir (its own
-  `settings.json`, packages, and `auth.json`). Use it when the extension under
-  test is *also* installed in the operator's agent dir: loading it again with `-e`
-  fails with `Tool "…" conflicts with …`. Measured: a copy of the operator's
-  `settings.json`/`models.json`/`auth.json` in a scratch dir lists 44 models and
-  loads no operator extensions, so the journey runs in isolation while keeping
-  model resolution.
+  `settings.json` and packages). Use it when the extension under test is *also*
+  installed in the operator's agent dir: loading it again with `-e` fails with
+  `Tool "…" conflicts with …`. A scratch dir holding copies of the operator's
+  `settings.json` and `models.json` lists the same models and loads no operator
+  extensions, so the journey runs in isolation while keeping model resolution.
+- **Do not copy `auth.json`.** It is not needed for this (credentials are read from
+  the process environment and the pinned `--model`), and the operator's own
+  `protected-paths` guard denies reading it — a recipe that says to copy it fails
+  with `"…/auth.json" is denied by protected-paths`.
 - Ready means: the process exits 0, `events.jsonl` holds `tool_execution_start`
   events, and at least one `tool_execution_end` paired with them. A run that
   produced zero tool calls cannot demonstrate anything about a guard, and
