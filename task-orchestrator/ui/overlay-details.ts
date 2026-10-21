@@ -3,7 +3,7 @@ import { boundedText } from "../../lib/output-limits.ts";
 import { extractSubagentFinalOutput, SUBAGENT_RESULT_MAX_CHARS } from "../delivery/subagent-output.ts";
 import { taskMetadata } from "../model/task-label.ts";
 import { formatDuration, isStoppedResult, taskActivity, taskState, taskTiming, type PueueTask } from "../model/task-state.ts";
-import { findWorktreeRecord } from "./background-task-inspector.ts";
+import { findWorktreeRecord } from "./worktree-record.ts";
 import { fitBody, fitField, type OverlayTextMetrics } from "./overlay-layout.ts";
 import {
 	commandFor,

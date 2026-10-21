@@ -51,12 +51,6 @@ export function commandFor(task: PueueTask): string {
 	}
 	return String(task.original_command ?? task.command ?? "");
 }
-export function subagentLabel(task: PueueTask): string | undefined {
-	const meta = taskMetadata(task);
-	if (!meta.subagentAgent) return undefined;
-	const model = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
-	return `${meta.subagentAgent}${model}${agentThinkingSuffix(meta)}`;
-}
 
 /** Display transform only: `~` for $HOME, else the last 3 segments. The final
  * column clamp is a fitting concern, so it delegates to the seam (grill Q11) —

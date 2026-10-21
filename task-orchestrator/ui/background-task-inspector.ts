@@ -11,21 +11,11 @@ import {
 	type PueueTask,
 } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
-import { fileWorktreeRegistry, type WorktreeRecord } from "../dispatch/worktree.ts";
-import { bgTasksTmpDir } from "../model/task-state.ts";
 
-/** U3 R7 details-not-rows: canonical-path registry lookup for one task.
- * Returns the record when the task runs inside a registered worktree,
- * else undefined. Best-effort sync read; throws only on unexpected
- * failure (caller guards). Exported for tests. */
-export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined {
-	if (!taskPath) return undefined;
-	const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-	return records.find((r) => r.path === taskPath);
-}
 import { POLL_MS } from "../backend/pueue-process.ts";
 import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
 import { composeFrame, frameTailRows } from "./overlay-frame.ts";
+import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows } from "./overlay-details.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
