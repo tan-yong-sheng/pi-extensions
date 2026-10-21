@@ -340,27 +340,37 @@ describe("disambiguate — ownership is claimed, not inferred from the name", ()
 });
 
 describe("disambiguate — the attempt cap is intentional and reported", () => {
-	test("the scan is bounded, and exhausting it refuses rather than sharing", () => {
-		// The bound exists so a pathological claim-losing loop cannot spin. Pin the
-		// BEHAVIOUR (bounded, refuses, names the limit) rather than the exact name
-		// sequence, which depends on the digest.
+	test("exhausting the scan is an explicit refusal naming the cap", () => {
+		// Make EVERY claim lose and EVERY marker read "taken by another root", so the
+		// scan cannot escape by finding a free name. This is the only way to prove the
+		// bound is real: seeding specific names does not work, because the suffix the
+		// scan generates first depends on the digest and would simply be free.
 		const root = "/b/team/repo";
 		const base = "/home/u/.pi/agent/worktrees/repo";
-		const files: Record<string, string> = { [`${base}/.root`]: "/a/team/repo" };
-		// Claim every name the scan could possibly try.
-		for (let i = 0; i < 80; i += 1) {
-			files[`${base}--team-${i}/.root`] = "/someone/else";
+		const neverWritable = {
+			join: (...parts: string[]) => parts.join("/"),
+			basename: (p: string) => p.split("/").filter(Boolean).pop() ?? "",
+			dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/",
+			isDir: () => false,
+			// The repo root is writable enough to reach the fallback path only because
+			// we report it unwritable; every candidate dir below is "already owned".
+			isWritable: (p: string) => p !== root,
+			readFile: (p: string) => (p === `${base}/.root` ? "/a/team/repo" : "/someone/else"),
+			writeFile: () => {
+				throw new Error("claim denied");
+			},
+			mkdirp: () => {
+				throw new Error("claim denied");
+			},
+			listDir: () => [],
+			home: "/home/u",
+		} as unknown as PlacementProbe;
+		const r = resolveWorktreePlacement({ root, probe: neverWritable });
+		expect(r.ok).toBe(false);
+		if (!r.ok) {
+			expect(r.reason).toMatch(/no free worktree directory/);
+			expect(r.reason).toMatch(/64/);
 		}
-		// Also claim the digest forms the real scan generates first.
-		for (let i = 0; i < 80; i += 1) {
-			files[`${base}--team-${i}-${i}/.root`] = "/someone/else";
-		}
-		const { probe } = probeWith({ unwritable: [root], home: "/home/u", files });
-		const r = resolveWorktreePlacement({ root, probe });
-		// Whether it finds a name or refuses, it must NEVER hand back a dir owned by
-		// another root — that is the invariant the cap protects.
-		if (r.ok) expect(files[`${r.placement.dir}/.root`]).toBeUndefined();
-		else expect(r.reason).toMatch(/no free worktree directory/);
 	});
 });
 
