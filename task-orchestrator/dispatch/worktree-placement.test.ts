@@ -7,6 +7,7 @@ import {
 	resolveWorktreePlacement,
 	type PlacementProbe,
 } from "./worktree-placement";
+import { readExplicitWorktreeDir } from "./worktree";
 
 /** A probe over an in-memory directory set. Writability is per-path, so a test
  * can make a repo root unwritable without touching a real filesystem. */
@@ -36,6 +37,12 @@ function probeWith(input: {
 			// A real mkdir -p creates every ancestor too; the claim path depends on it.
 			const parts = p.split("/").filter(Boolean);
 			for (let i = 1; i <= parts.length; i += 1) dirs.add("/" + parts.slice(0, i).join("/"));
+		},
+		listDir: (p) => {
+			const prefix = p.endsWith("/") ? p : `${p}/`;
+			return [...dirs]
+				.filter((d) => d.startsWith(prefix) && !d.slice(prefix.length).includes("/"))
+				.map((d) => d.slice(prefix.length));
 		},
 		home: input.home === undefined ? "/home/u" : input.home,
 	};
@@ -186,6 +193,40 @@ describe("resolveWorktreePlacement — volatile storage is never durable", () =>
 	});
 });
 
+describe("resolveWorktreePlacement — repo on volatile storage", () => {
+	test("a repo rooted in /tmp is refused at ANY step, not just the explicit one", () => {
+		// Regression: the volatile check used to guard only the explicit override, so a
+		// repo living in /tmp got a durable-looking tree via steps 2-3.
+		for (const root of ["/tmp/repo", "/var/tmp/repo", "/dev/shm/repo"]) {
+			expect(() => resolveWorktreePlacement({ root, probe: probeWith({}).probe })).toThrow(/volatile/);
+			expect(() =>
+				resolveWorktreePlacement({ root, probe: probeWith({ dirs: [`${root}/.worktrees`] }).probe }),
+			).toThrow(/volatile/);
+		}
+	});
+});
+
+describe("resolveWorktreePlacement — any-name discovery", () => {
+	test("a worktrees container this file has never heard of is reused", () => {
+		const { probe } = probeWith({ dirs: ["/repo/trees/worktrees", "/repo/custom-worktrees"] });
+		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		expect(r.dir).toBe("/repo/custom-worktrees");
+		expect(r.step).toBe("existing");
+	});
+
+	test("a plain unrelated dir is NOT adopted", () => {
+		const { probe } = probeWith({ dirs: ["/repo/src", "/repo/docs"] });
+		const r = resolveWorktreePlacement({ root: "/repo", probe });
+		expect(r.dir).toBe("/repo/.worktrees");
+		expect(r.step).toBe("in-repo-default");
+	});
+
+	test("known names still win over a discovered one", () => {
+		const { probe } = probeWith({ dirs: ["/repo/.worktrees", "/repo/other-worktrees"] });
+		expect(resolveWorktreePlacement({ root: "/repo", probe }).dir).toBe("/repo/.worktrees");
+	});
+});
+
 describe("resolveWorktreePlacement — repo basename keying", () => {
 	test("a basename with awkward characters is sanitized into a real segment", () => {
 		const { probe } = probeWith({ unwritable: ["/weird/my repo (1)"], home: "/home/u" });
@@ -198,5 +239,42 @@ describe("resolveWorktreePlacement — repo basename keying", () => {
 		const r = resolveWorktreePlacement({ root: "/x/...", probe });
 		expect(r.dir.startsWith("/home/u/.pi/agent/worktrees/")).toBe(true);
 		expect(r.dir).not.toBe("/home/u/.pi/agent/worktrees/");
+	});
+});
+
+describe("readExplicitWorktreeDir — ladder step 1 is actually reachable", () => {
+	const gitReturning = (result: { code: number; stdout: string; stderr: string }) => {
+		const calls: string[][] = [];
+		const git = async (args: string[]) => {
+			calls.push(args);
+			return result;
+		};
+		return { git, calls };
+	};
+
+	test("reads worktree.dir from git config", async () => {
+		const { git, calls } = gitReturning({ code: 0, stdout: "/custom/trees\n", stderr: "" });
+		expect(await readExplicitWorktreeDir(git, "/repo")).toBe("/custom/trees");
+		expect(calls[0]).toEqual(["config", "--get", "worktree.dir"]);
+	});
+
+	test("unset config falls through instead of failing the dispatch", async () => {
+		// git exits 1 for a missing key; that must mean "no override", not an error.
+		const { git } = gitReturning({ code: 1, stdout: "", stderr: "" });
+		expect(await readExplicitWorktreeDir(git, "/repo")).toBeNull();
+	});
+
+	test("a blank value is not an override", async () => {
+		const { git } = gitReturning({ code: 0, stdout: "   \n", stderr: "" });
+		expect(await readExplicitWorktreeDir(git, "/repo")).toBeNull();
+	});
+
+	test("the override it reads actually wins the ladder", async () => {
+		const { git } = gitReturning({ code: 0, stdout: "/custom/trees\n", stderr: "" });
+		const explicitDir = await readExplicitWorktreeDir(git, "/repo");
+		const { probe } = probeWith({ dirs: ["/repo/.worktrees"] });
+		const r = resolveWorktreePlacement({ root: "/repo", explicitDir, probe });
+		expect(r.step).toBe("explicit");
+		expect(r.dir).toBe("/custom/trees");
 	});
 });

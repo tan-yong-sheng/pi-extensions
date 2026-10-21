@@ -398,6 +398,10 @@ describe("resolveWorktreeSelector (U2 R10-named)", () => {
 			readFile: () => null,
 			writeFile: () => {},
 			mkdirp: () => {},
+			listDir: (p: string) =>
+				[...dirs]
+					.filter((d) => d.startsWith(`${p}/`) && !d.slice(p.length + 1).includes("/"))
+					.map((d) => d.slice(p.length + 1)),
 			home: "/home/u",
 		};
 	};

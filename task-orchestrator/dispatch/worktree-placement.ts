@@ -26,6 +26,9 @@ export type PlacementProbe = {
 	/** Create a directory and its parents. Needed before claiming the fallback
 	 * marker: the dir does not exist on first use. */
 	mkdirp: (p: string) => void;
+	/** Entry names directly under a dir, or [] when unreadable. Lets step 2 find a
+	 * worktrees dir under a name this file has never heard of. */
+	listDir: (p: string) => string[];
 	home: string | null;
 };
 
@@ -42,6 +45,14 @@ export const IN_REPO_DEFAULT = ".worktrees";
 /** Durable trees never live on volatile storage: the whole point is that
  * uncommitted agent work survives shutdown and reboot. */
 const VOLATILE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm"];
+
+/** A dir name that reads as a worktrees container. Deliberately narrow: the name
+ * must end in "worktrees" (so `.worktrees`, `.pi/worktrees`, `worktrees`, and
+ * `my-worktrees` qualify) and must not be a plain file-like name. This is how
+ * step 2 honours "whatever its name" without adopting every unrelated dir. */
+export function isWorktreesLikeDir(name: string): boolean {
+	return /worktrees$/i.test(name);
+}
 
 export function isVolatilePath(dir: string): boolean {
 	return VOLATILE_ROOTS.some((root) => dir === root || dir.startsWith(`${root}/`));
@@ -93,10 +104,29 @@ export function resolveWorktreePlacement(input: PlacementInput): Placement {
 		return { dir, step: "explicit", reason: "explicit override (worktree.dir or project AGENTS.md)" };
 	}
 
+	// A repo that itself sits on volatile storage is not a durable home for a tree,
+	// whichever step would have won. Checked once, up front, so no later step can
+	// smuggle a /tmp tree through.
+	if (isVolatilePath(root)) {
+		throw new Error(
+			`repo root ${root} is in volatile storage; a durable worktree needs a repo on persistent storage`,
+		);
+	}
+
 	// Step 2: an existing in-repo worktrees dir is the established convention.
 	for (const name of EXISTING_WORKTREE_DIRS) {
 		const dir = probe.join(root, name);
 		if (probe.isDir(dir)) {
+			return { dir, step: "existing", reason: `existing worktrees dir ${name}` };
+		}
+	}
+	// The spec says "any name", which a fixed list cannot honour. One `readdir` of
+	// the root is bounded, and adopting a name we have not seen beats stranding the
+	// trees already under it. Sorted, so the winner is deterministic.
+	for (const name of probe.listDir(root).sort()) {
+		if (EXISTING_WORKTREE_DIRS.some((known) => known === name)) continue;
+		const dir = probe.join(root, name);
+		if (probe.isDir(dir) && isWorktreesLikeDir(name)) {
 			return { dir, step: "existing", reason: `existing worktrees dir ${name}` };
 		}
 	}

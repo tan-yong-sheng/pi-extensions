@@ -11,9 +11,18 @@
 // spikes validated.
 
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
+import { IN_REPO_DEFAULT, resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
 
@@ -121,32 +130,59 @@ export function defaultPlacementProbe(): PlacementProbe {
 		mkdirp: (p: string) => {
 			mkdirSync(p, { recursive: true });
 		},
+		listDir: (p: string) => {
+			try {
+				return readdirSync(p);
+			} catch {
+				return [];
+			}
+		},
 		home: homeDir(),
 	};
 }
 
+/** Read the explicit override for a repo: `git config worktree.dir`. Ladder step 1
+ * is only real if something actually reads it — an unreachable rung is decoration.
+ * Returns null when unset, when git fails, or when the value is blank; a misconfigured
+ * repo must fall through to the inferred steps, not fail the dispatch. */
+export async function readExplicitWorktreeDir(
+	git: GitRunner,
+	repoRoot: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const r = await git(["config", "--get", "worktree.dir"], repoRoot, signal);
+	if (r.code !== 0) return null;
+	const value = r.stdout.trim();
+	return value.length > 0 ? value : null;
+}
+
 /** The one derivation new worktrees go through (issue #34). `explicitDir` is the
- * caller's `worktree.dir` read; undefined means "no override configured". */
+ * caller's `worktree.dir` read (see `readExplicitWorktreeDir`); undefined means
+ * "no override configured". */
 export function defaultWorktreePaths(
 	fs: { join: (...parts: string[]) => string },
 	placement: { explicitDir?: string | null; probe?: PlacementProbe } = {},
 ): WorktreePaths {
-	return {
-		worktreesDir: (repoRoot: string) =>
-			resolveWorktreePlacement({
+	// These two accessors are consumed by `claimNamedDir`/`claimEphemeralDir`, whose
+	// contracts say "never throws" (a rollback must not mask the original failure).
+	// So a ladder that refuses — volatile repo, no home, unreadable probe — degrades
+	// to the in-repo default here rather than escaping as an exception. Callers that
+	// need the refusal itself call `resolveWorktreePlacement` directly.
+	const decide = (repoRoot: string): string => {
+		try {
+			return resolveWorktreePlacement({
 				root: repoRoot,
 				explicitDir: placement.explicitDir,
 				probe: placement.probe ?? defaultPlacementProbe(),
-			}).dir,
+			}).dir;
+		} catch {
+			return fs.join(repoRoot, IN_REPO_DEFAULT);
+		}
+	};
+	return {
+		worktreesDir: (repoRoot: string) => decide(repoRoot),
 		worktreePathFor: (repoRoot: string, slug: string) =>
-			fs.join(
-				resolveWorktreePlacement({
-					root: repoRoot,
-					explicitDir: placement.explicitDir,
-					probe: placement.probe ?? defaultPlacementProbe(),
-				}).dir,
-				flattenWorktreeSlug(slug),
-			),
+			fs.join(decide(repoRoot), flattenWorktreeSlug(slug)),
 	};
 }
 

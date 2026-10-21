@@ -18,6 +18,7 @@ import {
 	defaultWorktreePaths,
 	fileWorktreeRegistry,
 	findCanonicalGitRoot,
+	readExplicitWorktreeDir,
 	hasWorktreeChanges,
 	removeEphemeralTree,
 	removeEphemeralWorktree,
@@ -34,13 +35,26 @@ import { bgTasksTmpDir, runningHoldersIn, type PueueTask } from "../model/task-s
 import { worktreeKindFor, type DispatchRunners } from "./task-dispatch.ts";
 
 export function repoRootFor(worktreePath: string): string {
-	// Named trees live at <root>/.pi/worktrees/<slug>; walk up past the
-	// worktrees dir to the canonical root. Falls back to the worktree
-	// itself (remove runs `git worktree remove` fine from anywhere).
+	// Trees live at <root>/<worktrees container>/<slug>. The container's name varies:
+	// `.worktrees` (current default, one segment), `.pi/worktrees` (legacy, two),
+	// `.claude/worktrees` (two), or anything else step 2 of the placement ladder
+	// accepted. Find the last segment ending in "worktrees" and take everything
+	// before its container. Falls back to the worktree itself, which is safe because
+	// `git worktree remove` runs fine from anywhere.
 	const parts = worktreePath.split("/");
-	const idx = parts.lastIndexOf("worktrees");
-	if (idx > 1 && parts[idx - 1] === ".pi") return parts.slice(0, idx - 1).join("/") || "/";
-	return worktreePath;
+	let idx = -1;
+	for (let i = parts.length - 1; i >= 0; i -= 1) {
+		if (parts[i].endsWith("worktrees")) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx <= 0) return worktreePath;
+	// `.pi` / `.claude` own the container's name, so the container starts one earlier.
+	const parent = parts[idx - 1];
+	const containerStart = parent === ".pi" || parent === ".claude" ? idx - 1 : idx;
+	const root = parts.slice(0, containerStart).join("/");
+	return root.length > 0 ? root : "/";
 }
 
 export function removeRegistryRecord(path: string): void {
@@ -110,9 +124,12 @@ export async function recreateWorktreeForRestart(
 	if (!taskPath) return { recreated: false };
 	const dirName = nodePath.basename(taskPath);
 	const parentDir = nodePath.dirname(taskPath);
-	const grandParentDir = nodePath.basename(nodePath.dirname(parentDir));
-	const underWorktreesDir = nodePath.basename(parentDir) === "worktrees" && grandParentDir === ".pi";
-	if (!underWorktreesDir) return { recreated: false };
+	// Either layout counts: `.worktrees/<slug>` (current) or `.pi/worktrees/<slug>`
+	// (legacy). Restart recovery must keep accepting the legacy shape until those
+	// trees are reaped, or a pre-standard tree silently loses its recreate path.
+	// The container is the immediate parent in both, so its name is the whole test.
+	const containerName = nodePath.basename(parentDir);
+	if (!containerName.endsWith("worktrees")) return { recreated: false };
 	const slug = dirName;
 	const slugValid = slug.split("+").every((seg) => validateWorktreeSlug(seg) === undefined);
 	if (!slugValid && !slug.startsWith("ephemeral-pending-")) {
@@ -158,10 +175,14 @@ export function makeWorktreeRunners(deps: WorktreeRunnerDeps): Pick<DispatchRunn
 			const root = rootOf(deps.anchorDir);
 			if (root === null) return { claimed: false as const };
 			const kind = worktreeKindFor(deps.worktreeSelector);
+			// Step 1 of the ladder is `git config worktree.dir`; read it here so the
+			// explicit rung is reachable in production, not just in tests.
+			const explicitDir = await readExplicitWorktreeDir(runGit, root);
+			const paths = defaultWorktreePaths(nodePath, { explicitDir });
 			if (kind?.kind === "named") {
 				return claimNamedDir(
 					fileWorktreeRegistry(bgTasksTmpDir()),
-					defaultWorktreePaths(nodePath),
+					paths,
 					root,
 					kind.slug,
 					(path) => mkdirSync(path, { recursive: true }),
@@ -169,7 +190,7 @@ export function makeWorktreeRunners(deps: WorktreeRunnerDeps): Pick<DispatchRunn
 			}
 			return claimEphemeralDir(
 				fileWorktreeRegistry(bgTasksTmpDir()),
-				defaultWorktreePaths(nodePath),
+				paths,
 				root,
 				claimSlug,
 				(path) => mkdirSync(path, { recursive: true }),

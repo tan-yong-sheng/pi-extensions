@@ -11,6 +11,19 @@ describe("worktree-lifecycle factory (Candidate 1)", () => {
 		expect(repoRootFor("/r/.pi/worktrees/feat")).toBe("/r");
 		expect(repoRootFor("/elsewhere")).toBe("/elsewhere");
 	});
+	test("repoRootFor recognises the current .worktrees layout too", async () => {
+		// Regression: the walk used to require a literal `.pi` parent, so once new
+		// trees moved to `.worktrees/` rescue computed the root as the tree itself.
+		expect(repoRootFor("/r/.worktrees/feat")).toBe("/r");
+		expect(repoRootFor("/r/.worktrees/user+feat")).toBe("/r");
+	});
+	test("repoRootFor handles a foreign worktrees container name", async () => {
+		expect(repoRootFor("/r/.claude/worktrees/feat")).toBe("/r");
+		expect(repoRootFor("/r/my-worktrees/feat")).toBe("/r");
+	});
+	test("repoRootFor still walks past nested slugs", async () => {
+		expect(repoRootFor("/r/.pi/worktrees/feat/nested")).toBe("/r");
+	});
 	test("factory claim→settle round-trips ephemeral + named", async () => {
 		const runners = makeWorktreeRunners({ anchorDir: "/r", worktreeSelector: "ephemeral" });
 		expect(typeof runners.claimEphemeral).toBe("function");
