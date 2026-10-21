@@ -708,7 +708,15 @@ function defaultPathFs(): {
  * sees the narrowed environment.
  *
  * Reused by the #33 tests rather than duplicated there, so the list a test asserts
- * against is the list the runner actually applies. */
+ * against is the list the runner actually applies.
+ *
+ * This is a snapshot, and a snapshot can fall behind git: a future version may add
+ * a repository-local variable that this list does not name, and `runGit` would
+ * inherit it. A test that only compares this constant against itself cannot catch
+ * that, so one does instead: it asks the installed git for
+ * `rev-parse --local-env-vars` and fails when the two sets differ. Upgrading git
+ * then surfaces a missing entry as a failing test rather than as a silently
+ * retargeted git call. */
 export const LOCAL_REPO_ENV_VARS = [
 	"GIT_DIR",
 	"GIT_WORK_TREE",

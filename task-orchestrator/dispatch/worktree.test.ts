@@ -527,6 +527,30 @@ describe("runGit environment scrub (#43)", () => {
 		}
 	});
 
+	test.skipIf(!hasGit)("LOCAL_REPO_ENV_VARS covers what the installed git calls local", () => {
+		// The list is a snapshot of `git rev-parse --local-env-vars`. A test that only
+		// compares the constant to itself cannot notice a git upgrade adding a variable
+		// that `runGit` would then inherit — so this asks the installed git directly.
+		// A failure here means: extend the list, do not delete this test.
+		const reported = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+			stdio: "pipe",
+			env: (() => {
+				const env = { ...process.env };
+				for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+				return env;
+			})(),
+		})
+			.toString()
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0)
+			.sort();
+		const declared: readonly string[] = [...LOCAL_REPO_ENV_VARS].sort();
+		// Report the sets, not just a boolean: the fix is "add the missing name".
+		expect({ missing: reported.filter((k) => !declared.includes(k)) }).toEqual({ missing: [] });
+		expect({ stale: declared.filter((k) => !reported.includes(k)) }).toEqual({ stale: [] });
+	});
+
 	test.skipIf(!hasGit)("gitChildEnv drops every local-repository variable", () => {
 		// Asserted on the environment directly as well: a behavioural test alone would
 		// let a future change scrub only the names it happens to exercise.
