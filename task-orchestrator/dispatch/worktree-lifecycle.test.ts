@@ -144,10 +144,15 @@ describe("worktree-lifecycle factory (Candidate 1)", () => {
 	});
 
 	test("removeRegistryRecord swallows a failing store, never throws", () => {
-		// The title promised this and nothing asserted it (round 10). It matters: GC
-		// calls this on a fire-and-forget path, so a throw here would surface as an
-		// unhandled rejection during settle. Verified against the real implementation —
-		// both a throwing load() and a throwing save() are swallowed.
+		// The title promised this and nothing asserted it (round 10). The only
+		// production caller is `rescueWorktreeIfOwned`, inside a fire-and-forget IIFE
+		// whose own try/catch turns a throw into a contained `warn` — so a throw here
+		// would NOT become an unhandled rejection (I claimed otherwise first; there is
+		// no GC caller — gcDecide/gcSweep were removed as unwired). It still matters:
+		// without the swallow the operator gets a misleading "rescue failed, left in
+		// place" warning built from this error, after the tree was already removed.
+		// Verified against the real implementation — both a throwing load() and a
+		// throwing save() are swallowed.
 		const loadThrows = {
 			load: () => { throw new Error("registry unreadable"); },
 			save: () => {},
