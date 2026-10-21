@@ -71,8 +71,9 @@ the flag you passed.
   `settings.json` and `models.json`: 34 models against the operator's 55, both
   holding `bansos`' 22 and `magpie`'s 12, with `cliproxyapi`'s 21 absent because
   that package registers its models only once it has credentials (`not configured
-  yet … /login cliproxyapi`) and the scratch dir has no `auth.json`. Registry is
-  therefore credential-gated, not package-gated: a package that needs no key still
+  yet … /login cliproxyapi`) and the scratch dir holds no credentials of its own
+  (Pi creates an empty `auth.json` there on first run). Registry is therefore
+  credential-gated, not package-gated: a package that needs no key still
   contributes. Pin `--model` to a model the isolated dir can still resolve, or omit
   `--agent-dir` when no collision forces it.
 - **Do not copy `auth.json`.** The operator's own `protected-paths` guard denies
