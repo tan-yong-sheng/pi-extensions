@@ -183,6 +183,22 @@ describe("inspectDiff", () => {
     expect(await inspectDiff(fakeGit({ "merge-base main HEAD": "abc" }), "main")).toBeUndefined();
   });
 
+  // An unreadable merge base must not degrade into "nothing changed": the diff
+  // would then run as `HEAD...HEAD`, come back empty, and the guard would exit
+  // silently at `!isOversized` instead of reporting that it could not measure.
+  // Assert the diff commands are never attempted, not merely that the result is
+  // undefined — a `HEAD...HEAD` run also returns a zero size.
+  it("does not attempt the diff when the merge base cannot be resolved", async () => {
+    const attempted: string[][] = [];
+    const git: GitRunner = async (args) => {
+      attempted.push(args);
+      if (args[0] === "merge-base") return undefined;
+      return "";
+    };
+    expect(await inspectDiff(git, "main")).toBeUndefined();
+    expect(attempted.map((a) => a[0])).toEqual(["merge-base"]);
+  });
+
   // `--numstat` failing while `--name-only` succeeds is its own arm: a shared
   // "both undefined" fixture does not reach it, so dropping the numstat check
   // would leave a silent zero-line diff instead of a reported failure.
@@ -722,12 +738,18 @@ describe("wiring", () => {
     }
   });
 
-  // A failed `gh pr view` can still print a partial ref to stdout. Reading it
-  // as the base would silently compare against the wrong revision — the same
-  // class of failure as inspecting the wrong repository.
+  // A failed `gh pr view` can still print a partial ref to stdout. Reading it as
+  // the base would silently compare against the wrong revision — the same class
+  // of failure as inspecting the wrong repository. `origin/stale-base` must be
+  // RESOLVABLE here, or both versions fall through to origin/main and the
+  // assertion passes without proving anything.
   it("ignores a gh result that failed, even when it printed a ref", async () => {
     const { handlers, ctx, notifications, restore } = wire((name, args) => {
-      if (name === "/bin/true") return { stdout: "stale-base\n", stderr: "boom", code: 1, killed: false };
+      if (name === "/bin/true") {
+        return { stdout: "stale-base\n", stderr: "boom", code: 1, killed: false };
+      }
+      const joined = args.join(" ");
+      if (joined.startsWith("rev-parse --verify origin/stale-base")) return ok("sha\n");
       return oversizedRepo(name, args);
     });
     try {
@@ -735,6 +757,43 @@ describe("wiring", () => {
       expect(notifications).toHaveLength(1);
       expect(notifications[0]).toContain("compared with origin/main");
       expect(notifications[0]).not.toContain("stale-base");
+    } finally {
+      restore();
+    }
+  });
+
+  // A killed `gh` child resolves with `code: 0` and partial stdout, so the
+  // `killed` half of the guard is load-bearing on its own: without it a
+  // timed-out `gh pr view` supplies a truncated ref as the base.
+  it("ignores a killed gh result that printed a partial ref", async () => {
+    const { handlers, ctx, notifications, restore } = wire((name, args) => {
+      if (name === "/bin/true") {
+        return { stdout: "partial-", stderr: "", code: 0, killed: true };
+      }
+      const joined = args.join(" ");
+      if (joined.startsWith("rev-parse --verify origin/partial-")) return ok("sha\n");
+      return oversizedRepo(name, args);
+    });
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications[0]).not.toContain("partial-");
+      expect(notifications[0]).toContain("compared with origin/main");
+    } finally {
+      restore();
+    }
+  });
+
+  // Two pushes at the same HEAD and base in DIFFERENT repositories are two
+  // different diffs. Dropping `target` from the dedupe key collapses the second
+  // into the first and silently skips its warning.
+  it("warns separately for the same HEAD and base in two different repositories", async () => {
+    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    try {
+      await handlers
+        .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-a push" } }, ctx);
+      await handlers
+        .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-b push" } }, ctx);
+      expect(notifications).toHaveLength(2);
     } finally {
       restore();
     }
