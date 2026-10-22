@@ -23,7 +23,7 @@
  *     `lib/` helper is deliberately left out of this change.
  */
 import { writeSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
@@ -92,12 +92,24 @@ export function commandWorkingDirectory(command: string, cwd: string): string {
   // `git -C <path> push` targets that repo, so it wins over any `cd`.
   if (push[1]) return resolve(cwd, expandHome(unquote(push[1])));
   // Otherwise apply every `cd` the grammar accepts, in order: a later `cd` is
-  // relative to the previous one, and the last one is the shell's cwd.
-  let target = cwd;
+  // relative to the previous one, and the last one is the shell's cwd. Folding
+  // the relative parts and resolving once is the same answer as resolving per
+  // segment, but linear: `resolve` re-normalizes the whole path it is given, so
+  // per-segment calls cost O(path length) on a path that grows with every `cd`
+  // (measured: 16k relative segments = 1.75s, 4x per doubling, on every bash
+  // tool call).
+  let base = cwd;
+  let relative = "";
   for (const cd of command.slice(0, push.index).matchAll(CD_SEGMENT)) {
-    target = resolve(target, expandHome(unquote(cd[1]!)));
+    const segment = expandHome(unquote(cd[1]!));
+    if (isAbsolute(segment)) {
+      base = segment;
+      relative = "";
+    } else {
+      relative = relative ? `${relative}/${segment}` : segment;
+    }
   }
-  return target;
+  return resolve(base, relative);
 }
 
 /** `~/x` is a shell expansion that `pi.exec` never performs — it passes argv. */
@@ -241,6 +253,13 @@ export interface GuardDeps {
  * already closed would kill Pi — turning this warning-only guard into a failed
  * command. Measured: `stderr.write` into a destroyed pipe exits 1, `writeSync`
  * throws `EPIPE` synchronously and is caught.
+ *
+ * The cost of that choice: `writeSync` is unbuffered, so a *full* stderr pipe
+ * throws `EAGAIN` instead of queueing the line (measured, even with `O_NONBLOCK`
+ * cleared — node keeps stdio non-blocking). The catch above swallows it, so a
+ * warning can be dropped when stderr is congested. That is the intended side of
+ * the trade: losing one warning beats blocking or killing a push. The message is
+ * under `PIPE_BUF`, so a short write cannot truncate it.
  */
 export function stderrWarning(message: string): void {
   writeSync(2, `${message}\n`);

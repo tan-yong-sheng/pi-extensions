@@ -2,13 +2,21 @@
 // the guard emits must not kill the process. `process.stderr.write` reports
 // EPIPE as an async 'error' event that print/json mode has no listener for, so
 // this spawns a real child with a destroyed stderr and drives the real guard.
+//
+// Surviving is only half the contract, though: a sink that silently writes
+// nothing also survives. The second case keeps stderr open and asserts the
+// message actually arrives, which is what fails if the writer is stubbed out or
+// aimed at fd 1 instead of fd 2.
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "bun:test";
 
 const GUARD_MODULE = new URL("../pr-size-guard.ts", import.meta.url).href;
 
-/** Runs the guard headless in a child whose stderr pipe is already closed. */
-function runWithClosedStderr(body: string): Promise<{ code: number | null; stdout: string }> {
+/** Runs the guard headless in a child, optionally with a closed stderr pipe. */
+function runHeadless(
+  body: string,
+  options: { closeStderr: boolean },
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const script = `
     const guard = (await import(${JSON.stringify(GUARD_MODULE)})).default;
     const ok = (stdout = "") => ({ stdout, stderr: "", code: 0, killed: false });
@@ -36,19 +44,34 @@ function runWithClosedStderr(body: string): Promise<{ code: number | null; stdou
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
+    let err = "";
     child.stdout.on("data", (d) => (out += d));
-    child.stderr.destroy();
-    child.on("close", (code) => resolve({ code, stdout: out }));
+    child.stderr.on("data", (d) => (err += d));
+    if (options.closeStderr) child.stderr.destroy();
+    child.on("close", (code) => resolve({ code, stdout: out, stderr: err }));
   });
 }
 
+const OVERSIZED_PUSH = `
+  await handlers.get("tool_call")({ toolName: "bash", input: { command: "git push" } }, ctx);
+  process.stdout.write("COMPLETED\\n");
+`;
+
 describe("warning delivery into a closed stderr pipe", () => {
   it("completes an oversized-push check without killing the process", async () => {
-    const { code, stdout } = await runWithClosedStderr(`
-      await handlers.get("tool_call")({ toolName: "bash", input: { command: "git push" } }, ctx);
-      process.stdout.write("SURVIVED\\n");
-    `);
-    expect(stdout).toContain("SURVIVED");
+    const { code, stdout } = await runHeadless(OVERSIZED_PUSH, { closeStderr: true });
+    expect(stdout).toContain("COMPLETED");
+    expect(code).toBe(0);
+  });
+});
+
+describe("warning delivery into an open stderr pipe", () => {
+  it("writes the warning to stderr and still completes", async () => {
+    const { code, stdout, stderr } = await runHeadless(OVERSIZED_PUSH, { closeStderr: false });
+    expect(stdout).toContain("COMPLETED");
+    expect(stderr).toContain("PR size guard");
+    expect(stderr).toContain("oversized");
+    expect(stderr).toContain("Push is not blocked.");
     expect(code).toBe(0);
   });
 });

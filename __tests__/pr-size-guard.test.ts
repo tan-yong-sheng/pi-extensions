@@ -113,6 +113,26 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("git push", "/sess")).toBe("/sess");
   });
 
+  it("resets on an absolute cd instead of appending to the previous path", () => {
+    expect(commandWorkingDirectory("cd a && cd /abs && cd b && git push", "/sess")).toBe(
+      "/abs/b",
+    );
+    expect(commandWorkingDirectory("cd a && cd /abs && git push", "/sess")).toBe("/abs");
+  });
+
+  // Resolving per segment re-normalizes a path that grows with every relative
+  // `cd`, so the cost is quadratic in the segment count: measured 16k relative
+  // segments at 1.75s (4x per doubling) before this was folded into one
+  // `resolve` call, which runs it in single-digit milliseconds. A cap rather
+  // than a ratio, for the same reason as the regex test above.
+  it("stays linear when many relative cd segments build a deep path", () => {
+    const input = `${Array.from({ length: 16_000 }, () => "cd d").join(" && ")} && git push`;
+    commandWorkingDirectory(input, "/sess"); // warm up
+    const started = performance.now();
+    commandWorkingDirectory(input, "/sess");
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
   // Every prefix `looksLikeGitPush` accepts must resolve to the same repo the
   // guard then inspects; otherwise it measures ctx.cwd and warns about the
   // wrong branch. The detector accepted `sudo`/`env`/`command` while this
@@ -340,7 +360,12 @@ describe("thresholds", () => {
   });
 
   it("names only the limit that was exceeded", () => {
-    expect(oversizeSummary({ lines: 900_000, files: 3 })).toBe("900,000 changed lines (limit 800)");
+    // Separator-agnostic on purpose: `toLocaleString()` groups thousands by the
+    // running locale, and the suite runs under bun (en-US, locale-blind) while
+    // production runs node — under `LANG=de_DE.UTF-8` node prints `900.000`.
+    // Pinning the digits keeps the count asserted without pinning the runner.
+    const digits = (summary: string) => summary.replace(/\D/g, "");
+    expect(digits(oversizeSummary({ lines: 900_000, files: 3 }))).toBe("900000800");
     expect(oversizeSummary({ lines: 5, files: 25 })).toBe("25 changed files (limit 20)");
     expect(oversizeSummary({ lines: 900, files: 25 })).toBe(
       "900 changed lines (limit 800) and 25 changed files (limit 20)",
@@ -419,7 +444,7 @@ function wire(
     cwd: "/repo",
     mode: hasUI ? "tui" : "json",
     hasUI,
-    signal: undefined,
+    signal: undefined as AbortSignal | undefined,
     ui: {
       notify(message: string) {
         notifications.push(message);
@@ -726,6 +751,10 @@ describe("wiring", () => {
   // for as long as the child wants — with the suite still green.
   it("bounds every git call with the check timeout and the context signal", async () => {
     const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+    // A real signal, not `undefined`: the default fixture's `signal` is
+    // undefined, which made `expect(call.signal).toBe(ctx.signal)` compare
+    // undefined to undefined and pass with the option removed entirely.
+    ctx.signal = new AbortController().signal;
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
       expect(calls.length).toBeGreaterThan(0);
