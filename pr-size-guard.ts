@@ -22,6 +22,7 @@
  *     This mirrors `secret-guard/src/core/notify.ts`; promoting the two into one
  *     `lib/` helper is deliberately left out of this change.
  */
+import { writeSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
@@ -229,9 +230,20 @@ export interface GuardDeps {
   writeWarning?: (message: string) => void;
 }
 
-/** Prints one line. No ANSI, no control bytes — a CI log is the consumer. */
-function stderrWarning(message: string): void {
-  process.stderr.write(`${message}\n`);
+/**
+ * Prints one line. No ANSI, no control bytes — a CI log is the consumer.
+ *
+ * `writeSync(2, …)` rather than `process.stderr.write`: the latter reports a
+ * closed pipe as an **async** `'error'` event, which no `try/catch` around the
+ * call can see. Print/json mode registers no `stderr` error listener and the
+ * TUI's listener exits on a dead terminal (EPIPE is in its
+ * `DEAD_TERMINAL_ERROR_CODES`), so a warning written into a pipe the CI runner
+ * already closed would kill Pi — turning this warning-only guard into a failed
+ * command. Measured: `stderr.write` into a destroyed pipe exits 1, `writeSync`
+ * throws `EPIPE` synchronously and is caught.
+ */
+export function stderrWarning(message: string): void {
+  writeSync(2, `${message}\n`);
 }
 
 export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {

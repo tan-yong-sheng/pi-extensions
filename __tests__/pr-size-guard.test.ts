@@ -32,6 +32,10 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush("FOO=1 BAR=2 git push")).toBe(true);
     expect(looksLikeGitPush("command git push")).toBe(true);
     expect(looksLikeGitPush("sudo git push")).toBe(true);
+    // Pinned individually so dropping one member of the WRAPPER alternation
+    // fails here instead of passing silently.
+    expect(looksLikeGitPush("env git push")).toBe(true);
+    expect(looksLikeGitPush("env GIT_DIR=/tmp/x git push")).toBe(true);
   });
 
   it("ignores commands that are not a push", () => {
@@ -53,6 +57,12 @@ describe("looksLikeGitPush", () => {
       "bash -c 'git push'",
       "$(git push)",
       "nice git push",
+      "time git push",
+      // A wrapper that takes an option before the command (`sudo -u root`,
+      // `env -i`, `command -p`) is a miss: WRAPPER accepts bare `sudo`/`env`/
+      // `command` only. Listed rather than silently absent.
+      "sudo -u root git push",
+      "env -i git push",
     ]) {
       expect(looksLikeGitPush(command)).toBe(false);
     }
@@ -88,6 +98,15 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory('cd "dir with space" && git push', "/sess")).toBe(
       "/sess/dir with space",
     );
+  });
+
+  // A `cd` that runs *after* the push cannot have changed the push's cwd. The
+  // slice at `push.index` is what enforces that; without a test, iterating every
+  // `cd` in the string passes and the guard inspects a directory the push never
+  // saw.
+  it("ignores a cd that runs after the push", () => {
+    expect(commandWorkingDirectory("git push && cd /after", "/sess")).toBe("/sess");
+    expect(commandWorkingDirectory("git push; cd /after", "/sess")).toBe("/sess");
   });
 
   it("falls back to the session cwd", () => {
@@ -162,6 +181,18 @@ describe("inspectDiff", () => {
   it("returns undefined when the merge base or the diff cannot be read", async () => {
     expect(await inspectDiff(fakeGit({ "merge-base main HEAD": undefined }), "main")).toBeUndefined();
     expect(await inspectDiff(fakeGit({ "merge-base main HEAD": "abc" }), "main")).toBeUndefined();
+  });
+
+  // `--numstat` failing while `--name-only` succeeds is its own arm: a shared
+  // "both undefined" fixture does not reach it, so dropping the numstat check
+  // would leave a silent zero-line diff instead of a reported failure.
+  it("returns undefined when only the numstat read fails", async () => {
+    const git: GitRunner = async (args) => {
+      if (args[0] === "merge-base") return "abc";
+      if (args.includes("--name-only")) return "file.ts\0";
+      return undefined;
+    };
+    expect(await inspectDiff(git, "main")).toBeUndefined();
   });
 
   it("returns a zero size for an empty diff rather than treating it as a failure", async () => {
@@ -355,7 +386,7 @@ function wire(
   delete process.env.PI_PR_SIZE_BASE;
 
   const handlers = new Map<string, Handler>();
-  const calls: { name: string; args: string[]; cwd?: string }[] = [];
+  const calls: { name: string; args: string[]; cwd?: string; timeout?: number; signal?: unknown }[] = [];
   const notifications: string[] = [];
   const headless: string[] = [];
   const pi = {
@@ -363,8 +394,8 @@ function wire(
       handlers.set(event, handler);
       return () => {};
     },
-    exec(name: string, args: string[], options?: { cwd?: string }) {
-      calls.push({ name, args, cwd: options?.cwd });
+    exec(name: string, args: string[], options?: { cwd?: string; timeout?: number; signal?: unknown }) {
+      calls.push({ name, args, cwd: options?.cwd, timeout: options?.timeout, signal: options?.signal });
       return Promise.resolve(respond(name, args));
     },
   } as unknown as ExtensionAPI;
@@ -425,10 +456,17 @@ describe("wiring", () => {
     }
   });
 
-  it("ignores a non-bash tool call", async () => {
+  // The fixture has to carry a push command, or the assertion proves nothing:
+  // with `input: { path }` the regex returns false on undefined and the test
+  // stays green even when `isBashToolCall` is deleted. Verified by removing the
+  // narrowing — only this shape fails.
+  it("ignores a non-bash tool call even when its input looks like a push", async () => {
     const { handlers, ctx, calls, restore } = wire(oversizedRepo);
     try {
-      await handlers.get("tool_call")!({ toolName: "read", input: { path: "x" } }, ctx);
+      await handlers.get("tool_call")!(
+        { toolName: "read", input: { command: "git push" } },
+        ctx,
+      );
       expect(calls).toEqual([]);
     } finally {
       restore();
@@ -662,6 +700,41 @@ describe("wiring", () => {
       );
       expect(calls.length).toBeGreaterThan(0);
       expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/other"]));
+    } finally {
+      restore();
+    }
+  });
+
+  // The timeout is what produces the `killed: true` that `gitRunner` exists to
+  // catch. Drop it from the exec options and every git call can hang the guard
+  // for as long as the child wants — with the suite still green.
+  it("bounds every git call with the check timeout and the context signal", async () => {
+    const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        expect(call.timeout).toBe(5_000);
+        expect(call.signal).toBe(ctx.signal);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  // A failed `gh pr view` can still print a partial ref to stdout. Reading it
+  // as the base would silently compare against the wrong revision — the same
+  // class of failure as inspecting the wrong repository.
+  it("ignores a gh result that failed, even when it printed a ref", async () => {
+    const { handlers, ctx, notifications, restore } = wire((name, args) => {
+      if (name === "/bin/true") return { stdout: "stale-base\n", stderr: "boom", code: 1, killed: false };
+      return oversizedRepo(name, args);
+    });
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("compared with origin/main");
+      expect(notifications[0]).not.toContain("stale-base");
     } finally {
       restore();
     }
