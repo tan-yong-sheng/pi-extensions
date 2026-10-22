@@ -15,7 +15,8 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 | `nono-sandbox.ts` | None — the nono security-sandbox integration | https://registry.nono.sh/packages/nolabs-ai/pi | Managed by `nono` (reinstall/update of the integration overwrites this file) |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |
 | `vision-proxy_read.ts` | `vp` CLI (vision-proxy) | Local project (no public repo): `/home/tys203831/Documents/Coding/vision-proxy` | Build the project; regenerate this file with `vp integration install pi` |
-| `bash-timeout.ts`, `protected-paths.ts`, `pi-perf.ts`, `sdk-presence.ts`, `lib/` | None | — | — |
+| `rtk.ts` | `rtk` CLI | https://github.com/rtk-ai/rtk | `rtk init --agent pi` regenerates this file; `brew install rtk` puts the binary on PATH. Managed by rtk — do not hand-edit, the rewrite rules live in its Rust registry. |
+| `bash-timeout.ts`, `protected-paths.ts`, `pi-perf.ts`, `sdk-presence.ts`, `sleep-guard.ts`, `scheduler.ts`, `lib/` | None | — | — |
 
 ## Notes on how binaries are found
 

@@ -26,11 +26,41 @@ the managed code.
 | `tsconfig.generated.json` | `exclude` (typecheck) | **generated** — `bun run gate`; never hand-edit, not committed |
 | `DEPENDENCIES.md` | one row: dependency / source / install + "managed by X, do not hand-edit" | keep consistent |
 
-Managed files are tracked in git, so no `.gitignore` edit is needed. Only
-`rule.json` `exclude` uses a glob (`orca-*.ts`) that auto-covers a new Orca
-file; `lib/managed.ts`, `.fallowrc.json` (both `entry` and `ignorePatterns`),
-and the generated tsconfig are exact lists, so a new `orca-*` file still needs
-explicit entries in each of those three.
+Managed files stay **tracked** in git, so no `.gitignore` edit is needed for
+them — and they must stay tracked, because a fresh clone has to contain the
+extensions `README.md` and `DEPENDENCIES.md` describe. Only `rule.json`
+`exclude` uses a glob (`orca-*.ts`) that auto-covers a new Orca file;
+`lib/managed.ts`, `.fallowrc.json` (both `entry` and `ignorePatterns`), and the
+generated tsconfig are exact lists, so a new `orca-*` file still needs explicit
+entries in each of those three.
+
+## Local edits are hidden: `skip-worktree`
+
+The eight managed files carry `git update-index --skip-worktree`, so a local
+edit to one produces **no `git status` entry and no diff**. That is deliberate —
+the tools rewrite these files, so their contents are not ours to review — but it
+means an edit can be silently lost from a commit.
+
+    git ls-files -v | grep '^S '      # which paths are marked
+    git update-index --no-skip-worktree orca-prefill.ts   # to see it again
+    git update-index --skip-worktree   orca-prefill.ts    # to hide it again
+
+Two consequences worth knowing:
+
+- The flag lives in `.git/index`, not in history. A fresh clone, and every
+  additional worktree, does **not** inherit it; re-run the `--skip-worktree`
+  command there if you want the same silence.
+- A merge that genuinely changes a marked file refuses with "would be
+  overwritten by merge". Clear it with `--no-skip-worktree` first, merge, then
+  re-apply. Prefer `skip-worktree` over `assume-unchanged`: the latter is a
+  performance hint git is free to ignore, and does not survive an index refresh
+  reliably.
+
+`rtk.ts` is a different case: it is **untracked** and listed in `.gitignore`,
+because it is a removed extension (`1cdba96`) that is deliberately kept on disk
+without re-entering the repo. Do not add the tracked managed files to
+`.gitignore` — it has no effect on a tracked path, so it would be a misleading
+no-op.
 
 ## Add a managed path
 
