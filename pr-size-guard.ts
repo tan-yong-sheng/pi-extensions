@@ -74,8 +74,13 @@ const GIT_PUSH = new RegExp(
   "m",
 );
 
-/** One `cd` segment. The shell's *last* one before the push decides the cwd. */
-const CD_SEGMENT = /(?:^|[;&|\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+/**
+ * One `cd` segment. The shell's *last* one before the push decides the cwd.
+ * Only command-list separators (`;`, `&`, `&&`, `||`, newline) propagate cwd
+ * changes — `cd` in a pipeline stage is in a subshell, so `cd /a | git push`
+ * runs git in the original cwd, not /a.
+ */
+const CD_SEGMENT = /(?:^|[;&\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
 
 export function looksLikeGitPush(command: string): boolean {
   // A push behind a quoted string, `bash -c`, `$(...)`, or a wrapper this
@@ -89,6 +94,10 @@ export function looksLikeGitPush(command: string): boolean {
 export function commandWorkingDirectory(command: string, cwd: string): string {
   const push = GIT_PUSH.exec(command);
   if (!push) return cwd;
+  // The match includes the separator (e.g. "| git push"), so find where "git"
+  // actually starts and use that as the boundary.
+  const gitOffset = push[0].indexOf("git");
+  const pushStart = push.index + gitOffset;
   // `git -C <path> push` targets that repo, so it wins over any `cd`.
   if (push[1]) return resolve(cwd, expandHome(unquote(push[1])));
   // Otherwise apply every `cd` the grammar accepts, in order: a later `cd` is
@@ -98,9 +107,20 @@ export function commandWorkingDirectory(command: string, cwd: string): string {
   // per-segment calls cost O(path length) on a path that grows with every `cd`
   // (measured: 16k relative segments = 1.75s, 4x per doubling, on every bash
   // tool call).
+  //
+  // Pipeline stages are subshells: `cd /a | git push` runs git in the original
+  // cwd. The grammar excludes `|` from separators, but a stage *ending* just
+  // before the push (e.g. `cd /a && echo hi | git push`) is also isolated.
+  // Skip any cd in earlier stages; only the stage containing the push matters.
+  const beforePush = command.slice(0, pushStart);
+  // Find the last pipeline separator before the push match.
+  const lastPipe = beforePush.lastIndexOf("|");
+  // The push runs in the stage after the last `|` (or the whole command if no `|`).
+  const cdPrefix = lastPipe === -1 ? beforePush : beforePush.slice(lastPipe + 1);
+
   let base = cwd;
   let relative = "";
-  for (const cd of command.slice(0, push.index).matchAll(CD_SEGMENT)) {
+  for (const cd of cdPrefix.matchAll(CD_SEGMENT)) {
     const segment = expandHome(unquote(cd[1]!));
     if (isAbsolute(segment)) {
       base = segment;

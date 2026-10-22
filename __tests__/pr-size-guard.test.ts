@@ -158,6 +158,25 @@ describe("commandWorkingDirectory", () => {
     );
     expect(commandWorkingDirectory("git -C ~/work/repo push", "/sess")).toBe(`${home}/work/repo`);
   });
+
+  // Pipeline stages run in subshells: `cd /a | git push` runs git in the
+  // original cwd, not /a. Only command-list separators (;, &&, ||, &, newline)
+  // propagate cwd changes.
+  it("ignores cd in a pipeline stage (subshell)", () => {
+    // `cd /a | git push` — cd is in a subshell, git runs in /sess
+    expect(commandWorkingDirectory("cd /a | git push", "/sess")).toBe("/sess");
+    // `cd /a | cat; git push` — pipeline ends at semicolon, push is in /sess
+    expect(commandWorkingDirectory("cd /a | cat; git push", "/sess")).toBe("/sess");
+    // `cd /a && echo hi | git push` — cd is before the pipeline, but push is in
+    // a subshell stage of that pipeline, so cd still does not affect it
+    expect(commandWorkingDirectory("cd /a && echo hi | git push", "/sess")).toBe("/sess");
+    // `cd /a && git push | cat` — cd affects push, the pipe is after push
+    expect(commandWorkingDirectory("cd /a && git push | cat", "/sess")).toBe("/a");
+    // `cd /a && git push || cat` — || is a command-list separator, cd affects push
+    expect(commandWorkingDirectory("cd /a && git push || cat", "/sess")).toBe("/a");
+    // Multiple pipes: `cd /a | cat | git push` — still a subshell
+    expect(commandWorkingDirectory("cd /a | cat | git push", "/sess")).toBe("/sess");
+  });
 });
 
 describe("countChangedLines", () => {
