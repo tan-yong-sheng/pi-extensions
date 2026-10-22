@@ -123,6 +123,7 @@ binary either degrades or blocks.
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+ | a refusal explaining the alternatives | nothing | — |
+| `pr-size-guard.ts` | Warns before `git push` when the PR diff exceeds 800 changed lines or 20 files; never blocks | a warning naming the size and the base | `git`; `gh` for a stacked PR's base | warns once at startup, falls back to the remote default branch |
 | `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | nothing | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |
@@ -181,10 +182,13 @@ Binaries resolve lazily: an env-var override wins, then known bin dirs and
 | `dcg` | `DCG_BIN` |
 | `betterleaks` | `BETTERLEAKS_BIN` |
 | `vp` | `VP_BIN` |
+| `gh` | `GH_BIN` |
 
 Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_SLEEP_GUARD_MIN_S` (seconds, 0 disables the foreground-sleep block, default 2),
-`WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
+`PI_PR_SIZE_BASE` (the revision `pr-size-guard.ts` compares against; also settable per
+branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked
+PR needs), `WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
 (see header of `task-orchestrator/index.ts`), `PI_SECRET_GUARD_STRICT=1` (withhold
 unscannable content in headless mode too). Backend/selection details:
 `web-browser/README.md`.

@@ -10,7 +10,8 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 | `task-orchestrator/` | `pueue` + `pueued` (plus `git` for worktree paths) | https://github.com/Nukesor/pueue | `brew install pueue` |
 | `dcg-guard.ts` | `dcg` CLI | https://github.com/Dicklesworthstone/destructive_command_guard | `brew install dicklesworthstone/tap/dcg` |
 | `secret-guard/` | `betterleaks` CLI | https://github.com/betterleaks/betterleaks | `brew install betterleaks` or `go install github.com/betterleaks/betterleaks@latest` |
-| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
+| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `pr-size-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
+| `pr-size-guard.ts` | `gh` (optional — resolves an existing PR's base) | https://github.com/cli/cli | Optional. `brew install gh`; without it a stacked PR's real base is undiscoverable, so set `PI_PR_SIZE_BASE` or `git config branch.<branch>.piPrBase <parent>`. |
 | `herdr-agent-state.ts` | None — talks to the Herdr runtime over `$HERDR_SOCKET_PATH` | — | Managed by `herdr` (reinstall/update of the integration overwrites this file) |
 | `nono-sandbox.ts` | None — the nono security-sandbox integration | https://registry.nono.sh/packages/nolabs-ai/pi | Managed by `nono` (reinstall/update of the integration overwrites this file) |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |
@@ -27,6 +28,9 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
   | `dcg` | `DCG_BIN` |
   | `betterleaks` | `BETTERLEAKS_BIN` |
   | `vp` | `VP_BIN` |
+  | `gh` | `GH_BIN` |
+
+- `pr-size-guard.ts` treats `gh` as optional and never blocks a push. With no `gh` it warns once at `session_start` and falls back to the remote default branch, which is wrong for a stacked PR — that is what `PI_PR_SIZE_BASE` and `branch.<branch>.piPrBase` are for. Warnings go through `ctx.ui.notify` in the TUI/RPC and to stderr in print/json (where the UI is a no-op), the same split `secret-guard` uses, so a headless push still reports an oversized diff.
 
 - `task-orchestrator/subagents/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
 - `dcg-guard.ts` fails open if `dcg` is missing, so a broken install never wedges Pi.

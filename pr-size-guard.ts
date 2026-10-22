@@ -1,0 +1,334 @@
+/**
+ * PR size guard: warns before a `git push` whose PR diff exceeds 800 changed
+ * lines or 20 files. Warning-only by contract — it never blocks a push and never
+ * touches the repository.
+ *
+ * Both `bash` tool calls and `!` commands are watched, because either can push.
+ *
+ * Wiring decisions worth keeping:
+ *   - `git`/`gh` run through `pi.exec` (argv arrays, no shell), so no user text
+ *     reaches an interpreter and timeout/cancel are the SDK's.
+ *   - `pi.exec` resolves a child it killed with `code: 0` and whatever partial
+ *     stdout had arrived (measured: `printf partial; sleep 5` with a 200 ms
+ *     timeout gives `{stdout: "partial", code: 0, killed: true}`). Reading only
+ *     `code` would therefore turn a truncated diff into a confident answer, so
+ *     `killed` is checked first.
+ *   - A failure inside the check becomes a notification, never a throw. A
+ *     `tool_call` handler that throws blocks the tool, and blocking is exactly
+ *     what this guard promises never to do.
+ *   - `ctx.ui.notify` is a no-op in print/json modes, so a warning there would be
+ *     lost. Headless runs get the same message on stderr instead — the only
+ *     surface a CI or `-p` run can see. Never both: stderr would corrupt the TUI.
+ *     This mirrors `secret-guard/src/core/notify.ts`; promoting the two into one
+ *     `lib/` helper is deliberately left out of this change.
+ */
+import { resolve } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { resolveExecutable } from "./lib/resolve-bin.ts";
+
+const MAX_CHANGED_LINES = 800;
+const MAX_CHANGED_FILES = 20;
+const CHECK_TIMEOUT_MS = 5_000;
+const PREFIX = "PR size guard:";
+
+export interface CommandResult {
+  stdout: string;
+  stderr: string;
+  code: number;
+  killed: boolean;
+}
+
+/** Runs one argv command. The only process seam the decision logic needs. */
+export type CommandRunner = (
+  command: string,
+  args: string[],
+  cwd: string,
+) => Promise<CommandResult>;
+
+/** Trimmed stdout of one `git` invocation, or undefined when it did not succeed. */
+export type GitRunner = (args: string[]) => Promise<string | undefined>;
+
+export interface DiffSize {
+  lines: number;
+  files: number;
+}
+
+/**
+ * One grammar shared by detection and cwd resolution: a push the guard claims
+ * to watch has to resolve to the same repository the guard then inspects.
+ *
+ * `\s*` is deliberately absent around the separators. `\n` is itself a
+ * separator, so a `\s*` that also eats newlines makes every line start rescan
+ * the rest of a blank-line run — quadratic on a heredoc-sized command (measured
+ * 50k blank lines: 1.7s detection, 6.6s resolution).
+ */
+const SEGMENT = String.raw`(?:^|[;&|\n])[ \t]*`;
+const WRAPPER = String.raw`(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+)|(?:command|sudo|env))[ \t]+`;
+
+/** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
+ * `-` in `git push-pr-review`, a different (alias) command, not a push. */
+const GIT_PUSH = new RegExp(
+  `${SEGMENT}(?:${WRAPPER})*git\\s+(?:-C[ \\t]+("[^"]+"|'[^']+'|\\S+)[ \\t]+)?push(?![\\w-])`,
+  "m",
+);
+
+/** One `cd` segment. The shell's *last* one before the push decides the cwd. */
+const CD_SEGMENT = /(?:^|[;&|\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+
+export function looksLikeGitPush(command: string): boolean {
+  // A push behind a quoted string, `bash -c`, `$(...)`, or a wrapper this
+  // grammar does not know (`nice`, `time`, an absolute `/usr/bin/git`) is a
+  // known miss: the guard stays out of the way rather than parsing a shell it
+  // cannot see. `__tests__/pr-size-guard.test.ts` lists them, so adding one is
+  // a visible decision instead of silent drift.
+  return GIT_PUSH.test(command);
+}
+
+export function commandWorkingDirectory(command: string, cwd: string): string {
+  const push = GIT_PUSH.exec(command);
+  if (!push) return cwd;
+  // `git -C <path> push` targets that repo, so it wins over any `cd`.
+  if (push[1]) return resolve(cwd, expandHome(unquote(push[1])));
+  // Otherwise apply every `cd` the grammar accepts, in order: a later `cd` is
+  // relative to the previous one, and the last one is the shell's cwd.
+  let target = cwd;
+  for (const cd of command.slice(0, push.index).matchAll(CD_SEGMENT)) {
+    target = resolve(target, expandHome(unquote(cd[1]!)));
+  }
+  return target;
+}
+
+/** `~/x` is a shell expansion that `pi.exec` never performs — it passes argv. */
+function expandHome(value: string): string {
+  if (value !== "~" && !value.startsWith("~/")) return value;
+  const home = process.env.HOME || process.env.USERPROFILE;
+  return home ? home + value.slice(1) : value;
+}
+
+function unquote(value: string): string {
+  return value.replace(/^['"]|['"]$/g, "");
+}
+
+export function gitRunner(run: CommandRunner, cwd: string): GitRunner {
+  return async (args) => {
+    const result = await run("git", args, cwd);
+    if (result.killed || result.code !== 0) return undefined;
+    return result.stdout.trim();
+  };
+}
+
+/** Explicit base first: the only source that works for a stacked PR. */
+async function configuredBase(git: GitRunner): Promise<string | undefined> {
+  const fromEnv = process.env.PI_PR_SIZE_BASE?.trim();
+  if (fromEnv) return fromEnv;
+  const branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (!branch) return undefined;
+  return (await git(["config", "--get", `branch.${branch}.piPrBase`])) || undefined;
+}
+
+/**
+ * The commit-ish this push is judged against: explicit override, then an
+ * existing PR's real base (correct for stacked PRs), then the remote default
+ * branch, then the usual local branch names.
+ */
+export async function resolveBase(
+  git: GitRunner,
+  prBaseName: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const configured = await configuredBase(git);
+  if (configured && (await git(["rev-parse", "--verify", `${configured}^{commit}`]))) {
+    return configured;
+  }
+
+  const prBase = await prBaseName();
+  if (prBase) {
+    for (const candidate of [`origin/${prBase}`, prBase]) {
+      if (await git(["rev-parse", "--verify", `${candidate}^{commit}`])) return candidate;
+    }
+  }
+
+  const originHead = await git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+  if (originHead && (await git(["rev-parse", "--verify", `${originHead}^{commit}`]))) {
+    return originHead;
+  }
+
+  for (const candidate of ["origin/main", "origin/master", "main", "master"]) {
+    if (await git(["rev-parse", "--verify", `${candidate}^{commit}`])) return candidate;
+  }
+  return undefined;
+}
+
+/** Added plus deleted lines in `git diff --numstat`; binary rows report "-". */
+export function countChangedLines(numstat: string): number {
+  let lines = 0;
+  for (const row of numstat.split("\n")) {
+    if (!row) continue;
+    const [added, deleted] = row.split("\t");
+    if (added === "-" || deleted === "-") continue;
+    lines += (Number.parseInt(added ?? "", 10) || 0) + (Number.parseInt(deleted ?? "", 10) || 0);
+  }
+  return lines;
+}
+
+/**
+ * The PR's diff size. The merge base is used so commits already shared with the
+ * base are excluded, and a rename counts one file because `--name-only` reports
+ * only the target path.
+ */
+export async function inspectDiff(git: GitRunner, base: string): Promise<DiffSize | undefined> {
+  const mergeBase = await git(["merge-base", base, "HEAD"]);
+  if (!mergeBase) return undefined;
+
+  const numstat = await git(["diff", "--numstat", `${mergeBase}...HEAD`]);
+  const names = await git(["diff", "--name-only", "-z", `${mergeBase}...HEAD`]);
+  if (numstat === undefined || names === undefined) return undefined;
+
+  return { lines: countChangedLines(numstat), files: names.split("\0").filter(Boolean).length };
+}
+
+export function isOversized(diff: DiffSize): boolean {
+  return diff.lines > MAX_CHANGED_LINES || diff.files > MAX_CHANGED_FILES;
+}
+
+export function oversizeSummary(diff: DiffSize): string {
+  return [
+    diff.lines > MAX_CHANGED_LINES
+      ? `${diff.lines.toLocaleString()} changed lines (limit ${MAX_CHANGED_LINES})`
+      : undefined,
+    diff.files > MAX_CHANGED_FILES ? `${diff.files} changed files (limit ${MAX_CHANGED_FILES})` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+}
+
+/** The base branch of an existing PR, when `gh` is installed and authenticated. */
+async function ghPrBase(
+  run: CommandRunner,
+  cwd: string,
+  gh: string,
+): Promise<string | undefined> {
+  const result = await run(
+    gh,
+    ["pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"],
+    cwd,
+  );
+  if (result.killed || result.code !== 0) return undefined;
+  const name = result.stdout.trim();
+  return name.length > 0 ? name : undefined;
+}
+
+/**
+ * Narrow seam so the decision logic can be driven without a Pi session or a
+ * machine that happens to have `gh`. Pi calls the factory with `pi` alone, so
+ * the defaults are the production behavior.
+ */
+export interface GuardDeps {
+  resolveGh?: () => string | null;
+  /** Where a headless warning goes. Injected so a test can observe it. */
+  writeWarning?: (message: string) => void;
+}
+
+/** Prints one line. No ANSI, no control bytes — a CI log is the consumer. */
+function stderrWarning(message: string): void {
+  process.stderr.write(`${message}\n`);
+}
+
+export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
+  // Keyed by repo+HEAD+base: a push retried after an unrelated command must not
+  // repeat the same warning. Scoped to this runtime, so a reload starts clean.
+  const warned = new Set<string>();
+  const resolveGh = deps.resolveGh ?? (() => resolveExecutable({ envVar: "GH_BIN", names: "gh" }));
+  const writeWarning = deps.writeWarning ?? stderrWarning;
+  let ghBin: string | null | undefined;
+
+  const ghExecutable = (): string | null => {
+    if (ghBin === undefined) ghBin = resolveGh();
+    return ghBin;
+  };
+
+  /**
+   * One warning, on whichever surface the mode actually has: `ctx.ui.notify` in
+   * the TUI/RPC, stderr in print/json, where the UI is a no-op.
+   */
+  const warn = (ctx: ExtensionContext, message: string): void => {
+    // A sink that throws must never become the reason a push fails: the catch
+    // arm in `check` reports through this same function, so an EPIPE on stderr
+    // (CI) or a throwing `ctx.ui.notify` would otherwise escape the handler and
+    // `tool_call` rejects there. Losing the message beats blocking the push,
+    // and the second surface is not tried — stderr next to a live TUI corrupts
+    // it, which is why the split is exclusive in the first place.
+    try {
+      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      else writeWarning(message);
+    } catch {
+      // Best effort only. A warning that cannot be delivered is not an error
+      // this guard may convert into a blocked `git push`.
+    }
+  };
+
+  pi.on("session_start", async (_event, ctx) => {
+    if (ghExecutable()) return;
+    warn(
+      ctx,
+      `${PREFIX} \`gh\` was not found, so an existing PR's base cannot be discovered; the guard falls back to the remote default branch. For a stacked PR set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`. Install gh: https://github.com/cli/cli#installation`,
+    );
+  });
+
+  async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
+    try {
+      if (!looksLikeGitPush(command)) return;
+
+      const target = commandWorkingDirectory(command, cwd);
+      const run: CommandRunner = (name, args, dir) =>
+        pi.exec(name, args, { cwd: dir, timeout: CHECK_TIMEOUT_MS, signal: ctx.signal });
+      const git = gitRunner(run, target);
+      const gh = ghExecutable();
+
+      const base = await resolveBase(
+        git,
+        async () => (gh ? ghPrBase(run, target, gh) : undefined),
+      );
+      if (!base) {
+        warn(
+          ctx,
+          `${PREFIX} could not determine the comparison base; push is allowed. For a stacked PR, set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`.`,
+        );
+        return;
+      }
+
+      const diff = await inspectDiff(git, base);
+      if (!diff) {
+        warn(ctx, `${PREFIX} could not calculate the diff against ${base}; push is allowed.`);
+        return;
+      }
+      if (!isOversized(diff)) return;
+
+      const head = (await git(["rev-parse", "--short", "HEAD"])) ?? "unknown";
+      const key = `${target}:${head}:${base}`;
+      if (warned.has(key)) return;
+      warned.add(key);
+
+      warn(
+        ctx,
+        `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
+      );
+    } catch (error) {
+      // Never let this guard be the reason a push fails: a throw from a
+      // `tool_call` handler blocks the tool, and a `user_bash` handler failure
+      // blocks the command.
+      const detail = error instanceof Error ? error.message : String(error);
+      warn(ctx, `${PREFIX} check failed (${detail}); push is allowed.`);
+    }
+  }
+
+  pi.on("tool_call", async (event, ctx) => {
+    if (!isBashToolCall(event)) return;
+    await check(event.input.command, ctx.cwd, ctx);
+  });
+
+  pi.on("user_bash", async (event, ctx) => {
+    // Returning nothing hands the command back to local execution unchanged.
+    await check(event.command, event.cwd, ctx);
+  });
+}

@@ -13,6 +13,7 @@
     "orca-prefill.ts",
     "orca-titlebar-spinner.ts",
     "pi-perf.ts",
+    "pr-size-guard.ts",
     "protected-paths.ts",
     "scheduler.ts",
     "sdk-presence.ts",
