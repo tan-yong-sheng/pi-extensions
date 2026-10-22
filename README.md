@@ -224,6 +224,14 @@ bun run validate       # all of the above, the pre-push chain
 lefthook install       # pre-commit secret scan + pre-push validation (once)
 ```
 
+Those prove the predicates. To prove an extension still works inside a real Pi
+session — after an SDK bump, or before shipping anything that hooks the tool
+pipeline — drive one with
+`.agents/skills/verify-extensions/scripts/drive.ts`. See
+`.agents/skills/verify-extensions/SKILL.md`. The distinction is not academic:
+`git-trunk-commit-guard.ts` once drifted onto an `exec` signature the SDK no
+longer had, kept loading, and blocked nothing while every test stayed green.
+
 For code and extension conventions, see
 [`CODING_STANDARDS.md`](CODING_STANDARDS.md).
 
