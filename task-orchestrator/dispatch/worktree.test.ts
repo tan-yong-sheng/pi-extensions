@@ -7,6 +7,8 @@ import {
 	createEphemeralTree,
 	flattenWorktreeSlug,
 	removeEphemeralWorktree,
+	gitChildEnv,
+	LOCAL_REPO_ENV_VARS,
 	runGit,
 	validateWorktreeSlug,
 	worktreeBranchName,
@@ -472,35 +474,116 @@ describe("ephemeral lifecycle primitives (U4b stashed-shape)", () => {
 	});
 });
 
+describe("runGit environment scrub (#43)", () => {
+	const hasGit = (() => {
+		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
+	})();
+
+	const withEnv = async <T>(vars: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> => {
+		const saved = Object.keys(vars).map((key) => [key, process.env[key]] as const);
+		for (const [key, value] of Object.entries(vars)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		try {
+			return await run();
+		} finally {
+			for (const [key, value] of saved) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	};
+
+	const initRepo = (root: string) => {
+		mkdirSync(root, { recursive: true });
+		const env = { ...process.env };
+		for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+		execFileSync("git", ["init", "-q"], { cwd: root, env, stdio: "pipe" });
+	};
+
+	test.skipIf(!hasGit)("an inherited GIT_DIR cannot retarget a runGit call", async () => {
+		// The production half of #33: the suite was fixed to scrub its own
+		// environment, which left `runGit` itself exposed. With GIT_DIR set, `git -C
+		// <own>` resolves the OTHER repository, so every git call the extension makes
+		// from a git hook would operate on the operator's repo.
+		const own = mkdtempSync(join(tmpdir(), "wt-own-"));
+		const victim = mkdtempSync(join(tmpdir(), "wt-victim-"));
+		try {
+			initRepo(own);
+			initRepo(victim);
+			const res = await withEnv(
+				{ GIT_DIR: join(victim, ".git"), GIT_WORK_TREE: victim },
+				() => runGit(["rev-parse", "--absolute-git-dir"], own),
+			);
+			expect(res.code).toBe(0);
+			// The call must report the repo it was pointed at, not the one the
+			// inherited variable names.
+			expect(realpathSync(res.stdout.trim())).toBe(realpathSync(join(own, ".git")));
+			expect(realpathSync(res.stdout.trim())).not.toBe(realpathSync(join(victim, ".git")));
+		} finally {
+			rmSync(own, { recursive: true, force: true });
+			rmSync(victim, { recursive: true, force: true });
+		}
+	});
+
+	test.skipIf(!hasGit)("LOCAL_REPO_ENV_VARS covers what the installed git calls local", () => {
+		// The list is a snapshot of `git rev-parse --local-env-vars`. A test that only
+		// compares the constant to itself cannot notice a git upgrade adding a variable
+		// that `runGit` would then inherit — so this asks the installed git directly.
+		// A failure here means: extend the list, do not delete this test.
+		const reported = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+			stdio: "pipe",
+			env: (() => {
+				const env = { ...process.env };
+				for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+				return env;
+			})(),
+		})
+			.toString()
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0)
+			.sort();
+		const declared: readonly string[] = [...LOCAL_REPO_ENV_VARS].sort();
+		// Report the sets, not just a boolean: the fix is "add the missing name".
+		expect({ missing: reported.filter((k) => !declared.includes(k)) }).toEqual({ missing: [] });
+		expect({ stale: declared.filter((k) => !reported.includes(k)) }).toEqual({ stale: [] });
+	});
+
+	test.skipIf(!hasGit)("gitChildEnv drops every local-repository variable", () => {
+		// Asserted on the environment directly as well: a behavioural test alone would
+		// let a future change scrub only the names it happens to exercise.
+		const vars = Object.fromEntries(LOCAL_REPO_ENV_VARS.map((key) => [key, "/nonexistent"]));
+		const saved = Object.entries(vars).map(([key, value]) => [key, process.env[key]] as const);
+		Object.assign(process.env, vars);
+		try {
+			const env = gitChildEnv();
+			for (const key of LOCAL_REPO_ENV_VARS) expect(env[key]).toBeUndefined();
+			// The no-prompt hardening must survive the scrub.
+			expect(env.GIT_TERMINAL_PROMPT).toBe("0");
+			expect(env.GIT_ASKPASS).toBe("");
+			// And process.env itself must be untouched: this process inherited those
+			// variables for a reason.
+			expect(process.env.GIT_DIR).toBe("/nonexistent");
+		} finally {
+			for (const [key, value] of saved) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	});
+});
+
 describe("runGit hardening (layer 2: hooks)", () => {
 	const hasGit = (() => {
 		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
 	})();
 
-	// Exactly what `git rev-parse --local-env-vars` reports on git 2.43 — the
-	// GIT_* variables git itself calls local to the repository, taken whole rather
-	// than filtered to the names that look dangerous. `GIT_DIR` shows why: with it
-	// set, `git -C <tmpdir>` still resolves the repository it names, so a fixture
-	// that shells out under a git hook writes to the operator's repository instead
-	// of its own.
-	const LOCAL_REPO_ENV_VARS = [
-		"GIT_DIR",
-		"GIT_WORK_TREE",
-		"GIT_IMPLICIT_WORK_TREE",
-		"GIT_INDEX_FILE",
-		"GIT_OBJECT_DIRECTORY",
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-		"GIT_COMMON_DIR",
-		"GIT_PREFIX",
-		"GIT_GRAFT_FILE",
-		"GIT_SHALLOW_FILE",
-		"GIT_REPLACE_REF_BASE",
-		"GIT_NO_REPLACE_OBJECTS",
-		"GIT_CONFIG",
-		"GIT_CONFIG_COUNT",
-		"GIT_CONFIG_PARAMETERS",
-	] as const;
 
+	// Shared with the production runner (#43): one list, the one with evidence behind
+	// it. A second copy here could drift from what runGit actually scrubs, and the
+	// test would then pass against an environment the runner never sees.
 	function fixtureEnv(): NodeJS.ProcessEnv {
 		const env = { ...process.env };
 		for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
