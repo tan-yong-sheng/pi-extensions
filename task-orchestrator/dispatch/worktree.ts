@@ -11,8 +11,18 @@
 // spikes validated.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+	accessSync,
+	constants,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
 
@@ -83,14 +93,107 @@ export type WorktreePaths = {
 	worktreePathFor: (repoRoot: string, slug: string) => string;
 };
 
-export function defaultWorktreePaths(fs: {
-	join: (...parts: string[]) => string;
-}): WorktreePaths {
+/** Real-filesystem probe for the placement ladder. Writable means "could create
+ * a child dir here", not "the inode has the w bit" — the ladder asks a practical
+ * question, and a root-owned dir the process cannot write into is unwritable for
+ * our purposes even when the mode says otherwise. */
+export function defaultPlacementProbe(): PlacementProbe {
 	return {
-		worktreesDir: (repoRoot: string) => fs.join(repoRoot, ".pi", "worktrees"),
-		worktreePathFor: (repoRoot: string, slug: string) =>
-			fs.join(repoRoot, ".pi", "worktrees", flattenWorktreeSlug(slug)),
+		join,
+		basename,
+		dirname,
+		isDir: (p: string) => {
+			try {
+				return statSync(p).isDirectory();
+			} catch {
+				return false;
+			}
+		},
+		isWritable: (p: string) => {
+			try {
+				accessSync(p, constants.W_OK);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		readFile: (p: string) => {
+			try {
+				return readFileSync(p, "utf8");
+			} catch {
+				return null;
+			}
+		},
+		writeFile: (p: string, body: string) => {
+			writeFileSync(p, body, "utf8");
+		},
+		mkdirp: (p: string) => {
+			mkdirSync(p, { recursive: true });
+		},
+		writeFileExclusive: (p: string, body: string) => {
+			// `wx` is the atomic claim: it fails if the file exists, so the winner is
+			// decided by the filesystem rather than by a read-then-write race.
+			writeFileSync(p, body, { encoding: "utf8", flag: "wx" });
+		},
+		listDir: (p: string) => {
+			try {
+				return readdirSync(p);
+			} catch {
+				return [];
+			}
+		},
+		home: homeDir(),
 	};
+}
+
+/** Read the explicit override for a repo: `git config worktree.dir`. Ladder step 1
+ * is only real if something actually reads it — an unreachable rung is decoration.
+ * Returns null when unset, when git fails, or when the value is blank; a misconfigured
+ * repo must fall through to the inferred steps, not fail the dispatch. */
+export async function readExplicitWorktreeDir(
+	git: GitRunner,
+	repoRoot: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const r = await git(["config", "--get", "worktree.dir"], repoRoot, signal);
+	if (r.code !== 0) return null;
+	const value = r.stdout.trim();
+	return value.length > 0 ? value : null;
+}
+
+/** Build the two path accessors from an already-decided directory. Pure, so the
+ * decision (which may refuse) stays separate from the arithmetic. The dir is fixed
+ * at construction, which is why the accessors ignore their `repoRoot` argument —
+ * callers pass it only because `WorktreePaths` is used in map/filter positions. */
+export function worktreePathsForDir(
+	join: (...parts: string[]) => string,
+	dir: string,
+): WorktreePaths {
+	return {
+		worktreesDir: (_repoRoot: string) => dir,
+		worktreePathFor: (_repoRoot: string, slug: string) => join(dir, flattenWorktreeSlug(slug)),
+	};
+}
+
+/** The one derivation new worktrees go through (issue #34). `explicitDir` is the
+ * caller's `worktree.dir` read (see `readExplicitWorktreeDir`); undefined means
+ * "no override configured".
+ *
+ * A ladder refusal is returned, never swallowed and never thrown. Swallowing it is
+ * what let a volatile tree through the production claim path while the unit tests
+ * still passed; throwing escapes callers whose contracts say "never throws". */
+export function defaultWorktreePaths(
+	fs: { join: (...parts: string[]) => string },
+	repoRoot: string,
+	placement: { explicitDir?: string | null; probe?: PlacementProbe } = {},
+): { ok: true; paths: WorktreePaths } | { ok: false; reason: string } {
+	const decided = resolveWorktreePlacement({
+		root: repoRoot,
+		explicitDir: placement.explicitDir,
+		probe: placement.probe ?? defaultPlacementProbe(),
+	});
+	if (!decided.ok) return { ok: false, reason: decided.reason };
+	return { ok: true, paths: worktreePathsForDir(fs.join, decided.placement.dir) };
 }
 
 /** Remove an ephemeral tree by RECORD path+branch. Single `-f` cap —

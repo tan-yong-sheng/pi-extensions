@@ -32,7 +32,8 @@ import type { NoteDispatchEntry } from "../model/dispatch-entry.ts";
 import type { ExecutionConflict } from "./execution-policy.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
+import { defaultPlacementProbe, validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
+import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement.ts";
 
 // DispatchWake lives in task-label.ts beside CompletionMode, so the wide and
 // narrow unions cannot drift; re-exported here for existing importers.
@@ -248,7 +249,11 @@ export type DispatchArgsInput = {
  * this unit only answers "where" — never creates anything. */
 export type WorktreeSelector =
 	| { ok: true; directory: string }
-	| { ok: false; error: string };
+	// `refused` marks a deliberate ladder refusal (volatile repo, unwritable root
+	// with no home). The plan tolerates `ok:false` for a named tree whose dir does
+	// not exist yet, so without this flag that tolerance would also swallow a real
+	// refusal and report the wrong cause.
+	| { ok: false; error: string; refused?: true };
 
 /** U2 (Phase 2a, R10-named): route a selector to a directory. Absolute
  * paths keep the U1 validated-path behavior; bare names resolve a named
@@ -259,6 +264,8 @@ export function resolveWorktreeSelector(
 	value: unknown,
 	sessionCwd: string,
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null,
+	placementProbe: PlacementProbe = defaultPlacementProbe(),
+	explicitDir: string | null = null,
 ): WorktreeSelector {
 	if (typeof value === "string") {
 		const trimmed = value.trim().replace(/;/g, ",");
@@ -275,9 +282,29 @@ export function resolveWorktreeSelector(
 		if (slugError !== undefined) return { ok: false, error: slugError };
 			const seen = probe(sessionCwd);
 			if (seen === null || !seen.inGitRepo) {
-				return { ok: false, error: "worktree:<name> needs a git repository session cwd to anchor the canonical root." };
+				// `refused` too: this is a deliberate refusal, not "the dir does not
+				// exist yet", so the named-selector tolerance in planDispatch must not
+				// swallow it and report a holder conflict instead.
+				return {
+					ok: false,
+					error: "worktree:<name> needs a git repository session cwd to anchor the canonical root.",
+					refused: true,
+				};
 			}
-			return { ok: true, directory: join(seen.canonical, ".pi", "worktrees", trimmed.replaceAll("/", "+")) };
+			// Same ladder as the ephemeral path: a named selector must land where a
+			// lifecycle-created tree would, or the two consumers fragment the
+			// convention this standard exists to fix (issue #34). A refusal is
+			// reported like every other planning failure, never thrown.
+			const placement = resolveWorktreePlacement({
+				root: seen.canonical,
+				explicitDir: explicitDir,
+				probe: placementProbe,
+				// Planning answers "where would this go"; it must not create a directory
+				// or write a marker under $HOME to find out. The claim does that.
+				preview: true,
+			});
+			if (!placement.ok) return { ok: false, error: placement.reason, refused: true };
+			return { ok: true, directory: join(placement.placement.dir, trimmed.replaceAll("/", "+")) };
 		}
 	}
 	return resolveWorktreePathSelector(value, probe);
@@ -419,6 +446,22 @@ export function planDispatch(
 	onCompletionDefault: CompletionMode = "follow-up",
 	probe: (dir: string) => { canonical: string; isDir: boolean; inGitRepo: boolean } | null = defaultWorktreeProbe,
 	runnersForCreate?: Pick<DispatchRunners, "claimEphemeral" | "createEphemeral" | "removeEphemeral" | "settleEphemeral">,
+	// The `worktree.dir` override, already read by the caller. `planDispatch` is
+	// synchronous and has no git runner, so it cannot run `git config` itself.
+	// Passing the value in keeps the planned path equal to the claimed path when an
+	// override is configured; without it the plan predicts `.worktrees/<slug>` while
+	// the claim writes `<override>/<slug>`.
+	//
+	// `dispatchTask` does not read the override before planning, so when
+	// `worktree.dir` is set the plan-time `wt.directory` is a prediction. It stays a
+	// preview: `dispatchTask` rewrites `--working-directory` from the claimed dir
+	// before the add, and the named holder check also uses the claimed path, so the
+	// predicted dir never decides where a task runs or what it collides with.
+	//
+	// The parameter exists for callers that HAVE already read the override, and so
+	// the signature states the dependency. Closing the gap properly means giving this
+	// module a git runner — a larger change than the preview is worth.
+	explicitWorktreeDir: string | null = null,
 ): DispatchPlan {
 	const afterList = parseAfterIds(input.after);
 	// chains++ (Step 1): no mint/join. `chain` still parses (migration
@@ -458,7 +501,7 @@ export function planDispatch(
 	}) ?? `pi-session:${input.sessionId};completion:${effectiveOnCompletion}`;
 	const fullLabel = [label, ...(input.extra ?? []).filter((part) => part)].join(";");
 	const delayExpr = parseDelay(input.delay);
-	const wt = resolveWorktreeSelector(input.worktree, args.workingDirectory, probe);
+	const wt = resolveWorktreeSelector(input.worktree, args.workingDirectory, probe, undefined, explicitWorktreeDir);
 	const kind = worktreeKindFor(input.worktree);
 	// N1: BOTH ephemeral and named need creation (named create-or-resume).
 	// The plan-time `wt.directory` for named is only the predicted path
@@ -482,7 +525,10 @@ export function planDispatch(
 	const namedSlugValid = kind?.kind === "named" && validateWorktreeSlug(kind.slug) === undefined;
 	const worktreeError = worktreeRunnerMissing
 		? `worktree:${typeof input.worktree === "string" ? input.worktree : "ephemeral"} needs the worktree lifecycle (runners missing).`
-		: !wt.ok && !(kind?.kind === "named" && namedSlugValid)
+		// A deliberate refusal is never tolerated, even for a named selector: the
+		// missing-dir exception exists for a tree that has not been created yet, not
+		// for a placement the ladder has ruled out.
+		: !wt.ok && !(kind?.kind === "named" && namedSlugValid && wt.refused !== true)
 			? wt.error
 			: undefined;
 	// U4b-reorder: the plan-time tree dir for ephemeral is UNKNOWN (the
