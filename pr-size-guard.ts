@@ -80,8 +80,6 @@ const GIT_PUSH = new RegExp(
  * changes — `cd` in a pipeline stage is in a subshell, so `cd /a | git push`
  * runs git in the original cwd, not /a.
  */
-const CD_SEGMENT = /(?:^|[;&\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
-
 export function looksLikeGitPush(command: string): boolean {
   // A push behind a quoted string, `bash -c`, `$(...)`, or a wrapper this
   // grammar does not know (`nice`, `time`, an absolute `/usr/bin/git`) is a
@@ -100,37 +98,48 @@ export function commandWorkingDirectory(command: string, cwd: string): string {
   const pushStart = push.index + gitOffset;
   // `git -C <path> push` targets that repo, so it wins over any `cd`.
   if (push[1]) return resolve(cwd, expandHome(unquote(push[1])));
-  // Otherwise apply every `cd` the grammar accepts, in order: a later `cd` is
-  // relative to the previous one, and the last one is the shell's cwd. Folding
-  // the relative parts and resolving once is the same answer as resolving per
-  // segment, but linear: `resolve` re-normalizes the whole path it is given, so
-  // per-segment calls cost O(path length) on a path that grows with every `cd`
-  // (measured: 16k relative segments = 1.75s, 4x per doubling, on every bash
-  // tool call).
-  //
-  // Pipeline stages are subshells: `cd /a | git push` runs git in the original
-  // cwd. The grammar excludes `|` from separators, but a stage *ending* just
-  // before the push (e.g. `cd /a && echo hi | git push`) is also isolated.
-  // Skip any cd in earlier stages; only the stage containing the push matters.
   const beforePush = command.slice(0, pushStart);
-  // Find the last pipeline separator before the push match.
-  // `||` is a command-list operator, not a pipe — skip it.
-  let lastPipe = -1;
+
+  // Shell semantics for `cd` before a push:
+  // 1. Pipeline stages (`|`) are subshells — cd inside earlier stages doesn't affect later ones.
+  // 2. Command-list `&&`/`;`/`\n` BEFORE a `|` DO affect later stages (they run in current shell).
+  // 3. Background `&` creates a subshell — cd after `&` doesn't affect later commands.
+  //
+  // Strategy: find the rightmost subshell boundary (`|` or standalone `&`),
+  // then collect cd commands after that point.
+  let subshellBoundary = -1;
   for (let i = beforePush.length - 1; i >= 0; i--) {
-    if (beforePush[i] !== "|") continue;
-    // Skip `||` — the char before or after must not also be `|`.
-    if (i > 0 && beforePush[i - 1] === "|") continue;
-    if (i + 1 < beforePush.length && beforePush[i + 1] === "|") continue;
-    lastPipe = i;
-    break;
+    const ch = beforePush[i]!;
+    if (ch === "|" && (i === 0 || beforePush[i - 1] !== "|")) {
+      // Found a pipe (not `||`). Check if it's part of `||` on the right.
+      if (i + 1 < beforePush.length && beforePush[i + 1] === "|") continue;
+      subshellBoundary = i;
+      break;
+    }
+    if (ch === "&" && (i === 0 || beforePush[i - 1] !== "&")) {
+      // Found standalone `&` (not `&&`). Check if it's part of `&&` on the right.
+      if (i + 1 < beforePush.length && beforePush[i + 1] === "&") continue;
+      subshellBoundary = i;
+      break;
+    }
   }
-  // The push runs in the stage after the last `|` (or the whole command if no `|`).
-  const cdPrefix = lastPipe === -1 ? beforePush : beforePush.slice(lastPipe + 1);
+
+  const cdPrefix = subshellBoundary === -1 ? beforePush : beforePush.slice(subshellBoundary + 1);
 
   let base = cwd;
   let relative = "";
-  for (const cd of cdPrefix.matchAll(CD_SEGMENT)) {
-    const segment = expandHome(unquote(cd[1]!));
+  // Match all cd commands in the relevant prefix.
+  const cdRegex = /(?:^|[;&\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+  for (const cdMatch of cdPrefix.matchAll(cdRegex)) {
+    const segment = expandHome(unquote(cdMatch[1]!));
+    // Handle `cd -` using OLDPWD.
+    if (segment === "-") {
+      const oldPwd = process.env.OLDPWD;
+      if (!oldPwd) continue; // No OLDPWD — can't resolve, skip.
+      base = oldPwd;
+      relative = "";
+      continue;
+    }
     if (isAbsolute(segment)) {
       base = segment;
       relative = "";
@@ -152,9 +161,9 @@ function unquote(value: string): string {
   return value.replace(/^['"]|['"]$/g, "");
 }
 
-export function gitRunner(run: CommandRunner, cwd: string): GitRunner {
+export function gitRunner(run: CommandRunner, cwd: string, gitBin: string = "git"): GitRunner {
   return async (args) => {
-    const result = await run("git", args, cwd);
+    const result = await run(gitBin, args, cwd);
     if (result.killed || result.code !== 0) return undefined;
     return result.stdout.trim();
   };
@@ -267,6 +276,7 @@ async function ghPrBase(
  */
 export interface GuardDeps {
   resolveGh?: () => string | null;
+  resolveGit?: () => string | null;
   /** Where a headless warning goes. Injected so a test can observe it. */
   writeWarning?: (message: string) => void;
 }
@@ -299,12 +309,19 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   // repeat the same warning. Scoped to this runtime, so a reload starts clean.
   const warned = new Set<string>();
   const resolveGh = deps.resolveGh ?? (() => resolveExecutable({ envVar: "GH_BIN", names: "gh" }));
+  const resolveGit = deps.resolveGit ?? (() => resolveExecutable({ envVar: "GIT_BIN", names: "git" }));
   const writeWarning = deps.writeWarning ?? stderrWarning;
   let ghBin: string | null | undefined;
+  let gitBin: string | null | undefined;
 
   const ghExecutable = (): string | null => {
     if (ghBin === undefined) ghBin = resolveGh();
     return ghBin;
+  };
+
+  const gitExecutable = (): string | null => {
+    if (gitBin === undefined) gitBin = resolveGit();
+    return gitBin;
   };
 
   /**
@@ -340,9 +357,14 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
       if (!looksLikeGitPush(command)) return;
 
       const target = commandWorkingDirectory(command, cwd);
+      const gitExe = gitExecutable();
+      if (!gitExe) {
+        warn(ctx, `${PREFIX} \`git\` was not found; push is allowed.`);
+        return;
+      }
       const run: CommandRunner = (name, args, dir) =>
         pi.exec(name, args, { cwd: dir, timeout: CHECK_TIMEOUT_MS, signal: ctx.signal });
-      const git = gitRunner(run, target);
+      const git = gitRunner(run, target, gitExe);
       const gh = ghExecutable();
 
       const base = await resolveBase(

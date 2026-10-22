@@ -473,7 +473,7 @@ function wire(
     },
   };
 
-  guard(pi, { resolveGh: () => gh, writeWarning: (message) => headless.push(message) });
+  guard(pi, { resolveGh: () => gh, resolveGit: () => "git", writeWarning: (message) => headless.push(message) });
 
   const restore = () => {
     if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
