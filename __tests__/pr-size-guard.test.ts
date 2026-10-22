@@ -521,6 +521,9 @@ describe("wiring", () => {
       expect(notifications).toHaveLength(1);
       expect(notifications[0]).toContain("oversized: 900 changed lines (limit 800)");
       expect(notifications[0]).toContain("compared with origin/main");
+      // The split advice names the condition that decides between a stack and
+      // separate PRs, so it stays a decision prompt rather than a bare alarm.
+      expect(notifications[0]).toContain("gh stack");
       expect(notifications[0]).toContain("Push is not blocked.");
 
       // The same push retried is silent.

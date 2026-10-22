@@ -342,7 +342,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
 
       warn(
         ctx,
-        `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
+        `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
       );
     } catch (error) {
       // Never let this guard be the reason a push fails: a throw from a
