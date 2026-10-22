@@ -176,6 +176,8 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("cd /a && git push || cat", "/sess")).toBe("/a");
     // Multiple pipes: `cd /a | cat | git push` — still a subshell
     expect(commandWorkingDirectory("cd /a | cat | git push", "/sess")).toBe("/sess");
+    // `cd /a && echo done || git push` — || is command-list, cd affects push
+    expect(commandWorkingDirectory("cd /a && echo done || git push", "/sess")).toBe("/a");
   });
 });
 

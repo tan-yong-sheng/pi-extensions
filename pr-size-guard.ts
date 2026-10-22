@@ -114,7 +114,16 @@ export function commandWorkingDirectory(command: string, cwd: string): string {
   // Skip any cd in earlier stages; only the stage containing the push matters.
   const beforePush = command.slice(0, pushStart);
   // Find the last pipeline separator before the push match.
-  const lastPipe = beforePush.lastIndexOf("|");
+  // `||` is a command-list operator, not a pipe — skip it.
+  let lastPipe = -1;
+  for (let i = beforePush.length - 1; i >= 0; i--) {
+    if (beforePush[i] !== "|") continue;
+    // Skip `||` — the char before or after must not also be `|`.
+    if (i > 0 && beforePush[i - 1] === "|") continue;
+    if (i + 1 < beforePush.length && beforePush[i + 1] === "|") continue;
+    lastPipe = i;
+    break;
+  }
   // The push runs in the stage after the last `|` (or the whole command if no `|`).
   const cdPrefix = lastPipe === -1 ? beforePush : beforePush.slice(lastPipe + 1);
 
