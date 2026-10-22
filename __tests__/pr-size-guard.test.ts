@@ -1,0 +1,854 @@
+import { describe, expect, it } from "bun:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import guard, {
+  commandWorkingDirectory,
+  countChangedLines,
+  gitRunner,
+  inspectDiff,
+  isOversized,
+  looksLikeGitPush,
+  oversizeSummary,
+  resolveBase,
+  type CommandResult,
+  type GitRunner,
+} from "../pr-size-guard.ts";
+
+const ok = (stdout = ""): CommandResult => ({ stdout, stderr: "", code: 0, killed: false });
+const failed = (): CommandResult => ({ stdout: "", stderr: "fatal", code: 128, killed: false });
+
+/** A git runner answering from a table keyed by the joined argv. */
+function fakeGit(table: Record<string, string | undefined>): GitRunner {
+  return async (args) => table[args.join(" ")];
+}
+
+describe("looksLikeGitPush", () => {
+  it("matches the forms the guard has to see", () => {
+    expect(looksLikeGitPush("git push")).toBe(true);
+    expect(looksLikeGitPush("git push origin HEAD")).toBe(true);
+    expect(looksLikeGitPush("cd repo && git push")).toBe(true);
+    expect(looksLikeGitPush("git -C /path/to/repo push")).toBe(true);
+    expect(looksLikeGitPush("git status\ngit push")).toBe(true);
+    expect(looksLikeGitPush("FOO=1 git push")).toBe(true);
+    expect(looksLikeGitPush("FOO=1 BAR=2 git push")).toBe(true);
+    expect(looksLikeGitPush("command git push")).toBe(true);
+    expect(looksLikeGitPush("sudo git push")).toBe(true);
+    // Pinned individually so dropping one member of the WRAPPER alternation
+    // fails here instead of passing silently.
+    expect(looksLikeGitPush("env git push")).toBe(true);
+    expect(looksLikeGitPush("env GIT_DIR=/tmp/x git push")).toBe(true);
+  });
+
+  it("ignores commands that are not a push", () => {
+    expect(looksLikeGitPush("git status")).toBe(false);
+    expect(looksLikeGitPush("git push-pr-review")).toBe(false);
+    expect(looksLikeGitPush("echo hi")).toBe(false);
+    expect(looksLikeGitPush("git commit -m push")).toBe(false);
+    expect(looksLikeGitPush("")).toBe(false);
+  });
+
+  // The header claims exactly one known miss (a quoted string). These are not
+  // quoted strings, so they are pinned here: extending the grammar is then a
+  // visible decision, and a silent widening of what counts as a push fails.
+  it("misses these forms, as documented", () => {
+    for (const command of [
+      "git --no-pager push",
+      "/usr/bin/git push",
+      "git -C repo -c a=b push",
+      "bash -c 'git push'",
+      "$(git push)",
+      "nice git push",
+      "time git push",
+      // A wrapper that takes an option before the command (`sudo -u root`,
+      // `env -i`, `command -p`) is a miss: WRAPPER accepts bare `sudo`/`env`/
+      // `command` only. Listed rather than silently absent.
+      "sudo -u root git push",
+      "env -i git push",
+    ]) {
+      expect(looksLikeGitPush(command)).toBe(false);
+    }
+  });
+
+  // Measured before the fix: 50k blank lines cost 1.7s detection + 6.6s cwd
+  // resolution on every bash tool call, because the `\s*` around the separator
+  // rescanned the remaining blank run per line. After: ~3ms. An absolute cap
+  // with >100x headroom is stabler than a ratio on a loaded machine, and 4x the
+  // input now costs 3.9x the time (it was 13.8x).
+  it("stays linear on a blank-line-heavy command", () => {
+    const input = "\n".repeat(16_000) + "git status";
+    looksLikeGitPush(input); // warm up the JIT so this measures the regex
+    const started = performance.now();
+    looksLikeGitPush(input);
+    commandWorkingDirectory(input, "/repo");
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("commandWorkingDirectory", () => {
+  it("resolves `git -C <path> push` against the session cwd", () => {
+    expect(commandWorkingDirectory("git -C sub/dir push", "/sess")).toBe("/sess/sub/dir");
+    expect(commandWorkingDirectory("git -C /abs/dir push", "/sess")).toBe("/abs/dir");
+  });
+
+  it("lets -C win over a leading cd, because that is the repo git targets", () => {
+    expect(commandWorkingDirectory("cd other && git -C sub push", "/sess")).toBe("/sess/sub");
+  });
+
+  it("resolves `cd <path> && git push`", () => {
+    expect(commandWorkingDirectory("cd sub && git push", "/sess")).toBe("/sess/sub");
+    expect(commandWorkingDirectory('cd "dir with space" && git push', "/sess")).toBe(
+      "/sess/dir with space",
+    );
+  });
+
+  // A `cd` that runs *after* the push cannot have changed the push's cwd. The
+  // slice at `push.index` is what enforces that; without a test, iterating every
+  // `cd` in the string passes and the guard inspects a directory the push never
+  // saw.
+  it("ignores a cd that runs after the push", () => {
+    expect(commandWorkingDirectory("git push && cd /after", "/sess")).toBe("/sess");
+    expect(commandWorkingDirectory("git push; cd /after", "/sess")).toBe("/sess");
+  });
+
+  it("falls back to the session cwd", () => {
+    expect(commandWorkingDirectory("git push", "/sess")).toBe("/sess");
+  });
+
+  it("resets on an absolute cd instead of appending to the previous path", () => {
+    expect(commandWorkingDirectory("cd a && cd /abs && cd b && git push", "/sess")).toBe(
+      "/abs/b",
+    );
+    expect(commandWorkingDirectory("cd a && cd /abs && git push", "/sess")).toBe("/abs");
+  });
+
+  // Resolving per segment re-normalizes a path that grows with every relative
+  // `cd`, so the cost is quadratic in the segment count: measured 16k relative
+  // segments at 1.75s (4x per doubling) before this was folded into one
+  // `resolve` call, which runs it in single-digit milliseconds. A cap rather
+  // than a ratio, for the same reason as the regex test above.
+  it("stays linear when many relative cd segments build a deep path", () => {
+    const input = `${Array.from({ length: 16_000 }, () => "cd d").join(" && ")} && git push`;
+    commandWorkingDirectory(input, "/sess"); // warm up
+    const started = performance.now();
+    commandWorkingDirectory(input, "/sess");
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
+  // Every prefix `looksLikeGitPush` accepts must resolve to the same repo the
+  // guard then inspects; otherwise it measures ctx.cwd and warns about the
+  // wrong branch. The detector accepted `sudo`/`env`/`command` while this
+  // function only knew a bare `git -C`, so `sudo git -C ../other push` was
+  // checked in the session cwd.
+  it("follows the wrappers the detector accepts", () => {
+    expect(commandWorkingDirectory("sudo git -C ../other push", "/sess")).toBe("/other");
+    expect(commandWorkingDirectory("command git -C ../o push", "/sess")).toBe("/o");
+  });
+
+  it("applies the last of several cd segments, as the shell does", () => {
+    expect(commandWorkingDirectory("cd /a && cd /b && git push", "/sess")).toBe("/b");
+    expect(commandWorkingDirectory("cd /a; cd /b && git push", "/sess")).toBe("/b");
+  });
+
+  // `pi.exec` passes argv, so a `~` the shell would have expanded reaches git
+  // literally and every git call fails against a path that does not exist —
+  // the guard then reports "could not determine the comparison base".
+  it("expands a leading ~ the way the shell would", () => {
+    const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
+    expect(commandWorkingDirectory("cd ~/work/repo && git push", "/sess")).toBe(
+      `${home}/work/repo`,
+    );
+    expect(commandWorkingDirectory("git -C ~/work/repo push", "/sess")).toBe(`${home}/work/repo`);
+  });
+
+  // Pipeline stages run in subshells: `cd /a | git push` runs git in the
+  // original cwd, not /a. Only command-list separators (;, &&, ||, &, newline)
+  // propagate cwd changes.
+  it("ignores cd in a pipeline stage (subshell)", () => {
+    // `cd /a | git push` — cd is in a subshell, git runs in /sess
+    expect(commandWorkingDirectory("cd /a | git push", "/sess")).toBe("/sess");
+    // `cd /a | cat; git push` — pipeline ends at semicolon, push is in /sess
+    expect(commandWorkingDirectory("cd /a | cat; git push", "/sess")).toBe("/sess");
+    // `cd /a && echo hi | git push` — cd is before the pipeline, but push is in
+    // a subshell stage of that pipeline, so cd still does not affect it
+    expect(commandWorkingDirectory("cd /a && echo hi | git push", "/sess")).toBe("/sess");
+    // `cd /a && git push | cat` — cd affects push, the pipe is after push
+    expect(commandWorkingDirectory("cd /a && git push | cat", "/sess")).toBe("/a");
+    // `cd /a && git push || cat` — || is a command-list separator, cd affects push
+    expect(commandWorkingDirectory("cd /a && git push || cat", "/sess")).toBe("/a");
+    // Multiple pipes: `cd /a | cat | git push` — still a subshell
+    expect(commandWorkingDirectory("cd /a | cat | git push", "/sess")).toBe("/sess");
+    // `cd /a && echo done || git push` — || is command-list, cd affects push
+    expect(commandWorkingDirectory("cd /a && echo done || git push", "/sess")).toBe("/a");
+  });
+});
+
+describe("countChangedLines", () => {
+  it("sums added and deleted lines", () => {
+    expect(countChangedLines("10\t5\ta.ts\n3\t0\tb.ts")).toBe(18);
+  });
+
+  it("skips binary rows, whose counts are '-'", () => {
+    expect(countChangedLines("-\t-\timage.png\n7\t1\tc.ts")).toBe(8);
+    expect(countChangedLines("-\t-\tonly-binary.bin")).toBe(0);
+  });
+
+  it("treats an empty diff as zero", () => {
+    expect(countChangedLines("")).toBe(0);
+  });
+});
+
+describe("inspectDiff", () => {
+  it("counts against the merge base, so shared history is excluded", async () => {
+    const seen: string[][] = [];
+    const git: GitRunner = async (args) => {
+      seen.push(args);
+      if (args[0] === "merge-base") return "abc123";
+      if (args.includes("--numstat")) return "100\t200\tbig.ts";
+      return "big.ts\0other.ts\0";
+    };
+
+    expect(await inspectDiff(git, "origin/main")).toEqual({ lines: 300, files: 2 });
+    expect(seen[1]).toContain("abc123...HEAD");
+  });
+
+  it("counts a rename as one file: --name-only reports only the target path", async () => {
+    const git: GitRunner = async (args) => {
+      if (args[0] === "merge-base") return "abc";
+      if (args.includes("--numstat")) return "0\t0\told.ts => new.ts";
+      return "new.ts\0";
+    };
+    expect(await inspectDiff(git, "main")).toEqual({ lines: 0, files: 1 });
+  });
+
+  it("returns undefined when the merge base or the diff cannot be read", async () => {
+    expect(await inspectDiff(fakeGit({ "merge-base main HEAD": undefined }), "main")).toBeUndefined();
+    expect(await inspectDiff(fakeGit({ "merge-base main HEAD": "abc" }), "main")).toBeUndefined();
+  });
+
+  // An unreadable merge base must not degrade into "nothing changed": the diff
+  // would then run as `HEAD...HEAD`, come back empty, and the guard would exit
+  // silently at `!isOversized` instead of reporting that it could not measure.
+  // Assert the diff commands are never attempted, not merely that the result is
+  // undefined — a `HEAD...HEAD` run also returns a zero size.
+  it("does not attempt the diff when the merge base cannot be resolved", async () => {
+    const attempted: string[][] = [];
+    const git: GitRunner = async (args) => {
+      attempted.push(args);
+      if (args[0] === "merge-base") return undefined;
+      return "";
+    };
+    expect(await inspectDiff(git, "main")).toBeUndefined();
+    expect(attempted.map((a) => a[0])).toEqual(["merge-base"]);
+  });
+
+  // `--numstat` failing while `--name-only` succeeds is its own arm: a shared
+  // "both undefined" fixture does not reach it, so dropping the numstat check
+  // would leave a silent zero-line diff instead of a reported failure.
+  it("returns undefined when only the numstat read fails", async () => {
+    const git: GitRunner = async (args) => {
+      if (args[0] === "merge-base") return "abc";
+      if (args.includes("--name-only")) return "file.ts\0";
+      return undefined;
+    };
+    expect(await inspectDiff(git, "main")).toBeUndefined();
+  });
+
+  it("returns a zero size for an empty diff rather than treating it as a failure", async () => {
+    const git = fakeGit({
+      "merge-base main HEAD": "abc",
+      "diff --numstat abc...HEAD": "",
+      "diff --name-only -z abc...HEAD": "",
+    });
+    expect(await inspectDiff(git, "main")).toEqual({ lines: 0, files: 0 });
+  });
+});
+
+describe("resolveBase", () => {
+  const noPr = async () => undefined;
+
+  /** Sets PI_PR_SIZE_BASE for the duration of one test body. */
+  async function withEnv(value: string | undefined, fn: () => Promise<void>): Promise<void> {
+    const previous = process.env.PI_PR_SIZE_BASE;
+    if (value === undefined) delete process.env.PI_PR_SIZE_BASE;
+    else process.env.PI_PR_SIZE_BASE = value;
+    try {
+      await fn();
+    } finally {
+      if (previous === undefined) delete process.env.PI_PR_SIZE_BASE;
+      else process.env.PI_PR_SIZE_BASE = previous;
+    }
+  }
+
+  it("prefers a verified explicit override, and does not even ask gh", async () => {
+    await withEnv("parent-branch", async () => {
+      let askedPr = false;
+      const base = await resolveBase(
+        fakeGit({
+          "symbolic-ref --quiet --short HEAD": "feature/x",
+          "rev-parse --verify parent-branch^{commit}": "sha",
+        }),
+        async () => {
+          askedPr = true;
+          return "main";
+        },
+      );
+      expect(base).toBe("parent-branch");
+      expect(askedPr).toBe(false);
+    });
+  });
+
+  it("reads the per-branch config when no env override is set", async () => {
+    await withEnv(undefined, async () => {
+      const base = await resolveBase(
+        fakeGit({
+          "symbolic-ref --quiet --short HEAD": "feature/x",
+          "config --get branch.feature/x.piPrBase": "parent-branch",
+          "rev-parse --verify parent-branch^{commit}": "sha",
+        }),
+        noPr,
+      );
+      expect(base).toBe("parent-branch");
+    });
+  });
+
+  it("ignores an override that does not resolve", async () => {
+    await withEnv("gone", async () => {
+      const base = await resolveBase(
+        fakeGit({
+          "symbolic-ref --quiet --short HEAD": "feature/x",
+          "rev-parse --verify origin/main^{commit}": "sha",
+        }),
+        async () => "main",
+      );
+      expect(base).toBe("origin/main");
+    });
+  });
+
+  it("uses the existing PR's base, preferring the remote-tracking ref", async () => {
+    await withEnv(undefined, async () => {
+      const base = await resolveBase(
+        fakeGit({
+          "symbolic-ref --quiet --short HEAD": "feature/x",
+          "rev-parse --verify origin/develop^{commit}": "sha",
+        }),
+        async () => "develop",
+      );
+      expect(base).toBe("origin/develop");
+    });
+  });
+
+  it("falls back to the remote default branch, then the usual names", async () => {
+    await withEnv(undefined, async () => {
+      expect(
+        await resolveBase(
+          fakeGit({
+            "symbolic-ref --quiet --short HEAD": "feature/x",
+            "symbolic-ref --quiet --short refs/remotes/origin/HEAD": "origin/trunk",
+            "rev-parse --verify origin/trunk^{commit}": "sha",
+          }),
+          noPr,
+        ),
+      ).toBe("origin/trunk");
+
+      expect(
+        await resolveBase(
+          fakeGit({
+            "symbolic-ref --quiet --short HEAD": "feature/x",
+            "rev-parse --verify main^{commit}": "sha",
+          }),
+          noPr,
+        ),
+      ).toBe("main");
+    });
+  });
+
+  it("returns undefined when nothing resolves, so the caller allows the push", async () => {
+    await withEnv(undefined, async () => {
+      expect(
+        await resolveBase(fakeGit({ "symbolic-ref --quiet --short HEAD": "feature/x" }), noPr),
+      ).toBeUndefined();
+    });
+  });
+});
+
+describe("thresholds", () => {
+  it("allows a diff at exactly the limits", () => {
+    expect(isOversized({ lines: 800, files: 20 })).toBe(false);
+  });
+
+  it("flags a diff over either limit", () => {
+    expect(isOversized({ lines: 801, files: 1 })).toBe(true);
+    expect(isOversized({ lines: 1, files: 21 })).toBe(true);
+  });
+
+  it("names only the limit that was exceeded", () => {
+    // Separator-agnostic on purpose: `toLocaleString()` groups thousands by the
+    // running locale, and the suite runs under bun (en-US, locale-blind) while
+    // production runs node — under `LANG=de_DE.UTF-8` node prints `900.000`.
+    // Pinning the digits keeps the count asserted without pinning the runner.
+    const digits = (summary: string) => summary.replace(/\D/g, "");
+    expect(digits(oversizeSummary({ lines: 900_000, files: 3 }))).toBe("900000800");
+    expect(oversizeSummary({ lines: 5, files: 25 })).toBe("25 changed files (limit 20)");
+    expect(oversizeSummary({ lines: 900, files: 25 })).toBe(
+      "900 changed lines (limit 800) and 25 changed files (limit 20)",
+    );
+  });
+});
+
+// The header's measured SDK fact: `pi.exec` resolves a killed child with
+// `code: 0` and partial stdout. Reading only `code` would turn a truncated diff
+// into a confident, too-small size — so `killed` has to win. Untested until
+// now, which is exactly the kind of invariant that drifts silently.
+describe("gitRunner", () => {
+  it("treats a killed child as a failure even when code is 0", async () => {
+    const run = async (): Promise<CommandResult> => ({
+      stdout: "500\t400\ttruncated",
+      stderr: "",
+      code: 0,
+      killed: true,
+    });
+    expect(await gitRunner(run, "/repo")(["diff"])).toBeUndefined();
+  });
+
+  it("treats a non-zero exit as a failure", async () => {
+    const run = async (): Promise<CommandResult> => ({
+      stdout: "partial",
+      stderr: "fatal",
+      code: 128,
+      killed: false,
+    });
+    expect(await gitRunner(run, "/repo")(["diff"])).toBeUndefined();
+  });
+
+  it("returns trimmed stdout on success", async () => {
+    const run = async (): Promise<CommandResult> => ({
+      stdout: "  deadbee\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+    });
+    expect(await gitRunner(run, "/repo")(["rev-parse"])).toBe("deadbee");
+  });
+});
+
+// ── wiring: handler registration, fail-open, and the notify path ─────────────
+
+type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+
+/**
+ * Builds a fake `pi` whose `exec` answers from `respond`, then runs the real
+ * factory against it. `resolveGh` is injected so no test depends on whether the
+ * machine has `gh` installed.
+ */
+function wire(
+  respond: (name: string, args: string[]) => CommandResult,
+  gh: string | null = "/bin/true",
+  hasUI = true,
+) {
+  const previousBase = process.env.PI_PR_SIZE_BASE;
+  delete process.env.PI_PR_SIZE_BASE;
+
+  const handlers = new Map<string, Handler>();
+  const calls: { name: string; args: string[]; cwd?: string; timeout?: number; signal?: unknown }[] = [];
+  const notifications: string[] = [];
+  const headless: string[] = [];
+  const pi = {
+    on(event: string, handler: Handler) {
+      handlers.set(event, handler);
+      return () => {};
+    },
+    exec(name: string, args: string[], options?: { cwd?: string; timeout?: number; signal?: unknown }) {
+      calls.push({ name, args, cwd: options?.cwd, timeout: options?.timeout, signal: options?.signal });
+      return Promise.resolve(respond(name, args));
+    },
+  } as unknown as ExtensionAPI;
+  const ctx = {
+    cwd: "/repo",
+    mode: hasUI ? "tui" : "json",
+    hasUI,
+    signal: undefined as AbortSignal | undefined,
+    ui: {
+      notify(message: string) {
+        notifications.push(message);
+      },
+    },
+  };
+
+  guard(pi, { resolveGh: () => gh, writeWarning: (message) => headless.push(message) });
+
+  const restore = () => {
+    if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
+    else process.env.PI_PR_SIZE_BASE = previousBase;
+  };
+  return { handlers, calls, notifications, headless, ctx, restore };
+}
+
+const bashPush = { toolName: "bash", input: { command: "git push" } };
+
+/** gh reports base main; git reports a 900-line diff against origin/main. */
+function oversizedRepo(name: string, args: string[]): CommandResult {
+  if (name === "/bin/true") return ok("main\n");
+  const joined = args.join(" ");
+  if (joined.startsWith("symbolic-ref --quiet --short HEAD")) return ok("feature/x\n");
+  if (joined.startsWith("rev-parse --verify origin/main")) return ok("sha\n");
+  if (joined.startsWith("merge-base")) return ok("abc\n");
+  if (joined.includes("--numstat")) return ok("500\t400\tfile.ts\n");
+  if (joined.includes("--name-only")) return ok("file.ts\0");
+  if (joined.startsWith("rev-parse --short HEAD")) return ok("deadbee\n");
+  return failed();
+}
+
+describe("wiring", () => {
+  it("registers a handler for each way a push can start", () => {
+    const { handlers, restore } = wire(oversizedRepo);
+    try {
+      expect([...handlers.keys()].sort()).toEqual(["session_start", "tool_call", "user_bash"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("spawns nothing for a command that is not a push", async () => {
+    const { handlers, ctx, calls, notifications, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!({ toolName: "bash", input: { command: "git status" } }, ctx);
+      expect(calls).toEqual([]);
+      expect(notifications).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  // The fixture has to carry a push command, or the assertion proves nothing:
+  // with `input: { path }` the regex returns false on undefined and the test
+  // stays green even when `isBashToolCall` is deleted. Verified by removing the
+  // narrowing — only this shape fails.
+  it("ignores a non-bash tool call even when its input looks like a push", async () => {
+    const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(
+        { toolName: "read", input: { command: "git push" } },
+        ctx,
+      );
+      expect(calls).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("warns once per repo+HEAD+base, naming the reason and the base", async () => {
+    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("oversized: 900 changed lines (limit 800)");
+      expect(notifications[0]).toContain("compared with origin/main");
+      // The split advice names the condition that decides between a stack and
+      // separate PRs, so it stays a decision prompt rather than a bare alarm.
+      expect(notifications[0]).toContain("gh stack");
+      expect(notifications[0]).toContain("Push is not blocked.");
+
+      // The same push retried is silent.
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stays silent for a diff under the limits", async () => {
+    const { handlers, ctx, notifications, restore } = wire((name, args) =>
+      args.join(" ").includes("--numstat") ? ok("10\t5\tsmall.ts\n") : oversizedRepo(name, args),
+    );
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("watches `!` commands too, without claiming them", async () => {
+    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    try {
+      const result = await handlers.get("user_bash")!(
+        { type: "user_bash", command: "git push", cwd: "/repo", excludeFromContext: false },
+        ctx,
+      );
+      expect(notifications[0]).toContain("oversized");
+      // Returning nothing hands the command back to local execution unchanged.
+      expect(result).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows the push when no base can be resolved, and says how to set one", async () => {
+    const { handlers, ctx, notifications, restore } = wire(() => failed());
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("could not determine the comparison base");
+      expect(notifications[0]).toContain("PI_PR_SIZE_BASE");
+    } finally {
+      restore();
+    }
+  });
+
+  // The contract this guard must never break: a `tool_call` handler that throws
+  // blocks the tool, so an internal failure has to become a notification instead.
+  it("fails open when the check itself throws", async () => {
+    const { handlers, ctx, notifications, restore } = wire(() => {
+      throw new Error("spawn git ENOENT");
+    });
+    try {
+      const result = await handlers.get("tool_call")!(bashPush, ctx);
+      expect(result).toBeUndefined();
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("check failed (spawn git ENOENT)");
+      expect(notifications[0]).toContain("push is allowed");
+    } finally {
+      restore();
+    }
+  });
+
+  it("reports a missing gh once per session without blocking anything", async () => {
+    const { handlers, notifications, ctx, restore } = wire(oversizedRepo, null);
+    try {
+      await handlers.get("session_start")!({ type: "session_start" }, ctx);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("`gh` was not found");
+      expect(notifications[0]).toContain("PI_PR_SIZE_BASE");
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not warn about a missing gh when gh resolves", async () => {
+    const { handlers, notifications, ctx, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("session_start")!({ type: "session_start" }, ctx);
+      expect(notifications).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("falls back to git alone when gh is missing, and still warns", async () => {
+    const { handlers, ctx, notifications, calls, restore } = wire(oversizedRepo, null);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(calls.every((c) => c.name === "git")).toBe(true);
+      expect(notifications[0]).toContain("oversized");
+    } finally {
+      restore();
+    }
+  });
+
+  // print/json modes bind a no-op UI, so `ctx.ui.notify` alone would make the
+  // warning disappear exactly where a CI run needs it.
+  it("routes the warning to stderr when there is no UI", async () => {
+    const { handlers, ctx, notifications, headless, restore } = wire(oversizedRepo, "/bin/true", false);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toEqual([]);
+      expect(headless).toHaveLength(1);
+      expect(headless[0]).toContain("oversized");
+    } finally {
+      restore();
+    }
+  });
+
+  it("routes the missing-gh startup warning to stderr when there is no UI", async () => {
+    const { handlers, ctx, notifications, headless, restore } = wire(oversizedRepo, null, false);
+    try {
+      await handlers.get("session_start")!({ type: "session_start" }, ctx);
+      expect(notifications).toEqual([]);
+      expect(headless).toHaveLength(1);
+      expect(headless[0]).toContain("`gh` was not found");
+    } finally {
+      restore();
+    }
+  });
+
+  // The non-blocking contract covers the reporting path too. Before the fix,
+  // the catch arm called `warn` unprotected, so a throwing sink escaped the
+  // handler — and `emitToolCall`/`emitUserBash` propagate that as a blocked
+  // tool call / `!` command. A warning that cannot be delivered must stay a
+  // missing warning, never a blocked push.
+  it("stays fail-open when the warning sink itself throws", async () => {
+    const { handlers, ctx, restore } = wire(oversizedRepo);
+    (ctx.ui as unknown as { notify: () => void }).notify = () => {
+      throw new Error("notify exploded");
+    };
+    try {
+      await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it("stays fail-open when the stderr writer throws", async () => {
+    const previousBase = process.env.PI_PR_SIZE_BASE;
+    delete process.env.PI_PR_SIZE_BASE;
+    const handlers = new Map<string, Handler>();
+    const pi = {
+      on(event: string, handler: Handler) {
+        handlers.set(event, handler);
+        return () => {};
+      },
+      exec: (name: string, args: string[]) => Promise.resolve(oversizedRepo(name, args)),
+    } as unknown as ExtensionAPI;
+    const ctx = { cwd: "/repo", mode: "json", hasUI: false, signal: undefined, ui: { notify() {} } };
+    guard(pi, {
+      resolveGh: () => "/bin/true",
+      writeWarning: () => {
+        throw new Error("write EPIPE");
+      },
+    });
+    try {
+      await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
+    } finally {
+      if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
+      else process.env.PI_PR_SIZE_BASE = previousBase;
+    }
+  });
+
+  // OCR flagged that the fake `exec` cannot produce a rejected promise, so the
+  // fail-open test only ever exercised a synchronous throw. Async rejection is
+  // the realistic spawn failure (`pi.exec` returns a promise), and it does stay
+  // contained — this pins that rather than leaving it inferred.
+  it("fails open when exec rejects asynchronously", async () => {
+    const previousBase = process.env.PI_PR_SIZE_BASE;
+    delete process.env.PI_PR_SIZE_BASE;
+    const handlers = new Map<string, Handler>();
+    const notifications: string[] = [];
+    const pi = {
+      on(event: string, handler: Handler) {
+        handlers.set(event, handler);
+        return () => {};
+      },
+      exec: () => Promise.reject(new Error("async spawn ENOENT")),
+    } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd: "/repo",
+      mode: "tui",
+      hasUI: true,
+      signal: undefined,
+      ui: {
+        notify(message: string) {
+          notifications.push(message);
+        },
+      },
+    };
+    guard(pi, { resolveGh: () => null, writeWarning: (m) => notifications.push(m) });
+    try {
+      await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("check failed (async spawn ENOENT)");
+      expect(notifications[0]).toContain("push is allowed");
+    } finally {
+      if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
+      else process.env.PI_PR_SIZE_BASE = previousBase;
+    }
+  });
+
+  // The shell cwd has to be the repo the guard then inspects, not ctx.cwd.
+  // `sudo git -C ../other push` is the discriminating case: the detector always
+  // accepted the `sudo` prefix, but resolution ignored `-C` behind it and
+  // measured the session cwd instead.
+  it("inspects the repository the push actually targets", async () => {
+    const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(
+        { toolName: "bash", input: { command: "sudo git -C ../other push" } },
+        ctx,
+      );
+      expect(calls.length).toBeGreaterThan(0);
+      expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/other"]));
+    } finally {
+      restore();
+    }
+  });
+
+  // The timeout is what produces the `killed: true` that `gitRunner` exists to
+  // catch. Drop it from the exec options and every git call can hang the guard
+  // for as long as the child wants — with the suite still green.
+  it("bounds every git call with the check timeout and the context signal", async () => {
+    const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+    // A real signal, not `undefined`: the default fixture's `signal` is
+    // undefined, which made `expect(call.signal).toBe(ctx.signal)` compare
+    // undefined to undefined and pass with the option removed entirely.
+    ctx.signal = new AbortController().signal;
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        expect(call.timeout).toBe(5_000);
+        expect(call.signal).toBe(ctx.signal);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  // A failed `gh pr view` can still print a partial ref to stdout. Reading it as
+  // the base would silently compare against the wrong revision — the same class
+  // of failure as inspecting the wrong repository. `origin/stale-base` must be
+  // RESOLVABLE here, or both versions fall through to origin/main and the
+  // assertion passes without proving anything.
+  it("ignores a gh result that failed, even when it printed a ref", async () => {
+    const { handlers, ctx, notifications, restore } = wire((name, args) => {
+      if (name === "/bin/true") {
+        return { stdout: "stale-base\n", stderr: "boom", code: 1, killed: false };
+      }
+      const joined = args.join(" ");
+      if (joined.startsWith("rev-parse --verify origin/stale-base")) return ok("sha\n");
+      return oversizedRepo(name, args);
+    });
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("compared with origin/main");
+      expect(notifications[0]).not.toContain("stale-base");
+    } finally {
+      restore();
+    }
+  });
+
+  // A killed `gh` child resolves with `code: 0` and partial stdout, so the
+  // `killed` half of the guard is load-bearing on its own: without it a
+  // timed-out `gh pr view` supplies a truncated ref as the base.
+  it("ignores a killed gh result that printed a partial ref", async () => {
+    const { handlers, ctx, notifications, restore } = wire((name, args) => {
+      if (name === "/bin/true") {
+        return { stdout: "partial-", stderr: "", code: 0, killed: true };
+      }
+      const joined = args.join(" ");
+      if (joined.startsWith("rev-parse --verify origin/partial-")) return ok("sha\n");
+      return oversizedRepo(name, args);
+    });
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications[0]).not.toContain("partial-");
+      expect(notifications[0]).toContain("compared with origin/main");
+    } finally {
+      restore();
+    }
+  });
+
+  // Two pushes at the same HEAD and base in DIFFERENT repositories are two
+  // different diffs. Dropping `target` from the dedupe key collapses the second
+  // into the first and silently skips its warning.
+  it("warns separately for the same HEAD and base in two different repositories", async () => {
+    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    try {
+      await handlers
+        .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-a push" } }, ctx);
+      await handlers
+        .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-b push" } }, ctx);
+      expect(notifications).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+});
