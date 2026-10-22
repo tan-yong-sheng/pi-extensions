@@ -17,7 +17,8 @@
     "scheduler.ts",
     "sdk-presence.ts",
     "sleep-guard.ts",
-    "vision-proxy_read.ts"
+    "vision-proxy_read.ts",
+    "rtk.ts"
   ],
   "ignorePatterns": [
     ".lavish/**",
@@ -29,7 +30,8 @@
     "orca-agent-status.ts",
     "orca-prefill.ts",
     "orca-titlebar-spinner.ts",
-    "vision-proxy_read.ts"
+    "vision-proxy_read.ts",
+    "rtk.ts"
   ],
   "ignoreExportsUsedInFile": true,
   "boundaries": {
