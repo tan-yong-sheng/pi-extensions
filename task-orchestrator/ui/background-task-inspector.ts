@@ -99,6 +99,9 @@ export class TaskInspector implements Component {
 	// for active tasks, read by render(). Keeps the sync statSync off
 	// the per-redraw path — render never calls the activityMtime seam.
 	private readonly activityMtimeCache = new Map<number, number | undefined>();
+	// Clock injection for deterministic golden-frame tests: when set, timeText
+	// and formatDuration use this instead of real now.
+	private readonly nowIso?: string;
 
 	constructor(
 		private readonly theme: Theme,
@@ -111,7 +114,9 @@ export class TaskInspector implements Component {
 		// overlay is open. Default keeps direct construction in tests working
 		// at a realistic 40-row terminal.
 		private readonly terminalRows: () => number = () => 40,
+		options?: { nowIso?: string },
 	) {
+		this.nowIso = options?.nowIso;
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
 	}
@@ -878,7 +883,7 @@ export class TaskInspector implements Component {
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
 			const id = `#${task.id}`.padEnd(5);
 			const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-			const time = timeText(task).padEnd(9);
+			const time = timeText(task, this.nowIso).padEnd(9);
 			// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
 			// a wider value would silently shift the command column right.
 			const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
@@ -1005,6 +1010,7 @@ export class TaskInspector implements Component {
 				pendingReason: this.pendingReason,
 				loading: this.loading,
 				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
+				nowIso: this.nowIso,
 			})
 			: [];
 

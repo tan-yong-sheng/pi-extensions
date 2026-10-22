@@ -227,7 +227,7 @@ exports[`render behaviour pin (pre-refactor golden frames) stopped task shows a 
 │                                                                                                                      │
 │ Agents (1)                               │ Details · #9                                                              │
 │ ❯ #9    ■ Stopped     0s        subagent…│ Status       ■ Stopped · 0s                                               │
-│                                          │ Ended        tomorrow 00:00                                               │
+│                                          │ Ended        00:00                                                        │
 │                                          │ Agent        reviewer                                                     │
 │                                          │ Command      pi --subagent reviewer                                       │
 │                                          │ Directory    ~/.pi/agent/extensions                                       │

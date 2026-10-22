@@ -248,10 +248,12 @@ export function formatAge(value: unknown): string | undefined {
 	return `${Math.floor(hours / 24)}d`;
 }
 
-export function formatDuration(start: unknown, end: unknown = new Date().toISOString()): string | undefined {
-	if (typeof start !== "string" || typeof end !== "string") return undefined;
+export function formatDuration(start: unknown, end?: string): string | undefined {
+	if (typeof start !== "string") return undefined;
+	const endIso = end ?? new Date().toISOString();
+	if (typeof endIso !== "string") return undefined;
 	const startMs = Date.parse(start);
-	const endMs = Date.parse(end);
+	const endMs = Date.parse(endIso);
 	if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return undefined;
 	const seconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
 	if (seconds < 60) return `${seconds}s`;

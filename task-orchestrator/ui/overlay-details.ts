@@ -49,6 +49,8 @@ export type DetailsInput = {
 	loading: boolean;
 	/** Last log-mtime for the activity row, when known. */
 	activityMtime: number | undefined;
+	/** Fixed now for deterministic golden-frame tests. */
+	nowIso?: string;
 };
 
 /** One dependency edge, labelled with the dependency's current state. */
@@ -83,7 +85,7 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	// Status carries the runtime beside the state (`● Running · 3m 12s`); the
 	// wall-clock stamps get their own rows below.
 	const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
-		? formatDuration(timing.startedAt, timing.finishedAt)
+		? formatDuration(timing.startedAt, timing.finishedAt ?? input.nowIso)
 		: undefined;
 	// Routed through the field fitter like every other value: a long runtime
 	// (`· 3d 4h`) or a narrow pane would otherwise emit a Status row wider than
@@ -102,7 +104,8 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	// Wall-clock end for a finished task: Status shows runtime, never when that
 	// was, so nothing anchored a done task to the clock.
 	if (timing.finishedAt) {
-		const ended = formatWallClock(timing.finishedAt, Date.now());
+		const nowMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
+		const ended = formatWallClock(timing.finishedAt, nowMs);
 		if (ended) addField("Ended       ", ended);
 	}
 

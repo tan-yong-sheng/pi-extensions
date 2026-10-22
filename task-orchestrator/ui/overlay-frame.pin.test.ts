@@ -60,6 +60,7 @@ async function frame(
 		() => {},
 		undefined,
 		() => opts.rows,
+		{ nowIso: NOW },
 	);
 	clearInterval(inspector.timer);
 	await inspector.refresh();
@@ -147,7 +148,7 @@ describe("render behaviour pin (pre-refactor golden frames)", () => {
 	}
 
 	test("confirm modal: stop armed", async () => {
-		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task(1, { running: true })] as never, {}), () => {}, undefined, () => 40);
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task(1, { running: true })] as never, {}), () => {}, undefined, () => 40, { nowIso: NOW });
 		clearInterval(inspector.timer);
 		await inspector.refresh();
 		inspector.loading = false;
@@ -158,7 +159,7 @@ describe("render behaviour pin (pre-refactor golden frames)", () => {
 	});
 
 	test("confirm modal: clear armed", async () => {
-		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40);
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40, { nowIso: NOW });
 		clearInterval(inspector.timer);
 		await inspector.refresh();
 		inspector.loading = false;
@@ -169,7 +170,7 @@ describe("render behaviour pin (pre-refactor golden frames)", () => {
 	});
 
 	test("error banner is capped and marked", async () => {
-		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40);
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40, { nowIso: NOW });
 		clearInterval(inspector.timer);
 		await inspector.refresh();
 		inspector.loading = false;

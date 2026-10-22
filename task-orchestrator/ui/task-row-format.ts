@@ -98,15 +98,15 @@ export function statusText(task: PueueTask): string {
 	return `${presentation.icon} ${presentation.label}`;
 }
 
-export function timeText(task: PueueTask): string {
+export function timeText(task: PueueTask, nowIso?: string): string {
 	const status = taskState(task);
 	const timing = taskTiming(task);
 	if (status.state === "stashed" && timing.scheduledAt) {
-		const countdown = scheduleCountdown(timing.scheduledAt, true);
+		const countdown = scheduleCountdown(timing.scheduledAt, true, nowIso ? () => Date.parse(nowIso) : Date.now);
 		if (countdown) return countdown;
 	}
 	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
-		const duration = formatDuration(timing.startedAt, timing.finishedAt);
+		const duration = formatDuration(timing.startedAt, timing.finishedAt ?? nowIso);
 		if (duration) return duration;
 	}
 	const age = formatAge(timing.createdAt);
