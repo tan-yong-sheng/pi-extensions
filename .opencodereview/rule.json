@@ -6,7 +6,8 @@
     "orca-*.ts",
     "herdr-agent-state.ts",
     "nono-sandbox.ts",
-    "dcg-guard.ts"
+    "dcg-guard.ts",
+    "rtk.ts"
   ],
   "rules": [
     {

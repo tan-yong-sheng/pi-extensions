@@ -33,3 +33,9 @@ tsconfig.generated.json
 
 ## LLM-generated plan files
 **/docs/plans/
+
+# No third-party managed file belongs here. All eight (rtk.ts included) are
+# TRACKED, because a fresh clone must contain the extensions this repo's docs
+# describe, and a .gitignore rule is a no-op on a tracked path. They are quietened
+# with `git update-index --skip-worktree` instead. See
+# .agents/skills/manage-third-party-extensions/SKILL.md.
