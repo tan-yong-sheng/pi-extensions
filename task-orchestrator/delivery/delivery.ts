@@ -386,8 +386,6 @@ export interface DeliveryOptions {
 	readLog?: LogReader;
 	onFollowUpReady?: () => void;
 	debug?: (...args: unknown[]) => void;
-	/** Test-only: pre-bind real adapters without touching privates. */
-	bindHostAdapters?: boolean;
 }
 
 function finishedKey(sessionId: string, numericId: number): string {

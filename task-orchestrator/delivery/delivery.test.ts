@@ -38,6 +38,16 @@ function settled(ids: number[]): Delivery {
 	return d;
 }
 
+// Explicit paths keep these stores off the default ones, so a test cannot read
+// another test's rows; the temp directory itself still comes from tmpdir().
+function fileStores(dir: string) {
+	return {
+		store: filePendingStore(join(dir, "pending.json")),
+		outbox: fileSettledOutbox(join(dir, "settled.json")),
+		tombstones: fileVanishTombstones(join(dir, "vanished.json")),
+	};
+}
+
 describe("waiter-wins", () => {
 	test("active→terminal edge classifies follow-up; host confirm silences repeats", () => {
 		const d = settled([]);
@@ -524,7 +534,7 @@ describe("durable-outbox", () => {
 		a.enqueueFollowUp(shellTask(60, "Done", "success"), SID);
 		expect(a.flushable()).toEqual([]);
 		expect(outbox.load()[0]).toMatchObject({ numericId: 60, outputReady: false });
-		a.shutdown(); // reload kills the old process mid-capture
+		a.shutdown(); // reload: this instance stops mid-capture
 		const b = new Delivery({ store, outbox, readLog: async () => "RECOVERED_OUT" });
 		b.beginSession(SID);
 		// Gated while the resumed read is in flight, never output-less.
@@ -994,7 +1004,8 @@ describe("process-wiring", () => {
 			// Catches a resume that marks the row ready before the read returns
 			// (an output-less notify); on its own it cannot tell "gated" from
 			// "rehydrated nothing", nor from a fresh row still inside the age
-			// grace. The identity check below covers provenance.
+			// grace. The `settledAt` comparison later in this test covers
+			// provenance, to within a millisecond.
 			expect(b.flushable()).toEqual([]);
 			// Restore TMPDIR before yielding: the stores resolved their paths at
 			// construction, but the variable is process-global and another file
@@ -1005,11 +1016,109 @@ describe("process-wiring", () => {
 			const resumed = b.flushable().find((e) => e.numericId === 903);
 			expect(resumed?.output).toBe("ROUND_TRIP_OUT");
 			// settledAt is stamped once, at enqueue, and carried through the file
-			// unchanged; a match proves it was not re-stamped on resume.
+			// unchanged; a match is evidence it was not re-stamped on resume — a
+			// re-stamp inside the same millisecond would also match.
 			expect(resumed?.settledAt).toBe(persisted?.settledAt);
 		} finally {
 			if (previous === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	// The three capture-release paths below had memory-only coverage. A memory
+	// outbox is exactly the blind spot that hid the 2026-10-20 defect, so each
+	// is pinned here on the file stores a reload actually reads.
+	test("a file-outbox capture resumed after a reload releases the row when the read fails", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-filefail-"));
+		try {
+			const a = new Delivery({ ...fileStores(dir), readLog: () => new Promise<string>(() => {}) });
+			a.beginSession(SID);
+			a.enqueueFollowUp(shellTask(904, "Done", "success"), SID);
+			expect(a.flushable()).toEqual([]);
+			a.shutdown();
+			// The gate reached the file, so the second instance is resuming a real
+			// capture rather than racing a row it merely found already open.
+			expect(fileSettledOutbox(join(dir, "settled.json")).load()[0]?.outputReady).toBe(false);
+
+			const b = new Delivery({
+				...fileStores(dir),
+				readLog: async () => {
+					throw new Error("log gone");
+				},
+			});
+			b.beginSession(SID);
+			expect(b.flushable()).toEqual([]);
+			await new Promise((r) => setTimeout(r, 0));
+			// Released output-less: a lost log must not strand the notify. The row
+			// has to be IN the flush set — `released?.output` alone would pass on an
+			// empty set, which is the failure mode this test exists to catch.
+			const released = b.flushable();
+			expect(released.map((e) => e.numericId)).toEqual([904]);
+			expect(released[0]?.output).toBeUndefined();
+			// The release is durable, so a third process cannot re-gate the row.
+			expect(fileSettledOutbox(join(dir, "settled.json")).load()[0]?.outputReady).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the file outbox rehydrates a stale capture gate, and the age bound opens only the stale one", () => {
+		// Defensive twin of the test above: no reader is ever bound, so only the
+		// row's own persisted `settledAt` can open the gate. Both rows must come
+		// back from disk for the pair to distinguish "old" from "gated forever".
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-filegrace-"));
+		try {
+			const outboxPath = join(dir, "settled.json");
+			const { store: pending, outbox } = fileStores(dir);
+			outbox.save([
+				{
+					numericId: 905,
+					sessionId: SID,
+					task: shellTask(905, "Done", "success"),
+					outputReady: false,
+					settledAt: Date.now() - CAPTURE_GRACE_MS - 1,
+				},
+				{
+					numericId: 906,
+					sessionId: SID,
+					task: shellTask(906, "Done", "success"),
+					outputReady: false,
+					settledAt: Date.now(),
+				},
+			]);
+			// No beginSession: resumePendingCaptures would release both rows and
+			// hide whether the age bound reads the rehydrated timestamp.
+			const d = new Delivery({ store: pending, outbox: fileSettledOutbox(outboxPath) });
+			expect(d.flushable().map((e) => e.numericId)).toEqual([905]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a file-outbox resumed capture never resurrects a row purged by a new session", async () => {
+		// Production order: adapters bind (and resume the read) before the new
+		// session id purges foreign rows. The surviving question is whether the
+		// late result is discarded on disk as well as in memory.
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-tasks-filepurge-"));
+		try {
+			const a = new Delivery({ ...fileStores(dir), readLog: () => new Promise<string>(() => {}) });
+			a.beginSession(SID);
+			a.enqueueFollowUp(shellTask(907, "Done", "success"), SID);
+			a.shutdown();
+
+			const b = new Delivery({ ...fileStores(dir) });
+			let reads = 0;
+			b.bindHostAdapters(async () => true, async () => {
+				reads++;
+				return "LATE_OUT";
+			});
+			b.beginSession("other-session");
+			await new Promise((r) => setTimeout(r, 0));
+			expect(reads).toBe(1);
+			expect(b.flushable()).toEqual([]);
+			expect(fileSettledOutbox(join(dir, "settled.json")).load()).toEqual([]);
+		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
