@@ -923,17 +923,25 @@ describe("wiring", () => {
     }
   });
 
-  // A GIT_DIR prefix or `cd -` names a repo the guard's own git calls cannot
-  // reproduce (they do not inherit the command's environment, and the shell's
-  // OLDPWD is not observable). Guessing would measure the session repo and
-  // report a verdict about a repository the push never touches.
+  // Some commands name a repository the guard's own git calls cannot
+  // reproduce: a repository environment variable the guard does not inherit,
+  // the shell's unobservable OLDPWD, or a subshell/compound body that moves the
+  // cwd without starting a command list. Guessing would measure the session
+  // repo and report a verdict about a repository the push never touches.
   it("skips a push whose repository cannot be determined instead of guessing", async () => {
-    for (const command of ["GIT_DIR=/big/.git git push", "cd - && git push"]) {
+    for (const command of [
+      "GIT_DIR=/big/.git git push",
+      "cd - && git push",
+      "( cd /big && git push )",
+      "if true; then cd /big; fi; git push",
+    ]) {
       const { handlers, ctx, calls, notifications, restore } = wire(oversizedRepo);
       try {
         await handlers.get("tool_call")!({ toolName: "bash", input: { command } }, ctx);
         expect(calls).toEqual([]);
         expect(notifications[0]).toContain("could not determine which repository");
+        // The notice must describe what actually happened, not name one cause.
+        expect(notifications[0]).not.toContain("is not followed");
       } finally {
         restore();
       }

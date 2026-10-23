@@ -479,7 +479,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         if (!target.confident) {
           warn(
             ctx,
-            `${PREFIX} could not determine which repository this push targets (a GIT_DIR/GIT_WORK_TREE prefix or \`cd -\` is not followed); push is allowed.`,
+            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, a repository environment variable or \`cd -\` is involved; push is allowed.`,
           );
           continue;
         }
