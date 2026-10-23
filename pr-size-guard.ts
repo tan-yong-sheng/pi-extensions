@@ -217,7 +217,10 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
   return targets;
 }
 
-/** Target of the first push. Kept for callers that only need one directory. */
+/**
+ * The directory the first push would run in. `check` goes through
+ * `pushTargets` so it can see every push; this is the single-target view.
+ */
 export function commandWorkingDirectory(command: string, cwd: string): string {
   return pushTargets(command, cwd)[0]?.cwd ?? cwd;
 }
