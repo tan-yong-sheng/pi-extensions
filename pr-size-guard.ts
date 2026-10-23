@@ -114,7 +114,12 @@ export type PushTarget = {
 function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   let base = startCwd;
   let relative = "";
-  let confident = true;
+  // Subshells, substitutions and compound commands can move the cwd in ways a
+  // list walk cannot replay: `( cd /a && git push )` pushes from /a, and
+  // `{ cd /a; }; git push` and `if …; then cd /a; fi; git push` do too, because
+  // those bodies run in the current shell. Rather than report the session repo
+  // as if it were the answer, mark the target unknown.
+  let confident = !UNTRACKABLE_CWD.test(command.slice(0, end));
 
   let listStart = 0;
   let hasPipe = false;
@@ -197,6 +202,16 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
 function isRedirectionAmp(command: string, i: number): boolean {
   return command[i + 1] === ">" || command[i - 1] === ">" || command[i - 1] === "<";
 }
+
+/**
+ * Syntax whose `cd` placement this walker cannot replay: subshells and
+ * substitutions (their `cd` is isolated, or nested where we do not look), and
+ * compound commands whose body runs in the current shell but does not start the
+ * list (`{ …; }`, `if …; then`, `for …; do`). A bare `{` only counts as a group
+ * when a separator precedes it, so `${VAR}` is not misread.
+ */
+const UNTRACKABLE_CWD =
+  /[()`]|(?:^|[\s;&|])\{|\b(?:if|then|elif|else|fi|while|until|do|done|for|case|esac)\b/;
 
 /**
  * Every push in the command, each with the cwd it would run in. A command can

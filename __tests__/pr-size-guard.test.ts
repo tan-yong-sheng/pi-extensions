@@ -225,6 +225,33 @@ describe("commandWorkingDirectory", () => {
     );
   });
 
+  // Syntax the list walk cannot replay. Each of these moves the cwd in a way
+  // that is invisible to splitting on `;`/`&&`/`|`: a `{ …; }` or `if …; then`
+  // body runs in the *current* shell, and `( … )` / `$( … )` run in one this
+  // walker does not look inside. Reporting the session repo as if it were the
+  // answer is the one outcome worth avoiding, so these decline instead.
+  it("declines grouping and compound commands instead of guessing", () => {
+    for (const command of [
+      "( cd /a && git push )",
+      "{ cd /a; }; git push",
+      "if true; then cd /a; fi; git push",
+      "for x in 1; do cd /a; done; git push",
+      "while true; do cd /a; break; done; git push",
+      "x=$(cd /a; pwd); git push",
+      "cd $(git rev-parse x); git push",
+      // A subshell that already agrees is still declined; agreeing by luck is
+      // not the same property as being able to replay it.
+      "( cd /a ); git push",
+    ]) {
+      expect(pushTargets(command, "/sess")[0]?.confident).toBe(false);
+    }
+    // `${VAR}` is not a group opener, so it must not silence a normal push.
+    expect(pushTargets("echo ${HOME}; git push", "/sess")[0]).toEqual({
+      cwd: "/sess",
+      confident: true,
+    });
+  });
+
   // Two ways the guard's own git calls cannot reproduce the command's target.
   // Guessing there means silently measuring the session repo, so both report
   // `confident: false` and the guard skips with a notice.
