@@ -74,12 +74,7 @@ const GIT_PUSH = new RegExp(
   "m",
 );
 
-/**
- * One `cd` segment. The shell's *last* one before the push decides the cwd.
- * Only command-list separators (`;`, `&`, `&&`, `||`, newline) propagate cwd
- * changes — `cd` in a pipeline stage is in a subshell, so `cd /a | git push`
- * runs git in the original cwd, not /a.
- */
+/** True when the command contains a push this grammar claims to watch. */
 export function looksLikeGitPush(command: string): boolean {
   // A push behind a quoted string, `bash -c`, `$(...)`, or a wrapper this
   // grammar does not know (`nice`, `time`, an absolute `/usr/bin/git`) is a
@@ -89,65 +84,127 @@ export function looksLikeGitPush(command: string): boolean {
   return GIT_PUSH.test(command);
 }
 
-export function commandWorkingDirectory(command: string, cwd: string): string {
-  const push = GIT_PUSH.exec(command);
-  if (!push) return cwd;
-  // The match includes the separator (e.g. "| git push"), so find where "git"
-  // actually starts and use that as the boundary.
-  const gitOffset = push[0].indexOf("git");
-  const pushStart = push.index + gitOffset;
-  // `git -C <path> push` targets that repo, so it wins over any `cd`.
-  if (push[1]) return resolve(cwd, expandHome(unquote(push[1])));
-  const beforePush = command.slice(0, pushStart);
+export type PushTarget = {
+  /** Absolute directory this push's `git` runs in. */
+  cwd: string;
+  /**
+   * False when the command sets the target repo in a way this grammar cannot
+   * follow — a `GIT_DIR`/`GIT_WORK_TREE` prefix, or `cd -`. The guard's own git
+   * calls do not inherit the command's environment, so measuring would inspect
+   * the wrong repository; the caller must skip instead of trusting `cwd`.
+   */
+  confident: boolean;
+};
 
-  // Shell semantics for `cd` before a push:
-  // 1. Pipeline stages (`|`) are subshells — cd inside earlier stages doesn't affect later ones.
-  // 2. Command-list `&&`/`;`/`\n` BEFORE a `|` DO affect later stages (they run in current shell).
-  // 3. Background `&` creates a subshell — cd after `&` doesn't affect later commands.
-  //
-  // Strategy: find the rightmost subshell boundary (`|` or standalone `&`),
-  // then collect cd commands after that point.
-  let subshellBoundary = -1;
-  for (let i = beforePush.length - 1; i >= 0; i--) {
-    const ch = beforePush[i]!;
-    if (ch === "|" && (i === 0 || beforePush[i - 1] !== "|")) {
-      // Found a pipe (not `||`). Check if it's part of `||` on the right.
-      if (i + 1 < beforePush.length && beforePush[i + 1] === "|") continue;
-      subshellBoundary = i;
-      break;
-    }
-    if (ch === "&" && (i === 0 || beforePush[i - 1] !== "&")) {
-      // Found standalone `&` (not `&&`). Check if it's part of `&&` on the right.
-      if (i + 1 < beforePush.length && beforePush[i + 1] === "&") continue;
-      subshellBoundary = i;
-      break;
-    }
-  }
-
-  const cdPrefix = subshellBoundary === -1 ? beforePush : beforePush.slice(subshellBoundary + 1);
-
-  let base = cwd;
+/**
+ * The directory a push runs in, by replaying the shell's cwd rules.
+ *
+ * The command up to the push is a sequence of command *lists* separated by
+ * `;`, `&&`, `||`, newline, or a backgrounding `&`. Inside one list, `|` starts
+ * a pipeline: every stage runs in its own subshell, so a `cd` there never
+ * reaches the main shell. A list that is backgrounded (`&`) is likewise a
+ * subshell. Only a `cd` that is the whole command of a non-pipelined,
+ * non-backgrounded list changes the cwd later commands inherit.
+ *
+ * Walking left to right (rather than slicing at the last boundary) is what
+ * makes `cd /a && echo hi | git push` resolve to /a — the `cd` runs in the
+ * current shell, then the pipeline inherits it — while `cd /a | cat; git push`
+ * stays at the session cwd, because that `cd` is a pipeline stage.
+ */
+function cwdAt(command: string, end: number, startCwd: string): PushTarget {
+  let base = startCwd;
   let relative = "";
-  // Match all cd commands in the relevant prefix.
-  const cdRegex = /(?:^|[;&\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
-  for (const cdMatch of cdPrefix.matchAll(cdRegex)) {
-    const segment = expandHome(unquote(cdMatch[1]!));
-    // Handle `cd -` using OLDPWD.
-    if (segment === "-") {
-      const oldPwd = process.env.OLDPWD;
-      if (!oldPwd) continue; // No OLDPWD — can't resolve, skip.
-      base = oldPwd;
-      relative = "";
+  let confident = true;
+
+  let listStart = 0;
+  let hasPipe = false;
+
+  const applyList = (listEnd: number, backgrounded: boolean): void => {
+    const list = command.slice(listStart, listEnd);
+    if (!hasPipe && !backgrounded) {
+      const cd = /^[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/.exec(list);
+      if (cd) {
+        const arg = unquote(cd[1]!);
+        if (arg === "-") {
+          // The executing shell's OLDPWD is not observable from here.
+          confident = false;
+        } else {
+          const segment = expandHome(arg);
+          if (isAbsolute(segment)) {
+            base = segment;
+            relative = "";
+          } else {
+            relative = relative ? `${relative}/${segment}` : segment;
+          }
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < end; i++) {
+    const ch = command[i]!;
+    if (ch === "|") {
+      if (command[i + 1] === "|") {
+        applyList(i, false);
+        i += 1;
+        listStart = i + 1;
+        hasPipe = false;
+      } else {
+        // Pipeline separator: later `cd`s in this list are subshell-bound.
+        hasPipe = true;
+      }
       continue;
     }
-    if (isAbsolute(segment)) {
-      base = segment;
-      relative = "";
-    } else {
-      relative = relative ? `${relative}/${segment}` : segment;
+    if (ch === "&") {
+      if (command[i + 1] === "&") {
+        applyList(i, false);
+        i += 1;
+      } else {
+        // `&` backgrounds the list that just ended; its `cd` cannot persist.
+        applyList(i, true);
+      }
+      listStart = i + 1;
+      hasPipe = false;
+      continue;
+    }
+    if (ch === ";" || ch === "\n") {
+      applyList(i, false);
+      listStart = i + 1;
+      hasPipe = false;
     }
   }
-  return resolve(base, relative);
+
+  // The push's own list. No legal `cd` can precede the push inside it, so it is
+  // read only for an environment prefix that makes the target unknowable.
+  if (/(?:^|[ \t])(?:GIT_DIR|GIT_WORK_TREE)=/.test(command.slice(listStart, end))) {
+    confident = false;
+  }
+
+  return { cwd: resolve(base, relative), confident };
+}
+
+/**
+ * Every push in the command, each with the cwd it would run in. A command can
+ * carry more than one push (`git push; cd /big && git push`), and missing the
+ * second would let it slip past unchecked.
+ */
+export function pushTargets(command: string, cwd: string): PushTarget[] {
+  const targets: PushTarget[] = [];
+  for (const push of command.matchAll(new RegExp(GIT_PUSH.source, "gm"))) {
+    const pushStart = push.index! + push[0].indexOf("git");
+    // `git -C <path> push` targets that repo, so it wins over any `cd`.
+    targets.push(
+      push[1]
+        ? { cwd: resolve(cwd, expandHome(unquote(push[1]))), confident: true }
+        : cwdAt(command, pushStart, cwd),
+    );
+  }
+  return targets;
+}
+
+/** Target of the first push. Kept for callers that only need one directory. */
+export function commandWorkingDirectory(command: string, cwd: string): string {
+  return pushTargets(command, cwd)[0]?.cwd ?? cwd;
 }
 
 /** `~/x` is a shell expansion that `pi.exec` never performs — it passes argv. */
@@ -354,9 +411,9 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
 
   async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
     try {
-      if (!looksLikeGitPush(command)) return;
+      const targets = pushTargets(command, cwd);
+      if (targets.length === 0) return;
 
-      const target = commandWorkingDirectory(command, cwd);
       const gitExe = gitExecutable();
       if (!gitExe) {
         warn(ctx, `${PREFIX} \`git\` was not found; push is allowed.`);
@@ -364,37 +421,50 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
       }
       const run: CommandRunner = (name, args, dir) =>
         pi.exec(name, args, { cwd: dir, timeout: CHECK_TIMEOUT_MS, signal: ctx.signal });
-      const git = gitRunner(run, target, gitExe);
       const gh = ghExecutable();
 
-      const base = await resolveBase(
-        git,
-        async () => (gh ? ghPrBase(run, target, gh) : undefined),
-      );
-      if (!base) {
+      for (const target of targets) {
+        if (!target.confident) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets (a GIT_DIR/GIT_WORK_TREE prefix or \`cd -\` is not followed); push is allowed.`,
+          );
+          continue;
+        }
+
+        const git = gitRunner(run, target.cwd, gitExe);
+        const base = await resolveBase(
+          git,
+          async () => (gh ? ghPrBase(run, target.cwd, gh) : undefined),
+        );
+        if (!base) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine the comparison base; push is allowed. For a stacked PR, set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`.`,
+          );
+          continue;
+        }
+
+        const diff = await inspectDiff(git, base);
+        if (!diff) {
+          warn(ctx, `${PREFIX} could not calculate the diff against ${base}; push is allowed.`);
+          continue;
+        }
+        if (!isOversized(diff)) continue;
+
+        const head = (await git(["rev-parse", "--short", "HEAD"])) ?? "unknown";
+        const key = `${target.cwd}:${head}:${base}`;
+        if (warned.has(key)) continue;
+        warned.add(key);
+
         warn(
           ctx,
-          `${PREFIX} could not determine the comparison base; push is allowed. For a stacked PR, set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`.`,
+          `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
         );
+        // One warning per command is enough; the rest of the pushes only add
+        // noise to a message the operator already has.
         return;
       }
-
-      const diff = await inspectDiff(git, base);
-      if (!diff) {
-        warn(ctx, `${PREFIX} could not calculate the diff against ${base}; push is allowed.`);
-        return;
-      }
-      if (!isOversized(diff)) return;
-
-      const head = (await git(["rev-parse", "--short", "HEAD"])) ?? "unknown";
-      const key = `${target}:${head}:${base}`;
-      if (warned.has(key)) return;
-      warned.add(key);
-
-      warn(
-        ctx,
-        `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
-      );
     } catch (error) {
       // Never let this guard be the reason a push fails: a throw from a
       // `tool_call` handler blocks the tool, and a `user_bash` handler failure

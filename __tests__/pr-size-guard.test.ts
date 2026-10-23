@@ -8,6 +8,7 @@ import guard, {
   isOversized,
   looksLikeGitPush,
   oversizeSummary,
+  pushTargets,
   resolveBase,
   type CommandResult,
   type GitRunner,
@@ -159,25 +160,55 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("git -C ~/work/repo push", "/sess")).toBe(`${home}/work/repo`);
   });
 
-  // Pipeline stages run in subshells: `cd /a | git push` runs git in the
-  // original cwd, not /a. Only command-list separators (;, &&, ||, &, newline)
-  // propagate cwd changes.
-  it("ignores cd in a pipeline stage (subshell)", () => {
-    // `cd /a | git push` — cd is in a subshell, git runs in /sess
+  // Bash cwd rules, verified against real bash: a `cd` reaches a later push
+  // only when it runs in the current shell — not as a pipeline stage, not as a
+  // backgrounded job. A `cd` in a command list before a pipeline *does* reach
+  // the pipeline's stages, because each stage inherits the main shell's cwd.
+  it("follows the shell's cwd rules across pipelines and background jobs", () => {
+    // `cd /a | git push` — the cd is a pipeline stage (subshell); push is /sess.
     expect(commandWorkingDirectory("cd /a | git push", "/sess")).toBe("/sess");
-    // `cd /a | cat; git push` — pipeline ends at semicolon, push is in /sess
+    // `cd /a | cat; git push` — same, the cd never reached the main shell.
     expect(commandWorkingDirectory("cd /a | cat; git push", "/sess")).toBe("/sess");
-    // `cd /a && echo hi | git push` — cd is before the pipeline, but push is in
-    // a subshell stage of that pipeline, so cd still does not affect it
-    expect(commandWorkingDirectory("cd /a && echo hi | git push", "/sess")).toBe("/sess");
-    // `cd /a && git push | cat` — cd affects push, the pipe is after push
-    expect(commandWorkingDirectory("cd /a && git push | cat", "/sess")).toBe("/a");
-    // `cd /a && git push || cat` — || is a command-list separator, cd affects push
-    expect(commandWorkingDirectory("cd /a && git push || cat", "/sess")).toBe("/a");
-    // Multiple pipes: `cd /a | cat | git push` — still a subshell
     expect(commandWorkingDirectory("cd /a | cat | git push", "/sess")).toBe("/sess");
-    // `cd /a && echo done || git push` — || is command-list, cd affects push
+    // `ls | cd /big; git push` — the mirror case: a cd inside a pipeline stage
+    // must NOT be counted, or the guard inspects a repo the push never uses.
+    expect(commandWorkingDirectory("ls | cd /big; git push", "/sess")).toBe("/sess");
+
+    // `cd /a && echo hi | git push` — cd runs in the current shell, then the
+    // pipeline inherits /a, so the push is in /a. (Earlier code checked /sess.)
+    expect(commandWorkingDirectory("cd /a && echo hi | git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a && echo hi | cat; git push", "/sess")).toBe("/a");
+
+    // A backgrounded list is a subshell, so its cd does not persist...
+    expect(commandWorkingDirectory("cd /a & git push", "/sess")).toBe("/sess");
+    // ...but a cd in its own list before an unrelated `&` job does.
+    expect(commandWorkingDirectory("cd /a; sleep 1 & git push", "/sess")).toBe("/a");
+
+    // `||` is a command-list separator, so the cd applies.
+    expect(commandWorkingDirectory("cd /a && git push || cat", "/sess")).toBe("/a");
     expect(commandWorkingDirectory("cd /a && echo done || git push", "/sess")).toBe("/a");
+    // A pipe *after* the push does not move it.
+    expect(commandWorkingDirectory("cd /a && git push | cat", "/sess")).toBe("/a");
+  });
+
+  it("checks every push in the command, not just the first", () => {
+    const targets = pushTargets("git status; git push; cd /big && git push", "/sess");
+    expect(targets.map((t) => t.cwd)).toEqual(["/sess", "/big"]);
+    // The first-target helper still answers the first push.
+    expect(commandWorkingDirectory("git status; git push; cd /big && git push", "/sess")).toBe(
+      "/sess",
+    );
+  });
+
+  // Two ways the guard's own git calls cannot reproduce the command's target.
+  // Guessing there means silently measuring the session repo, so both report
+  // `confident: false` and the guard skips with a notice.
+  it("reports an unknown target instead of guessing", () => {
+    expect(pushTargets("GIT_DIR=/big/.git git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("GIT_WORK_TREE=/big git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd - && git push", "/sess")[0]?.confident).toBe(false);
+    // A plain cd stays confident.
+    expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
   });
 });
 
@@ -767,6 +798,23 @@ describe("wiring", () => {
       expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/other"]));
     } finally {
       restore();
+    }
+  });
+
+  // A GIT_DIR prefix or `cd -` names a repo the guard's own git calls cannot
+  // reproduce (they do not inherit the command's environment, and the shell's
+  // OLDPWD is not observable). Guessing would measure the session repo and
+  // report a verdict about a repository the push never touches.
+  it("skips a push whose repository cannot be determined instead of guessing", async () => {
+    for (const command of ["GIT_DIR=/big/.git git push", "cd - && git push"]) {
+      const { handlers, ctx, calls, notifications, restore } = wire(oversizedRepo);
+      try {
+        await handlers.get("tool_call")!({ toolName: "bash", input: { command } }, ctx);
+        expect(calls).toEqual([]);
+        expect(notifications[0]).toContain("could not determine which repository");
+      } finally {
+        restore();
+      }
     }
   });
 
