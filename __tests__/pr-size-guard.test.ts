@@ -129,6 +129,40 @@ describe("commandWorkingDirectory", () => {
     );
     // An escaped quote does not end the string early.
     expect(commandWorkingDirectory('cd /a && echo "say \\"; cd /b" && git push', "/sess")).toBe("/a");
+    // A backslash before the *closing* quote escapes it, so the string runs on
+    // and the newline after it is text, not a separator. Read as a separator,
+    // the walk applied `cd /b` here — a directory bash is not in.
+    expect(commandWorkingDirectory('cd /a && echo \\" ; cd /b ; git push', "/sess")).toBe("/b");
+    // `$'…'` is an ANSI-C quote: a backslash inside it escapes too, so this
+    // `; ` never separates. Verified against bash: one `echo`, then `cd /b`.
+    expect(commandWorkingDirectory("cd /a && echo $'x\\'' ; cd /b ; git push", "/sess")).toBe("/b");
+  });
+
+  // A heredoc body is data, not commands: `cd` inside one moves no shell. The
+  // walker reads it as ordinary text and applied it, reporting a directory the
+  // push never ran in.
+  it("declines a command whose heredoc body it would otherwise read as commands", () => {
+    expect(pushTargets("cat <<EOF\ncd /b\nEOF\ngit push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cat <<'EOF'\ncd /b\nEOF\ngit push", "/sess")[0]?.confident).toBe(false);
+    // A redirect that is not a heredoc keeps the list followable.
+    expect(pushTargets("cd /a && cat >/dev/null; git push", "/sess")[0]?.cwd).toBe("/a");
+  });
+
+  // `eval` runs its argument as a command in the current shell, so the `cd` it
+  // carries does move the shell — nothing here reads the payload, and reporting
+  // the session directory was a confident wrong answer.
+  it("declines a command whose cwd is decided by eval", () => {
+    expect(pushTargets("eval \"cd /b\" ; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /a; eval \"cd /b\"; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  // Quoting suppresses tilde expansion, for `-C` as much as for `cd`.
+  it("keeps a quoted -C tilde literal", () => {
+    expect(pushTargets("git -C '~/x' push", "/sess")[0]?.cwd).toBe("/sess/~/x");
+    expect(pushTargets('git -C "~/x" push', "/sess")[0]?.cwd).toBe("/sess/~/x");
+    // Unquoted, bash expands it — and `pi.exec` does not, so it must be resolved.
+    const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
+    expect(pushTargets("git -C ~/x push", "/sess")[0]?.cwd).toBe(`${home}/x`);
   });
 
   // The shell expands these; the walk sees literal text, and the literal text is
@@ -140,6 +174,27 @@ describe("commandWorkingDirectory", () => {
     // `~` and `~/x` are resolved here, so they stay followable.
     expect(pushTargets("cd ~; git push", "/sess")[0]?.cwd).toBe(process.env.HOME!);
     expect(pushTargets("cd ~/a; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  // A word that mixes quoting with bare characters is rebuilt by the shell:
+  // `cd /r/"a"2>/dev/null` changes to `/r/a2`, not to the literal spelling here.
+  // Bash's own answer is the session directory because `/r/"a"2` does not exist,
+  // and the walker cannot see that without an existence check it deliberately
+  // does not do -- so it must decline instead of naming the quoted spelling.
+  it("declines a cd argument that mixed quoting with bare characters", () => {
+    expect(pushTargets('cd /r/"a"2>/dev/null; git push', "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets('cd /r/a"2>/dev/null"; git push', "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /r/'a'2; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  // The same word rebuilt by the shell applies to `git -C`, and it must not ride
+  // on the confidence of the directory walk it starts from.
+  it("declines a `-C` argument that mixed quoting with bare characters", () => {
+    expect(pushTargets('git -C /r/"a"2 push', "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets('git -C /r/"a"2 push', "/sess")[0]?.cwd).toBe("/sess");
+    expect(pushTargets('cd sub && git -C "/x"2 push', "/sess")[0]?.confident).toBe(false);
+    // An untouched quoted path is still resolved.
+    expect(pushTargets('git -C "/x" push', "/sess")[0]).toEqual({ cwd: "/x", confident: true });
   });
 
   it("resolves `cd <path> && git push`", () => {

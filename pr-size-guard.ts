@@ -152,7 +152,13 @@ const CD_TRAILER_ONLY_REDIRECTIONS =
  * itself a `cd` that exited successfully; chained after `||` it does not,
  * because `||` runs its right side only when the left side failed.
  */
-function cwdAt(command: string, masked: string, end: number, startCwd: string): PushTarget {
+function cwdAt(
+  command: string,
+  masked: string,
+  locatedAt: readonly boolean[],
+  end: number,
+  startCwd: string,
+): PushTarget {
   let base = startCwd;
   let relative = "";
   // Subshells, substitutions and compound commands can move the cwd in ways a
@@ -185,10 +191,21 @@ function cwdAt(command: string, masked: string, end: number, startCwd: string): 
     if (!hasPipe && !backgrounded) {
       // The cd is located in the mask, then re-read from the command so a quoted
       // path keeps its real characters. Both strings are index-aligned.
-      const located = CD_AT_LIST_START.exec(masked.slice(listStart, listEnd));
-      const cd = located ? CD_AT_LIST_START.exec(list) : null;
-      if (located && !cd) confident = false;
+      const inMasked = CD_AT_LIST_START.exec(masked.slice(listStart, listEnd));
+      const cd = inMasked ? CD_AT_LIST_START.exec(list) : null;
+      if (inMasked && !cd) confident = false;
       if (cd) {
+        // The mask and the command are index-aligned only where the mask did not
+        // consume a backslash or an ANSI-C quote differently from the text. A
+        // `cd` whose leading words came out of one of those spans is not
+        // reliably a `cd` the shell runs, so decline rather than trust the
+        // match. Only the words before the argument are checked: a quoted
+        // argument is a real argument either way.
+        const words = cd[0].length - (cd[2]?.length ?? 0);
+        for (let k = cd.index; k < cd.index + words; k++) {
+          if (!locatedAt[listStart + k]) confident = false;
+        }
+        const quoted = cd[2] !== undefined && /^["']/.test(cd[2]);
         const arg = cd[2] === undefined ? "~" : unquote(cd[2]);
         // `!` inverts the status, so `! cd /a && cd /b` never runs the second
         // `cd` while `! cd /a || cd /b` does.
@@ -214,13 +231,17 @@ function cwdAt(command: string, masked: string, end: number, startCwd: string): 
         } else if (arg === "-") {
           // The executing shell's OLDPWD is not observable from here.
           confident = false;
-        } else if (/[$`]/.test(arg) || /^~[^/]/.test(arg)) {
-          // An expansion (`$PWD/../a`) or another user's home (`~root`) is
-          // resolved by the shell that runs the push, not here: `$PWD/../a` is
-          // /a but the literal text is a directory that does not exist.
+        } else if (/[$`]/.test(arg) || /^~[^/]/.test(arg) || /["']/.test(arg)) {
+          // An expansion (`$PWD/../a`), another user's home (`~root`), or a word
+          // that mixed quoting with bare characters (`cd /r/"a"2>/dev/null`) is
+          // resolved by the shell that runs the push, not here: `$PWD/../a` is /a
+          // and the second is /r/a2, while the literal text names a directory that
+          // does not exist. A quote surviving `unquote` signals that mixed case.
           confident = false;
         } else {
-          const segment = expandHome(arg);
+          // Quoting suppresses tilde expansion: `cd '~'` names a literal
+          // `~` directory under the cwd, not $HOME.
+          const segment = quoted ? arg : expandHome(arg);
           if (isAbsolute(segment)) {
             base = segment;
             relative = "";
@@ -238,6 +259,12 @@ function cwdAt(command: string, masked: string, end: number, startCwd: string): 
 
   for (let i = 0; i < end; i++) {
     const ch = masked[i]!;
+    // A character the shell did not split a word on is never an operator: inside
+    // a quote, escaped, in an ANSI-C quote, or the newline a trailing backslash
+    // joined to the previous line. Line continuation is the sharp case --
+    // `echo \" ; cd /b` is one command, and splitting on that newline applied a
+    // `cd` the shell never ran.
+    if (!locatedAt[i]) continue;
     if (ch === "|") {
       if (masked[i + 1] === "|") {
         applyList(i, false);
@@ -306,30 +333,70 @@ function isRedirectionAmp(command: string, i: number): boolean {
  * shell anywhere, and reading its `;` as a separator reported /b as the push's
  * directory. Lengths are preserved, so an index in the mask indexes the command
  * too — structure comes from the mask, paths from the command.
+ *
+ * The second half of the result marks every character the shell did *not* split
+ * a word on — inside a quote, escaped, or the newline a trailing backslash joined
+ * to the previous line. A raw character being an operator does not make it an
+ * operator to the shell; `echo \\" ; cd /b` is one command, and the scanner must
+ * not read the newline in it as a list separator.
  */
-function maskQuotedOperators(command: string): string {
+function maskQuotedOperators(command: string): { masked: string; located: boolean[] } {
+  const blank = (ch: string): string =>
+    ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "\n" ? "_" : ch;
   let out = "";
+  const located: boolean[] = [];
   let quote: string | null = null;
+  let ansiC = false;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
     if (quote) {
       if (ch === quote) {
         quote = null;
+        ansiC = false;
         out += ch;
-      } else if (ch === "\\" && quote === '"') {
-        // Inside double quotes a backslash escapes the next character, so an
-        // escaped quote does not close the string.
+        located.push(true);
+      } else if (ch === "\\" && (quote === '"' || ansiC)) {
+        // A backslash escapes the next character, so an escaped quote does not
+        // close the string.
         out += ch + (command[i + 1] ?? "");
+        located.push(false, false);
         i += 1;
+      } else if (ansiC) {
+        // Inside `$'…'` a backslash escape is still live: `$'x\\';` has no
+        // separator, because the `;` it contains is escaped.
+        if (ch === "\\") {
+          out += ch + (command[i + 1] ?? "");
+          located.push(false, false);
+          i += 1;
+        } else {
+          out += blank(ch);
+          located.push(false);
+        }
       } else {
-        out += ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "\n" ? "_" : ch;
+        out += blank(ch);
+        located.push(false);
       }
       continue;
     }
-    if (ch === '"' || ch === "'") quote = ch;
+    if (ch === "\\") {
+      // A backslash itself is escaped and stays in the word; the character it
+      // escapes is too. Both are word characters, so neither is an operator.
+      out += ch + (command[i + 1] ?? "");
+      located.push(true, false);
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      ansiC = ch === "'" && command[i - 1] === "$";
+      out += ch;
+      located.push(true);
+      continue;
+    }
     out += ch;
+    located.push(true);
   }
-  return out;
+  return { masked: out, located };
 }
 
 /**
@@ -340,7 +407,11 @@ function maskQuotedOperators(command: string): string {
  * when a separator precedes it, so `${VAR}` is not misread.
  */
 const UNTRACKABLE_CWD =
-  /\r|[()`]|(?:^|[\s;&|])\{|\b(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd)\b/;
+  new RegExp(
+    "\\r|[()`]|(?:^|[\\s;&|])\\{|<<|\\b(?:" +
+      "if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|eval" +
+      ")\\b",
+  );
 
 /**
  * Any of these names the repository directly, and beats both the cwd and
@@ -359,21 +430,36 @@ const REPO_OVERRIDE =
  */
 export function pushTargets(command: string, cwd: string): PushTarget[] {
   const targets: PushTarget[] = [];
-  const masked = maskQuotedOperators(command);
+  const { masked, located } = maskQuotedOperators(command);
   for (const push of command.matchAll(new RegExp(GIT_PUSH.source, "gm"))) {
     const pushStart = push.index! + push[0].indexOf("git");
-    const inList = cwdAt(command, masked, pushStart, cwd);
+    const inList = cwdAt(command, masked, located, pushStart, cwd);
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
     // relative path is relative to the directory the push runs in, not to the
     // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
-    const resolved: PushTarget = push[1]
-      ? isAbsolute(expandHome(unquote(push[1])))
-        ? { cwd: resolve(cwd, expandHome(unquote(push[1]))), confident: true }
-        : { cwd: resolve(inList.cwd, expandHome(unquote(push[1]))), confident: inList.confident }
-      : inList;
+    // Quoting suppresses the shell's tilde expansion here exactly as it does
+    // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
+    const rawC = push[1];
+    const bare = rawC === undefined ? undefined : unquote(rawC);
+    // A quote surviving `unquote` means the argument mixed quoting with bare
+    // characters (`git -C /r/"a"2`); the word bash builds is not the text here.
+    const cPath =
+      bare === undefined || /["']/.test(bare) ? undefined : /^["']/.test(rawC!) ? bare : expandHome(bare);
     // An expansion names a repository this walk cannot resolve either.
     const override = REPO_OVERRIDE.test(masked.slice(0, pushStart));
-    const expanded = push[1] !== undefined && /[$`]/.test(push[1]);
+    const expanded = rawC !== undefined && /[$`]/.test(rawC);
+    // No `-C` at all leaves the walk intact; a `-C` that resolved relative to the
+    // directory the push runs in inherits that directory's confidence; an absolute
+    // one is confident by itself; one that produced no path at all (mixed quoting)
+    // is unknowable and must not ride on the walk's confidence.
+    const resolved: PushTarget =
+      rawC === undefined
+        ? inList
+        : cPath === undefined
+          ? { cwd: inList.cwd, confident: false }
+          : isAbsolute(cPath)
+            ? { cwd: resolve(cwd, cPath), confident: true }
+            : { cwd: resolve(inList.cwd, cPath), confident: inList.confident };
     targets.push({ cwd: resolved.cwd, confident: resolved.confident && !override && !expanded });
   }
   return targets;
