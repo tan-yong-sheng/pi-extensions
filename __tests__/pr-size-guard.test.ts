@@ -191,6 +191,21 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("cd /a && git push | cat", "/sess")).toBe("/a");
   });
 
+  // `&` is not always the background operator, and mistaking these for one
+  // drops the `cd`: bash still runs the push in /a. Verified against bash.
+  it("does not mistake a redirection for a background job", () => {
+    expect(commandWorkingDirectory("cd /a &> /dev/null; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a &>> /dev/null; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a 2>&1; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a >&2; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a > /dev/null 2>&1; git push", "/sess")).toBe("/a");
+    // A real background job still isolates the cd...
+    expect(commandWorkingDirectory("cd /a & git push", "/sess")).toBe("/sess");
+    // ...and so does a pipeline, even with `|&` or a redirection before it.
+    expect(commandWorkingDirectory("cd /a |& cat; git push", "/sess")).toBe("/sess");
+    expect(commandWorkingDirectory("cd /a 2>&1 | cat; git push", "/sess")).toBe("/sess");
+  });
+
   it("checks every push in the command, not just the first", () => {
     const targets = pushTargets("git status; git push; cd /big && git push", "/sess");
     expect(targets.map((t) => t.cwd)).toEqual(["/sess", "/big"]);

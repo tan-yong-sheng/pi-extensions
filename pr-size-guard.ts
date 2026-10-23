@@ -159,10 +159,15 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
       if (command[i + 1] === "&") {
         applyList(i, false);
         i += 1;
-      } else {
-        // `&` backgrounds the list that just ended; its `cd` cannot persist.
-        applyList(i, true);
+        listStart = i + 1;
+        hasPipe = false;
+        continue;
       }
+      // A redirection `&` does not start a subshell, so the list's `cd` still
+      // reaches the main shell.
+      if (isRedirectionAmp(command, i)) continue;
+      // `&` backgrounds the list that just ended; its `cd` cannot persist.
+      applyList(i, true);
       listStart = i + 1;
       hasPipe = false;
       continue;
@@ -181,6 +186,16 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   }
 
   return { cwd: resolve(base, relative), confident };
+}
+
+/**
+ * `&` is not always the background operator. `&>file` and `&>>file` are bash
+ * redirections, and `2>&1` / `<&3` are file-descriptor duplications. None of
+ * them start a subshell, so a `cd` in that list still reaches the main shell —
+ * treating them as backgrounding drops the `cd` and measures the wrong repo.
+ */
+function isRedirectionAmp(command: string, i: number): boolean {
+  return command[i + 1] === ">" || command[i - 1] === ">" || command[i - 1] === "<";
 }
 
 /**
