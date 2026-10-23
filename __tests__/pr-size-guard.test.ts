@@ -17,10 +17,10 @@ import guard, {
   type CommandResult,
   type GitRunner,
 } from "../pr-size-guard.ts";
-import { runIn } from "../lib/git-env.ts";
+import { LOCAL_REPO_ENV_VARS, runIn } from "../lib/git-env.ts";
 
 const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
-for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete cleanEnv[key];
+for (const key of LOCAL_REPO_ENV_VARS) delete cleanEnv[key];
 
 const ok = (stdout = ""): CommandResult => ({ stdout, stderr: "", code: 0, killed: false });
 const failed = (): CommandResult => ({ stdout: "", stderr: "fatal", code: 128, killed: false });

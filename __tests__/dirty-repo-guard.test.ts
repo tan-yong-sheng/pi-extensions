@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -103,6 +103,5 @@ describe("dirty-repo-guard reads the session's repository", () => {
     const plain = mkdtempSync(join(tmpdir(), "drg-plain-"));
     dirs.push(plain);
     expect(await withEnv({ GIT_DIR: undefined, GIT_WORK_TREE: undefined }, () => switchAway(plain))).toBeUndefined();
-    expect(realpathSync(plain).startsWith(realpathSync(tmpdir()))).toBe(true);
   });
 });
