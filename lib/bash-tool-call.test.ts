@@ -8,7 +8,7 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { currentGitBranch, execGit, isBashToolCall } from "./bash-tool-call.ts";
-import { LOCAL_REPO_ENV_VARS } from "./git-env.ts";
+import { fixtureEnv } from "./git-env.ts";
 
 const hasGit = (() => {
   try {
@@ -18,15 +18,6 @@ const hasGit = (() => {
     return false;
   }
 })();
-
-/** A git fixture call that cannot be retargeted by the environment this suite
- * inherited. The pre-push hook exports GIT_DIR, so an unscrubbed `git init` here
- * would create the fixture inside the repository being pushed. */
-const fixtureEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
-  for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-  return env;
-};
 
 const dirs: string[] = [];
 const tempDir = (init: boolean): string => {
