@@ -354,13 +354,17 @@ function isRedirectionAmp(command: string, i: number): boolean {
  * directory. Lengths are preserved, so an index in the mask indexes the command
  * too — structure comes from the mask, paths from the command.
  *
- * The second half of the result says, per character, whether the text at that
- * index is the character the shell reads: `false` inside an escape pair or a
- * `$'…'` body, where one position of the text decodes to a different
- * character, and `true` everywhere else — a plain quoted span included,
- * because it keeps every character at its own index. The list scan reads it to
- * skip an operator a backslash left raw in the mask; the `cd` matcher reads it
- * to refuse a leading word the shell rebuilt rather than read.
+ * The second half of the result says, per character, whether that position is
+ * read as written: `true` for a bare character, for a quote, for the quote that
+ * closes a span, and for every character of a plain quoted span, which keeps
+ * each one at its own index. It is `false` for the character an escape consumes
+ * — and for both halves of an escape inside a double quote or a `$'…'` — and
+ * for every other character inside a `$'…'` body, whose spelling is
+ * reinterpreted rather than read. That is a different question from "what text
+ * does bash end up with": a top-level `\x` keeps the backslash and marks only
+ * the `x` false. The list scan skips the `false` positions, so an escaped `;`
+ * cannot split a list; the `cd` matcher refuses a leading word that runs
+ * through one.
  */
 function maskQuotedOperators(command: string): { masked: string; located: boolean[] } {
   const blank = (ch: string): string =>
