@@ -129,12 +129,14 @@ describe("commandWorkingDirectory", () => {
     );
     // An escaped quote does not end the string early.
     expect(commandWorkingDirectory('cd /a && echo "say \\"; cd /b" && git push', "/sess")).toBe("/a");
-    // A backslash before the *closing* quote escapes it, so the string runs on
-    // and the newline after it is text, not a separator. Read as a separator,
-    // the walk applied `cd /b` here — a directory bash is not in.
+    // An escaped quote is a literal, so it opens no span: the `;` after it still
+    // separates and bash runs `cd /b` (measured: the push records /b). A masker
+    // that read that `"` as opening would blank the `;` and report /a.
     expect(commandWorkingDirectory('cd /a && echo \\" ; cd /b ; git push', "/sess")).toBe("/b");
-    // `$'…'` is an ANSI-C quote: a backslash inside it escapes too, so this
-    // `; ` never separates. Verified against bash: one `echo`, then `cd /b`.
+    // Inside `$'…'` a backslash still escapes, so `\'` does not close the
+    // string: the word is `x'`, the `;` after it separates, and bash runs the
+    // push in /b (measured). Closing at the escaped `'` would read the rest as
+    // one single-quoted span and report /a.
     expect(commandWorkingDirectory("cd /a && echo $'x\\'' ; cd /b ; git push", "/sess")).toBe("/b");
   });
 

@@ -264,11 +264,12 @@ function cwdAt(
 
   for (let i = 0; i < end; i++) {
     const ch = masked[i]!;
-    // A character the shell did not split a word on is never an operator: inside
-    // a quote, escaped, in an ANSI-C quote, or the newline a trailing backslash
-    // joined to the previous line. Line continuation is the sharp case --
-    // `echo \" ; cd /b` is one command, and splitting on that newline applied a
-    // `cd` the shell never ran.
+    // A backslash-hidden character is still raw in the mask, so those positions
+    // have to be skipped here: `echo a\; cd /b` prints `a; cd /b` and runs no
+    // `cd`. Line continuation is the sharper case -- a backslash ending a line
+    // joins it to the next, which turns a following `cd /b` into an argument of
+    // the line above; the push then runs where that line left the shell, and
+    // reading the newline as a separator reported /b.
     if (!locatedAt[i]) continue;
     if (ch === "|") {
       if (masked[i + 1] === "|") {
@@ -353,11 +354,13 @@ function isRedirectionAmp(command: string, i: number): boolean {
  * directory. Lengths are preserved, so an index in the mask indexes the command
  * too — structure comes from the mask, paths from the command.
  *
- * The second half of the result marks every character the shell did *not* split
- * a word on — inside a quote, escaped, or the newline a trailing backslash joined
- * to the previous line. A raw character being an operator does not make it an
- * operator to the shell; `echo \\" ; cd /b` is one command, and the scanner must
- * not read the newline in it as a list separator.
+ * The second half of the result says, per character, whether the text at that
+ * index is the character the shell reads: `false` inside an escape pair or a
+ * `$'…'` body, where one position of the text decodes to a different
+ * character, and `true` everywhere else — a plain quoted span included,
+ * because it keeps every character at its own index. The list scan reads it to
+ * skip an operator a backslash left raw in the mask; the `cd` matcher reads it
+ * to refuse a leading word the shell rebuilt rather than read.
  */
 function maskQuotedOperators(command: string): { masked: string; located: boolean[] } {
   const blank = (ch: string): string =>
