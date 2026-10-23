@@ -816,6 +816,40 @@ describe("wiring", () => {
     }
   });
 
+  // `check` now loops over every push. Without a test that a *small* first push
+  // does not end the loop, deleting the `continue` would leave the suite green
+  // while the second repository went unchecked.
+  it("keeps checking later pushes after a small one", async () => {
+    let numstatCalls = 0;
+    const respond = (name: string, args: string[]): CommandResult => {
+      if (name === "/bin/true") return ok("main\n");
+      const joined = args.join(" ");
+      if (joined.startsWith("symbolic-ref --quiet --short HEAD")) return ok("feature/x\n");
+      if (joined.startsWith("rev-parse --verify origin/main")) return ok("sha\n");
+      if (joined.startsWith("merge-base")) return ok("abc\n");
+      if (joined.includes("--numstat")) {
+        numstatCalls += 1;
+        // The first push is well under the limits; the second is well over.
+        return numstatCalls === 1 ? ok("10\t5\ta.ts\n") : ok("500\t400\tb.ts\n");
+      }
+      if (joined.includes("--name-only")) return numstatCalls === 1 ? ok("a.ts\0") : ok("b.ts\0");
+      if (joined.startsWith("rev-parse --short HEAD")) return ok("deadbee\n");
+      return failed();
+    };
+    const { handlers, ctx, notifications, restore } = wire(respond);
+    try {
+      await handlers.get("tool_call")!(
+        { toolName: "bash", input: { command: "git push; cd /big && git push" } },
+        ctx,
+      );
+      expect(numstatCalls).toBe(2);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("oversized");
+    } finally {
+      restore();
+    }
+  });
+
   // A GIT_DIR prefix or `cd -` names a repo the guard's own git calls cannot
   // reproduce (they do not inherit the command's environment, and the shell's
   // OLDPWD is not observable). Guessing would measure the session repo and
