@@ -82,6 +82,26 @@ describe("refusal recipes — the worktree command to run instead", () => {
     }
   });
 
+  it("uses the two-step form for a refused force-create", async () => {
+    // `switch -C`/`checkout -B` reset the branch when it already exists,
+    // where the plain create form fails — so the recipe must not be the
+    // plain create form.
+    for (const cmd of ["git switch -C feat", "git checkout -B feat"]) {
+      const decision = await decideBranchGuard(
+        findBranchMoves(cmd, "/proj"),
+        branchAt,
+        "/proj",
+      );
+      expect(decision.blocked, cmd).toBe(true);
+      if (decision.blocked) {
+        expect(decision.reason, cmd).toContain(
+          "git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch -C feat",
+        );
+        expect(decision.reason, cmd).not.toContain("add -b feat");
+      }
+    }
+  });
+
   it("gives distinct directories to branches that differ only in a slash", async () => {
     // `feat/x` and `feat+x` are distinct branches; a shared directory
     // would send one of them to a path the other already holds.

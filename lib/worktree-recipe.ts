@@ -44,6 +44,19 @@ export interface CreateOptions {
 	from?: string;
 	/** True for an orphan branch: it starts with no history. */
 	orphan?: boolean;
+	/**
+	 * True for a force-create (`switch -C`, `checkout -B`): the branch is
+	 * created when it is missing and reset to the start point when it
+	 * already exists.
+	 */
+	forced?: boolean;
+	/**
+	 * True when the start point is a placeholder rather than a ref: the
+	 * refused command named a start point the scanner could not resolve
+	 * (`"$BASE"`), so the recipe shows where to put one instead of
+	 * printing the expansion as a literal.
+	 */
+	fromPlaceholder?: boolean;
 }
 
 /**
@@ -53,21 +66,34 @@ export interface CreateOptions {
  * instead, which is a different history than the move intended.
  *
  * An orphan branch needs its own form. `git worktree add --orphan <path>`
- * names the branch after the path's basename, so it can only carry a name
- * it reproduces; a name the path cannot reproduce (one with a slash or a
- * percent) uses the two-step form instead — the worktree starts detached
- * and the orphan branch is created inside it.
+ * names the branch after the path's basename and takes no start point, so
+ * it can only carry a name the path reproduces; a name the path cannot
+ * reproduce (one with a slash or a percent), or an orphan with a start
+ * point, uses the two-step form instead — the worktree starts detached and
+ * the orphan branch is created inside it.
+ *
+ * A force-create needs its own form for the same reason: `-b` fails on a
+ * branch that already exists, where `-B`/`-C` resets it and succeeds. The
+ * two-step form creates the worktree detached at the start point and
+ * resets the branch inside it, which works whether or not the branch
+ * exists.
  */
 export function createWorktreeCommand(name: string, options: CreateOptions = {}): string {
 	const path = worktreePath(name);
+	const from = options.from === undefined
+		? (options.fromPlaceholder === true ? " <start-point>" : "")
+		: ` ${shellQuote(options.from)}`;
 	if (options.orphan === true) {
-		if (basename(path) === name) {
+		if (basename(path) === name && options.from === undefined) {
 			return `git worktree add --orphan ${shellQuote(path)}`;
 		}
-		return `git worktree add --detach ${shellQuote(path)} && ` +
+		return `git worktree add --detach ${shellQuote(path)}${from} && ` +
 			`git -C ${shellQuote(path)} switch --orphan ${shellQuote(name)}`;
 	}
-	const from = options.from === undefined ? "" : ` ${shellQuote(options.from)}`;
+	if (options.forced === true) {
+		return `git worktree add --detach ${shellQuote(path)}${from} && ` +
+			`git -C ${shellQuote(path)} switch -C ${shellQuote(name)}`;
+	}
 	return `git worktree add -b ${shellQuote(name)} ${shellQuote(path)}${from}`;
 }
 

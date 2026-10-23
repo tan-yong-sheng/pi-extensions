@@ -73,7 +73,7 @@
  */
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, dirname, join, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
@@ -152,6 +152,24 @@ export interface BranchMove {
    * with no history, which the plain create form cannot express.
    */
   createsOrphan?: boolean;
+  /**
+   * True for a force-create (`switch -C x`, `checkout -B x`): the branch is
+   * created when it is missing and reset to the start point when it already
+   * exists. The plain create form fails in the second case, where the
+   * refused command succeeds.
+   */
+  createsForced?: boolean;
+  /**
+   * The branch the move renames, when the command renames one. A rename
+   * moves HEAD only when it renames the branch HEAD is on, so the decision
+   * layer compares this with the branch the checkout is on.
+   */
+  renames?: string;
+  /**
+   * True when the command renames the current branch (`git branch -m <new>`
+   * with one name): the checkout follows it wherever it is.
+   */
+  renamesCurrent?: boolean;
   /**
    * True for landings the scanner cannot resolve: the previous-branch dash
    * (`switch -`, `checkout -` — shell state, unknowable statically). The
@@ -280,9 +298,16 @@ function isCreation(move: BranchMove): boolean {
  */
 function worktreeRecipe(move: BranchMove): string {
   if (move.creates !== undefined) {
+    // A start point the scanner could not resolve (`"$BASE"`) cannot be
+    // printed as a literal: quoting it would name a ref that does not
+    // exist. The recipe shows where the start point goes instead.
+    const from = move.createsFrom;
+    const opaque = from !== undefined && isOpaque(from);
     return createWorktreeCommand(move.creates, {
-      from: move.createsFrom,
+      from: opaque ? undefined : from,
+      fromPlaceholder: opaque,
       orphan: move.createsOrphan === true,
+      forced: move.createsForced === true,
     });
   }
   if (move.landsOn !== undefined && move.landsOn !== null) {
@@ -345,7 +370,10 @@ function payloadSlot(
  */
 function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let newBranch: string | null = null;
+  let newBranchLabel = "new branch";
   let newBranchPending = false;
+  let createsOrphan = false;
+  let createsForced = false;
   let startPoint: string | null = null;
   let detached = false;
   let ref: string | null = null;
@@ -369,6 +397,19 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       } else if (name === "-c" || name === "--create") {
         // `-c -feature`: the value is the next token (git takes it even
         // when dash-leading); only `--` disambiguation is missing here.
+        if (hasAttached) newBranch = attached;
+        else newBranchPending = true;
+      } else if (name === "-C" || name === "--force-create") {
+        // `switch -C` creates the branch, or resets it to the start point
+        // when it already exists.
+        createsForced = true;
+        if (hasAttached) newBranch = attached;
+        else newBranchPending = true;
+      } else if (name === "--orphan") {
+        // `git switch --orphan <branch> [<start-point>]` starts an unborn
+        // branch: a creation, not a landing.
+        newBranchLabel = "orphan branch";
+        createsOrphan = true;
         if (hasAttached) newBranch = attached;
         else newBranchPending = true;
       }
@@ -395,10 +436,12 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     if (isOpaque(newBranch)) return { target: "opaque target (indirection)", landsOnProtected: null };
     const short = shortBranchName(newBranch);
     return {
-      target: `new branch '${newBranch}'`,
+      target: `${newBranchLabel} '${newBranch}'`,
       landsOnProtected: PROTECTED_BRANCHES.has(short) ? short : null,
       creates: newBranch,
       createsFrom: startPoint ?? undefined,
+      createsOrphan: createsOrphan || undefined,
+      createsForced: createsForced || undefined,
     };
   }
   if (detached) return { target: "detached HEAD", landsOnProtected: null };
@@ -422,6 +465,7 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let newBranchLabel = "new branch";
   let newBranchPending = false;
   let createsOrphan = false;
+  let createsForced = false;
   let patchMode = false;
   let detached = false;
   let sawDashDash = false;
@@ -447,6 +491,11 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
         if (name === "--orphan") {
           newBranchLabel = "orphan branch";
           createsOrphan = true;
+        }
+        if (name === "-B" || name === "--force-create") {
+          // `checkout -B` resets the branch to the start point when it
+          // already exists.
+          createsForced = true;
         }
         if (hasAttached) newBranch = attached;
         else newBranchPending = true;
@@ -474,6 +523,7 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       // `-b`/`-B` the first positional after the name is the start point.
       createsFrom: createsOrphan ? undefined : (refs[0] ?? undefined),
       createsOrphan: createsOrphan || undefined,
+      createsForced: createsForced || undefined,
     };
   }
   if (detached) return { target: "detached HEAD", landsOnProtected: null };
@@ -548,37 +598,113 @@ function symbolicRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
 }
 
 /**
+ * Analyze `git branch <rest>` for a rename. `git branch -m <old> <new>`
+ * moves HEAD when it renames the branch HEAD is on: the checkout follows
+ * the renamed branch, so this checkout changes branch without a switch.
+ * `git branch -m <new>` renames the current branch. A copy (`-c`), a
+ * delete (`-d`) and a listing move no branch.
+ */
+function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
+  const positionals: string[] = [];
+  let rename = false;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") {
+      positionals.push(...rest.slice(i + 1));
+      break;
+    }
+    if (t.startsWith("-") && t !== "-") {
+      const { name, attached, hasAttached } = flagParts(t);
+      if (name === "-m" || name === "--move" || name === "-M" || name === "--force-move") {
+        rename = true;
+        continue;
+      }
+      if (
+        name === "-c" || name === "--copy" || name === "-C" ||
+        name === "-d" || name === "--delete" || name === "-D"
+      ) {
+        // A copy and a delete move no branch; git refuses to delete the
+        // branch that is checked out.
+        return null;
+      }
+      if (
+        name === "--set-upstream-to" || name === "-u" || name === "--contains" ||
+        name === "--no-contains" || name === "--points-at" || name === "--format" ||
+        name === "--sort"
+      ) {
+        if (!hasAttached) i++; // the value is not a refname
+        continue;
+      }
+      continue; // a boolean flag: no positional effect
+    }
+    positionals.push(t);
+  }
+  if (!rename || positionals.length === 0) return null;
+  // `git branch -m <old> <new>` renames the first name; `git branch -m
+  // <new>` renames the current branch.
+  const newName = positionals[positionals.length - 1];
+  const oldName = positionals.length >= 2 ? positionals[positionals.length - 2] : null;
+  if (isOpaque(newName) || (oldName !== null && isOpaque(oldName))) {
+    return { target: "opaque target (indirection)", landsOnProtected: null };
+  }
+  const short = shortBranchName(newName);
+  return {
+    target: `renamed branch '${newName}'`,
+    landsOnProtected: PROTECTED_BRANCHES.has(short) ? short : null,
+    // The renamed branch carries the old branch's history, so the recipe
+    // creates the new branch at the old one.
+    creates: newName,
+    createsFrom: oldName ?? undefined,
+    renames: oldName ?? undefined,
+    renamesCurrent: oldName === null ? true : undefined,
+  };
+}
+
+/**
  * Analyze `git update-ref <rest>`; returns a move when it rewrites HEAD
  * to point at a branch ref. Normal `update-ref HEAD <sha>` (detaches) is
  * not a branch move, but `update-ref HEAD refs/heads/x` is.
+ *
+ * The options come before the ref and they do not all take a value:
+ * `--create-reflog` is a flag, so a parser that skips two tokens for it
+ * loses the ref and misses the rewrite — `git update-ref --no-deref
+ * --create-reflog HEAD refs/heads/x` detaches HEAD, exactly as the form
+ * without the flag does. `-d`/`--delete` takes the ref it deletes, which
+ * is never a HEAD move. An option the parser does not know fails closed.
  */
 function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
-  if (rest.length < 2) return null;
-  let headIdx = -1;
-  let i = 0;
-  while (i < rest.length) {
+  const positional: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
-    if (t === "HEAD") {
-      headIdx = i;
-      break;
-    }
-    if (t.startsWith("-")) {
-      if (t === "-d" || t === "--delete" || t === "-m" || t === "--message" ||
-          t === "--create-reflog") {
-        i += 2;
+    if (t.startsWith("-") && t !== "-") {
+      const { name, attached, hasAttached } = flagParts(t);
+      if (name === "-d" || name === "--delete" || name === "-m" || name === "--message") {
+        // Both take a value: the deleted ref, or the reflog reason.
+        if (!hasAttached) i++;
         continue;
       }
-      if (t.startsWith("-d") || t.startsWith("-m")) {
-        i++;
+      if (
+        name === "--no-deref" || name === "--deref" || name === "-z" ||
+        name === "--null" || name === "--no-stdin" ||
+        name === "--create-reflog" || name === "--no-create-reflog"
+      ) {
         continue;
       }
-      i++;
-      continue;
+      if (name === "--stdin") {
+        // The transaction arrives on stdin, where the scanner cannot see
+        // it. On this git, `option no-deref` plus `update HEAD <sha>`
+        // detaches HEAD that way. The transaction is invisible here, so
+        // the move cannot be judged: fail closed.
+        return { target: "opaque target (indirection)", landsOnProtected: null };
+      }
+      return { target: "opaque target (indirection)", landsOnProtected: null };
     }
-    break;
+    positional.push(t);
   }
+  if (positional.length < 2) return null;
+  const headIdx = positional.indexOf("HEAD");
   if (headIdx === -1) return null;
-  const newValue = rest[headIdx + 1];
+  const newValue = positional[headIdx + 1];
   if (newValue === undefined) return null;
   if (!newValue.startsWith("refs/heads/")) return null;
   if (isOpaque(newValue)) {
@@ -726,8 +852,8 @@ function parseGitCall(
   let extraGlobals: string[] = [];
   const isBranchMoveSubcommand = (
     s: string | null | undefined,
-  ): s is "switch" | "checkout" | "symbolic-ref" | "update-ref" =>
-    s === "switch" || s === "checkout" || s === "symbolic-ref" || s === "update-ref";
+  ): s is "switch" | "checkout" | "symbolic-ref" | "update-ref" | "branch" =>
+    s === "switch" || s === "checkout" || s === "symbolic-ref" || s === "update-ref" || s === "branch";
   if (isBranchMoveSubcommand(sub) || sub === undefined) {
     subcommand = sub ?? null;
     rest = j < toks.length ? toks.slice(j + 1) : [];
@@ -762,6 +888,14 @@ function parseGitCall(
   }
   if (subcommand === "update-ref") {
     const move = updateRefMove(rest);
+    if (move === null) return;
+    out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
+    return;
+  }
+  // A branch rename moves the checkout when it renames the branch HEAD is
+  // on: the branch identity changes without a switch.
+  if (subcommand === "branch") {
+    const move = branchMove(rest);
     if (move === null) return;
     out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
     return;
@@ -1149,6 +1283,14 @@ export async function decideBranchGuard(
     }
     const poisons = move.unknownLanding === true ||
       (move.target.startsWith("opaque") && move.landsOnProtected === null);
+    // A rename moves the checkout only when it renames the branch HEAD is
+    // on: `git branch -m main feature` leaves this checkout on "feature"
+    // without a switch. Renaming another branch leaves this checkout where
+    // it is, so it is not a move here.
+    if (move.renames !== undefined || move.renamesCurrent === true) {
+      const renamesHere = move.renamesCurrent === true || move.renames === branch;
+      if (!renamesHere) continue;
+    }
     // The branch this path is pinned to, or null when nothing records one.
     // A null pin keeps the protected-set rule, so an unrecorded path never
     // gains protection it does not have today.
@@ -1158,6 +1300,7 @@ export async function decideBranchGuard(
       move.target === "detached HEAD" ||
       move.target.startsWith("new branch") ||
       move.target.startsWith("orphan branch") ||
+      move.target.startsWith("renamed branch") ||
       move.target.startsWith("opaque") ||
       move.target.startsWith("'")
         ? move.target
@@ -1296,6 +1439,31 @@ export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string |
   return best === null ? null : best.branch;
 }
 
+/**
+ * The worktree a git directory belongs to, or null when it cannot be
+ * resolved. A linked worktree's git dir is `<repo>/.git/worktrees/<name>`,
+ * whose `gitdir` file points at that worktree's own `.git`; a main
+ * checkout's git dir is `<repo>/.git`.
+ *
+ * A command that targets a repository with `--git-dir` or `GIT_DIR` from
+ * another directory moves *that* repository's HEAD, so the pin lookup has
+ * to follow the git dir rather than the command's cwd.
+ */
+export function worktreePathForGitDir(gitDir: string): string | null {
+  const marker = `${sep}.git${sep}worktrees${sep}`;
+  const idx = gitDir.indexOf(marker);
+  if (idx !== -1) {
+    try {
+      const target = readFileSync(join(gitDir, "gitdir"), "utf8").trim();
+      return target.length > 0 ? dirname(target) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (gitDir.endsWith(`${sep}.git`)) return dirname(gitDir);
+  return null;
+}
+
 export default function protectBranchSwitching(
   pi: ExtensionAPI,
   // Registry reader, injectable so a test can prove the wiring without
@@ -1329,7 +1497,11 @@ export default function protectBranchSwitching(
     let records: PinnedWorktree[] | null = null;
     const pinnedBranchAt = (repo: { cwd: string; gitDir?: string }): string | null => {
       records ??= readRecords();
-      return pinnedBranchIn(records, repo.cwd);
+      // A command that targets another repository with `--git-dir` or
+      // `GIT_DIR` moves that repository's HEAD, so the pin belongs to
+      // the worktree the git dir names, not to the command's cwd.
+      const gitDirPath = repo.gitDir === undefined ? null : worktreePathForGitDir(repo.gitDir);
+      return pinnedBranchIn(records, gitDirPath ?? repo.cwd);
     };
     const decision = await decideBranchGuard(moves, branchAt, ctx.cwd, pinnedBranchAt);
     if (decision.blocked) return { block: true, reason: decision.reason };

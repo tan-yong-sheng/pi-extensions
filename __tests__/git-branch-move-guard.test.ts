@@ -55,6 +55,27 @@ describe("findBranchMoves — git switch", () => {
     expect(targetOf("git switch -c release")).toBe("new branch 'release'");
     expect(targetOf("git switch -c refs/heads/main")).toBe("new branch 'refs/heads/main'");
   });
+  it("flags switch --orphan as a creation, not a landing", () => {
+    // `git switch --orphan <branch>` starts an unborn branch. Reading it
+    // as a landing would name the checkout form in the recipe, which
+    // cannot create the branch at all.
+    const moves = findBranchMoves("git switch --orphan feat", "/sess");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toBe("orphan branch 'feat'");
+    expect(moves[0].creates).toBe("feat");
+    expect(moves[0].createsOrphan).toBe(true);
+    expect(findBranchMoves("git switch --orphan feat main", "/sess")[0].createsFrom).toBe("main");
+  });
+  it("flags a force-create as a creation that resets an existing branch", () => {
+    // `switch -C`/`checkout -B` reset the branch when it already exists,
+    // so the recipe cannot be the plain create form.
+    for (const cmd of ["git switch -C feat", "git switch --force-create feat", "git checkout -B feat"]) {
+      const moves = findBranchMoves(cmd, "/sess");
+      expect(moves.length, cmd).toBe(1);
+      expect(moves[0].creates, cmd).toBe("feat");
+      expect(moves[0].createsForced, cmd).toBe(true);
+    }
+  });
   it("flags switch to the previous branch", () => {
     expect(targetOf("git switch -")).toBe("previous branch (-)");
   });
@@ -633,6 +654,34 @@ describe("findBranchMoves — git symbolic-ref (bypass vector)", () => {
 describe("findBranchMoves — git update-ref (bypass vector)", () => {
   it("flags update-ref HEAD to a branch ref", () => {
     expect(targetOf("git update-ref HEAD refs/heads/feat")).toBe("refs/heads/feat");
+  });
+  it("parses update-ref options, which do not all take a value", () => {
+    // `--create-reflog` is a flag. A parser that skips two tokens for it
+    // loses the ref, and `git update-ref --no-deref --create-reflog HEAD
+    // refs/heads/feat` detaches HEAD exactly as the form without the flag
+    // does — a rewrite the guard has to see.
+    for (const cmd of [
+      "git update-ref --no-deref HEAD refs/heads/feat",
+      "git update-ref --no-deref --create-reflog HEAD refs/heads/feat",
+      "git update-ref --create-reflog --no-deref HEAD refs/heads/feat",
+      "git update-ref -m reason --no-deref HEAD refs/heads/feat",
+      "git update-ref -mreason --no-deref HEAD refs/heads/feat",
+    ]) {
+      expect(targetOf(cmd), cmd).toBe("refs/heads/feat");
+    }
+  });
+  it("allows the update-ref forms that move no branch", () => {
+    for (const cmd of [
+      "git update-ref -d refs/heads/feat",
+      "git update-ref --delete refs/heads/feat",
+    ]) {
+      expect(targetOf(cmd), cmd).toBe(null);
+    }
+  });
+  it("fails closed on an unrecognized update-ref option", () => {
+    expect(targetOf("git update-ref --unknown-option HEAD refs/heads/feat")).toBe(
+      "opaque target (indirection)",
+    );
   });
   it("allows update-ref HEAD to a commit or tag (not a branch switch)", () => {
     expect(targetOf("git update-ref HEAD abc123")).toBe(null);
