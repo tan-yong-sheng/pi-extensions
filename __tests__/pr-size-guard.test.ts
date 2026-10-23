@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import guard, {
@@ -56,7 +57,6 @@ describe("looksLikeGitPush", () => {
       "/usr/bin/git push",
       "git -C repo -c a=b push",
       "bash -c 'git push'",
-      "$(git push)",
       "nice git push",
       "time git push",
       // Shell builtins and launchers that take the command as an argument are
@@ -266,7 +266,17 @@ describe("commandWorkingDirectory", () => {
       // A subshell that already agrees is still declined; agreeing by luck is
       // not the same property as being able to replay it.
       "( cd /a ); git push",
+      // Pushes the old grammar never saw, because it only accepted `;`/`&`/`|`
+      // or a newline as a command position. They matched nothing, so the guard
+      // stayed silent — the one failure mode worse than a notice.
+      "(git push)",
+      "{ git push; }",
+      "if true; then git push; fi",
+      "while true; do git push; break; done",
+      "$(git push)",
     ]) {
+      // `[0]` is undefined when the command is not recognised at all, which is
+      // the silent miss this list exists to catch.
       expect(pushTargets(command, "/sess")[0]?.confident).toBe(false);
     }
     // `${VAR}` is not a group opener, so it must not silence a normal push.
@@ -285,6 +295,39 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("cd - && git push", "/sess")[0]?.confident).toBe(false);
     // A plain cd stays confident.
     expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
+  });
+
+  // A bare `cd` is not a no-op, and a `cd` after `&&`/`||` may never run. Both
+  // were reported as a confidently-known directory the push never ran in.
+  it("follows a bare cd to home and declines a conditional cd", () => {
+    expect(pushTargets("cd /a; cd; git push", "/sess")[0]).toEqual({
+      cwd: homedir(),
+      confident: true,
+    });
+    expect(pushTargets("cd /a && cd && git push", "/sess")[0]).toEqual({
+      cwd: homedir(),
+      confident: true,
+    });
+    // A `cd` reached only when the previous command's status allows it cannot be
+    // assumed: bash short-circuits it and pushes from the session cwd.
+    for (const command of [
+      "false && cd /a; git push",
+      "true || cd /a; git push",
+      "cd /a && false && cd /b; git push",
+      "ls && cd /b; git push",
+    ]) {
+      expect(pushTargets(command, "/sess")[0]?.confident).toBe(false);
+    }
+    // Chained cds are still followable, because each previous list was a cd.
+    expect(pushTargets("cd /a && cd /b; git push", "/sess")[0]).toEqual({
+      cwd: "/b",
+      confident: true,
+    });
+    // `\r` is not a separator, so `cd /a\r` is a cd into a missing directory.
+    expect(pushTargets("cd /a\r\n git push", "/sess")[0]?.confident).toBe(false);
+    // `pushd` moves the shell just as `cd` does, and `popd` moves it back.
+    expect(pushTargets("pushd /a; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /a && pushd /b; git push", "/sess")[0]?.confident).toBe(false);
   });
 
   // `GIT_DIR` outranks `git -C`, and `export` puts it in the environment of

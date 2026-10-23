@@ -64,7 +64,14 @@ export interface DiffSize {
  * the rest of a blank-line run — quadratic on a heredoc-sized command (measured
  * 50k blank lines: 1.7s detection, 6.6s resolution).
  */
-const SEGMENT = String.raw`(?:^|[;&|\n])[ \t]*`;
+/**
+ * A command position: start of the command, a list separator, a group opener,
+ * or a reserved word that is followed by a command. `then git push`,
+ * `do git push`, `(git push)` and `{ git push; }` all really run a push, and a
+ * grammar that only accepts `;`/`&`/`|`/newline misses them silently — the
+ * worst outcome for a guard, because the operator gets no notice at all.
+ */
+const SEGMENT = String.raw`(?:^|[;&|(\{\n]|\b(?:then|do|else|elif|while|until)\b)[ \t]*`;
 const WRAPPER = String.raw`(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+)|(?:command|sudo|env))[ \t]+`;
 
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
@@ -97,6 +104,19 @@ export type PushTarget = {
 };
 
 /**
+ * A `cd` in command position, with the words that can precede it without
+ * stopping it from running in the current shell. Verified against bash: all of
+ * `command cd /a`, `builtin cd /a`, `! cd /a`, `FOO=1 cd /a` and `time cd /a`
+ * leave the shell in `/a`. Words that cannot run a builtin, such as `nohup` and
+ * `sudo`, are deliberately absent, and so is every word that only happens to
+ * precede the text `cd` — `ls cd /a` and `echo cd /a` must not count.
+ * The argument is optional because a bare `cd` is not a no-op: bash sends it to
+ * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
+ */
+const CD_AT_LIST_START =
+  /^[ \t]*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|command|builtin|time|!)[ \t]+)*cd(?:[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+))?/;
+
+/**
  * The directory a push runs in, by replaying the shell's cwd rules.
  *
  * The command up to the push is a sequence of command *lists* separated by
@@ -110,18 +130,12 @@ export type PushTarget = {
  * makes `cd /a && echo hi | git push` resolve to /a — the `cd` runs in the
  * current shell, then the pipeline inherits it — while `cd /a | cat; git push`
  * stays at the session cwd, because that `cd` is a pipeline stage.
+ *
+ * Two premises this walk cannot verify, and declines instead of guessing: a
+ * `cd` reached through `&&`/`||` may not run at all, and a `cd` that fails
+ * leaves the shell where it was. Chained `cd /a && cd /b` is still followed,
+ * because the previous list was itself a `cd`.
  */
-/**
- * A `cd` in command position, with the words that can precede it without
- * stopping it from running in the current shell. Verified against bash: all of
- * `command cd /a`, `builtin cd /a`, `! cd /a`, `FOO=1 cd /a` and `time cd /a`
- * leave the shell in `/a`. Words that cannot run a builtin, such as `nohup` and
- * `sudo`, are deliberately absent, and so is every word that only happens to
- * precede the text `cd` — `ls cd /a` and `echo cd /a` must not count.
- */
-const CD_AT_LIST_START =
-  /^[ \t]*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|command|builtin|time|!)[ \t]+)*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/;
-
 function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   let base = startCwd;
   let relative = "";
@@ -134,14 +148,24 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
 
   let listStart = 0;
   let hasPipe = false;
+  // Set by the separator that introduced the list being applied. A list after
+  // `&&`/`||` runs only when the previous command's exit status allows it, so a
+  // `cd` there cannot be assumed.
+  let conditional = false;
+  // Whether the previous list was a `cd` this walk applied, which is what makes
+  // a chain like `cd /a && cd /b` followable while `ls && cd /b` is not.
+  let previousWasCd = false;
 
   const applyList = (listEnd: number, backgrounded: boolean): void => {
     const list = command.slice(listStart, listEnd);
+    let applied = false;
     if (!hasPipe && !backgrounded) {
       const cd = CD_AT_LIST_START.exec(list);
       if (cd) {
-        const arg = unquote(cd[1]!);
-        if (arg === "-") {
+        const arg = cd[1] === undefined ? "~" : unquote(cd[1]);
+        if (conditional && !previousWasCd) {
+          confident = false;
+        } else if (arg === "-") {
           // The executing shell's OLDPWD is not observable from here.
           confident = false;
         } else {
@@ -152,9 +176,11 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
           } else {
             relative = relative ? `${relative}/${segment}` : segment;
           }
+          applied = true;
         }
       }
     }
+    previousWasCd = applied;
   };
 
   for (let i = 0; i < end; i++) {
@@ -165,6 +191,7 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
         i += 1;
         listStart = i + 1;
         hasPipe = false;
+        conditional = true;
       } else {
         // Pipeline separator: later `cd`s in this list are subshell-bound.
         hasPipe = true;
@@ -177,6 +204,7 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
         i += 1;
         listStart = i + 1;
         hasPipe = false;
+        conditional = true;
         continue;
       }
       // A redirection `&` does not start a subshell, so the list's `cd` still
@@ -186,12 +214,14 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
       applyList(i, true);
       listStart = i + 1;
       hasPipe = false;
+      conditional = false;
       continue;
     }
     if (ch === ";" || ch === "\n") {
       applyList(i, false);
       listStart = i + 1;
       hasPipe = false;
+      conditional = false;
     }
   }
 
@@ -220,7 +250,7 @@ function isRedirectionAmp(command: string, i: number): boolean {
  * when a separator precedes it, so `${VAR}` is not misread.
  */
 const UNTRACKABLE_CWD =
-  /[()`]|(?:^|[\s;&|])\{|\b(?:if|then|elif|else|fi|while|until|do|done|for|case|esac)\b/;
+  /\r|[()`]|(?:^|[\s;&|])\{|\b(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd)\b/;
 
 /**
  * Any of these names the repository directly, and beats both the cwd and
