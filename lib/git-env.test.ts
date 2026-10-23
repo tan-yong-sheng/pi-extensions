@@ -118,6 +118,27 @@ describe("runGitIn", () => {
     }
   }, 20_000);
 
+  it.skipIf(!hasGit)("settles when a descendant outlives the child holding the pipes", async () => {
+    // `close` waits for stdio, so a child that exits while a detached descendant
+    // keeps the inherited pipes open would hold this promise -- and the
+    // `tool_call` handler awaiting it -- for that descendant's whole lifetime,
+    // past any timeout. Measured without the idle grace: a 300 ms timeout took
+    // 30 s. The idle timer armed after `exit` is what bounds it.
+    const bin = mkdtempSync(join(tmpdir(), "ge-idle-"));
+    dirs.push(bin);
+    writeFileSync(join(bin, "git"), "#!/bin/sh\n(sleep 30 &)\nexit 0\n", { mode: 0o755 });
+    const realPath = process.env.PATH;
+    process.env.PATH = `${bin}:${realPath}`;
+    try {
+      const start = Date.now();
+      const res = await runGitIn(tmpdir(), ["status"], { timeout: 10_000 });
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(res.code).toBe(0);
+    } finally {
+      process.env.PATH = realPath;
+    }
+  }, 20_000);
+
   it.skipIf(!hasGit)("leaves the parent environment untouched", async () => {
     // Only the child is narrowed. This process inherited those variables for a
     // reason, and another consumer may rely on them.

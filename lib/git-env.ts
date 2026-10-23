@@ -116,8 +116,14 @@ export function runIn(
     let stderr = "";
     let killed = false;
     let finished = false;
+    let exited = false;
+    let exitCode: number | null = null;
+    let signalled = false;
+    let stdoutEnded = false;
+    let stderrEnded = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let escalate: ReturnType<typeof setTimeout> | undefined;
+    let idle: ReturnType<typeof setTimeout> | undefined;
 
     const kill = (): void => {
       if (killed) return;
@@ -140,13 +146,46 @@ export function runIn(
       }, 5_000);
     };
 
-    const done = (code: number): void => {
+    const done = (code: number | null): void => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
       if (escalate) clearTimeout(escalate);
+      if (idle) clearTimeout(idle);
       options.signal?.removeEventListener("abort", kill);
-      resolve({ stdout, stderr, code, killed });
+      // Destroying the pipes matters as much as resolving: `close` never fires
+      // while a descendant holds them, so settling on `exit` alone would leave
+      // the streams alive for as long as that descendant runs.
+      proc.stdout.destroy();
+      proc.stderr.destroy();
+      // `code` is null when the child died on a signal. Reporting 0 there would
+      // turn a killed `git diff` into a confident, truncated answer.
+      resolve({ stdout, stderr, code: code ?? (signalled ? 1 : 0), killed });
+    };
+
+    /**
+     * Settle once the child has exited *and* the pipes have fallen idle.
+     *
+     * `close` alone is not enough: it waits for stdio to close, and a short-lived
+     * child can exit while a detached descendant keeps the inherited pipes open.
+     * Measured: a `git` shim that spawns `(sleep 30 &)` kept this promise pending
+     * for the descendant's full 30 s despite a 300 ms timeout, which would hold a
+     * `tool_call` handler open far past its bound. Resolving on `exit` alone is
+     * the other failure: output still arriving from that descendant would be read
+     * after the streams were destroyed and silently lost
+     * (earendil-works/pi#5303). So each chunk re-arms an idle timer, and a quiet
+     * inherited handle releases us after the grace elapses.
+     */
+    const settleWhenIdle = (): void => {
+      if (!exited || finished) return;
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(() => done(exitCode), 100);
+    };
+
+    const settleIfPipesClosed = (): void => {
+      if (!exited || finished) return;
+      // stdin is "ignore", so only the two pipes this reads have to end.
+      if (stdoutEnded && stderrEnded) done(exitCode);
     };
 
     if (options.signal) {
@@ -157,14 +196,29 @@ export function runIn(
 
     proc.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
+      settleWhenIdle();
     });
     proc.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
+      settleWhenIdle();
+    });
+    proc.stdout.on("end", () => {
+      stdoutEnded = true;
+      settleIfPipesClosed();
+    });
+    proc.stderr.on("end", () => {
+      stderrEnded = true;
+      settleIfPipesClosed();
     });
     // A missing executable arrives here rather than as an exit code.
     proc.on("error", () => done(1));
-    // `code` is null when the child died on a signal. Reporting 0 there would
-    // turn a killed `git diff` into a confident, truncated answer.
-    proc.on("close", (code, signal) => done(code ?? (signal !== null ? 1 : 0)));
+    proc.on("exit", (code, signal) => {
+      signalled = signal !== null;
+      exited = true;
+      exitCode = code;
+      settleIfPipesClosed();
+      settleWhenIdle();
+    });
+    proc.on("close", (code) => done(code));
   });
 }

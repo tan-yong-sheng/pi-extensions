@@ -857,6 +857,7 @@ function wire(
   hasUI = true,
   git: string | null = "git",
   isDirectory: ((path: string) => boolean) | null = () => true,
+  useProductionRunner = false,
 ) {
   const previousBase = process.env.PI_PR_SIZE_BASE;
   delete process.env.PI_PR_SIZE_BASE;
@@ -869,6 +870,17 @@ function wire(
     on(event: string, handler: Handler) {
       handlers.set(event, handler);
       return () => {};
+    },
+    // The SDK's `exec` takes no `env`, so its child inherits `process.env`.
+    // Reproduced here so a test can tell the production default from a
+    // regression back to `pi.exec` (issue #49).
+    exec(name: string, args: string[], options: { cwd?: string } = {}) {
+      return new Promise<CommandResult>((resolve) => {
+        execFile(name, args, { cwd: options.cwd, env: process.env }, (error, stdout, stderr) => {
+          const code = error ? ((error as { code?: number }).code ?? 1) : 0;
+          resolve({ stdout: String(stdout), stderr: String(stderr), code, killed: false });
+        });
+      });
     },
   } as unknown as ExtensionAPI;
   const ctx = {
@@ -888,10 +900,15 @@ function wire(
     resolveGit: () => git,
     ...(isDirectory ? { isDirectory } : {}),
     writeWarning: (message) => headless.push(message),
-    run: (name, cwd, args, options) => {
-      calls.push({ name, args, cwd, timeout: options.timeout, signal: options.signal });
-      return Promise.resolve(respond(name, args));
-    },
+    // Omitting `run` leaves the guard's production default (`runIn`) in place.
+    ...(useProductionRunner
+      ? {}
+      : {
+          run: (name: string, cwd: string, args: string[], options: { timeout: number; signal?: AbortSignal }) => {
+            calls.push({ name, args, cwd, timeout: options.timeout, signal: options.signal });
+            return Promise.resolve(respond(name, args));
+          },
+        }),
   });
 
   const restore = () => {
@@ -956,6 +973,88 @@ describe("wiring", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+  it("measures the target repository while GIT_DIR names a canary", async () => {
+    // Issue #49 at the guard's own call site. The existing "non-inheriting" test
+    // calls `runIn` directly, so it pins `lib/git-env.ts` and says nothing about
+    // whether the guard uses it: reverting the production default to
+    // `pi.exec` -- the exact defect -- left the whole file green. This drives the
+    // real `guard(pi, {})` path, where `deps.run` is absent, over two real
+    // repositories. The target carries the oversized diff and the canary does
+    // not, so the warning only appears if the guard measured the target.
+    const tmp = mkdtempSync(join(tmpdir(), "psg-inherit-"));
+    const target = join(tmp, "target");
+    const canary = join(tmp, "canary");
+    mkdirSync(target);
+    mkdirSync(canary);
+    const git = (dir: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd: dir, env: cleanEnv, stdio: "pipe" });
+
+    for (const dir of [target, canary]) {
+      git(dir, "init", "-q", "-b", "main");
+      git(dir, "config", "user.email", "t@example.com");
+      git(dir, "config", "user.name", "t");
+      execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "base"], {
+        cwd: dir,
+        env: cleanEnv,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["branch", "-q", "-M", "main"], { cwd: dir, env: cleanEnv, stdio: "pipe" });
+      execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], {
+        cwd: dir,
+        env: cleanEnv,
+        stdio: "pipe",
+      });
+      git(dir, "checkout", "-q", "-b", "feature/x");
+    }
+    // The target's feature branch is oversized; the canary's is one line.
+    const lines = (file: string, dir: string, n: number) =>
+      writeFileSync(join(dir, file), Array.from({ length: n }, (_, i) => `line ${i}`).join("\n") + "\n");
+    lines("big.ts", target, 1_000);
+    lines("big.ts", canary, 1);
+    git(target, "add", "big.ts");
+    git(target, "commit", "-q", "-m", "big");
+    git(canary, "add", "big.ts");
+    git(canary, "commit", "-q", "-m", "small");
+
+    const savedGitDir = process.env.GIT_DIR;
+    const savedWorkTree = process.env.GIT_WORK_TREE;
+    // No GIT_WORK_TREE: it would also retarget the cwd, which is what makes the
+    // canary detectable without confusing "wrong repo" with "wrong directory".
+    delete process.env.GIT_WORK_TREE;
+    process.env.GIT_DIR = join(canary, ".git");
+    try {
+      const { handlers, notifications, headless, restore } = wire(
+        () => failed(),
+        "/bin/true",
+        true,
+        true, // leave deps.run absent
+      );
+      const ctx = {
+        cwd: target,
+        mode: "tui",
+        hasUI: true,
+        signal: undefined as AbortSignal | undefined,
+        ui: { notify: (m: string) => notifications.push(m) },
+      };
+      try {
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", input: { command: "git push" } },
+          ctx,
+        );
+      } finally {
+        restore();
+      }
+      expect(notifications.join("\n")).toContain("oversized");
+      expect(headless.join("\n")).not.toContain("oversized");
+    } finally {
+      if (savedGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = savedGitDir;
+      if (savedWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+      else process.env.GIT_WORK_TREE = savedWorkTree;
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("registers a handler for each way a push can start", () => {
     const { handlers, restore } = wire(oversizedRepo);
     try {
