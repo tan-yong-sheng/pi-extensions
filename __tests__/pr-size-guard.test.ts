@@ -47,9 +47,9 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush("")).toBe(false);
   });
 
-  // The header claims exactly one known miss (a quoted string). These are not
-  // quoted strings, so they are pinned here: extending the grammar is then a
-  // visible decision, and a silent widening of what counts as a push fails.
+  // `looksLikeGitPush`'s comment names these as a deliberate miss and points at
+  // this list. Pinned so extending the grammar stays a visible decision and a
+  // silent widening of what counts as a push fails the suite.
   it("misses these forms, as documented", () => {
     for (const command of [
       "git --no-pager push",
@@ -59,6 +59,16 @@ describe("looksLikeGitPush", () => {
       "$(git push)",
       "nice git push",
       "time git push",
+      // Shell builtins and launchers that take the command as an argument are
+      // misses by decision, not by omission. Following them means parsing an
+      // argument string as a nested command, and a wrong guess there reports on
+      // the session repo instead of the one being pushed. The cost is silence:
+      // unlike a `GIT_DIR=` prefix, which the grammar does match and then
+      // declines to guess at, these never reach the guard at all.
+      "eval 'git push'",
+      "exec git push",
+      "nohup git push",
+      "timeout 60 git push",
       // A wrapper that takes an option before the command (`sudo -u root`,
       // `env -i`, `command -p`) is a miss: WRAPPER accepts bare `sudo`/`env`/
       // `command` only. Listed rather than silently absent.
