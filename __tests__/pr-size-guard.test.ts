@@ -247,6 +247,31 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("command git -C ../o push", "/sess")).toBe("/o");
   });
 
+  // An assignment word's value may be quoted and contain spaces. The wrapper
+  // matcher stopped at the first space, so the `cd` behind it was invisible and
+  // the push was reported in the session directory instead.
+  it("follows a wrapper whose quoted value contains a space", () => {
+    expect(pushTargets('FOO="hello world" cd /repo; git push', "/sess")[0]).toEqual({
+      cwd: "/repo",
+      confident: true,
+    });
+    expect(pushTargets("FOO='hello world' cd /repo; git push", "/sess")[0]).toEqual({
+      cwd: "/repo",
+      confident: true,
+    });
+    expect(pushTargets("FOO=plain cd /repo; git push", "/sess")[0]).toEqual({
+      cwd: "/repo",
+      confident: true,
+    });
+  });
+
+  // The same word hid the push from the detector. A guard that never fires says
+  // nothing, so the operator gets no notice at all — the worst outcome here.
+  it("detects a push behind a wrapper with a quoted value", () => {
+    expect(looksLikeGitPush('FOO="hello world" git push')).toBe(true);
+    expect(pushTargets('FOO="hello world" git push', "/sess")[0]?.cwd).toBe("/sess");
+  });
+
   it("applies the last of several cd segments, as the shell does", () => {
     expect(commandWorkingDirectory("cd /a && cd /b && git push", "/sess")).toBe("/b");
     expect(commandWorkingDirectory("cd /a; cd /b && git push", "/sess")).toBe("/b");
@@ -368,6 +393,25 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("! cd /a && cd /big; git push", "/sess")[0]?.confident).toBe(false);
     expect(commandWorkingDirectory("! cd /a || cd /big; git push", "/sess")).toBe("/big");
     expect(commandWorkingDirectory("! cd /a; git push", "/sess")).toBe("/a");
+  });
+
+  // A `cd` whose status decides *whether* the push runs cannot also decide
+  // *where* it runs: the push happens only in the world where that `cd`'s
+  // assumed success was wrong, and there the cwd is the one from before it.
+  // Reporting the applied directory was confidently wrong in both directions.
+  it("declines a push whose own list a resolved cd gates", () => {
+    expect(pushTargets("! cd /a && git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /a || git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /missing || git push", "/sess")[0]?.confident).toBe(false);
+    // A gate that lets the push run keeps the answer the walk worked out, and
+    // keeps its confidence: these assertions are what tell the two halves of the
+    // rule apart, so they have to read `confident` and not only the directory.
+    expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
+    expect(pushTargets("! cd /a || git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
+    // A gate this walk cannot resolve leaves the cwd alone either way, so the
+    // answer stays knowable and the guard stays quiet.
+    expect(pushTargets("make && git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true });
+    expect(pushTargets("true && git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true });
   });
 
   // A wrapper option sits between the wrapper and the command it runs. Skipping

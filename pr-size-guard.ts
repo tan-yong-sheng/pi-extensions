@@ -72,7 +72,8 @@ export interface DiffSize {
  * worst outcome for a guard, because the operator gets no notice at all.
  */
 const SEGMENT = String.raw`(?:^|[;&|(\{\n]|\b(?:then|do|else|elif|while|until)\b)[ \t]*`;
-const WRAPPER = String.raw`(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+)|(?:command|sudo|env))[ \t]+`;
+const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]+)`;
+const WRAPPER = String.raw`(?:(?:${ASSIGNMENT})|(?:command|sudo|env))[ \t]+`;
 
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. */
@@ -113,8 +114,10 @@ export type PushTarget = {
  * The argument is optional because a bare `cd` is not a no-op: bash sends it to
  * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
  */
-const CD_AT_LIST_START =
-  /^[ \t]*((?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)cd(?![A-Za-z0-9_.-])(?:[ \t]+("[^"]+"|'[^']+'|[^\s;&|<>]+))?/;
+const CD_AT_LIST_START = new RegExp(
+  String.raw`^[ \t]*((?:(?:${ASSIGNMENT}|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)` +
+    String.raw`cd(?![A-Za-z0-9_.-])(?:[ \t]+("[^"]+"|'[^']+'|[^\s;&|<>]+))?`,
+);
 
 /**
  * What may follow a `cd` and its argument: nothing, or only redirections. A
@@ -181,7 +184,9 @@ function cwdAt(
   let previousSucceeded: boolean | undefined;
   // Whether the AND-OR list being walked applied a `cd`. `&` backgrounds the
   // whole AND-OR list, not just its last command, so such a `cd` runs in a
-  // subshell and must be retracted.
+  // subshell. The `cd` has already been folded into `base` by the `&&`/`||`
+  // that preceded it, and folding a directory back out is not safe, so the
+  // walk withdraws its confidence instead.
   let appliedInAndOrList = false;
 
   const applyList = (listEnd: number, backgrounded: boolean): void => {
@@ -248,8 +253,8 @@ function cwdAt(
           } else {
             relative = relative ? `${relative}/${segment}` : segment;
           }
-          applied = true;
           succeeded = !negated;
+          applied = true;
         }
       }
     }
@@ -292,7 +297,7 @@ function cwdAt(
       // A redirection `&` does not start a subshell, so the list's `cd` still
       // reaches the main shell.
       if (isRedirectionAmp(masked, i)) continue;
-      // `&` backgrounds the list that just ended; its `cd` cannot persist.
+      // `&` backgrounds the list that just ended, so a `cd` in it cannot persist.
       if (appliedInAndOrList) confident = false;
       applyList(i, true);
       listStart = i + 1;
@@ -310,10 +315,24 @@ function cwdAt(
     }
   }
 
-  // The push's own list needs no `cd` handling: a `cd` before the push inside
-  // the same list would have to be the list's first word, and `applyList` has
-  // already run for it. Repository overrides are checked in `pushTargets`,
-  // which also covers the `git -C` shortcut.
+  // The push sits in the tail list, which no separator ever closed, so its own
+  // `cd` needs no handling here. A `cd` cannot precede the push inside that
+  // list: `cd /a git push` is `cd` with extra words, which fails and leaves the
+  // cwd untouched; a `cd` in an earlier list has already been folded in by
+  // `applyList`. Repository overrides are checked in `pushTargets`, which also
+  // covers the `git -C` shortcut.
+  //
+  // What the tail does need is its gate. A tail gated by `&&`/`||` whose gate
+  // this walk resolved to a status that *skips* the push only runs if that
+  // `cd`'s assumed success was wrong -- and in that world the push ran in the
+  // directory from *before* the `cd`, which the walk has already overwritten.
+  if (
+    (conditional === "and" && previousSucceeded === false) ||
+    (conditional === "or" && previousSucceeded === true)
+  ) {
+    confident = false;
+  }
+
   return { cwd: resolve(base, relative), confident };
 }
 
@@ -374,7 +393,11 @@ function maskQuotedOperators(command: string): { masked: string; located: boolea
         }
       } else {
         out += blank(ch);
-        located.push(false);
+        // A plain quoted span keeps every character at its own index and the
+        // command keeps the real text, so a leading word that runs through one
+        // is still the word the shell reads. Only escapes (handled above) and
+        // `$'…'` (handled above) diverge from the text.
+        located.push(true);
       }
       continue;
     }
