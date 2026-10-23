@@ -16,15 +16,20 @@ const hasGit = (() => {
   }
 })();
 
+/** A git fixture call that cannot be retargeted by the environment this suite
+ * inherited. The pre-push hook exports GIT_DIR, so an unscrubbed `git init` here
+ * would create the fixture inside the repository being pushed. */
+const fixtureEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+  return env;
+};
+
 const dirs: string[] = [];
 const tempDir = (init: boolean): string => {
   const dir = mkdtempSync(join(tmpdir(), "btc-"));
   dirs.push(dir);
-  if (init) {
-    const env = { ...process.env };
-    for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-    execFileSync("git", ["init", "-q"], { cwd: dir, env, stdio: "pipe" });
-  }
+  if (init) execFileSync("git", ["init", "-q"], { cwd: dir, env: fixtureEnv(), stdio: "pipe" });
   return dir;
 };
 
@@ -78,7 +83,11 @@ describe("execGit", () => {
 describe("currentGitBranch", () => {
   it.skipIf(!hasGit)("returns the short branch name", async () => {
     const repo = tempDir(true);
-    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/feature/x"], { cwd: repo, stdio: "pipe" });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/feature/x"], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
     expect(await currentGitBranch({ cwd: repo })).toBe("feature/x");
   });
 
@@ -93,16 +102,21 @@ describe("currentGitBranch", () => {
     execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "x"], {
       cwd: repo,
       stdio: "pipe",
-      env: {
-        ...process.env,
+      env: fixtureEnv({
         GIT_AUTHOR_NAME: "t",
         GIT_AUTHOR_EMAIL: "t@example.com",
         GIT_COMMITTER_NAME: "t",
         GIT_COMMITTER_EMAIL: "t@example.com",
-      },
+      }),
     });
-    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, stdio: "pipe" }).toString().trim();
-    execFileSync("git", ["checkout", "-q", "--detach", head], { cwd: repo, stdio: "pipe" });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" })
+      .toString()
+      .trim();
+    execFileSync("git", ["checkout", "-q", "--detach", head], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
     expect(await currentGitBranch({ cwd: repo })).toBeNull();
   });
 });
