@@ -78,14 +78,18 @@ pre-push:
     # launched from an IDE or another non-login context may not, and the hook
     # then fails for the wrong reason. `LEFTHOOK=0 git push` skips all of it.
     validate:
-      # GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE are unset for this step. Git exports
-      # them to the pre-push hook, and they outrank `cwd`, so one test fixture that
-      # ran `git symbolic-ref HEAD refs/heads/feature/x` unscrubbed repointed this
-      # repository's HEAD to an unborn branch, and the next `git commit` recorded
-      # the whole index as a root commit. Every fixture scrubs its own environment
-      # (lib/git-env.ts), and this line means a new one that forgets still cannot
-      # write into the repository being pushed.
-      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE bun run validate
+      # Every variable git calls repository-local is unset for this step, not just
+      # the three that repointed HEAD. Git exports them to the pre-push hook and
+      # they outrank `cwd`, so one fixture that ran `git symbolic-ref HEAD
+      # refs/heads/feature/x` unscrubbed repointed this repository's HEAD to an
+      # unborn branch; the next `git commit` recorded the whole index as a root
+      # commit. `GIT_OBJECT_DIRECTORY` alone can redirect a write into a hook's
+      # repository. Every fixture scrubs its own environment (lib/git-env.ts), and
+      # this line is the second layer for one added later that forgets. The list
+      # is kept equal to `LOCAL_REPO_ENV_VARS` by lib/git-env.test.ts, so a git
+      # upgrade that adds a name fails that test rather than silently reopening
+      # the hole.
+      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
       fail_text: >-
         Working-tree validation failed before the push. Re-run
         `bun run validate` to see which check: `typecheck` (a type error is a

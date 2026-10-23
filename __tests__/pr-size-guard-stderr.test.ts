@@ -23,20 +23,22 @@ function runHeadless(
     const handlers = new Map();
     const pi = {
       on(event, handler) { handlers.set(event, handler); return () => {}; },
-      exec(name, args) {
-        const j = args.join(" ");
-        if (j.startsWith("symbolic-ref --quiet --short HEAD")) return Promise.resolve(ok("feature/x\\n"));
-        if (j.startsWith("rev-parse --verify origin/main")) return Promise.resolve(ok("sha\\n"));
-        if (j.startsWith("merge-base")) return Promise.resolve(ok("abc\\n"));
-        if (j.includes("--numstat")) return Promise.resolve(ok("500\\t400\\tf.ts\\n"));
-        if (j.includes("--name-only")) return Promise.resolve(ok("f.ts\\0"));
-        if (j.startsWith("rev-parse --short HEAD")) return Promise.resolve(ok("deadbee\\n"));
-        return Promise.resolve(ok(""));
-      },
+    };
+    // The process seam, not pi.exec: the guard spawns git/gh through runIn,
+    // so the child does not inherit an ambient GIT_DIR (issue #49).
+    const run = (name, cwd, args) => {
+      const j = args.join(" ");
+      if (j.startsWith("symbolic-ref --quiet --short HEAD")) return Promise.resolve(ok("feature/x\\n"));
+      if (j.startsWith("rev-parse --verify origin/main")) return Promise.resolve(ok("sha\\n"));
+      if (j.startsWith("merge-base")) return Promise.resolve(ok("abc\\n"));
+      if (j.includes("--numstat")) return Promise.resolve(ok("500\\t400\\tf.ts\\n"));
+      if (j.includes("--name-only")) return Promise.resolve(ok("f.ts\\0"));
+      if (j.startsWith("rev-parse --short HEAD")) return Promise.resolve(ok("deadbee\\n"));
+      return Promise.resolve(ok(""));
     };
     // hasUI: false routes warnings to stderr — the surface whose pipe is closed.
     const ctx = { cwd: "/repo", hasUI: false, signal: undefined, ui: { notify() {} } };
-    guard(pi, { resolveGh: () => "/bin/true", isDirectory: () => true });
+    guard(pi, { resolveGh: () => "/bin/true", isDirectory: () => true, run });
     ${body}
   `;
   return new Promise((resolve) => {

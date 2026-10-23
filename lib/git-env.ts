@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessByStdio, spawn } from "node:child_process";
+import type { Readable } from "node:stream";
 import type { ExecResult } from "@earendil-works/pi-coding-agent";
 
 /**
@@ -67,30 +68,75 @@ export interface GitRunOptions {
  *
  * The SDK's `exec` takes no `env` option, so a call through it inherits the
  * ambient environment — which is exactly the retargeting this module exists to
- * prevent. Spawning directly is the only way to hand git the narrowed
- * environment, so every git call in this repo goes through here or through
- * `runGit` in the task orchestrator, which adds its own hardening flags.
+ * prevent. Spawning directly is the only way to hand a child the narrowed
+ * environment, so every git call in this repo goes through here, through
+ * `runIn`, or through `runGit` in the task orchestrator, which adds its own
+ * hardening flags.
  */
 export function runGitIn(cwd: string, args: string[], options: GitRunOptions = {}): Promise<ExecResult> {
+  return runIn("git", cwd, args, options);
+}
+
+/**
+ * Run any command in `cwd` with `gitChildEnv()`.
+ *
+ * Separate from `runGitIn` for the one caller that is not git itself but still
+ * reads a repository through it: `pr-size-guard.ts` runs `gh`, which shells out
+ * to git and is retargeted by the same inherited variable. Same environment, same
+ * never-throw contract.
+ */
+export function runIn(
+  command: string,
+  cwd: string,
+  args: string[],
+  options: GitRunOptions = {},
+): Promise<ExecResult> {
   return new Promise((resolve) => {
-    const proc = spawn("git", args, {
-      cwd,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: gitChildEnv(),
-    });
+    const fail = (): void => resolve({ stdout: "", stderr: "", code: 1, killed: false });
+
+    let proc: ChildProcessByStdio<null, Readable, Readable>;
+    try {
+      proc = spawn(command, args, {
+        cwd,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: gitChildEnv(),
+      });
+    } catch {
+      // `spawn` throws synchronously for a bad `cwd` that is not ENOENT —
+      // ENOTDIR for a path that names a file, for instance. Every caller treats
+      // a non-zero code as "no answer" and none of them catch, so the failure has
+      // to become a result here. A `tool_call` handler that rejects blocks the
+      // operator's command. Only a missing executable arrives as an event.
+      fail();
+      return;
+    }
+
     let stdout = "";
     let stderr = "";
     let killed = false;
     let finished = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let escalate: ReturnType<typeof setTimeout> | undefined;
 
     const kill = (): void => {
       if (killed) return;
       killed = true;
-      proc.kill("SIGTERM");
-      setTimeout(() => {
-        if (!proc.killed) proc.kill("SIGKILL");
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // Already gone; `close` will settle the promise.
+      }
+      // Deliberately not `if (!proc.killed)`: that flag is set by the SIGTERM
+      // above, so the escalation would be dead code and a child that ignores
+      // SIGTERM would never die — the timeout would bound nothing. Tracking the
+      // signal we sent is the thing that matters.
+      escalate = setTimeout(() => {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Already gone.
+        }
       }, 5_000);
     };
 
@@ -98,6 +144,7 @@ export function runGitIn(cwd: string, args: string[], options: GitRunOptions = {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
+      if (escalate) clearTimeout(escalate);
       options.signal?.removeEventListener("abort", kill);
       resolve({ stdout, stderr, code, killed });
     };
@@ -114,9 +161,10 @@ export function runGitIn(cwd: string, args: string[], options: GitRunOptions = {
     proc.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    // A spawn failure (missing git, or a cwd that is not there) arrives here
-    // rather than as an exit code.
+    // A missing executable arrives here rather than as an exit code.
     proc.on("error", () => done(1));
-    proc.on("close", (code) => done(code ?? 0));
+    // `code` is null when the child died on a signal. Reporting 0 there would
+    // turn a killed `git diff` into a confident, truncated answer.
+    proc.on("close", (code, signal) => done(code ?? (signal !== null ? 1 : 0)));
   });
 }

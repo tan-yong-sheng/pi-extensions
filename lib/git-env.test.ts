@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -86,6 +86,38 @@ describe("runGitIn", () => {
     expect(res.stdout).toBe("");
   });
 
+  it.skipIf(!hasGit)("reports a cwd that names a file as a failure, not a rejection", async () => {
+    // `spawn` throws *synchronously* for ENOTDIR (a path that exists but is not
+    // a directory) where it emits an event for ENOENT. Unhandled, the throw
+    // escapes as a rejection and the `tool_call` handler that awaited it blocks
+    // the operator's command — which is exactly what this guard must never do.
+    // `applyCd` resolves `cd <file>` to that file, so `cd <file> && git commit`
+    // reaches here with a non-directory cwd.
+    const file = join(tmpdir(), "ge-a-file-not-a-dir");
+    writeFileSync(file, "x");
+    dirs.push(file);
+    const res = await runGitIn(file, ["status"]);
+    expect(res.code).not.toBe(0);
+    expect(res.stdout).toBe("");
+  });
+
+  it.skipIf(!hasGit)("reports a put-down child as a failure, not a success", async () => {
+    // `close` hands back a null code when the child died on a signal. Reading
+    // that as 0 would make a killed `git diff` look like a complete answer.
+    const bin = mkdtempSync(join(tmpdir(), "ge-kill-"));
+    dirs.push(bin);
+    writeFileSync(join(bin, "git"), '#!/bin/sh\ntrap "" TERM\nexec sleep 30\n', { mode: 0o755 });
+    const realPath = process.env.PATH;
+    process.env.PATH = `${bin}:${realPath}`;
+    try {
+      const res = await runGitIn(tmpdir(), ["status"], { timeout: 100 });
+      expect(res.killed).toBe(true);
+      expect(res.code).not.toBe(0);
+    } finally {
+      process.env.PATH = realPath;
+    }
+  }, 20_000);
+
   it.skipIf(!hasGit)("leaves the parent environment untouched", async () => {
     // Only the child is narrowed. This process inherited those variables for a
     // reason, and another consumer may rely on them.
@@ -132,6 +164,20 @@ describe("LOCAL_REPO_ENV_VARS", () => {
     // Report the sets, not just a boolean: the fix is "add the missing name".
     expect({ missing: reported.filter((key) => !declared.includes(key)) }).toEqual({ missing: [] });
     expect({ stale: declared.filter((key) => !reported.includes(key)) }).toEqual({ stale: [] });
+  });
+
+  it("is unset by the pre-push hook for every name in the list", () => {
+    // The hook is the second layer: a fixture added later that forgets to scrub
+    // must still be unable to write into the repository being pushed. Keeping the
+    // hook's list equal to this one is what makes that true, and the only way to
+    // notice the two drifting apart is to read the file. GIT_OBJECT_DIRECTORY is
+    // the sharp one: alone it redirects a write without naming another repo.
+    const hook = readFileSync(join(import.meta.dir, "..", "lefthook.yml"), "utf8");
+    const line = hook.split("\n").find((row) => row.includes("bun run validate"));
+    expect(line).toBeDefined();
+    for (const key of LOCAL_REPO_ENV_VARS) {
+      expect({ [key]: line!.includes(`-u ${key}`) }).toEqual({ [key]: true });
+    }
   });
 });
 
