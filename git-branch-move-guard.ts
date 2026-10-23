@@ -986,7 +986,6 @@ export default function protectBranchSwitching(pi: ExtensionAPI) {
     // lookup runs in the move's cwd.
     const branchAt = (repo: { cwd: string; gitDir?: string }): Promise<string | null> =>
       execGit(
-        pi,
         { cwd: repo.cwd },
         repo.gitDir === undefined
           ? ["symbolic-ref", "--quiet", "--short", "HEAD"]

@@ -22,10 +22,10 @@ import {
   isToolCallEventType,
   type BashToolCallEvent,
   type ExecResult,
-  type ExtensionAPI,
   type ExtensionContext,
   type ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
+import { runGitIn } from "./git-env.ts";
 
 /** Narrow a tool-call event to a bash call. */
 export function isBashToolCall(event: ToolCallEvent): event is BashToolCallEvent {
@@ -33,19 +33,21 @@ export function isBashToolCall(event: ToolCallEvent): event is BashToolCallEvent
 }
 
 /**
- * Run git in the session's working directory.
+ * Run git in a working directory.
  *
- * The signature is `exec(command, args, options)` — three parameters, with the
- * working directory in the options object. It is *not* `exec("git foo", { cwd })`.
+ * Not `pi.exec("git", args, { cwd })`: the SDK's exec options carry no `env`, so
+ * the child would inherit an ambient `GIT_DIR` and operate on the repository that
+ * variable names instead of `cwd` (issue #49). `runGitIn` spawns git itself with
+ * the repository-local variables removed.
+ *
  * Callers must never build the command string themselves; that mistake is what
  * `git-trunk-commit-guard.ts` made.
  */
 export async function execGit(
-  pi: ExtensionAPI,
   ctx: Pick<ExtensionContext, "cwd">,
   args: string[],
 ): Promise<ExecResult> {
-  return pi.exec("git", args, { cwd: ctx.cwd });
+  return runGitIn(ctx.cwd, args);
 }
 
 /**
@@ -56,11 +58,8 @@ export async function execGit(
  * failure. Callers can therefore treat a non-null result as "this is the branch
  * we are on", with no further error handling.
  */
-export async function currentGitBranch(
-  pi: ExtensionAPI,
-  ctx: Pick<ExtensionContext, "cwd">,
-): Promise<string | null> {
-  const result = await execGit(pi, ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+export async function currentGitBranch(ctx: Pick<ExtensionContext, "cwd">): Promise<string | null> {
+  const result = await execGit(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (result.code !== 0) return null;
   const branch = result.stdout.trim();
   return branch.length > 0 ? branch : null;

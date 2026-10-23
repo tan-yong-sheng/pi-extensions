@@ -9,14 +9,16 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { runGitIn } from "./lib/git-env.ts";
 
 async function checkDirtyRepo(
-  pi: ExtensionAPI,
   ctx: ExtensionContext,
   action: string,
 ): Promise<{ cancel: boolean } | undefined> {
-  // Check for uncommitted changes
-  const { stdout, code } = await pi.exec("git", ["status", "--porcelain"]);
+  // Named explicitly: without a cwd this ran in whatever directory the Pi
+  // process happened to have, and through `pi.exec` it also inherited an ambient
+  // `GIT_DIR` — so a hook-launched session inspected the hook's repository.
+  const { stdout, code } = await runGitIn(ctx.cwd, ["status", "--porcelain"]);
 
   if (code !== 0) {
     // Not a git repo, allow the action
@@ -50,10 +52,10 @@ async function checkDirtyRepo(
 export default function (pi: ExtensionAPI) {
   pi.on("session_before_switch", async (event, ctx) => {
     const action = event.reason === "new" ? "new session" : "switch session";
-    return checkDirtyRepo(pi, ctx, action);
+    return checkDirtyRepo(ctx, action);
   });
 
   pi.on("session_before_fork", async (_event, ctx) => {
-    return checkDirtyRepo(pi, ctx, "fork");
+    return checkDirtyRepo(ctx, "fork");
   });
 }

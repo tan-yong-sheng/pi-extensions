@@ -1165,7 +1165,7 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       // Reuse the command's own git globals so `-C`/`--git-dir` targets
       // are judged by the repo they point at, not the session cwd.
       // Passed as argv (no shell), so this cannot reintroduce injection.
-      const result = await execGit(pi, { cwd: site.cwd }, [
+      const result = await execGit({ cwd: site.cwd }, [
         ...site.globals,
         "symbolic-ref",
         "--quiet",
