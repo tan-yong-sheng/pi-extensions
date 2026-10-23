@@ -131,10 +131,13 @@ const CD_AT_LIST_START =
  * current shell, then the pipeline inherits it — while `cd /a | cat; git push`
  * stays at the session cwd, because that `cd` is a pipeline stage.
  *
- * Two premises this walk cannot verify, and declines instead of guessing: a
- * `cd` reached through `&&`/`||` may not run at all, and a `cd` that fails
- * leaves the shell where it was. Chained `cd /a && cd /b` is still followed,
- * because the previous list was itself a `cd`.
+ * One premise this walk cannot verify: a `cd` is assumed to succeed. A command
+ * whose `cd` fails is not replayable, but the failure is not silent — the
+ * directory does not exist, so the guard's own git call there fails and warns.
+ * A `cd` reached through `&&`/`||` is different: it may never run at all, while
+ * the directory it names does exist, so that one declines instead of guessing.
+ * Chained `cd /a && cd /b` stays followable, because the previous list was
+ * itself a `cd`.
  */
 function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   let base = startCwd;
