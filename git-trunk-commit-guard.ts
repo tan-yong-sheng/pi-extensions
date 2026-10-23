@@ -33,6 +33,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
+import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
 import { isAbsolute, resolve } from "node:path";
 
 const protectedBranches = new Set([
@@ -1149,9 +1150,17 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       const what = switched.unresolvable
         ? `Command switches to a branch it cannot resolve ("${switched.branch}") and then commits.`
         : `Command switches to protected branch "${switched.branch}" and then commits.`;
+      // Name the branch the checkout is on, not "main": the protected set
+      // is main, master, release and production.
+      const keep = switched.unresolvable
+        ? "Keep this checkout on its current branch"
+        : `Keep this checkout on ${switched.branch}`;
       return {
         block: true,
-        reason: `${what} Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+        reason:
+          `${what} ${keep} and work in an isolated worktree under .worktrees/ ` +
+          `instead of checking out a branch here (run from the repository root): ` +
+          genericWorktreeRecipe(),
       };
     }
 
@@ -1159,7 +1168,11 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       if (site.unresolvedTarget) {
         return {
           block: true,
-          reason: `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+          reason:
+            `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). ` +
+            `Keep this checkout on its current branch and work in an isolated worktree under .worktrees/ ` +
+            `instead of checking out a branch here (run from the repository root): ` +
+            genericWorktreeRecipe(),
         };
       }
       // Reuse the command's own git globals so `-C`/`--git-dir` targets
@@ -1177,7 +1190,11 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       if (branch && protectedBranches.has(branch)) {
         return {
           block: true,
-          reason: `Committing directly to protected branch "${branch}" is not allowed. Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+          reason:
+            `Committing directly to protected branch "${branch}" is not allowed. ` +
+            `Keep this checkout on ${branch} and work in an isolated worktree under .worktrees/ ` +
+            `instead of checking out a branch here (run from the repository root): ` +
+            genericWorktreeRecipe(),
         };
       }
     }

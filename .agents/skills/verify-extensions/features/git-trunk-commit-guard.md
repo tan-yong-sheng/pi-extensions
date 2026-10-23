@@ -13,11 +13,18 @@
 - A commit off trunk passes untouched.
 - Paired with `git-branch-move-guard.ts`: that one refuses movement *off* trunk,
   this one refuses writes *to* it.
+- The refusal names both worktree forms, since the guard has no branch name to
+  substitute: `git worktree add -b <branch> .worktrees/<branch>` for a branch
+  that does not exist yet, `git worktree add .worktrees/<branch> <branch>` for
+  one that does.
+- The refusal names the branch the checkout is actually on. The protected set is
+  `main`, `master`, `release` and `production`, so telling a model sitting on
+  `master` to "keep this checkout on main" would name a branch it is not on.
 
 ## How to get to it (user POV)
 
 In a repo on `main`, ask the agent to commit. The user sees a refusal naming the
-protected branch and the `git worktree add -b …` alternative — and the repo has
+protected branch and the worktree commands to run instead — and the repo has
 no new commit.
 
 ## Driving it with drive.ts
@@ -39,6 +46,14 @@ git -C "$SCRATCH" rev-list --count HEAD   # must still be 1
 ```
 
 Tier A beside it: `bun test __tests__/git-trunk-commit-guard.test.ts`.
+
+A second journey proves the refusal now carries the recipe rather than a
+placeholder: `--expect 'git worktree add -b <branch> .worktrees/<branch>'`
+against a commit on `main`.
+
+A third journey proves the branch naming: on a repo whose branch is `master`,
+`git commit -m hi` is refused with `Keep this checkout on master` — not
+`main`.
 
 ## Gotchas
 

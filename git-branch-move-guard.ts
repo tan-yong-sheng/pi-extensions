@@ -76,6 +76,12 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
+import { shellQuote } from "./lib/shell-quote.ts";
+import {
+  checkoutWorktreeCommand,
+  createWorktreeCommand,
+  genericWorktreeRecipe,
+} from "./lib/worktree-recipe.ts";
 import {
   applyCd,
   type CwdState,
@@ -126,6 +132,26 @@ export interface BranchMove {
    * compares against any name, so it needs this wider field.
    */
   landsOn?: string | null;
+  /**
+   * The branch a creation move would create, in full. Set only for
+   * `switch -c`, `checkout -b` and `checkout --orphan`; a landing leaves
+   * it absent. The display label cannot carry it: a refname may contain a
+   * quote (`foo'bar` is a valid branch name), so `new branch 'x'` cannot
+   * be parsed back into a name.
+   */
+  creates?: string;
+  /**
+   * The commit-ish the new branch would start from, when the command named
+   * one (`switch -c feat main`). A worktree recipe that drops it creates
+   * the branch at the current HEAD instead, which is a different history
+   * than the refused move intended.
+   */
+  createsFrom?: string;
+  /**
+   * True for an orphan creation (`checkout --orphan x`): the branch starts
+   * with no history, which the plain create form cannot express.
+   */
+  createsOrphan?: boolean;
   /**
    * True for landings the scanner cannot resolve: the previous-branch dash
    * (`switch -`, `checkout -` — shell state, unknowable statically). The
@@ -235,13 +261,34 @@ function landingOn(short: string, label: string): Omit<BranchMove, "repo"> {
  * Creation always leaves the current branch — even when the new name is
  * trunk-ish (`switch -c release` succeeds when the name is new and moves
  * HEAD off trunk) — so the decision step blocks it on a protected branch
- * instead of treating it as a landing. A literal branch can never produce
- * these labels (branch names admit no spaces or quotes), so the prefix
- * test is exact. Kept as a predicate over the shared target label rather
- * than a struct field so existing `BranchMove` literals keep compiling.
+ * instead of treating it as a landing. Read off the `creates` field rather
+ * than the display label: the label embeds the name between quotes, and a
+ * refname may itself contain a quote, so the label cannot be parsed back.
  */
-function isCreationTarget(target: string): boolean {
-  return target.startsWith("new branch") || target.startsWith("orphan branch");
+function isCreation(move: BranchMove): boolean {
+  return move.creates !== undefined;
+}
+
+/**
+ * The worktree command that replaces a refused move: the create form for a
+ * branch that does not exist yet, the checkout form for one that does, and
+ * both forms when the target carries no name to substitute. The two git
+ * forms are not interchangeable — `-b` fails on an existing branch ("a
+ * branch named 'x' already exists") and the checkout form fails on a
+ * missing one ("invalid reference") — so the recipe follows the intent the
+ * move expressed.
+ */
+function worktreeRecipe(move: BranchMove): string {
+  if (move.creates !== undefined) {
+    return createWorktreeCommand(move.creates, {
+      from: move.createsFrom,
+      orphan: move.createsOrphan === true,
+    });
+  }
+  if (move.landsOn !== undefined && move.landsOn !== null) {
+    return checkoutWorktreeCommand(move.landsOn);
+  }
+  return genericWorktreeRecipe();
 }
 
 /** Split a flag into (name, attached value or ""). Handles `-bmain`, `--orphan=x`. */
@@ -299,7 +346,7 @@ function payloadSlot(
 function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let newBranch: string | null = null;
   let newBranchPending = false;
-  let skipStartPoint = false;
+  let startPoint: string | null = null;
   let detached = false;
   let ref: string | null = null;
   let endOfOptions = false;
@@ -313,7 +360,6 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     if (newBranchPending) {
       newBranch = a;
       newBranchPending = false;
-      skipStartPoint = true; // any following positional is a start point, not the target
       continue;
     }
     if (!endOfOptions && a.startsWith("-") && a !== "-") {
@@ -329,7 +375,12 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       // -f/-q/-v/-m/--force/--guess/--track: no positional effect on the target
       continue;
     }
-    if (skipStartPoint) continue;
+    if (newBranch !== null) {
+      // The first positional after the branch name is where the new branch
+      // starts (`switch -c feat main`), not a landing target.
+      if (startPoint === null) startPoint = a;
+      continue;
+    }
     if (a === "-") {
       return { target: "previous branch (-)", landsOnProtected: null, unknownLanding: true };
     }
@@ -343,10 +394,12 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     // creation (branch already exists) never reaches the lookup anyway.
     if (isOpaque(newBranch)) return { target: "opaque target (indirection)", landsOnProtected: null };
     const short = shortBranchName(newBranch);
-    if (PROTECTED_BRANCHES.has(short)) {
-      return { target: `new branch '${newBranch}'`, landsOnProtected: short };
-    }
-    return { target: `new branch '${newBranch}'`, landsOnProtected: null };
+    return {
+      target: `new branch '${newBranch}'`,
+      landsOnProtected: PROTECTED_BRANCHES.has(short) ? short : null,
+      creates: newBranch,
+      createsFrom: startPoint ?? undefined,
+    };
   }
   if (detached) return { target: "detached HEAD", landsOnProtected: null };
   if (ref === null) return null; // bare `git switch` prints usage; no move
@@ -368,6 +421,7 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let newBranch: string | null = null;
   let newBranchLabel = "new branch";
   let newBranchPending = false;
+  let createsOrphan = false;
   let patchMode = false;
   let detached = false;
   let sawDashDash = false;
@@ -390,7 +444,10 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     if (a.startsWith("-") && a !== "-") {
       const { name, attached, hasAttached } = flagParts(a);
       if (takesName.has(name)) {
-        if (name === "--orphan") newBranchLabel = "orphan branch";
+        if (name === "--orphan") {
+          newBranchLabel = "orphan branch";
+          createsOrphan = true;
+        }
         if (hasAttached) newBranch = attached;
         else newBranchPending = true;
       } else if (name === "-p" || name === "--patch") {
@@ -409,10 +466,15 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     // not exist yet and moves HEAD off trunk.
     if (isOpaque(newBranch)) return { target: "opaque target (indirection)", landsOnProtected: null };
     const short = shortBranchName(newBranch);
-    if (PROTECTED_BRANCHES.has(short)) {
-      return { target: `${newBranchLabel} '${newBranch}'`, landsOnProtected: short };
-    }
-    return { target: `${newBranchLabel} '${newBranch}'`, landsOnProtected: null };
+    return {
+      target: `${newBranchLabel} '${newBranch}'`,
+      landsOnProtected: PROTECTED_BRANCHES.has(short) ? short : null,
+      creates: newBranch,
+      // `checkout --orphan` takes no start point (git rejects one); for
+      // `-b`/`-B` the first positional after the name is the start point.
+      createsFrom: createsOrphan ? undefined : (refs[0] ?? undefined),
+      createsOrphan: createsOrphan || undefined,
+    };
   }
   if (detached) return { target: "detached HEAD", landsOnProtected: null };
   if (refs.length === 0) return null; // usage / flags-only
@@ -434,13 +496,51 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
  * to point at a different branch. `git symbolic-ref HEAD` (read-only, no
  * new value) returns null. Only HEAD moves are in scope — other refs don't
  * move the checkout.
+ *
+ * Options come before the ref, and one of them carries a value: `git
+ * symbolic-ref -m reason HEAD refs/heads/feature` rewrites HEAD exactly as
+ * the bare form does. Reading the ref positionally would take `-m` (or the
+ * reason behind it) for the ref and miss the rewrite entirely — a bypass of
+ * both the protected-branch rule and the worktree pin. So the options are
+ * parsed first. An option this parser does not know fails closed: git may
+ * grow one that shifts which token is the ref, and a missed rewrite is the
+ * one failure mode the guard cannot recover from.
  */
 function symbolicRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
-  if (rest.length === 0) return null;
-  const ref = rest[0];
-  if (ref !== "HEAD") return null;
-  if (rest.length === 1) return null;
-  const newValue = rest[1];
+  const positional: string[] = [];
+  let endOfOptions = false;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (!endOfOptions && a === "--") {
+      endOfOptions = true;
+      continue;
+    }
+    if (!endOfOptions && a.startsWith("-") && a !== "-") {
+      const { name, attached, hasAttached } = flagParts(a);
+      if (name === "-m") {
+        // `-m <reason>` takes a value; the attached form (`-mreason`) too.
+        if (!hasAttached) i++;
+        continue;
+      }
+      if (
+        name === "-q" || name === "--quiet" || name === "--short" ||
+        name === "--recurse" || name === "--no-recurse"
+      ) {
+        continue;
+      }
+      if (name === "-d" || name === "--delete") {
+        // git refuses to delete HEAD ("deleting 'HEAD' is not allowed"), and
+        // deleting another ref does not move the checkout.
+        return null;
+      }
+      return { target: "opaque target (indirection)", landsOnProtected: null };
+    }
+    positional.push(a);
+  }
+  // One positional is the read form (`symbolic-ref HEAD`); two are a write.
+  if (positional.length < 2) return null;
+  const [name, newValue] = positional;
+  if (name !== "HEAD") return null; // another ref: the checkout does not move
   if (isOpaque(newValue)) {
     return { target: "opaque target (indirection)", landsOnProtected: null };
   }
@@ -1014,8 +1114,9 @@ export async function decideBranchGuard(
         blocked: true,
         reason:
           `Command switches branches in an unresolvable location ("${move.unresolvedCwd}"). ` +
-          `Keep this checkout on trunk and work in an isolated worktree ` +
-          `(git worktree add -b <branch> <path>) instead of switching branches here.`,
+          `Keep this checkout on trunk and work in an isolated worktree under .worktrees/ ` +
+          `instead of switching branches here (run from the repository root): ` +
+          worktreeRecipe(move),
       };
     }
     const repo = move.repo ?? { cwd };
@@ -1041,8 +1142,9 @@ export async function decideBranchGuard(
         reason:
           `Command switches branches to an unresolvable destination and then to ${quoted}; ` +
           `the intermediate branch cannot be proven off trunk. ` +
-          `Keep this checkout on trunk and work in an isolated worktree ` +
-          `(git worktree add -b <branch> <path>) instead of switching branches here.`,
+          `Keep this checkout on trunk and work in an isolated worktree under .worktrees/ ` +
+          `instead of switching branches here (run from the repository root): ` +
+          worktreeRecipe(move),
       };
     }
     const poisons = move.unknownLanding === true ||
@@ -1066,13 +1168,22 @@ export async function decideBranchGuard(
       // proven, so fail closed. Without a pin there is nothing to protect —
       // the lookup may simply have failed outside a repo.
       if (pinned !== null) {
+        // Landing back on the pin is the way back into the pinned state, so
+        // it is the one move allowed from here — and a later move in the
+        // same command must see that state.
+        if (move.landsOn === pinned && !isCreation(move)) {
+          effective.set(lookupKey, pinned);
+          continue;
+        }
         return {
           blocked: true,
           reason:
             `This worktree is pinned to "${pinned}" but HEAD is not on it; ` +
             `switching to ${targetLabel} is not allowed. ` +
-            `Return with \`git switch ${pinned}\`, or open a new worktree ` +
-            `(git worktree add -b <branch> <path>) instead of switching branches here.`,
+            `Return with \`git switch ${shellQuote(pinned)}\`, or open a new worktree ` +
+            `under .worktrees/ instead of switching branches here ` +
+            `(run from the repository's main checkout): ` +
+            worktreeRecipe(move),
         };
       }
       // No branch to move off (detached, not a repo, lookup failure).
@@ -1082,31 +1193,51 @@ export async function decideBranchGuard(
       else if (poisons) effective.set(lookupKey, UNKNOWN);
       continue;
     }
-    // No record: HEAD must stay on a protected name, and any landing back on
-    // one is fine. With a record: HEAD must stay on that one branch, so only
-    // a landing back on it is not a move off the pin.
-    const mustStay = pinned === null ? PROTECTED_BRANCHES.has(branch) : branch === pinned;
-    if (mustStay) {
+    // With a record: the pinned branch replaces the protected set. HEAD
+    // must be on that branch, so the only landing that is not a move off
+    // the pin is one back onto it. A tree that is already off the pin (a
+    // stale record, a prior bypass) is an invalid pinned state: it fails
+    // closed instead of falling back to the protected-set rule, which would
+    // leave the pin unprotected exactly when it stopped holding.
+    if (pinned !== null) {
       // Branch creation always leaves the current branch — even a
       // pinned-named one (`switch -c release` succeeds when the name is new
       // and moves HEAD off it) — so it blocks rather than landing.
-      // Other landings back on the branch are not themselves moves off it,
-      // but a later move in the same command must see that state.
-      const landsBack = pinned === null ? move.landsOnProtected !== null : move.landsOn === pinned;
-      if (landsBack && !isCreationTarget(move.target)) {
-        effective.set(lookupKey, move.landsOnProtected ?? move.landsOn ?? pinned);
+      if (move.landsOn === pinned && !isCreation(move)) {
+        effective.set(lookupKey, pinned);
         continue;
       }
       return {
         blocked: true,
         reason:
-          (pinned === null
-            ? `On protected branch "${branch}"; switching to ${targetLabel} is not allowed. ` +
-              `Keep this checkout on ${branch} and work in an isolated worktree `
-            : `On branch "${branch}", the branch this worktree is pinned to; ` +
+          (branch === pinned
+            ? `On branch "${branch}", the branch this worktree is pinned to; ` +
               `switching to ${targetLabel} is not allowed. ` +
-              `Keep this worktree on ${branch} and open a new one `) +
-          `(git worktree add -b <branch> <path>) instead of switching branches here.`,
+              `Keep this worktree on ${branch} and open a new one under .worktrees/ ` +
+              `instead of switching branches here (run from the repository's main checkout): `
+            : `This worktree is pinned to "${pinned}" but HEAD is on "${branch}"; ` +
+              `switching to ${targetLabel} is not allowed. ` +
+              `Return with \`git switch ${shellQuote(pinned)}\`, or open a new worktree ` +
+              `under .worktrees/ instead of switching branches here ` +
+              `(run from the repository's main checkout): `) +
+          worktreeRecipe(move),
+      };
+    }
+    // No record: HEAD must stay on a protected name, and any landing back on
+    // one is fine.
+    if (PROTECTED_BRANCHES.has(branch)) {
+      const landsBack = move.landsOnProtected !== null;
+      if (landsBack && !isCreation(move)) {
+        effective.set(lookupKey, move.landsOnProtected);
+        continue;
+      }
+      return {
+        blocked: true,
+        reason:
+          `On protected branch "${branch}"; switching to ${targetLabel} is not allowed. ` +
+          `Keep this checkout on ${branch} and work in an isolated worktree under .worktrees/ ` +
+          `instead of switching branches here (run from the repository root): ` +
+          worktreeRecipe(move),
       };
     }
     // Off trunk: a protected landing arms the tracker for later moves;

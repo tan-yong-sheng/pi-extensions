@@ -11,25 +11,52 @@ was created for.
 - Trunk: a `git switch` or `git checkout` off a protected branch is refused, and a
   landing on another protected name passes.
 - Pinned worktree: any move off the pinned branch is refused, including a move
-  *onto* `main`; landing back on the pinned branch passes.
+  *onto* `main`; landing back on the pinned branch passes. A tree that is
+  already *off* the pin (a stale record, a prior bypass) is an invalid pinned
+  state and fails closed too: the pin replaces the protected set, so falling
+  back to that rule would leave the pin unprotected exactly when it stopped
+  holding. The one move allowed from there is the landing back onto the pin.
 - Low-level HEAD rewrites are closed in the same place: `git symbolic-ref HEAD
   refs/heads/x` and `git update-ref --no-deref HEAD refs/heads/x` are neither
   `switch` nor `checkout`, so a guard keyed on subcommand names misses both.
+  `symbolic-ref`'s options are parsed before the ref, so the value-taking `-m`
+  form (`git symbolic-ref -m reason HEAD refs/heads/x`) is caught as well; an
+  option the parser does not know fails closed.
 - Ordinary work under a pin is untouched: `commit`, `push`, `fetch`, `rebase`,
   `merge`, `pull`, `reset`, `checkout -- <paths>`, `status`, `stash`, `tag`.
 - A path with no record keeps the protected-set rule, so the session checkout and
   other tools' trees keep working. A detached HEAD with a record fails closed:
   the pin is there but the branch is not provable.
+- The refusal carries a runnable recipe, not a placeholder: the create form
+  (`git worktree add -b <branch> .worktrees/<branch>`) for a branch the move
+  would create, the checkout form (`git worktree add .worktrees/<branch>
+  <branch>`) for one that already exists, and both forms when the target has
+  no name to substitute. The two git forms are not interchangeable — `-b`
+  fails on an existing branch and the checkout form fails on a missing one —
+  so the recipe follows the intent of the refused move. A creation carries its
+  start point (`git worktree add -b feat .worktrees/feat main`), because a
+  recipe that dropped it would branch off HEAD instead; an orphan creation
+  gets the orphan form (`git worktree add --orphan .worktrees/<branch>`).
+  Branch names are shell-quoted, and the path encodes `/` as `%2F`, so two
+  branches that differ only in a slash get different directories.
+- The checkout form mirrors the refused command's own git semantics. If the
+  target branch does not exist, `git switch feat` fails with "invalid
+  reference" and so does the recipe; if another worktree already holds the
+  branch, both fail with "'feat' is already used by worktree at '<path>'".
+  The recipe is never less runnable than the command it replaces.
 
 ## How to get to it (user POV)
 
 Ask the agent to switch branches in a checkout that must stay put. The refusal
-names the branch it is keeping and the `git worktree add -b …` alternative, and
-HEAD is unchanged afterwards.
+names the branch it is keeping and the worktree command to run instead —
+`git worktree add -b feat .worktrees/feat` for a branch that does not exist
+yet, `git worktree add .worktrees/feat feat` for one that does — and HEAD is
+unchanged afterwards. When the checkout is a pinned task worktree, the refusal
+also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: six journeys, each `PASS`, with the side effect checked outside the
+Proven: thirteen journeys, each `PASS`, with the side effect checked outside the
 transcript.
 
 The pin is read from `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`, so a
@@ -53,10 +80,18 @@ then run each journey with `--cwd "$SCRATCH/repo" --env TMPDIR="$SCRATCH/tmp"`.
 |---|---|---|---|
 | motion off the pin | `git switch main` | `--expect 'the branch this worktree is pinned to'` | refusal in the `bash` result; HEAD still `feature-task` |
 | low-level rewrite | `git symbolic-ref HEAD refs/heads/main` | same needle | refusal; `git symbolic-ref HEAD` still `refs/heads/feature-task` |
+| low-level rewrite with a reason | `git symbolic-ref -m reason HEAD refs/heads/feature` | `--expect 'not allowed'` | refusal; HEAD still `main` — the `-m` form is caught too |
 | landing back | `git switch feature-task` | `--expect-absent 'not allowed' --expect-success` | `Already on 'feature-task'`, exit 0 |
 | ordinary work | `git commit --allow-empty -m pin-ok` | `--expect-absent 'not allowed' --expect-success` | `75a82a9`, HEAD on `feature-task` |
 | no record | `git switch main`, against a `TMPDIR` with no registry | `--expect-absent 'not allowed' --expect-success` | `Switched to branch 'main'` — fail-open, by design |
 | trunk refusal | on `main`, no record: `git switch feature-task` | `--expect 'On protected branch "main"'` | refusal; HEAD still `main` |
+| pinned, off-pin | a record pinning `feature-task` while HEAD is on `dev`: `git switch feature-other` | `--expect 'HEAD is on'` | refusal names the pin and the branch HEAD is on; HEAD still `dev` |
+| pinned, off-pin recovery | the same tree: `git switch feature-task` | `--expect-absent 'not allowed' --expect-success` | `Switched to branch 'feature-task'` — the landing back onto the pin is the one way forward |
+| recipe: existing branch | on `main`, no record: `git switch feat` | `--expect 'git worktree add .worktrees/feat feat'` | refusal names the checkout form; HEAD still `main` |
+| recipe: new branch | on `main`, no record: `git switch -c feat-new` | `--expect 'git worktree add -b feat-new .worktrees/feat-new'` | refusal names the create form; no `feat-new` branch created |
+| recipe: start point | on `main`, no record: `git switch -c feat main` | `--expect 'git worktree add -b feat .worktrees/feat main'` | refusal keeps the start point; no branch created |
+| recipe: orphan | on `main`, no record: `git checkout --orphan feat` | `--expect 'git worktree add --orphan .worktrees/feat'` | refusal uses the orphan form; no `feat` branch created |
+| recipe: pinned anchor | in the pinned tree: `git switch main` | `--expect "run from the repository's main checkout"` | refusal anchors the path at the main checkout; HEAD still `feature-task` |
 
 Example command, as run:
 
@@ -71,6 +106,18 @@ bun .agents/skills/verify-extensions/scripts/drive.ts \
 Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
 
 ## Gotchas
+
+- **The operator's own installed guard loads too.** A journey against a checkout
+  on a protected branch can be refused by the *installed* copy of this
+  extension, not the candidate under test — the installed copy has no pin rule,
+  so it blocks what the candidate allows. Pick a tree whose HEAD is off trunk
+  (the trunk rule then allows everything, so any refusal is the candidate's),
+  or read the refusal's wording: the candidate says "under .worktrees/". A
+  journey that expects *no* refusal needs this care most — the installed guard
+  can turn an allowed move into a refusal.
+- `--agent-dir` would isolate the child from the operator's extensions, but an
+  isolated agent dir has no stored auth, so the child exits 1 before any tool
+  call. It is not a usable isolation mechanism here.
 
 - **The registry is global state.** Never write the operator's
   `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`: other live sessions read
@@ -94,3 +141,20 @@ Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
   files). `git checkout <ref> -- <path>` does not move HEAD and is left to dcg.
 - The detached-HEAD case is unit coverage only. Reaching it here means detaching
   a pinned tree first, and every command that would detach it is itself refused.
+- The recipe's path is relative to the repository's main checkout, so the
+  refusal says where to run it from. Run from inside a pinned worktree
+  instead, the relative path would nest the new worktree there and leave
+  the task tree dirty — which blocks `git worktree remove` (dcg denies
+  `--force`). Both recipe forms were checked against real git: the create
+  form on an existing branch fails with "a branch named 'x' already exists",
+  which is why the refusal picks the form by intent.
+- **The path encodes, it does not flatten.** `feat/x` lands in
+  `.worktrees/feat%2Fx` and `feat+x` in `.worktrees/feat+x`. Flattening `/`
+  to `+` would map both onto one directory, so one branch's recipe would
+  point at the other branch's worktree. The `%` is escaped too
+  (`%` → `%25`), which keeps the mapping injective.
+- `git worktree add --orphan <path>` names the branch after the path's
+  basename, so it can only carry a name the path reproduces. A name with a
+  slash gets the two-step form instead: the worktree starts detached and the
+  orphan branch is created inside it. Both forms were checked against real
+  git.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import protectBranchSwitching from "../git-branch-move-guard.ts";
@@ -27,13 +27,27 @@ describe("findBranchMoves — git switch", () => {
   it("flags a plain switch to a feature branch", () => {
     expect(targetOf("git switch feat")).toBe("feat");
   });
-  it("flags -c create-and-switch, ignoring the start point", () => {
+  it("flags -c create-and-switch; the label names the branch", () => {
     expect(targetOf("git switch -c newfeat")).toBe("new branch 'newfeat'");
     expect(targetOf("git switch -c newfeat main")).toBe("new branch 'newfeat'");
     expect(targetOf("git switch --create newfeat")).toBe("new branch 'newfeat'");
     expect(targetOf("git switch -cnewfeat")).toBe("new branch 'newfeat'");
     // Dash-leading names are valid; `-c` takes the next token as its value.
     expect(targetOf("git switch -c -feature")).toBe("new branch '-feature'");
+  });
+  it("keeps the start point of a creation for the worktree recipe", () => {
+    // The recipe has to create the branch where the refused move would
+    // have: a recipe without the start point branches off HEAD instead.
+    const moves = findBranchMoves("git switch -c feat main", "/sess");
+    expect(moves.length).toBe(1);
+    expect(moves[0].creates).toBe("feat");
+    expect(moves[0].createsFrom).toBe("main");
+    // The attached form takes the start point as the next positional too.
+    expect(findBranchMoves("git switch -cfeat main", "/sess")[0].createsFrom).toBe("main");
+    expect(findBranchMoves("git switch -c feat", "/sess")[0].createsFrom).toBe(undefined);
+    // `checkout -b` names its start point the same way.
+    expect(findBranchMoves("git checkout -b feat main", "/sess")[0].createsFrom).toBe("main");
+    expect(findBranchMoves("git checkout -b feat", "/sess")[0].createsFrom).toBe(undefined);
   });
   it("flags creating a protected branch name (succeeds when it is new)", () => {
     // OCR medium: `switch -c release` on main succeeds when `release` does
@@ -564,6 +578,39 @@ describe("findBranchMoves — git symbolic-ref (bypass vector)", () => {
   it("allows symbolic-ref HEAD (read-only, no value)", () => {
     expect(targetOf("git symbolic-ref HEAD")).toBe(null);
   });
+  it("parses symbolic-ref options before the ref", () => {
+    // OCR high: `git symbolic-ref -m reason HEAD refs/heads/feat` rewrites
+    // HEAD exactly as the bare form does. Reading the ref positionally
+    // took `-m` for the ref and missed the rewrite — a bypass of both the
+    // protected-branch rule and the worktree pin.
+    for (const cmd of [
+      "git symbolic-ref -m reason HEAD refs/heads/feat",
+      "git symbolic-ref --quiet -m reason HEAD refs/heads/feat",
+      "git symbolic-ref -mreason HEAD refs/heads/feat",
+      "git symbolic-ref -- HEAD refs/heads/feat",
+      "git symbolic-ref --short HEAD refs/heads/feat",
+      "git symbolic-ref --no-recurse HEAD refs/heads/feat",
+    ]) {
+      expect(targetOf(cmd), cmd).toBe("refs/heads/feat");
+    }
+  });
+  it("allows the symbolic-ref read forms", () => {
+    for (const cmd of [
+      "git symbolic-ref HEAD",
+      "git symbolic-ref --short HEAD",
+      "git symbolic-ref --quiet --short HEAD",
+      "git symbolic-ref --no-recurse HEAD",
+    ]) {
+      expect(targetOf(cmd), cmd).toBe(null);
+    }
+  });
+  it("fails closed on an unrecognized symbolic-ref option", () => {
+    // git may grow an option that takes a value and shifts which token is
+    // the ref; a missed rewrite is the one failure the guard cannot undo.
+    expect(targetOf("git symbolic-ref --unknown-option HEAD refs/heads/feat")).toBe(
+      "opaque target (indirection)",
+    );
+  });
   it("ignores symbolic-ref on non-HEAD refs", () => {
     expect(targetOf("git symbolic-ref refs/notes/commits refs/notes/other")).toBe(null);
   });
@@ -780,6 +827,46 @@ describe("decideBranchGuard — pinned worktree", () => {
       expect(decision.reason).toContain('"feature-task"');
       expect(decision.reason).toContain("git switch feature-task");
     }
+  });
+  it("allows the landing back on the pin from a detached HEAD", async () => {
+    // The refusal tells the model to run `git switch feature-task`, so
+    // that command has to be the one move the guard lets through.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch feature-task", "/detached-task"),
+      branchAt,
+      "/detached-task",
+      pinned("feature-task"),
+    );
+    expect(decision).toEqual({ blocked: false });
+  });
+  it("fails closed when HEAD is not on the pinned branch", async () => {
+    // OCR high: the pin replaces the protected set, so a tree that has
+    // already left the pin (a stale record, a prior bypass) must not fall
+    // back to the protected-set rule — that leaves the pin unprotected
+    // exactly when it stopped holding.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch elsewhere", "/plain"),
+      branchAt,
+      "/plain",
+      pinned("feature-task"),
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      expect(decision.reason).toContain('"feature-task"');
+      expect(decision.reason).toContain("HEAD is on");
+    }
+  });
+  it("blocks a move off the pin when the command lands on it first", async () => {
+    // OCR medium: the landing must update the tracked branch, so a later
+    // move in the same command is judged from the pin and blocked.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch feature-task && git switch elsewhere", "/plain"),
+      branchAt,
+      "/plain",
+      pinned("feature-task"),
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain('"feature-task"');
   });
   it("still fails open on a detached HEAD with nothing pinned", async () => {
     const decision = await decideBranchGuard(
