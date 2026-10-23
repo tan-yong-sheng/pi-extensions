@@ -100,8 +100,46 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("git -C /abs/dir push", "/sess")).toBe("/abs/dir");
   });
 
-  it("lets -C win over a leading cd, because that is the repo git targets", () => {
-    expect(commandWorkingDirectory("cd other && git -C sub push", "/sess")).toBe("/sess/sub");
+  it("resolves a relative -C against the directory the push runs in", () => {
+    // `cd other` moves the shell first, so `-C sub` names /sess/other/sub.
+    // Session-relative resolution reported /sess/sub, a directory that does not
+    // exist here — verified with real git: `cd other && git -C sub rev-parse
+    // --show-toplevel` answers …/other/sub.
+    expect(commandWorkingDirectory("cd other && git -C sub push", "/sess")).toBe("/sess/other/sub");
+    // An absolute -C names the repository whatever the cwd is — even when the
+    // cwd itself cannot be replayed, so the answer is still knowable.
+    expect(commandWorkingDirectory("cd other && git -C /repo push", "/sess")).toBe("/repo");
+    expect(pushTargets("cd other && git -C /repo push", "/sess")[0]?.confident).toBe(true);
+    expect(pushTargets("( cd /a ); git -C /repo push", "/sess")[0]?.confident).toBe(true);
+    // An expansion is resolved by the shell that runs the push, not here.
+    expect(pushTargets("git -C $REPO push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  // Operators inside quotes are text, not syntax. Reading `echo "; cd /b"` as a
+  // separator made the walk apply a cd that never ran and report /b.
+  it("does not split a list on an operator inside quotes", () => {
+    expect(commandWorkingDirectory('cd /a && echo "; cd /b" && git push', "/sess")).toBe("/a");
+    expect(commandWorkingDirectory('cd /a && echo "x; cd /b"; git push', "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a && echo 'a && cd /b' && git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory('cd /a && echo "a | cd /b" && git push', "/sess")).toBe("/a");
+    expect(commandWorkingDirectory('cd /a && echo "a & cd /b" && git push', "/sess")).toBe("/a");
+    // A quoted path still reaches the walk intact.
+    expect(commandWorkingDirectory('cd "dir with space"; git push', "/sess")).toBe(
+      "/sess/dir with space",
+    );
+    // An escaped quote does not end the string early.
+    expect(commandWorkingDirectory('cd /a && echo "say \\"; cd /b" && git push', "/sess")).toBe("/a");
+  });
+
+  // The shell expands these; the walk sees literal text, and the literal text is
+  // not a directory bash would ever stand in.
+  it("declines a cd whose argument the shell still has to expand", () => {
+    expect(pushTargets("cd $PWD/../a; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd `dirname x`; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd ~root; git push", "/sess")[0]?.confident).toBe(false);
+    // `~` and `~/x` are resolved here, so they stay followable.
+    expect(pushTargets("cd ~; git push", "/sess")[0]?.cwd).toBe(process.env.HOME!);
+    expect(pushTargets("cd ~/a; git push", "/sess")[0]?.confident).toBe(true);
   });
 
   it("resolves `cd <path> && git push`", () => {

@@ -152,15 +152,16 @@ const CD_TRAILER_ONLY_REDIRECTIONS =
  * itself a `cd` that exited successfully; chained after `||` it does not,
  * because `||` runs its right side only when the left side failed.
  */
-function cwdAt(command: string, end: number, startCwd: string): PushTarget {
+function cwdAt(command: string, masked: string, end: number, startCwd: string): PushTarget {
   let base = startCwd;
   let relative = "";
   // Subshells, substitutions and compound commands can move the cwd in ways a
   // list walk cannot replay: `( cd /a && git push )` pushes from /a, and
   // `{ cd /a; }; git push` and `if …; then cd /a; fi; git push` do too, because
   // those bodies run in the current shell. Rather than report the session repo
-  // as if it were the answer, mark the target unknown.
-  let confident = !UNTRACKABLE_CWD.test(command.slice(0, end));
+  // as if it were the answer, mark the target unknown. Matched against the mask,
+  // so punctuation that is only text inside quotes is not mistaken for syntax.
+  let confident = !UNTRACKABLE_CWD.test(masked.slice(0, end));
 
   let listStart = 0;
   let hasPipe = false;
@@ -182,7 +183,11 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
     let applied = false;
     let succeeded: boolean | undefined;
     if (!hasPipe && !backgrounded) {
-      const cd = CD_AT_LIST_START.exec(list);
+      // The cd is located in the mask, then re-read from the command so a quoted
+      // path keeps its real characters. Both strings are index-aligned.
+      const located = CD_AT_LIST_START.exec(masked.slice(listStart, listEnd));
+      const cd = located ? CD_AT_LIST_START.exec(list) : null;
+      if (located && !cd) confident = false;
       if (cd) {
         const arg = cd[2] === undefined ? "~" : unquote(cd[2]);
         // `!` inverts the status, so `! cd /a && cd /b` never runs the second
@@ -209,6 +214,11 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
         } else if (arg === "-") {
           // The executing shell's OLDPWD is not observable from here.
           confident = false;
+        } else if (/[$`]/.test(arg) || /^~[^/]/.test(arg)) {
+          // An expansion (`$PWD/../a`) or another user's home (`~root`) is
+          // resolved by the shell that runs the push, not here: `$PWD/../a` is
+          // /a but the literal text is a directory that does not exist.
+          confident = false;
         } else {
           const segment = expandHome(arg);
           if (isAbsolute(segment)) {
@@ -227,9 +237,9 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   };
 
   for (let i = 0; i < end; i++) {
-    const ch = command[i]!;
+    const ch = masked[i]!;
     if (ch === "|") {
-      if (command[i + 1] === "|") {
+      if (masked[i + 1] === "|") {
         applyList(i, false);
         i += 1;
         listStart = i + 1;
@@ -238,13 +248,13 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
       } else {
         // Pipeline separator: later `cd`s in this list are subshell-bound. `|&`
         // is one operator, so its `&` must not be read as backgrounding.
-        if (command[i + 1] === "&") i += 1;
+        if (masked[i + 1] === "&") i += 1;
         hasPipe = true;
       }
       continue;
     }
     if (ch === "&") {
-      if (command[i + 1] === "&") {
+      if (masked[i + 1] === "&") {
         applyList(i, false);
         i += 1;
         listStart = i + 1;
@@ -254,7 +264,7 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
       }
       // A redirection `&` does not start a subshell, so the list's `cd` still
       // reaches the main shell.
-      if (isRedirectionAmp(command, i)) continue;
+      if (isRedirectionAmp(masked, i)) continue;
       // `&` backgrounds the list that just ended; its `cd` cannot persist.
       if (appliedInAndOrList) confident = false;
       applyList(i, true);
@@ -291,6 +301,38 @@ function isRedirectionAmp(command: string, i: number): boolean {
 }
 
 /**
+ * The command with operator characters inside quotes blanked to `_`, so the list
+ * scan cannot split on a `;` or `&` that is only text: `echo "; cd /b"` moves no
+ * shell anywhere, and reading its `;` as a separator reported /b as the push's
+ * directory. Lengths are preserved, so an index in the mask indexes the command
+ * too — structure comes from the mask, paths from the command.
+ */
+function maskQuotedOperators(command: string): string {
+  let out = "";
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+        out += ch;
+      } else if (ch === "\\" && quote === '"') {
+        // Inside double quotes a backslash escapes the next character, so an
+        // escaped quote does not close the string.
+        out += ch + (command[i + 1] ?? "");
+        i += 1;
+      } else {
+        out += ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "\n" ? "_" : ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
+/**
  * Syntax whose `cd` placement this walker cannot replay: subshells and
  * substitutions (their `cd` is isolated, or nested where we do not look), and
  * compound commands whose body runs in the current shell but does not start the
@@ -317,14 +359,22 @@ const REPO_OVERRIDE =
  */
 export function pushTargets(command: string, cwd: string): PushTarget[] {
   const targets: PushTarget[] = [];
+  const masked = maskQuotedOperators(command);
   for (const push of command.matchAll(new RegExp(GIT_PUSH.source, "gm"))) {
     const pushStart = push.index! + push[0].indexOf("git");
-    // `git -C <path> push` targets that repo, so it wins over any `cd`.
+    const inList = cwdAt(command, masked, pushStart, cwd);
+    // `git -C <path> push` targets that repo, so it wins over any `cd`. A
+    // relative path is relative to the directory the push runs in, not to the
+    // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
     const resolved: PushTarget = push[1]
-      ? { cwd: resolve(cwd, expandHome(unquote(push[1]))), confident: true }
-      : cwdAt(command, pushStart, cwd);
-    const overridden = REPO_OVERRIDE.test(command.slice(0, pushStart));
-    targets.push({ cwd: resolved.cwd, confident: resolved.confident && !overridden });
+      ? isAbsolute(expandHome(unquote(push[1])))
+        ? { cwd: resolve(cwd, expandHome(unquote(push[1]))), confident: true }
+        : { cwd: resolve(inList.cwd, expandHome(unquote(push[1]))), confident: inList.confident }
+      : inList;
+    // An expansion names a repository this walk cannot resolve either.
+    const override = REPO_OVERRIDE.test(masked.slice(0, pushStart));
+    const expanded = push[1] !== undefined && /[$`]/.test(push[1]);
+    targets.push({ cwd: resolved.cwd, confident: resolved.confident && !override && !expanded });
   }
   return targets;
 }
