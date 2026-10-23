@@ -240,6 +240,74 @@ describe("commandWorkingDirectory", () => {
     expect(commandWorkingDirectory("cd /a 2>&1 | cat; git push", "/sess")).toBe("/sess");
   });
 
+  // `&` backgrounds the whole AND-OR list, not just the command in front of it,
+  // so a `cd` anywhere in that list runs in a subshell. Applying it reported a
+  // confident /a for a push bash ran in the session directory.
+  it("declines a cd inside a backgrounded AND-OR list", () => {
+    expect(pushTargets("cd /a && true & git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /a && cd /b & git push", "/sess")[0]?.confident).toBe(false);
+    // The push's own list is backgrounded here, and a subshell inherits the cwd
+    // its list starts in, so the cd still decides it.
+    expect(commandWorkingDirectory("cd /a && git push &", "/sess")).toBe("/a");
+    // A cd in its own list before an unrelated background job is untouched.
+    expect(commandWorkingDirectory("cd /a; sleep 1 & git push", "/sess")).toBe("/a");
+  });
+
+  // `|&` is one operator. Reading its `&` as backgrounding split the list and
+  // promoted a pipeline stage's `cd` into a list of its own, so `cd .|&cd`
+  // reported $HOME for a push that ran in the session directory.
+  it("reads |& as one operator", () => {
+    expect(commandWorkingDirectory("cd .|&cd\ngit push", "/sess")).toBe("/sess");
+    expect(commandWorkingDirectory("cd /b|&cd /b\ngit push", "/sess")).toBe("/sess");
+  });
+
+  // `&&` runs its right side when the left succeeded, `||` when it failed. A
+  // `cd` this walk applied succeeded, so `|| cd` never runs — the opposite of
+  // what treating the two separators alike concluded.
+  it("distinguishes || from &&", () => {
+    expect(pushTargets("cd /a || cd /b; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd .\ncd || cd ..\ngit push", "/sess")[0]?.confident).toBe(false);
+    expect(commandWorkingDirectory("cd /a && cd /b; git push", "/sess")).toBe("/b");
+  });
+
+  // `!` inverts the exit status, which swaps which conditional runs the next cd.
+  it("inverts the status a `!` prefix negates", () => {
+    expect(pushTargets("! cd /a && cd /big; git push", "/sess")[0]?.confident).toBe(false);
+    expect(commandWorkingDirectory("! cd /a || cd /big; git push", "/sess")).toBe("/big");
+    expect(commandWorkingDirectory("! cd /a; git push", "/sess")).toBe("/a");
+  });
+
+  // A wrapper option sits between the wrapper and the command it runs. Skipping
+  // the cd silently reported the session repo with confidence.
+  it("sees a cd behind a wrapper option", () => {
+    expect(commandWorkingDirectory("time -p cd /a; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("command -p cd /a; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("time -p cd /a && git push", "/sess")).toBe("/a");
+  });
+
+  // Only the whole word `cd` is the builtin. A command whose name merely starts
+  // with it (cdk, cdrecord) leaves the cwd alone — and must stay *confident*,
+  // because declining would replace a real measurement with a notice on every
+  // `cdk deploy && git push`.
+  it("does not treat a word starting with cd as the builtin", () => {
+    expect(pushTargets("cdx /a; git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true });
+    expect(pushTargets("cdk2 /a; git push", "/sess")[0]).toEqual({
+      cwd: "/sess",
+      confident: true,
+    });
+    expect(commandWorkingDirectory("cd /a; git push", "/sess")).toBe("/a");
+  });
+
+  // A `cd` with a further word is a usage error, so bash's cd fails and the
+  // shell keeps its directory. Redirections after the argument are not.
+  it("declines a cd with extra words", () => {
+    expect(pushTargets("cd ..&>cd /a; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets('cd "/b"2>&1; echo hi; git push', "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd&>nohup cd /a; git push", "/sess")[0]?.confident).toBe(false);
+    expect(commandWorkingDirectory("cd /a 2>&1; git push", "/sess")).toBe("/a");
+    expect(commandWorkingDirectory("cd /a &> /dev/null; git push", "/sess")).toBe("/a");
+  });
+
   it("checks every push in the command, not just the first", () => {
     const targets = pushTargets("git status; git push; cd /big && git push", "/sess");
     expect(targets.map((t) => t.cwd)).toEqual(["/sess", "/big"]);
@@ -961,6 +1029,38 @@ describe("wiring", () => {
       expect(numstatCalls).toBe(2);
       expect(notifications).toHaveLength(1);
       expect(notifications[0]).toContain("oversized");
+    } finally {
+      restore();
+    }
+  });
+
+  // The mirror case: an oversized first push must not end the loop either. Both
+  // repositories are over the limit, so the operator needs to hear about both —
+  // returning after the first warning left the second unchecked.
+  it("keeps checking later pushes after an oversized one", async () => {
+    let numstatCalls = 0;
+    const respond = (name: string, args: string[]): CommandResult => {
+      if (name === "/bin/true") return ok("main\n");
+      const joined = args.join(" ");
+      if (joined.startsWith("symbolic-ref --quiet --short HEAD")) return ok("feature/x\n");
+      if (joined.startsWith("rev-parse --verify origin/main")) return ok("sha\n");
+      if (joined.startsWith("merge-base")) return ok("abc\n");
+      if (joined.includes("--numstat")) {
+        numstatCalls += 1;
+        return ok("500\t400\tb.ts\n");
+      }
+      if (joined.includes("--name-only")) return ok("b.ts\0");
+      if (joined.startsWith("rev-parse --short HEAD")) return ok("deadbee\n");
+      return failed();
+    };
+    const { handlers, ctx, notifications, restore } = wire(respond);
+    try {
+      await handlers.get("tool_call")!(
+        { toolName: "bash", input: { command: "git push; cd /big && git push" } },
+        ctx,
+      );
+      expect(numstatCalls).toBe(2);
+      expect(notifications).toHaveLength(2);
     } finally {
       restore();
     }

@@ -114,7 +114,16 @@ export type PushTarget = {
  * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
  */
 const CD_AT_LIST_START =
-  /^[ \t]*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|command|builtin|time|!)[ \t]+)*cd(?:[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+))?/;
+  /^[ \t]*((?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)cd(?![A-Za-z0-9_.-])(?:[ \t]+("[^"]+"|'[^']+'|[^\s;&|<>]+))?/;
+
+/**
+ * What may follow a `cd` and its argument: nothing, or only redirections. A
+ * `cd` with a further word (`cd&>nohup cd /a`) is a usage error, so bash's `cd`
+ * fails and the shell keeps its directory. Assuming success there would report
+ * a confident directory the push never ran in.
+ */
+const CD_TRAILER_ONLY_REDIRECTIONS =
+  /^(?:[ \t]*(?:[0-9]*(?:&>>?|<<?-?|>>?)|>&|<&)[ \t]*[^\s;|]+)*[ \t]*$/;
 
 /**
  * The directory a push runs in, by replaying the shell's cwd rules.
@@ -131,13 +140,17 @@ const CD_AT_LIST_START =
  * current shell, then the pipeline inherits it — while `cd /a | cat; git push`
  * stays at the session cwd, because that `cd` is a pipeline stage.
  *
- * One premise this walk cannot verify: a `cd` is assumed to succeed. A command
- * whose `cd` fails is not replayable, but the failure is not silent — the
- * directory does not exist, so the guard's own git call there fails and warns.
- * A `cd` reached through `&&`/`||` is different: it may never run at all, while
- * the directory it names does exist, so that one declines instead of guessing.
+ * One premise this walk cannot verify: a `cd` that is syntactically valid is
+ * assumed to succeed. When that premise is wrong the directory does not exist,
+ * so the guard's own git call there fails and the operator gets a notice — but
+ * only while the failing directory is the last one applied. A later `cd`
+ * supersedes it, and the later directory can exist, so `cd /typo && cd /tmp`
+ * measures /tmp while bash stayed in the session directory. A `cd` reached
+ * through `&&`/`||` is a different case: it may never run at all, while the
+ * directory it names does exist, so that one declines instead of guessing.
  * Chained `cd /a && cd /b` stays followable, because the previous list was
- * itself a `cd`.
+ * itself a `cd` that exited successfully; chained after `||` it does not,
+ * because `||` runs its right side only when the left side failed.
  */
 function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   let base = startCwd;
@@ -151,22 +164,47 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
 
   let listStart = 0;
   let hasPipe = false;
-  // Set by the separator that introduced the list being applied. A list after
-  // `&&`/`||` runs only when the previous command's exit status allows it, so a
-  // `cd` there cannot be assumed.
-  let conditional = false;
-  // Whether the previous list was a `cd` this walk applied, which is what makes
-  // a chain like `cd /a && cd /b` followable while `ls && cd /b` is not.
-  let previousWasCd = false;
+  // Set by the separator that introduced the list being applied. The two
+  // conditionals are not interchangeable: a list after `&&` runs when the
+  // previous command SUCCEEDED, one after `||` runs when it FAILED.
+  let conditional: "always" | "and" | "or" = "always";
+  // Whether the previous list is a `cd` this walk applied, and what it exited
+  // with. That is the only left-hand side whose status can be inferred, so it is
+  // the only one that makes a following `&&`/`||` followable.
+  let previousSucceeded: boolean | undefined;
+  // Whether the AND-OR list being walked applied a `cd`. `&` backgrounds the
+  // whole AND-OR list, not just its last command, so such a `cd` runs in a
+  // subshell and must be retracted.
+  let appliedInAndOrList = false;
 
   const applyList = (listEnd: number, backgrounded: boolean): void => {
     const list = command.slice(listStart, listEnd);
     let applied = false;
+    let succeeded: boolean | undefined;
     if (!hasPipe && !backgrounded) {
       const cd = CD_AT_LIST_START.exec(list);
       if (cd) {
-        const arg = cd[1] === undefined ? "~" : unquote(cd[1]);
-        if (conditional && !previousWasCd) {
+        const arg = cd[2] === undefined ? "~" : unquote(cd[2]);
+        // `!` inverts the status, so `! cd /a && cd /b` never runs the second
+        // `cd` while `! cd /a || cd /b` does.
+        const negated = ((cd[1] ?? "").match(/(?:^|[ \t])!/g) ?? []).length % 2 === 1;
+        // `|| cd` runs only when the previous command failed, `&& cd` only when
+        // it succeeded. Both are decidable here just when the previous list was
+        // itself a `cd`; anything else is a coin flip, and a coin flip is
+        // reported as unknown rather than as a directory.
+        const runsHere =
+          conditional === "always" ||
+          (conditional === "and" && previousSucceeded === true) ||
+          (conditional === "or" && previousSucceeded === false);
+        if (!runsHere) {
+          confident = false;
+        } else if (
+          // A quoted argument followed directly by a word character is one
+          // word to bash: `cd "/b"2>&1` is `cd /b2`, which fails.
+          (/^["']/.test(cd[2] ?? "") && /^[A-Za-z0-9_.-]/.test(list.slice(cd[0].length))) ||
+          !CD_TRAILER_ONLY_REDIRECTIONS.test(list.slice(cd[0].length))
+        ) {
+          // Extra words make bash's `cd` fail, leaving the cwd untouched.
           confident = false;
         } else if (arg === "-") {
           // The executing shell's OLDPWD is not observable from here.
@@ -180,10 +218,12 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
             relative = relative ? `${relative}/${segment}` : segment;
           }
           applied = true;
+          succeeded = !negated;
         }
       }
     }
-    previousWasCd = applied;
+    previousSucceeded = succeeded;
+    appliedInAndOrList ||= applied;
   };
 
   for (let i = 0; i < end; i++) {
@@ -194,9 +234,11 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
         i += 1;
         listStart = i + 1;
         hasPipe = false;
-        conditional = true;
+        conditional = "or";
       } else {
-        // Pipeline separator: later `cd`s in this list are subshell-bound.
+        // Pipeline separator: later `cd`s in this list are subshell-bound. `|&`
+        // is one operator, so its `&` must not be read as backgrounding.
+        if (command[i + 1] === "&") i += 1;
         hasPipe = true;
       }
       continue;
@@ -207,24 +249,27 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
         i += 1;
         listStart = i + 1;
         hasPipe = false;
-        conditional = true;
+        conditional = "and";
         continue;
       }
       // A redirection `&` does not start a subshell, so the list's `cd` still
       // reaches the main shell.
       if (isRedirectionAmp(command, i)) continue;
       // `&` backgrounds the list that just ended; its `cd` cannot persist.
+      if (appliedInAndOrList) confident = false;
       applyList(i, true);
       listStart = i + 1;
       hasPipe = false;
-      conditional = false;
+      conditional = "always";
+      appliedInAndOrList = false;
       continue;
     }
     if (ch === ";" || ch === "\n") {
       applyList(i, false);
       listStart = i + 1;
       hasPipe = false;
-      conditional = false;
+      conditional = "always";
+      appliedInAndOrList = false;
     }
   }
 
@@ -546,9 +591,11 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
           ctx,
           `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
         );
-        // One warning per command is enough; the rest of the pushes only add
-        // noise to a message the operator already has.
-        return;
+        // One warning per repository per command: `warned` dedupes a repeat of
+        // the same cwd/HEAD/base, while a second push into a different repo is
+        // still measured. Returning here would leave that one unchecked for as
+        // long as the first stayed oversized.
+        continue;
       }
     } catch (error) {
       // Never let this guard be the reason a push fails: a throw from a
