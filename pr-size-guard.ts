@@ -184,12 +184,10 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
     }
   }
 
-  // The push's own list. No legal `cd` can precede the push inside it, so it is
-  // read only for an environment prefix that makes the target unknowable.
-  if (/(?:^|[ \t])(?:GIT_DIR|GIT_WORK_TREE)=/.test(command.slice(listStart, end))) {
-    confident = false;
-  }
-
+  // The push's own list needs no `cd` handling: a `cd` before the push inside
+  // the same list would have to be the list's first word, and `applyList` has
+  // already run for it. Repository overrides are checked in `pushTargets`,
+  // which also covers the `git -C` shortcut.
   return { cwd: resolve(base, relative), confident };
 }
 
@@ -214,6 +212,16 @@ const UNTRACKABLE_CWD =
   /[()`]|(?:^|[\s;&|])\{|\b(?:if|then|elif|else|fi|while|until|do|done|for|case|esac)\b/;
 
 /**
+ * Any of these names the repository directly, and beats both the cwd and
+ * `git -C` — verified: `GIT_DIR=/x/.git git -C /tmp rev-parse --git-dir`
+ * answers `/x/.git`. Scanning the whole prefix rather than only the push's own
+ * list also catches `export GIT_DIR=…` and `env GIT_DIR=…`, which the guard's
+ * own git calls never inherit.
+ */
+const REPO_OVERRIDE =
+  /\bGIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)=/;
+
+/**
  * Every push in the command, each with the cwd it would run in. A command can
  * carry more than one push (`git push; cd /big && git push`), and missing the
  * second would let it slip past unchecked.
@@ -223,11 +231,11 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
   for (const push of command.matchAll(new RegExp(GIT_PUSH.source, "gm"))) {
     const pushStart = push.index! + push[0].indexOf("git");
     // `git -C <path> push` targets that repo, so it wins over any `cd`.
-    targets.push(
-      push[1]
-        ? { cwd: resolve(cwd, expandHome(unquote(push[1]))), confident: true }
-        : cwdAt(command, pushStart, cwd),
-    );
+    const resolved: PushTarget = push[1]
+      ? { cwd: resolve(cwd, expandHome(unquote(push[1]))), confident: true }
+      : cwdAt(command, pushStart, cwd);
+    const overridden = REPO_OVERRIDE.test(command.slice(0, pushStart));
+    targets.push({ cwd: resolved.cwd, confident: resolved.confident && !overridden });
   }
   return targets;
 }

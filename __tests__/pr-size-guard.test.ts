@@ -262,6 +262,18 @@ describe("commandWorkingDirectory", () => {
     // A plain cd stays confident.
     expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
   });
+
+  // `GIT_DIR` outranks `git -C`, and `export` puts it in the environment of
+  // every later command in the shell. Both would otherwise be reported as the
+  // confidently-known `-C` or session repo, which is the case this guard exists
+  // to avoid.
+  it("declines a repository override wherever it appears", () => {
+    expect(pushTargets("GIT_DIR=/big/.git git -C /b push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("export GIT_DIR=/big/.git; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("env GIT_WORK_TREE=/big git -C /b push", "/sess")[0]?.confident).toBe(false);
+    // The `-C` shortcut itself stays confident.
+    expect(pushTargets("git -C /b push", "/sess")[0]).toEqual({ cwd: "/b", confident: true });
+  });
 });
 
 describe("countChangedLines", () => {
