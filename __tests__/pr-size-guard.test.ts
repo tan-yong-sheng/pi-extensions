@@ -174,6 +174,30 @@ describe("commandWorkingDirectory", () => {
   // only when it runs in the current shell — not as a pipeline stage, not as a
   // backgrounded job. A `cd` in a command list before a pipeline *does* reach
   // the pipeline's stages, because each stage inherits the main shell's cwd.
+  // `cd` is a builtin, so any word that runs it in the current shell still
+  // moves the push. All five of these were reported as confidently the session
+  // repo before the wrapper words were recognised.
+  it("recognises a cd behind a word that still runs it in the current shell", () => {
+    for (const command of [
+      "command cd /a && git push",
+      "builtin cd /a && git push",
+      "! cd /a && git push",
+      "FOO=1 cd /a && git push",
+      "time cd /a && git push",
+    ]) {
+      expect(commandWorkingDirectory(command, "/sess")).toBe("/a");
+    }
+    // The text `cd` as an argument is not a `cd`, and `nohup` cannot run a
+    // builtin, so none of these move the push.
+    for (const command of [
+      "ls cd /a; git push",
+      "echo cd /a; git push",
+      "nohup cd /a; git push",
+    ]) {
+      expect(commandWorkingDirectory(command, "/sess")).toBe("/sess");
+    }
+  });
+
   it("follows the shell's cwd rules across pipelines and background jobs", () => {
     // `cd /a | git push` — the cd is a pipeline stage (subshell); push is /sess.
     expect(commandWorkingDirectory("cd /a | git push", "/sess")).toBe("/sess");

@@ -111,6 +111,17 @@ export type PushTarget = {
  * current shell, then the pipeline inherits it — while `cd /a | cat; git push`
  * stays at the session cwd, because that `cd` is a pipeline stage.
  */
+/**
+ * A `cd` in command position, with the words that can precede it without
+ * stopping it from running in the current shell. Verified against bash: all of
+ * `command cd /a`, `builtin cd /a`, `! cd /a`, `FOO=1 cd /a` and `time cd /a`
+ * leave the shell in `/a`. Words that cannot run a builtin, such as `nohup` and
+ * `sudo`, are deliberately absent, and so is every word that only happens to
+ * precede the text `cd` — `ls cd /a` and `echo cd /a` must not count.
+ */
+const CD_AT_LIST_START =
+  /^[ \t]*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|command|builtin|time|!)[ \t]+)*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/;
+
 function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   let base = startCwd;
   let relative = "";
@@ -127,7 +138,7 @@ function cwdAt(command: string, end: number, startCwd: string): PushTarget {
   const applyList = (listEnd: number, backgrounded: boolean): void => {
     const list = command.slice(listStart, listEnd);
     if (!hasPipe && !backgrounded) {
-      const cd = /^[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/.exec(list);
+      const cd = CD_AT_LIST_START.exec(list);
       if (cd) {
         const arg = unquote(cd[1]!);
         if (arg === "-") {
