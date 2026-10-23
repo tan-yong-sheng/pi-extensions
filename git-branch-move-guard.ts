@@ -1,7 +1,7 @@
 /**
- * Branch move guard: refuses `git switch` and `git checkout` commands that
- * move a checkout OFF a protected branch (main, master, release,
- * production).
+ * Branch move guard: refuses `git switch`, `git checkout`, `git symbolic-ref`,
+ * and `git update-ref` commands that move a checkout OFF a protected branch
+ * (main, master, release, production).
  *
  * Scope: movement away from trunk only. While the target repo's HEAD sits
  * on a protected branch, these moves are blocked and the refusal text
@@ -9,10 +9,19 @@
  *   - a branch switch or checkout (`git switch feat`, `git checkout feat`);
  *   - branch creation that switches (`checkout -b`, `switch -c`,
  *     `--orphan`);
- *   - previous-branch forms (`switch -`, `checkout -`) and detach.
+ *   - previous-branch forms (`switch -`, `checkout -`) and detach;
+ *   - low-level HEAD rewrites (`git symbolic-ref HEAD refs/heads/feat`,
+ *     `git update-ref HEAD refs/heads/feat`) that bypass switch/checkout.
  * Forms that never leave trunk pass: `git switch main`, `checkout HEAD`,
  * and every `checkout <ref> -- <path>` file restore. On a non-protected
  * branch nothing is blocked, so normal branch work off trunk stays open.
+ *
+ * Pinned worktrees: when a WorktreeRecord names the branch a worktree was
+ * created for, that branch replaces the protected set as the thing HEAD must
+ * stay on. The tree exists for one task, so any move off it is refused —
+ * including a move onto `main` — while landing back on it still passes. No
+ * record means no pin, and the protected-set rule above applies unchanged,
+ * which keeps the session checkout and other tools' trees working.
  *
  * Verbatim examples, with the session checkout sitting on `main`, `master`, `release`, `production`:
  *
@@ -21,6 +30,8 @@
  *             git switch -                    (previous branch)
  *             git switch --detach
  *             git checkout --detach
+ *             git symbolic-ref HEAD refs/heads/feat  (low-level bypass)
+ *             git update-ref HEAD refs/heads/feat    (low-level bypass)
  *             cd src && git checkout feat      (cd tracked per segment)
  *             git switch "$TARGET"            (indirection we cannot prove away)
  *             git -c alias.co='checkout feat' co   (in-command aliases expand)
@@ -28,6 +39,8 @@
  *
  *   allowed:  git switch main                  (lands on trunk; tracked, not blocked)
  *             git checkout main -- src/        (file restore; HEAD stays)
+ *             git symbolic-ref HEAD            (read-only, no move)
+ *             git update-ref HEAD abc123       (detach, not a branch switch)
  *             git switch                       (usage only; no move)
  *             git switch feat                  (only while HEAD is off trunk)
  *
@@ -55,8 +68,12 @@
  *   - a branch lookup that names no branch (detached HEAD, not a repo,
  *     git failure) fails open, because the policy is "no moving off a
  *     protected branch" and there is no protected branch to move off.
+ *     A pinned worktree is the exception: losing the pin means losing the
+ *     branch the tree exists for, so a detached pinned tree fails closed.
  */
-import { isAbsolute, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
 import {
@@ -101,6 +118,14 @@ export interface BranchMove {
    * branch through ordered moves (`switch main && switch feat`).
    */
   landsOnProtected: string | null;
+  /**
+   * Destination as a branch short name, when the scanner can prove one.
+   * Absent for creations (the branch did not exist yet), opaque targets,
+   * and the previous-branch dash. `landsOnProtected` stays the
+   * protected-name specialization the trunk rule uses; a pinned worktree
+   * compares against any name, so it needs this wider field.
+   */
+  landsOn?: string | null;
   /**
    * True for landings the scanner cannot resolve: the previous-branch dash
    * (`switch -`, `checkout -` — shell state, unknowable statically). The
@@ -191,6 +216,18 @@ function isOpaque(token: string): boolean {
  * tracker only. */
 function shortBranchName(ref: string): string {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+}
+
+/**
+ * The landing fields for a plain branch landing. `landsOnProtected` is the
+ * protected-name specialization the trunk rule reads; `landsOn` carries the
+ * name itself, which a pinned worktree compares against its own branch.
+ */
+function landingOn(short: string, label: string): Omit<BranchMove, "repo"> {
+  if (PROTECTED_BRANCHES.has(short)) {
+    return { target: `'${label}'`, landsOnProtected: short, landsOn: short };
+  }
+  return { target: label, landsOnProtected: null, landsOn: short };
 }
 
 /**
@@ -318,8 +355,7 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const short = shortBranchName(ref);
   // Landing on trunk is still reported (with no off-trunk target) so the
   // decision step tracks the effective branch through ordered moves.
-  if (PROTECTED_BRANCHES.has(short)) return { target: `'${ref}'`, landsOnProtected: short };
-  return { target: ref, landsOnProtected: null };
+  return landingOn(short, ref);
 }
 
 /**
@@ -390,8 +426,65 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const short = shortBranchName(ref);
   // Landing on trunk is still reported so ordered moves track the
   // effective branch (`checkout main && checkout feat`).
-  if (PROTECTED_BRANCHES.has(short)) return { target: `'${ref}'`, landsOnProtected: short };
-  return { target: ref, landsOnProtected: null };
+  return landingOn(short, ref);
+}
+
+/**
+ * Analyze `git symbolic-ref <rest>`; returns a move when it rewrites HEAD
+ * to point at a different branch. `git symbolic-ref HEAD` (read-only, no
+ * new value) returns null. Only HEAD moves are in scope — other refs don't
+ * move the checkout.
+ */
+function symbolicRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
+  if (rest.length === 0) return null;
+  const ref = rest[0];
+  if (ref !== "HEAD") return null;
+  if (rest.length === 1) return null;
+  const newValue = rest[1];
+  if (isOpaque(newValue)) {
+    return { target: "opaque target (indirection)", landsOnProtected: null };
+  }
+  return landingOn(shortBranchName(newValue), newValue);
+}
+
+/**
+ * Analyze `git update-ref <rest>`; returns a move when it rewrites HEAD
+ * to point at a branch ref. Normal `update-ref HEAD <sha>` (detaches) is
+ * not a branch move, but `update-ref HEAD refs/heads/x` is.
+ */
+function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
+  if (rest.length < 2) return null;
+  let headIdx = -1;
+  let i = 0;
+  while (i < rest.length) {
+    const t = rest[i];
+    if (t === "HEAD") {
+      headIdx = i;
+      break;
+    }
+    if (t.startsWith("-")) {
+      if (t === "-d" || t === "--delete" || t === "-m" || t === "--message" ||
+          t === "--create-reflog") {
+        i += 2;
+        continue;
+      }
+      if (t.startsWith("-d") || t.startsWith("-m")) {
+        i++;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    break;
+  }
+  if (headIdx === -1) return null;
+  const newValue = rest[headIdx + 1];
+  if (newValue === undefined) return null;
+  if (!newValue.startsWith("refs/heads/")) return null;
+  if (isOpaque(newValue)) {
+    return { target: "opaque target (indirection)", landsOnProtected: null };
+  }
+  return landingOn(shortBranchName(newValue), newValue);
 }
 
 /** Skip a wrapper invocation; return the index of its command slot. Recurses
@@ -531,12 +624,16 @@ function parseGitCall(
   let subcommand: string | null;
   let rest: string[];
   let extraGlobals: string[] = [];
-  if (sub === "switch" || sub === "checkout" || sub === undefined) {
+  const isBranchMoveSubcommand = (
+    s: string | null | undefined,
+  ): s is "switch" | "checkout" | "symbolic-ref" | "update-ref" =>
+    s === "switch" || s === "checkout" || s === "symbolic-ref" || s === "update-ref";
+  if (isBranchMoveSubcommand(sub) || sub === undefined) {
     subcommand = sub ?? null;
     rest = j < toks.length ? toks.slice(j + 1) : [];
   } else {
     const expanded = expandCommandAlias(sub, toks.slice(j + 1), globals);
-    if (expanded.subcommand === "switch" || expanded.subcommand === "checkout") {
+    if (isBranchMoveSubcommand(expanded.subcommand)) {
       // Plain subcommand body (`co` -> `checkout feat`): already resolved.
       subcommand = expanded.subcommand;
       rest = expanded.rest;
@@ -550,10 +647,25 @@ function parseGitCall(
       extraGlobals = re.globals;
     }
   }
-  if (subcommand !== "switch" && subcommand !== "checkout") return;
-  const move = subcommand === "switch" ? switchMove(rest) : checkoutMove(rest);
-  if (move === null) return;
-  out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
+  if (subcommand === "switch" || subcommand === "checkout") {
+    const move = subcommand === "switch" ? switchMove(rest) : checkoutMove(rest);
+    if (move === null) return;
+    out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
+    return;
+  }
+  // Low-level HEAD rewrites that bypass switch/checkout.
+  if (subcommand === "symbolic-ref") {
+    const move = symbolicRefMove(rest);
+    if (move === null) return;
+    out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
+    return;
+  }
+  if (subcommand === "update-ref") {
+    const move = updateRefMove(rest);
+    if (move === null) return;
+    out.push(attachRepo(move, workDir, gitDirGlobal, envGitDir, segmentCwd, extraGlobals));
+    return;
+  }
 }
 
 /**
@@ -862,6 +974,12 @@ export async function decideBranchGuard(
   moves: BranchMove[],
   branchAt: (repo: { cwd: string; gitDir?: string }) => string | null | Promise<string | null>,
   cwd: string,
+  // Branch this path is pinned to, or null when nothing records one. Defaults
+  // to "no pin", which is exactly the protected-set rule — a caller that omits
+  // it gets today's behavior, never a silently weaker guard.
+  expectedAt: (
+    repo: { cwd: string; gitDir?: string },
+  ) => string | null | Promise<string | null> = () => null,
 ): Promise<{ blocked: true; reason: string } | { blocked: false }> {
   // Effective branch per repo location, seeded from the pre-command lookup
   // and updated by protected landings as the command executes. Keys sharing
@@ -929,7 +1047,34 @@ export async function decideBranchGuard(
     }
     const poisons = move.unknownLanding === true ||
       (move.target.startsWith("opaque") && move.landsOnProtected === null);
+    // The branch this path is pinned to, or null when nothing records one.
+    // A null pin keeps the protected-set rule, so an unrecorded path never
+    // gains protection it does not have today.
+    const pinned = await expectedAt(repo);
+    const targetLabel =
+      move.target === "previous branch (-)" ||
+      move.target === "detached HEAD" ||
+      move.target.startsWith("new branch") ||
+      move.target.startsWith("orphan branch") ||
+      move.target.startsWith("opaque") ||
+      move.target.startsWith("'")
+        ? move.target
+        : `'${move.target}'`;
     if (branch === null) {
+      // A pinned worktree whose HEAD names no branch lost its pin (a detach
+      // or a broken lookup): the branch the tree exists for cannot be
+      // proven, so fail closed. Without a pin there is nothing to protect —
+      // the lookup may simply have failed outside a repo.
+      if (pinned !== null) {
+        return {
+          blocked: true,
+          reason:
+            `This worktree is pinned to "${pinned}" but HEAD is not on it; ` +
+            `switching to ${targetLabel} is not allowed. ` +
+            `Return with \`git switch ${pinned}\`, or open a new worktree ` +
+            `(git worktree add -b <branch> <path>) instead of switching branches here.`,
+        };
+      }
       // No branch to move off (detached, not a repo, lookup failure).
       // A protected landing still arms the tracker for later moves; an
       // unresolvable landing poisons it (see above).
@@ -937,30 +1082,30 @@ export async function decideBranchGuard(
       else if (poisons) effective.set(lookupKey, UNKNOWN);
       continue;
     }
-    if (PROTECTED_BRANCHES.has(branch)) {
+    // No record: HEAD must stay on a protected name, and any landing back on
+    // one is fine. With a record: HEAD must stay on that one branch, so only
+    // a landing back on it is not a move off the pin.
+    const mustStay = pinned === null ? PROTECTED_BRANCHES.has(branch) : branch === pinned;
+    if (mustStay) {
       // Branch creation always leaves the current branch — even a
-      // trunk-named one (`switch -c release` succeeds when the name is new
-      // and moves HEAD off trunk) — so it blocks rather than landing.
-      // Other landings on trunk are not themselves moves off trunk, but a
-      // later move in the same command must see the trunk state.
-      if (move.landsOnProtected !== null && !isCreationTarget(move.target)) {
-        effective.set(lookupKey, move.landsOnProtected);
+      // pinned-named one (`switch -c release` succeeds when the name is new
+      // and moves HEAD off it) — so it blocks rather than landing.
+      // Other landings back on the branch are not themselves moves off it,
+      // but a later move in the same command must see that state.
+      const landsBack = pinned === null ? move.landsOnProtected !== null : move.landsOn === pinned;
+      if (landsBack && !isCreationTarget(move.target)) {
+        effective.set(lookupKey, move.landsOnProtected ?? move.landsOn ?? pinned);
         continue;
       }
-      const quoted =
-        move.target === "previous branch (-)" ||
-        move.target === "detached HEAD" ||
-        move.target.startsWith("new branch") ||
-        move.target.startsWith("orphan branch") ||
-        move.target.startsWith("opaque") ||
-        move.target.startsWith("'")
-          ? move.target
-          : `'${move.target}'`;
       return {
         blocked: true,
         reason:
-          `On protected branch "${branch}"; switching to ${quoted} is not allowed. ` +
-          `Keep this checkout on ${branch} and work in an isolated worktree ` +
+          (pinned === null
+            ? `On protected branch "${branch}"; switching to ${targetLabel} is not allowed. ` +
+              `Keep this checkout on ${branch} and work in an isolated worktree `
+            : `On branch "${branch}", the branch this worktree is pinned to; ` +
+              `switching to ${targetLabel} is not allowed. ` +
+              `Keep this worktree on ${branch} and open a new one `) +
           `(git worktree add -b <branch> <path>) instead of switching branches here.`,
       };
     }
@@ -973,7 +1118,59 @@ export async function decideBranchGuard(
   return { blocked: false };
 }
 
-export default function protectBranchSwitching(pi: ExtensionAPI) {
+/** Minimal shape of a registry row: the worktree path and the branch it was
+ * created for. `WorktreeRecord` in task-orchestrator carries more, but the
+ * guard needs only these two and must not depend on that module. */
+export interface PinnedWorktree {
+  path: string;
+  branch: string;
+}
+
+/**
+ * Worktree records written by the task orchestrator, or an empty list when
+ * the file is missing or unreadable. Read-only and total: a broken registry
+ * means "no pin", so the protected-set rule applies and no tool call fails.
+ */
+export function readWorktreeRecords(
+  dir: string = join(tmpdir(), "pi-bg-tasks"),
+): PinnedWorktree[] {
+  try {
+    const raw = readFileSync(join(dir, "worktrees-registry.json"), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (row): row is PinnedWorktree =>
+        typeof row === "object" &&
+        row !== null &&
+        typeof (row as PinnedWorktree).path === "string" &&
+        (row as PinnedWorktree).path.length > 0 &&
+        typeof (row as PinnedWorktree).branch === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Branch the worktree containing `cwd` is pinned to, or null. The longest
+ * matching path wins, so a nested worktree is never shadowed by an ancestor
+ * whose path happens to prefix it.
+ */
+export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string | null {
+  let best: PinnedWorktree | null = null;
+  for (const row of records) {
+    if (cwd !== row.path && !cwd.startsWith(`${row.path}/`)) continue;
+    if (best === null || row.path.length > best.path.length) best = row;
+  }
+  return best === null ? null : best.branch;
+}
+
+export default function protectBranchSwitching(
+  pi: ExtensionAPI,
+  // Registry reader, injectable so a test can prove the wiring without
+  // writing to the real one. Production always uses the default.
+  readRecords: () => PinnedWorktree[] = readWorktreeRecords,
+) {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;
     const command = event.input.command;
@@ -995,7 +1192,15 @@ export default function protectBranchSwitching(pi: ExtensionAPI) {
         const branch = r.stdout.trim();
         return branch.length > 0 ? branch : null;
       });
-    const decision = await decideBranchGuard(moves, branchAt, ctx.cwd);
+    // One registry read per tool call, shared across the command's moves.
+    // A missing or malformed registry yields no pin, never a throw: this
+    // handler must not fail a tool call over its own bookkeeping.
+    let records: PinnedWorktree[] | null = null;
+    const pinnedBranchAt = (repo: { cwd: string; gitDir?: string }): string | null => {
+      records ??= readRecords();
+      return pinnedBranchIn(records, repo.cwd);
+    };
+    const decision = await decideBranchGuard(moves, branchAt, ctx.cwd, pinnedBranchAt);
     if (decision.blocked) return { block: true, reason: decision.reason };
   });
 }

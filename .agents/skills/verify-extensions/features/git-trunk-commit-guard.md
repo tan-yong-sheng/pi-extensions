@@ -54,6 +54,6 @@ Tier A beside it: `bun test __tests__/git-trunk-commit-guard.test.ts`.
   `rev-list --count HEAD` is the half of the proof the transcript cannot supply.
 - The session cwd and the guarded repo are different things. Use `--cwd` to place
   the session in the scratch repo, and `git -C` in your own verification commands.
-- Not covered here: the `git -C <repo>` and `cd <repo> &&` forms, and the paired
-  `git-branch-move-guard.ts`. They have unit coverage; their session journeys are
-  unwritten.
+- Not covered here: the `git -C <repo>` and `cd <repo> &&` forms.
+- The paired `git-branch-move-guard.ts` has its own journeys — see
+  [`git-branch-move-guard.md`](git-branch-move-guard.md).
