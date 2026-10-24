@@ -42,6 +42,14 @@ export function worktreePath(name: string): string {
 	return `${WORKTREE_DIR}/${encodeBranchName(name)}`;
 }
 
+/**
+ * Windows reserves these names for a file's base name, whatever the
+ * extension, so a directory called `con` or `nul` cannot be created there.
+ * They are valid git branch names, so the encoded path must not be one.
+ */
+const WINDOWS_RESERVED_NAMES =
+	/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/;
+
 /** Percent-encode the characters that make a branch name unsafe as a path. */
 function encodeBranchName(name: string): string {
 	// One pass over the UTF-8 bytes: a second pass would encode the percent
@@ -57,6 +65,12 @@ function encodeBranchName(name: string): string {
 		out += /[a-z0-9_.+\-]/.test(ch)
 			? ch
 			: `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+	}
+	// A reserved device name would make the directory unusable on Windows.
+	// Encoding its first byte keeps the mapping injective: `con` becomes
+	// `%63on`, while a branch literally named `%63on` becomes `%2563on`.
+	if (WINDOWS_RESERVED_NAMES.test(out)) {
+		out = `%${out.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}${out.slice(1)}`;
 	}
 	return out;
 }
@@ -129,12 +143,36 @@ export function checkoutWorktreeCommand(name: string): string {
 }
 
 /**
+ * The placeholder the generic recipe uses for the branch name.
+ *
+ * It is deliberately not a valid ref name. Git forbids a space in a ref,
+ * so a reader who copies the command gets "fatal: '<branch name>' is not
+ * a valid branch name" and nothing else: no branch, no directory, no
+ * worktree. A placeholder that git accepts would be worse than useless —
+ * `<branch>` is a legal ref name, so `git worktree add -b '<branch>'`
+ * succeeds and leaves a junk branch and a worktree behind.
+ */
+export const GENERIC_BRANCH_PLACEHOLDER = "<branch name>";
+
+/**
+ * The placeholder the generic recipe uses for the encoded path segment:
+ * the branch name, encoded the way `worktreePath` encodes it.
+ */
+export const GENERIC_ENCODED_BRANCH_PLACEHOLDER = "<encoded branch name>";
+
+/**
  * The recipe for a target with no name to substitute: both forms, each
  * labelled with the case it applies to.
+ *
+ * The path carries the encoded placeholder rather than the raw one: the
+ * path segment is the branch name encoded (every character outside
+ * `[a-z0-9_.+-]` percent-encoded), so a name with a slash in it still
+ * names one directory. A path built from the raw name would be a nested
+ * directory that `git worktree add` cannot create.
  */
 export function genericWorktreeRecipe(): string {
 	return [
-		"git worktree add -b '<branch>' .worktrees/'<branch>'   # branch does not exist yet",
-		"git worktree add .worktrees/'<branch>' '<branch>'       # branch already exists",
+		`git worktree add -b '${GENERIC_BRANCH_PLACEHOLDER}' .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}'   # branch does not exist yet`,
+		`git worktree add .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}' '${GENERIC_BRANCH_PLACEHOLDER}'       # branch already exists`,
 	].join("\n");
 }

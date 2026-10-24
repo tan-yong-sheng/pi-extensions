@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { splitSegments, splitTokens } from "./shell-tokenize.ts";
+import { extractInnerCommands, splitSegments, splitTokens } from "./shell-tokenize.ts";
 
 describe("splitSegments", () => {
 	test("splits on &&, ;, |, and newlines", () => {
@@ -189,5 +189,42 @@ describe("splitTokens", () => {
 		// The target is the file the substitution names; the branch after
 		// it is the argument git receives.
 		expect(splitTokens("git checkout >$(echo out) main")).toEqual(["git", "checkout", "main"]);
+	});
+});
+
+describe("the shell's own rules for braces and escapes", () => {
+	test("keeps a brace that stands inside a word", () => {
+		// A brace is a reserved word only on its own. Git allows braces in
+		// ref names, so `feature{variant}` is one branch name.
+		expect(splitSegments("git switch feature{variant}")).toEqual([
+			"git switch feature{variant}",
+		]);
+		expect(splitTokens("git switch feature{variant}")).toEqual([
+			"git",
+			"switch",
+			"feature{variant}",
+		]);
+	});
+
+	test("still splits a brace group", () => {
+		expect(splitSegments("{ git switch feat; }")).toEqual(["git switch feat"]);
+	});
+
+	test("reads a single-quoted backslash as a literal", () => {
+		// Inside single quotes a backslash is literal, so the quote after
+		// it closes the span. The substitution is one unit and its inner
+		// command is found.
+		const seg = "git switch $(printf '%s' '\\'; git checkout feat)";
+		expect(splitSegments(seg)).toEqual([seg]);
+		expect(extractInnerCommands(seg)).toEqual(["printf '%s' '\\'; git checkout feat"]);
+	});
+
+	test("keeps a backslash that POSIX does not treat as an escape", () => {
+		// Inside backticks a backslash escapes only `$`, a backtick and
+		// `\`. `\;` stays escaped in the inner shell, so it does not
+		// separate commands there.
+		expect(extractInnerCommands("git switch `echo \\; git checkout feat`")).toEqual([
+			"echo \\; git checkout feat",
+		]);
 	});
 });

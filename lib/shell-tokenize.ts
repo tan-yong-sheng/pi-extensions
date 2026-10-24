@@ -49,7 +49,10 @@ export function captureParen(seg: string, start: number): { text: string; end: n
   for (let j = start; j < seg.length; j++) {
     const ch = seg[j];
     if (quote) {
-      if (ch === "\\" && j + 1 < seg.length) {
+      // A backslash escapes the next character inside double quotes only.
+      // Inside single quotes it is literal, so `'\''` closes the span at
+      // the quote, not after the backslash.
+      if (ch === "\\" && quote === '"' && j + 1 < seg.length) {
         j++;
         continue;
       }
@@ -208,7 +211,7 @@ function skipRedirection(segment: string, start: number): number {
 }
 
 /** Characters that end a segment on their own. */
-const SEGMENT_SEPARATORS = new Set([";", "\n", "{", "}", "`"]);
+const SEGMENT_SEPARATORS = new Set([";", "\n", "`"]);
 
 /** What a character does to the segment being read. */
 type SegmentEnd = "none" | "push" | "push2" | "paren";
@@ -365,6 +368,17 @@ export interface InnerCommandOptions {
 }
 
 /**
+ * True when a backslash inside a backtick substitution escapes the
+ * character after it. POSIX gives it that meaning only before `$`, a
+ * backtick and `\`; before anything else the backslash stays, which
+ * matters because `\;` inside a backtick is an escaped semicolon and does
+ * not separate commands.
+ */
+function escapesInBackticks(next: string): boolean {
+  return next === "$" || next === "`" || next === "\\";
+}
+
+/**
  * The inner text of the substitution that starts at `i`, and the index just
  * past it. A backtick substitution and `$(...)` both run commands; `$((...))`
  * arithmetic and `${...}` expansion do not, and return null.
@@ -374,7 +388,7 @@ function substitutionAt(text: string, i: number): { text: string; end: number } 
     let j = i + 1;
     let buf = "";
     while (j < text.length) {
-      if (text[j] === "\\" && j + 1 < text.length) {
+      if (text[j] === "\\" && j + 1 < text.length && escapesInBackticks(text[j + 1])) {
         buf += text[j + 1];
         j += 2;
         continue;
@@ -579,6 +593,16 @@ export function splitSegments(command: string): string[] {
         cur += command.slice(i, end);
         i = end - 1;
         wordStart = false;
+        continue;
+      }
+    }
+    if (ch === "{" || ch === "}") {
+      // A brace is a reserved word only when it stands alone. Inside a
+      // word it is an ordinary character, and git allows braces in ref
+      // names: `git switch feature{variant}` is one command with one
+      // branch name, not a group.
+      if (wordStart) {
+        push();
         continue;
       }
     }

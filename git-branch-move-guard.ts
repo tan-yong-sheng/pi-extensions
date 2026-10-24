@@ -1304,7 +1304,10 @@ export async function decideBranchGuard(
     repo: { cwd: string; gitDir?: string },
   ) => string | null | Promise<string | null> = () => null,
   // True when the argument of a one-positional `git checkout` names a path
-  // in the index, which makes it a file restore rather than a branch switch.
+  // in the index and names no ref, which makes it a file restore rather
+  // than a branch switch. Git resolves the argument to a ref first, so the
+  // caller has to ask about the ref first: a branch of that name wins over
+  // a tracked path of the same name, and a tag or a commit detaches HEAD.
   // Defaults to false, so a caller that cannot ask git treats the argument
   // as a branch and the move fails closed.
   pathAt: (
@@ -1352,9 +1355,11 @@ export async function decideBranchGuard(
     }
     const repo = move.repo ?? { cwd };
     // `git checkout <path>` restores a file from the index; it does not move
-    // HEAD. Git resolves the argument to a path when the index has one,
-    // even when a branch of the same name exists, so the decision asks git
-    // rather than guessing from the name.
+    // HEAD. Git resolves the argument to a ref first, though: a branch of
+    // that name wins over a tracked path of the same name, and a tag or a
+    // commit detaches HEAD. So the argument counts as a path only when git
+    // says no ref resolves it and the index has it. Anything else is
+    // treated as a branch, and the move is judged as one.
     if (move.pathTarget !== undefined && await pathAt(repo, move.pathTarget)) continue;
     const key = keyOf(repo);
     // Share effective state across paths in one worktree before looking up.
@@ -1567,13 +1572,17 @@ export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string |
 
 /**
  * A path in the form the guard compares: one separator, no trailing one,
- * and without case when it names a Windows drive. A Windows filesystem
- * does not distinguish `C:\Repo` from `c:\repo`, so a registry row written
- * with different casing still names the same worktree.
+ * and without case when it names a Windows drive or a UNC share. A Windows
+ * filesystem does not distinguish `C:\Repo` from `c:\repo`, nor
+ * `\\server\share` from `\\SERVER\share`, so a registry row written with
+ * different casing still names the same worktree.
  */
 function comparablePath(path: string): string {
   const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
-  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+  if (/^[A-Za-z]:\//.test(normalized)) return normalized.toLowerCase();
+  // A UNC path starts with two separators: `//server/share`.
+  if (normalized.startsWith("//")) return normalized.toLowerCase();
+  return normalized;
 }
 
 /**
@@ -1652,17 +1661,38 @@ export default function protectBranchSwitching(
       if (repo.gitDir !== undefined && gitDirPath === null) return UNRESOLVED_TARGET;
       return pinnedBranchIn(records, gitDirPath ?? repo.cwd);
     };
-    // Whether a one-positional `git checkout` names a path in the index.
-    // Git restores the path in that case, even when a branch of the same
-    // name exists, so the guard asks git rather than guessing.
-    const pathAt = (repo: { cwd: string; gitDir?: string }, path: string): Promise<boolean> =>
-      execGit(
-        pi,
-        { cwd: repo.cwd },
-        repo.gitDir === undefined
-          ? ["ls-files", "--", path]
-          : [`--git-dir=${repo.gitDir}`, "ls-files", "--", path],
-      ).then((r) => r.code === 0 && r.stdout.trim().length > 0);
+    // Whether a one-positional `git checkout` names a path in the index
+    // rather than a ref. Git resolves the argument to a ref first: a
+    // branch of that name wins over a tracked path of the same name, and
+    // a tag or a commit detaches HEAD. So ask git about the ref first,
+    // and call the argument a path only when no ref resolves it and the
+    // index has it.
+    const pathAt = async (
+      repo: { cwd: string; gitDir?: string },
+      path: string,
+    ): Promise<boolean> => {
+      const withGitDir = (args: string[]): string[] =>
+        repo.gitDir === undefined ? args : [`--git-dir=${repo.gitDir}`, ...args];
+      const asRef = await execGit(pi, { cwd: repo.cwd }, withGitDir([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        path,
+      ]));
+      // Exit 1 is git's "not a valid object name": no ref resolves the
+      // argument, so it may still name a path. Any other exit code means
+      // git could not answer, and the argument stays a branch: the move
+      // is then refused rather than guessed at.
+      if (asRef.code !== 1) return false;
+      const asPath = await execGit(pi, { cwd: repo.cwd }, withGitDir([
+        "ls-files",
+        "--",
+        path,
+      ]));
+      // The output is the matching path and a newline, so a file whose
+      // name is only whitespace still counts: do not trim it away.
+      return asPath.code === 0 && asPath.stdout.length > 0;
+    };
     const decision = await decideBranchGuard(
       moves,
       branchAt,

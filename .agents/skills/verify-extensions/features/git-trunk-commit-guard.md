@@ -24,9 +24,14 @@
 - Paired with `git-branch-move-guard.ts`: that one refuses movement *off* trunk,
   this one refuses writes *to* it.
 - The refusal names both worktree forms, since the guard has no branch name to
-  substitute: `git worktree add -b '<branch>' .worktrees/'<branch>'` for a branch
-  that does not exist yet, `git worktree add .worktrees/'<branch>' '<branch>'` for
-  one that does.
+  substitute: `git worktree add -b '<branch name>' .worktrees/'<encoded branch
+  name>'` for a branch that does not exist yet, `git worktree add
+  .worktrees/'<encoded branch name>' '<branch name>'` for one that does. The
+  path segment is the branch name encoded — every character outside
+  `[a-z0-9_.+-]` percent-encoded — so a name with a slash in it still names
+  one directory. The placeholders are shaped so that copying the command
+  fails instead of doing something: a space is not allowed in a ref name, so
+  git rejects `<branch name>` before it creates a branch or a directory.
 - The refusal names the branch the checkout is actually on. The protected set is
   `main`, `master`, `release` and `production`, so telling a model sitting on
   `master` to "keep this checkout on main" would name a branch it is not on.
@@ -63,7 +68,7 @@ git -C "$SCRATCH" rev-list --count HEAD   # must still be 1
 Tier A beside it: `bun test __tests__/git-trunk-commit-guard.test.ts`.
 
 A second journey proves the refusal now carries the recipe rather than a
-placeholder: `--expect "git worktree add -b '<branch>' .worktrees/'<branch>'"`
+placeholder: `--expect "git worktree add -b '<branch name>' .worktrees/'<encoded branch name>'"`
 against a commit on `main`.
 
 A third journey proves the branch naming: on a repo whose branch is `master`,

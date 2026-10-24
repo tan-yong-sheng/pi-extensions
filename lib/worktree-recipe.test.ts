@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	checkoutWorktreeCommand,
 	createWorktreeCommand,
+	GENERIC_BRANCH_PLACEHOLDER,
+	GENERIC_ENCODED_BRANCH_PLACEHOLDER,
 	genericWorktreeRecipe,
 	worktreePath,
 } from "./worktree-recipe.ts";
@@ -113,9 +115,37 @@ describe("worktree recipe", () => {
 
 	test("the generic recipe names both forms and the case each covers", () => {
 		const recipe = genericWorktreeRecipe();
-		expect(recipe).toContain("git worktree add -b '<branch>' .worktrees/'<branch>'");
-		expect(recipe).toContain("git worktree add .worktrees/'<branch>' '<branch>'");
+		expect(recipe).toContain(
+			`git worktree add -b '${GENERIC_BRANCH_PLACEHOLDER}' .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}'`,
+		);
+		expect(recipe).toContain(
+			`git worktree add .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}' '${GENERIC_BRANCH_PLACEHOLDER}'`,
+		);
 		expect(recipe).toContain("branch does not exist yet");
 		expect(recipe).toContain("branch already exists");
+	});
+
+	test("the generic placeholder is not a branch name git would accept", () => {
+		// A space is not allowed in a ref name, so copying the generic
+		// command fails with "not a valid branch name" before it creates
+		// anything. `<branch>` is a legal ref name: copying that would
+		// leave a junk branch and a worktree behind.
+		expect(GENERIC_BRANCH_PLACEHOLDER).toContain(" ");
+		expect(GENERIC_BRANCH_PLACEHOLDER).not.toBe("<branch>");
+		expect(GENERIC_ENCODED_BRANCH_PLACEHOLDER).toContain(" ");
+	});
+
+	test("keeps a name off the reserved Windows device names", () => {
+		// Windows reserves `con`, `nul` and friends for a file's base name,
+		// whatever the extension, so a directory with that name cannot be
+		// created there. They are valid branch names.
+		expect(worktreePath("con")).toBe(".worktrees/%63on");
+		expect(worktreePath("nul")).toBe(".worktrees/%6Eul");
+		expect(worktreePath("com1.txt")).toBe(".worktrees/%63om1.txt");
+		// The encoding stays injective: the escaped name is not itself a
+		// branch name that maps to the same directory.
+		expect(worktreePath("%63on")).toBe(".worktrees/%2563on");
+		// A name that only holds a reserved word as part of it is fine.
+		expect(worktreePath("console")).toBe(".worktrees/console");
 	});
 });

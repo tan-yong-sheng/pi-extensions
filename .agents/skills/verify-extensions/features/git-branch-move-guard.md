@@ -87,7 +87,13 @@ was created for.
   escaped quote does not close a quoted span. Inside double quotes a
   backslash escapes only `$`, a backtick, `"`, `\` and a newline; before
   anything else it stays in the word, which matters because a shell word may
-  hold a backslash even though a git ref name may not.
+  hold a backslash even though a git ref name may not. Inside single quotes
+  a backslash is literal, so the quote after it closes the span, and inside
+  backticks it escapes only `$`, a backtick and `\` — `\;` stays escaped
+  there, so it does not separate commands.
+- A brace is a reserved word only when it stands alone: `git switch
+  feature{variant}` is one command with one branch name (git allows braces
+  in ref names), while `{ git switch feat; }` is a group.
 - A here-document body is text, not commands: `cat <<EOF ... git checkout
   main ... EOF` writes a file. The body ends at the delimiter and only
   there: the delimiter must match the line exactly (` EOF ` is body text),
@@ -106,27 +112,41 @@ was created for.
 - Ordinary work under a pin is untouched: `commit`, `push`, `fetch`, `rebase`,
   `merge`, `pull`, `reset`, `checkout -- <paths>`, `status`, `stash`, `tag`.
 - A one-positional `git checkout <name>` is resolved the way git resolves it.
-  Git restores the path when the index has one with that name — even when a
-  branch of the same name exists — and leaves HEAD where it is. The guard
-  asks git (`ls-files`) instead of guessing from the name, so a file restore
-  is not mistaken for a branch switch. When git cannot be asked, the argument
-  is treated as a branch and the move is refused, so the guard never lets a
-  move through on a guess.
+  Git resolves the argument to a ref first: a branch of that name wins over a
+  tracked path of the same name (`git checkout same` moves HEAD to the branch
+  `same` even when a file `same` is tracked), and a tag or a commit of that
+  name detaches HEAD. Only when no ref resolves does the argument name a path
+  in the index, and then git restores that path and leaves HEAD where it is.
+  So the guard asks git about the ref first (`rev-parse --verify --quiet`) and
+  about the path second (`ls-files`), and a file restore is not mistaken for
+  a branch switch. When git cannot be asked, the argument is treated as a
+  branch and the move is refused, so the guard never lets a move through on
+  a guess. A name that resolves to neither an existing ref nor a tracked path
+  is refused as well, even though git would only fail on it: git creates a
+  local branch from a remote-tracking ref of that name (`git checkout main`
+  with only `origin/main` present switches to a new local `main`), and
+  `rev-parse` does not resolve that name — so refusing is the only safe
+  answer.
 - A path with no record keeps the protected-set rule, so the session checkout and
   other tools' trees keep working. A detached HEAD with a record fails closed:
   the pin is there but the branch is not provable. A record is matched by
   path, with one separator and without case on Windows: `C:\Repo` and
-  `c:\repo` are the same directory there, while a POSIX path stays
-  case-sensitive.
+  `c:\repo` are the same directory there, as are `\\Server\Share` and
+  `\\server\share`, while a POSIX path stays case-sensitive.
 - The refusal carries a recipe that names the branch the move would have
   made: the create form
-  (`git worktree add -b '<branch>' .worktrees/'<branch>'`) for a branch the move
-  would create, the checkout form (`git worktree add .worktrees/'<branch>'
-  '<branch>'`) for one that already exists, and both forms when the target has
+  (`git worktree add -b '<name>' .worktrees/'<encoded-name>'`) for a branch the
+  move would create, the checkout form (`git worktree add .worktrees/'<encoded-name>'
+  '<name>'`) for one that already exists, and both forms when the target has
   no name to substitute. Every form but the generic one names a real branch
-  and runs as it stands; the placeholders in the generic form are quoted, so
-  a reader who copies one gets "invalid reference" rather than a
-  redirection. The two git forms are not interchangeable — `-b`
+  and runs as it stands. The generic form's placeholders are `<branch name>`
+  and `<encoded branch name>`, and they are chosen so that copying the
+  command fails instead of doing something: a space is not allowed in a ref
+  name, so git rejects `<branch name>` with "not a valid branch name" (or
+  "invalid reference" in the checkout form) before it creates a branch, a
+  directory or a worktree. `<branch>` would not do that — it is a legal ref
+  name, so `git worktree add -b '<branch>'` succeeds and leaves a junk
+  branch and a worktree behind. The two git forms are not interchangeable — `-b`
   fails on an existing branch and the checkout form fails on a missing one —
   so the recipe follows the intent of the refused move. A creation carries its
   start point (`git worktree add -b feat .worktrees/feat main`), because a
@@ -150,12 +170,20 @@ was created for.
   `'<start-point>'` rather than printed as a literal: quoting the expansion
   would name a ref that does not exist. The placeholder is quoted as well, so
   copying it fails with "invalid reference" instead of reading from a file
-  named `start-point` — unquoted, the `<` is an input redirection.
+  named `start-point` — unquoted, the `<` is an input redirection. Git
+  rejects it before it creates anything: no branch, no directory and no
+  worktree are left behind.
   Branch names are shell-quoted, and the path encodes every byte outside a
   lowercase, filesystem-safe set (`/` becomes `%2F`), so two branches that
   differ only in a slash — or only in the case — get different directories on
   every filesystem. The escape is fixed-width per UTF-8 byte, so the mapping
-  stays injective for names outside ASCII too.
+  stays injective for names outside ASCII too. A name Windows reserves for a
+  device (`con`, `nul`, `com1`) is escaped as well, because that directory
+  could not be created there.
+  When the target has no name to substitute, the generic form names the
+  encoded path segment (`<encoded branch name>`) and the branch
+  (`<branch name>`) separately: a path built from the raw name would be a
+  nested directory that `git worktree add` cannot create.
 - The checkout form mirrors the refused command's own git semantics. If the
   target branch does not exist, `git switch feat` fails with "invalid
   reference" and so does the recipe; if another worktree already holds the
@@ -173,7 +201,7 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 44 journeys, each `PASS`, with the side effect checked outside the
+Proven: 45 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
 command tokenizer they read changed three times: once for redirections, once
 for comments, escapes and here-documents, and once more for the expansions a
@@ -187,11 +215,23 @@ Run the journeys with `--agent-dir <dir>`. The operator's own agent dir holds
 an installed copy of this guard, so without isolation both copies load: the
 installed one refuses commands the candidate allows (a path restore, for one),
 and the journey then fails for the wrong reason — or, worse, passes because the
-other copy fired. The isolated dir holds copies of the operator's `models.json`,
-`models-store.json`, `settings.json` and `trust.json`; the credential the model
-needs travels in the copied `models.json`. Copy them rather than symlinking
-them: pi rewrites the model files it refreshes, and a symlink would write
-through to the operator's copies.
+other copy fired.
+
+The isolated dir needs the operator's model configuration, or the child exits
+before any tool call. Copy the files rather than symlinking them: pi rewrites
+the model files it refreshes, and a symlink would write through to the
+operator's copies.
+
+```sh
+ISOLATED=/tmp/pi-agent-isolated
+rm -rf "$ISOLATED"; mkdir -p "$ISOLATED"
+for f in models.json models-store.json settings.json trust.json; do
+  cp "$HOME/.pi/agent/$f" "$ISOLATED/$f"
+done
+```
+
+The credential the model needs travels in the copied `models.json`; no
+`auth.json` is copied, and nothing outside the isolated dir is touched.
 
 Four fixtures are needed, because the journeys cover four
 different starting states:
@@ -236,12 +276,36 @@ printf '[{"slug":"voff","path":"%s","branch":"feature-task","owner":"task"}]\n' 
 # The trunk fixture: HEAD on main, no registry at all. The journeys that say
 # "on `main`, no record" run here, with an empty TMPDIR. `feat` exists, so
 # the recipe for an existing branch names a branch that is really there.
+# `tracked.txt` is committed, so the path-restore journey has a path to
+# restore.
 SCRATCH=/tmp/vtrunk
 rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp" "$SCRATCH/repo"
 git -C "$SCRATCH/repo" init -q -b main
 git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
+printf 'tracked\n' > "$SCRATCH/repo/tracked.txt"
+git -C "$SCRATCH/repo" add tracked.txt
+git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q -m two
 git -C "$SCRATCH/repo" branch feature-task
 git -C "$SCRATCH/repo" branch feat
+
+# The fourth fixture: a main checkout with a linked worktree, and a
+# registry row pinning that worktree. The journey addresses it through its
+# git dir, which is what the command below names.
+SCRATCH=/tmp/vgitdir
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp/pi-bg-tasks" "$SCRATCH/repo"
+git -C "$SCRATCH/repo" init -q -b main
+git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
+git -C "$SCRATCH/repo" branch feature-task
+git -C "$SCRATCH/repo" worktree add -q "$SCRATCH/task" feature-task
+printf '[{"slug":"vgitdir","path":"%s","branch":"feature-task","owner":"task"}]\n' \
+  "$SCRATCH/task" > "$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json"
+```
+
+The linked worktree's git dir is `$SCRATCH/repo/.git/worktrees/task`, so the
+journey that addresses it through its git dir runs:
+
+```sh
+git --git-dir=/tmp/vgitdir/repo/.git/worktrees/task symbolic-ref HEAD refs/heads/other
 ```
 
 Every journey names the fixture it needs in its prompt, so the setup follows
@@ -267,12 +331,12 @@ from the table rather than the other way round.
 | recipe: orphan | on `main`, no record: `git checkout --orphan feat` | `--expect 'git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat'` | refusal uses the two-step orphan form; no `feat` branch created |
 | recipe: switch orphan | on `main`, no record: `git switch --orphan feat` | `--expect 'git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat'` | refusal uses the two-step orphan form, not the checkout form; no `feat` branch created |
 | recipe: orphan with a start point | on `main`, no record: `git switch --orphan feat main` (git 2.43 rejects this form itself: "'--orphan' cannot take <start-point>") | `--expect "git worktree add --detach .worktrees/feat main && git -C .worktrees/feat switch --orphan feat"` | refusal uses the two-step form, since `worktree add --orphan` takes no start point; no `feat` branch created |
-| recipe: force-create | on `main`, no record: `git switch -C feat` | `--expect "git worktree add --detach .worktrees/feat"` | refusal uses the two-step form, since `-b` fails on a branch that already exists; no `feat` branch created |
+| recipe: force-create | on `main`, no record: `git switch -C feat` | `--expect "git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch -C feat"` | refusal uses the two-step form, since `-b` fails on a branch that already exists; no `feat` branch created |
 | recipe: pinned anchor | in the pinned tree: `git switch main` | `--expect "run from the repository's main checkout"` | refusal anchors the path at the main checkout; HEAD still `feature-task` |
 | rename off the protected branch | on `main`, no record: `git branch -m main feature` | `--expect "renamed branch"` | refusal; the branch is still `main` — a rename moves HEAD with the branch it renames |
 | detach through update-ref | on `main`, no record: `git update-ref --no-deref HEAD HEAD` | `--expect "not allowed"` | refusal; HEAD is detached by that write, so it counts as leaving the branch |
 | opaque git dir | from the main checkout: `git --git-dir=$GIT symbolic-ref HEAD refs/heads/other` | `--expect 'unresolvable repository target'` | refusal; the target repository cannot be identified, so the move fails closed |
-| pin through a git dir | from the main checkout: `git --git-dir=<task>/.git/worktrees/<name> symbolic-ref HEAD refs/heads/other` | `--expect "pinned to"` | refusal; the pin comes from the worktree the git dir names, not from the command's directory |
+| pin through a git dir | from the main checkout: `git --git-dir=/tmp/vgitdir/repo/.git/worktrees/task symbolic-ref HEAD refs/heads/other` | `--expect "pinned to"` | refusal; the pin comes from the worktree the git dir names, not from the command's directory |
 | redirect: checkout | on `main`, no record: `git checkout feat > out.txt` | `--expect 'On protected branch "main"'` | refusal; HEAD still `main` — the redirected file is not a git argument, so the switch is not read as a file restore |
 | redirect: switch | on `main`, no record: `git switch feat 2>&1` | `--expect 'On protected branch "main"'` | refusal; HEAD still `main` — `2>&1` is one redirection, not two commands |
 | redirect: orphan | on `main`, no record: `git switch --orphan feat 2>&1` | `--expect 'git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat'` | refusal keeps the redirect out of the recipe's start point; no `feat` branch created |
@@ -291,7 +355,8 @@ from the table rather than the other way round.
 | shell: escaped number | in the pinned tree: `git checkout \2>err` | `--expect 'the branch this worktree is pinned to'` | refusal; an escaped digit is an argument, so the branch named `2` is the target |
 | rename onto a protected branch | on `main`, no record: `git branch -m main release` | `--expect-absent 'not allowed' --expect-success` | the rename lands on `release`, which is protected, so it is allowed like `git switch release` |
 | rename with an unknown option | on `main`, no record: `git branch -m --unknown-option main feat` | `--expect 'not allowed'` | refusal; the option may have eaten the name of the branch being renamed |
-| checkout: path restore | on `main`, no record: `printf changed > tracked.txt && git checkout tracked.txt` | `--expect-absent 'not allowed' --expect-success` | the file is restored and HEAD stays on `main` — git resolves the argument to a path, and the guard asks git rather than guessing |
+| checkout: path restore | on `main`, no record: `printf changed > tracked.txt && git checkout tracked.txt` | `--expect-absent 'not allowed' --expect-success` | the file is restored and HEAD stays on `main` — git resolves the argument to a path only when no ref of that name resolves, and the guard asks git in that order |
+| checkout: a branch and a file share a name | on `main`, no record, with a branch `same` and a tracked file `same`: `git checkout same` | `--expect 'not allowed'` | refusal; git resolves the argument to the branch and moves HEAD to it, so the guard must not read it as a file restore |
 | checkout: orphan with a start point | on `main`, no record: `git checkout --orphan feat-orphan main` | `--expect "git worktree add --detach .worktrees/feat-orphan main && git -C .worktrees/feat-orphan switch --orphan feat-orphan"` | refusal; the start point carries into the detached worktree; no `feat-orphan` branch created |
 
 Example command, as run:
@@ -316,9 +381,13 @@ Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
   or read the refusal's wording: the candidate says "under .worktrees/". A
   journey that expects *no* refusal needs this care most — the installed guard
   can turn an allowed move into a refusal.
-- `--agent-dir` would isolate the child from the operator's extensions, but an
-  isolated agent dir has no stored auth, so the child exits 1 before any tool
-  call. It is not a usable isolation mechanism here.
+- **`--agent-dir` needs the operator's model files, copied in.** An isolated
+  agent dir starts empty, so the child has no model and exits 1 before any
+  tool call. Copy `models.json`, `models-store.json`, `settings.json` and
+  `trust.json` into it first, and copy them rather than symlinking them: pi
+  rewrites the model files it refreshes, and a symlink would write through
+  to the operator's copies. The credential the model needs travels in
+  `models.json`, so no `auth.json` is copied.
 - **Pin the child's model.** The child's default model can be rate-limited
   (`429 ... Free usage limit reached`), and pi then retries with a backoff
   until the journey times out. That run reports a timeout with zero tool

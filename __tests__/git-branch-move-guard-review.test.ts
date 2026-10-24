@@ -225,7 +225,10 @@ describe("the registered handler — the pin follows the git dir", () => {
 
 describe("the registered handler — a path restore asks git", () => {
   const handlerFor = (
-    lsFiles: { code: number; stdout: string },
+    answers: {
+      revParse?: { code: number; stdout: string };
+      lsFiles: { code: number; stdout: string };
+    },
   ): {
     handler?: (event: unknown, ctx: { cwd: string }) => Promise<{ block?: boolean; reason?: string } | undefined>;
     calls: string[][];
@@ -240,8 +243,12 @@ describe("the registered handler — a path restore asks git", () => {
       },
       exec(_command: string, args: string[]) {
         calls.push(args);
+        if (args[0] === "rev-parse") {
+          const answer = answers.revParse ?? { code: 1, stdout: "" };
+          return Promise.resolve({ ...answer, stderr: "" });
+        }
         if (args[0] === "ls-files") {
-          return Promise.resolve({ ...lsFiles, stderr: "" });
+          return Promise.resolve({ ...answers.lsFiles, stderr: "" });
         }
         return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
       },
@@ -250,25 +257,58 @@ describe("the registered handler — a path restore asks git", () => {
     return { handler, calls };
   };
 
-  it("allows the restore when the index has the path", async () => {
+  it("allows the restore when no ref resolves and the index has the path", async () => {
     // The wiring, not just the decision step: the handler must ask git
-    // whether the argument is a path, and let the restore through when it
-    // is. A path restore does not move HEAD.
-    const { handler, calls } = handlerFor({ code: 0, stdout: "README.md\n" });
+    // whether the argument names a ref, and let the restore through when
+    // it does not and the index has the path. A path restore does not move
+    // HEAD.
+    const { handler, calls } = handlerFor({ lsFiles: { code: 0, stdout: "README.md\n" } });
     const decision = await handler?.(
       { toolName: "bash", input: { command: "git checkout README.md" } },
       { cwd: "/repo" },
     );
     expect(decision?.block).toBeUndefined();
+    expect(calls.some((args) => args[0] === "rev-parse")).toBe(true);
     expect(calls.some((args) => args[0] === "ls-files" && args[2] === "README.md")).toBe(true);
   });
 
-  it("refuses it when git cannot answer", async () => {
+  it("refuses it when git cannot be asked", async () => {
     // A lookup that fails leaves the argument unclassified, so it is
     // treated as a branch and the move is refused.
-    const { handler } = handlerFor({ code: 1, stdout: "" });
+    const { handler } = handlerFor({
+      revParse: { code: 128, stdout: "" },
+      lsFiles: { code: 1, stdout: "" },
+    });
     const decision = await handler?.(
       { toolName: "bash", input: { command: "git checkout README.md" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("not allowed");
+  });
+
+  it("counts a file whose name is only whitespace", async () => {
+    // `git ls-files` prints the name and a newline, so trimming the
+    // output would throw away a name that is only whitespace.
+    const { handler } = handlerFor({ lsFiles: { code: 0, stdout: " \n" } });
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git checkout ' '" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBeUndefined();
+  });
+
+  it("treats the argument as a branch when a ref of that name resolves", async () => {
+    // Git resolves the argument of a one-positional checkout to a ref
+    // first: a branch of that name wins over a tracked path of the same
+    // name, and the checkout moves HEAD to it. Asking only about the
+    // index would let that switch through as a file restore.
+    const { handler } = handlerFor({
+      revParse: { code: 0, stdout: "9f1a2b3\n" },
+      lsFiles: { code: 0, stdout: "same\n" },
+    });
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git checkout same" } },
       { cwd: "/repo" },
     );
     expect(decision?.block).toBe(true);
@@ -310,8 +350,10 @@ describe("a forced rename", () => {
 describe("a one-positional checkout", () => {
   it("is a path restore when git says the argument is a path", async () => {
     // `git checkout README.md` restores the file from the index and leaves
-    // HEAD where it is. Git resolves the argument to a path when the index
-    // has one, even when a branch of the same name exists.
+    // HEAD where it is — but only when no ref of that name resolves. Git
+    // resolves the argument to a ref first, so a branch of the same name
+    // wins over a tracked path of the same name; the handler asks git
+    // about the ref before the path.
     const moves = findBranchMoves("git checkout README.md", "/sess");
     expect(moves).toHaveLength(1);
     expect(moves[0].pathTarget).toBe("README.md");

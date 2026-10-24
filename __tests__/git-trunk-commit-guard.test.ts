@@ -259,9 +259,10 @@ describe("protectedCheckoutThenCommit", () => {
       branch: "@~1",
       unresolvable: true,
     });
-    // `{`/`}` are segment separators, so `@{-1}` arrives as a bare `@`.
+    // A brace inside a word is an ordinary character, so the whole rev
+    // suffix reaches the scanner.
     expect(protectedCheckoutThenCommit("git checkout @{-1} && git commit -m hi")).toEqual({
-      branch: "@",
+      branch: "@{-1}",
       unresolvable: true,
     });
   });

@@ -160,11 +160,12 @@ describe("findBranchMoves — git checkout", () => {
   it("fails closed on rev-suffix spellings real git rejects", () => {
     // Verified against real git: `switch 'refs/heads/main^{}'` and
     // `switch 'main@{0}'` fail with "a branch is expected, got commit" —
-    // they never land on trunk. `{`/`}` split segments, so `main@{0}`
-    // arrives as `main@`: a plain blocking move, which is fail-closed.
-    // `~`/`^`/`@{` are illegal in branch names, so no real landing is missed.
+    // they never land on trunk. A brace inside a word is an ordinary
+    // character, so the whole rev suffix reaches the scanner: a plain
+    // blocking move, which is fail-closed. `~`/`^`/`@{` are illegal in
+    // branch names, so no real landing is missed.
     expect(findBranchMoves("git switch main@{0}", "/sess")[0].landsOnProtected).toBe(null);
-    expect(findBranchMoves("git switch main@{0}", "/sess")[0].target).toBe("main@");
+    expect(findBranchMoves("git switch main@{0}", "/sess")[0].target).toBe("main@{0}");
   });
   it("allows the path-restore forms (HEAD never moves)", () => {
     expect(targetOf("git checkout -- .")).toBe(null);
@@ -884,6 +885,14 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
     const records = [{ path: "/repo/.worktrees/A", branch: "feat-a" }];
     expect(pinnedBranchIn(records, "/repo/.worktrees/A")).toBe("feat-a");
     expect(pinnedBranchIn(records, "/repo/.worktrees/a")).toBe(null);
+  });
+  it("matches a UNC path whatever case it is written in", () => {
+    // A Windows UNC share is case-insensitive too, so a record written
+    // with different casing still names the tree.
+    const records = [{ path: "\\\\Server\\Share\\repo\\.worktrees\\a", branch: "feat-a" }];
+    expect(pinnedBranchIn(records, "\\\\server\\share\\repo\\.worktrees\\a")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "\\\\server\\share\\repo\\.worktrees\\a\\src")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "\\\\server\\share\\repo\\.worktrees\\ab")).toBe(null);
   });
 });
 

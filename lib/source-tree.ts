@@ -38,11 +38,17 @@ export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
   ".git",
   ".lavish",
   ".worktrees",
-  // Scratch space: gitignored, never committed, and free to hold anything
-  // a tool writes while it works. The hygiene rules are about the source
-  // that ships, so a scratch copy of a third-party file must not fail them.
-  ".tmp",
 ]);
+
+/**
+ * The repository's scratch directory, excluded by path and not by name:
+ * `.tmp/` at the root is gitignored scratch space, but a committed
+ * `plugins/.tmp/` is real source and must still be scanned.
+ */
+const SCRATCH_DIR = ".tmp";
+
+const isScratchPath = (rel: string): boolean =>
+  rel === SCRATCH_DIR || rel.startsWith(`${SCRATCH_DIR}/`);
 
 /**
  * `PROBE_DIR` and everything beneath it, as a path relative to the scan root.
@@ -81,7 +87,7 @@ export function walkSourceFiles(dir: string, options: { ext?: string } = {}): st
       if (NON_SOURCE_DIRS.has(entry)) continue;
       const full = join(current, entry);
       const relFull = rel === "" ? entry : `${rel}/${entry}`;
-      if (isProbePath(relFull)) continue;
+      if (isProbePath(relFull) || isScratchPath(relFull)) continue;
       const stat = lstatSync(full);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) visit(full, relFull);
