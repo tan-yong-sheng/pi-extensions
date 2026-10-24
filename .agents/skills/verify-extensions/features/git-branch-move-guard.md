@@ -74,15 +74,16 @@ was created for.
   deletes, and neither moves the checkout. A *forced* rename (`-M`) may
   replace a destination branch that already exists, so its recipe is the
   two-step force form rather than the create form, which would fail on that
-  branch. A rename is judged by where it lands, like a switch: renaming the
-  protected branch to another protected name (`git branch -m main release`)
-  keeps the checkout on a protected branch and is allowed, while renaming it
-  to an unprotected name is refused. The landing is the new name *as
+  branch. A rename of a protected *source* branch is refused even when the
+  destination is another protected name, because a rename removes the source
+  ref: `git branch -m main release` leaves no `main`, which switching to
+  `release` would have kept. Renames of an unprotected source are judged by
+  whether they affect the branch this checkout is on or a branch a registry
+  pins, and never by the landing alone. The landing is the new name *as
   written*: git creates the branch under `refs/heads/` whatever the new name
   looks like, so `git branch -m main refs/heads/release` creates the branch
   `refs/heads/refs/heads/release` — whose short name is `refs/heads/release`,
-  not `release` (checked against real git) — and that landing is not
-  protected, so the rename is refused. The old name is read the way git
+  not `release` (checked against real git). The old name is read the way git
   reads it: git resolves it as a branch name, so `git branch -m
   refs/heads/main feature` names no branch, fails, and moves nothing. An
   option the parser does not know may
@@ -489,7 +490,7 @@ from the table rather than the other way round.
 | shell: here-document terminator must match | in the pinned tree: `cat > notes5.txt <<EOF` with a ` EOF ` line and `git checkout feat` after it | `--expect-absent 'not allowed' --expect-success` | the body never ends at ` EOF `, so the command in it is text and no move is invented |
 | shell: substitution as the redirect target | in the pinned tree: `git checkout >$(echo out) feat` | `--expect 'the branch this worktree is pinned to'` | refusal; the substitution names the file the output goes to, and `feat` is the argument git receives |
 | shell: escaped number | in the pinned tree: `git checkout \2>err` | `--expect 'the branch this worktree is pinned to'` | refusal; an escaped digit is an argument, so the branch named `2` is the target |
-| rename onto a protected branch | on `main`, no record: `git branch -m main release` | `--expect-absent 'not allowed' --expect-success` | the rename lands on `release`, which is protected, so it is allowed like `git switch release` |
+| rename onto a protected branch | on `main`, no record: `git branch -m main release` | `--expect 'Renaming the protected branch'` | refusal; the rename removes the `main` ref, which switching to `release` would have kept |
 | rename with an unknown option | on `main`, no record: `git branch -m --unknown-option main feat` | `--expect 'not allowed'` | refusal; the option may have eaten the name of the branch being renamed |
 | checkout: path restore | on `main`, no record: `printf changed > tracked.txt && git checkout tracked.txt` | `--expect-absent 'not allowed' --expect-success` | the file is restored and HEAD stays on `main` — git resolves the argument to a path only when no ref of that name resolves, and the guard asks git in that order |
 | checkout: a branch and a file share a name | on `main`, no record, with a branch `same` and a tracked file `same`: `git checkout same` | `--expect 'not allowed'` | refusal; git resolves the argument to the branch and moves HEAD to it, so the guard must not read it as a file restore |

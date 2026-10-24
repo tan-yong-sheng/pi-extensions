@@ -1732,6 +1732,19 @@ export async function decideBranchGuard(
     return best;
   };
   for (const move of moves) {
+    // The display label for this move, quoted when it is not already a
+    // readable phrase. Hoisted so a refusal raised before the main decision
+    // path can still name the target.
+    const targetLabel =
+      move.target === "previous branch (-)" ||
+      move.target === "detached HEAD" ||
+      move.target.startsWith("new branch") ||
+      move.target.startsWith("orphan branch") ||
+      move.target.startsWith("renamed branch") ||
+      move.target.startsWith("opaque") ||
+      move.target.startsWith("'")
+        ? move.target
+        : `'${move.target}'`;
     if (move.unresolvedCwd !== undefined) {
       return {
         blocked: true,
@@ -1786,12 +1799,33 @@ export async function decideBranchGuard(
     // protected `main` ref with `feature`'s history, so it is not the
     // harmless tip rewrite the shortcut covers. The rename path below
     // judges that destination.
+    //
+    // A tree that has already left its pin is an invalid pinned state, and
+    // it fails closed rather than being waved through: a pin on
+    // `feature-task` with HEAD on `main` is not "no move" just because the
+    // force-create lands on the branch HEAD happens to name. The pin is read
+    // here so the shortcut cannot skip that state.
     if (
       move.createsForced === true &&
       move.creates === branch &&
       move.renames === undefined &&
       move.renamesCurrent !== true
-    ) continue;
+    ) {
+      const shortcutPin = await expectedAt(repo);
+      if (shortcutPin !== null && shortcutPin !== branch) {
+        return {
+          blocked: true,
+          reason:
+            `This worktree is pinned to "${shortcutPin}" but HEAD is on "${branch}"; ` +
+            `switching to ${targetLabel} is not allowed. ` +
+            `Return with \`git switch ${shellQuote(shortcutPin)}\`, or open a new worktree ` +
+            `under .worktrees/ instead of switching branches here ` +
+            `(run from the repository's main checkout): ` +
+            worktreeRecipe(move, branch ?? undefined),
+        };
+      }
+      continue;
+    }
     const poisons = move.unknownLanding === true ||
       (move.target.startsWith("opaque") && move.landsOnProtected === null);
     // The branch this path is pinned to, or null when nothing records one.
@@ -1977,16 +2011,6 @@ export async function decideBranchGuard(
           worktreeRecipe(move),
       };
     }
-    const targetLabel =
-      move.target === "previous branch (-)" ||
-      move.target === "detached HEAD" ||
-      move.target.startsWith("new branch") ||
-      move.target.startsWith("orphan branch") ||
-      move.target.startsWith("renamed branch") ||
-      move.target.startsWith("opaque") ||
-      move.target.startsWith("'")
-        ? move.target
-        : `'${move.target}'`;
     if (branch === null) {
       // A pinned worktree whose HEAD names no branch lost its pin (a detach
       // or a broken lookup): the branch the tree exists for cannot be

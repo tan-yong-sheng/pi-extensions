@@ -32,9 +32,11 @@
   `[a-z0-9_.+-]` percent-encoded, with Windows reserved device names escaped
   and overlong encodings replaced by a SHA-256 name — so a name with a slash
   in it still names one directory. The placeholders are shaped so that copying
-  the command fails instead of doing something: a space is not allowed in a
-  ref name, so git rejects `<branch name>` before it creates a branch or a
-  directory.
+  the command fails before it creates anything git would keep: a space is not
+  allowed in a ref name, so git rejects `<branch name>` before it creates a
+  branch, a worktree, or a directory under the name. The recipe does run
+  `mkdir -p '.worktrees'` first, so copying it can leave that parent directory
+  behind — it creates no branch, worktree, or per-branch directory.
 - The refusal names the branch the checkout is actually on. The protected set is
   `main`, `master`, `release` and `production`, so telling a model sitting on
   `master` to "keep this checkout on main" would name a branch it is not on.

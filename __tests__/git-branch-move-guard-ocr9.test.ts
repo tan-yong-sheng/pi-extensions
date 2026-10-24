@@ -104,6 +104,39 @@ describe("OCR round-9 findings", () => {
     );
   });
 
+  it("sees a switch behind an empty here-document delimiter", async () => {
+    // An empty delimiter is valid and ends at the first blank line. The
+    // queue dropped it, so the body's `)` closed the substitution early and
+    // the checkout after it was never scanned.
+    await expectBlockedWith(
+      "echo \"$(cat <<''\n)\n\n; git checkout feat)\"",
+      onProtected,
+      "'feat'",
+    );
+  });
+
+  it("sees a switch behind a tab-stripping here-document delimiter", async () => {
+    // `<<-` strips leading tabs before the delimiter is matched, so the
+    // tab-indented terminator ends the body. The queue ignored the flag, so
+    // the body's `)` closed the substitution early.
+    await expectBlockedWith(
+      "echo \"$(cat <<-EOF\n\t)\n\tEOF\n; git checkout feat)\"",
+      onProtected,
+      "'feat'",
+    );
+  });
+
+  it("sees a switch behind a bare brace in a parameter expansion", async () => {
+    // Only `${` opens a nested expansion. A bare `{` is word content, so
+    // `${x:-{}` closes at its single `}`; counting it as nesting left the
+    // depth one too high and swallowed the enclosing `)`.
+    await expectBlockedWith(
+      "echo \"$(printf %s ${x:-{}; git checkout feat)\"",
+      onProtected,
+      "'feat'",
+    );
+  });
+
   it("names the repository's main checkout on every refusal that carries a recipe", async () => {
     // A recipe's paths are relative, so a caller in a linked worktree would
     // create `.worktrees` under that checkout instead of the main one. The

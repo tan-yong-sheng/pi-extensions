@@ -815,7 +815,15 @@ export function protectedCheckoutThenCommit(command: string): CheckoutThenCommit
         continue;
       }
       for (const inner of extractInnerCommands(seg)) {
+        // A `$(...)` and backtick substitution runs in a subshell, so a
+        // checkout inside it cannot change the parent shell's HEAD. The
+        // recursion must not see — or clear — the parent's pending branch:
+        // `git checkout main && echo $(git checkout feature) && git commit`
+        // leaves the parent on `main`, and the commit is the same protected
+        // write it would have been without the substitution.
+        const parentPending = pending;
         const hit = check(inner);
+        pending = parentPending;
         if (hit) return hit;
       }
       const { rest: stripped, scans } = unwrapPrefixes(splitTokens(seg));
@@ -872,9 +880,12 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       const keep = switched.unresolvable
         ? "Keep this checkout on its current branch"
         : `Keep this checkout on ${switched.branch}`;
-      const where = switched.unresolvable
-        ? "run it from the root of the repository that owns the commit, which this command does not identify"
-        : "run from the repository root";
+      // The recipe's paths are relative to the repository the command
+      // ran in. An unresolved *branch* name (`git checkout "$BRANCH"`) says
+      // nothing about which repository that is, so the wording names the
+      // root it already knows rather than claiming the command did not
+      // identify one.
+      const where = "run from the repository root";
       return {
         block: true,
         reason:

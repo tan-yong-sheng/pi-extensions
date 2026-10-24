@@ -78,10 +78,13 @@ export function captureParen(seg: string, start: number): { text: string; end: n
   // the close of an enclosing `$()`. Nesting is tracked because an
   // expansion may hold another one (`${a:-${b:-)}}`).
   let braceDepth = 0;
-  // The here-document delimiters this span has queued and not yet consumed.
-  // A `)` in a here-document body is text the shell will not act on, so the
-  // body is skipped rather than counted as this substitution's close.
-  const heredocQueue: string[] = [];
+  // The here-document bodies this span has queued and not yet consumed. A
+  // `)` in a body is text the shell will not act on, so the body is skipped
+  // rather than counted as this substitution's close. Each entry keeps the
+  // `<<-` flag, because a tab-stripping operator matches a body line whose
+  // leading tabs were removed, and an empty delimiter is a valid one that
+  // ends at the first blank line.
+  const heredocQueue: Array<{ delimiter: string; stripTabs: boolean }> = [];
   for (let j = start; j < seg.length; j++) {
     const ch = seg[j];
     if (quote) {
@@ -110,10 +113,9 @@ export function captureParen(seg: string, start: number): { text: string; end: n
         j++;
         continue;
       }
-      if (ch === '{') {
-        braceDepth++;
-        continue;
-      }
+      // A bare `{` is word content, not a nested parameter expansion: only
+      // `${` opens one, so `${x:-{}` closes at its single `}` instead of
+      // leaving the depth one too high and swallowing an enclosing `)`.
       if (ch === '}') {
         braceDepth--;
         wordStart = false;
@@ -218,7 +220,18 @@ export function captureParen(seg: string, start: number): { text: string; end: n
         delim += dc;
         k++;
       }
-      if (delim.length > 0) heredocQueue.push(delim);
+      // An empty delimiter is valid and ends at the first blank line, so it
+      // is queued like any other rather than dropped: a dropped one leaves
+      // the body's parentheses to close the substitution early.
+      let sawDelim = false;
+      for (let m = k - op.length; m < seg.length; m++) {
+        if (seg[m] === ' ' || seg[m] === '\t') continue;
+        sawDelim = true;
+        break;
+      }
+      if (sawDelim) {
+        heredocQueue.push({ delimiter: delim, stripTabs: op === "<<-" });
+      }
       j = k - 1;
       wordStart = false;
       continue;
@@ -259,13 +272,20 @@ export function captureParen(seg: string, start: number): { text: string; end: n
  * syntax. `bodyStart` is the index of the first character after the newline
  * that ends the command line.
  */
-function skipHeredocBody(seg: string, bodyStart: number, queue: string[]): number {
+function skipHeredocBody(
+  seg: string,
+  bodyStart: number,
+  queue: Array<{ delimiter: string; stripTabs: boolean }>,
+): number {
   let i = bodyStart;
-  for (const delimiter of queue) {
+  for (const entry of queue) {
     while (i < seg.length) {
       const lineEnd = seg.indexOf("\n", i);
       const line = (lineEnd === -1 ? seg.slice(i) : seg.slice(i, lineEnd));
-      if (line === delimiter) {
+      // `<<-` strips leading tabs from the body line before the delimiter is
+      // compared, so an indented terminator still ends the body.
+      const compare = entry.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (compare === entry.delimiter) {
         i = lineEnd === -1 ? seg.length : lineEnd + 1;
         break;
       }

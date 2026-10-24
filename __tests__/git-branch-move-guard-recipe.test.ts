@@ -105,6 +105,31 @@ describe("refusal recipes — the worktree command to run instead", () => {
     }
   });
 
+  it("gives distinct directories to branches that differ only in a trailing dot", async () => {
+    // Windows strips trailing dots, so `feat` and `feat.` would name one
+    // directory there and one branch's recipe would land on the other's. The
+    // encoder escapes every trailing dot, so the two recipes name different
+    // paths. Removing that escape leaves the suites green while the collision
+    // returns, so the paths are asserted, not just the branch names.
+    const plain = await decideBranchGuard(
+      findBranchMoves("git switch -c feat", "/proj"),
+      branchAt,
+      "/proj",
+    );
+    const dotted = await decideBranchGuard(
+      findBranchMoves("git switch -c feat.", "/proj"),
+      branchAt,
+      "/proj",
+    );
+    expect(plain.blocked).toBe(true);
+    expect(dotted.blocked).toBe(true);
+    if (!plain.blocked || !dotted.blocked) throw new Error("expected both blocked");
+    expect(plain.reason).toContain("git worktree add -b feat .worktrees/feat");
+    // The path is quoted: `%` is not shell-safe.
+    expect(dotted.reason).toContain("git worktree add -b feat. '.worktrees/feat%2E'");
+    expect(dotted.reason).not.toContain("add -b feat. .worktrees/feat ");
+  });
+
   it("gives distinct directories to branches that differ only in a slash", async () => {
     // `feat/x` and `feat+x` are distinct branches; a shared directory
     // would send one of them to a path the other already holds.

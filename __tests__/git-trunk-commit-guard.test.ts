@@ -367,4 +367,17 @@ describe("alias expansion (in-command -c definitions)", () => {
       protectedCheckoutThenCommit("git -c alias.co='checkout main' co && git commit -m hi"),
     ).toEqual({ branch: "main", unresolvable: false });
   });
+
+  it("keeps the parent's pending branch across a command substitution", () => {
+    // OCR high: a `$(...)` substitution runs in a subshell, so the checkout
+    // inside it cannot be proven to leave the parent's HEAD on `main`. The
+    // recursion must not clear the pending branch, or the later commit is
+    // allowed against a `main` the guard already saw the parent switch to.
+    expect(
+      protectedCheckoutThenCommit("git checkout main && echo $(git checkout feature) && git commit -m hi"),
+    ).toEqual({ branch: "main", unresolvable: false });
+    expect(
+      protectedCheckoutThenCommit("git checkout main && echo `git checkout feature` && git commit -m hi"),
+    ).toEqual({ branch: "main", unresolvable: false });
+  });
 });
