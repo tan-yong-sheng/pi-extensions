@@ -25,13 +25,20 @@ describe("findBranchMoves — git branch (rename)", () => {
     for (const cmd of [
       "git branch",
       "git branch feature",
-      "git branch -d feature",
-      "git branch -D feature",
       "git branch -c feature copy",
       "git branch --list",
       "git branch --set-upstream-to origin/main feature",
     ]) {
       expect(findBranchMoves(cmd, "/sess").length, cmd).toBe(0);
+    }
+  });
+  it("detects a branch delete that may target the current or pinned branch", () => {
+    // A delete can succeed when HEAD is detached or on another branch,
+    // and it may destroy the pinned branch.
+    for (const cmd of ["git branch -d feature", "git branch -D feature"]) {
+      const moves = findBranchMoves(cmd, "/sess");
+      expect(moves.length, cmd).toBe(1);
+      expect(moves[0].deletes, cmd).toBe("feature");
     }
   });
   it("fails closed on an opaque name", () => {

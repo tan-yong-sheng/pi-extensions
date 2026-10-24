@@ -214,7 +214,8 @@ describe("findBranchMoves — git checkout", () => {
   it("allows non-branch subcommands", () => {
     expect(targetOf("git status")).toBe(null);
     expect(targetOf("git commit -m x")).toBe(null);
-    expect(targetOf("git branch -d feat")).toBe(null);
+    // A branch delete is a move when it may target the current or pinned branch.
+    // The decision step handles the check.
     expect(targetOf("git reset --hard HEAD~1")).toBe(null);
   });
   it("flags indirection targets", () => {
@@ -1360,5 +1361,74 @@ describe("protectBranchSwitching — registry wiring", () => {
     const decision = await run("git switch elsewhere", "/task");
     expect(decision?.block).toBe(true);
     expect(decision?.reason).toContain("registry could not be read");
+  });
+});
+
+describe("findBranchMoves — round-11 bypass fixes", () => {
+  it("refuses a checkout with trailing -- and no pathspec", () => {
+    // git checkout feat -- is still a branch switch (probed against git 2.43).
+    const moves = findBranchMoves("git checkout feat --", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toBe("feat");
+  });
+  it("allows a checkout with -- and pathspecs (file restore)", () => {
+    const moves = findBranchMoves("git checkout feat -- path.txt", "/proj");
+    expect(moves.length).toBe(0);
+  });
+  it("detects update-ref with all-zero value as a delete", () => {
+    // git update-ref refs/heads/feat 000...000 deletes the branch.
+    const moves = findBranchMoves(
+      "git update-ref refs/heads/feat 0000000000000000000000000000000000000000",
+      "/proj",
+    );
+    expect(moves.length).toBe(1);
+    expect(moves[0].deletes).toBe("refs/heads/feat");
+  });
+  it("detects branch -D as a delete (may target the pin)", () => {
+    const moves = findBranchMoves("git branch -D feature-task", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].deletes).toBe("feature-task");
+  });
+  it("carries env -C through to the git parsing", () => {
+    // env -C /target git switch feat targets /target, not the session cwd.
+    // The workDir is carried through to attachRepo.
+    const moves = findBranchMoves("env -C /target git switch feat", "/sess");
+    expect(moves.length).toBe(1);
+    expect(moves[0].repo?.cwd).toBe("/target");
+  });
+  it("blocks delete of a branch pinned by another worktree", async () => {
+    // A detached worktree runs `git branch -D feature-task` where feature-task
+    // is pinned by another worktree. The guard must block this cross-worktree
+    // destruction of the pin.
+    const moves = findBranchMoves("git branch -D feature-task", "/other");
+    const decision = await decideBranchGuard(
+      moves,
+      async () => null, // detached
+      "/other",
+      async () => null, // this worktree has no pin
+      async () => false, // not a path
+      (branch) => branch === "feature-task", // but feature-task is pinned elsewhere
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("another worktree is pinned to");
+  });
+  it("blocks rename of a branch pinned by another worktree", async () => {
+    const moves = findBranchMoves("git branch -m feature-task renamed", "/other");
+    const decision = await decideBranchGuard(
+      moves,
+      async () => null, // detached
+      "/other",
+      async () => null, // this worktree has no pin
+      async () => false,
+      (branch) => branch === "feature-task", // but feature-task is pinned elsewhere
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("another worktree's pin");
+  });
+  it("sees a move inside an eval", () => {
+    // eval 'git switch feat' is a branch move.
+    const moves = findBranchMoves("eval 'git switch feat'", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toBe("feat");
   });
 });

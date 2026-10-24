@@ -157,9 +157,32 @@ export function createWorktreeCommand(name: string, options: CreateOptions = {})
 	return `git worktree add -b ${shellQuote(name)} ${shellQuote(path)}${from}`;
 }
 
-/** `git worktree add <path> <name>` — for a branch that already exists. */
+/** `git worktree add <path> <name>` — for a branch that already exists.
+ * When `name` is a remote-tracking ref like `origin/feat`, the recipe creates
+ * a local `feat` branch that tracks it, not a detached worktree.
+ */
 export function checkoutWorktreeCommand(name: string): string {
+	const localBranch = localBranchName(name);
+	if (localBranch !== name) {
+		// A remote-tracking ref: create a local branch that tracks it.
+		return `git worktree add -b ${shellQuote(localBranch)} ${shellQuote(worktreePath(localBranch))} ${shellQuote(name)}`;
+	}
 	return `git worktree add ${shellQuote(worktreePath(name))} ${shellQuote(name)}`;
+}
+
+/**
+ * Derive the local branch name from a ref. For a remote-tracking ref like
+ * `origin/feat`, returns `feat`. For a local branch, returns it unchanged.
+ */
+export function localBranchName(ref: string): string {
+	const slash = ref.indexOf("/");
+	if (slash === -1) return ref;
+	// A single component like "origin" is not a remote-tracking ref.
+	// A path like "refs/heads/feat" is not a remote-tracking ref either.
+	// Remote-tracking refs are <remote>/<branch> with no additional slashes.
+	const secondSlash = ref.indexOf("/", slash + 1);
+	if (secondSlash !== -1) return ref;
+	return ref.slice(slash + 1);
 }
 
 /**

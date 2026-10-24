@@ -248,6 +248,8 @@ const PAYLOAD_FLAGS: Record<string, ReadonlySet<string>> = {
   sh: new Set(["-c"]),
   dash: new Set(["-c"]),
   zsh: new Set(["-c"]),
+  // `eval` takes the rest of the tokens as a command (no flag needed).
+  eval: new Set([""]),
 };
 
 /** git global options that consume a separate value token. */
@@ -576,11 +578,15 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let detached = false;
   let pendingOptionValue = false;
   let sawDashDash = false;
+  let pathspecsAfterDashDash = 0;
   const refs: string[] = [];
   for (const a of rest) {
     // Everything after `--` is a pathspec for checkout (unlike `switch`,
     // `checkout -- <branch>` never switches — it restores that path).
-    if (sawDashDash) continue;
+    if (sawDashDash) {
+      pathspecsAfterDashDash++;
+      continue;
+    }
     if (a === "--") {
       sawDashDash = true;
       continue;
@@ -651,7 +657,14 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   }
   if (detached) return { target: "detached HEAD", landsOnProtected: null };
   if (refs.length === 0) return null; // usage / flags-only
-  if (sawDashDash) return null; // `checkout [--] <ref> -- <paths>`: file restore
+  // `checkout <ref> -- <paths>`: file restore; but `checkout <ref> --` (no
+  // paths after `--`) is still a branch switch, per git 2.43.
+  if (sawDashDash && pathspecsAfterDashDash === 0) {
+    // No pathspecs after `--`: the refs before it are the branch.
+    // Fall through to the branch-landing logic below.
+  } else if (sawDashDash) {
+    return null; // pathspecs after `--`: file restore
+  }
   if (refs.length >= 2) return null; // legacy `<ref> <paths...>` file restore
   const ref = refs[0];
   if (ref === "HEAD") return null;
@@ -739,6 +752,7 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const positionals: string[] = [];
   let rename = false;
   let forced = false;
+  let deleteMode = false;
   // An option the parser does not know may take a value, and that value
   // would shift the names a rename reads. The names cannot be trusted then.
   let unknownOption = false;
@@ -762,12 +776,18 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
         continue;
       }
       if (
-        name === "-c" || name === "--copy" || name === "-C" ||
-        name === "-d" || name === "--delete" || name === "-D"
+        name === "-c" || name === "--copy" || name === "-C"
       ) {
-        // A copy and a delete move no branch; git refuses to delete the
-        // branch that is checked out.
+        // A copy moves no branch.
         return null;
+      }
+      if (name === "-d" || name === "--delete" || name === "-D") {
+        // A delete can succeed when HEAD is detached or on another branch.
+        // The decision step checks whether the deleted ref is the current
+        // branch or the pinned branch.
+        deleteMode = true;
+        forced = name === "-D";
+        continue;
       }
       if (
         name === "--set-upstream-to" || name === "-u" || name === "--contains" ||
@@ -781,6 +801,21 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       continue; // a boolean flag: no positional effect
     }
     positionals.push(t);
+  }
+  // A delete can succeed when HEAD is detached or on another branch.
+  // The decision step checks whether the deleted ref is the current branch
+  // or the pinned branch.
+  if (deleteMode) {
+    const deleted = positionals[0];
+    if (deleted === undefined) return null; // no branch named
+    if (isOpaque(deleted)) {
+      return { target: "an indirect ref name", landsOnProtected: null, deletes: deleted };
+    }
+    return {
+      target: `deleted branch \`${deleted}\'`,
+      landsOnProtected: null,
+      deletes: deleted,
+    };
   }
   if (!rename || positionals.length === 0) return null;
   if (unknownOption) {
@@ -914,14 +949,27 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   }
   if (positional.length < 2) return null;
   // `update-ref <ref> <newvalue> [<oldvalue>]`: only the first operand is
-  // the ref being written. "HEAD" in the second or third position is a
-  // value, not a ref — `git update-ref --no-deref refs/heads/topic HEAD
-  // <old-oid>` writes the branch and leaves HEAD attached (probed against
-  // git 2.43), so a parser that looked for HEAD anywhere in the operands
-  // would read that as a detach and block ordinary ref maintenance.
-  if (positional[0] !== "HEAD") return null;
+  // the ref being written.
+  const ref = positional[0];
   const newValue = positional[1];
-  if (newValue === undefined) return null;
+  // The all-zero object ID (40 hex zeros) is the deletion sentinel:
+  // `git update-ref refs/heads/feat 0000000000000000000000000000000000000000`
+  // deletes the branch (probed against git 2.43), leaving HEAD pointing at
+  // nothing. Treat it the same as `-d`.
+  const ALL_ZERO_SHA = /^0{40}$/;
+  if (newValue !== undefined && ALL_ZERO_SHA.test(newValue)) {
+    if (isOpaque(ref)) {
+      return { target: "an indirect ref name", landsOnProtected: null, deletes: ref };
+    }
+    const label = ref === "HEAD" ? "HEAD" : `\'${ref}\'`;
+    return { target: label, landsOnProtected: null, deletes: ref };
+  }
+  // "HEAD" in the second or third position is a value, not a ref —
+  // `git update-ref --no-deref refs/heads/topic HEAD <old-oid>` writes
+  // the branch and leaves HEAD attached (probed against git 2.43), so a
+  // parser that looked for HEAD anywhere in the operands would read that
+  // as a detach and block ordinary ref maintenance.
+  if (ref !== "HEAD") return null;
   if (!noDeref) {
     // The write dereferences HEAD: the branch HEAD points at is updated
     // and HEAD stays on it. The branch identity does not change.
@@ -942,7 +990,8 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
  * threaded so payload scans resolve `cd` against the right base. `env`
  * assignments seen in the wrapper prefix are carried: `GIT_DIR=` applies to
  * the nested git call (`sudo env GIT_DIR=/x git switch feat` targets /x),
- * and other assignments are dropped (they cannot redirect git). */
+ * and other assignments are dropped (they cannot redirect git). `env -C
+ * <dir>` is carried through to the git parsing as `workDir`. */
 function skipWrapper(
   toks: string[],
   i: number,
@@ -953,6 +1002,7 @@ function skipWrapper(
   const valueFlags = WRAPPER_VALUE_FLAGS[head] ?? new Set<string>();
   let j = i + 1;
   let wrappedGitDir: string | undefined;
+  let workDir: string | undefined;
   const captureEnv = head === "env";
   while (j < toks.length) {
     const a = toks[j];
@@ -969,6 +1019,14 @@ function skipWrapper(
       } else if (slot === null) {
         movesOut.push(...findBranchMovesIn(toks[j] ?? "", segmentCwd));
         j++; // consume the payload token
+      } else if (captureEnv && (name === "-C" || name === "--chdir")) {
+        // `env -C <dir>` sets the working directory for the command.
+        const dir = hasAttached ? a.slice(a.indexOf("=") + 1) : toks[j++];
+        if (dir !== undefined && !isOpaque(dir)) {
+          workDir = workDir === undefined || isAbsolute(dir) ? dir : `${workDir}/${dir}`;
+        } else if (dir !== undefined) {
+          workDir = dir; // opaque: fail closed later
+        }
       } else if (valueFlags.has(name) && !hasAttached) {
         // The value is the next token; an attached value (`env -uNAME`) is
         // inside this token already and must not eat the command after it.
@@ -992,6 +1050,11 @@ function skipWrapper(
   // The wrapped command is `git` with a carried GIT_DIR: parse it as one.
   if (wrappedGitDir !== undefined && baseName(toks[j] ?? "") === "git") {
     parseGitCall(toks, j, movesOut, wrappedGitDir, segmentCwd);
+    return toks.length;
+  }
+  // The wrapped command may also be `git` with a carried workDir from `env -C`.
+  if (baseName(toks[j] ?? "") === "git") {
+    parseGitCallWithWorkDir(toks, j, movesOut, wrappedGitDir, workDir, segmentCwd);
     return toks.length;
   }
   return j;
@@ -1019,12 +1082,24 @@ function parseGitCall(
   envGitDir: string | undefined,
   segmentCwd: CwdState,
 ): void {
+  parseGitCallWithWorkDir(toks, i, out, envGitDir, undefined, segmentCwd);
+}
+
+/** Like parseGitCall, but with an initial workDir from `env -C`. */
+function parseGitCallWithWorkDir(
+  toks: string[],
+  i: number,
+  out: BranchMove[],
+  envGitDir: string | undefined,
+  envWorkDir: string | undefined,
+  segmentCwd: CwdState,
+): void {
   let j = i + 1;
   // A `-C` chain resolves each dir against the previous one (git
   // semantics): relative values append, absolute values reset. Only the
   // accumulated value is recorded. `--git-dir` is the metadata dir, not a
   // workdir: it is kept as a lookup global instead.
-  let workDir: string | undefined;
+  let workDir = envWorkDir; // carried from `env -C`
   let gitDirGlobal: string | undefined;
   const globals: string[] = [];
   while (j < toks.length) {
@@ -1344,6 +1419,12 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
       // recurse into the payload, then stop (the payload is the command).
       const payloadFlags = PAYLOAD_FLAGS[t];
       if (payloadFlags !== undefined) {
+        // `eval` takes the rest of the tokens as a command (no flag needed).
+        if (t === "eval") {
+          const rest = toks.slice(i + 1).join(" ");
+          out.push(...findBranchMovesIn(rest, cur));
+          break;
+        }
         const valueFlags = WRAPPER_VALUE_FLAGS[t] ?? new Set<string>();
         for (let k = i + 1; k < toks.length; k++) {
           const a = toks[k];
@@ -1484,6 +1565,12 @@ export async function decideBranchGuard(
     repo: { cwd: string; gitDir?: string },
     path: string,
   ) => boolean | Promise<boolean> = () => false,
+  // Whether a branch is pinned by any worktree in the registry. When a
+  // delete or rename targets a pinned branch from a detached worktree,
+  // the current worktree's pin is null, but the operation would destroy
+  // another worktree's pin. Defaults to "no pins anywhere" so callers
+  // that omit it get today's behavior (single-worktree check).
+  isPinnedBranch: (branch: string) => boolean = () => false,
 ): Promise<{ blocked: true; reason: string } | { blocked: false }> {
   // Effective branch per repo location, seeded from the pre-command lookup
   // and updated by protected landings as the command executes. Keys sharing
@@ -1564,14 +1651,6 @@ export async function decideBranchGuard(
     if (move.createsForced === true && move.creates === branch) continue;
     const poisons = move.unknownLanding === true ||
       (move.target.startsWith("opaque") && move.landsOnProtected === null);
-    // A rename moves the checkout only when it renames the branch HEAD is
-    // on: `git branch -m main feature` leaves this checkout on "feature"
-    // without a switch. Renaming another branch leaves this checkout where
-    // it is, so it is not a move here.
-    if (move.renames !== undefined || move.renamesCurrent === true) {
-      const renamesHere = move.renamesCurrent === true || move.renames === branch;
-      if (!renamesHere) continue;
-    }
     // The branch this path is pinned to, or null when nothing records one.
     // A null pin keeps the protected-set rule, so an unrecorded path never
     // gains protection it does not have today.
@@ -1605,6 +1684,38 @@ export async function decideBranchGuard(
           worktreeRecipe(move),
       };
     }
+    // A rename moves the checkout only when it renames the branch HEAD is
+    // on: `git branch -m main feature` leaves this checkout on "feature"
+    // without a switch. Renaming another branch leaves this checkout where
+    // it is, so it is not a move here — unless the renamed branch is the
+    // pinned branch, in which case the pin would point at nothing.
+    if (move.renames !== undefined || move.renamesCurrent === true) {
+      const renamesHere = move.renamesCurrent === true || move.renames === branch;
+      const renamesPinned = pinned !== null && move.renames === pinned;
+      // A detached worktree can rename a branch pinned by another worktree.
+      const renamesPinnedElsewhere = !renamesPinned && move.renames !== undefined && isPinnedBranch(move.renames);
+      if (!renamesHere && !renamesPinned && !renamesPinnedElsewhere) continue;
+      if (renamesPinnedElsewhere && !renamesHere) {
+        // The rename destroys a pin in another worktree.
+        return {
+          blocked: true,
+          reason:
+            `Renaming branch \"${move.renames}\" would leave another worktree's pin pointing at nothing, ` +
+            `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
+            worktreeRecipe(move),
+        };
+      }
+      if (renamesPinned && !renamesHere) {
+        // The rename destroys the pin but not the current branch.
+        return {
+          blocked: true,
+          reason:
+            `Renaming branch \"${move.renames}\" would leave the pin on "${pinned}" pointing at nothing, ` +
+            `so it is not allowed. Keep the pinned branch name, or unpin this worktree first: ` +
+            worktreeRecipe(move),
+        };
+      }
+    }
     // A delete of the branch this checkout is on destroys the branch
     // identity the guard protects: `git update-ref -d HEAD` removes the
     // branch HEAD points at, and `--no-deref -d HEAD` removes HEAD
@@ -1620,23 +1731,30 @@ export async function decideBranchGuard(
       // state, and deleting the branch it was pinned to would leave the
       // pin pointing at nothing.
       const destroysPin = pinned !== null && deleted === pinned;
-      if (!destroysHead && !destroysCurrent && !destroysPin) continue;
+      // A detached worktree can delete a branch pinned by another worktree.
+      // The guard must protect that pin even when this worktree's pin is null.
+      const destroysPinElsewhere = !destroysPin && isPinnedBranch(deleted);
+      if (!destroysHead && !destroysCurrent && !destroysPin && !destroysPinElsewhere) continue;
       // The guard only speaks for the branches it protects: the protected
-      // set and the pin. Off those, a delete of the branch this checkout
-      // stands on is ordinary ref maintenance, like any other delete.
+      // set, the pin, and any branch pinned elsewhere in the registry.
       const guarded = pinned !== null ||
+        destroysPinElsewhere ||
         (branch !== null && PROTECTED_BRANCHES.has(branch));
       if (!guarded) continue;
-      const where = destroysPin && !destroysHead
-        ? `the branch "${pinned}" this worktree is pinned to`
-        : branch === null
-          ? "this checkout's HEAD"
-          : `the branch "${branch}"`;
-      const keep = destroysPin && !destroysHead
-        ? `Keep this checkout on "${pinned}"`
-        : branch === null
-          ? "Keep this checkout as it is"
-          : `Keep this checkout on "${branch}"`;
+      const where = destroysPinElsewhere && !destroysPin
+        ? `the branch "${deleted}" another worktree is pinned to`
+        : destroysPin && !destroysHead
+          ? `the branch "${pinned}" this worktree is pinned to`
+          : branch === null
+            ? "this checkout's HEAD"
+            : `the branch "${branch}"`;
+      const keep = destroysPinElsewhere && !destroysPin
+        ? `Keep the branch "${deleted}"`
+        : destroysPin && !destroysHead
+          ? `Keep this checkout on "${pinned}"`
+          : branch === null
+            ? "Keep this checkout as it is"
+            : `Keep this checkout on "${branch}"`;
       return {
         blocked: true,
         reason:
@@ -1799,7 +1917,7 @@ export function readWorktreeRecords(
 export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string | null {
   // Paths are compared with one separator: a Windows path uses `\`, and a
   // prefix match on `/` alone would miss the containment. They are also
-  // compared without case on Windows, where `C:\Repo` and `c:\repo` are
+  // compared without case on Windows, where `C:\\Repo` and `c:\\repo` are
   // the same directory.
   const target = comparablePath(cwd);
   let best: PinnedWorktree | null = null;
@@ -1810,6 +1928,11 @@ export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string |
     if (best === null || path.length > best.path.length) best = row;
   }
   return best === null ? null : best.branch;
+}
+
+/** Whether `branch` is pinned by any worktree in the registry. */
+export function isPinnedBranch(records: PinnedWorktree[], branch: string): boolean {
+  return records.some((row) => row.branch === branch);
 }
 
 /**
@@ -1966,12 +2089,22 @@ export default function protectBranchSwitching(
       // name is only whitespace still counts: do not trim it away.
       return asPath.code === 0 && asPath.stdout.length > 0;
     };
+    // Whether a branch is pinned anywhere in the registry.
+    const isPinnedBranch = (branch: string): boolean => {
+      if (!recordsRead) {
+        records = readRecords();
+        recordsRead = true;
+      }
+      if (records === null || records === undefined) return false;
+      return records.some((row) => row.branch === branch);
+    };
     const decision = await decideBranchGuard(
       moves,
       branchAt,
       ctx.cwd,
       pinnedBranchAt,
       pathAt,
+      isPinnedBranch,
     );
     if (decision.blocked) return { block: true, reason: decision.reason };
   });

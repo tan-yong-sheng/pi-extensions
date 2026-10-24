@@ -5,6 +5,7 @@ import {
 	GENERIC_BRANCH_PLACEHOLDER,
 	GENERIC_ENCODED_BRANCH_PLACEHOLDER,
 	genericWorktreeRecipe,
+	localBranchName,
 	worktreePath,
 } from "./worktree-recipe.ts";
 
@@ -15,6 +16,29 @@ describe("worktree recipe", () => {
 
 	test("the checkout form is for a branch that already exists", () => {
 		expect(checkoutWorktreeCommand("feat")).toBe("git worktree add .worktrees/feat feat");
+	});
+
+	test("the checkout form for a remote-tracking ref creates a local branch", () => {
+		// `git checkout --track origin/feat` creates a local `feat` that tracks `origin/feat`.
+		// The recipe should do the same.
+		expect(checkoutWorktreeCommand("origin/feat")).toBe(
+			"git worktree add -b feat .worktrees/feat origin/feat",
+		);
+	});
+
+	test("localBranchName derives the local name from a remote-tracking ref", () => {
+		expect(localBranchName("origin/feat")).toBe("feat");
+		expect(localBranchName("upstream/main")).toBe("main");
+	});
+
+	test("localBranchName leaves a local branch unchanged", () => {
+		expect(localBranchName("feat")).toBe("feat");
+		expect(localBranchName("main")).toBe("main");
+	});
+
+	test("localBranchName leaves a full ref path unchanged", () => {
+		// refs/heads/feat is not a remote-tracking ref.
+		expect(localBranchName("refs/heads/feat")).toBe("refs/heads/feat");
 	});
 
 	test("the two forms are not interchangeable", () => {
