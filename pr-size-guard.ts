@@ -91,7 +91,7 @@ const WRAPPER = String.raw`(?:(?:${ASSIGNMENT})|(?:command|sudo|env))[ \t]+`;
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:${WRAPPER})*git\\s+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?push(?![\\w-])`,
+  `${SEGMENT}(?:${WRAPPER})*git[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?push(?![\\w-])`,
   "m",
 );
 
@@ -166,12 +166,12 @@ const CD_TRAILER_ONLY_REDIRECTIONS =
  * so the guard's own git call there fails and the operator gets a notice — but
  * only while the failing directory is the last one applied. A later `cd`
  * supersedes it, and the later directory can exist, so `cd /typo && cd /tmp`
- * measures /tmp while bash stayed in the session directory. A `cd` reached
- * through `&&`/`||` is a different case: it may never run at all, while the
- * directory it names does exist, so that one declines instead of guessing.
- * Chained `cd /a && cd /b` stays followable, because the previous list was
- * itself a `cd` that exited successfully; chained after `||` it does not,
- * because `||` runs its right side only when the left side failed.
+ * would name /tmp while bash stayed in the session directory. A `cd` behind
+ * `&&` or `||` is the sharper case: it runs only when the gate allows it, and
+ * the gate is the previous list's exit status — assumed here, not observed.
+ * The chain is still followed, because that is the directory the push runs in
+ * when the gate does allow it, but the answer is marked uncertain: only a
+ * push that is itself gated by the same chain proves the `cd` ran.
  */
 function cwdAt(
   command: string,
@@ -200,6 +200,15 @@ function cwdAt(
   // with. That is the only left-hand side whose status can be inferred, so it is
   // the only one that makes a following `&&`/`||` followable.
   let previousSucceeded: boolean | undefined;
+  // The `&&`/`||` chain a `cd` belongs to. A chain starts at a `cd` that is
+  // not itself gated; a `cd` behind `&&` or `||` joins the chain it was gated
+  // against. The chain matters because a gated `cd` may never run at all.
+  let chainId = 0;
+  // The chain a gated `cd` was applied in. A `cd` behind `&&`/`||` runs only
+  // when the gate allows it, and the gate is a status this walk assumed for
+  // the previous `cd` rather than one it observed — so the directory that
+  // `cd` names is the shell's only when something later proves the chain ran.
+  let gatedChainId: number | undefined;
   // Whether the AND-OR list being walked applied a `cd`. `&` backgrounds the
   // whole AND-OR list, not just its last command, so such a `cd` runs in a
   // subshell. The `cd` has already been folded into `base` by the `&&`/`||`
@@ -235,19 +244,18 @@ function cwdAt(
         // directory. A bare `cd` goes home too.
         const expandsTilde =
           operand === undefined || (!quoted && tildeExpands(operand));
-        const arg =
-          operand === undefined
-            ? "~"
-            : quoted
-              ? unquote(operand)
-              : unescapeWord(operand);
+        let arg: string;
+        if (operand === undefined) arg = "~";
+        else if (quoted) arg = unquote(operand);
+        else arg = unescapeWord(operand);
         // `!` inverts the status, so `! cd /a && cd /b` never runs the second
         // `cd` while `! cd /a || cd /b` does.
         const negated = ((cd[1] ?? "").match(/(?:^|[ \t])!/g) ?? []).length % 2 === 1;
         // `|| cd` runs only when the previous command failed, `&& cd` only when
-        // it succeeded. Both are decidable here just when the previous list was
-        // itself a `cd`; anything else is a coin flip, and a coin flip is
-        // reported as unknown rather than as a directory.
+        // it succeeded. The only status this walk knows is the one it assumed
+        // for a `cd`, so a gated `cd` is followed for the best-effort chain —
+        // but the directory it names is not certain, because the gate may
+        // have gone the other way.
         const runsHere =
           conditional === "always" ||
           (conditional === "and" && previousSucceeded === true) ||
@@ -286,7 +294,9 @@ function cwdAt(
             // is expanded by the shell too, and names whatever matched —
             // neither is knowable from the text.
             if (
-              (cdpathIsSet() || CDPATH_ASSIGNED.test(command.slice(0, listStart))) &&
+              (cdpathIsSet() ||
+                CDPATH_ASSIGNED.test(command.slice(0, listStart)) ||
+                CDPATH_ASSIGNED.test(cd[1] ?? "")) &&
               !segment.startsWith("./") &&
               !segment.startsWith("../")
             ) {
@@ -297,6 +307,13 @@ function cwdAt(
           }
           succeeded = !negated;
           applied = true;
+          if (conditional === "always") {
+            chainId += 1;
+          } else if (previousSucceeded !== undefined) {
+            // The `cd` ran only because the gate let it through, and that gate
+            // is an assumed status: the `cd` may never have run at all.
+            gatedChainId = chainId;
+          }
         }
       }
     }
@@ -375,6 +392,23 @@ function cwdAt(
   ) {
     confident = false;
   }
+  // A `cd` that ran only because a gate let it through may never have run: the
+  // gate was an assumed status. The push's own `&&` gate proves the chain it
+  // is linked to ran -- the push ran, so the `cd` before it ran and succeeded,
+  // and through the chain that proves every `cd` the chain gated. A push
+  // outside that chain proves nothing about it, so the directory it would run
+  // in stays uncertain.
+  if (gatedChainId !== undefined) {
+    if (
+      conditional === "and" &&
+      previousSucceeded !== undefined &&
+      gatedChainId === chainId
+    ) {
+      gatedChainId = undefined;
+    } else {
+      confident = false;
+    }
+  }
 
   return { cwd: resolve(base, relative), confident };
 }
@@ -408,13 +442,22 @@ function isRedirectionAmp(command: string, i: number): boolean {
  * escaped `;` cannot split a list; the `cd` matcher refuses a leading word that
  * runs through one.
  */
-function maskQuotedOperators(command: string): { masked: string; located: boolean[] } {
+function maskQuotedOperators(command: string): {
+  masked: string;
+  located: boolean[];
+  unquoted: string;
+} {
   const blank = (ch: string): string =>
     ch === ";" || ch === "&" || ch === "|" || ch === "<" ||
     ch === ">" || ch === "\n" || ch === "(" || ch === "{" || ch === ")"
       ? "_"
       : ch;
   let out = "";
+  // The command's code with every quoted span and every comment blanked out.
+  // A quoted span is a word the shell builds, not syntax it reads:
+  // `echo "GIT_DIR=/x"` sets nothing, so a repository override has to be told
+  // apart from a string that only mentions one.
+  let code = "";
   const located: boolean[] = [];
   let quote: string | null = null;
   let ansiC = false;
@@ -425,11 +468,13 @@ function maskQuotedOperators(command: string): { masked: string; located: boolea
         quote = null;
         ansiC = false;
         out += ch;
+        code += " ";
         located.push(true);
       } else if (ch === "\\" && (quote === '"' || ansiC)) {
         // A backslash escapes the next character, so an escaped quote does not
         // close the string.
         out += ch + (command[i + 1] ?? "");
+        code += "  ";
         located.push(false, false);
         i += 1;
       } else if (ansiC) {
@@ -437,14 +482,17 @@ function maskQuotedOperators(command: string): { masked: string; located: boolea
         // separator, because the `;` it contains is escaped.
         if (ch === "\\") {
           out += ch + (command[i + 1] ?? "");
+          code += "  ";
           located.push(false, false);
           i += 1;
         } else {
           out += blank(ch);
+          code += " ";
           located.push(false);
         }
       } else {
         out += blank(ch);
+        code += " ";
         // A plain quoted span keeps every character at its own index and the
         // command keeps the real text, so a leading word that runs through one
         // is still the word the shell reads. Only escapes (handled above) and
@@ -457,6 +505,7 @@ function maskQuotedOperators(command: string): { masked: string; located: boolea
       // A backslash itself is escaped and stays in the word; the character it
       // escapes is too. Both are word characters, so neither is an operator.
       out += ch + (command[i + 1] ?? "");
+      code += ch + (command[i + 1] ?? "");
       located.push(true, false);
       i += 1;
       continue;
@@ -465,13 +514,30 @@ function maskQuotedOperators(command: string): { masked: string; located: boolea
       quote = ch;
       ansiC = ch === "'" && command[i - 1] === "$";
       out += ch;
+      code += " ";
       located.push(true);
       continue;
     }
+    if (ch === "#" && (i === 0 || /[\s;&|()<>]/.test(command[i - 1]!))) {
+      // A `#` that starts a word begins a comment: the rest of the line is
+      // text the shell never reads, so a `git push` behind it is not a push.
+      // The characters are blanked in place, so every index still lines up
+      // with the command.
+      let j = i;
+      while (j < command.length && command[j] !== "\n") {
+        out += "_";
+        code += " ";
+        located.push(false);
+        j += 1;
+      }
+      i = j - 1;
+      continue;
+    }
     out += ch;
+    code += ch;
     located.push(true);
   }
-  return { masked: out, located };
+  return { masked: out, located, unquoted: code };
 }
 
 /**
@@ -502,7 +568,7 @@ const REPO_OVERRIDE =
  */
 export function pushTargets(command: string, cwd: string): PushTarget[] {
   const targets: PushTarget[] = [];
-  const { masked, located } = maskQuotedOperators(command);
+  const { masked, located, unquoted } = maskQuotedOperators(command);
   // The push is located in the MASK, so a quoted `;` or `(` cannot act as a
   // separator; the `-C` path is then read from the RAW command at the same
   // offsets, because the mask blanks characters that are text inside quotes
@@ -521,16 +587,22 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     const bare = rawC === undefined ? undefined : unquote(rawC);
     // A quote surviving `unquote` means the argument mixed quoting with bare
     // characters (`git -C /r/"a"2`); the word bash builds is not the text here.
-    const cPath =
-      bare === undefined || /["']/.test(bare)
-        ? undefined
-        : /^["']/.test(rawC!)
-          ? bare
-          : tildeExpands(bare)
-            ? expandHome(unescapeWord(bare))
-            : unescapeWord(bare);
+    let cPath: string | undefined;
+    if (bare === undefined || /["']/.test(bare)) {
+      cPath = undefined;
+    } else if (/^["']/.test(rawC!)) {
+      // Quoted: the shell builds the word from the text as written, and a
+      // quoted `~` is a literal name.
+      cPath = bare;
+    } else if (tildeExpands(bare)) {
+      cPath = expandHome(unescapeWord(bare));
+    } else {
+      cPath = unescapeWord(bare);
+    }
     // An expansion names a repository this walk cannot resolve either.
-    const override = REPO_OVERRIDE.test(masked.slice(0, pushStart));
+    // A quoted span is a word, not syntax: `echo "GIT_DIR=/x"` sets nothing,
+    // so only the code outside quotes can name a repository.
+    const override = REPO_OVERRIDE.test(unquoted.slice(0, pushStart));
     const expanded = rawC !== undefined && /[$`]/.test(rawC);
     // No `-C` at all leaves the walk intact; a `-C` that resolved relative to the
     // directory the push runs in inherits that directory's confidence; an absolute

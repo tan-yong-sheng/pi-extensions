@@ -528,8 +528,17 @@ describe("commandWorkingDirectory", () => {
     ]) {
       expect(pushTargets(command, "/sess")[0]?.confident).toBe(false);
     }
-    // Chained cds are still followable, because each previous list was a cd.
+    // Chained cds are still followed, because each previous list was a cd.
+    // The directory is the one the push runs in when the gate lets the second
+    // `cd` through — but it is not certain, because the gate is the assumed
+    // success of the first `cd`: had that `cd` failed, bash would have stayed
+    // where it was. Only a push that is itself gated by the same chain proves
+    // the second `cd` ran.
     expect(pushTargets("cd /a && cd /b; git push", "/sess")[0]).toEqual({
+      cwd: "/b",
+      confident: false,
+    });
+    expect(pushTargets("cd /a && cd /b && git push", "/sess")[0]).toEqual({
       cwd: "/b",
       confident: true,
     });
@@ -550,6 +559,12 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("env GIT_WORK_TREE=/big git -C /b push", "/sess")[0]?.confident).toBe(false);
     // The `-C` shortcut itself stays confident.
     expect(pushTargets("git -C /b push", "/sess")[0]).toEqual({ cwd: "/b", confident: true });
+    // A quoted span is a word the shell builds, not an assignment it reads:
+    // `echo "GIT_DIR=/x"` sets nothing, so the push is still measurable.
+    expect(pushTargets('echo "GIT_DIR=/x"; git push', "/sess")[0]).toEqual({
+      cwd: "/sess",
+      confident: true,
+    });
   });
 });
 
@@ -1417,6 +1432,37 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
 
   it("reads a -C path the shell builds from an escaped space", () => {
     expect(pushTargets("git -C foo\\ bar push", "/sess")[0]?.cwd).toBe("/sess/foo bar");
+  });
+
+  it("declines a relative cd when the cd itself sets CDPATH", () => {
+    // The assignment reaches the `cd` as its own environment, so the name
+    // would be looked up under that CDPATH rather than under the cwd.
+    expect(pushTargets("CDPATH=/elsewhere cd rel; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("declines a cd that a previous cd gates", () => {
+    // The gate is the previous `cd`'s exit status. A `cd` that failed
+    // short-circuits `&&` and runs the `||` side, so the gated `cd` may
+    // never run and the directory it names is not the one bash uses.
+    expect(pushTargets("cd /a && cd /b; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd /a || cd /b; git push", "/sess")[0]?.confident).toBe(false);
+    // An unconditional `cd` after another `cd` is still followed.
+    expect(pushTargets("cd /a; cd /b; git push", "/sess")[0]?.cwd).toBe("/b");
+  });
+
+  it("reads no push behind a comment", () => {
+    // A `#` that starts a word begins a comment: the rest of the line is
+    // text the shell never reads.
+    expect(pushTargets("echo ok # ; git push", "/sess")).toEqual([]);
+    expect(pushTargets("# git push", "/sess")).toEqual([]);
+    // A `#` inside a word is an ordinary character.
+    expect(pushTargets("echo a#b; git push", "/sess")[0]?.cwd).toBe("/sess");
+  });
+
+  it("reads no push across a newline", () => {
+    // A newline ends a command: `git` and `push` are two commands, and only
+    // one of them is `git push`.
+    expect(pushTargets("git\npush", "/sess")).toEqual([]);
   });
 
   it("declines a relative cd when the command itself sets CDPATH", () => {

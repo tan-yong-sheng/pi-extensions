@@ -22,7 +22,15 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pushTargets } from "../pr-size-guard.ts";
+
+// The guard under test can be pointed at another build, so the same corpus
+// can be scored against a previous head:
+//   PSG_GUARD=/tmp/old/pr-size-guard.ts bun test __tests__/pr-size-guard.oracle.test.ts
+const { pushTargets } = (await import(
+  process.env.PSG_GUARD ?? "../pr-size-guard.ts"
+)) as {
+  pushTargets: (command: string, cwd: string) => { cwd: string; confident: boolean }[];
+};
 
 type Case = { cmd: string; why: string; cwd?: string; cdpath?: string };
 
@@ -78,6 +86,11 @@ const CASES: Case[] = [
   { cmd: "git -C '*/repo' push", why: "quoted glob in -C" },
   { cmd: "cd foo\\*; git push", why: "escaped glob in cd" },
   { cmd: "git -C foo\\* push", why: "escaped glob in -C" },
+  { cmd: "cd {ROOT}/missing && cd {ROOT}/tmp; git push", why: "a cd behind a failed cd" },
+  { cmd: "CDPATH={ROOT}/cdpath cd rel; git push", why: "the cd itself sets CDPATH" },
+  { cmd: "echo ok # ; git push", why: "a push behind a comment" },
+  { cmd: "# git push", why: "a commented-out push" },
+  { cmd: "git\npush", why: "git and push on two lines" },
 ];
 
 const bash = Bun.which("bash");
@@ -89,13 +102,15 @@ function writeShim(bin: string, log: string): void {
     join(bin, "git"),
     `#!/bin/sh
 dir=$PWD
+seen=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -C) dir="$2"; shift 2 ;;
-    push) break ;;
+    push) seen=1; break ;;
     *) shift ;;
   esac
 done
+[ "$seen" = 1 ] || exit 0
 case "$dir" in
   /*) ;;
   *) dir="$PWD/$dir" ;;
@@ -122,6 +137,7 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
     const work = join(root, "work");
     const log = join(root, "push.log");
     const previousHome = process.env.HOME;
+    const previousUserprofile = process.env.USERPROFILE;
     const previousCdpath = process.env.CDPATH;
     try {
       for (const dir of [
@@ -140,6 +156,7 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         "b",
         "cdpath/rel",
         "glob/x/repo",
+        "tmp",
         "other",
       ]) {
         mkdirSync(join(root, dir), { recursive: true });
@@ -149,6 +166,9 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
       process.env.USERPROFILE = join(root, "home");
 
       const failures: string[] = [];
+      // The four verdicts the comparison can end in, counted so the numbers
+      // a review cites can be re-run: `bun test` prints them.
+      const counts = { ok: 0, miss: 0, wrong: 0, false: 0 };
       for (const raw of CASES) {
         const cmd = raw.cmd.replaceAll("{ROOT}", root);
         const cdpath = raw.cdpath?.replaceAll("{ROOT}", root);
@@ -185,21 +205,36 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         const measured = targets.filter((t) => t.confident && isDirectory(t.cwd));
 
         if (pushed && targets.length === 0) {
+          counts.miss++;
           failures.push(`${raw.why}: the guard found no push, but bash ran one in ${bashCwd}`);
         } else if (pushed && measured.some((t) => t.cwd !== bashCwd)) {
+          counts.wrong++;
           failures.push(
             `${raw.why}: the guard would measure ${measured.map((t) => t.cwd).join(", ")}, bash pushed in ${bashCwd}`,
           );
+        } else if (pushed && measured.length === 0) {
+          // The push ran and the guard did not contradict it. When the guard
+          // is unsure the size check does not run: a lost check, not a wrong
+          // one.
+          counts.miss++;
         } else if (!pushed && measured.length > 0) {
+          counts.false++;
           failures.push(
             `${raw.why}: the guard would measure ${measured.map((t) => t.cwd).join(", ")}, but bash ran no push`,
           );
+        } else {
+          counts.ok++;
         }
       }
+      console.log(
+        `oracle: ok=${counts.ok} MISS=${counts.miss} WRONG=${counts.wrong} FALSE=${counts.false} of ${CASES.length} shapes`,
+      );
       expect(failures).toEqual([]);
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
+      if (previousUserprofile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previousUserprofile;
       if (previousCdpath === undefined) delete process.env.CDPATH;
       else process.env.CDPATH = previousCdpath;
       rmSync(root, { recursive: true, force: true });
