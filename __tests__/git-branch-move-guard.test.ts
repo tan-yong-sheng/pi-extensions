@@ -1431,4 +1431,33 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     expect(moves.length).toBe(1);
     expect(moves[0].target).toBe("feat");
   });
+  it("detects SHA-256 all-zero value as a delete", () => {
+    // git update-ref refs/heads/feat 000...000 (64 zeroes) deletes the branch in SHA-256 repos.
+    const moves = findBranchMoves(
+      "git update-ref refs/heads/feat 0000000000000000000000000000000000000000000000000000000000000000",
+      "/proj",
+    );
+    expect(moves.length).toBe(1);
+    expect(moves[0].deletes).toBe("refs/heads/feat");
+  });
+  it("fails closed on multiple branch -D operands", () => {
+    // git branch -D unrelated feature-task deletes both; guard fails closed.
+    const moves = findBranchMoves("git branch -D unrelated feature-task", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toContain("opaque");
+  });
+  it("fails closed on forced rename to pinned branch", async () => {
+    // git branch -M old pinned-branch overwrites the destination.
+    const moves = findBranchMoves("git branch -M old pinned-branch", "/proj");
+    const decision = await decideBranchGuard(
+      moves,
+      async () => null,
+      "/proj",
+      async () => null,
+      async () => false,
+      (branch) => branch === "pinned-branch",
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("overwrite");
+  });
 });

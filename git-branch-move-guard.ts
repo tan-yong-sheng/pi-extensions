@@ -806,6 +806,15 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   // The decision step checks whether the deleted ref is the current branch
   // or the pinned branch.
   if (deleteMode) {
+    // Fail closed on an unrecognized option that may have shifted operands.
+    if (unknownOption) {
+      return { target: "opaque target (indirection)", landsOnProtected: null };
+    }
+    // `git branch -D` accepts multiple operands, but the guard only checks
+    // one deletion per move. Fail closed when there is more than one.
+    if (positionals.length > 1) {
+      return { target: "opaque target (indirection)", landsOnProtected: null };
+    }
     const deleted = positionals[0];
     if (deleted === undefined) return null; // no branch named
     if (isOpaque(deleted)) {
@@ -952,12 +961,13 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   // the ref being written.
   const ref = positional[0];
   const newValue = positional[1];
-  // The all-zero object ID (40 hex zeros) is the deletion sentinel:
-  // `git update-ref refs/heads/feat 0000000000000000000000000000000000000000`
-  // deletes the branch (probed against git 2.43), leaving HEAD pointing at
-  // nothing. Treat it the same as `-d`.
-  const ALL_ZERO_SHA = /^0{40}$/;
-  if (newValue !== undefined && ALL_ZERO_SHA.test(newValue)) {
+  // The all-zero object ID is the deletion sentinel:
+  // `git update-ref refs/heads/feat 000...000` deletes the branch
+  // (probed against git 2.43), leaving HEAD pointing at nothing.
+  // SHA-1 uses 40 hex digits; SHA-256 uses 64. Recognize both.
+  const ALL_ZERO_SHA1 = /^0{40}$/;
+  const ALL_ZERO_SHA256 = /^0{64}$/;
+  if (newValue !== undefined && (ALL_ZERO_SHA1.test(newValue) || ALL_ZERO_SHA256.test(newValue))) {
     if (isOpaque(ref)) {
       return { target: "an indirect ref name", landsOnProtected: null, deletes: ref };
     }
@@ -1048,8 +1058,9 @@ function skipWrapper(
     break;
   }
   // The wrapped command is `git` with a carried GIT_DIR: parse it as one.
+  // Pass workDir too when `-C` was also captured.
   if (wrappedGitDir !== undefined && baseName(toks[j] ?? "") === "git") {
-    parseGitCall(toks, j, movesOut, wrappedGitDir, segmentCwd);
+    parseGitCallWithWorkDir(toks, j, movesOut, wrappedGitDir, workDir, segmentCwd);
     return toks.length;
   }
   // The wrapped command may also be `git` with a carried workDir from `env -C`.
@@ -1694,7 +1705,25 @@ export async function decideBranchGuard(
       const renamesPinned = pinned !== null && move.renames === pinned;
       // A detached worktree can rename a branch pinned by another worktree.
       const renamesPinnedElsewhere = !renamesPinned && move.renames !== undefined && isPinnedBranch(move.renames);
-      if (!renamesHere && !renamesPinned && !renamesPinnedElsewhere) continue;
+      if (!renamesHere && !renamesPinned && !renamesPinnedElsewhere) {
+        // Not a move here — but a forced rename can overwrite the destination.
+        // `git branch -M old pinned-branch` deletes `pinned-branch` and renames `old` to it.
+        if (move.createsForced === true && move.creates !== undefined) {
+          const destPinned = pinned !== null && move.creates === pinned;
+          const destPinnedElsewhere = !destPinned && isPinnedBranch(move.creates);
+          if (destPinned || destPinnedElsewhere) {
+            const whose = destPinnedElsewhere ? "another worktree's pin" : "this worktree's pin";
+            return {
+              blocked: true,
+              reason:
+                `Forced rename to "${move.creates}" would overwrite ${whose} on "${move.creates}", ` +
+                `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
+                worktreeRecipe(move),
+            };
+          }
+        }
+        continue;
+      }
       if (renamesPinnedElsewhere && !renamesHere) {
         // The rename destroys a pin in another worktree.
         return {
