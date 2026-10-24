@@ -30,7 +30,15 @@ describe("worktree recipe", () => {
 		expect(worktreePath("feat+x")).toBe(".worktrees/feat+x");
 		// The encoding marker itself is escaped, so the mapping stays
 		// injective.
-		expect(worktreePath("feat%2Fx")).toBe(".worktrees/feat%252Fx");
+		expect(worktreePath("feat%2Fx")).toBe(".worktrees/feat%252%46x");
+	});
+
+	test("encodes the case so a case-insensitive filesystem cannot merge two branches", () => {
+		// `feat/A` and `feat/a` are distinct branches, but a macOS or
+		// Windows filesystem would map their directories onto one.
+		expect(worktreePath("feat/A")).not.toBe(worktreePath("feat/a"));
+		expect(worktreePath("feat/A")).toBe(".worktrees/feat%2F%41");
+		expect(worktreePath("feat/a")).toBe(".worktrees/feat%2Fa");
 	});
 
 	test("carries the start point so the branch starts where the move said", () => {
@@ -42,15 +50,20 @@ describe("worktree recipe", () => {
 		);
 	});
 
-	test("an orphan branch uses the orphan form", () => {
+	test("an orphan branch uses the two-step form", () => {
+		// `git worktree add --orphan <path>` names the branch after the
+		// path's basename on git 2.43, while a newer git expects the
+		// branch name first. Neither single-argument form is portable, so
+		// the recipe uses the form that works on both.
 		expect(createWorktreeCommand("feat", { orphan: true })).toBe(
-			"git worktree add --orphan .worktrees/feat",
+			"git worktree add --detach .worktrees/feat && " +
+			"git -C .worktrees/feat switch --orphan feat",
 		);
 	});
 
 	test("an orphan name the path cannot reproduce uses the two-step form", () => {
-		// `git worktree add --orphan <path>` names the branch after the
-		// path's basename, so it cannot carry a name with a slash.
+		// The path encodes the slash, so the branch name cannot come from
+		// the path's basename; the two-step form names it explicitly.
 		expect(createWorktreeCommand("feat/x", { orphan: true })).toBe(
 			"git worktree add --detach '.worktrees/feat%2Fx' && " +
 			"git -C '.worktrees/feat%2Fx' switch --orphan feat/x",
@@ -81,8 +94,12 @@ describe("worktree recipe", () => {
 	});
 
 	test("quotes a name a shell would act on", () => {
-		expect(createWorktreeCommand("feat;rm")).toBe("git worktree add -b 'feat;rm' '.worktrees/feat;rm'");
-		expect(createWorktreeCommand("foo'bar")).toBe("git worktree add -b 'foo'\\''bar' '.worktrees/foo'\\''bar'");
+		expect(createWorktreeCommand("feat;rm")).toBe(
+			"git worktree add -b 'feat;rm' '.worktrees/feat%3Brm'",
+		);
+		expect(createWorktreeCommand("foo'bar")).toBe(
+			"git worktree add -b 'foo'\\''bar' '.worktrees/foo%27bar'",
+		);
 	});
 
 	test("the generic recipe names both forms and the case each covers", () => {

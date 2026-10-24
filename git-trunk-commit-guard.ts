@@ -29,10 +29,12 @@
  * Branch movement AWAY from a protected branch is policed by
  * git-branch-move-guard.ts. The two guards are complementary: this one
  * refuses writes TO trunk, that one refuses movement OFF it. They share
- * this file's `splitSegments`/`splitTokens` and the refusal posture.
+ * lib/shell-tokenize.ts (`splitSegments`/`splitTokens`) and the refusal
+ * posture.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
+import { splitSegments, splitTokens, stripShellComment } from "./lib/shell-tokenize.ts";
 import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
 import { isAbsolute, resolve } from "node:path";
 
@@ -257,144 +259,6 @@ const COMMIT_LONG_WITH_VALUE = new Set([
 
 /** Env vars that redirect git to a different repo. */
 const GIT_TARGET_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"] as const;
-
-/**
- * Split a command line on shell separators, respecting quotes.
- * `(` and `)` are emitted as marker segments so callers can scope
- * subshell state (`cd`, checkout-then-commit) with a stack. `{`, `}`,
- * and backticks are plain separators: brace groups share the shell.
- * Note: `$(...)` inside double quotes is NOT split here — it is extracted
- * separately by `extractInnerCommands`, since single-quoted `$()` must not
- * expand while double-quoted `$()` must.
- */
-export function splitSegments(command: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: string | null = null;
-  const push = () => {
-    const s = cur.trim();
-    if (s) out.push(s);
-    cur = "";
-  };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (quote) {
-      cur += ch;
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    const two = command.slice(i, i + 2);
-    if (two === "&&" || two === "||") {
-      push();
-      i++;
-      continue;
-    }
-    if (ch === "(" || ch === ")") {
-      push();
-      out.push(ch);
-      continue;
-    }
-    if (
-      ch === ";" ||
-      ch === "&" ||
-      ch === "|" ||
-      ch === "\n" ||
-      ch === "{" ||
-      ch === "}" ||
-      ch === "`"
-    ) {
-      push();
-      continue;
-    }
-    cur += ch;
-  }
-  push();
-  return out;
-}
-
-/**
- * Split one segment on whitespace, respecting quotes and backslashes.
- * Empty quoted strings (`cd ""`) are preserved as empty-string tokens
- * so callers can distinguish "no argument" (bare `cd` → $HOME) from
- * "empty argument" (`cd ""` → fails, cwd unchanged).
- */
-export function splitTokens(segment: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: string | null = null;
-  // True once any token char (including an empty quoted pair) is seen, so
-  // `""` yields one empty-string token instead of vanishing.
-  let inToken = false;
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i];
-    if (quote) {
-      inToken = true;
-      if (ch === quote) quote = null;
-      else if (ch === "\\" && quote === '"' && i + 1 < segment.length) cur += segment[++i];
-      else cur += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      inToken = true;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < segment.length) {
-      inToken = true;
-      cur += segment[++i];
-      continue;
-    }
-    if (ch === " " || ch === "\t") {
-      if (inToken) {
-        out.push(cur);
-        cur = "";
-        inToken = false;
-      }
-      continue;
-    }
-    inToken = true;
-    cur += ch;
-  }
-  if (inToken) out.push(cur);
-  return out;
-}
-
-/**
- * Strip a `#` comment from one segment. `#` starts a comment only at the
- * start of a word (start of segment or after space/tab); quoted `#` is
- * literal. The comment runs to the end of the segment (`\n` already splits).
- */
-function stripShellComment(seg: string): string {
-  let quote: string | null = null;
-  for (let i = 0; i < seg.length; i++) {
-    const ch = seg[i];
-    if (quote) {
-      if (ch === "\\" && quote === '"' && i + 1 < seg.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < seg.length) {
-      i++;
-      continue;
-    }
-    if (ch === "#" && (i === 0 || seg[i - 1] === " " || seg[i - 1] === "\t")) {
-      return seg.slice(0, i).trimEnd();
-    }
-  }
-  return seg;
-}
 
 function base(cmd: string): string {
   const b = cmd.split("/").pop() ?? cmd;
@@ -1155,11 +1019,14 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       const keep = switched.unresolvable
         ? "Keep this checkout on its current branch"
         : `Keep this checkout on ${switched.branch}`;
+      const where = switched.unresolvable
+        ? "run it from the root of the repository that owns the commit, which this command does not identify"
+        : "run from the repository root";
       return {
         block: true,
         reason:
           `${what} ${keep} and work in an isolated worktree under .worktrees/ ` +
-          `instead of checking out a branch here (run from the repository root): ` +
+          `instead of checking out a branch here (${where}): ` +
           genericWorktreeRecipe(),
       };
     }
@@ -1171,7 +1038,8 @@ export default function protectGitBranches(pi: ExtensionAPI) {
           reason:
             `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). ` +
             `Keep this checkout on its current branch and work in an isolated worktree under .worktrees/ ` +
-            `instead of checking out a branch here (run from the repository root): ` +
+            `instead of checking out a branch here (run it from the root of the repository that owns the commit, ` +
+            `which this command does not identify): ` +
             genericWorktreeRecipe(),
         };
       }

@@ -49,9 +49,10 @@
  * That one refuses writes TO a protected branch; this one refuses
  * movement OFF it.
  *
- * Seams: command segmentation, tokenizing, in-command alias expansion, and
- * `cd`/`pushd` tracking are shared with git-trunk-commit-guard.ts
- * (`splitSegments`, `splitTokens`, `expandCommandAlias`, `applyCd`);
+ * Seams: command segmentation and tokenizing live in lib/shell-tokenize.ts
+ * (`splitSegments`, `splitTokens`), shared with git-trunk-commit-guard.ts;
+ * in-command alias expansion and `cd`/`pushd` tracking are shared with
+ * git-trunk-commit-guard.ts (`expandCommandAlias`, `applyCd`);
  * bash-call narrowing and the `pi.exec` shape live in lib/bash-tool-call.ts.
  * `PROTECTED_BRANCHES` copies the set in git-trunk-commit-guard.ts; keep
  * the two in sync.
@@ -73,10 +74,11 @@
  */
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, dirname, join, resolve, sep } from "node:path";
+import { isAbsolute, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
+import { splitSegments, splitTokens, stripShellComment } from "./lib/shell-tokenize.ts";
 import {
   checkoutWorktreeCommand,
   createWorktreeCommand,
@@ -87,8 +89,6 @@ import {
   type CwdState,
   expandCommandAlias,
   extractInnerCommands,
-  splitSegments,
-  splitTokens,
 } from "./git-trunk-commit-guard.ts";
 
 /** Kept in sync with the set in git-trunk-commit-guard.ts (same trunk branches). */
@@ -661,19 +661,31 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
 }
 
 /**
- * Analyze `git update-ref <rest>`; returns a move when it rewrites HEAD
- * to point at a branch ref. Normal `update-ref HEAD <sha>` (detaches) is
- * not a branch move, but `update-ref HEAD refs/heads/x` is.
+ * Analyze `git update-ref <rest>`; returns a move when it rewrites HEAD.
  *
  * The options come before the ref and they do not all take a value:
  * `--create-reflog` is a flag, so a parser that skips two tokens for it
- * loses the ref and misses the rewrite — `git update-ref --no-deref
- * --create-reflog HEAD refs/heads/x` detaches HEAD, exactly as the form
- * without the flag does. `-d`/`--delete` takes the ref it deletes, which
- * is never a HEAD move. An option the parser does not know fails closed.
+ * loses the ref and misses the rewrite. `-d`/`--delete` takes the ref it
+ * deletes, which is never a HEAD move. An option the parser does not know
+ * fails closed.
+ *
+ * What the write does to HEAD depends on `--no-deref`, and both forms were
+ * checked against real git:
+ *
+ * - Without it, git dereferences HEAD and updates the branch HEAD points
+ *   at. `git update-ref HEAD refs/heads/feat` moves `main` to `feat`'s
+ *   commit while HEAD stays symbolic on `main`: the branch identity is
+ *   unchanged, so it is a tip rewrite, not a move. (A tip rewrite that
+ *   keeps the branch is out of scope here, like `reset` and `rebase`.)
+ * - With it, git writes the value into HEAD itself. HEAD stops being a
+ *   symref and the checkout is detached — the branch identity is lost, and
+ *   a pinned worktree loses its pin that way. The new value is resolved to
+ *   an object id before the write, so this holds whether the value names a
+ *   branch (`refs/heads/feat`) or a commit.
  */
 function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const positional: string[] = [];
+  let noDeref = false;
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
     if (t.startsWith("-") && t !== "-") {
@@ -683,8 +695,12 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
         if (!hasAttached) i++;
         continue;
       }
+      if (name === "--no-deref") {
+        noDeref = true;
+        continue;
+      }
       if (
-        name === "--no-deref" || name === "--deref" || name === "-z" ||
+        name === "--deref" || name === "-z" ||
         name === "--null" || name === "--no-stdin" ||
         name === "--create-reflog" || name === "--no-create-reflog"
       ) {
@@ -706,11 +722,19 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   if (headIdx === -1) return null;
   const newValue = positional[headIdx + 1];
   if (newValue === undefined) return null;
-  if (!newValue.startsWith("refs/heads/")) return null;
+  if (!noDeref) {
+    // The write dereferences HEAD: the branch HEAD points at is updated
+    // and HEAD stays on it. The branch identity does not change.
+    return null;
+  }
+  // `--no-deref`: HEAD itself is replaced, so the checkout detaches and
+  // the branch it was on is left. Whether the value names a branch or a
+  // commit makes no difference — git resolves it to an object id either
+  // way, and HEAD is no longer a symref.
   if (isOpaque(newValue)) {
     return { target: "opaque target (indirection)", landsOnProtected: null };
   }
-  return landingOn(shortBranchName(newValue), newValue);
+  return { target: "detached HEAD", landsOnProtected: null };
 }
 
 /** Skip a wrapper invocation; return the index of its command slot. Recurses
@@ -1018,9 +1042,27 @@ function attachRepo(
   } else if (gitDir !== undefined) {
     if (segCwd !== undefined) repo = { cwd: segCwd, gitDir };
   } else if (gitDirOpaque) {
+    // The repository the command targets cannot be resolved, so the
+    // branch it would move is unknown. Judging the move against the
+    // session's repository would be judging the wrong checkout: fail
+    // closed instead.
     if (segCwd !== undefined) repo = { cwd: segCwd };
+    return {
+      ...move,
+      repo: repo ?? { cwd: segmentCwd.path },
+      unresolvedCwd: "unresolvable repository target",
+    };
   } else if (segCwd !== undefined) {
     repo = { cwd: segCwd };
+  }
+  if (gitDirOpaque) {
+    // The same, when a `-C` directory was resolved alongside an opaque
+    // `--git-dir`/`GIT_DIR`: the target repository is still unknown.
+    return {
+      ...move,
+      repo: repo ?? { cwd: segmentCwd.path },
+      unresolvedCwd: "unresolvable repository target",
+    };
   }
   if (repo === undefined) {
     // No resolvable repo anywhere (unresolved cd, or opaque everything):
@@ -1058,7 +1100,9 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
     for (const move of findBranchMovesIn(cmd, cur)) out.push(move);
     cur = saved;
   };
-  for (const seg of splitSegments(command)) {
+  for (const raw of splitSegments(command)) {
+    // A trailing `# comment` is not part of the command.
+    const seg = stripShellComment(raw);
     // Subshell scope: `(cd /x && git switch feat)` leaves the parent cwd alone.
     if (seg === "(") {
       stack.push(cur);
@@ -1124,7 +1168,8 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
   const out: BranchMove[] = [];
   let cur: CwdState = { ...start };
   const stack: CwdState[] = [];
-  for (const seg of splitSegments(command)) {
+  for (const raw of splitSegments(command)) {
+    const seg = stripShellComment(raw);
     if (seg === "(") {
       stack.push(cur);
       continue;
@@ -1431,10 +1476,14 @@ export function readWorktreeRecords(
  * whose path happens to prefix it.
  */
 export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string | null {
+  // Paths are compared with one separator: a Windows path uses `\`, and a
+  // prefix match on `/` alone would miss the containment.
+  const target = cwd.replaceAll("\\", "/");
   let best: PinnedWorktree | null = null;
   for (const row of records) {
-    if (cwd !== row.path && !cwd.startsWith(`${row.path}/`)) continue;
-    if (best === null || row.path.length > best.path.length) best = row;
+    const path = row.path.replaceAll("\\", "/");
+    if (target !== path && !target.startsWith(`${path}/`)) continue;
+    if (best === null || path.length > best.path.length) best = row;
   }
   return best === null ? null : best.branch;
 }
@@ -1450,17 +1499,21 @@ export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string |
  * to follow the git dir rather than the command's cwd.
  */
 export function worktreePathForGitDir(gitDir: string): string | null {
-  const marker = `${sep}.git${sep}worktrees${sep}`;
-  const idx = gitDir.indexOf(marker);
+  const dir = gitDir.replace(/[\\/]+$/, "");
+  // The marker is matched with one separator: a git dir may be written
+  // with `/` on any platform, and a Windows path uses `\`.
+  const normalized = dir.replaceAll("\\", "/");
+  const marker = "/.git/worktrees/";
+  const idx = normalized.indexOf(marker);
   if (idx !== -1) {
     try {
-      const target = readFileSync(join(gitDir, "gitdir"), "utf8").trim();
+      const target = readFileSync(join(dir, "gitdir"), "utf8").trim();
       return target.length > 0 ? dirname(target) : null;
     } catch {
       return null;
     }
   }
-  if (gitDir.endsWith(`${sep}.git`)) return dirname(gitDir);
+  if (normalized.endsWith("/.git")) return dirname(dir);
   return null;
 }
 
@@ -1499,8 +1552,11 @@ export default function protectBranchSwitching(
       records ??= readRecords();
       // A command that targets another repository with `--git-dir` or
       // `GIT_DIR` moves that repository's HEAD, so the pin belongs to
-      // the worktree the git dir names, not to the command's cwd.
-      const gitDirPath = repo.gitDir === undefined ? null : worktreePathForGitDir(repo.gitDir);
+      // the worktree the git dir names, not to the command's cwd. A
+      // relative git dir is relative to that cwd.
+      const gitDirPath = repo.gitDir === undefined
+        ? null
+        : worktreePathForGitDir(resolve(repo.cwd, repo.gitDir));
       return pinnedBranchIn(records, gitDirPath ?? repo.cwd);
     };
     const decision = await decideBranchGuard(moves, branchAt, ctx.cwd, pinnedBranchAt);

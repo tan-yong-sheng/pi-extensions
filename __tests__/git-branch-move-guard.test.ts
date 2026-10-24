@@ -191,6 +191,60 @@ describe("findBranchMoves — git checkout", () => {
   });
 });
 
+describe("findBranchMoves — shell redirections and comments", () => {
+  // The file a command redirects to is not a git argument. Read as one it
+  // made a branch switch look like the legacy `<ref> <paths...>` file
+  // restore, and the move went unseen. Real git switches in every form
+  // below (verified against git 2.43).
+  it("sees a move whose output is redirected", () => {
+    for (const cmd of [
+      "git switch feat > out.txt",
+      "git switch feat >out.txt",
+      "git switch feat >> out.txt",
+      "git switch feat 2> err.txt",
+      "git switch feat 2>err.txt",
+      "git switch feat 2>&1",
+      "git switch feat &> out.txt",
+      "git switch feat &>> out.txt",
+      "git switch feat >| out.txt",
+      "git switch feat <<< word",
+      "git switch > out.txt feat",
+      "git checkout feat > out.txt",
+      "git checkout feat 2>&1",
+    ]) {
+      expect(targetOf(cmd), cmd).toBe("feat");
+    }
+  });
+  it("sees a move that ends in a comment", () => {
+    // `#` starts a comment at a word boundary; git ignores the rest of
+    // the line, so the branch switch still happens.
+    expect(targetOf("git switch feat # a note")).toBe("feat");
+    expect(targetOf("git checkout feat # a note")).toBe("feat");
+  });
+  it("keeps a redirect out of a creation's start point", () => {
+    // `2>&1` is not a start point. The recipe has to create the branch
+    // from HEAD, not from a branch named `2>`.
+    const moves = findBranchMoves("git switch --orphan feat 2>&1", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].creates).toBe("feat");
+    expect(moves[0].createsFrom).toBe(undefined);
+  });
+  it("keeps a quoted or escaped > in the name", () => {
+    // A quoted or escaped `>` is part of the name, not a redirection.
+    expect(targetOf('git checkout "feat>x"')).toBe("feat>x");
+    expect(targetOf("git checkout feat\\>x")).toBe("feat>x");
+    // A `#` inside a name is not a comment.
+    expect(targetOf("git checkout feat#notacomment")).toBe("feat#notacomment");
+  });
+  it("sees the other rewrites behind a redirect too", () => {
+    // The rewrite vectors are read from the same command text, so a
+    // redirect hides none of them.
+    expect(targetOf("git symbolic-ref HEAD refs/heads/feat > out.txt")).toBe("refs/heads/feat");
+    expect(targetOf("git update-ref --no-deref HEAD refs/heads/feat 2>&1")).toBe("detached HEAD");
+    expect(targetOf("git branch -m main feature > out.txt")).toBe("renamed branch 'feature'");
+  });
+});
+
 describe("findBranchMoves — in-command aliases", () => {
   it("expands an alias to checkout/switch as a move", () => {
     // OCR high: same expansion as the trunk guard — the alias body runs in
@@ -652,22 +706,29 @@ describe("findBranchMoves — git symbolic-ref (bypass vector)", () => {
 });
 
 describe("findBranchMoves — git update-ref (bypass vector)", () => {
-  it("flags update-ref HEAD to a branch ref", () => {
-    expect(targetOf("git update-ref HEAD refs/heads/feat")).toBe("refs/heads/feat");
+  it("treats a plain update-ref of HEAD as a tip rewrite, not a move", () => {
+    // Without `--no-deref`, git dereferences HEAD: the branch HEAD points
+    // at is updated and HEAD stays symbolic on it. The branch identity
+    // does not change, so this is not a branch move. (Checked against
+    // real git: `git update-ref HEAD refs/heads/feat` moves `main` to
+    // `feat`'s commit and leaves HEAD on `main`.)
+    expect(targetOf("git update-ref HEAD refs/heads/feat")).toBe(null);
+    expect(targetOf("git update-ref HEAD abc123")).toBe(null);
+    expect(targetOf("git update-ref HEAD refs/tags/v1.0")).toBe(null);
   });
-  it("parses update-ref options, which do not all take a value", () => {
-    // `--create-reflog` is a flag. A parser that skips two tokens for it
-    // loses the ref, and `git update-ref --no-deref --create-reflog HEAD
-    // refs/heads/feat` detaches HEAD exactly as the form without the flag
-    // does — a rewrite the guard has to see.
+  it("treats --no-deref HEAD as a detach, whatever the value names", () => {
+    // With `--no-deref`, git writes the value into HEAD itself: HEAD
+    // stops being a symref and the checkout detaches, so the branch is
+    // left. The value is resolved to an object id either way.
     for (const cmd of [
       "git update-ref --no-deref HEAD refs/heads/feat",
+      "git update-ref --no-deref HEAD abc123",
       "git update-ref --no-deref --create-reflog HEAD refs/heads/feat",
       "git update-ref --create-reflog --no-deref HEAD refs/heads/feat",
       "git update-ref -m reason --no-deref HEAD refs/heads/feat",
       "git update-ref -mreason --no-deref HEAD refs/heads/feat",
     ]) {
-      expect(targetOf(cmd), cmd).toBe("refs/heads/feat");
+      expect(targetOf(cmd), cmd).toBe("detached HEAD");
     }
   });
   it("allows the update-ref forms that move no branch", () => {
@@ -683,23 +744,15 @@ describe("findBranchMoves — git update-ref (bypass vector)", () => {
       "opaque target (indirection)",
     );
   });
-  it("allows update-ref HEAD to a commit or tag (not a branch switch)", () => {
-    expect(targetOf("git update-ref HEAD abc123")).toBe(null);
-    expect(targetOf("git update-ref HEAD refs/tags/v1.0")).toBe(null);
-  });
   it("ignores update-ref on non-HEAD refs", () => {
     expect(targetOf("git update-ref refs/heads/feat abc123")).toBe(null);
-  });
-  it("recognizes landing on a protected branch", () => {
-    const moves = findBranchMoves("git update-ref HEAD refs/heads/main");
-    expect(moves.length).toBe(1);
-    expect(moves[0].landsOnProtected).toBe("main");
-  });
-  it("handles --no-deref before the refs", () => {
-    expect(targetOf("git update-ref --no-deref HEAD refs/heads/feat")).toBe("refs/heads/feat");
+    expect(targetOf("git update-ref --no-deref refs/heads/feat abc123")).toBe(null);
   });
   it("flags an opaque branch ref (fail-closed)", () => {
-    expect(targetOf("git update-ref HEAD refs/heads/$BRANCH")).toBe("opaque target (indirection)");
+    expect(targetOf("git update-ref HEAD refs/heads/$BRANCH")).toBe(null);
+    expect(targetOf("git update-ref --no-deref HEAD refs/heads/$BRANCH")).toBe(
+      "opaque target (indirection)",
+    );
   });
 });
 
@@ -764,6 +817,17 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
     ];
     expect(pinnedBranchIn(records, "/repo/.worktrees/a/src")).toBe("feat-a");
     expect(pinnedBranchIn(records, "/repo/src")).toBe("main");
+  });
+  it("matches a Windows path whatever separator it uses", () => {
+    // A Windows path uses `\`, and a command run in a subdirectory of a
+    // pinned worktree has to find the pin through it.
+    const records = [{ path: "C:\\repo\\.worktrees\\a", branch: "feat-a" }];
+    expect(pinnedBranchIn(records, "C:\\repo\\.worktrees\\a")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "C:\\repo\\.worktrees\\a\\src")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "C:\\repo\\.worktrees\\ab")).toBe(null);
+    // A record written with `/` matches a cwd written with `\`.
+    const mixed = [{ path: "D:/repo/.worktrees/b", branch: "feat-b" }];
+    expect(pinnedBranchIn(mixed, "D:\\repo\\.worktrees\\b\\src")).toBe("feat-b");
   });
 });
 

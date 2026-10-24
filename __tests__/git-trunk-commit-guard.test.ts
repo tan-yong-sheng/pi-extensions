@@ -1,47 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { findCommitSites, protectedCheckoutThenCommit, splitSegments, splitTokens } from "../git-trunk-commit-guard.ts";
-
-describe("splitSegments", () => {
-  it("splits on &&, ;, |, and newlines", () => {
-    expect(splitSegments("cd /x && git commit -m hi\ngit status")).toEqual([
-      "cd /x",
-      "git commit -m hi",
-      "git status",
-    ]);
-    expect(splitSegments("true || git commit -m hi; echo done")).toEqual([
-      "true",
-      "git commit -m hi",
-      "echo done",
-    ]);
-  });
-
-  it("splits subshell and brace-group contents into segments", () => {
-    expect(splitSegments("(git commit -m hi)")).toContain("git commit -m hi");
-    expect(splitSegments("{ git commit -m hi; }")).toContain("git commit -m hi");
-  });
-
-  it("marks subshell boundaries so scanners can scope state", () => {
-    expect(splitSegments("(cd /x && git commit)")).toContain("(");
-    expect(splitSegments("{ git commit; }")).not.toContain("{");
-  });
-
-  it("does not split inside quotes (but still sees inner commands)", () => {
-    expect(splitSegments('git commit -m "a && b"')).toHaveLength(1);
-    expect(splitSegments('echo "$(git commit -m hi)"')).toHaveLength(1);
-  });
-
-  it("splits command substitution boundaries", () => {
-    // $(...) inner text becomes its own segment; the outer fragment is inert.
-    expect(splitSegments("echo $(git commit -m hi)")).toContain("git commit -m hi");
-  });
-});
-
-describe("splitTokens", () => {
-  it("respects quotes and backslash escapes", () => {
-    expect(splitTokens(`git commit -m "hello world"`)).toEqual(["git", "commit", "-m", "hello world"]);
-    expect(splitTokens("git commit -m hello\\ world")).toEqual(["git", "commit", "-m", "hello world"]);
-  });
-});
+import { findCommitSites, protectedCheckoutThenCommit } from "../git-trunk-commit-guard.ts";
+import { splitTokens } from "../lib/shell-tokenize.ts";
 
 describe("findCommitSites", () => {
   const cwd = "/sess";
@@ -220,6 +179,20 @@ describe("protectedCheckoutThenCommit", () => {
       branch: "previous branch (-)",
       unresolvable: true,
     });
+  });
+
+  it("sees a checkout whose output is redirected", () => {
+    // The file a command redirects to is not a git argument. Read as one
+    // it made the checkout look like a path restore, and the commit onto
+    // trunk went unseen.
+    for (const cmd of [
+      "git checkout main > out.txt && git commit -m hi",
+      "git checkout > out.txt main && git commit -m hi",
+      "git checkout main 2>&1 && git commit -m hi",
+      "git switch main > out.txt && git commit -m hi",
+    ]) {
+      expect(protectedCheckoutThenCommit(cmd), cmd).toEqual({ branch: "main", unresolvable: false });
+    }
   });
 
   it("skips unknown short clusters in checkout (not branch names)", () => {

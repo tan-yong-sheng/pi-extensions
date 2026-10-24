@@ -10,6 +10,10 @@
 - `git -C <repo> commit` and `cd <repo> && git commit` are adjudicated against the
   target repo's branch, not the session's cwd.
 - `git checkout main && git commit …` in one command is refused.
+- A checkout whose output is redirected is still a checkout. The file a
+  command redirects to is not a git argument; read as one it made the checkout
+  look like a path restore, and the commit onto trunk went unseen. The
+  redirection operator and its target are dropped before the command is read.
 - A commit off trunk passes untouched.
 - Paired with `git-branch-move-guard.ts`: that one refuses movement *off* trunk,
   this one refuses writes *to* it.
@@ -20,6 +24,11 @@
 - The refusal names the branch the checkout is actually on. The protected set is
   `main`, `master`, `release` and `production`, so telling a model sitting on
   `master` to "keep this checkout on main" would name a branch it is not on.
+- When the command targets a repository the guard cannot identify (a dynamic
+  `GIT_DIR`, an unresolved `cd`), the refusal says so rather than pointing at
+  "the repository root": the recipe's paths are relative, and the guard does
+  not know which root they belong to. The two worktree forms are still named,
+  but the message says the repository has to be resolved first.
 
 ## How to get to it (user POV)
 
@@ -55,6 +64,12 @@ A third journey proves the branch naming: on a repo whose branch is `master`,
 `git commit -m hi` is refused with `Keep this checkout on master` — not
 `main`.
 
+A fourth journey proves the checkout behind a redirect is still seen:
+`git checkout > out.txt main && git commit -m hi` is refused with `Command
+switches to protected branch "main" and then commits.` — the
+checkout-then-commit rule, since the command checks out trunk first — and the
+commit count stays 1.
+
 ## Gotchas
 
 - **Invoke this journey as a file, not inline.** The command under test is a
@@ -72,3 +87,9 @@ A third journey proves the branch naming: on a repo whose branch is `master`,
 - Not covered here: the `git -C <repo>` and `cd <repo> &&` forms.
 - The paired `git-branch-move-guard.ts` has its own journeys — see
   [`git-branch-move-guard.md`](git-branch-move-guard.md).
+- **Pin the child's model.** The child's default model can be rate-limited
+  (`429 ... Free usage limit reached`), and pi then retries with a backoff
+  until the journey times out. That run reports a timeout with zero tool
+  calls — an infrastructure failure, not a guard failure. `--model
+  magpie/nvidia/minimaxai/minimax-m3.1-flash` pins a model with quota, and
+  `tool calls (0)` in the digest tells the two apart.

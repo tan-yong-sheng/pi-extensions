@@ -58,4 +58,17 @@ describe("trunk commit guard — refusal recipe", () => {
     const run = harness("feature-x");
     expect(await run("git commit -m hi", "/repo")).toBeUndefined();
   });
+
+  it("does not point at a repository root it cannot identify", async () => {
+    // OCR medium: with an unresolvable target the guard does not know
+    // which repository the relative `.worktrees/<branch>` path belongs
+    // to, so the refusal must not present it as directly runnable from
+    // "the repository root".
+    const run = harness("main");
+    const decision = await run('GIT_DIR="$GIT" git commit -m hi', "/repo");
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("unresolvable repo");
+    expect(decision?.reason).not.toContain("run from the repository root");
+    expect(decision?.reason).toContain("does not identify");
+  });
 });

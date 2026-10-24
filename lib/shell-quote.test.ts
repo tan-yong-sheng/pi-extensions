@@ -20,4 +20,13 @@ describe("shellQuote", () => {
 	test("escapes an embedded single quote the POSIX way", () => {
 		expect(shellQuote("foo'bar")).toBe("'foo'\\''bar'");
 	});
+
+	test("quotes the empty word and a word ending in a newline", () => {
+		// The empty word would vanish from an unquoted command. A trailing
+		// newline passes JavaScript's `$` anchor, so the safe-word check
+		// looks for an unsafe character rather than matching a safe one.
+		expect(shellQuote("")).toBe("''");
+		expect(shellQuote("feat\n")).toBe("'feat\n'");
+		expect(shellQuote("feat\nrm -rf x")).toBe("'feat\nrm -rf x'");
+	});
 });

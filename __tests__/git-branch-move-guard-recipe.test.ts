@@ -48,7 +48,7 @@ describe("refusal recipes — the worktree command to run instead", () => {
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
       expect(decision.reason).toContain(
-        "git worktree add '.worktrees/feat;rm' 'feat;rm'",
+        "git worktree add '.worktrees/feat%3Brm' 'feat;rm'",
       );
     }
   });
@@ -68,8 +68,9 @@ describe("refusal recipes — the worktree command to run instead", () => {
   });
 
   it("uses the orphan form for a refused orphan creation", async () => {
-    // `git worktree add --orphan <path>` starts a branch with no history,
-    // which the plain create form cannot express.
+    // An orphan branch starts with no history, which the plain create
+    // form cannot express. The two-step form works on every git version:
+    // `worktree add --orphan` changed its argument order after 2.43.
     const decision = await decideBranchGuard(
       findBranchMoves("git checkout --orphan feat", "/proj"),
       branchAt,
@@ -77,7 +78,9 @@ describe("refusal recipes — the worktree command to run instead", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.reason).toContain("git worktree add --orphan .worktrees/feat");
+      expect(decision.reason).toContain(
+        "git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat",
+      );
       expect(decision.reason).not.toContain("add -b feat");
     }
   });
@@ -128,7 +131,7 @@ describe("refusal recipes — the worktree command to run instead", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.reason).toContain("git worktree add -b 'foo'\\''bar' '.worktrees/foo'\\''bar'");
+      expect(decision.reason).toContain("git worktree add -b 'foo'\\''bar' '.worktrees/foo%27bar'");
     }
   });
 

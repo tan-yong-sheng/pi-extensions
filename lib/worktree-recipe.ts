@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import { shellQuote } from "./shell-quote.ts";
 
 /**
@@ -21,18 +20,38 @@ import { shellQuote } from "./shell-quote.ts";
  *
  * Paths are relative to the repository's main checkout, under the house
  * `.worktrees/` directory. The branch name is encoded rather than
- * flattened: `/` and `%` become `%2F` and `%25`, so two distinct
- * branch names never claim the same directory. (A plain `/` → `+`
- * flattening maps `feat/x` and `feat+x` onto one path.)
+ * flattened: every character outside a lowercase, filesystem-safe set
+ * becomes `%XY`, so two distinct branch names never claim the same
+ * directory on any filesystem. (A plain `/` → `+` flattening maps `feat/x`
+ * and `feat+x` onto one path, and leaving the case alone maps `feat/A`
+ * and `feat/a` onto one path on a case-insensitive filesystem.)
  */
 const WORKTREE_DIR = ".worktrees";
 
 /**
  * The directory a new worktree for `name` goes in. The encoding is
  * injective: distinct branch names get distinct directories.
+ *
+ * Uppercase letters are encoded too. The encoding is case-preserving as a
+ * string, but a case-insensitive filesystem (macOS, Windows) would map
+ * `feat/A` and `feat/a` onto one directory, and then one branch's recipe
+ * would point at the other branch's worktree. Percent-encoding the
+ * uppercase letters keeps the two apart on every filesystem.
  */
 export function worktreePath(name: string): string {
-	return `${WORKTREE_DIR}/${name.replaceAll("%", "%25").replaceAll("/", "%2F")}`;
+	return `${WORKTREE_DIR}/${encodeBranchName(name)}`;
+}
+
+/** Percent-encode the characters that make a branch name unsafe as a path. */
+function encodeBranchName(name: string): string {
+	// One pass: a second pass would encode the percent signs this one
+	// produced. The safe set is lowercase-only, so the result is the same
+	// on a case-insensitive filesystem; the hex digits are always
+	// uppercase, so two names can never land on one directory.
+	return name.replace(
+		/[^a-z0-9_.+\-]/g,
+		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+	);
 }
 
 /** How a branch is created: at a start point, or with no history at all. */
@@ -65,18 +84,19 @@ export interface CreateOptions {
  * command: dropping it would create the branch at the current HEAD
  * instead, which is a different history than the move intended.
  *
- * An orphan branch needs its own form. `git worktree add --orphan <path>`
- * names the branch after the path's basename and takes no start point, so
- * it can only carry a name the path reproduces; a name the path cannot
- * reproduce (one with a slash or a percent), or an orphan with a start
- * point, uses the two-step form instead — the worktree starts detached and
- * the orphan branch is created inside it.
+ * An orphan branch needs its own form, and the form that works everywhere
+ * is the two-step one: `git worktree add --orphan <path>` takes the path
+ * alone on git 2.43 and names the branch after the path's basename, while
+ * a newer git expects the branch name first (`--orphan <new-branch>
+ * <path>`) — so neither single-argument form is portable. `git switch
+ * --orphan` inside a detached worktree is the same on both, and it keeps
+ * the files the refused command would have kept.
  *
- * A force-create needs its own form for the same reason: `-b` fails on a
- * branch that already exists, where `-B`/`-C` resets it and succeeds. The
- * two-step form creates the worktree detached at the start point and
- * resets the branch inside it, which works whether or not the branch
- * exists.
+ * A force-create needs its own form for the same reason as before: `-b`
+ * fails on a branch that already exists, where `-B`/`-C` resets it and
+ * succeeds. The two-step form creates the worktree detached at the start
+ * point and resets the branch inside it, which works whether or not the
+ * branch exists.
  */
 export function createWorktreeCommand(name: string, options: CreateOptions = {}): string {
 	const path = worktreePath(name);
@@ -84,9 +104,6 @@ export function createWorktreeCommand(name: string, options: CreateOptions = {})
 		? (options.fromPlaceholder === true ? " <start-point>" : "")
 		: ` ${shellQuote(options.from)}`;
 	if (options.orphan === true) {
-		if (basename(path) === name && options.from === undefined) {
-			return `git worktree add --orphan ${shellQuote(path)}`;
-		}
 		return `git worktree add --detach ${shellQuote(path)}${from} && ` +
 			`git -C ${shellQuote(path)} switch --orphan ${shellQuote(name)}`;
 	}

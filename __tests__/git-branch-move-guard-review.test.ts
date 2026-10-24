@@ -1,14 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
   decideBranchGuard,
   findBranchMoves,
   pinnedBranchIn,
+  readWorktreeRecords,
   worktreePathForGitDir,
   type PinnedWorktree,
 } from "../git-branch-move-guard.ts";
+import protectBranchSwitching from "../git-branch-move-guard.ts";
 
 const branchAt = async () => "main";
 const pinnedAt = async () => null;
@@ -31,8 +33,12 @@ describe("update-ref --stdin (a transaction the scanner cannot see)", () => {
     }
   });
   it("does not mistake --no-stdin for the transaction form", () => {
-    // `--no-stdin` is the default: the refs are on the command line.
-    expect(targetOf("git update-ref --no-stdin HEAD refs/heads/feat")).toBe("refs/heads/feat");
+    // `--no-stdin` is the default: the refs are on the command line, and
+    // without `--no-deref` the write updates the branch HEAD points at.
+    expect(targetOf("git update-ref --no-stdin HEAD refs/heads/feat")).toBe(null);
+    expect(targetOf("git update-ref --no-stdin --no-deref HEAD refs/heads/feat")).toBe(
+      "detached HEAD",
+    );
   });
 });
 
@@ -51,6 +57,27 @@ describe("an opaque start point", () => {
       expect(decision.reason).toContain("git worktree add -b feat .worktrees/feat <start-point>");
       expect(decision.reason).not.toContain("$BASE");
     }
+  });
+});
+
+describe("update-ref --no-deref (the write replaces HEAD itself)", () => {
+  it("flags a detach as a move", () => {
+    // `git update-ref --no-deref HEAD <sha>` replaces HEAD, so the
+    // checkout leaves its branch: a pinned tree loses its pin that way.
+    // Without `--no-deref` the write updates the branch HEAD points at
+    // and HEAD stays attached, which is not a move.
+    expect(targetOf("git update-ref --no-deref HEAD abc123")).toBe("detached HEAD");
+    expect(targetOf("git update-ref --no-deref HEAD refs/tags/v1.0")).toBe("detached HEAD");
+    expect(targetOf("git update-ref HEAD abc123")).toBe(null);
+  });
+  it("refuses the detach on a protected branch", async () => {
+    const decision = await decideBranchGuard(
+      findBranchMoves("git update-ref --no-deref HEAD abc123", "/proj"),
+      branchAt,
+      "/proj",
+      pinnedAt,
+    );
+    expect(decision.blocked).toBe(true);
   });
 });
 
@@ -85,5 +112,78 @@ describe("a command that targets another repository by git dir", () => {
     expect(worktreePathForGitDir(gitDir)).toBe(task);
     // The registry lookup uses the resolved worktree path.
     expect(pinnedBranchIn(records, worktreePathForGitDir(gitDir) ?? "")).toBe("feature-task");
+  });
+
+  it("resolves a relative git dir against the command's directory", () => {
+    // `git --git-dir ../task/.git ...` names the git dir relative to the
+    // directory the command runs in.
+    const root = mkdtempSync(join(tmpdir(), "gitdir-rel-"));
+    const task = join(root, "task");
+    mkdirSync(join(task, ".git", "worktrees", "wt1"), { recursive: true });
+    writeFileSync(join(task, ".git", "worktrees", "wt1", "gitdir"), `${join(task, ".git")}\n`);
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere, { recursive: true });
+    const gitDir = join(task, ".git", "worktrees", "wt1");
+    const rel = relative(elsewhere, gitDir);
+    expect(rel.startsWith("..")).toBe(true);
+    expect(worktreePathForGitDir(resolve(elsewhere, rel))).toBe(task);
+  });
+
+  it("fails closed when the git dir cannot be resolved", () => {
+    // An opaque `--git-dir`/`GIT_DIR` names an unknown repository, so the
+    // branch it would move is unknown too.
+    const moves = findBranchMoves("git --git-dir=$GIT symbolic-ref HEAD refs/heads/other", "/sess");
+    expect(moves.length).toBe(1);
+    expect(moves[0].unresolvedCwd).toBeDefined();
+  });
+});
+
+describe("the registered handler — the pin follows the git dir", () => {
+  it("blocks a rewrite of a registered worktree's HEAD from elsewhere", async () => {
+    // The wiring, not just the helpers: the handler must resolve the git
+    // dir to the worktree it names and read that worktree's pin, even
+    // though the command runs in another directory.
+    const root = mkdtempSync(join(tmpdir(), "gitdir-wiring-"));
+    const task = join(root, "task");
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(join(task, ".git", "worktrees", "wt1"), { recursive: true });
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(task, ".git", "worktrees", "wt1", "gitdir"), `${join(task, ".git")}\n`);
+    const registryDir = join(root, "registry");
+    mkdirSync(registryDir, { recursive: true });
+    writeFileSync(
+      join(registryDir, "worktrees-registry.json"),
+      JSON.stringify([{ path: task, branch: "feature-task" }]),
+    );
+
+    let handler:
+      | ((event: unknown, ctx: { cwd: string }) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(_event: string, registered: typeof handler) {
+        handler = registered;
+      },
+      exec(_command: string, args: string[], opts: { cwd: string }) {
+        // The branch lookup runs with the call's own `--git-dir`, so the
+        // fake answers from the git dir, not from the cwd.
+        if (args[0] !== "symbolic-ref") {
+          return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+        }
+        const gitDir = args.find((a) => a.startsWith("--git-dir="));
+        if (gitDir !== undefined && gitDir.includes("worktrees/wt1")) {
+          return Promise.resolve({ code: 0, stdout: "feature-task\n", stderr: "" });
+        }
+        return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+      },
+    };
+    protectBranchSwitching(pi as never, () => readWorktreeRecords(registryDir));
+
+    const gitDir = join(task, ".git", "worktrees", "wt1");
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: `git --git-dir=${gitDir} symbolic-ref HEAD refs/heads/other` } },
+      { cwd: elsewhere },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("feature-task");
   });
 });

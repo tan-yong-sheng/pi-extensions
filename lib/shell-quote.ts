@@ -10,11 +10,17 @@
  * Git refnames admit `;`, `$`, `&`, backticks and quotes (`check-ref-format`
  * forbids spaces, `~`, `^`, `:`, `?`, `*`, `[` and control bytes, but none
  * of those), so a name that reaches a shell command has to be quoted.
+ *
+ * The check looks for a character outside the safe set rather than for one
+ * inside it: in JavaScript `$` also matches just before a final line
+ * terminator, so `^...$` would accept "feat\n" and leave it unquoted, and
+ * a newline in the word would change how the shell reads the command. An
+ * empty word is quoted too: unquoted, it would vanish from the command.
  */
-const SAFE_WORD = /^[A-Za-z0-9_\/\-.=:]+$/;
+const UNSAFE_WORD = /[^A-Za-z0-9_\/\-.=:]/;
 
 /** Quote a word for POSIX sh, leaving ordinary words untouched. */
 export function shellQuote(arg: string): string {
-	if (SAFE_WORD.test(arg)) return arg;
+	if (arg.length > 0 && !UNSAFE_WORD.test(arg)) return arg;
 	return `'${arg.replace(/'/g, "'\\''")}'`;
 }
