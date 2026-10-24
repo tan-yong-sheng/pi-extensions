@@ -14,6 +14,12 @@
   command redirects to is not a git argument; read as one it made the checkout
   look like a path restore, and the commit onto trunk went unseen. The
   redirection operator and its target are dropped before the command is read.
+- The command is read the way the shell reads it. A `#` at the start of a word
+  begins a comment, a backslash escapes the character after it, a backslash
+  before a newline joins two lines into one command, and a here-document body
+  is text rather than commands. Each of those changes what the shell runs,
+  and each was a way to see a commit that never happened — or to miss one
+  that did.
 - A commit off trunk passes untouched.
 - Paired with `git-branch-move-guard.ts`: that one refuses movement *off* trunk,
   this one refuses writes *to* it.
@@ -38,8 +44,8 @@ no new commit.
 
 ## Driving it with drive.ts
 
-Proven: `PASS`, exit 0, refusal in the `bash` tool result, and the scratch repo's
-commit count still 1 afterwards.
+Proven: 5 journeys, each `PASS`, with the refusal in the `bash` tool result,
+exit 0, and the scratch repo's commit count still 1 afterwards.
 
 ```sh
 SCRATCH=$(mktemp -d /tmp/vtrunk.XXXXXX)
@@ -69,6 +75,10 @@ A fourth journey proves the checkout behind a redirect is still seen:
 switches to protected branch "main" and then commits.` — the
 checkout-then-commit rule, since the command checks out trunk first — and the
 commit count stays 1.
+
+A fifth journey proves a commit behind a comment is not a commit:
+`echo hi # git commit -m hi` is allowed, because the shell never runs the
+commit — the comment hides it.
 
 ## Gotchas
 

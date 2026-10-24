@@ -41,6 +41,15 @@ describe("worktree recipe", () => {
 		expect(worktreePath("feat/a")).toBe(".worktrees/feat%2Fa");
 	});
 
+	test("encodes every byte, so two unicode names cannot merge", () => {
+		// A per-character escape was not injective: a character above
+		// U+00FF takes more than two hex digits, so `Ā0` and `က`
+		// both encoded to `%1000`. The escape is fixed-width per byte.
+		expect(worktreePath("Ā0")).not.toBe(worktreePath("က"));
+		expect(worktreePath("Ā0")).toBe(".worktrees/%C4%800");
+		expect(worktreePath("က")).toBe(".worktrees/%E1%80%80");
+	});
+
 	test("carries the start point so the branch starts where the move said", () => {
 		expect(createWorktreeCommand("feat", { from: "main" })).toBe(
 			"git worktree add -b feat .worktrees/feat main",

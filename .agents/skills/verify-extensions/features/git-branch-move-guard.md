@@ -42,7 +42,15 @@ was created for.
   branch HEAD is on leaves HEAD pointing at the new name. Renaming another
   branch leaves the checkout where it is and is allowed. The rename is
   recognised from `branch -m`/`-M` only; `branch -c` copies, `branch -d`
-  deletes, and neither moves the checkout.
+  deletes, and neither moves the checkout. A *forced* rename (`-M`) may
+  replace a destination branch that already exists, so its recipe is the
+  two-step force form rather than the create form, which would fail on that
+  branch.
+- A force-create onto the branch HEAD is already on is not a move:
+  `git switch -C main` on `main` resets the tip and stays on `main`, so the
+  branch identity does not change. The guard protects branch identity, not
+  history, and a tip rewrite that keeps the branch is out of scope here like
+  `reset` and `rebase`.
 - A command that targets another repository by `--git-dir` or `GIT_DIR` moves
   that repository's HEAD, so the pin belongs to the worktree the git dir
   names, not to the command's working directory. The git dir is resolved to
@@ -50,6 +58,9 @@ was created for.
   `.git` parent) before the registry is consulted, and a relative git dir is
   resolved against the command's directory. A git dir the scanner cannot
   resolve (`$GIT`) names an unknown repository, so the move fails closed.
+  A git dir it can read but cannot place — one that is neither a checkout's
+  `.git` nor a linked worktree's metadata — also fails closed: borrowing the
+  command's own directory would judge that repository by another one's pin.
 - A redirection is not a git argument, and neither is the file it redirects
   to. `git checkout feat > out.txt` gives git the arguments `checkout feat`;
   read as arguments, the file turned the switch into the legacy
@@ -60,9 +71,19 @@ was created for.
   quoted number stays an argument (`git checkout "2">err` checks out branch
   2, as real git does). `&` and `|` belong to the redirection inside `2>&1`
   and `>|`, so the command is not cut there.
-- A trailing `# comment` is not part of the command. `#` starts a comment at
-  a word boundary and git ignores the rest of the line, so the branch switch
-  behind it still happens.
+- The shell reads the command before git does, and the guard reads it the
+  same way. A `#` at the start of a word begins a comment, so the rest of the
+  line is not a command and a separator inside it does not separate commands
+  (`git switch main # && git switch feat` runs one switch, not two). A
+  backslash escapes the character after it, so `\;` is a semicolon inside a
+  word rather than a separator, and a backslash before a newline joins two
+  lines into one command — `git checkout \<newline>feat` runs `git checkout
+  feat`, and cutting it in two left the checkout without a branch. An
+  escaped quote does not close a quoted span. A here-document body is text,
+  not commands: `cat <<EOF ... git checkout main ... EOF` writes a file.
+  Inside double quotes a backslash escapes only `$`, a backtick, `"`, `\` and
+  a newline; before anything else it stays in the word, which matters because
+  git allows backslashes in ref names.
 - Ordinary work under a pin is untouched: `commit`, `push`, `fetch`, `rebase`,
   `merge`, `pull`, `reset`, `checkout -- <paths>`, `status`, `stash`, `tag`.
 - A path with no record keeps the protected-set rule, so the session checkout and
@@ -92,10 +113,11 @@ was created for.
   A start point the scanner cannot resolve (`"$BASE"`) is shown as
   `<start-point>` rather than printed as a literal: quoting the expansion
   would name a ref that does not exist.
-  Branch names are shell-quoted, and the path encodes every character
-  outside a lowercase, filesystem-safe set (`/` becomes `%2F`), so two
-  branches that differ only in a slash — or only in the case — get different
-  directories on every filesystem.
+  Branch names are shell-quoted, and the path encodes every byte outside a
+  lowercase, filesystem-safe set (`/` becomes `%2F`), so two branches that
+  differ only in a slash — or only in the case — get different directories on
+  every filesystem. The escape is fixed-width per UTF-8 byte, so the mapping
+  stays injective for names outside ASCII too.
 - The checkout form mirrors the refused command's own git semantics. If the
   target branch does not exist, `git switch feat` fails with "invalid
   reference" and so does the recipe; if another worktree already holds the
@@ -113,10 +135,10 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 27 journeys, each `PASS`, with the side effect checked outside the
-transcript. Twelve of them were re-proved against the final candidate because
-the command tokenizer they read changed; the other fifteen were proven
-earlier and are unaffected by it.
+Proven: 34 journeys, each `PASS`, with the side effect checked outside the
+transcript. Every one of them was run against the final candidate, because the
+command tokenizer they read changed twice: once for redirections, and once
+more for comments, escapes and here-documents.
 
 The pin is read from `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`, so a
 journey supplies its own record by redirecting `TMPDIR` rather than writing the
@@ -174,11 +196,18 @@ from the table rather than the other way round.
 | recipe: pinned anchor | in the pinned tree: `git switch main` | `--expect "run from the repository's main checkout"` | refusal anchors the path at the main checkout; HEAD still `feature-task` |
 | rename off the protected branch | on `main`, no record: `git branch -m main feature` | `--expect "renamed branch"` | refusal; the branch is still `main` — a rename moves HEAD with the branch it renames |
 | detach through update-ref | on `main`, no record: `git update-ref --no-deref HEAD HEAD` | `--expect "not allowed"` | refusal; HEAD is detached by that write, so it counts as leaving the branch |
-| opaque git dir | from the main checkout: `git --git-dir=$GIT symbolic-ref HEAD refs/heads/other` | `--expect "not allowed"` | refusal; the target repository cannot be identified, so the move fails closed |
+| opaque git dir | from the main checkout: `git --git-dir=$GIT symbolic-ref HEAD refs/heads/other` | `--expect 'unresolvable repository target'` | refusal; the target repository cannot be identified, so the move fails closed |
 | pin through a git dir | from the main checkout: `git --git-dir=<task>/.git/worktrees/<name> symbolic-ref HEAD refs/heads/other` | `--expect "pinned to"` | refusal; the pin comes from the worktree the git dir names, not from the command's directory |
 | redirect: checkout | on `main`, no record: `git checkout feat > out.txt` | `--expect 'On protected branch "main"'` | refusal; HEAD still `main` — the redirected file is not a git argument, so the switch is not read as a file restore |
 | redirect: switch | on `main`, no record: `git switch feat 2>&1` | `--expect 'On protected branch "main"'` | refusal; HEAD still `main` — `2>&1` is one redirection, not two commands |
 | redirect: orphan | on `main`, no record: `git switch --orphan feat 2>&1` | `--expect 'git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat'` | refusal keeps the redirect out of the recipe's start point; no `feat` branch created |
+| shell: line continuation | in the pinned tree: `git checkout \` then `feat` | `--expect 'the branch this worktree is pinned to'` | refusal; HEAD still `feature-task` — the shell runs one command, and the backslash joins the two lines |
+| shell: escaped separator | in the pinned tree: `echo \; git switch feat` | `--expect-absent 'not allowed' --expect-success` | `; git switch feat` — `\;` is a semicolon in a word, so the shell runs one command and no branch moves |
+| shell: here-document | in the pinned tree: `cat > notes.txt <<'EOF'` with `git checkout feat` in the body | `--expect-absent 'not allowed' --expect-success` | the file is written; the body never runs, so no move is invented |
+| shell: comment | in the pinned tree: `git switch feature-task # && git switch feat` | `--expect-absent 'not allowed' --expect-success` | `Already on 'feature-task'` — the comment hides the second switch |
+| force-create onto the current branch | in the pinned tree: `git switch -C feature-task` | `--expect-absent 'not allowed' --expect-success` | `Reset branch 'feature-task'` — the branch identity does not change, so it is not a move |
+| forced rename | on `main`, no record: `git branch -M main feature` | `--expect 'switch -C feature'` | refusal; the recipe is the force form, since `-M` may replace a branch that already exists |
+| git dir that names no worktree | on `main`, no record: `git --git-dir=/nowhere/git symbolic-ref HEAD refs/heads/other` | `--expect 'cannot be identified'` | refusal; the target repository cannot be placed, so its pin cannot be read and the move fails closed |
 
 Example command, as run:
 
@@ -244,11 +273,19 @@ Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
 - **The path encodes, it does not flatten.** `feat/x` lands in
   `.worktrees/feat%2Fx` and `feat+x` in `.worktrees/feat+x`. Flattening `/`
   to `+` would map both onto one directory, so one branch's recipe would
-  point at the other branch's worktree. Every character outside a
+  point at the other branch's worktree. Every byte outside a
   lowercase, filesystem-safe set is percent-encoded (`%` → `%25`, `/` →
   `%2F`, `A` → `%41`), so two branches that differ only in case cannot share
-  a directory on a case-insensitive filesystem either. The mapping is
-  injective: the `%` is escaped too.
+  a directory on a case-insensitive filesystem either. The escape is
+  fixed-width per UTF-8 byte, so the mapping is injective for every name: a
+  per-character escape was not, because a character above U+00FF takes more
+  than two hex digits (`Ā0` and `က` both encoded to `%1000`).
+- **The shell reads the command before git does.** A comment, an escaped
+  separator, an escaped newline and a here-document body all change what the
+  shell runs, and a guard that reads them as arguments reads a command the
+  shell never runs — in both directions: `git checkout \<newline>feat` moves
+  HEAD and was seen as two commands, while `cat <<EOF ... git checkout main
+  ... EOF` writes a file and was seen as a checkout.
 - `git worktree add --orphan` is not portable: on git 2.43 it takes the path
   alone and names the branch after the path's basename, while a newer git
   expects the branch name first. The recipe therefore uses the two-step form

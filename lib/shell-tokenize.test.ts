@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { splitSegments, splitTokens, stripShellComment } from "./shell-tokenize.ts";
+import { splitSegments, splitTokens } from "./shell-tokenize.ts";
 
 describe("splitSegments", () => {
 	test("splits on &&, ;, |, and newlines", () => {
@@ -56,6 +56,46 @@ describe("splitSegments", () => {
 	});
 });
 
+describe("splitSegments — comments, escapes, and here-documents", () => {
+	test("a comment hides the rest of the line", () => {
+		// A `#` at the start of a word begins a comment. The text after it
+		// is not a command, and a separator inside it is not a separator:
+		// reading the comment as a command invented a move.
+		expect(splitSegments("git switch main # && git switch feat")).toEqual(["git switch main"]);
+		expect(splitSegments("echo ok # ; git switch feat")).toEqual(["echo ok"]);
+		expect(splitSegments("# git switch feat")).toEqual([]);
+	});
+
+	test("keeps a # inside a word or in quotes", () => {
+		expect(splitSegments("git checkout feat#notacomment")).toEqual(["git checkout feat#notacomment"]);
+		expect(splitSegments('git checkout "feat # x"')).toEqual(['git checkout "feat # x"']);
+	});
+
+	test("an escaped separator is part of the word", () => {
+		// `\;` is a semicolon in a word, not a separator between commands.
+		expect(splitSegments("echo \\; git switch feat")).toEqual(["echo \\; git switch feat"]);
+	});
+
+	test("an escaped quote does not close a double-quoted span", () => {
+		expect(splitSegments('echo "x\\"; git switch feat"')).toEqual(['echo "x\\"; git switch feat"']);
+	});
+
+	test("a backslash before a newline joins the lines", () => {
+		// The shell runs `git checkout feat`. Cutting it in two left the
+		// checkout without a branch, and the move went unseen.
+		expect(splitSegments("git checkout \\\nfeat")).toEqual(["git checkout feat"]);
+	});
+
+	test("a here-document body is text, not commands", () => {
+		expect(splitSegments("cat <<'EOF'\ngit checkout main\nEOF")).toEqual(["cat <<'EOF'"]);
+		expect(splitSegments("cat <<EOF\ngit checkout main\nEOF\ngit status")).toEqual([
+			"cat <<EOF",
+			"git status",
+		]);
+		expect(splitSegments("cat <<-EOF\n\tgit checkout main\n\tEOF")).toEqual(["cat <<-EOF"]);
+	});
+});
+
 describe("splitTokens", () => {
 	test("respects quotes and backslash escapes", () => {
 		expect(splitTokens(`git commit -m "hello world"`)).toEqual(["git", "commit", "-m", "hello world"]);
@@ -96,20 +136,14 @@ describe("splitTokens", () => {
 		expect(splitTokens("git checkout feat\\>x")).toEqual(["git", "checkout", "feat>x"]);
 	});
 
+	test("keeps a backslash before a non-special character in double quotes", () => {
+		// POSIX gives the backslash that meaning only before $ ` " \ and a
+		// newline; git allows backslashes in ref names.
+		expect(splitTokens('git checkout "feat\\>x"')).toEqual(["git", "checkout", "feat\\>x"]);
+	});
+
 	test("keeps an argument that follows a descriptor redirect", () => {
 		// `>&2` redirects to a descriptor; `out.txt` stays an argument.
 		expect(splitTokens("git checkout feat >&2 out.txt")).toEqual(["git", "checkout", "feat", "out.txt"]);
-	});
-});
-
-describe("stripShellComment", () => {
-	test("strips a comment that starts a word", () => {
-		expect(stripShellComment("git checkout feat # a note")).toBe("git checkout feat");
-		expect(stripShellComment("# git checkout feat")).toBe("");
-	});
-
-	test("keeps a # inside a word or in quotes", () => {
-		expect(stripShellComment("git checkout feat#notacomment")).toBe("git checkout feat#notacomment");
-		expect(stripShellComment('git checkout "feat # x"')).toBe('git checkout "feat # x"');
 	});
 });

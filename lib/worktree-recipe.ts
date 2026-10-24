@@ -44,14 +44,21 @@ export function worktreePath(name: string): string {
 
 /** Percent-encode the characters that make a branch name unsafe as a path. */
 function encodeBranchName(name: string): string {
-	// One pass: a second pass would encode the percent signs this one
-	// produced. The safe set is lowercase-only, so the result is the same
-	// on a case-insensitive filesystem; the hex digits are always
-	// uppercase, so two names can never land on one directory.
-	return name.replace(
-		/[^a-z0-9_.+\-]/g,
-		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
-	);
+	// One pass over the UTF-8 bytes: a second pass would encode the percent
+	// signs this one produced. The safe set is lowercase-only, so the result
+	// is the same on a case-insensitive filesystem. Every other byte becomes
+	// a fixed-width escape, so two names cannot land on one directory — a
+	// per-character escape was not injective either, because a character
+	// above U+00FF takes more than two hex digits.
+	const bytes = new TextEncoder().encode(name);
+	let out = "";
+	for (const byte of bytes) {
+		const ch = String.fromCharCode(byte);
+		out += /[a-z0-9_.+\-]/.test(ch)
+			? ch
+			: `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+	}
+	return out;
 }
 
 /** How a branch is created: at a start point, or with no history at all. */

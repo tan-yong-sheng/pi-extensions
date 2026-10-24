@@ -186,4 +186,69 @@ describe("the registered handler — the pin follows the git dir", () => {
     expect(decision?.block).toBe(true);
     expect(decision?.reason).toContain("feature-task");
   });
+
+  it("fails closed when the git dir names no worktree", async () => {
+    // A git dir the guard cannot place names a repository whose pin it
+    // cannot read. Borrowing the caller's cwd would judge that repository
+    // by another one's pin, so the move is refused.
+    const root = mkdtempSync(join(tmpdir(), "gitdir-unresolved-"));
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere, { recursive: true });
+    let handler:
+      | ((event: unknown, ctx: { cwd: string }) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(_event: string, registered: typeof handler) {
+        handler = registered;
+      },
+      exec(_command: string, args: string[]) {
+        if (args[0] !== "symbolic-ref") {
+          return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+        }
+        return Promise.resolve({ code: 0, stdout: "feature-task\n", stderr: "" });
+      },
+    };
+    protectBranchSwitching(pi as never, () => []);
+
+    const decision = await handler?.(
+      {
+        toolName: "bash",
+        input: { command: `git --git-dir=${join(root, "nowhere", "git")} symbolic-ref HEAD refs/heads/other` },
+      },
+      { cwd: elsewhere },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("cannot be identified");
+  });
+});
+
+describe("a force-create onto the branch HEAD is already on", () => {
+  it("is not a move: the branch identity does not change", async () => {
+    // `git switch -C main` on `main` resets the tip and stays on `main`.
+    // The guard protects branch identity, not history.
+    const moves = findBranchMoves("git switch -C main", "/sess");
+    expect(moves).toHaveLength(1);
+    const onMain = await decideBranchGuard(moves, async () => "main", "/sess", async () => null);
+    expect(onMain.blocked).toBe(false);
+    const pinned = await decideBranchGuard(moves, async () => "main", "/sess", async () => "main");
+    expect(pinned.blocked).toBe(false);
+  });
+  it("is still a move when it names another branch", async () => {
+    const moves = findBranchMoves("git switch -C other", "/sess");
+    const decision = await decideBranchGuard(moves, async () => "main", "/sess", async () => null);
+    expect(decision.blocked).toBe(true);
+  });
+});
+
+describe("a forced rename", () => {
+  it("gets the recipe that can replace the destination branch", async () => {
+    // `git branch -M main feature` replaces `feature` when it exists, so
+    // the create recipe (which refuses an existing branch) would not run.
+    const moves = findBranchMoves("git branch -M main feature", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].createsForced).toBe(true);
+    const decision = await decideBranchGuard(moves, async () => "main", "/sess", async () => null);
+    expect(decision.blocked).toBe(true);
+    expect(decision.blocked && decision.reason).toContain("switch -C feature");
+  });
 });

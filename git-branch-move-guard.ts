@@ -78,7 +78,7 @@ import { isAbsolute, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
-import { splitSegments, splitTokens, stripShellComment } from "./lib/shell-tokenize.ts";
+import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import {
   checkoutWorktreeCommand,
   createWorktreeCommand,
@@ -607,6 +607,7 @@ function symbolicRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
 function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const positionals: string[] = [];
   let rename = false;
+  let forced = false;
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
     if (t === "--") {
@@ -615,8 +616,15 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     }
     if (t.startsWith("-") && t !== "-") {
       const { name, attached, hasAttached } = flagParts(t);
-      if (name === "-m" || name === "--move" || name === "-M" || name === "--force-move") {
+      if (name === "-m" || name === "--move") {
         rename = true;
+        continue;
+      }
+      if (name === "-M" || name === "--force-move") {
+        // A forced rename replaces the destination branch when it exists,
+        // so the recipe has to be the one that can replace it too.
+        rename = true;
+        forced = true;
         continue;
       }
       if (
@@ -655,6 +663,7 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     // creates the new branch at the old one.
     creates: newName,
     createsFrom: oldName ?? undefined,
+    createsForced: forced || undefined,
     renames: oldName ?? undefined,
     renamesCurrent: oldName === null ? true : undefined,
   };
@@ -1100,9 +1109,9 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
     for (const move of findBranchMovesIn(cmd, cur)) out.push(move);
     cur = saved;
   };
-  for (const raw of splitSegments(command)) {
-    // A trailing `# comment` is not part of the command.
-    const seg = stripShellComment(raw);
+  for (const seg of splitSegments(command)) {
+    // The segment is read as the shell reads it: redirections, comments
+    // and here-document bodies are already out of the way.
     // Subshell scope: `(cd /x && git switch feat)` leaves the parent cwd alone.
     if (seg === "(") {
       stack.push(cur);
@@ -1168,8 +1177,7 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
   const out: BranchMove[] = [];
   let cur: CwdState = { ...start };
   const stack: CwdState[] = [];
-  for (const raw of splitSegments(command)) {
-    const seg = stripShellComment(raw);
+  for (const seg of splitSegments(command)) {
     if (seg === "(") {
       stack.push(cur);
       continue;
@@ -1249,6 +1257,14 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
  * targets that resolve to a protected short name count as landings too
  * (`checkout -` / detach / opaque targets never resolve: they stay moves).
  */
+/**
+ * The pin lookup returns this when the repository a command targets cannot
+ * be placed, so the pin it may carry cannot be read. A move into an
+ * unidentified repository fails closed: it is not judged by the caller's
+ * repository, whose pin may be a different one.
+ */
+export const UNRESOLVED_TARGET = "\0unresolved-target";
+
 export async function decideBranchGuard(
   moves: BranchMove[],
   branchAt: (repo: { cwd: string; gitDir?: string }) => string | null | Promise<string | null>,
@@ -1326,6 +1342,10 @@ export async function decideBranchGuard(
           worktreeRecipe(move),
       };
     }
+    // A force-create onto the branch HEAD is already on does not change the
+    // branch identity: `git switch -C main` on `main` resets the tip and
+    // stays on `main`. That is a tip rewrite, not a move.
+    if (move.createsForced === true && move.creates === branch) continue;
     const poisons = move.unknownLanding === true ||
       (move.target.startsWith("opaque") && move.landsOnProtected === null);
     // A rename moves the checkout only when it renames the branch HEAD is
@@ -1340,6 +1360,20 @@ export async function decideBranchGuard(
     // A null pin keeps the protected-set rule, so an unrecorded path never
     // gains protection it does not have today.
     const pinned = await expectedAt(repo);
+    if (pinned === UNRESOLVED_TARGET) {
+      // The command targets a repository the guard cannot place, so the
+      // pin it may carry cannot be read. Borrowing the caller's cwd would
+      // judge one repository by another's pin, so the move fails closed.
+      return {
+        blocked: true,
+        reason:
+          `The repository this command targets cannot be identified, so the branch ` +
+          `it is on cannot be checked. Refusing to move it. Run the command in the ` +
+          `repository it belongs to, or open a worktree under .worktrees/ for the ` +
+          `branch you want: ` +
+          worktreeRecipe(move),
+      };
+    }
     const targetLabel =
       move.target === "previous branch (-)" ||
       move.target === "detached HEAD" ||
@@ -1557,6 +1591,11 @@ export default function protectBranchSwitching(
       const gitDirPath = repo.gitDir === undefined
         ? null
         : worktreePathForGitDir(resolve(repo.cwd, repo.gitDir));
+      // A git dir that resolves to no worktree names a repository the guard
+      // cannot place. Its pin cannot be read, so the move fails closed
+      // rather than borrowing the caller's cwd, which may be a different
+      // repository whose pin says nothing about this one.
+      if (repo.gitDir !== undefined && gitDirPath === null) return UNRESOLVED_TARGET;
       return pinnedBranchIn(records, gitDirPath ?? repo.cwd);
     };
     const decision = await decideBranchGuard(moves, branchAt, ctx.cwd, pinnedBranchAt);

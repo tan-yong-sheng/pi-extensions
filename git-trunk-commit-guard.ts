@@ -34,7 +34,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
-import { splitSegments, splitTokens, stripShellComment } from "./lib/shell-tokenize.ts";
+import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
 import { isAbsolute, resolve } from "node:path";
 
@@ -809,17 +809,16 @@ function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
     cur = saved;
   };
 
-  for (const raw of splitSegments(command)) {
+  for (const seg of splitSegments(command)) {
     // Subshell scope: `(cd /x && git commit)` leaves the parent cwd alone.
-    if (raw === "(") {
+    if (seg === "(") {
       stack.push(cur);
       continue;
     }
-    if (raw === ")") {
+    if (seg === ")") {
       if (stack.length > 0) cur = stack.pop() as CwdState;
       continue;
     }
-    const seg = stripShellComment(raw);
     for (const inner of extractInnerCommands(seg)) scan(inner);
     const { rest: stripped, scans, env } = unwrapPrefixes(splitTokens(seg));
     for (const payload of scans) scan(payload);
@@ -950,17 +949,16 @@ export function protectedCheckoutThenCommit(command: string): CheckoutThenCommit
   let pending: CheckoutThenCommitBlock | null = null;
   const check = (cmd: string): CheckoutThenCommitBlock | null => {
     const stack: Array<CheckoutThenCommitBlock | null> = [];
-    for (const raw of splitSegments(cmd)) {
+    for (const seg of splitSegments(cmd)) {
       // A checkout inside `(...)` never affects the parent shell.
-      if (raw === "(") {
+      if (seg === "(") {
         stack.push(pending);
         continue;
       }
-      if (raw === ")") {
+      if (seg === ")") {
         if (stack.length > 0) pending = stack.pop() as CheckoutThenCommitBlock | null;
         continue;
       }
-      const seg = stripShellComment(raw);
       for (const inner of extractInnerCommands(seg)) {
         const hit = check(inner);
         if (hit) return hit;

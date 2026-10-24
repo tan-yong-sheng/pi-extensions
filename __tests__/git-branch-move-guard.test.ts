@@ -256,6 +256,36 @@ describe("findBranchMoves — shell redirections and comments", () => {
   });
 });
 
+describe("findBranchMoves — the shell reads the command before git does", () => {
+  it("sees a move whose line is continued with a backslash", () => {
+    // `git checkout \<newline>feat` runs `git checkout feat`. Cutting it in
+    // two left the checkout without a branch, and the move went unseen.
+    const moves = findBranchMoves("git checkout \\\nfeat", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("feat");
+  });
+  it("does not read an escaped separator as a separator", () => {
+    // `\;` is a semicolon in a word, so the shell runs one command.
+    expect(findBranchMoves("echo \\; git switch feat", "/sess")).toHaveLength(0);
+  });
+  it("does not read a separator inside a comment as a separator", () => {
+    // The comment hides the rest of the line, separator included.
+    const moves = findBranchMoves("git switch main # && git switch feat", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("'main'");
+  });
+  it("does not close a quoted span at an escaped quote", () => {
+    // The shell keeps the semicolon inside the argument, so no git command
+    // runs at all.
+    expect(findBranchMoves('echo "x\\"; git switch feat"', "/sess")).toHaveLength(0);
+  });
+  it("does not read a here-document body as a command", () => {
+    // `cat <<EOF ... EOF` writes a file; the body never runs.
+    expect(findBranchMoves("cat <<'EOF'\ngit checkout main\nEOF", "/sess")).toHaveLength(0);
+    expect(findBranchMoves("cat <<EOF\ngit checkout main\nEOF\ngit status", "/sess")).toHaveLength(0);
+  });
+});
+
 describe("findBranchMoves — in-command aliases", () => {
   it("expands an alias to checkout/switch as a move", () => {
     // OCR high: same expansion as the trunk guard — the alias body runs in
