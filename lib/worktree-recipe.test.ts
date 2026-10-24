@@ -168,7 +168,7 @@ describe("worktree recipe", () => {
 		const path = worktreePath(name);
 		const component = path.slice(".worktrees/".length);
 		expect(component.length).toBeLessThanOrEqual(255);
-		expect(component).toMatch(/^h-[0-9a-f]{32}$/);
+		expect(component).toMatch(/^h-[0-9a-f]{64}$/);
 		expect(worktreePath(`${name}x`)).not.toBe(path);
 	});
 });

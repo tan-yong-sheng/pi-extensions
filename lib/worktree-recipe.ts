@@ -85,10 +85,11 @@ function encodeBranchName(name: string): string {
 	// multi-byte characters encodes to more than the filesystem's limit for
 	// a path component (255 bytes) even though git accepts the name. The
 	// readable form is dropped for those names and a digest of the name
-	// takes its place: two names that differ still get different
-	// directories.
+	// takes its place. A digest is collision-resistant rather than
+	// injective — two names whose digests agree would share a directory —
+	// so the full digest is kept rather than a prefix of it.
 	if (out.length > MAX_PATH_COMPONENT) {
-		const digest = createHash("sha256").update(name).digest("hex").slice(0, 32);
+		const digest = createHash("sha256").update(name).digest("hex");
 		out = `h-${digest}`;
 	}
 	return out;

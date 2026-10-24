@@ -229,7 +229,10 @@ describe("worktree registry (U5 R4)", () => {
 		};
 		const store = fileWorktreeRegistry("/tmp", fs);
 		store.save([rec()]);
-		expect(renames).toEqual(["/tmp/worktrees-registry.json.tmp -> /tmp/worktrees-registry.json"]);
+		expect(renames).toHaveLength(1);
+		expect(renames[0]).toMatch(
+			/^\/tmp\/worktrees-registry\.json\.[0-9a-f-]{36}\.tmp -> \/tmp\/worktrees-registry\.json$/,
+		);
 		expect(store.load()).toEqual([rec()]);
 	});
 });

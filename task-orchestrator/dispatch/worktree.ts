@@ -11,6 +11,7 @@
 // spikes validated.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	accessSync,
 	constants,
@@ -340,8 +341,10 @@ export function fileWorktreeRegistry(
 					// sees the old file or the new one, never a half-written
 					// one. A reader that cannot parse the file treats it as
 					// unreadable and refuses the moves it cannot check, so a
-					// partial write would hide live pins.
-					const tmp = `${path}.tmp`;
+					// partial write would hide live pins. The temporary name
+					// is unique per save, so two processes saving at the same
+					// time cannot overwrite each other's file.
+					const tmp = `${path}.${randomUUID()}.tmp`;
 					fs.writeFileSync(tmp, data, "utf8");
 					fs.renameSync(tmp, path);
 					return;

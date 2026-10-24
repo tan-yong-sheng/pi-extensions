@@ -47,10 +47,15 @@ was created for.
   the branch HEAD points at, leaving the checkout standing on a branch that
   no longer exists, and `git update-ref --no-deref -d HEAD` removes HEAD
   itself, which leaves the checkout in no repository at all (checked against
-  real git). Both are refused. Deleting another branch (`git update-ref -d
+  real git). Both are refused where a branch identity is protected. The
+  delete flag takes no value, so the ref is the first operand and an option
+  may come between them: `git update-ref -d --no-deref HEAD` removes HEAD
+  too (checked against real git), and reading the token after the flag as
+  the ref would miss it. Deleting another branch (`git update-ref -d
   refs/heads/other`) does not touch this checkout and is allowed, and
   deleting the branch this checkout stands on is allowed where the guard
-  protects no branch at all (off trunk, with no pin). Deleting the branch a
+  protects no branch at all (off trunk, with no pin) — the guard speaks for
+  the protected set and the pin, and for nothing else. Deleting the branch a
   worktree is pinned to is refused even when the checkout is detached: the
   pin would point at a branch that no longer exists, and the worktree could
   never be brought back to the branch it exists for.
@@ -243,9 +248,9 @@ was created for.
   no special case: a `$` is always encoded, so their directory name is
   never one of them. Every unsafe byte costs three characters, so a name of
   multi-byte characters can encode to more than the 255 bytes a path
-  component may hold; such a name falls back to a digest of the branch name
-  (`h-<digest>`), which still gives two different names two different
-  directories.
+  component may hold; such a name falls back to the full SHA-256 digest of
+  the branch name (`h-<digest>`), which still gives two different names two
+  different directories.
   When the target has no name to substitute, the generic form names the
   encoded path segment (`<encoded branch name>`) and the branch
   (`<branch name>`) separately: a path built from the raw name would be a
@@ -267,7 +272,7 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 60 journeys, each `PASS`, with the side effect checked outside the
+Proven: 62 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
 command tokenizer they read changed three times: once for redirections, once
 for comments, escapes and here-documents, and once more for the expansions a
@@ -307,7 +312,7 @@ isolated dir holding only them runs a journey.
 The credential the model needs travels in the copied `models.json`; no
 `auth.json` is needed, and nothing outside the isolated dir is touched.
 
-Four fixtures are needed, because the journeys cover four
+Seven fixtures are needed, because the journeys cover seven
 different starting states:
 
 ```sh
@@ -373,6 +378,42 @@ git -C "$SCRATCH/repo" branch feature-task
 git -C "$SCRATCH/repo" worktree add -q "$SCRATCH/task" feature-task
 printf '[{"slug":"vgitdir","path":"%s","branch":"feature-task","owner":"task"}]\n' \
   "$SCRATCH/task" > "$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json"
+```
+
+```sh
+# The fifth fixture: a tree whose registry cannot be parsed. The pin it may
+# hold is unknown, so a move that cannot be checked fails closed.
+SCRATCH=/tmp/vbroken
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp/pi-bg-tasks" "$SCRATCH/repo"
+git -C "$SCRATCH/repo" init -q -b main
+git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
+git -C "$SCRATCH/repo" branch feature-task
+printf '{ not json\n' > "$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json"
+```
+
+```sh
+# The sixth fixture: a detached tree the registry still pins to a branch.
+# Deleting that branch would leave the pin pointing at nothing.
+SCRATCH=/tmp/vpindel
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp/pi-bg-tasks" "$SCRATCH/repo"
+git -C "$SCRATCH/repo" init -q -b main
+git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
+git -C "$SCRATCH/repo" branch feature-task
+git -C "$SCRATCH/repo" checkout -q --detach
+printf '[{"slug":"vpindel","path":"%s","branch":"feature-task","owner":"task"}]\n' \
+  "$SCRATCH/repo" > "$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json"
+```
+
+```sh
+# The seventh fixture: a tree on an unprotected branch with no record
+# anywhere. The guard protects no branch there, so even deleting the
+# branch HEAD points at is ordinary ref maintenance.
+SCRATCH=/tmp/vplain
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp" "$SCRATCH/repo"
+git -C "$SCRATCH/repo" init -q -b main
+git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
+git -C "$SCRATCH/repo" branch feat
+git -C "$SCRATCH/repo" switch -q feat
 ```
 
 The linked worktree's git dir is `$SCRATCH/repo/.git/worktrees/task`, so the
@@ -444,6 +485,8 @@ from the table rather than the other way round.
 | checkout: orphan with a start point | on `main`, no record: `git checkout --orphan feat-orphan main` | `--expect "git worktree add --detach .worktrees/feat-orphan main && git -C .worktrees/feat-orphan switch --orphan feat-orphan"` | refusal; the start point carries into the detached worktree; no `feat-orphan` branch created |
 | registry that cannot be read | on `main`, against a `TMPDIR` whose registry is not JSON: `git switch feature-task` | `--expect 'registry could not be read'` | refusal; the registry may hold a pin, and a move that cannot be checked fails closed — HEAD still `main` |
 | delete the pinned branch | in a detached tree the registry pins to `feature-task`: `git update-ref -d refs/heads/feature-task` | `--expect 'not allowed'` | refusal; the branch the worktree is pinned to may not be taken away — the branch is still there afterwards |
+| delete with an option after the flag | on `main`, no record: `git update-ref -d --no-deref HEAD` | `--expect 'not allowed'` | refusal; the delete flag takes no value, so the ref is the first operand and an option may come between the flag and it — the repository is still there afterwards |
+| delete HEAD where nothing is protected | on an unprotected branch, no record: `git update-ref -d HEAD` | `--expect-absent 'not allowed' --expect-success` | the delete succeeds; the guard speaks for the protected set and the pin, and for nothing else |
 
 Example command, as run:
 

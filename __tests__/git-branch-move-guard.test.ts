@@ -544,8 +544,8 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     for (const cmd of [
       "git update-ref -d HEAD",
       "git update-ref --delete HEAD",
-      "git update-ref --delete=HEAD",
       "git update-ref --no-deref -d HEAD",
+      "git update-ref -d --no-deref HEAD",
       "git update-ref -d refs/heads/main",
       "git update-ref -d $REF",
     ]) {
@@ -557,6 +557,18 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
       expect(decision.blocked, cmd).toBe(true);
       if (decision.blocked) expect(decision.reason, cmd).toContain("Deleting");
     }
+  });
+  it("refuses the delete form git itself rejects", async () => {
+    // `--delete=HEAD` is not a form git accepts ("unknown option"), so
+    // the command does nothing. The guard cannot rely on that across git
+    // versions, so it fails closed.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git update-ref --delete=HEAD", "/proj"),
+      branchAt,
+      "/proj",
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain("opaque");
   });
   it("allows deleting a branch the checkout is not on", async () => {
     const decision = await decideBranchGuard(
@@ -572,6 +584,18 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     // delete.
     const decision = await decideBranchGuard(
       findBranchMoves("git update-ref -d refs/heads/feature-x", "/featrepo"),
+      branchAt,
+      "/featrepo",
+    );
+    expect(decision).toEqual({ blocked: false });
+  });
+  it("allows deleting HEAD where the guard has nothing to protect", async () => {
+    // `git update-ref -d HEAD` removes the branch HEAD points at, so the
+    // checkout is left standing on a branch that no longer exists. That
+    // is still ordinary ref maintenance off trunk with no pin: the guard
+    // speaks for the protected set and the pin, and for nothing else.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git update-ref -d HEAD", "/featrepo"),
       branchAt,
       "/featrepo",
     );
@@ -910,8 +934,12 @@ describe("findBranchMoves — git update-ref (bypass vector)", () => {
     // operand and the decision compares it with the branch in hand.
     expect(targetOf("git update-ref -d HEAD")).toBe("HEAD");
     expect(targetOf("git update-ref --delete HEAD")).toBe("HEAD");
-    expect(targetOf("git update-ref --delete=HEAD")).toBe("HEAD");
     expect(targetOf("git update-ref --no-deref -d HEAD")).toBe("HEAD");
+    // The delete flag takes no value, so the ref is the first operand and
+    // an option may come between them. Reading the token after the flag
+    // would name the option and miss the delete of HEAD.
+    expect(targetOf("git update-ref -d --no-deref HEAD")).toBe("HEAD");
+    expect(targetOf("git update-ref --no-deref -d --create-reflog HEAD")).toBe("HEAD");
     expect(targetOf("git update-ref -d refs/heads/feat")).toBe("'refs/heads/feat'");
     expect(targetOf("git update-ref --delete refs/heads/feat")).toBe("'refs/heads/feat'");
     expect(targetOf("git update-ref -d $REF")).toBe("an indirect ref name");
@@ -1322,5 +1350,15 @@ describe("protectBranchSwitching — registry wiring", () => {
   it("never throws when the registry cannot be read", async () => {
     const run = harness(join(tmpdir(), "guard-registry-absent-xyz"), { "/task": "feature-task" });
     expect(await run("git switch elsewhere", "/task")).toBeUndefined();
+  });
+  it("fails closed when the registry exists but cannot be parsed", async () => {
+    // The file is there and may hold a live pin, so the pin is unknown —
+    // not absent. A checkout that cannot be checked fails closed.
+    const dir = mkdtempSync(join(tmpdir(), "guard-registry-broken-"));
+    writeFileSync(join(dir, "worktrees-registry.json"), "{ not json");
+    const run = harness(dir, { "/task": "feature-task" });
+    const decision = await run("git switch elsewhere", "/task");
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("registry could not be read");
   });
 });

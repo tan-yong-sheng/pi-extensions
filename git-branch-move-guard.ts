@@ -846,20 +846,24 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
 function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const positional: string[] = [];
   let noDeref = false;
-  let deleted: string | null = null;
+  let deleteMode = false;
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
     if (t.startsWith("-") && t !== "-") {
       const { name, attached, hasAttached } = flagParts(t);
       if (name === "-d" || name === "--delete") {
-        // The operand is the ref being deleted.
-        if (hasAttached) deleted = attached;
-        else {
-          const operand = rest[i + 1];
-          if (operand === undefined) break;
-          deleted = operand;
-          i++;
+        if (hasAttached) {
+          // `--delete=HEAD` is not a form git accepts ("unknown option"),
+          // so the command does nothing. The guard cannot rely on that
+          // across git versions, so it fails closed.
+          return { target: "opaque target (indirection)", landsOnProtected: null };
         }
+        // The flag takes no value: the ref being deleted is the first
+        // positional operand, and options may come between the flag and
+        // the operand (`git update-ref -d --no-deref HEAD`). Reading the
+        // token after the flag as the ref would name `--no-deref` and miss
+        // the delete of HEAD, which removes HEAD itself.
+        deleteMode = true;
         continue;
       }
       if (name === "-m" || name === "--message") {
@@ -889,13 +893,19 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     }
     positional.push(t);
   }
-  if (deleted !== null) {
+  if (deleteMode) {
     // A delete is not a rewrite, and the operand decides what it costs.
     // `git update-ref -d HEAD` removes the branch HEAD points at, and
     // `git update-ref --no-deref -d HEAD` removes HEAD itself, which
     // leaves the checkout in no repository at all. Both take the branch
     // identity away, so the decision step compares the operand with the
     // branch this checkout is on.
+    const deleted = positional[0];
+    if (deleted === undefined) {
+      // No ref to delete: git fails with "missing <ref>" and nothing
+      // changes.
+      return null;
+    }
     if (isOpaque(deleted)) {
       return { target: "an indirect ref name", landsOnProtected: null, deletes: deleted };
     }
@@ -1611,7 +1621,10 @@ export async function decideBranchGuard(
       // pin pointing at nothing.
       const destroysPin = pinned !== null && deleted === pinned;
       if (!destroysHead && !destroysCurrent && !destroysPin) continue;
-      const guarded = destroysHead || pinned !== null ||
+      // The guard only speaks for the branches it protects: the protected
+      // set and the pin. Off those, a delete of the branch this checkout
+      // stands on is ordinary ref maintenance, like any other delete.
+      const guarded = pinned !== null ||
         (branch !== null && PROTECTED_BRANCHES.has(branch));
       if (!guarded) continue;
       const where = destroysPin && !destroysHead
