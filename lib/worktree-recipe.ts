@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { shellQuote } from "./shell-quote.ts";
 
 /**
@@ -46,9 +47,17 @@ export function worktreePath(name: string): string {
  * Windows reserves these names for a file's base name, whatever the
  * extension, so a directory called `con` or `nul` cannot be created there.
  * They are valid git branch names, so the encoded path must not be one.
+ * `CONIN$` and `CONOUT$` are reserved the same way, but a `$` is always
+ * encoded, so their encoded form can never be one of these names.
  */
 const WINDOWS_RESERVED_NAMES =
 	/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/;
+
+/**
+ * The longest a path component may be on the common filesystems. A name
+ * whose encoded form is longer cannot be a directory.
+ */
+const MAX_PATH_COMPONENT = 255;
 
 /** Percent-encode the characters that make a branch name unsafe as a path. */
 function encodeBranchName(name: string): string {
@@ -71,6 +80,16 @@ function encodeBranchName(name: string): string {
 	// `%63on`, while a branch literally named `%63on` becomes `%2563on`.
 	if (WINDOWS_RESERVED_NAMES.test(out)) {
 		out = `%${out.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}${out.slice(1)}`;
+	}
+	// Every unsafe byte costs three characters, so a name of mostly
+	// multi-byte characters encodes to more than the filesystem's limit for
+	// a path component (255 bytes) even though git accepts the name. The
+	// readable form is dropped for those names and a digest of the name
+	// takes its place: two names that differ still get different
+	// directories.
+	if (out.length > MAX_PATH_COMPONENT) {
+		const digest = createHash("sha256").update(name).digest("hex").slice(0, 32);
+		out = `h-${digest}`;
 	}
 	return out;
 }

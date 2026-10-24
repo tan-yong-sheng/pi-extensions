@@ -1446,6 +1446,13 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
  */
 export const UNRESOLVED_TARGET = "\0unresolved-target";
 
+/**
+ * The pin lookup returns this when the registry could not be read, so the
+ * pin this checkout may carry is unknown. An unknown pin is not an absent
+ * pin: a move that cannot be checked fails closed.
+ */
+export const UNREADABLE_REGISTRY = "\0unreadable-registry";
+
 export async function decideBranchGuard(
   moves: BranchMove[],
   branchAt: (repo: { cwd: string; gitDir?: string }) => string | null | Promise<string | null>,
@@ -1573,6 +1580,21 @@ export async function decideBranchGuard(
           worktreeRecipe(move),
       };
     }
+    if (pinned === UNREADABLE_REGISTRY) {
+      // The registry holds the pin this checkout may carry, and it could
+      // not be read. Treating that as "no pin" would judge a pinned
+      // checkout by the protected-set rule alone, which is exactly the
+      // state the pin exists to prevent. The move cannot be checked, so
+      // it fails closed.
+      return {
+        blocked: true,
+        reason:
+          `The worktree registry could not be read, so the branch this checkout is ` +
+          `pinned to cannot be checked. Refusing to move it. Repair or remove the ` +
+          `registry, or run the command in a checkout the registry does not pin: ` +
+          worktreeRecipe(move),
+      };
+    }
     // A delete of the branch this checkout is on destroys the branch
     // identity the guard protects: `git update-ref -d HEAD` removes the
     // branch HEAD points at, and `--no-deref -d HEAD` removes HEAD
@@ -1583,12 +1605,25 @@ export async function decideBranchGuard(
       const deleted = move.deletes === "HEAD" ? "HEAD" : shortBranchName(move.deletes);
       const destroysHead = deleted === "HEAD" || opaque;
       const destroysCurrent = branch !== null && deleted === branch;
-      if (!destroysHead && !destroysCurrent) continue;
+      // The pinned branch must survive too: a worktree whose HEAD no
+      // longer names it (a detach, a broken lookup) is an invalid pinned
+      // state, and deleting the branch it was pinned to would leave the
+      // pin pointing at nothing.
+      const destroysPin = pinned !== null && deleted === pinned;
+      if (!destroysHead && !destroysCurrent && !destroysPin) continue;
       const guarded = destroysHead || pinned !== null ||
         (branch !== null && PROTECTED_BRANCHES.has(branch));
       if (!guarded) continue;
-      const where = branch === null ? "this checkout's HEAD" : `the branch "${branch}"`;
-      const keep = branch === null ? "Keep this checkout as it is" : `Keep this checkout on "${branch}"`;
+      const where = destroysPin && !destroysHead
+        ? `the branch "${pinned}" this worktree is pinned to`
+        : branch === null
+          ? "this checkout's HEAD"
+          : `the branch "${branch}"`;
+      const keep = destroysPin && !destroysHead
+        ? `Keep this checkout on "${pinned}"`
+        : branch === null
+          ? "Keep this checkout as it is"
+          : `Keep this checkout on "${branch}"`;
       return {
         blocked: true,
         reason:
@@ -1703,31 +1738,44 @@ export interface PinnedWorktree {
 }
 
 /**
- * Worktree records written by the task orchestrator, or an empty list when
- * the file is missing or unreadable. Read-only and total: a broken registry
- * means "no pin", so the protected-set rule applies and no tool call fails.
+ * Worktree records written by the task orchestrator.
+ *
+ * An empty list means the registry holds no records; `null` means the
+ * registry could not be read, which is not the same thing. A missing file
+ * is the normal case for a session that owns no worktrees, but a file that
+ * exists and cannot be read or parsed may hold live pins, and a checkout
+ * that is pinned must not look unpinned because the guard could not read
+ * the registry. So the caller fails closed on `null`.
  */
 export function readWorktreeRecords(
   dir: string = join(tmpdir(), "pi-bg-tasks"),
-): PinnedWorktree[] {
+): PinnedWorktree[] | null {
+  let raw: string;
   try {
-    const raw = readFileSync(join(dir, "worktrees-registry.json"), "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (row): row is PinnedWorktree =>
-        typeof row === "object" &&
-        row !== null &&
-        typeof (row as PinnedWorktree).path === "string" &&
-        (row as PinnedWorktree).path.length > 0 &&
-        typeof (row as PinnedWorktree).branch === "string" &&
-        // An empty branch names no branch: a pin to it could never be
-        // landed on, so the row is malformed rather than a pin.
-        (row as PinnedWorktree).branch.length > 0,
-    );
-  } catch {
-    return [];
+    raw = readFileSync(join(dir, "worktrees-registry.json"), "utf8");
+  } catch (error) {
+    // No file at all is "no pins". Anything else is "unknown".
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? [] : null;
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  return parsed.filter(
+    (row): row is PinnedWorktree =>
+      typeof row === "object" &&
+      row !== null &&
+      typeof (row as PinnedWorktree).path === "string" &&
+      (row as PinnedWorktree).path.length > 0 &&
+      typeof (row as PinnedWorktree).branch === "string" &&
+      // An empty branch names no branch: a pin to it could never be
+      // landed on, so the row is malformed rather than a pin.
+      (row as PinnedWorktree).branch.length > 0,
+  );
 }
 
 /**
@@ -1820,8 +1868,10 @@ export function worktreePathForGitDir(gitDir: string): string | null {
 export default function protectBranchSwitching(
   pi: ExtensionAPI,
   // Registry reader, injectable so a test can prove the wiring without
-  // writing to the real one. Production always uses the default.
-  readRecords: () => PinnedWorktree[] = readWorktreeRecords,
+  // writing to the real one. Production always uses the default. It
+  // returns null when the registry could not be read, which the decision
+  // treats as an unknown pin.
+  readRecords: () => PinnedWorktree[] | null = readWorktreeRecords,
 ) {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;
@@ -1845,11 +1895,18 @@ export default function protectBranchSwitching(
         return branch.length > 0 ? branch : null;
       });
     // One registry read per tool call, shared across the command's moves.
-    // A missing or malformed registry yields no pin, never a throw: this
-    // handler must not fail a tool call over its own bookkeeping.
-    let records: PinnedWorktree[] | null = null;
+    // A registry that holds no records yields no pin, never a throw: this
+    // handler must not fail a tool call over its own bookkeeping. A
+    // registry that could not be read yields an unknown pin, and the
+    // decision fails closed on it.
+    let records: PinnedWorktree[] | null | undefined;
+    let recordsRead = false;
     const pinnedBranchAt = (repo: { cwd: string; gitDir?: string }): string | null => {
-      records ??= readRecords();
+      if (!recordsRead) {
+        records = readRecords();
+        recordsRead = true;
+      }
+      if (records === null) return UNREADABLE_REGISTRY;
       // A command that targets another repository with `--git-dir` or
       // `GIT_DIR` moves that repository's HEAD, so the pin belongs to
       // the worktree the git dir names, not to the command's cwd. A
@@ -1862,7 +1919,7 @@ export default function protectBranchSwitching(
       // rather than borrowing the caller's cwd, which may be a different
       // repository whose pin says nothing about this one.
       if (repo.gitDir !== undefined && gitDirPath === null) return UNRESOLVED_TARGET;
-      return pinnedBranchIn(records, gitDirPath ?? repo.cwd);
+      return pinnedBranchIn(records ?? [], gitDirPath ?? repo.cwd);
     };
     // Whether a one-positional `git checkout` names a path in the index
     // rather than a ref. Git resolves the argument to a ref first: a

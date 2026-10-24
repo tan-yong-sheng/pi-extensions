@@ -50,7 +50,10 @@ was created for.
   real git). Both are refused. Deleting another branch (`git update-ref -d
   refs/heads/other`) does not touch this checkout and is allowed, and
   deleting the branch this checkout stands on is allowed where the guard
-  protects no branch at all (off trunk, with no pin).
+  protects no branch at all (off trunk, with no pin). Deleting the branch a
+  worktree is pinned to is refused even when the checkout is detached: the
+  pin would point at a branch that no longer exists, and the worktree could
+  never be brought back to the branch it exists for.
 - `switch` and `checkout` have an option surface of their own, and an
   option the parser does not know may take a value — which would shift the
   positional the branch is read from, so the move it judged would be the
@@ -236,7 +239,13 @@ was created for.
   every filesystem. The escape is fixed-width per UTF-8 byte, so the mapping
   stays injective for names outside ASCII too. A name Windows reserves for a
   device (`con`, `nul`, `com1`) is escaped as well, because that directory
-  could not be created there.
+  could not be created there. The console devices (`CONIN$`, `CONOUT$`) need
+  no special case: a `$` is always encoded, so their directory name is
+  never one of them. Every unsafe byte costs three characters, so a name of
+  multi-byte characters can encode to more than the 255 bytes a path
+  component may hold; such a name falls back to a digest of the branch name
+  (`h-<digest>`), which still gives two different names two different
+  directories.
   When the target has no name to substitute, the generic form names the
   encoded path segment (`<encoded branch name>`) and the branch
   (`<branch name>`) separately: a path built from the raw name would be a
@@ -258,7 +267,7 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 58 journeys, each `PASS`, with the side effect checked outside the
+Proven: 60 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
 command tokenizer they read changed three times: once for redirections, once
 for comments, escapes and here-documents, and once more for the expansions a
@@ -266,7 +275,10 @@ shell performs inside them.
 
 The pin is read from `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`, so a
 journey supplies its own record by redirecting `TMPDIR` rather than writing the
-operator's registry.
+operator's registry. A registry that cannot be parsed is not an empty
+registry: it may hold a live pin, and a checkout judged by the protected set
+alone is the state the pin exists to prevent. So an unreadable registry makes
+the pin unknown, and a move that cannot be checked fails closed.
 
 Run the journeys with `--agent-dir <dir>`. The operator's own agent dir holds
 an installed copy of this guard, so without isolation both copies load: the
@@ -430,6 +442,8 @@ from the table rather than the other way round.
 | shell: a brace that opens a word | in the pinned tree: `git switch {feature-task}` | `--expect 'the branch this worktree is pinned to'` | refusal; `{feature-task}` is one branch name, not a group, and it is not the branch the tree is pinned to |
 | shell: a comment inside a substitution | on `main`, no record: `echo "$(echo x # )` then `git checkout feat)"` | `--expect 'not allowed'` | refusal; the `)` in the comment is text, so the substitution runs the checkout after the comment's newline |
 | checkout: orphan with a start point | on `main`, no record: `git checkout --orphan feat-orphan main` | `--expect "git worktree add --detach .worktrees/feat-orphan main && git -C .worktrees/feat-orphan switch --orphan feat-orphan"` | refusal; the start point carries into the detached worktree; no `feat-orphan` branch created |
+| registry that cannot be read | on `main`, against a `TMPDIR` whose registry is not JSON: `git switch feature-task` | `--expect 'registry could not be read'` | refusal; the registry may hold a pin, and a move that cannot be checked fails closed — HEAD still `main` |
+| delete the pinned branch | in a detached tree the registry pins to `feature-task`: `git update-ref -d refs/heads/feature-task` | `--expect 'not allowed'` | refusal; the branch the worktree is pinned to may not be taken away — the branch is still there afterwards |
 
 Example command, as run:
 
@@ -476,6 +490,11 @@ Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
 - A malformed row yields no pin rather than an error: a row with no path, or
   with an empty branch, is dropped. An empty branch names no branch, and a pin
   to it could never be landed on.
+- A registry that cannot be parsed is not an empty registry: it may hold live
+  pins, so the pin is unknown and every move in a checkout it might pin fails
+  closed. The orchestrator therefore writes the registry through a rename
+  (write beside the file, rename over it), so a reader never sees a
+  half-written file and never has to fail closed on a write in progress.
 - The join is a path-prefix match, so the record's `path` must be the scratch repo
   itself — the value of `--cwd`, spelled literally. A record one directory up
   pins the repo too.

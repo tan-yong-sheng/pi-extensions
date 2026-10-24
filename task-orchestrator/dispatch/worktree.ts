@@ -18,6 +18,7 @@ import {
 	mkdirSync,
 	readFileSync,
 	readdirSync,
+	renameSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -304,6 +305,7 @@ export function fileWorktreeRegistry(
 	fs: {
 		readFileSync: (p: string, enc: "utf8") => string;
 		writeFileSync: (p: string, data: string, enc: "utf8") => void;
+		renameSync?: (from: string, to: string) => void;
 	} = defaultRegistryFs(),
 ): WorktreeRegistryStore {
 	const path = worktreeRegistryPath(tmpDir);
@@ -332,7 +334,19 @@ export function fileWorktreeRegistry(
 		},
 		save(records: WorktreeRecord[]): void {
 			try {
-				fs.writeFileSync(path, JSON.stringify(records), "utf8");
+				const data = JSON.stringify(records);
+				if (fs.renameSync) {
+					// Write beside the registry and rename over it: a reader
+					// sees the old file or the new one, never a half-written
+					// one. A reader that cannot parse the file treats it as
+					// unreadable and refuses the moves it cannot check, so a
+					// partial write would hide live pins.
+					const tmp = `${path}.tmp`;
+					fs.writeFileSync(tmp, data, "utf8");
+					fs.renameSync(tmp, path);
+					return;
+				}
+				fs.writeFileSync(path, data, "utf8");
 			} catch {
 				// Registry is best-effort like the pending store; the poll
 				// fallback still delivers, and GC treats unreadable
@@ -345,8 +359,9 @@ export function fileWorktreeRegistry(
 function defaultRegistryFs(): {
 	readFileSync: (p: string, enc: "utf8") => string;
 	writeFileSync: (p: string, data: string, enc: "utf8") => void;
+	renameSync: (from: string, to: string) => void;
 } {
-	return { readFileSync, writeFileSync };
+	return { readFileSync, writeFileSync, renameSync };
 }
 
 export function memoryWorktreeRegistry(seed: WorktreeRecord[] = []): WorktreeRegistryStore {

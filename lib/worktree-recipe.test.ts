@@ -148,4 +148,27 @@ describe("worktree recipe", () => {
 		// A name that only holds a reserved word as part of it is fine.
 		expect(worktreePath("console")).toBe(".worktrees/console");
 	});
+
+	test("keeps a name off the console device names", () => {
+		// `CONIN$` and `CONOUT$` are the console devices; Windows reserves
+		// them for a file's base name the same way as `con` and `nul`. A `$`
+		// is always encoded, so the directory name is never one of them.
+		expect(worktreePath("CONIN$")).toBe(".worktrees/%43%4F%4E%49%4E%24");
+		expect(worktreePath("conin$")).toBe(".worktrees/conin%24");
+		expect(worktreePath("conout$")).toBe(".worktrees/conout%24");
+	});
+
+	test("keeps a long name inside the path component limit", () => {
+		// Every unsafe byte costs three characters, so a name of
+		// multi-byte characters encodes to more than the 255 bytes a path
+		// component may hold even though git accepts the name. The
+		// directory falls back to a digest, which still separates two
+		// names that differ.
+		const name = "é".repeat(100);
+		const path = worktreePath(name);
+		const component = path.slice(".worktrees/".length);
+		expect(component.length).toBeLessThanOrEqual(255);
+		expect(component).toMatch(/^h-[0-9a-f]{32}$/);
+		expect(worktreePath(`${name}x`)).not.toBe(path);
+	});
 });

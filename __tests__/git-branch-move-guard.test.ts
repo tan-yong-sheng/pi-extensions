@@ -9,6 +9,7 @@ import {
   pinnedBranchIn,
   PROTECTED_BRANCHES,
   readWorktreeRecords,
+  UNREADABLE_REGISTRY,
   type BranchMove,
 } from "../git-branch-move-guard.ts";
 
@@ -576,6 +577,32 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     );
     expect(decision).toEqual({ blocked: false });
   });
+  it("blocks deleting the branch a detached worktree is pinned to", async () => {
+    // A detached worktree has no branch of its own, so deleting the
+    // branch it was pinned to leaves the pin pointing at nothing: the
+    // worktree can never be brought back to the branch it exists for.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git update-ref -d refs/heads/feat-task", "/featrepo"),
+      () => null,
+      "/featrepo",
+      () => "feat-task",
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain('"feat-task"');
+  });
+  it("fails closed when the registry could not be read", async () => {
+    // The registry holds the pin this checkout may carry. A registry that
+    // cannot be read might hold one, and judging the checkout by the
+    // protected set alone is the state the pin exists to prevent.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch feat", "/featrepo"),
+      branchAt,
+      "/featrepo",
+      () => UNREADABLE_REGISTRY,
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain("registry could not be read");
+  });
   it("blocks a move that transits through trunk in one command", async () => {
     // OCR high: `switch main && switch feat` from feature must block on the
     // second move — the effective branch is tracked per repo in order.
@@ -932,15 +959,18 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
   it("returns no records when the registry is absent", () => {
     expect(readWorktreeRecords(join(registryDir(), "missing"))).toEqual([]);
   });
-  it("returns no records when the file is not JSON", () => {
+  it("reports an unreadable registry as unknown rather than empty", () => {
+    // A file that exists but cannot be parsed may hold live pins, and a
+    // pinned checkout must not look unpinned because the guard could not
+    // read the registry. The decision fails closed on an unknown pin.
     const dir = registryDir();
     writeFileSync(join(dir, "worktrees-registry.json"), "{not json");
-    expect(readWorktreeRecords(dir)).toEqual([]);
+    expect(readWorktreeRecords(dir)).toBe(null);
   });
-  it("returns no records when the JSON is not an array", () => {
+  it("reports a registry that is not an array as unknown", () => {
     const dir = registryDir();
     writeFileSync(join(dir, "worktrees-registry.json"), JSON.stringify({ records: [] }));
-    expect(readWorktreeRecords(dir)).toEqual([]);
+    expect(readWorktreeRecords(dir)).toBe(null);
   });
   it("keeps only rows carrying a non-empty path and a branch", () => {
     const dir = registryDir();
@@ -957,7 +987,7 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
         { path: "/repo/.worktrees/f", branch: "feat-f" },
       ]),
     );
-    expect(readWorktreeRecords(dir).map((row) => ({ path: row.path, branch: row.branch }))).toEqual([
+    expect(readWorktreeRecords(dir)?.map((row) => ({ path: row.path, branch: row.branch }))).toEqual([
       { path: "/repo/.worktrees/a", branch: "feat-a" },
       { path: "/repo/.worktrees/f", branch: "feat-f" },
     ]);
