@@ -126,6 +126,30 @@ describe("splitSegments — comments, escapes, and here-documents", () => {
 			"git status",
 		]);
 	});
+
+	test("a delimiter is the word with its quotes removed", () => {
+		// Inside double quotes a backslash escapes `$`, so `<<"E\$"` names
+		// the delimiter `E$` — and the body ends at the line `E$`. A
+		// tokenizer that kept the backslash never found the end of the
+		// body and swallowed the command that follows it.
+		expect(splitSegments('cat <<"E\\$"\n$(git checkout main)\nE$\ngit checkout feat')).toEqual([
+			'cat <<"E\\$"',
+			"git checkout feat",
+		]);
+		// The same delimiter, quoted with single quotes: the body is
+		// literal, so the substitution in it does not run.
+		expect(splitSegments("cat <<'E$'\n$(git checkout main)\nE$\ngit checkout feat")).toEqual([
+			"cat <<'E$'",
+			"git checkout feat",
+		]);
+		// Unquoted, the backslash quotes the `$` and the body is expanded,
+		// so the substitution in it runs.
+		expect(splitSegments("cat <<E\\$\n$(git checkout main)\nE$\ngit checkout feat")).toEqual([
+			"cat <<E\\$",
+			"git checkout main",
+			"git checkout feat",
+		]);
+	});
 });
 
 describe("splitTokens", () => {

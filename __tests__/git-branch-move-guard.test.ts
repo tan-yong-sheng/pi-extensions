@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import protectBranchSwitching from "../git-branch-move-guard.ts";
@@ -113,6 +113,33 @@ describe("findBranchMoves — git switch", () => {
     expect(targetOf("git switch ma*")).toBe("opaque target (indirection)");
     expect(targetOf("git switch 'ma?'")).toBe("opaque target (indirection)");
     expect(targetOf("git switch 'ma[n]'")).toBe("opaque target (indirection)");
+  });
+  it("fails closed on an option git does not take", () => {
+    // OCR high: an option the parser does not know may take a value, and
+    // a parser that treats it as valueless reads the wrong token as the
+    // branch — the move it judges is then the wrong one.
+    expect(targetOf("git switch --unknown-option feat")).toBe("opaque target (indirection)");
+    expect(targetOf("git switch --no-unknown-option feat")).toBe("opaque target (indirection)");
+    expect(targetOf("git checkout --unknown-option feat")).toBe("opaque target (indirection)");
+    expect(targetOf("git checkout --no-unknown-option feat")).toBe("opaque target (indirection)");
+  });
+  it("reads the options git does take", () => {
+    // The options git 2.43 documents are known options, not unknown ones.
+    expect(targetOf("git switch --guess feat")).toBe("feat");
+    expect(targetOf("git switch --no-guess feat")).toBe("feat");
+    expect(targetOf("git switch --recurse-submodules feat")).toBe("feat");
+    expect(targetOf("git switch --track=direct feat")).toBe("feat");
+    expect(targetOf("git checkout --guess feat")).toBe("feat");
+    expect(targetOf("git checkout --overlay feat")).toBe("feat");
+    expect(targetOf("git checkout -l feat")).toBe("feat");
+    expect(targetOf("git checkout --no-overlay feat")).toBe("feat");
+  });
+  it("does not read a conflict style as the branch", () => {
+    // `--conflict <style>` takes the next token; the branch is the one
+    // after it.
+    expect(targetOf("git switch --conflict merge feat")).toBe("feat");
+    expect(targetOf("git checkout --conflict merge feat")).toBe("feat");
+    expect(targetOf("git switch --conflict=merge feat")).toBe("feat");
   });
 });
 
@@ -299,6 +326,20 @@ describe("findBranchMoves — the shell reads the command before git does", () =
     const moves = findBranchMoves("git switch {variant}", "/sess");
     expect(moves).toHaveLength(1);
     expect(moves[0].target).toBe("{variant}");
+  });
+  it("sees the command that runs after a here-document with an escaped delimiter", () => {
+    // The delimiter is the word with its quotes removed, and a backslash
+    // inside double quotes escapes `$`: `<<"E\$"` names the delimiter `E$`.
+    // A tokenizer that kept the backslash never found the end of the body
+    // and swallowed the checkout that follows it — a branch move nobody
+    // saw. (Checked against dash and bash: the body ends at `E$` and the
+    // checkout after it runs.)
+    const moves = findBranchMoves(
+      'cat <<"E\\$"\n$(git checkout feat)\nE$\ngit checkout feat2',
+      "/sess",
+    );
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("feat2");
   });
 });
 
@@ -487,6 +528,47 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
       expect(decision.reason).toContain("'feat'");
       expect(decision.reason).toContain("worktree");
     }
+  });
+  it("blocks deleting the branch the checkout is on", async () => {
+    // OCR high: `git update-ref -d HEAD` removes the branch HEAD points
+    // at — the checkout is left on a branch that no longer exists — and
+    // `--no-deref -d HEAD` removes HEAD itself, which leaves the
+    // checkout in no repository at all.
+    for (const cmd of [
+      "git update-ref -d HEAD",
+      "git update-ref --delete HEAD",
+      "git update-ref --delete=HEAD",
+      "git update-ref --no-deref -d HEAD",
+      "git update-ref -d refs/heads/main",
+      "git update-ref -d $REF",
+    ]) {
+      const decision = await decideBranchGuard(
+        findBranchMoves(cmd, "/proj"),
+        branchAt,
+        "/proj",
+      );
+      expect(decision.blocked, cmd).toBe(true);
+      if (decision.blocked) expect(decision.reason, cmd).toContain("Deleting");
+    }
+  });
+  it("allows deleting a branch the checkout is not on", async () => {
+    const decision = await decideBranchGuard(
+      findBranchMoves("git update-ref -d refs/heads/other", "/proj"),
+      branchAt,
+      "/proj",
+    );
+    expect(decision).toEqual({ blocked: false });
+  });
+  it("allows deleting the current branch where the guard has nothing to protect", async () => {
+    // Off trunk with no pin, the guard protects no branch, so deleting
+    // the branch this checkout stands on is as ordinary as any other
+    // delete.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git update-ref -d refs/heads/feature-x", "/featrepo"),
+      branchAt,
+      "/featrepo",
+    );
+    expect(decision).toEqual({ blocked: false });
   });
   it("blocks a move that transits through trunk in one command", async () => {
     // OCR high: `switch main && switch feat` from feature must block on the
@@ -788,13 +870,18 @@ describe("findBranchMoves — git update-ref (bypass vector)", () => {
       expect(targetOf(cmd), cmd).toBe("detached HEAD");
     }
   });
-  it("allows the update-ref forms that move no branch", () => {
-    for (const cmd of [
-      "git update-ref -d refs/heads/feat",
-      "git update-ref --delete refs/heads/feat",
-    ]) {
-      expect(targetOf(cmd), cmd).toBe(null);
-    }
+  it("reports a delete so the decision can judge the operand", () => {
+    // OCR high: `git update-ref -d HEAD` removes the branch HEAD points
+    // at, and `--no-deref -d HEAD` removes HEAD itself. The scanner
+    // cannot know which branch the checkout is on, so it reports the
+    // operand and the decision compares it with the branch in hand.
+    expect(targetOf("git update-ref -d HEAD")).toBe("HEAD");
+    expect(targetOf("git update-ref --delete HEAD")).toBe("HEAD");
+    expect(targetOf("git update-ref --delete=HEAD")).toBe("HEAD");
+    expect(targetOf("git update-ref --no-deref -d HEAD")).toBe("HEAD");
+    expect(targetOf("git update-ref -d refs/heads/feat")).toBe("'refs/heads/feat'");
+    expect(targetOf("git update-ref --delete refs/heads/feat")).toBe("'refs/heads/feat'");
+    expect(targetOf("git update-ref -d $REF")).toBe("an indirect ref name");
   });
   it("fails closed on an unrecognized update-ref option", () => {
     expect(targetOf("git update-ref --unknown-option HEAD refs/heads/feat")).toBe(
@@ -846,15 +933,21 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
         { path: "", branch: "feat-b" },
         { path: "/repo/.worktrees/c" },
         { branch: "feat-d" },
+        { path: "/repo/.worktrees/e", branch: "" },
         null,
         "nope",
-        { path: "/repo/.worktrees/e", branch: "feat-e" },
+        { path: "/repo/.worktrees/f", branch: "feat-f" },
       ]),
     );
     expect(readWorktreeRecords(dir).map((row) => ({ path: row.path, branch: row.branch }))).toEqual([
       { path: "/repo/.worktrees/a", branch: "feat-a" },
-      { path: "/repo/.worktrees/e", branch: "feat-e" },
+      { path: "/repo/.worktrees/f", branch: "feat-f" },
     ]);
+  });
+  it("treats a row with an empty branch as no pin", () => {
+    // A pin to an empty name could never be landed on, so the row is
+    // malformed: it yields no pin rather than a pin nothing can satisfy.
+    expect(pinnedBranchIn([{ path: "/repo", branch: "" }], "/repo")).toBe(null);
   });
   it("joins the cwd to the record that contains it", () => {
     const records = [{ path: "/repo/.worktrees/a", branch: "feat-a" }];
@@ -866,6 +959,19 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
   it("does not let a sibling with a shared prefix match", () => {
     const records = [{ path: "/repo/.worktrees/a", branch: "feat-a" }];
     expect(pinnedBranchIn(records, "/repo/.worktrees/ab")).toBe(null);
+  });
+  it("finds a worktree through a symlink or a .. segment", () => {
+    // OCR medium: the lookup compared lexical paths, so a command run
+    // through a symlink to the worktree, or through a `..` segment, did
+    // not find the pin it was recorded under.
+    const root = registryDir();
+    const task = join(root, "task");
+    mkdirSync(join(task, "sub"), { recursive: true });
+    const link = join(root, "link");
+    symlinkSync(task, link);
+    const records = [{ path: task, branch: "feature-task" }];
+    expect(pinnedBranchIn(records, join(link, "sub"))).toBe("feature-task");
+    expect(pinnedBranchIn(records, `${root}/other/../task`)).toBe("feature-task");
   });
   it("prefers the longest matching path for a nested worktree", () => {
     const records = [
@@ -1006,6 +1112,26 @@ describe("decideBranchGuard — pinned worktree", () => {
         pinned("feature-task"),
       );
       expect(decision.blocked, cmd).toBe(true);
+    }
+  });
+  it("names the start point a creation under the pin would have had", async () => {
+    // OCR medium: `switch -c feat` with no start point creates the branch
+    // at the current HEAD. The recipe runs from the repository's main
+    // checkout, so without a start point it would create the branch at
+    // that checkout's HEAD instead — a different history than the
+    // refused move intended.
+    for (const cmd of ["git switch -c feat", "git checkout -b feat", "git switch -C feat"]) {
+      const decision = await decideBranchGuard(
+        findBranchMoves(cmd, "/task"),
+        branchAt,
+        "/task",
+        pinned("feature-task"),
+      );
+      expect(decision.blocked, cmd).toBe(true);
+      if (decision.blocked) {
+        expect(decision.reason, cmd).toContain("feature-task");
+        expect(decision.reason, cmd).toContain(".worktrees/feat");
+      }
     }
   });
   it("fails closed on a detached HEAD in a pinned worktree", async () => {

@@ -326,11 +326,14 @@ function readHeredoc(
   while (j < command.length) {
     const ch = command[j];
     if (quote === '"' && ch === "\\" && j + 1 < command.length) {
-      // Inside double quotes a backslash escapes only a quote and a
-      // backslash; before anything else it stays in the word.
+      // Inside double quotes a backslash escapes `$`, a backtick, a quote
+      // and a backslash; before anything else it stays in the word. The
+      // delimiter is the word with its quotes removed, so `<<"E\$"` names
+      // the delimiter `E$` — and a body that ends at `E$` ends there for
+      // the shell too.
       const next = command[j + 1];
-      delimiter += next === '"' || next === "\\" ? next : ch;
-      j += next === '"' || next === "\\" ? 2 : 1;
+      delimiter += escapesInDoubleQuotes(next) ? next : ch;
+      j += escapesInDoubleQuotes(next) ? 2 : 1;
       continue;
     }
     if (quote === null && ch === "\\" && j + 1 < command.length) {

@@ -35,6 +35,7 @@
  *             git checkout --detach
  *             git symbolic-ref HEAD refs/heads/feat  (low-level bypass)
  *             git update-ref --no-deref HEAD HEAD    (low-level bypass)
+ *             git update-ref -d HEAD                (deletes the branch)
  *             cd src && git checkout feat      (cd tracked per segment)
  *             git switch "$TARGET"            (indirection we cannot prove away)
  *             git -c alias.co='checkout feat' co   (in-command aliases expand)
@@ -75,7 +76,7 @@
  *     A pinned worktree is the exception: losing the pin means losing the
  *     branch the tree exists for, so a detached pinned tree fails closed.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -136,10 +137,11 @@ export interface BranchMove {
    */
   landsOn?: string | null;
   /**
-   * The argument of a one-positional `git checkout`, which git resolves to a
-   * path when the index has one and to a branch otherwise — and to the path
-   * even when a branch of the same name exists. The decision step asks git
-   * which it is, so a file restore is not mistaken for a branch switch.
+   * The argument of a one-positional `git checkout`. Git resolves it to a
+   * ref first — a branch of that name wins over a tracked path of the same
+   * name — and falls back to a path only when no ref resolves. The
+   * decision step asks git which it is, so a file restore is not mistaken
+   * for a branch switch.
    */
   pathTarget?: string;
   /**
@@ -180,6 +182,14 @@ export interface BranchMove {
    * with one name): the checkout follows it wherever it is.
    */
   renamesCurrent?: boolean;
+  /**
+   * The ref a delete form names (`git update-ref -d <ref>`). A delete of
+   * HEAD, or of the branch the checkout is on, destroys the branch
+   * identity the guard protects: git removes the branch HEAD points at,
+   * and with `--no-deref` it removes HEAD itself, which leaves the
+   * checkout in no repository at all.
+   */
+  deletes?: string;
   /**
    * True for landings the scanner cannot resolve: the previous-branch dash
    * (`switch -`, `checkout -` — shell state, unknowable statically). The
@@ -311,12 +321,15 @@ function isCreation(move: BranchMove): boolean {
  * missing one ("invalid reference") — so the recipe follows the intent the
  * move expressed.
  */
-function worktreeRecipe(move: BranchMove): string {
+function worktreeRecipe(move: BranchMove, startPoint?: string): string {
   if (move.creates !== undefined) {
     // A start point the scanner could not resolve (`"$BASE"`) cannot be
     // printed as a literal: quoting it would name a ref that does not
     // exist. The recipe shows where the start point goes instead.
-    const from = move.createsFrom;
+    // A creation with no start point in the command starts where the
+    // checkout stands, so the caller names the branch it is on when the
+    // recipe is run from another checkout.
+    const from = move.createsFrom ?? startPoint;
     const opaque = from !== undefined && isOpaque(from);
     return createWorktreeCommand(move.creates, {
       from: opaque ? undefined : from,
@@ -376,6 +389,65 @@ function payloadSlot(
 }
 
 /**
+ * The options `git switch` accepts, apart from the ones the parser reads a
+ * value from itself. git 2.43 prints each with a `[no-]` prefix, so both
+ * spellings are listed.
+ *
+ * An option outside this set is refused: a parser that treats an unknown
+ * option as valueless reads the wrong token as the branch when the option
+ * turns out to take a value, and the move it judges is then the wrong one.
+ */
+const SWITCH_OPTIONS = new Set([
+  "-c", "-C", "-d", "-f", "-m", "-q", "-t",
+  "--create", "--no-create",
+  "--force-create", "--no-force-create",
+  "--guess", "--no-guess",
+  "--discard-changes", "--no-discard-changes",
+  "--detach", "--no-detach",
+  "--force", "--no-force",
+  "--merge", "--no-merge",
+  "--quiet", "--no-quiet",
+  "--track", "--no-track",
+  "--orphan", "--no-orphan",
+  "--conflict", "--no-conflict",
+  "--progress", "--no-progress",
+  "--recurse-submodules", "--no-recurse-submodules",
+  "--overwrite-ignore", "--no-overwrite-ignore",
+  "--ignore-other-worktrees", "--no-ignore-other-worktrees",
+  "--help",
+]);
+
+/** The options `git checkout` accepts, in the same form. */
+const CHECKOUT_OPTIONS = new Set([
+  "-b", "-B", "-d", "-f", "-l", "-m", "-p", "-q", "-t", "-2", "-3",
+  "--branch", "--no-branch",
+  "--force-create", "--no-force-create",
+  "--guess", "--no-guess",
+  "--overlay", "--no-overlay",
+  "--detach", "--no-detach",
+  "--force", "--no-force",
+  "--merge", "--no-merge",
+  "--quiet", "--no-quiet",
+  "--track", "--no-track",
+  "--orphan", "--no-orphan",
+  "--conflict", "--no-conflict",
+  "--progress", "--no-progress",
+  "--recurse-submodules", "--no-recurse-submodules",
+  "--overwrite-ignore", "--no-overwrite-ignore",
+  "--ignore-other-worktrees", "--no-ignore-other-worktrees",
+  "--ours", "--theirs",
+  "--patch", "--no-patch",
+  "--ignore-skip-worktree-bits", "--no-ignore-skip-worktree-bits",
+  "--pathspec-from-file", "--no-pathspec-from-file",
+  "--pathspec-file-nul", "--no-pathspec-file-nul",
+  "--help", "-h",
+]);
+
+/** Options whose value is the next token rather than an attached one. */
+const SWITCH_VALUE_OPTIONS = new Set(["--conflict"]);
+const CHECKOUT_VALUE_OPTIONS = new Set(["--conflict", "--pathspec-from-file"]);
+
+/**
  * Analyze `git switch <rest>`; returns a move, or null when HEAD does not
  * move (usage, in-place refresh, or landing on a protected branch — which
  * still reports the landing so the decision step can track the effective
@@ -391,6 +463,7 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let createsForced = false;
   let startPoint: string | null = null;
   let detached = false;
+  let pendingOptionValue = false;
   let ref: string | null = null;
   let endOfOptions = false;
   for (const a of rest) {
@@ -403,6 +476,11 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     if (newBranchPending) {
       newBranch = a;
       newBranchPending = false;
+      continue;
+    }
+    if (pendingOptionValue) {
+      // The value of `--conflict <style>` is a style, not a target.
+      pendingOptionValue = false;
       continue;
     }
     if (!endOfOptions && a.startsWith("-") && a !== "-") {
@@ -430,6 +508,14 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
         createsOrphan = true;
         if (hasAttached) newBranch = attached;
         else newBranchPending = true;
+      } else if (SWITCH_VALUE_OPTIONS.has(name)) {
+        // `--conflict <style>`: the style is the next token.
+        if (!hasAttached) pendingOptionValue = true;
+      } else if (!SWITCH_OPTIONS.has(name)) {
+        // An option git does not take may take a value in a future git,
+        // and a parser that treats it as valueless reads the wrong token
+        // as the branch. Fail closed rather than judge the wrong move.
+        return { target: "opaque target (indirection)", landsOnProtected: null };
       }
       // -f/-q/-v/-m/--force/--guess/--track: no positional effect on the target
       continue;
@@ -486,6 +572,7 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   let createsForced = false;
   let patchMode = false;
   let detached = false;
+  let pendingOptionValue = false;
   let sawDashDash = false;
   const refs: string[] = [];
   for (const a of rest) {
@@ -502,6 +589,12 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       newBranch = a;
       newBranchPending = false;
       continue; // any following positionals are start points, not refs
+    }
+    if (pendingOptionValue) {
+      // The value of `--conflict <style>` or `--pathspec-from-file
+      // <file>` is not a target.
+      pendingOptionValue = false;
+      continue;
     }
     if (a.startsWith("-") && a !== "-") {
       const { name, attached, hasAttached } = flagParts(a);
@@ -521,6 +614,15 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
         patchMode = true;
       } else if (name === "--detach" || name === "-d") {
         detached = true; // detach at HEAD or at a named commit; either way: move
+      } else if (CHECKOUT_VALUE_OPTIONS.has(name)) {
+        // `--conflict <style>` and `--pathspec-from-file <file>` take
+        // the next token.
+        if (!hasAttached) pendingOptionValue = true;
+      } else if (!CHECKOUT_OPTIONS.has(name)) {
+        // An option git does not take may take a value in a future git,
+        // and a parser that treats it as valueless reads the wrong token
+        // as the branch. Fail closed rather than judge the wrong move.
+        return { target: "opaque target (indirection)", landsOnProtected: null };
       }
       // -f/-q/-m/-M/--force/--no-track: no effect on the target
       continue;
@@ -703,7 +805,8 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
  * The options come before the ref and they do not all take a value:
  * `--create-reflog` is a flag, so a parser that skips two tokens for it
  * loses the ref and misses the rewrite. `-d`/`--delete` takes the ref it
- * deletes, which is never a HEAD move. An option the parser does not know
+ * deletes, and that ref decides what the delete costs: deleting HEAD
+ * takes the branch identity away. An option the parser does not know
  * fails closed.
  *
  * What the write does to HEAD depends on `--no-deref`, and both forms were
@@ -719,16 +822,32 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
  *   a pinned worktree loses its pin that way. The new value is resolved to
  *   an object id before the write, so this holds whether the value names a
  *   branch (`refs/heads/feat`) or a commit.
+ * - A delete is not a rewrite at all. `git update-ref -d HEAD` removes
+ *   the branch HEAD points at, leaving the checkout on a branch that no
+ *   longer exists, and `git update-ref --no-deref -d HEAD` removes HEAD
+ *   itself, which leaves the checkout in no repository at all.
  */
 function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const positional: string[] = [];
   let noDeref = false;
+  let deleted: string | null = null;
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
     if (t.startsWith("-") && t !== "-") {
       const { name, attached, hasAttached } = flagParts(t);
-      if (name === "-d" || name === "--delete" || name === "-m" || name === "--message") {
-        // Both take a value: the deleted ref, or the reflog reason.
+      if (name === "-d" || name === "--delete") {
+        // The operand is the ref being deleted.
+        if (hasAttached) deleted = attached;
+        else {
+          const operand = rest[i + 1];
+          if (operand === undefined) break;
+          deleted = operand;
+          i++;
+        }
+        continue;
+      }
+      if (name === "-m" || name === "--message") {
+        // The value is the reflog reason.
         if (!hasAttached) i++;
         continue;
       }
@@ -753,6 +872,19 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       return { target: "opaque target (indirection)", landsOnProtected: null };
     }
     positional.push(t);
+  }
+  if (deleted !== null) {
+    // A delete is not a rewrite, and the operand decides what it costs.
+    // `git update-ref -d HEAD` removes the branch HEAD points at, and
+    // `git update-ref --no-deref -d HEAD` removes HEAD itself, which
+    // leaves the checkout in no repository at all. Both take the branch
+    // identity away, so the decision step compares the operand with the
+    // branch this checkout is on.
+    if (isOpaque(deleted)) {
+      return { target: "an indirect ref name", landsOnProtected: null, deletes: deleted };
+    }
+    const label = deleted === "HEAD" ? "HEAD" : `'${deleted}'`;
+    return { target: label, landsOnProtected: null, deletes: deleted };
   }
   if (positional.length < 2) return null;
   const headIdx = positional.indexOf("HEAD");
@@ -1420,6 +1552,30 @@ export async function decideBranchGuard(
           worktreeRecipe(move),
       };
     }
+    // A delete of the branch this checkout is on destroys the branch
+    // identity the guard protects: `git update-ref -d HEAD` removes the
+    // branch HEAD points at, and `--no-deref -d HEAD` removes HEAD
+    // itself, which leaves the checkout in no repository at all. A
+    // delete of another branch does not touch this checkout.
+    if (move.deletes !== undefined) {
+      const opaque = isOpaque(move.deletes);
+      const deleted = move.deletes === "HEAD" ? "HEAD" : shortBranchName(move.deletes);
+      const destroysHead = deleted === "HEAD" || opaque;
+      const destroysCurrent = branch !== null && deleted === branch;
+      if (!destroysHead && !destroysCurrent) continue;
+      const guarded = destroysHead || pinned !== null ||
+        (branch !== null && PROTECTED_BRANCHES.has(branch));
+      if (!guarded) continue;
+      const where = branch === null ? "this checkout's HEAD" : `the branch "${branch}"`;
+      const keep = branch === null ? "Keep this checkout as it is" : `Keep this checkout on "${branch}"`;
+      return {
+        blocked: true,
+        reason:
+          `Deleting ${move.target} ${opaque ? "could" : "would"} destroy ${where}, so it is not allowed. ` +
+          `${keep} and open a separate worktree under .worktrees/ for any other branch: ` +
+          worktreeRecipe(move),
+      };
+    }
     const targetLabel =
       move.target === "previous branch (-)" ||
       move.target === "detached HEAD" ||
@@ -1488,7 +1644,7 @@ export async function decideBranchGuard(
               `Return with \`git switch ${shellQuote(pinned)}\`, or open a new worktree ` +
               `under .worktrees/ instead of switching branches here ` +
               `(run from the repository's main checkout): `) +
-          worktreeRecipe(move),
+          worktreeRecipe(move, branch ?? undefined),
       };
     }
     // No record: HEAD must stay on a protected name, and any landing back on
@@ -1543,7 +1699,10 @@ export function readWorktreeRecords(
         row !== null &&
         typeof (row as PinnedWorktree).path === "string" &&
         (row as PinnedWorktree).path.length > 0 &&
-        typeof (row as PinnedWorktree).branch === "string",
+        typeof (row as PinnedWorktree).branch === "string" &&
+        // An empty branch names no branch: a pin to it could never be
+        // landed on, so the row is malformed rather than a pin.
+        (row as PinnedWorktree).branch.length > 0,
     );
   } catch {
     return [];
@@ -1563,11 +1722,29 @@ export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string |
   const target = comparablePath(cwd);
   let best: PinnedWorktree | null = null;
   for (const row of records) {
+    if (row.branch.length === 0) continue;
     const path = comparablePath(row.path);
     if (target !== path && !target.startsWith(`${path}/`)) continue;
     if (best === null || path.length > best.path.length) best = row;
   }
   return best === null ? null : best.branch;
+}
+
+/**
+ * The path a name points at. A symlink or a `..` segment names the same
+ * directory as the path it resolves to, and a registry row or a command
+ * directory may be written either way, so both sides are resolved before
+ * they are compared. A path that is not absolute here is a name rather
+ * than a location, and resolving it would anchor it at the process
+ * directory, so it is left as written.
+ */
+function canonicalPath(path: string): string {
+  if (!isAbsolute(path)) return path;
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 /**
@@ -1578,7 +1755,12 @@ export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string |
  * different casing still names the same worktree.
  */
 function comparablePath(path: string): string {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  let normalized = canonicalPath(path).replaceAll("\\", "/").replace(/\/+$/, "");
+  // A UNC share keeps its two leading separators: resolving one collapses
+  // them, and the share name is what the comparison is about.
+  if (path.replaceAll("\\", "/").startsWith("//") && !normalized.startsWith("//")) {
+    normalized = `/${normalized}`;
+  }
   if (/^[A-Za-z]:\//.test(normalized)) return normalized.toLowerCase();
   // A UNC path starts with two separators: `//server/share`.
   if (normalized.startsWith("//")) return normalized.toLowerCase();
