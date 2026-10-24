@@ -199,7 +199,7 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets('git -C /r/"a"2 push', "/sess")[0]?.cwd).toBe("/sess");
     expect(pushTargets('cd sub && git -C "/x"2 push', "/sess")[0]?.confident).toBe(false);
     // An untouched quoted path is still resolved.
-    expect(pushTargets('git -C "/x" push', "/sess")[0]).toEqual({ cwd: "/x", confident: true });
+    expect(pushTargets('git -C "/x" push', "/sess")[0]).toEqual({ cwd: "/x", confident: true, dependsOn: [] });
   });
 
   it("resolves `cd <path> && git push`", () => {
@@ -259,14 +259,17 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets('FOO="hello world" cd /repo; git push', "/sess")[0]).toEqual({
       cwd: "/repo",
       confident: true,
+      dependsOn: ["/repo"],
     });
     expect(pushTargets("FOO='hello world' cd /repo; git push", "/sess")[0]).toEqual({
       cwd: "/repo",
       confident: true,
+      dependsOn: ["/repo"],
     });
     expect(pushTargets("FOO=plain cd /repo; git push", "/sess")[0]).toEqual({
       cwd: "/repo",
       confident: true,
+      dependsOn: ["/repo"],
     });
   });
 
@@ -411,12 +414,12 @@ describe("commandWorkingDirectory", () => {
     // A gate that lets the push run keeps the answer the walk worked out, and
     // keeps its confidence: these assertions are what tell the two halves of the
     // rule apart, so they have to read `confident` and not only the directory.
-    expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
-    expect(pushTargets("! cd /a || git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
+    expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true, dependsOn: ["/a"] });
+    expect(pushTargets("! cd /a || git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true, dependsOn: ["/a"] });
     // A gate this walk cannot resolve leaves the cwd alone either way, so the
     // answer stays knowable and the guard stays quiet.
-    expect(pushTargets("make && git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true });
-    expect(pushTargets("true && git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true });
+    expect(pushTargets("make && git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true, dependsOn: [] });
+    expect(pushTargets("true && git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true, dependsOn: [] });
   });
 
   // A wrapper option sits between the wrapper and the command it runs. Skipping
@@ -432,10 +435,11 @@ describe("commandWorkingDirectory", () => {
   // because declining would replace a real measurement with a notice on every
   // `cdk deploy && git push`.
   it("does not treat a word starting with cd as the builtin", () => {
-    expect(pushTargets("cdx /a; git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true });
+    expect(pushTargets("cdx /a; git push", "/sess")[0]).toEqual({ cwd: "/sess", confident: true, dependsOn: [] });
     expect(pushTargets("cdk2 /a; git push", "/sess")[0]).toEqual({
       cwd: "/sess",
       confident: true,
+      dependsOn: [],
     });
     expect(commandWorkingDirectory("cd /a; git push", "/sess")).toBe("/a");
   });
@@ -493,6 +497,7 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("echo ${HOME}; git push", "/sess")[0]).toEqual({
       cwd: "/sess",
       confident: true,
+      dependsOn: [],
     });
   });
 
@@ -504,7 +509,7 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("GIT_WORK_TREE=/big git push", "/sess")[0]?.confident).toBe(false);
     expect(pushTargets("cd - && git push", "/sess")[0]?.confident).toBe(false);
     // A plain cd stays confident.
-    expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true });
+    expect(pushTargets("cd /a && git push", "/sess")[0]).toEqual({ cwd: "/a", confident: true, dependsOn: ["/a"] });
   });
 
   // A bare `cd` is not a no-op, and a `cd` after `&&`/`||` may never run. Both
@@ -513,10 +518,12 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("cd /a; cd; git push", "/sess")[0]).toEqual({
       cwd: homedir(),
       confident: true,
+      dependsOn: [homedir()],
     });
     expect(pushTargets("cd /a && cd && git push", "/sess")[0]).toEqual({
       cwd: homedir(),
       confident: true,
+      dependsOn: [homedir()],
     });
     // A `cd` reached only when the previous command's status allows it cannot be
     // assumed: bash short-circuits it and pushes from the session cwd.
@@ -537,10 +544,12 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("cd /a && cd /b; git push", "/sess")[0]).toEqual({
       cwd: "/b",
       confident: false,
+      dependsOn: ["/b"],
     });
     expect(pushTargets("cd /a && cd /b && git push", "/sess")[0]).toEqual({
       cwd: "/b",
       confident: true,
+      dependsOn: ["/b"],
     });
     // `\r` is not a separator, so `cd /a\r` is a cd into a missing directory.
     expect(pushTargets("cd /a\r\n git push", "/sess")[0]?.confident).toBe(false);
@@ -558,12 +567,13 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("export GIT_DIR=/big/.git; git push", "/sess")[0]?.confident).toBe(false);
     expect(pushTargets("env GIT_WORK_TREE=/big git -C /b push", "/sess")[0]?.confident).toBe(false);
     // The `-C` shortcut itself stays confident.
-    expect(pushTargets("git -C /b push", "/sess")[0]).toEqual({ cwd: "/b", confident: true });
+    expect(pushTargets("git -C /b push", "/sess")[0]).toEqual({ cwd: "/b", confident: true, dependsOn: [] });
     // A quoted span is a word the shell builds, not an assignment it reads:
     // `echo "GIT_DIR=/x"` sets nothing, so the push is still measurable.
     expect(pushTargets('echo "GIT_DIR=/x"; git push', "/sess")[0]).toEqual({
       cwd: "/sess",
       confident: true,
+      dependsOn: [],
     });
   });
 });
@@ -1402,18 +1412,22 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("cd '*/repo'; git push", "/sess")[0]).toEqual({
       cwd: "/sess/*/repo",
       confident: true,
+      dependsOn: ["/sess/*/repo"],
     });
     expect(pushTargets("git -C '*/repo' push", "/sess")[0]).toEqual({
       cwd: "/sess/*/repo",
       confident: true,
+      dependsOn: [],
     });
     expect(pushTargets("cd foo\\*; git push", "/sess")[0]).toEqual({
       cwd: "/sess/foo*",
       confident: true,
+      dependsOn: ["/sess/foo*"],
     });
     expect(pushTargets("git -C foo\\* push", "/sess")[0]).toEqual({
       cwd: "/sess/foo*",
       confident: true,
+      dependsOn: [],
     });
   });
 
@@ -1423,10 +1437,12 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("cd \\~/x; git push", "/sess")[0]).toEqual({
       cwd: "/sess/~/x",
       confident: true,
+      dependsOn: ["/sess/~/x"],
     });
     expect(pushTargets("git -C \\~/x push", "/sess")[0]).toEqual({
       cwd: "/sess/~/x",
       confident: true,
+      dependsOn: [],
     });
   });
 
@@ -1448,6 +1464,59 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("cd /a || cd /b; git push", "/sess")[0]?.confident).toBe(false);
     // An unconditional `cd` after another `cd` is still followed.
     expect(pushTargets("cd /a; cd /b; git push", "/sess")[0]?.cwd).toBe("/b");
+  });
+
+  it("keeps every uncertain chain, not only the last one", () => {
+    // The `cd /b` may never run: it is gated by a `cd` that failed. The
+    // later chain proves its own `cd`s ran and said nothing about the
+    // earlier one, so the answer stays uncertain. One slot for the doubt let
+    // the later chain clear it.
+    expect(
+      pushTargets("cd /missing && cd /b; cd c && cd d && git push", "/sess")[0]?.confident,
+    ).toBe(false);
+    // A push outside every chain proves nothing about any of them.
+    expect(pushTargets("cd /missing && cd /b; cd c; git push", "/sess")[0]?.confident).toBe(false);
+    // An absolute `cd` does not depend on the ones before it, so the doubt
+    // about them is moot.
+    expect(pushTargets("cd /missing && cd /b; cd /c; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("reads no push behind an escaped separator", () => {
+    // `\;` is a literal semicolon in echo's argument, so echo prints it and
+    // no push runs. The escaped character is text, not a separator.
+    expect(pushTargets("echo foo\\; git push", "/sess")).toEqual([]);
+    expect(looksLikeGitPush("echo foo\\; git push")).toBe(false);
+    // A doubled backslash leaves the separator live.
+    expect(pushTargets("echo foo\\\\; git push", "/sess")[0]?.cwd).toBe("/sess");
+  });
+
+  it("declines an eval that a prefix still runs in this shell", () => {
+    // `command eval`, `time eval` and an assignment prefix all run the
+    // shell's builtin, and the `cd` inside it moves this shell.
+    expect(pushTargets("command eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("time eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("FOO=1 eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    // `env` runs a program, and `eval` is not one.
+    expect(pushTargets("env eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("declines a relative name after a physical cd", () => {
+    // `cd -P` resolves symlinks physically, so a relative name is resolved
+    // against the physical path, which the text does not spell out.
+    expect(pushTargets("cd -P /a; cd b; git push", "/sess")[0]?.confident).toBe(false);
+    // An absolute name is the same directory either way.
+    expect(pushTargets("cd -P /a; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("names the directories the answer was derived from", () => {
+    // A `cd` that did not run leaves the shell where it was, so the answer
+    // depends on the directory that `cd` named.
+    expect(pushTargets("cd /a; git push", "/sess")[0]?.dependsOn).toEqual(["/a"]);
+    // The first relative name is the directory the relative chain is built
+    // on.
+    expect(pushTargets("cd sub; git push", "/sess")[0]?.dependsOn).toEqual(["/sess/sub"]);
+    // An absolute `cd` does not depend on the ones before it.
+    expect(pushTargets("cd /a; cd /b; git push", "/sess")[0]?.dependsOn).toEqual(["/b"]);
   });
 
   it("reads no push behind a comment", () => {
@@ -1480,6 +1549,31 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
       expect(calls).toEqual([]);
+      expect(notifications[0]).toContain("is not a directory");
+      expect(notifications[0]).toContain("push is allowed");
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows the push when a directory the answer depends on is not there", async () => {
+    // The directory the push would run in exists, but the `cd` it was
+    // derived from does not: that `cd` did not run, so the shell stayed
+    // where it was and the answer names the wrong repository.
+    const { handlers, ctx, calls, notifications, restore } = wire(
+      oversizedRepo,
+      "/bin/true",
+      true,
+      "git",
+      (path) => path !== "/repo/missing",
+    );
+    try {
+      await handlers.get("tool_call")!(
+        { toolName: "bash", input: { command: "cd /repo/missing; cd ..; git push" } },
+        ctx,
+      );
+      expect(calls).toEqual([]);
+      expect(notifications[0]).toContain("/repo/missing");
       expect(notifications[0]).toContain("is not a directory");
       expect(notifications[0]).toContain("push is allowed");
     } finally {

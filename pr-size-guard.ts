@@ -103,11 +103,13 @@ export function looksLikeGitPush(command: string): boolean {
   // cannot see. `__tests__/pr-size-guard.test.ts` lists them, so adding one is
   // a visible decision instead of silent drift.
   //
-  // The match runs against the mask, not the raw text: a quoted `;`, `(` or `{`
+  // The match runs against the SYNTAX view, not the raw text: a quoted `;`, `(` or `{`
   // is TEXT, and reading it as a separator made `echo "; git push"` look like
-  // a push that never happens.
-  const { masked } = maskQuotedOperators(command);
-  return GIT_PUSH.test(masked);
+  // a push that never happens. An escaped separator is text too: `echo foo\;
+  // git push` prints `foo; git push` and runs no push, so the syntax view
+  // blanks the escaped character as well.
+  const { syntax } = maskQuotedOperators(command);
+  return GIT_PUSH.test(syntax);
 }
 
 export type PushTarget = {
@@ -120,7 +122,21 @@ export type PushTarget = {
    * the wrong repository; the caller must skip instead of trusting `cwd`.
    */
   confident: boolean;
+  /**
+   * The directories the answer was derived from: the `cd` targets the shell
+   * had to enter for the push to run where it does. A `cd` that did not run
+   * leaves the shell where it was, and every later relative name is then
+   * resolved against the wrong directory. The guard checks each of these
+   * before it measures, because a target that is not a directory cannot be a
+   * directory the shell entered.
+   */
+  dependsOn: string[];
 };
+
+/** What the walk found: the target, and whether the shell's path is the
+ * physical one — which `cd -P` sets, and which a relative name is then
+ * resolved against. */
+type Walk = PushTarget & { physical: boolean };
 
 /**
  * A `cd` in command position, with the words that can precede it without
@@ -179,7 +195,7 @@ function cwdAt(
   locatedAt: readonly boolean[],
   end: number,
   startCwd: string,
-): PushTarget {
+): Walk {
   let base = startCwd;
   let relative = "";
   // Subshells, substitutions and compound commands can move the cwd in ways a
@@ -204,11 +220,20 @@ function cwdAt(
   // not itself gated; a `cd` behind `&&` or `||` joins the chain it was gated
   // against. The chain matters because a gated `cd` may never run at all.
   let chainId = 0;
-  // The chain a gated `cd` was applied in. A `cd` behind `&&`/`||` runs only
-  // when the gate allows it, and the gate is a status this walk assumed for
-  // the previous `cd` rather than one it observed — so the directory that
-  // `cd` names is the shell's only when something later proves the chain ran.
-  let gatedChainId: number | undefined;
+  // The chains whose gated `cd` may never have run. One slot was not enough:
+  // a later chain overwrote the earlier chain's uncertainty, and the push's
+  // own gate then cleared the lot — so a `cd` that never ran stayed in the
+  // answer with the push's confidence.
+  const uncertainChains = new Set<number>();
+  // Whether the shell's directory is the physical path of the last `cd`, which
+  // `cd -P` sets. A relative name is then resolved against that physical
+  // path, which this walk cannot derive from the text.
+  let physical = false;
+  // The directories the answer was derived from: the `cd` targets the final
+  // path depends on. A `cd` that did not run leaves the shell where it was,
+  // and every later relative name is then resolved against the wrong
+  // directory, so the guard checks each of these before it measures.
+  const dependsOn: string[] = [];
   // Whether the AND-OR list being walked applied a `cd`. `&` backgrounds the
   // whole AND-OR list, not just its last command, so such a `cd` runs in a
   // subshell. The `cd` has already been folded into `base` by the `&&`/`||`
@@ -281,13 +306,27 @@ function cwdAt(
           // does not exist. A quote surviving `unquote` signals that mixed case.
           confident = false;
         } else {
+          // `cd -P` resolves symlinks physically, so the shell's directory is
+          // the physical path of the target, and a relative name is resolved
+          // against that path. This walk is lexical and cannot derive it.
+          const physicalCd = cd[2] === "-P";
           // Quoting suppresses tilde expansion: `cd '~'` names a literal
           // `~` directory under the cwd, not $HOME.
           const segment = expandsTilde ? expandHome(arg) : arg;
           if (isAbsolute(segment)) {
             base = segment;
             relative = "";
+            // The new directory does not depend on the ones before it, so
+            // their uncertainty is moot and their targets are not part of the
+            // answer.
+            uncertainChains.clear();
+            dependsOn.length = 0;
+            dependsOn.push(segment);
           } else {
+            // A relative name is resolved against the shell's directory, which
+            // `cd -P` made physical, and `cd -P` resolves its own relative
+            // name physically as well. Neither path is in the text.
+            if (physical || physicalCd) confident = false;
             // A relative name is resolved through `CDPATH` when it is set and
             // does not start with `./` or `../`, so the directory the shell
             // moves to is not the one this walk would pick. A glob in the name
@@ -303,8 +342,16 @@ function cwdAt(
               confident = false;
             }
             if (hasUnquotedGlob(operand ?? "")) confident = false;
+            // The first relative name after the last absolute `cd` is the
+            // directory the relative chain is built on. A later one is a
+            // prefix of the final path, which the guard checks anyway, and
+            // resolving every one of them would make a deep chain quadratic.
+            if (relative === "") dependsOn.push(resolve(base, segment));
             relative = relative ? `${relative}/${segment}` : segment;
           }
+          // A logical `cd` puts the shell back on a path the text spells out;
+          // only `-P` leaves it on a physical one.
+          physical = physicalCd;
           succeeded = !negated;
           applied = true;
           if (conditional === "always") {
@@ -312,7 +359,7 @@ function cwdAt(
           } else if (previousSucceeded !== undefined) {
             // The `cd` ran only because the gate let it through, and that gate
             // is an assumed status: the `cd` may never have run at all.
-            gatedChainId = chainId;
+            uncertainChains.add(chainId);
           }
         }
       }
@@ -397,20 +444,14 @@ function cwdAt(
   // is linked to ran -- the push ran, so the `cd` before it ran and succeeded,
   // and through the chain that proves every `cd` the chain gated. A push
   // outside that chain proves nothing about it, so the directory it would run
-  // in stays uncertain.
-  if (gatedChainId !== undefined) {
-    if (
-      conditional === "and" &&
-      previousSucceeded !== undefined &&
-      gatedChainId === chainId
-    ) {
-      gatedChainId = undefined;
-    } else {
-      confident = false;
-    }
+  // in stays uncertain. Every uncertain chain counts: one slot let a later
+  // chain clear an earlier chain's doubt.
+  if (conditional === "and" && previousSucceeded !== undefined) {
+    uncertainChains.delete(chainId);
   }
+  if (uncertainChains.size > 0) confident = false;
 
-  return { cwd: resolve(base, relative), confident };
+  return { cwd: resolve(base, relative), confident, physical, dependsOn };
 }
 
 /**
@@ -446,6 +487,7 @@ function maskQuotedOperators(command: string): {
   masked: string;
   located: boolean[];
   unquoted: string;
+  syntax: string;
 } {
   const blank = (ch: string): string =>
     ch === ";" || ch === "&" || ch === "|" || ch === "<" ||
@@ -537,8 +579,22 @@ function maskQuotedOperators(command: string): {
     code += ch;
     located.push(true);
   }
-  return { masked: out, located, unquoted: code };
+  // The syntax view is the mask with every position the shell does not read as
+  // syntax blanked to `_`: the escaped character of a `\;` is text, so
+  // `echo foo\; git push` is one command, not two. The mask keeps the raw text
+  // (the paths come from there); this view is what a separator may be read
+  // from. Lengths are preserved, so an index in it indexes the command too.
+  let syntax = "";
+  for (let i = 0; i < out.length; i++) syntax += located[i] ? out[i]! : "_";
+  return { masked: out, located, unquoted: code, syntax };
 }
+
+/** The words that can precede `eval` and still run the shell's builtin in the
+ * current shell: `command`, `time`, an assignment, and `!`. `env` and `sudo`
+ * run a program rather than the builtin — `env eval` fails outright, because
+ * `eval` is not a program — and `builtin eval` fails for the same reason, so
+ * only the words that reach the builtin are listed. */
+const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:command|time))[ \t]+`;
 
 /**
  * Syntax whose `cd` placement this walker cannot replay: subshells and
@@ -548,7 +604,7 @@ function maskQuotedOperators(command: string): {
  * when a separator precedes it, so `${VAR}` is not misread.
  */
 const UNTRACKABLE_CWD = new RegExp(
-  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|eval)\b`,
+  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|(?:${EVAL_PREFIX})*eval)\b`,
 );
 
 /**
@@ -568,12 +624,13 @@ const REPO_OVERRIDE =
  */
 export function pushTargets(command: string, cwd: string): PushTarget[] {
   const targets: PushTarget[] = [];
-  const { masked, located, unquoted } = maskQuotedOperators(command);
-  // The push is located in the MASK, so a quoted `;` or `(` cannot act as a
-  // separator; the `-C` path is then read from the RAW command at the same
-  // offsets, because the mask blanks characters that are text inside quotes
-  // and the path the shell builds is the raw text.
-  for (const push of masked.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
+  const { masked, located, unquoted, syntax } = maskQuotedOperators(command);
+  // The push is located in the SYNTAX view, so a quoted `;` or `(` cannot act
+  // as a separator, and neither can an escaped one: the syntax view blanks
+  // every character the shell reads as text. The `-C` path is then read from
+  // the RAW command at the same offsets, because the mask blanks characters
+  // that are text inside quotes and the path the shell builds is the raw text.
+  for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
     const pushStart = push.index! + push[0].indexOf("git");
     const inList = cwdAt(command, masked, located, pushStart, cwd);
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
@@ -612,16 +669,23 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
       rawC === undefined
         ? inList
         : cPath === undefined
-          ? { cwd: inList.cwd, confident: false }
+          ? { cwd: inList.cwd, confident: false, dependsOn: inList.dependsOn }
           : isAbsolute(cPath)
-            ? { cwd: resolve(cwd, cPath), confident: true }
-            : { cwd: resolve(inList.cwd, cPath), confident: inList.confident };
+            ? { cwd: resolve(cwd, cPath), confident: true, dependsOn: [] }
+            : {
+                cwd: resolve(inList.cwd, cPath),
+                // A relative `-C` is resolved against the directory the push
+                // runs in, which `cd -P` made physical.
+                confident: inList.confident && !inList.physical,
+                dependsOn: inList.dependsOn,
+              };
     // A glob in the path is expanded by the shell, so the directory the push
     // names is whichever entry matched — not the text the guard can see.
     const globbed = rawC !== undefined && hasUnquotedGlob(rawC);
     targets.push({
       cwd: resolved.cwd,
       confident: resolved.confident && !override && !expanded && !globbed,
+      dependsOn: resolved.dependsOn,
     });
   }
   return targets;
@@ -932,6 +996,19 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
           warn(
             ctx,
             `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, a repository environment variable or \`cd -\` is involved; push is allowed.`,
+          );
+          continue;
+        }
+
+        // A `cd` that did not run leaves the shell where it was, so every
+        // later relative name is resolved against the wrong directory. The
+        // directories the answer was derived from have to be directories for
+        // the answer to hold.
+        const missing = target.dependsOn.find((path) => !isDirectory(path));
+        if (missing !== undefined) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets — ${missing} is not a directory; push is allowed.`,
           );
           continue;
         }

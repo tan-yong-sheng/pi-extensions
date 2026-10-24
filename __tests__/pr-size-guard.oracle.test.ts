@@ -29,7 +29,11 @@ import { join } from "node:path";
 const { pushTargets } = (await import(
   process.env.PSG_GUARD ?? "../pr-size-guard.ts"
 )) as {
-  pushTargets: (command: string, cwd: string) => { cwd: string; confident: boolean }[];
+  pushTargets: (command: string, cwd: string) => {
+    cwd: string;
+    confident: boolean;
+    dependsOn?: string[];
+  }[];
 };
 
 type Case = { cmd: string; why: string; cwd?: string; cdpath?: string };
@@ -91,6 +95,13 @@ const CASES: Case[] = [
   { cmd: "echo ok # ; git push", why: "a push behind a comment" },
   { cmd: "# git push", why: "a commented-out push" },
   { cmd: "git\npush", why: "git and push on two lines" },
+  { cmd: "echo foo\\; git push", why: "an escaped separator is text" },
+  {
+    cmd: "cd {ROOT}/missing && cd {ROOT}/b; cd c && cd d && git push",
+    why: "two gated cd chains",
+  },
+  { cmd: "command eval 'cd {ROOT}/b'; git push", why: "eval behind a command prefix" },
+  { cmd: "cd {ROOT}/missing; cd ..; git push", why: "a failed cd the answer depends on" },
 ];
 
 const bash = Bun.which("bash");
@@ -147,6 +158,10 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         "work/foo bar",
         "work/a",
         "work/b",
+        "work/c",
+        "work/c/d",
+        "b/c",
+        "b/c/d",
         "work/other",
         "work/rel",
         "work/~/x",
@@ -201,8 +216,14 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         const targets = pushTargets(cmd, cwd);
         // The guard measures a target only when it is confident AND the path
         // is a directory on this machine; otherwise it warns and lets the
-        // push through.
-        const measured = targets.filter((t) => t.confident && isDirectory(t.cwd));
+        // push through. The directories the answer was derived from count
+        // too: a `cd` that did not run leaves the shell where it was.
+        const measured = targets.filter(
+          (t) =>
+            t.confident &&
+            isDirectory(t.cwd) &&
+            (t.dependsOn ?? []).every((path) => isDirectory(path)),
+        );
 
         if (pushed && targets.length === 0) {
           counts.miss++;
