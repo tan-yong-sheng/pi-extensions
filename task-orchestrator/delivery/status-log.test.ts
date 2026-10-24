@@ -453,6 +453,7 @@ describe("action=wait helpers (ticket #9)", () => {
 		const plan = planWait({
 			targets: [10],
 			explicitIds: true,
+			scopeIsSession: true,
 			states: new Map([[10, "running"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set<string>(),
