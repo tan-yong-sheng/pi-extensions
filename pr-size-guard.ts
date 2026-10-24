@@ -160,13 +160,17 @@ type Walk = PushTarget & { physical: boolean };
  * A redirection may stand in front of the command word, the same way it may
  * stand in front of a push: bash reads a command's redirections before its
  * arguments, so `>/dev/null cd /a` really moves the shell to `/a`.
+ * The command word may be quoted: `"cd" /a` builds the word `cd` and moves
+ * the shell, so the guard follows it. An escaped command word (`\cd`) builds
+ * the same word, but the guard declines it: the text it reads is not the
+ * text the shell runs.
  * The argument is optional because a bare `cd` is not a no-op: bash sends it to
  * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
  */
 const CD_AT_LIST_START = new RegExp(
   String.raw`^[ \t]*((?:(?:${ASSIGNMENT}|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)` +
     String.raw`(?:${REDIRECTION})*` +
-    String.raw`cd(?![A-Za-z0-9_.-])(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
+    String.raw`(?:\\?cd|"cd"|'cd')(?![A-Za-z0-9_.-])(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
 );
 
 /**
@@ -363,9 +367,14 @@ function cwdAt(
             relative = "";
             // The new directory does not depend on the ones before it, so
             // their uncertainty is moot and their targets are not part of the
-            // answer.
+            // answer -- unless this `cd` only runs when an earlier one
+            // succeeded. Then the earlier target is part of what the answer
+            // depends on: when it is not there, this `cd` never ran and the
+            // shell stayed where it was. A relative `cd` after it records the
+            // resolved path instead, and that path is only there when the
+            // earlier one was.
             uncertainChains.clear();
-            dependsOn.length = 0;
+            if (conditional === "always") dependsOn.length = 0;
             dependsOn.push(base);
           } else {
             // A relative name is resolved against the shell's directory, which

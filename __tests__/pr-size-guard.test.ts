@@ -527,7 +527,10 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("cd /a && cd && git push", "/sess")[0]).toEqual({
       cwd: homedir(),
       confident: true,
-      dependsOn: [homedir()],
+      // The second `cd` only runs when the first one did, so /a is part of
+      // what the answer depends on: when /a is not there, the chain stops and
+      // the push never runs.
+      dependsOn: ["/a", homedir()],
     });
     // A `cd` reached only when the previous command's status allows it cannot be
     // assumed: bash short-circuits it and pushes from the session cwd.
@@ -548,12 +551,16 @@ describe("commandWorkingDirectory", () => {
     expect(pushTargets("cd /a && cd /b; git push", "/sess")[0]).toEqual({
       cwd: "/b",
       confident: false,
-      dependsOn: ["/b"],
+      // The second `cd` only runs when the first one did, so /a is part of
+      // what the answer depends on.
+      dependsOn: ["/a", "/b"],
     });
     expect(pushTargets("cd /a && cd /b && git push", "/sess")[0]).toEqual({
       cwd: "/b",
       confident: true,
-      dependsOn: ["/b"],
+      // The second `cd` only runs when the first one did, so /a is part of
+      // what the answer depends on.
+      dependsOn: ["/a", "/b"],
     });
     // `\r` is not a separator, so `cd /a\r` is a cd into a missing directory.
     expect(pushTargets("cd /a\r\n git push", "/sess")[0]?.confident).toBe(false);
@@ -1517,6 +1524,30 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("command >/dev/null eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
     expect(pushTargets("time -p 2>/dev/null eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
     expect(pushTargets("builtin >/dev/null eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("keeps the directory a gated cd depends on", () => {
+    // `cd /missing && cd /b && git push` reaches /b only when the first cd
+    // succeeded, so the answer depends on /missing being there. The guard
+    // checks every dependency, so a missing one leaves the push alone.
+    expect(pushTargets("cd /missing && cd /b && git push", "/sess")[0]?.dependsOn)
+      .toEqual(["/missing", "/b"]);
+    // An unconditional cd reaches its own directory whatever came before, so
+    // the earlier one is not part of the answer.
+    expect(pushTargets("cd /missing; cd /b; git push", "/sess")[0]?.dependsOn)
+      .toEqual(["/b"]);
+  });
+
+  it("follows a cd whose command word is quoted", () => {
+    // `"cd" /a` builds the word `cd`, so the shell moves. The guard used to
+    // miss the quoted word and report the session directory.
+    expect(pushTargets('"cd" /a; git push', "/sess")[0]?.cwd).toBe("/a");
+    expect(pushTargets("'cd' /a; git push", "/sess")[0]?.cwd).toBe("/a");
+    // An escaped command word is the same word, but the guard does not read
+    // an escaped word as written: it declines rather than measure.
+    expect(pushTargets("\\cd /a; git push", "/sess")[0]?.confident).toBe(false);
+    // A word that is not a cd is not a cd.
+    expect(pushTargets('"cdx" /a; git push', "/sess")[0]?.cwd).toBe("/sess");
   });
 
   it("finds a push that a redirection stands in front of", () => {    // Bash runs the command after its redirections, so these really push.

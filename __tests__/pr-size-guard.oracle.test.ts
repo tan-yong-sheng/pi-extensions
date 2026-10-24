@@ -113,6 +113,11 @@ const CASES: Case[] = [
   { cmd: "command >/dev/null eval 'cd {ROOT}/b'; git push", why: "eval behind a redirection" },
   { cmd: ">/dev/null cd {ROOT}/b; git push", why: "a cd behind a redirection" },
   { cmd: "FOO= git push", why: "an assignment with an empty value" },
+  { cmd: '"cd" {ROOT}/b; git push', why: "a cd whose command word is quoted" },
+  {
+    cmd: "cd {ROOT}/missing && cd {ROOT}/b && git push",
+    why: "a cd that a cd that may fail gates",
+  },
 ];
 
 const bash = Bun.which("bash");
