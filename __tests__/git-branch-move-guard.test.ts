@@ -1519,4 +1519,71 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     expect(moves.length).toBe(1);
     expect(moves[0].target).toBe("feat");
   });
+  it("refuses an eval payload holding unresolved expansion", () => {
+    // `eval "$CMD"` expands to a command only at run time; the recursion
+    // below sees `$CMD` and emits no move, so a literal read of the command
+    // would let the switch through. The payload is reported as an
+    // unresolvable landing instead, which fails closed.
+    for (const payload of ["$CMD", "$(cat /tmp/x)", "`cat /tmp/x`"]) {
+      const moves = findBranchMoves(`eval "${payload}"`, "/proj");
+      expect(moves.length).toBe(1);
+      expect(moves[0].unknownLanding).toBe(true);
+      expect(moves[0].landsOnProtected).toBe(null);
+    }
+  });
+  it("blocks an opaque eval payload off a protected branch", async () => {
+    // The move above is a switch to an unknown landing, so a checkout on a
+    // protected branch refuses it.
+    const decision = await decideBranchGuard(
+      findBranchMoves("eval \"$CMD\"", "/main"),
+      async () => "main",
+      "/main",
+      async () => null,
+      async () => false,
+      () => false,
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain('protected branch "main"');
+  });
+  it("fails a move after an opaque eval payload", async () => {
+    // From off trunk the eval itself is not a move, but the branch it
+    // lands on is unknown, so the next move in the same command cannot be
+    // proven to start off trunk and fails closed.
+    const decision = await decideBranchGuard(
+      findBranchMoves('eval "$CMD" && git switch main', "/proj"),
+      async () => "feature/x",
+      "/proj",
+      async () => null,
+      async () => false,
+      () => false,
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("unresolvable destination");
+  });
+
+  describe("captureParen — here-doc and nested substitution tracking", () => {
+    it("skips a here-document body inside a command substitution", () => {
+      // The `)` inside the here-document body is text, not syntax. Counting
+      // it as the substitution's close truncated the extracted command and
+      // left the checkout outside its extent.
+      const moves = findBranchMoves(
+        "echo $(cat <<EOF\n)\nEOF\ngit checkout feat)",
+        "/main",
+      );
+      // The checkout is inside the substitution's extent, so the guard
+      // still sees it as a move from the protected checkout.
+      expect(moves.some((m) => m.target === "feat")).toBe(true);
+    });
+    it("balances a nested substitution inside a double-quoted span", () => {
+      // In `git switch $(printf '%s' "$(git checkout feat)")`, the inner
+      // substitution's `)` was counted as the outer close, so the extracted
+      // command was truncated before `feat` and the move went unseen.
+      const moves = findBranchMoves(
+        "git switch $(printf '%s' \"$(git checkout feat)\")",
+        "/main",
+      );
+      expect(moves.length).toBeGreaterThan(1);
+      expect(moves.some((m) => m.target === "feat")).toBe(true);
+    });
+  });
 });

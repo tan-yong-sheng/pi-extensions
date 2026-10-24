@@ -257,18 +257,22 @@ was created for.
   encoded path segment (`<encoded branch name>`) and the branch
   (`<branch name>`) separately: a path built from the raw name would be a
   nested directory that `git worktree add` cannot create.
-- The checkout form mirrors the refused command's own git semantics. If the
-  target branch does not exist, `git switch feat` fails with "invalid
-  reference" and so does the recipe; if another worktree already holds the
-  branch, both fail with "'feat' is already used by worktree at '<path>'".
+- The checkout form mirrors the refused command's own git semantics when no
+  matching local or eligible remote-tracking branch exists: then `git switch
+  feat` fails with "invalid
+  reference" and so does the recipe. With a sole `origin/feat`, git resolves
+  the name itself and so does the recipe. If another
+  worktree already holds the branch, both fail with "'feat' is already used by
+  worktree at '<path>'".
   The recipe is never less runnable than the command it replaces.
 
 ## How to get to it (user POV)
 
 Ask the agent to switch branches in a checkout that must stay put. The refusal
 names the branch it is keeping and the worktree command to run instead —
-`git worktree add -b feat .worktrees/feat` for a branch that does not exist
-yet, `git worktree add .worktrees/feat feat` for one that does — and HEAD is
+`mkdir -p '.worktrees' && git worktree add -b feat .worktrees/feat` for a
+branch that does not exist yet, `mkdir -p '.worktrees' && git worktree add
+.worktrees/feat feat` for one that does — and HEAD is
 unchanged afterwards. When the checkout is a pinned task worktree, the refusal
 also says which branch it is pinned to and where to run the command from.
 

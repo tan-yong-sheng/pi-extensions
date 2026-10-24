@@ -1433,7 +1433,23 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         // `eval` takes the rest of the tokens as a command (no flag needed).
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
-          out.push(...findBranchMovesIn(rest, cur));
+          // An eval payload with unresolved expansion (`$CMD`, `$(...)`,
+          // backticks) is a stub the shell fills in at run time, so the
+          // recursion below sees an unrelated command and emits no move.
+          // The guard must not let the payload through unseen: it is
+          // reported as an unknown landing, which blocks a move off a
+          // protected branch and poisons the effective-branch tracker so a
+          // later move in the same command fails closed.
+          if (isOpaque(rest)) {
+            out.push({
+              target: "an eval payload with unresolved expansion",
+              landsOnProtected: null,
+              unknownLanding: true,
+              repo: { cwd: cur.path },
+            });
+          } else {
+            out.push(...findBranchMovesIn(rest, cur));
+          }
           break;
         }
         const valueFlags = WRAPPER_VALUE_FLAGS[t] ?? new Set<string>();
@@ -1562,6 +1578,49 @@ export const UNRESOLVED_TARGET = "\0unresolved-target";
  * pin: a move that cannot be checked fails closed.
  */
 export const UNREADABLE_REGISTRY = "\0unreadable-registry";
+
+/** What a refused delete would destroy, phrased as the refusal's object. */
+interface DeleteCase {
+  opaque: boolean;
+  destroysPinElsewhere: boolean;
+  destroysPin: boolean;
+  destroysProtected: boolean;
+  destroysCurrent: boolean;
+  destroysHead: boolean;
+  deleted: string;
+  pinned: string | null;
+  branch: string | null;
+}
+
+function deleteTargetLabel(c: DeleteCase): string {
+  if (c.opaque) return "an opaque ref that may be protected or pinned";
+  if (c.destroysPinElsewhere && !c.destroysPin) {
+    return `the branch "${c.deleted}" another worktree is pinned to`;
+  }
+  if (c.destroysProtected && !c.destroysCurrent && !c.destroysPin) {
+    return `the protected branch "${c.deleted}"`;
+  }
+  if (c.destroysPin && !c.destroysHead) {
+    return `the branch "${c.pinned}" this worktree is pinned to`;
+  }
+  if (c.branch === null) return "this checkout's HEAD";
+  return `the branch "${c.branch}"`;
+}
+
+function deleteTargetAdvice(c: DeleteCase): string {
+  if (c.opaque) return "Use a literal branch name";
+  if (c.destroysPinElsewhere && !c.destroysPin) {
+    return `Keep the branch "${c.deleted}"`;
+  }
+  if (c.destroysProtected && !c.destroysCurrent) {
+    return `Keep the protected branch "${c.deleted}"`;
+  }
+  if (c.destroysPin && !c.destroysHead) {
+    return `Keep this checkout on "${c.pinned}"`;
+  }
+  if (c.branch === null) return "Keep this checkout as it is";
+  return `Keep this checkout on "${c.branch}"`;
+}
 
 export async function decideBranchGuard(
   moves: BranchMove[],
@@ -1797,28 +1856,31 @@ export async function decideBranchGuard(
         destroysPinElsewhere || destroysProtected ||
         (branch !== null && PROTECTED_BRANCHES.has(branch));
       if (!guarded) continue;
-      const where = opaque
-        ? "an opaque ref that may be protected or pinned"
-        : destroysPinElsewhere && !destroysPin
-          ? `the branch "${deleted}" another worktree is pinned to`
-          : destroysProtected && !destroysCurrent && !destroysPin
-            ? `the protected branch "${deleted}"`
-            : destroysPin && !destroysHead
-              ? `the branch "${pinned}" this worktree is pinned to`
-              : branch === null
-                ? "this checkout's HEAD"
-                : `the branch "${branch}"`;
-      const keep = opaque
-        ? "Use a literal branch name"
-        : destroysPinElsewhere && !destroysPin
-          ? `Keep the branch "${deleted}"`
-          : destroysProtected && !destroysCurrent
-            ? `Keep the protected branch "${deleted}"`
-            : destroysPin && !destroysHead
-              ? `Keep this checkout on "${pinned}"`
-              : branch === null
-                ? "Keep this checkout as it is"
-                : `Keep this checkout on "${branch}"`;
+      // Named case by case rather than a nested ternary: five cases with
+      // three guards each is not readable as one expression, and the
+      // refusal text is what a reader checks first.
+      const where = deleteTargetLabel({
+        opaque,
+        destroysPinElsewhere,
+        destroysPin,
+        destroysProtected,
+        destroysCurrent,
+        destroysHead,
+        deleted,
+        pinned,
+        branch,
+      });
+      const keep = deleteTargetAdvice({
+        opaque,
+        destroysPinElsewhere,
+        destroysPin,
+        destroysProtected,
+        destroysCurrent,
+        destroysHead,
+        deleted,
+        pinned,
+        branch,
+      });
       return {
         blocked: true,
         reason:
