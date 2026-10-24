@@ -870,6 +870,21 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
     const mixed = [{ path: "D:/repo/.worktrees/b", branch: "feat-b" }];
     expect(pinnedBranchIn(mixed, "D:\\repo\\.worktrees\\b\\src")).toBe("feat-b");
   });
+  it("matches a Windows path whatever case it is written in", () => {
+    // A Windows filesystem does not distinguish `C:\Repo` from `c:\repo`,
+    // so a record written with different casing still names the tree.
+    const records = [{ path: "C:\\Repo\\.worktrees\\a", branch: "feat-a" }];
+    expect(pinnedBranchIn(records, "c:\\repo\\.worktrees\\a")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "c:\\repo\\.worktrees\\a\\src")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "c:\\repo\\.worktrees\\ab")).toBe(null);
+  });
+  it("keeps a POSIX path case-sensitive", () => {
+    // A Linux filesystem does distinguish them, so the pin of one tree
+    // must not answer for another.
+    const records = [{ path: "/repo/.worktrees/A", branch: "feat-a" }];
+    expect(pinnedBranchIn(records, "/repo/.worktrees/A")).toBe("feat-a");
+    expect(pinnedBranchIn(records, "/repo/.worktrees/a")).toBe(null);
+  });
 });
 
 describe("decideBranchGuard — pinned worktree", () => {

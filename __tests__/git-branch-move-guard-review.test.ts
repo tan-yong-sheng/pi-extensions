@@ -45,7 +45,8 @@ describe("update-ref --stdin (a transaction the scanner cannot see)", () => {
 describe("an opaque start point", () => {
   it("is shown as a placeholder, not as a literal ref", async () => {
     // The refused command named a start point the scanner cannot resolve.
-    // Quoting it would print a ref that does not exist.
+    // The placeholder is quoted, so copying it fails with "invalid
+    // reference" instead of reading from a file named `start-point`.
     const decision = await decideBranchGuard(
       findBranchMoves('git switch -c feat "$BASE"', "/proj"),
       branchAt,
@@ -54,7 +55,7 @@ describe("an opaque start point", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.reason).toContain("git worktree add -b feat .worktrees/feat <start-point>");
+      expect(decision.reason).toContain("git worktree add -b feat .worktrees/feat '<start-point>'");
       expect(decision.reason).not.toContain("$BASE");
     }
   });
@@ -222,6 +223,59 @@ describe("the registered handler — the pin follows the git dir", () => {
   });
 });
 
+describe("the registered handler — a path restore asks git", () => {
+  const handlerFor = (
+    lsFiles: { code: number; stdout: string },
+  ): {
+    handler?: (event: unknown, ctx: { cwd: string }) => Promise<{ block?: boolean; reason?: string } | undefined>;
+    calls: string[][];
+  } => {
+    const calls: string[][] = [];
+    let handler:
+      | ((event: unknown, ctx: { cwd: string }) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(_event: string, registered: typeof handler) {
+        handler = registered;
+      },
+      exec(_command: string, args: string[]) {
+        calls.push(args);
+        if (args[0] === "ls-files") {
+          return Promise.resolve({ ...lsFiles, stderr: "" });
+        }
+        return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+      },
+    };
+    protectBranchSwitching(pi as never, () => []);
+    return { handler, calls };
+  };
+
+  it("allows the restore when the index has the path", async () => {
+    // The wiring, not just the decision step: the handler must ask git
+    // whether the argument is a path, and let the restore through when it
+    // is. A path restore does not move HEAD.
+    const { handler, calls } = handlerFor({ code: 0, stdout: "README.md\n" });
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git checkout README.md" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBeUndefined();
+    expect(calls.some((args) => args[0] === "ls-files" && args[2] === "README.md")).toBe(true);
+  });
+
+  it("refuses it when git cannot answer", async () => {
+    // A lookup that fails leaves the argument unclassified, so it is
+    // treated as a branch and the move is refused.
+    const { handler } = handlerFor({ code: 1, stdout: "" });
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git checkout README.md" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("not allowed");
+  });
+});
+
 describe("a force-create onto the branch HEAD is already on", () => {
   it("is not a move: the branch identity does not change", async () => {
     // `git switch -C main` on `main` resets the tip and stays on `main`.
@@ -250,5 +304,62 @@ describe("a forced rename", () => {
     const decision = await decideBranchGuard(moves, async () => "main", "/sess", async () => null);
     expect(decision.blocked).toBe(true);
     expect(decision.blocked && decision.reason).toContain("switch -C feature");
+  });
+});
+
+describe("a one-positional checkout", () => {
+  it("is a path restore when git says the argument is a path", async () => {
+    // `git checkout README.md` restores the file from the index and leaves
+    // HEAD where it is. Git resolves the argument to a path when the index
+    // has one, even when a branch of the same name exists.
+    const moves = findBranchMoves("git checkout README.md", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].pathTarget).toBe("README.md");
+    const asPath = await decideBranchGuard(
+      moves,
+      async () => "main",
+      "/sess",
+      async () => null,
+      () => true,
+    );
+    expect(asPath.blocked).toBe(false);
+    const asBranch = await decideBranchGuard(
+      moves,
+      async () => "main",
+      "/sess",
+      async () => null,
+      () => false,
+    );
+    expect(asBranch.blocked).toBe(true);
+  });
+  it("fails closed when git cannot be asked", async () => {
+    // Without the lookup the argument may be a branch, so it is treated as
+    // one and the move is refused.
+    const moves = findBranchMoves("git checkout feat", "/sess");
+    const decision = await decideBranchGuard(moves, async () => "main", "/sess");
+    expect(decision.blocked).toBe(true);
+  });
+  it("is still a move for the forms that cannot name a path", async () => {
+    // `checkout -- <path>` and `checkout <ref> -- <path>` are file
+    // restores git already spells out; they are not moves at all.
+    expect(findBranchMoves("git checkout -- README.md", "/sess")).toHaveLength(0);
+    expect(findBranchMoves("git checkout main -- README.md", "/sess")).toHaveLength(0);
+  });
+});
+
+describe("an orphan creation", () => {
+  it("keeps the start point of `git checkout --orphan`", async () => {
+    // `git checkout --orphan <new> [<start-point>]` starts the unborn
+    // branch at that point, so the recipe has to start the detached
+    // worktree there.
+    const moves = findBranchMoves("git checkout --orphan feat main", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].createsOrphan).toBe(true);
+    expect(moves[0].createsFrom).toBe("main");
+    const decision = await decideBranchGuard(moves, async () => "main", "/sess");
+    expect(decision.blocked).toBe(true);
+    expect(decision.blocked && decision.reason).toContain(
+      "git worktree add --detach .worktrees/feat main && git -C .worktrees/feat switch --orphan feat",
+    );
   });
 });

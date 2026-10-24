@@ -38,6 +38,10 @@ export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
   ".git",
   ".lavish",
   ".worktrees",
+  // Scratch space: gitignored, never committed, and free to hold anything
+  // a tool writes while it works. The hygiene rules are about the source
+  // that ships, so a scratch copy of a third-party file must not fail them.
+  ".tmp",
 ]);
 
 /**

@@ -113,8 +113,8 @@ describe("worktree recipe", () => {
 
 	test("the generic recipe names both forms and the case each covers", () => {
 		const recipe = genericWorktreeRecipe();
-		expect(recipe).toContain("git worktree add -b <branch> .worktrees/<branch>");
-		expect(recipe).toContain("git worktree add .worktrees/<branch> <branch>");
+		expect(recipe).toContain("git worktree add -b '<branch>' .worktrees/'<branch>'");
+		expect(recipe).toContain("git worktree add .worktrees/'<branch>' '<branch>'");
 		expect(recipe).toContain("branch does not exist yet");
 		expect(recipe).toContain("branch already exists");
 	});

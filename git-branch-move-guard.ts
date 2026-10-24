@@ -11,7 +11,10 @@
  *     `--orphan`);
  *   - previous-branch forms (`switch -`, `checkout -`) and detach;
  *   - low-level HEAD rewrites (`git symbolic-ref HEAD refs/heads/feat`,
- *     `git update-ref HEAD refs/heads/feat`) that bypass switch/checkout.
+ *     `git update-ref --no-deref HEAD <value>`) that bypass switch/checkout.
+ *     A plain `git update-ref HEAD <value>` is not one of them: git
+ *     dereferences it and rewrites the branch tip while HEAD stays on its
+ *     branch, so the branch identity does not change.
  * Forms that never leave trunk pass: `git switch main`, `checkout HEAD`,
  * and every `checkout <ref> -- <path>` file restore. On a non-protected
  * branch nothing is blocked, so normal branch work off trunk stays open.
@@ -31,7 +34,7 @@
  *             git switch --detach
  *             git checkout --detach
  *             git symbolic-ref HEAD refs/heads/feat  (low-level bypass)
- *             git update-ref HEAD refs/heads/feat    (low-level bypass)
+ *             git update-ref --no-deref HEAD HEAD    (low-level bypass)
  *             cd src && git checkout feat      (cd tracked per segment)
  *             git switch "$TARGET"            (indirection we cannot prove away)
  *             git -c alias.co='checkout feat' co   (in-command aliases expand)
@@ -88,8 +91,8 @@ import {
   applyCd,
   type CwdState,
   expandCommandAlias,
-  extractInnerCommands,
 } from "./git-trunk-commit-guard.ts";
+import { extractInnerCommands } from "./lib/shell-tokenize.ts";
 
 /** Kept in sync with the set in git-trunk-commit-guard.ts (same trunk branches). */
 export const PROTECTED_BRANCHES = new Set([
@@ -132,6 +135,13 @@ export interface BranchMove {
    * compares against any name, so it needs this wider field.
    */
   landsOn?: string | null;
+  /**
+   * The argument of a one-positional `git checkout`, which git resolves to a
+   * path when the index has one and to a branch otherwise — and to the path
+   * even when a branch of the same name exists. The decision step asks git
+   * which it is, so a file restore is not mistaken for a branch switch.
+   */
+  pathTarget?: string;
   /**
    * The branch a creation move would create, in full. Set only for
    * `switch -c`, `checkout -b` and `checkout --orphan`; a landing leaves
@@ -275,15 +285,20 @@ function landingOn(short: string, label: string): Omit<BranchMove, "repo"> {
 }
 
 /**
- * True for branch-creation targets (`new branch 'x'`, `orphan branch 'x'`).
- * Creation always leaves the current branch — even when the new name is
+ * True when the move creates a branch and leaves the current one. A rename
+ * also gives a branch a new name, but the checkout follows it: `git branch
+ * -m main release` leaves this checkout on `release`, so it is judged by
+ * where it lands, like a switch.
+ *
+ * A creation always leaves the current branch — even when the new name is
  * trunk-ish (`switch -c release` succeeds when the name is new and moves
  * HEAD off trunk) — so the decision step blocks it on a protected branch
- * instead of treating it as a landing. Read off the `creates` field rather
+ * instead of treating it as a landing. It reads the `creates` field rather
  * than the display label: the label embeds the name between quotes, and a
  * refname may itself contain a quote, so the label cannot be parsed back.
  */
 function isCreation(move: BranchMove): boolean {
+  if (move.renames !== undefined || move.renamesCurrent === true) return false;
   return move.creates !== undefined;
 }
 
@@ -406,8 +421,11 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
         if (hasAttached) newBranch = attached;
         else newBranchPending = true;
       } else if (name === "--orphan") {
-        // `git switch --orphan <branch> [<start-point>]` starts an unborn
-        // branch: a creation, not a landing.
+        // `git switch --orphan <branch>` starts an unborn branch: a
+        // creation, not a landing. The form takes no start point — git
+        // rejects one — but the first positional after the name is read
+        // as one anyway, so the recipe keeps the intended starting point
+        // when a newer git accepts the form.
         newBranchLabel = "orphan branch";
         createsOrphan = true;
         if (hasAttached) newBranch = attached;
@@ -519,9 +537,10 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       target: `${newBranchLabel} '${newBranch}'`,
       landsOnProtected: PROTECTED_BRANCHES.has(short) ? short : null,
       creates: newBranch,
-      // `checkout --orphan` takes no start point (git rejects one); for
-      // `-b`/`-B` the first positional after the name is the start point.
-      createsFrom: createsOrphan ? undefined : (refs[0] ?? undefined),
+      // `checkout --orphan <new> [<start-point>]` starts the unborn branch
+      // at that point, so the start point carries over; `checkout -b`/`-B`
+      // take one the same way.
+      createsFrom: refs[0] ?? undefined,
       createsOrphan: createsOrphan || undefined,
       createsForced: createsForced || undefined,
     };
@@ -538,7 +557,7 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const short = shortBranchName(ref);
   // Landing on trunk is still reported so ordered moves track the
   // effective branch (`checkout main && checkout feat`).
-  return landingOn(short, ref);
+  return { ...landingOn(short, ref), pathTarget: ref };
 }
 
 /**
@@ -608,6 +627,9 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   const positionals: string[] = [];
   let rename = false;
   let forced = false;
+  // An option the parser does not know may take a value, and that value
+  // would shift the names a rename reads. The names cannot be trusted then.
+  let unknownOption = false;
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
     if (t === "--") {
@@ -638,16 +660,22 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       if (
         name === "--set-upstream-to" || name === "-u" || name === "--contains" ||
         name === "--no-contains" || name === "--points-at" || name === "--format" ||
-        name === "--sort"
+        name === "--sort" || name === "--merged" || name === "--no-merged"
       ) {
         if (!hasAttached) i++; // the value is not a refname
         continue;
       }
+      unknownOption = true;
       continue; // a boolean flag: no positional effect
     }
     positionals.push(t);
   }
   if (!rename || positionals.length === 0) return null;
+  if (unknownOption) {
+    // The option may have swallowed the name of the branch being renamed,
+    // so the rename cannot be judged by the names it read.
+    return { target: "opaque target (indirection)", landsOnProtected: null };
+  }
   // `git branch -m <old> <new>` renames the first name; `git branch -m
   // <new>` renames the current branch.
   const newName = positionals[positionals.length - 1];
@@ -1275,6 +1303,14 @@ export async function decideBranchGuard(
   expectedAt: (
     repo: { cwd: string; gitDir?: string },
   ) => string | null | Promise<string | null> = () => null,
+  // True when the argument of a one-positional `git checkout` names a path
+  // in the index, which makes it a file restore rather than a branch switch.
+  // Defaults to false, so a caller that cannot ask git treats the argument
+  // as a branch and the move fails closed.
+  pathAt: (
+    repo: { cwd: string; gitDir?: string },
+    path: string,
+  ) => boolean | Promise<boolean> = () => false,
 ): Promise<{ blocked: true; reason: string } | { blocked: false }> {
   // Effective branch per repo location, seeded from the pre-command lookup
   // and updated by protected landings as the command executes. Keys sharing
@@ -1315,6 +1351,11 @@ export async function decideBranchGuard(
       };
     }
     const repo = move.repo ?? { cwd };
+    // `git checkout <path>` restores a file from the index; it does not move
+    // HEAD. Git resolves the argument to a path when the index has one,
+    // even when a branch of the same name exists, so the decision asks git
+    // rather than guessing from the name.
+    if (move.pathTarget !== undefined && await pathAt(repo, move.pathTarget)) continue;
     const key = keyOf(repo);
     // Share effective state across paths in one worktree before looking up.
     // All reads and writes go through the shared key so a landing via one
@@ -1511,15 +1552,28 @@ export function readWorktreeRecords(
  */
 export function pinnedBranchIn(records: PinnedWorktree[], cwd: string): string | null {
   // Paths are compared with one separator: a Windows path uses `\`, and a
-  // prefix match on `/` alone would miss the containment.
-  const target = cwd.replaceAll("\\", "/");
+  // prefix match on `/` alone would miss the containment. They are also
+  // compared without case on Windows, where `C:\Repo` and `c:\repo` are
+  // the same directory.
+  const target = comparablePath(cwd);
   let best: PinnedWorktree | null = null;
   for (const row of records) {
-    const path = row.path.replaceAll("\\", "/");
+    const path = comparablePath(row.path);
     if (target !== path && !target.startsWith(`${path}/`)) continue;
     if (best === null || path.length > best.path.length) best = row;
   }
   return best === null ? null : best.branch;
+}
+
+/**
+ * A path in the form the guard compares: one separator, no trailing one,
+ * and without case when it names a Windows drive. A Windows filesystem
+ * does not distinguish `C:\Repo` from `c:\repo`, so a registry row written
+ * with different casing still names the same worktree.
+ */
+function comparablePath(path: string): string {
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
 /**
@@ -1598,7 +1652,24 @@ export default function protectBranchSwitching(
       if (repo.gitDir !== undefined && gitDirPath === null) return UNRESOLVED_TARGET;
       return pinnedBranchIn(records, gitDirPath ?? repo.cwd);
     };
-    const decision = await decideBranchGuard(moves, branchAt, ctx.cwd, pinnedBranchAt);
+    // Whether a one-positional `git checkout` names a path in the index.
+    // Git restores the path in that case, even when a branch of the same
+    // name exists, so the guard asks git rather than guessing.
+    const pathAt = (repo: { cwd: string; gitDir?: string }, path: string): Promise<boolean> =>
+      execGit(
+        pi,
+        { cwd: repo.cwd },
+        repo.gitDir === undefined
+          ? ["ls-files", "--", path]
+          : [`--git-dir=${repo.gitDir}`, "ls-files", "--", path],
+      ).then((r) => r.code === 0 && r.stdout.trim().length > 0);
+    const decision = await decideBranchGuard(
+      moves,
+      branchAt,
+      ctx.cwd,
+      pinnedBranchAt,
+      pathAt,
+    );
     if (decision.blocked) return { block: true, reason: decision.reason };
   });
 }

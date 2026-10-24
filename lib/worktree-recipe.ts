@@ -80,7 +80,9 @@ export interface CreateOptions {
 	 * True when the start point is a placeholder rather than a ref: the
 	 * refused command named a start point the scanner could not resolve
 	 * (`"$BASE"`), so the recipe shows where to put one instead of
-	 * printing the expansion as a literal.
+	 * printing the expansion as a literal. The placeholder is quoted, so
+	 * copying it fails with "invalid reference" instead of reading from a
+	 * file named `start-point`: unquoted, the `<` is an input redirection.
 	 */
 	fromPlaceholder?: boolean;
 }
@@ -108,7 +110,7 @@ export interface CreateOptions {
 export function createWorktreeCommand(name: string, options: CreateOptions = {}): string {
 	const path = worktreePath(name);
 	const from = options.from === undefined
-		? (options.fromPlaceholder === true ? " <start-point>" : "")
+		? (options.fromPlaceholder === true ? " '<start-point>'" : "")
 		: ` ${shellQuote(options.from)}`;
 	if (options.orphan === true) {
 		return `git worktree add --detach ${shellQuote(path)}${from} && ` +
@@ -132,7 +134,7 @@ export function checkoutWorktreeCommand(name: string): string {
  */
 export function genericWorktreeRecipe(): string {
 	return [
-		"git worktree add -b <branch> .worktrees/<branch>   # branch does not exist yet",
-		"git worktree add .worktrees/<branch> <branch>       # branch already exists",
+		"git worktree add -b '<branch>' .worktrees/'<branch>'   # branch does not exist yet",
+		"git worktree add .worktrees/'<branch>' '<branch>'       # branch already exists",
 	].join("\n");
 }

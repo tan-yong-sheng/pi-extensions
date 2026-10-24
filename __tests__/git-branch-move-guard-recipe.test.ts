@@ -143,8 +143,8 @@ describe("refusal recipes — the worktree command to run instead", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.reason).toContain("git worktree add -b <branch> .worktrees/<branch>");
-      expect(decision.reason).toContain("git worktree add .worktrees/<branch> <branch>");
+      expect(decision.reason).toContain("git worktree add -b '<branch>' .worktrees/'<branch>'");
+      expect(decision.reason).toContain("git worktree add .worktrees/'<branch>' '<branch>'");
     }
   });
 

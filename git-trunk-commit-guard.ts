@@ -29,12 +29,13 @@
  * Branch movement AWAY from a protected branch is policed by
  * git-branch-move-guard.ts. The two guards are complementary: this one
  * refuses writes TO trunk, that one refuses movement OFF it. They share
- * lib/shell-tokenize.ts (`splitSegments`/`splitTokens`) and the refusal
+ * lib/shell-tokenize.ts (`splitSegments`/`splitTokens`/`extractInnerCommands`)
+ * and the refusal
  * posture.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
-import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
+import { extractInnerCommands, splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
 import { isAbsolute, resolve } from "node:path";
 
@@ -446,152 +447,6 @@ function shellPayload(toks: string[]): string | null {
   return null;
 }
 
-/** Capture `(...)` starting after `$(`, returning inner text and end index. */
-function captureParen(seg: string, start: number): { text: string; end: number } | null {
-  let depth = 1;
-  let quote: string | null = null;
-  for (let j = start; j < seg.length; j++) {
-    const ch = seg[j];
-    if (quote) {
-      if (ch === "\\" && j + 1 < seg.length) {
-        j++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "\\" && j + 1 < seg.length) {
-      j++;
-      continue;
-    }
-    if (ch === "$" && seg[j + 1] === "(") {
-      depth++;
-      j++;
-      continue;
-    }
-    if (ch === "(") {
-      depth++;
-      continue;
-    }
-    if (ch === ")") {
-      depth--;
-      if (depth === 0) return { text: seg.slice(start, j), end: j + 1 };
-      continue;
-    }
-  }
-  return null;
-}
-
-/**
- * Inner commands from `$(...)` and backticks. Found unquoted AND inside
- * double quotes (both execute); single-quoted forms are literal and ignored.
- * `$((...))` arithmetic and `${...}` expansion are not commands. Shared with
- * git-branch-move-guard, which scans the same inner commands for moves.
- */
-export function extractInnerCommands(seg: string): string[] {
-  const inners: string[] = [];
-  let quote: string | null = null;
-  let i = 0;
-  while (i < seg.length) {
-    const ch = seg[i];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      i++;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === "\\" && i + 1 < seg.length) {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        quote = null;
-        i++;
-        continue;
-      }
-      if (ch === "`") {
-        const end = seg.indexOf("`", i + 1);
-        if (end === -1) {
-          i++;
-          continue;
-        }
-        inners.push(seg.slice(i + 1, end));
-        i = end + 1;
-        continue;
-      }
-      if (ch === "$" && seg[i + 1] === "(") {
-        if (seg[i + 2] === "(") {
-          i += 3;
-          continue;
-        }
-        const cap = captureParen(seg, i + 2);
-        if (cap) {
-          inners.push(cap.text);
-          i = cap.end;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < seg.length) {
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      i++;
-      continue;
-    }
-    if (ch === "`") {
-      let j = i + 1;
-      let buf = "";
-      let found = false;
-      while (j < seg.length) {
-        if (seg[j] === "\\" && j + 1 < seg.length) {
-          buf += seg[j + 1];
-          j += 2;
-          continue;
-        }
-        if (seg[j] === "`") {
-          found = true;
-          break;
-        }
-        buf += seg[j];
-        j++;
-      }
-      if (found) {
-        inners.push(buf);
-        i = j + 1;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (ch === "$" && seg[i + 1] === "(") {
-      if (seg[i + 2] === "(") {
-        i += 3;
-        continue;
-      }
-      const cap = captureParen(seg, i + 2);
-      if (cap) {
-        inners.push(cap.text);
-        i = cap.end;
-        continue;
-      }
-      i += 2;
-      continue;
-    }
-    i++;
-  }
-  return inners;
-}
 
 /**
  * True only for a real `--dry-run` flag. Skips option values (`-m`, `-F`,

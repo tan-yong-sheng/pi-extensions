@@ -38,8 +38,8 @@ describe("trunk commit guard — refusal recipe", () => {
     const run = harness("main");
     const decision = await run("git commit -m hi", "/repo");
     expect(decision?.block).toBe(true);
-    expect(decision?.reason).toContain("git worktree add -b <branch> .worktrees/<branch>");
-    expect(decision?.reason).toContain("git worktree add .worktrees/<branch> <branch>");
+    expect(decision?.reason).toContain("git worktree add -b '<branch>' .worktrees/'<branch>'");
+    expect(decision?.reason).toContain("git worktree add .worktrees/'<branch>' '<branch>'");
   });
 
   it("names the protected branch the checkout is on", async () => {

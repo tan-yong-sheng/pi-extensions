@@ -30,9 +30,13 @@ describe("splitSegments", () => {
 		expect(splitSegments('echo "$(git commit -m hi)"')).toHaveLength(1);
 	});
 
-	test("splits command substitution boundaries", () => {
-		// $(...) inner text becomes its own segment; the outer fragment is inert.
-		expect(splitSegments("echo $(git commit -m hi)")).toContain("git commit -m hi");
+	test("keeps a command substitution inside its segment", () => {
+		// The substitution is one unit: the parentheses inside it do not
+		// open or close a subshell, and the space inside it does not end
+		// the segment. The inner command is found by the guards through
+		// extractInnerCommands.
+		expect(splitSegments("echo $(git commit -m hi)")).toEqual(["echo $(git commit -m hi)"]);
+		expect(splitSegments("echo $(git commit -m hi)")).toHaveLength(1);
 	});
 
 	test("keeps a redirection's & and | inside the segment", () => {
@@ -94,6 +98,34 @@ describe("splitSegments — comments, escapes, and here-documents", () => {
 		]);
 		expect(splitSegments("cat <<-EOF\n\tgit checkout main\n\tEOF")).toEqual(["cat <<-EOF"]);
 	});
+
+	test("an unquoted here-document body is expanded, so a substitution in it runs", () => {
+		// The body is text, but the shell expands it, so the command inside
+		// `$(...)` runs. The guards have to see it.
+		expect(splitSegments("cat <<EOF\n$(git checkout main)\nEOF")).toEqual([
+			"cat <<EOF",
+			"git checkout main",
+		]);
+		// A quoted body is literal: the substitution does not run.
+		expect(splitSegments("cat <<'EOF'\n$(git checkout main)\nEOF")).toEqual(["cat <<'EOF'"]);
+	});
+
+	test("a here-document ends at its delimiter, and only there", () => {
+		// The delimiter must match the line exactly: ` EOF ` is body text.
+		expect(splitSegments("cat <<EOF\nbody\n EOF \ngit checkout main\nEOF")).toEqual([
+			"cat <<EOF",
+		]);
+		// A backslash quotes the character after it, so `<<\EOF` names EOF.
+		expect(splitSegments("cat <<\\EOF\ngit status\nEOF\ngit checkout main")).toEqual([
+			"cat <<\\EOF",
+			"git checkout main",
+		]);
+		// An empty delimiter is valid: the body ends at the first empty line.
+		expect(splitSegments("cat <<''\ngit checkout main\n\ngit status")).toEqual([
+			"cat <<''",
+			"git status",
+		]);
+	});
 });
 
 describe("splitTokens", () => {
@@ -145,5 +177,17 @@ describe("splitTokens", () => {
 	test("keeps an argument that follows a descriptor redirect", () => {
 		// `>&2` redirects to a descriptor; `out.txt` stays an argument.
 		expect(splitTokens("git checkout feat >&2 out.txt")).toEqual(["git", "checkout", "feat", "out.txt"]);
+	});
+
+	test("keeps an escaped number as an argument", () => {
+		// An escaped digit is an argument, not an IO_NUMBER: the shell
+		// passes the branch named `2` to git.
+		expect(splitTokens("git checkout \\2>err")).toEqual(["git", "checkout", "2"]);
+	});
+
+	test("keeps a substitution in a redirect target out of the arguments", () => {
+		// The target is the file the substitution names; the branch after
+		// it is the argument git receives.
+		expect(splitTokens("git checkout >$(echo out) main")).toEqual(["git", "checkout", "main"]);
 	});
 });

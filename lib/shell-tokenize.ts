@@ -20,7 +20,13 @@
  *     `git switch main # && git switch feat` as two commands invented a move
  *     the shell never makes.
  *   - A here-document body is text, not commands. `cat <<EOF ... git checkout
- *     main ... EOF` writes a file; it does not check out `main`.
+ *     main ... EOF` writes a file; it does not check out `main`. The one
+ *     exception is a command substitution inside an unquoted body: the body
+ *     is expanded, so `cat <<EOF ... $(git checkout main) ... EOF` runs the
+ *     inner command.
+ *   - A command substitution is one word. `git checkout >$(echo out) main`
+ *     checks out `main`: the substitution is the redirect target, not an
+ *     argument, and the space inside it does not end a word.
  *
  * Both guards cut commands with this file, so a command is read once, the
  * same way, before either of them judges it.
@@ -29,6 +35,78 @@
 /** Unquoted, unescaped characters that end a shell word. */
 function isWordEnd(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === ">" || ch === "<" || ch === "&";
+}
+
+/**
+ * Capture `(...)` starting after `$(`, returning inner text and end index.
+ * The closing parenthesis is the one that matches the opening one, so a
+ * nested substitution or a parenthesis in a quoted string does not end it
+ * early.
+ */
+export function captureParen(seg: string, start: number): { text: string; end: number } | null {
+  let depth = 1;
+  let quote: string | null = null;
+  for (let j = start; j < seg.length; j++) {
+    const ch = seg[j];
+    if (quote) {
+      if (ch === "\\" && j + 1 < seg.length) {
+        j++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\\" && j + 1 < seg.length) {
+      j++;
+      continue;
+    }
+    if (ch === "$" && seg[j + 1] === "(") {
+      depth++;
+      j++;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      continue;
+    }
+    if (ch === ")") {
+      depth--;
+      if (depth === 0) return { text: seg.slice(start, j), end: j + 1 };
+      continue;
+    }
+  }
+  return null;
+}
+
+/**
+ * Index just past the command substitution that starts at `start`, or -1
+ * when the text holds no balanced one. `$((...))` arithmetic is balanced
+ * the same way: it is not a command, but cutting it in half would split
+ * the segment it sits in.
+ */
+function substitutionEnd(text: string, start: number): number {
+  if (text[start + 1] !== "(") return -1;
+  const cap = captureParen(text, start + 2);
+  return cap === null ? -1 : cap.end;
+}
+
+/**
+ * Index just past the backtick substitution that starts at `start`, or -1
+ * when no closing backtick follows.
+ */
+function backtickEnd(text: string, start: number): number {
+  for (let j = start + 1; j < text.length; j++) {
+    if (text[j] === "\\") {
+      j++;
+      continue;
+    }
+    if (text[j] === "`") return j + 1;
+  }
+  return -1;
 }
 
 /**
@@ -65,6 +143,22 @@ function wordEnd(segment: string, start: number): number {
     if (ch === "\\" && i + 1 < segment.length) {
       i++;
       continue;
+    }
+    // A substitution is one word: the space inside `$(echo out)` does not
+    // end it, so the whole substitution is the redirect target.
+    if (ch === "$" && segment[i + 1] === "(") {
+      const end = substitutionEnd(segment, i);
+      if (end > i) {
+        i = end - 1;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      const end = backtickEnd(segment, i);
+      if (end > i) {
+        i = end - 1;
+        continue;
+      }
     }
     if (isWordEnd(ch)) return i;
   }
@@ -139,6 +233,12 @@ interface PendingHeredoc {
   delimiter: string;
   /** `<<-` lets the body and the delimiter be indented with tabs. */
   stripTabs: boolean;
+  /**
+   * True when the delimiter word was quoted. A quoted delimiter makes the
+   * body literal: nothing in it is expanded. An unquoted one expands the
+   * body, so a command substitution inside it runs.
+   */
+  quoted: boolean;
 }
 
 /** Characters that end a here-document delimiter word. */
@@ -149,12 +249,14 @@ const DELIMITER_TERMINATORS = new Set([
 /**
  * Read the here-document delimiter that starts at `i`, and return it with
  * the index just past it. The delimiter is a word, and it may be quoted:
- * `<<EOF`, `<<'EOF'` and `<<"EOF"` all name the same delimiter.
+ * `<<EOF`, `<<'EOF'` and `<<"EOF"` all name the same delimiter, and a
+ * backslash quotes the character after it, so `<<\EOF` names `EOF` too.
+ * Any quote in the word makes the body literal.
  */
 function readHeredoc(
   command: string,
   i: number,
-): { delimiter: string; stripTabs: boolean; end: number } {
+): { delimiter: string; stripTabs: boolean; quoted: boolean; end: number } {
   let j = i + 2;
   let stripTabs = false;
   if (command[j] === "-") {
@@ -163,9 +265,24 @@ function readHeredoc(
   }
   while (command[j] === " " || command[j] === "\t") j++;
   let delimiter = "";
+  let quoted = false;
   let quote: string | null = null;
   while (j < command.length) {
     const ch = command[j];
+    if (quote === '"' && ch === "\\" && j + 1 < command.length) {
+      // Inside double quotes a backslash escapes only a quote and a
+      // backslash; before anything else it stays in the word.
+      const next = command[j + 1];
+      delimiter += next === '"' || next === "\\" ? next : ch;
+      j += next === '"' || next === "\\" ? 2 : 1;
+      continue;
+    }
+    if (quote === null && ch === "\\" && j + 1 < command.length) {
+      // Outside quotes a backslash quotes the character after it.
+      delimiter += command[j + 1];
+      j += 2;
+      continue;
+    }
     if (quote !== null) {
       if (ch === quote) quote = null;
       else delimiter += ch;
@@ -174,6 +291,7 @@ function readHeredoc(
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
+      quoted = true;
       j++;
       continue;
     }
@@ -181,36 +299,165 @@ function readHeredoc(
     delimiter += ch;
     j++;
   }
-  return { delimiter, stripTabs, end: j };
+  return { delimiter, stripTabs, quoted, end: j };
 }
 
 /**
  * Index just past the line that ends the here-document `doc`, starting the
- * search at `from`. A body that never reaches its delimiter runs to the end
- * of the command.
+ * search at `from`. The delimiter must match the line exactly: ` EOF ` is
+ * body text, not the end of the body. Only `<<-` lets the line be indented
+ * with tabs, and only tabs. A body that never reaches its delimiter runs to
+ * the end of the command. Returns the start of the delimiter line and the
+ * index just past it.
  */
-function findHeredocEnd(command: string, from: number, doc: PendingHeredoc): number {
+function findHeredocEnd(
+  command: string,
+  from: number,
+  doc: PendingHeredoc,
+): { bodyEnd: number; end: number } {
   let i = from;
   for (;;) {
     const end = command.indexOf("\n", i);
     const line = command.slice(i, end === -1 ? command.length : end);
     const candidate = doc.stripTabs ? line.replace(/^\t+/, "") : line;
-    if (candidate.trim() === doc.delimiter) return end === -1 ? command.length : end + 1;
-    if (end === -1) return command.length;
+    if (candidate === doc.delimiter) {
+      return { bodyEnd: i, end: end === -1 ? command.length : end + 1 };
+    }
+    if (end === -1) return { bodyEnd: command.length, end: command.length };
     i = end + 1;
   }
 }
 
 /**
  * Skip the bodies of the here-documents that start on the line ending just
- * before `from`. A body is text: its lines are not commands, so they are
- * not cut into segments. Returns the index just past the last delimiter
- * line.
+ * before `from`. A body is text, so its lines are not commands and are not
+ * cut into segments. An unquoted body is expanded, though, so a command
+ * substitution inside it runs; those inner commands are returned so the
+ * caller can scan them.
  */
-function skipHeredocBodies(command: string, from: number, docs: PendingHeredoc[]): number {
+function skipHeredocBodies(
+  command: string,
+  from: number,
+  docs: PendingHeredoc[],
+): { end: number; inners: string[] } {
   let i = from;
-  for (const doc of docs) i = findHeredocEnd(command, i, doc);
-  return i;
+  const inners: string[] = [];
+  for (const doc of docs) {
+    const bodyStart = i;
+    const found = findHeredocEnd(command, i, doc);
+    if (!doc.quoted) {
+      const body = command.slice(bodyStart, found.bodyEnd);
+      inners.push(...extractInnerCommands(body, { quotesAreLiteral: true }));
+    }
+    i = found.end;
+  }
+  return { end: i, inners };
+}
+
+/** How the text of a here-document body or a segment is read. */
+export interface InnerCommandOptions {
+  /**
+   * True when the text is a here-document body: the quotes in it are
+   * literal text, so a command substitution runs whether or not it sits
+   * between quote marks.
+   */
+  quotesAreLiteral?: boolean;
+}
+
+/**
+ * The inner text of the substitution that starts at `i`, and the index just
+ * past it. A backtick substitution and `$(...)` both run commands; `$((...))`
+ * arithmetic and `${...}` expansion do not, and return null.
+ */
+function substitutionAt(text: string, i: number): { text: string; end: number } | null {
+  if (text[i] === "`") {
+    let j = i + 1;
+    let buf = "";
+    while (j < text.length) {
+      if (text[j] === "\\" && j + 1 < text.length) {
+        buf += text[j + 1];
+        j += 2;
+        continue;
+      }
+      if (text[j] === "`") return { text: buf, end: j + 1 };
+      buf += text[j];
+      j++;
+    }
+    return null;
+  }
+  if (text[i] === "$" && text[i + 1] === "(") {
+    if (text[i + 2] === "(") return null; // arithmetic, not a command
+    return captureParen(text, i + 2);
+  }
+  return null;
+}
+
+/**
+ * Inner commands from `$(...)` and backticks. Found unquoted AND inside
+ * double quotes (both execute); single-quoted forms are literal and ignored
+ * unless the quotes are literal text (a here-document body), where every
+ * substitution runs. `$((...))` arithmetic and `${...}` expansion are not
+ * commands. Shared by both guards, which scan the same inner commands for
+ * moves.
+ */
+export function extractInnerCommands(
+  seg: string,
+  options: InnerCommandOptions = {},
+): string[] {
+  const literalQuotes = options.quotesAreLiteral === true;
+  const inners: string[] = [];
+  let quote: string | null = null;
+  let i = 0;
+  while (i < seg.length) {
+    const ch = seg[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < seg.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        i++;
+        continue;
+      }
+      const sub = substitutionAt(seg, i);
+      if (sub !== null) {
+        inners.push(sub.text);
+        i = sub.end;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (!literalQuotes && (ch === "'" || ch === '"')) {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < seg.length) {
+      i += 2;
+      continue;
+    }
+    const sub = substitutionAt(seg, i);
+    if (sub !== null) {
+      inners.push(sub.text);
+      i = sub.end;
+      continue;
+    }
+    if (ch === "$" && seg[i + 1] === "(" && seg[i + 2] === "(") {
+      // Arithmetic is not a command, but a command substitution inside it
+      // runs, so only the arithmetic marker is skipped.
+      i += 3;
+      continue;
+    }
+    i++;
+  }
+  return inners;
 }
 
 /**
@@ -301,10 +548,36 @@ export function splitSegments(command: string): string[] {
     }
     if (ch === "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
       const doc = readHeredoc(command, i);
-      if (doc.delimiter.length > 0) {
-        heredocs.push({ delimiter: doc.delimiter, stripTabs: doc.stripTabs });
-        cur += command.slice(i, doc.end);
-        i = doc.end - 1;
+      // An empty delimiter is valid (`<<''`): the body ends at the first
+      // empty line. It is still a here-document, so its body is not a
+      // command.
+      heredocs.push({
+        delimiter: doc.delimiter,
+        stripTabs: doc.stripTabs,
+        quoted: doc.quoted,
+      });
+      cur += command.slice(i, doc.end);
+      i = doc.end - 1;
+      wordStart = false;
+      continue;
+    }
+    if (ch === "$" && command[i + 1] === "(") {
+      // A command substitution is one unit: the parentheses inside it do
+      // not open or close a subshell.
+      const end = substitutionEnd(command, i);
+      if (end > i) {
+        cur += command.slice(i, end);
+        i = end - 1;
+        wordStart = false;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      // A backtick substitution is one unit too.
+      const end = backtickEnd(command, i);
+      if (end > i) {
+        cur += command.slice(i, end);
+        i = end - 1;
         wordStart = false;
         continue;
       }
@@ -323,7 +596,10 @@ export function splitSegments(command: string): string[] {
     if (end === "push") {
       if (ch === "\n" && heredocs.length > 0) {
         push();
-        i = skipHeredocBodies(command, i + 1, heredocs) - 1;
+        const skipped = skipHeredocBodies(command, i + 1, heredocs);
+        // An unquoted body is expanded, so the substitutions inside it run.
+        out.push(...skipped.inners);
+        i = skipped.end - 1;
         heredocs = [];
         continue;
       }
@@ -412,9 +688,32 @@ export function splitTokens(segment: string): string[] {
         continue;
       }
       inToken = true;
+      // An escaped character is literal, so the word is an argument and
+      // not a file descriptor number: `git checkout \2>err` checks out the
+      // branch named `2`.
+      quotedWord = true;
       cur += next;
       i++;
       continue;
+    }
+    if (ch === "$" && segment[i + 1] === "(") {
+      // A substitution is one word: the space inside it does not split it.
+      const end = substitutionEnd(segment, i);
+      if (end > i) {
+        inToken = true;
+        cur += segment.slice(i, end);
+        i = end - 1;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      const end = backtickEnd(segment, i);
+      if (end > i) {
+        inToken = true;
+        cur += segment.slice(i, end);
+        i = end - 1;
+        continue;
+      }
     }
     if (ch === " " || ch === "\t") {
       flush();

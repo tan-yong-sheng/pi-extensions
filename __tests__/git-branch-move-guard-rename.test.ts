@@ -39,6 +39,21 @@ describe("findBranchMoves — git branch (rename)", () => {
     expect(moves.length).toBe(1);
     expect(moves[0].target).toBe("opaque target (indirection)");
   });
+  it("fails closed when an option it does not know may have eaten a name", () => {
+    // An option that takes a value shifts the names a rename reads, so
+    // the rename cannot be judged by them.
+    const moves = findBranchMoves("git branch -m --unknown-option main feature", "/sess");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toBe("opaque target (indirection)");
+  });
+  it("still reads a rename past a known option that takes a value", () => {
+    // The value of a known option is not a branch name, so the names the
+    // rename reads stay where they are.
+    const moves = findBranchMoves("git branch -m --contains=main main feature", "/sess");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toBe("renamed branch 'feature'");
+    expect(moves[0].renames).toBe("main");
+  });
 });
 
 describe("decideBranchGuard — git branch (rename)", () => {
@@ -70,6 +85,17 @@ describe("decideBranchGuard — git branch (rename)", () => {
     // The checkout stays where it is: this is not a move of this checkout.
     const decision = await decideBranchGuard(
       findBranchMoves("git branch -m other renamed", "/proj"),
+      branchAt,
+      "/proj",
+      pinnedAt,
+    );
+    expect(decision.blocked).toBe(false);
+  });
+  it("allows a rename that lands on another protected branch", async () => {
+    // The checkout follows the renamed branch, and `release` is protected,
+    // so this is the same landing as `git switch release` from `main`.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git branch -m main release", "/proj"),
       branchAt,
       "/proj",
       pinnedAt,

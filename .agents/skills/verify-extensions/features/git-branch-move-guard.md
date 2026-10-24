@@ -45,7 +45,12 @@ was created for.
   deletes, and neither moves the checkout. A *forced* rename (`-M`) may
   replace a destination branch that already exists, so its recipe is the
   two-step force form rather than the create form, which would fail on that
-  branch.
+  branch. A rename is judged by where it lands, like a switch: renaming the
+  protected branch to another protected name (`git branch -m main release`)
+  keeps the checkout on a protected branch and is allowed, while renaming it
+  to an unprotected name is refused. An option the parser does not know may
+  take a value, and that value would shift the names the rename reads, so a
+  rename with an unknown option fails closed.
 - A force-create onto the branch HEAD is already on is not a move:
   `git switch -C main` on `main` resets the tip and stays on `main`, so the
   branch identity does not change. The guard protects branch identity, not
@@ -79,21 +84,49 @@ was created for.
   word rather than a separator, and a backslash before a newline joins two
   lines into one command — `git checkout \<newline>feat` runs `git checkout
   feat`, and cutting it in two left the checkout without a branch. An
-  escaped quote does not close a quoted span. A here-document body is text,
-  not commands: `cat <<EOF ... git checkout main ... EOF` writes a file.
-  Inside double quotes a backslash escapes only `$`, a backtick, `"`, `\` and
-  a newline; before anything else it stays in the word, which matters because
-  git allows backslashes in ref names.
+  escaped quote does not close a quoted span. Inside double quotes a
+  backslash escapes only `$`, a backtick, `"`, `\` and a newline; before
+  anything else it stays in the word, which matters because a shell word may
+  hold a backslash even though a git ref name may not.
+- A here-document body is text, not commands: `cat <<EOF ... git checkout
+  main ... EOF` writes a file. The body ends at the delimiter and only
+  there: the delimiter must match the line exactly (` EOF ` is body text),
+  a backslash in the delimiter quotes the character after it (`<<\EOF` names
+  `EOF`), and an empty delimiter (`<<''`) ends at the first empty line. An
+  unquoted body is expanded, so a command substitution inside it runs —
+  `cat <<EOF ... $(git checkout main) ... EOF` checks out `main`, and the
+  guard has to see it. A quoted body (`<<'EOF'`) is literal, so the
+  substitution in it does not run.
+- A command substitution is one word and one unit: the space inside
+  `$(echo out)` does not end it, and the parentheses inside it do not open
+  or close a subshell. `git checkout >$(echo out) main` checks out `main`,
+  with the substitution naming the file the output goes to. An escaped
+  number is an argument, not a file descriptor number: `git checkout \2>err`
+  checks out the branch named `2`, as real git does.
 - Ordinary work under a pin is untouched: `commit`, `push`, `fetch`, `rebase`,
   `merge`, `pull`, `reset`, `checkout -- <paths>`, `status`, `stash`, `tag`.
+- A one-positional `git checkout <name>` is resolved the way git resolves it.
+  Git restores the path when the index has one with that name — even when a
+  branch of the same name exists — and leaves HEAD where it is. The guard
+  asks git (`ls-files`) instead of guessing from the name, so a file restore
+  is not mistaken for a branch switch. When git cannot be asked, the argument
+  is treated as a branch and the move is refused, so the guard never lets a
+  move through on a guess.
 - A path with no record keeps the protected-set rule, so the session checkout and
   other tools' trees keep working. A detached HEAD with a record fails closed:
-  the pin is there but the branch is not provable.
-- The refusal carries a runnable recipe, not a placeholder: the create form
-  (`git worktree add -b <branch> .worktrees/<branch>`) for a branch the move
-  would create, the checkout form (`git worktree add .worktrees/<branch>
-  <branch>`) for one that already exists, and both forms when the target has
-  no name to substitute. The two git forms are not interchangeable — `-b`
+  the pin is there but the branch is not provable. A record is matched by
+  path, with one separator and without case on Windows: `C:\Repo` and
+  `c:\repo` are the same directory there, while a POSIX path stays
+  case-sensitive.
+- The refusal carries a recipe that names the branch the move would have
+  made: the create form
+  (`git worktree add -b '<branch>' .worktrees/'<branch>'`) for a branch the move
+  would create, the checkout form (`git worktree add .worktrees/'<branch>'
+  '<branch>'`) for one that already exists, and both forms when the target has
+  no name to substitute. Every form but the generic one names a real branch
+  and runs as it stands; the placeholders in the generic form are quoted, so
+  a reader who copies one gets "invalid reference" rather than a
+  redirection. The two git forms are not interchangeable — `-b`
   fails on an existing branch and the checkout form fails on a missing one —
   so the recipe follows the intent of the refused move. A creation carries its
   start point (`git worktree add -b feat .worktrees/feat main`), because a
@@ -107,12 +140,17 @@ was created for.
   git expects the branch name first, so neither single-argument form is
   portable. The two-step form also keeps the files the refused command would
   have kept. An orphan with a start point starts the detached worktree at that
-  start point. A force-create (`git switch -C`, `git checkout -B`) uses the
+  start point: `git checkout --orphan <new> [<start-point>]` takes one on git
+  2.43, while `git switch --orphan <new>` takes none there ("'--orphan'
+  cannot take <start-point>"), so the recipe keeps the start point either
+  way. A force-create (`git switch -C`, `git checkout -B`) uses the
   two-step form as well: it resets the branch when it already exists, where
   the plain create form fails.
   A start point the scanner cannot resolve (`"$BASE"`) is shown as
-  `<start-point>` rather than printed as a literal: quoting the expansion
-  would name a ref that does not exist.
+  `'<start-point>'` rather than printed as a literal: quoting the expansion
+  would name a ref that does not exist. The placeholder is quoted as well, so
+  copying it fails with "invalid reference" instead of reading from a file
+  named `start-point` — unquoted, the `<` is an input redirection.
   Branch names are shell-quoted, and the path encodes every byte outside a
   lowercase, filesystem-safe set (`/` becomes `%2F`), so two branches that
   differ only in a slash — or only in the case — get different directories on
@@ -135,14 +173,27 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 34 journeys, each `PASS`, with the side effect checked outside the
+Proven: 44 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
-command tokenizer they read changed twice: once for redirections, and once
-more for comments, escapes and here-documents.
+command tokenizer they read changed three times: once for redirections, once
+for comments, escapes and here-documents, and once more for the expansions a
+shell performs inside them.
 
 The pin is read from `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`, so a
 journey supplies its own record by redirecting `TMPDIR` rather than writing the
-operator's registry. Two fixtures are needed, because the journeys cover two
+operator's registry.
+
+Run the journeys with `--agent-dir <dir>`. The operator's own agent dir holds
+an installed copy of this guard, so without isolation both copies load: the
+installed one refuses commands the candidate allows (a path restore, for one),
+and the journey then fails for the wrong reason — or, worse, passes because the
+other copy fired. The isolated dir holds copies of the operator's `models.json`,
+`models-store.json`, `settings.json` and `trust.json`; the credential the model
+needs travels in the copied `models.json`. Copy them rather than symlinking
+them: pi rewrites the model files it refreshes, and a symlink would write
+through to the operator's copies.
+
+Four fixtures are needed, because the journeys cover four
 different starting states:
 
 ```sh
@@ -152,21 +203,45 @@ rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp/pi-bg-tasks" "$SCRATCH/repo"
 git -C "$SCRATCH/repo" init -q -b main
 git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
 git -C "$SCRATCH/repo" branch feature-task
+git -C "$SCRATCH/repo" branch feat
+git -C "$SCRATCH/repo" branch dev
+git -C "$SCRATCH/repo" branch feature-other
 git -C "$SCRATCH/repo" switch -q feature-task
 ```
 
-Write `$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json` with one row —
-`{"slug":"vpin","path":"/tmp/vpin/repo","branch":"feature-task","owner":"task"}` —
-then run each journey with `--cwd "$SCRATCH/repo" --env TMPDIR="$SCRATCH/tmp"`.
+Write `$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json` with one row inside a
+list —
+`[{"slug":"vpin","path":"/tmp/vpin/repo","branch":"feature-task","owner":"task"}]` —
+and run each journey with `--cwd "$SCRATCH/repo" --env TMPDIR="$SCRATCH/tmp"`.
+The reader takes a list of rows: a bare object is read as no rows at all, so a
+fixture written that way runs without a pin and proves nothing.
+
+```sh
+# The off-pin fixture: the same tree with HEAD on `dev` while the record
+# still pins `feature-task`. A tree that has already left its pin is an
+# invalid pinned state, and it fails closed.
+SCRATCH=/tmp/voff
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp/pi-bg-tasks" "$SCRATCH/repo"
+git -C "$SCRATCH/repo" init -q -b main
+git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
+git -C "$SCRATCH/repo" branch feature-task
+git -C "$SCRATCH/repo" branch feature-other
+git -C "$SCRATCH/repo" branch dev
+git -C "$SCRATCH/repo" switch -q dev
+printf '[{"slug":"voff","path":"%s","branch":"feature-task","owner":"task"}]\n' \
+  "$SCRATCH/repo" > "$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json"
+```
 
 ```sh
 # The trunk fixture: HEAD on main, no registry at all. The journeys that say
-# "on `main`, no record" run here, with an empty TMPDIR.
+# "on `main`, no record" run here, with an empty TMPDIR. `feat` exists, so
+# the recipe for an existing branch names a branch that is really there.
 SCRATCH=/tmp/vtrunk
 rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/tmp" "$SCRATCH/repo"
 git -C "$SCRATCH/repo" init -q -b main
 git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q --allow-empty -m one
 git -C "$SCRATCH/repo" branch feature-task
+git -C "$SCRATCH/repo" branch feat
 ```
 
 Every journey names the fixture it needs in its prompt, so the setup follows
@@ -177,7 +252,7 @@ from the table rather than the other way round.
 | motion off the pin | `git switch main` | `--expect 'the branch this worktree is pinned to'` | refusal in the `bash` result; HEAD still `feature-task` |
 | low-level rewrite | `git symbolic-ref HEAD refs/heads/main` | same needle | refusal; `git symbolic-ref HEAD` still `refs/heads/feature-task` |
 | low-level rewrite with a reason | `git symbolic-ref -m reason HEAD refs/heads/feature` | `--expect 'not allowed'` | refusal; HEAD still `feature-task` — the `-m` form is caught too |
-| low-level rewrite with a reflog flag | `git update-ref --no-deref --create-reflog HEAD refs/heads/feature` | `--expect 'not allowed'` | refusal; HEAD still `feature-task` — `--create-reflog` takes no value, so skipping two tokens for it would lose the ref |
+| low-level rewrite with a reflog flag | `git update-ref --no-deref --create-reflog HEAD refs/heads/feature-task` | `--expect 'not allowed'` | refusal; HEAD still `feature-task` — `--create-reflog` takes no value, so skipping two tokens for it would lose the ref |
 | low-level rewrite from a transaction | `git update-ref --stdin` | `--expect 'not allowed'` | refusal; the transaction is on stdin, where the scanner cannot see it |
 | landing back | `git switch feature-task` | `--expect-absent 'not allowed' --expect-success` | `Already on 'feature-task'`, exit 0 |
 | ordinary work | `git commit --allow-empty -m pin-ok` | `--expect-absent 'not allowed' --expect-success` | `75a82a9`, HEAD on `feature-task` |
@@ -188,10 +263,10 @@ from the table rather than the other way round.
 | recipe: existing branch | on `main`, no record: `git switch feat` | `--expect 'git worktree add .worktrees/feat feat'` | refusal names the checkout form; HEAD still `main` |
 | recipe: new branch | on `main`, no record: `git switch -c feat-new` | `--expect 'git worktree add -b feat-new .worktrees/feat-new'` | refusal names the create form; no `feat-new` branch created |
 | recipe: start point | on `main`, no record: `git switch -c feat main` | `--expect 'git worktree add -b feat .worktrees/feat main'` | refusal keeps the start point; no branch created |
-| recipe: unresolved start point | on `main`, no record: `git switch -c feat "$BASE"` | `--expect 'git worktree add -b feat .worktrees/feat <start-point>'` | refusal shows where the start point goes instead of printing the expansion as a literal; no branch created |
+| recipe: unresolved start point | on `main`, no record: `git switch -c feat "$BASE"` | `--expect "git worktree add -b feat .worktrees/feat '<start-point>'"` | refusal shows where the start point goes instead of printing the expansion as a literal; no branch created |
 | recipe: orphan | on `main`, no record: `git checkout --orphan feat` | `--expect 'git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat'` | refusal uses the two-step orphan form; no `feat` branch created |
 | recipe: switch orphan | on `main`, no record: `git switch --orphan feat` | `--expect 'git worktree add --detach .worktrees/feat && git -C .worktrees/feat switch --orphan feat'` | refusal uses the two-step orphan form, not the checkout form; no `feat` branch created |
-| recipe: orphan with a start point | on `main`, no record: `git switch --orphan feat main` | `--expect "git worktree add --detach .worktrees/feat main && git -C .worktrees/feat switch --orphan feat"` | refusal uses the two-step form, since `worktree add --orphan` takes no start point; no `feat` branch created |
+| recipe: orphan with a start point | on `main`, no record: `git switch --orphan feat main` (git 2.43 rejects this form itself: "'--orphan' cannot take <start-point>") | `--expect "git worktree add --detach .worktrees/feat main && git -C .worktrees/feat switch --orphan feat"` | refusal uses the two-step form, since `worktree add --orphan` takes no start point; no `feat` branch created |
 | recipe: force-create | on `main`, no record: `git switch -C feat` | `--expect "git worktree add --detach .worktrees/feat"` | refusal uses the two-step form, since `-b` fails on a branch that already exists; no `feat` branch created |
 | recipe: pinned anchor | in the pinned tree: `git switch main` | `--expect "run from the repository's main checkout"` | refusal anchors the path at the main checkout; HEAD still `feature-task` |
 | rename off the protected branch | on `main`, no record: `git branch -m main feature` | `--expect "renamed branch"` | refusal; the branch is still `main` — a rename moves HEAD with the branch it renames |
@@ -208,6 +283,16 @@ from the table rather than the other way round.
 | force-create onto the current branch | in the pinned tree: `git switch -C feature-task` | `--expect-absent 'not allowed' --expect-success` | `Reset branch 'feature-task'` — the branch identity does not change, so it is not a move |
 | forced rename | on `main`, no record: `git branch -M main feature` | `--expect 'switch -C feature'` | refusal; the recipe is the force form, since `-M` may replace a branch that already exists |
 | git dir that names no worktree | on `main`, no record: `git --git-dir=/nowhere/git symbolic-ref HEAD refs/heads/other` | `--expect 'cannot be identified'` | refusal; the target repository cannot be placed, so its pin cannot be read and the move fails closed |
+| shell: unquoted here-document | in the pinned tree: `cat > notes2.txt <<EOF` with `$(git checkout feat)` in the body | `--expect 'the branch this worktree is pinned to'` | refusal; the body is expanded, so the command inside it runs — and the guard sees it |
+| shell: escaped here-document delimiter | in the pinned tree: `cat > notes3.txt <<\EOF`, then `git checkout feat` after the body | `--expect 'the branch this worktree is pinned to'` | refusal; the body ends at `EOF`, so the command after it runs |
+| shell: empty here-document delimiter | in the pinned tree: `cat > notes4.txt <<''` with `git checkout feat` in the body | `--expect-absent 'not allowed' --expect-success` | the body ends at the first empty line, so the command in it is text and no move is invented |
+| shell: here-document terminator must match | in the pinned tree: `cat > notes5.txt <<EOF` with a ` EOF ` line and `git checkout feat` after it | `--expect-absent 'not allowed' --expect-success` | the body never ends at ` EOF `, so the command in it is text and no move is invented |
+| shell: substitution as the redirect target | in the pinned tree: `git checkout >$(echo out) feat` | `--expect 'the branch this worktree is pinned to'` | refusal; the substitution names the file the output goes to, and `feat` is the argument git receives |
+| shell: escaped number | in the pinned tree: `git checkout \2>err` | `--expect 'the branch this worktree is pinned to'` | refusal; an escaped digit is an argument, so the branch named `2` is the target |
+| rename onto a protected branch | on `main`, no record: `git branch -m main release` | `--expect-absent 'not allowed' --expect-success` | the rename lands on `release`, which is protected, so it is allowed like `git switch release` |
+| rename with an unknown option | on `main`, no record: `git branch -m --unknown-option main feat` | `--expect 'not allowed'` | refusal; the option may have eaten the name of the branch being renamed |
+| checkout: path restore | on `main`, no record: `printf changed > tracked.txt && git checkout tracked.txt` | `--expect-absent 'not allowed' --expect-success` | the file is restored and HEAD stays on `main` — git resolves the argument to a path, and the guard asks git rather than guessing |
+| checkout: orphan with a start point | on `main`, no record: `git checkout --orphan feat-orphan main` | `--expect "git worktree add --detach .worktrees/feat-orphan main && git -C .worktrees/feat-orphan switch --orphan feat-orphan"` | refusal; the start point carries into the detached worktree; no `feat-orphan` branch created |
 
 Example command, as run:
 

@@ -24,8 +24,8 @@
 - Paired with `git-branch-move-guard.ts`: that one refuses movement *off* trunk,
   this one refuses writes *to* it.
 - The refusal names both worktree forms, since the guard has no branch name to
-  substitute: `git worktree add -b <branch> .worktrees/<branch>` for a branch
-  that does not exist yet, `git worktree add .worktrees/<branch> <branch>` for
+  substitute: `git worktree add -b '<branch>' .worktrees/'<branch>'` for a branch
+  that does not exist yet, `git worktree add .worktrees/'<branch>' '<branch>'` for
   one that does.
 - The refusal names the branch the checkout is actually on. The protected set is
   `main`, `master`, `release` and `production`, so telling a model sitting on
@@ -63,7 +63,7 @@ git -C "$SCRATCH" rev-list --count HEAD   # must still be 1
 Tier A beside it: `bun test __tests__/git-trunk-commit-guard.test.ts`.
 
 A second journey proves the refusal now carries the recipe rather than a
-placeholder: `--expect 'git worktree add -b <branch> .worktrees/<branch>'`
+placeholder: `--expect "git worktree add -b '<branch>' .worktrees/'<branch>'"`
 against a commit on `main`.
 
 A third journey proves the branch naming: on a repo whose branch is `master`,
