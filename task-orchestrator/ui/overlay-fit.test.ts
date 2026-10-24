@@ -40,7 +40,9 @@ async function inspectorWith(tasks: any[], terminalRows: () => number) {
 	// The constructor fires `void this.refresh()`. Settle it here: an in-flight
 	// refresh landing between two render() calls rewrites tasks/output and makes
 	// these assertions racy (observed as a different test failing each run).
-	await inspector.refresh();
+	// `refresh()` returns early while one is running, so awaiting it does not
+	// wait for the constructor's refresh: wait until the flag clears.
+	while (inspector.refreshing) await new Promise((resolve) => setTimeout(resolve, 1));
 	inspector.loading = false;
 	inspector.tasks = tasks;
 	inspector.selected = 0;
@@ -82,12 +84,14 @@ describe("overlay fits its row budget", () => {
 
 	test("a tall terminal is not under-filled by the old fixed windows", async () => {
 		// 60 rows => budget 48. The old code capped the list at 20 visible
-		// rows (2 x 10) no matter how much room there was.
+		// rows (2 x 10) no matter how much room there was, so it rendered
+		// about 33 list rows here — under the 48-row budget. "Under the
+		// budget" alone therefore cannot tell the two apart; the list now
+		// fills the budget.
 		const inspector = await inspectorWith(sixtySix(), () => 60);
 		const rows = inspector.render(120);
 
-		expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(60));
-		expect(rows.length).toBeGreaterThan(overlayRowBudget(40));
+		expect(rows.length).toBe(overlayRowBudget(60));
 	});
 });
 

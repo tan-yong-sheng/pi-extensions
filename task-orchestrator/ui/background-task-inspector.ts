@@ -1429,9 +1429,11 @@ export class TaskInspector implements Component {
 			const body = detailCell.slice(1);
 			// The pinned header is the first thing to go: a lone title tells
 			// the user nothing, while the first body row — the task's state —
-			// does. The pager is never dropped: a truncated body that does
-			// not say so is silent truncation, so at two rows the body and
-			// the pager share them.
+			// does. From two rows on, the pager is never dropped: a truncated
+			// body that does not say so is silent truncation, so at two rows
+			// the body and the pager share them. A single row cannot hold the
+			// state and the pager together, so it shows the state and says
+			// nothing about the rows below it.
 			if (rows === 1) {
 				const only = detailWindow(body.length, 1, this.detailsScroll);
 				this.detailsScroll = only.start;
