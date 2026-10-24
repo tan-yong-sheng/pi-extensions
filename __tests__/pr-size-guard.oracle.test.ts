@@ -19,7 +19,7 @@
  */
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -109,19 +109,24 @@ const CASES: Case[] = [
   { cmd: "time -p eval 'cd {ROOT}/b'; git push", why: "eval behind a time option" },
   { cmd: "git -C link/../other push", why: "a -C path through a symlink" },
   { cmd: "cd link/../other; git push", why: "a cd through a symlink" },
+  { cmd: "cd {ROOT}/work/link/../other; git push", why: "an absolute cd through a symlink" },
+  { cmd: "command >/dev/null eval 'cd {ROOT}/b'; git push", why: "eval behind a redirection" },
+  { cmd: ">/dev/null cd {ROOT}/b; git push", why: "a cd behind a redirection" },
+  { cmd: "FOO= git push", why: "an assignment with an empty value" },
 ];
 
 const bash = Bun.which("bash");
 
 /** The shim records where `git` ran; `git -C dir` does not move the shell, so
  * the shim resolves `-C` the way git does — a chdir, which the kernel
- * resolves component by component, symlinks and `..` included. The physical
+ * resolves component by component, symlinks and `..` included. `cd -P` is
+ * that chdir: the shell hands the name to the kernel unchanged. The physical
  * path is what is recorded: `pwd -P` is the directory git enters, not the
  * logical one bash would keep. */
 function writeShim(bin: string, log: string): void {
   writeFileSync(
     join(bin, "git"),
-    `#!/bin/sh
+    `#!/bin/bash
 dir=$PWD
 seen=0
 while [ $# -gt 0 ]; do
@@ -132,7 +137,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$seen" = 1 ] || exit 0
-cd "$dir" 2>/dev/null || exit 0
+cd -P "$dir" 2>/dev/null || exit 0
 echo "PUSH cwd=$(pwd -P)" >> ${log}
 exit 0
 `,
@@ -148,15 +153,25 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** The directory a path names, with `..` and symlinks resolved. Two paths
- * that name the same directory are the same answer, however they are
- * spelled: the guard leaves the path as the command wrote it, because the
- * filesystem — not a lexical fold — decides what `..` and a symlink mean. */
+/** The directory a path names, the way the kernel resolves it: `..` and
+ * symlinks are applied component by component, so `link/../other` is
+ * `/other` when `link` points at `/x`. `realpath` is not that — it folds the
+ * `..` against the text, the way the shell does — and the shell's rule and
+ * git's rule differ. The kernel's own answer is the one git's `chdir` gives,
+ * so that is the one the comparison uses. */
 function physical(path: string): string {
+  const previous = process.cwd();
   try {
-    return realpathSync(path);
+    process.chdir(path);
+    return process.cwd();
   } catch {
     return path;
+  } finally {
+    try {
+      process.chdir(previous);
+    } catch {
+      // The directory the test started in is gone; the answer above stands.
+    }
   }
 }
 

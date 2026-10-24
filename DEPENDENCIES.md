@@ -36,6 +36,8 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 
 - `pr-size-guard.ts` resolves `git` through the same policy as every other CLI (`resolveExecutable`, so `GIT_BIN` wins over the known bin directories and `PATH`). A missing `git` is reported once at `session_start` — the guard cannot measure a diff without it — and the push is allowed either way.
 
+- The `pr-size-guard` oracle test (`__tests__/pr-size-guard.oracle.test.ts`) compares the guard against a real `bash`, because the shell's own rules are the contract. It is a test-only dependency: the test skips itself when `bash` is absent, and the extension itself needs no shell.
+
 - `task-orchestrator/subagents/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
 - `dcg-guard.ts` fails open if `dcg` is missing, so a broken install never wedges Pi.
 - `secret-guard/` disables scanning with a warning if `betterleaks` is missing; it fails closed on prompts under TUI/RPC and fails open in headless modes. A missing binary is not cached, so installing it mid-session recovers on the next scan. Headless warnings are written to stderr — print/json modes bind a no-op UI, so `ctx.ui.notify` there discards them. Set `PI_SECRET_GUARD_STRICT=1` to withhold unscannable prompts and tool results in headless too (banner on stderr; the process exit code is still the host's, so CI must assert on stderr).

@@ -248,10 +248,10 @@ describe("commandWorkingDirectory", () => {
   // function only knew a bare `git -C`, so `sudo git -C ../other push` was
   // checked in the session cwd.
   it("follows the wrappers the detector accepts", () => {
-    // The path is left as the command wrote it: the filesystem resolves `..`
-    // (and any symlink in the path) the way the push's own `git` does, and a
-    // lexical fold names a different directory whenever a symlink is in the
-    // path. `git -C ../other` from /sess enters /other either way.
+    // The `-C` path is left as the command wrote it: the filesystem resolves
+    // `..` (and any symlink in the path) the way the push's own `git` does,
+    // and a lexical fold names a different directory whenever a symlink is in
+    // the path. `git -C ../other` from /sess enters /other either way.
     expect(commandWorkingDirectory("sudo git -C ../other push", "/sess")).toBe("/sess/../other");
     expect(commandWorkingDirectory("command git -C ../o push", "/sess")).toBe("/sess/../o");
   });
@@ -1512,10 +1512,14 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("time -p eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
     // `env` runs a program, and `eval` is not one.
     expect(pushTargets("env eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(true);
+    // A redirection may stand between the prefix and the `eval`: bash reads a
+    // command's redirections before its arguments, so the builtin still runs.
+    expect(pushTargets("command >/dev/null eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("time -p 2>/dev/null eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("builtin >/dev/null eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
   });
 
-  it("finds a push that a redirection stands in front of", () => {
-    // Bash runs the command after its redirections, so these really push.
+  it("finds a push that a redirection stands in front of", () => {    // Bash runs the command after its redirections, so these really push.
     // A matcher that only accepts the command word right after the
     // separator never sees them, and the push is never measured.
     expect(looksLikeGitPush(">/dev/null git push")).toBe(true);
@@ -1527,14 +1531,61 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(looksLikeGitPush("> git push")).toBe(false);
   });
 
-  it("leaves the path as the command wrote it, for the filesystem to resolve", () => {
-    // A lexical fold names a different directory whenever a symlink is in
-    // the path: with `link` a symlink to /x, `link/../other` is /other, not
-    // <base>/other. Only the filesystem can say which, so the guard does not
-    // fold the path itself — its own directory check and its own `git` call
-    // then resolve it the way the push's `git` does.
+  it("finds a cd that a redirection stands in front of", () => {
+    // Bash runs the command after its redirections, so the shell really
+    // moves: `>/dev/null cd /a; git push` pushes from /a.
+    expect(pushTargets(">/dev/null cd /a; git push", "/sess")[0]?.cwd).toBe("/a");
+    expect(pushTargets("2>&1 cd /a; git push", "/sess")[0]?.cwd).toBe("/a");
+    // The redirection's target is a word, so `> cd /a` redirects to a file
+    // named `cd` and runs `/a` — nothing moves the shell.
+    expect(pushTargets("> cd /a; git push", "/sess")[0]?.cwd).toBe("/sess");
+  });
+
+  it("leaves a -C path alone when the tilde names a directory it cannot resolve", () => {
+    // `~user`, `~+` and `~-` name another user's home, the previous
+    // directory and the working directory; `~` with no HOME to expand is
+    // the same case. The shell resolves all of them, so a path the guard
+    // made up is not the path the push names.
+    expect(pushTargets("git -C ~root/x push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("git -C ~/x push", "/sess")[0]?.confident).toBe(true);
+    expect(pushTargets("cd ~root/x; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("finds a push behind an assignment with an empty value", () => {
+    // `FOO= git push` sets FOO to the empty string and then pushes; the
+    // assignment is a word of its own.
+    expect(looksLikeGitPush("FOO= git push")).toBe(true);
+    expect(pushTargets("FOO= git push", "/sess")[0]?.cwd).toBe("/sess");
+  });
+
+  it("resolves a cd destination the way the shell does, and a -C path the way git does", () => {
+    // The shell resolves a `cd` destination LOGICALLY: it folds `..` against
+    // the path it keeps, so with `link` a symlink to /x, `cd link/../other`
+    // lands in <base>/other. Git resolves a `-C` path with `chdir(2)`, which
+    // the kernel applies component by component: `git -C link/../other`
+    // enters /other, because the kernel follows `link` to /x and then takes
+    // /x's parent. One rule cannot serve both, so each path gets its own.
+    expect(pushTargets("cd link/../other; git push", "/sess")[0]?.cwd).toBe("/sess/other");
     expect(pushTargets("git -C link/../other push", "/sess")[0]?.cwd).toBe("/sess/link/../other");
-    expect(pushTargets("cd link/../other; git push", "/sess")[0]?.cwd).toBe("/sess/link/../other");
+    // A relative `-C` is resolved against the directory the push runs in,
+    // and that directory is the one the shell entered: with `link` a symlink
+    // to /x, `cd link/../other` lands in <base>/other, so the `-C` path is
+    // resolved there and not in the spelling the shell kept.
+    expect(pushTargets("cd link/../other; git -C sub push", "/sess")[0]?.cwd).toBe(
+      "/sess/other/sub",
+    );
+    // The same, with an absolute destination: the shell folds the `..`
+    // against the path it keeps, so the directory the push runs in is
+    // /sess/other and the relative `-C` is resolved there.
+    expect(pushTargets("cd /sess/link/../other; git -C sub push", "/sess")[0]?.cwd).toBe(
+      "/sess/other/sub",
+    );
+    // The directory the answer depends on is the one the shell entered, which
+    // is the folded name: bash checks the logical path, so the directory that
+    // has to exist is the one the fold names.
+    expect(pushTargets("cd /sess/link/../other; git push", "/sess")[0]?.dependsOn).toEqual([
+      "/sess/other",
+    ]);
   });
 
   it("declines a relative name after a physical cd", () => {

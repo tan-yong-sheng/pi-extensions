@@ -23,7 +23,7 @@
  *     `lib/` helper is deliberately left out of this change.
  */
 import { statSync, writeSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
@@ -80,7 +80,7 @@ const LIST_START = String.raw`(?:^|[;&|(\{\n])[ \t]*`;
  * `!` is a reserved word that negates the pipeline it starts, so `! git push`
  * really runs a push; it belongs at the head of a list, not inside a word. */
 const SEGMENT = String.raw`${LIST_START}(?:(?:then|do|else|elif|while|until)\b[ \t]*)?(?:![ \t]+)*`;
-const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]+)`;
+const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)`;
 
 /** A `CDPATH` the command itself sets. The shell resolves a relative `cd`
  * through it, so a command that assigns one before the `cd` sends the shell
@@ -157,11 +157,15 @@ type Walk = PushTarget & { physical: boolean };
  * leave the shell in `/a`. Words that cannot run a builtin, such as `nohup` and
  * `sudo`, are deliberately absent, and so is every word that only happens to
  * precede the text `cd` — `ls cd /a` and `echo cd /a` must not count.
+ * A redirection may stand in front of the command word, the same way it may
+ * stand in front of a push: bash reads a command's redirections before its
+ * arguments, so `>/dev/null cd /a` really moves the shell to `/a`.
  * The argument is optional because a bare `cd` is not a no-op: bash sends it to
  * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
  */
 const CD_AT_LIST_START = new RegExp(
   String.raw`^[ \t]*((?:(?:${ASSIGNMENT}|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)` +
+    String.raw`(?:${REDIRECTION})*` +
     String.raw`cd(?![A-Za-z0-9_.-])(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
 );
 
@@ -177,14 +181,18 @@ const CD_TRAILER_ONLY_REDIRECTIONS =
 /**
  * Join two path pieces WITHOUT normalizing them.
  *
- * The filesystem resolves `..` and symlinks the way the shell and git do, and
- * a lexical normalization names a different directory: with `link` a symlink
- * to `/x`, `link/../other` is `/other`, not `<base>/other`. `node:path`'s
- * `resolve` folds the `..` away before the filesystem ever sees it, so the
- * guard would measure a repository the push never touches. Keeping the text
+ * This is the `git -C` rule, not the `cd` rule. Git enters the directory with
+ * `chdir(2)`, which the kernel applies component by component: with `link` a
+ * symlink to `/x`, `git -C link/../other` enters `/other`, because the kernel
+ * follows `link` to `/x` and then takes `/x`'s parent. A lexical fold would
+ * name `<base>/other` — a directory the push never touches. Keeping the text
  * as written lets the one authority that resolves paths — the filesystem —
  * do it, and the guard's own directory check and its own `git` call then
  * agree with the push.
+ *
+ * A `cd` destination is the other rule: the shell resolves it LOGICALLY, by
+ * folding `..` against the path it keeps, so `cd link/../other` lands in
+ * `<base>/other`. That fold is `resolve` below.
  */
 function joinPath(base: string, rest: string): string {
   if (rest === "") return base;
@@ -342,15 +350,23 @@ function cwdAt(
           // Quoting suppresses tilde expansion: `cd '~'` names a literal
           // `~` directory under the cwd, not $HOME.
           const segment = expandsTilde ? expandHome(arg) : arg;
+          // A tilde the guard cannot expand names a directory the shell
+          // resolves and this walk cannot: `~user`, `~+`, `~-`, or `~` with no
+          // HOME. The push is then left alone.
+          if (expandsTilde && segment === arg) confident = false;
           if (isAbsolute(segment)) {
-            base = segment;
+            // The shell resolves a `cd` destination logically: it folds `..`
+            // against the path it keeps, so `cd /a/link/../b` lands in `/a/b`
+            // even when `link` is a symlink to `/x`. The fold is the shell's
+            // own, and the directory it names is the one the shell enters.
+            base = resolve(segment);
             relative = "";
             // The new directory does not depend on the ones before it, so
             // their uncertainty is moot and their targets are not part of the
             // answer.
             uncertainChains.clear();
             dependsOn.length = 0;
-            dependsOn.push(segment);
+            dependsOn.push(base);
           } else {
             // A relative name is resolved against the shell's directory, which
             // `cd -P` made physical, and `cd -P` resolves its own relative
@@ -375,7 +391,7 @@ function cwdAt(
             // directory the relative chain is built on. A later one is a
             // prefix of the final path, which the guard checks anyway, and
             // resolving every one of them would make a deep chain quadratic.
-            if (relative === "") dependsOn.push(joinPath(base, segment));
+            if (relative === "") dependsOn.push(resolve(base, segment));
             relative = relative ? `${relative}/${segment}` : segment;
           }
           // A logical `cd` puts the shell back on a path the text spells out;
@@ -480,7 +496,7 @@ function cwdAt(
   }
   if (uncertainChains.size > 0) confident = false;
 
-  return { cwd: joinPath(base, relative), confident, physical, dependsOn };
+  return { cwd: resolve(base, relative), confident, physical, dependsOn };
 }
 
 /**
@@ -618,6 +634,13 @@ function maskQuotedOperators(command: string): {
   return { masked: out, located, unquoted: code, syntax };
 }
 
+/** A redirection that may stand between a command prefix and the `eval` it
+ * runs: bash reads a command's redirections before its arguments, so
+ * `command >/dev/null eval '…'` runs the builtin with its output redirected.
+ * The target is a word, so `> eval` redirects to a file named `eval` and runs
+ * no builtin — the prefix then reaches no `eval`. */
+const EVAL_REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|\|\|)[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|])+)`;
+
 /** The words that can precede `eval` and still run the shell's builtin in the
  * current shell: `command`, `time`, `builtin`, an assignment, and `!`. The
  * first three take options, and an option form still reaches the builtin:
@@ -627,8 +650,9 @@ function maskQuotedOperators(command: string): {
  * rather than the builtin — `env eval` fails outright, because `eval` is not a
  * program — so only the words that reach the builtin are listed. `time` is the
  * one whose option takes an argument (`time -o file eval`), so its options may
- * be followed by a word; the word may not be the `eval` itself. */
-const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[ \t]+(?:--|-[a-zA-Z-]+))*|(?:time)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]+(?!eval\b)[^\s;&|]+)?))[ \t]+`;
+ * be followed by a word; the word may not be the `eval` itself. A redirection
+ * may stand between the prefix and the `eval`, because bash reads it there. */
+const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]*${EVAL_REDIRECTION})*|(?:time)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]+(?!eval\b)[^\s;&|]+)?(?:[ \t]*${EVAL_REDIRECTION})*))[ \t]+`;
 
 /**
  * Syntax whose `cd` placement this walker cannot replay: subshells and
@@ -686,7 +710,14 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
       // quoted `~` is a literal name.
       cPath = bare;
     } else if (tildeExpands(bare)) {
-      cPath = expandHome(unescapeWord(bare));
+      const word = unescapeWord(bare);
+      const expanded = expandHome(word);
+      // `~user`, `~+` and `~-` name a directory this guard cannot resolve:
+      // another user's home, the previous directory, the working directory.
+      // `~` without a HOME to expand is the same case. The shell resolves all
+      // of them, so the path the guard would measure is not the path the push
+      // names, and the push has to be left alone.
+      cPath = expanded === word ? undefined : expanded;
     } else {
       cPath = unescapeWord(bare);
     }
@@ -1031,7 +1062,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         if (!target.confident) {
           warn(
             ctx,
-            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, a repository environment variable or \`cd -\` is involved; push is allowed.`,
+            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable or \`cd -\` is involved; push is allowed.`,
           );
           continue;
         }
