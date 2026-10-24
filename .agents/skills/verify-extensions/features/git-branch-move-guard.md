@@ -114,7 +114,9 @@ also says which branch it is pinned to and where to run the command from.
 ## Driving it with drive.ts
 
 Proven: 27 journeys, each `PASS`, with the side effect checked outside the
-transcript.
+transcript. Twelve of them were re-proved against the final candidate because
+the command tokenizer they read changed; the other fifteen were proven
+earlier and are unaffected by it.
 
 The pin is read from `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`, so a
 journey supplies its own record by redirecting `TMPDIR` rather than writing the

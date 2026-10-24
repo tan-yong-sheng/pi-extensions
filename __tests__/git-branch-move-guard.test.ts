@@ -243,6 +243,17 @@ describe("findBranchMoves — shell redirections and comments", () => {
     expect(targetOf("git update-ref --no-deref HEAD refs/heads/feat 2>&1")).toBe("detached HEAD");
     expect(targetOf("git branch -m main feature > out.txt")).toBe("renamed branch 'feature'");
   });
+  it("keeps the repository the move lands in when a redirect follows a cd", () => {
+    // The redirect is dropped from the segment, but the `cd` still selects
+    // the repository the move happens in.
+    const moves = findBranchMoves("cd /repo && git checkout feat > out.txt", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("feat");
+    expect(moves[0].repo?.cwd).toBe("/repo");
+  });
+  it("keeps a global option in front of the subcommand", () => {
+    expect(targetOf("git -C /repo checkout feat > out.txt")).toBe("feat");
+  });
 });
 
 describe("findBranchMoves — in-command aliases", () => {

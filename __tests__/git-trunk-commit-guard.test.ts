@@ -195,6 +195,21 @@ describe("protectedCheckoutThenCommit", () => {
     }
   });
 
+  it("sees a commit behind a redirect", () => {
+    // The redirect target is not a git argument, but the commit is still
+    // a commit.
+    expect(findCommitSites("git commit -m hi > out.txt", "/sess")).toHaveLength(1);
+    expect(findCommitSites("echo $(git commit -m hi) > out.txt", "/sess")).toHaveLength(1);
+  });
+
+  it("does not see a commented-out commit", () => {
+    // `#` starts a comment at a word boundary; git ignores the rest of
+    // the line.
+    expect(findCommitSites("echo hi # git commit -m hi", "/sess")).toHaveLength(0);
+    // A `#` inside a quoted message is not a comment.
+    expect(findCommitSites("git commit -m '# not a comment' > out.txt", "/sess")).toHaveLength(1);
+  });
+
   it("skips unknown short clusters in checkout (not branch names)", () => {
     // `-qm` is two boolean flags, not a branch called "qm".
     expect(protectedCheckoutThenCommit("git checkout -qm main && git commit -m hi")).toEqual({ branch: "main", unresolvable: false });
