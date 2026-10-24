@@ -38,6 +38,7 @@ import {
 } from "./overlay-layout.ts";
 import {
 	detailWindow,
+	frameLayout,
 	listDetailsShare,
 	priorityRows,
 	allocateGroupRows,
@@ -1020,9 +1021,11 @@ export class TaskInspector implements Component {
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		// Two-pane keeps both surfaces live at once, so the header describes
 		// both; every other shape describes whichever single surface is up.
-		const headerHint = pane
-			? `w/s ${this.expanded ? "scroll" : "move"} · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch" : ""}`
-			: this.expanded ? detailsHint : listHint;
+		let headerHint = this.expanded ? detailsHint : listHint;
+		if (pane) {
+			const moveWord = this.expanded ? "scroll" : "move";
+			headerHint = `w/s ${moveWord} · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch" : ""}`;
+		}
 
 		// ── Tail: error banner, inline confirm, busy line ────────────────
 		// The tail is sized FIRST: every row it holds is a row the frame
@@ -1042,9 +1045,13 @@ export class TaskInspector implements Component {
 		// The frame's own rows: the two borders and the title. The title
 		// yields to a pending confirmation — the question is the user's
 		// outstanding action, the title is context.
-		const borderRows = 2;
-		const titleRows = budget - borderRows - mandatoryTailRows >= 1 ? 1 : 0;
-		const frameRows = borderRows + titleRows;
+		// The frame's own rows: the top border, the title and the bottom
+		// border. The tail is counted first — a pending confirmation is the
+		// user's outstanding action — so the frame gives up its own rows
+		// before the tail loses one, and on a budget of one row the frame
+		// gives up its borders entirely rather than the tail.
+		const frame = frameLayout(budget, mandatoryTailRows);
+		const frameRows = frame.rows;
 		// The rows left for the error banner, the optional chrome and the
 		// content.
 		const freeRows = Math.max(0, budget - frameRows - mandatoryTailRows);
@@ -1060,7 +1067,11 @@ export class TaskInspector implements Component {
 			// overlay. Keep the FIRST lines (errors lead with the cause) and
 			// always mark the cut.
 			const errorLines = fitBody(this.error, contentWidth, metrics);
-			const marked = errorCap >= 1 && errorLines.length > errorCap;
+			// A marker and a cause cannot share one row, so the cause wins:
+			// with a single banner row the first line is shown and the count
+			// of the rest is dropped, because a count where the cause should
+			// be tells the user nothing about what failed.
+			const marked = errorCap >= 2 && errorLines.length > errorCap;
 			const kept = errorLines.slice(0, marked ? errorCap - 1 : errorCap);
 			const hidden = errorLines.length - kept.length;
 			for (const line of kept) tail.push(tailRow(theme.fg("error", line)));
@@ -1138,6 +1149,12 @@ export class TaskInspector implements Component {
 			{ title: "Agents", tasks: localAgents },
 			{ title: "Background tasks", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
+		// The group holding the cursor. The list must never drop it: a hidden
+		// cursor makes the next keypress unpredictable, because the user
+		// cannot see which task `k`/`r`/`Enter` will act on.
+		const selectedGroup = selectedTask
+			? groups.findIndex((g) => g.tasks.some((t) => t.id === selectedTask.id))
+			: -1;
 		const summaryRows = activeCount > 0 ? 2 : 0;
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
@@ -1192,11 +1209,17 @@ export class TaskInspector implements Component {
 			// agents and 25 completed shell rows, an even split would hide 6
 			// running tasks behind rows nobody is reading.
 			const shares = allocateGroupRows(
-				groups.map((g) => ({
+				groups.map((g, index) => ({
 					total: g.tasks.length,
-					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length,
+					// Live work first, then the group holding the cursor: without
+					// the selection the highlight can vanish on a short list while
+					// some other group renders, so the user cannot see what
+					// `k`/`r`/`Enter` target.
+					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
+						+ (index === selectedGroup ? 1 : 0),
 				})),
 				Math.max(0, rows - summaryCost),
+				selectedGroup >= 0 ? selectedGroup : undefined,
 			);
 			let renderedTasks = 0;
 			groups.forEach((group, index) => {
@@ -1204,7 +1227,12 @@ export class TaskInspector implements Component {
 				if (share <= 0) return;
 				out.push(` ${theme.fg("accent", theme.bold(`${group.title} (${group.tasks.length})`))}`);
 				const truncated = group.tasks.length > share;
-				const windowRows = truncated ? Math.max(0, share - 1) : share;
+				// A share of 1 on a truncated group would spend its only row on
+				// the title and show no task — which is what happens to the
+				// selected group, since the allocator never releases it. The
+				// task outranks the pager: spend the row on the task and let
+				// the missing pager be the lesser silence.
+				const windowRows = truncated ? Math.max(1, share - 1) : share;
 				if (windowRows <= 0) return;
 				// The selected task is found by ID, not by its position in the
 				// session list: the groups are filtered views, so the global
@@ -1223,7 +1251,10 @@ export class TaskInspector implements Component {
 					out.push(renderRow(task));
 					renderedTasks++;
 				}
-				if (visible.hidden > 0) {
+				if (visible.hidden > 0 && share - windowRows >= 1) {
+					// The pager only claims a row the share paid for: a group
+					// whose single row went to the task has no room left to
+					// say what it is hiding.
 					const pos = `${visible.indexes.length} of ${group.tasks.length} shown`;
 					out.push(`   ${theme.fg("dim", `${pos} · ${visible.hidden} hidden`)}`);
 				}
@@ -1381,10 +1412,11 @@ export class TaskInspector implements Component {
 		// ── Compose ─────────────────────────────────────────────────────
 		// On a terminal too short for the frame, the spacer and hint rows are
 		// dropped (see `chromeRows`) so the box still fits the budget.
-		const lines: string[] = [theme.fg("border", `╭${"─".repeat(innerWidth)}╮`)];
+		const lines: string[] = [];
+		if (frame.top) lines.push(theme.fg("border", `╭${"─".repeat(innerWidth)}╮`));
 		// The title yields to a pending confirmation on a budget that cannot
 		// hold both.
-		if (titleRows > 0) lines.push(border(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`));
+		if (frame.title) lines.push(border(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`));
 		if (showHint) lines.push(border(` ${theme.fg("dim", headerHint)}`));
 		if (showSpacers > 0) lines.push(border(""));
 
@@ -1454,7 +1486,7 @@ export class TaskInspector implements Component {
 		// the same optional spacer as the one above, so a short terminal drops
 		// it rather than overflowing the budget.
 		if (showSpacers > 0) lines.push(pane ? border("", "") : border(""));
-		lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
+		if (frame.bottom) lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
 		return lines;
 	}
 

@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
 	allocateGroupRows,
 	detailWindow,
+	frameLayout,
 	listDetailsShare,
 	listWindow,
 	MIN_DETAILS_ROWS,
 	MIN_FRAME_ROWS,
 	MIN_LIST_ROWS,
 	OVERLAY_HEIGHT_FRACTION,
+	OVERLAY_MARGIN,
 	overlayRowBudget,
 	priorityRows,
 	splitRows,
@@ -23,8 +26,40 @@ import {
 // composite). So a component that renders more rows than this budget has
 // rows that no key can ever reach. Every count below is that budget.
 
+/** The overlay options the extension declares, read out of index.ts.
+ *
+ * The budget's fraction and margin are only right while they match the
+ * declaration. A test that compared them to their own literals would keep
+ * passing after the declaration changed, so the declaration is the source
+ * here. */
+function declaredOverlayOptions(): { maxHeight?: string | number; margin?: number } {
+	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+	const marker = source.indexOf("overlayOptions:");
+	if (marker < 0) throw new Error("task-orchestrator/index.ts: no overlayOptions found");
+	const open = source.indexOf("{", marker);
+	if (open < 0) throw new Error("task-orchestrator/index.ts: overlayOptions has no object literal");
+	let depth = 0;
+	for (let i = open; i < source.length; i++) {
+		if (source[i] === "{") depth++;
+		else if (source[i] === "}" && --depth === 0) {
+			const body = source.slice(open + 1, i);
+			const maxHeight = /maxHeight\s*:\s*("[^"]*"|\d+)/.exec(body);
+			const margin = /margin\s*:\s*(\d+)/.exec(body);
+			return {
+				maxHeight: maxHeight
+					? maxHeight[1]!.startsWith('"')
+						? maxHeight[1]!.slice(1, -1)
+						: Number(maxHeight[1])
+					: undefined,
+				margin: margin ? Number(margin[1]) : Number.NaN,
+			};
+		}
+	}
+	throw new Error("task-orchestrator/index.ts: unbalanced overlayOptions literal");
+}
+
 describe("overlay row budget", () => {
-	test("mirrors pi-tui's 80% resolution, floored", () => {
+	test("mirrors pi-tui's 80% resolution", () => {
 		expect(overlayRowBudget(40)).toBe(32);
 		expect(overlayRowBudget(30)).toBe(24);
 		expect(overlayRowBudget(50)).toBe(40);
@@ -33,30 +68,60 @@ describe("overlay row budget", () => {
 	});
 
 	test("clamps to the space margin leaves, never to zero or negative", () => {
-		// A 2-row terminal leaves availHeight = max(1, 2 - 2) = 1, but the frame
-		// itself needs three rows, so the floor wins: a budget below the frame
-		// cannot be honoured and pi-tui would silently clip the box.
-		expect(overlayRowBudget(2)).toBe(MIN_FRAME_ROWS);
-		expect(overlayRowBudget(1)).toBe(MIN_FRAME_ROWS);
+		// A 2-row terminal leaves availHeight = max(1, 2 - 2) = 1, and 80% of
+		// two rows is one row. pi-tui keeps one row there, so the budget is one:
+		// a budget above the host's own limit is a budget the host throws away,
+		// and the frame would be clipped under the cut.
+		expect(overlayRowBudget(2)).toBe(1);
+		expect(overlayRowBudget(1)).toBe(1);
 		// Nonsense input degrades to a usable fixed height, not NaN.
 		expect(overlayRowBudget(Number.NaN)).toBeGreaterThan(0);
-		expect(overlayRowBudget(-10)).toBe(MIN_FRAME_ROWS);
+		expect(overlayRowBudget(-10)).toBe(1);
 		expect(Number.isNaN(overlayRowBudget(Number.NaN))).toBe(false);
 	});
 
 	test("the fraction and margin match the declared overlay options", () => {
 		// Pinned to index.ts's `maxHeight: "80%", margin: 1`. Changing either
-		// without this number makes every window in Details a lie. Asserting
-		// concrete budgets (not just `height * fraction`) keeps this honest
-		// where the margin clamp applies.
-		expect(OVERLAY_HEIGHT_FRACTION).toBe(0.8);
+		// without this number makes every window in Details a lie. The options
+		// are read out of the declaration rather than compared to a literal
+		// here, so a change there fails this test instead of passing it.
+		const declared = declaredOverlayOptions();
+		if (typeof declared.maxHeight !== "string") {
+			throw new Error("task-orchestrator/index.ts: maxHeight must be a percentage string");
+		}
+		expect(OVERLAY_HEIGHT_FRACTION).toBe(Number(declared.maxHeight.replace("%", "")) / 100);
+		if (declared.margin === undefined) {
+			throw new Error("task-orchestrator/index.ts: overlayOptions.margin must be a number");
+		}
+		expect(OVERLAY_MARGIN).toBe(declared.margin);
+		// Concrete budgets (not just `height * fraction`), so the margin clamp
+		// is visible too.
 		expect(overlayRowBudget(100)).toBe(80);
 		expect(overlayRowBudget(40)).toBe(32);
-		// 4-row terminal: 80% is 3, and the margin clamp leaves 2 — the frame
-		// floor still reports 3 because the box cannot be drawn smaller.
-		expect(overlayRowBudget(4)).toBe(MIN_FRAME_ROWS);
+		// 4-row terminal: 80% is 3, and the margin clamp leaves 2 — the host
+		// keeps two rows, so the budget is two.
+		expect(overlayRowBudget(4)).toBe(2);
 		// 10 rows: 80% is 8 and the clamp leaves 8, so both agree.
 		expect(overlayRowBudget(10)).toBe(8);
+	});
+});
+
+describe("the frame's own rows", () => {
+	test("a whole frame spends three rows: top border, title, bottom border", () => {
+		expect(frameLayout(6, 0)).toEqual({ top: true, title: true, bottom: true, rows: 3 });
+	});
+
+	test("a budget that cannot hold the frame gives up its bottom border first", () => {
+		expect(frameLayout(2, 0)).toEqual({ top: true, title: true, bottom: false, rows: 2 });
+		expect(frameLayout(1, 0)).toEqual({ top: true, title: false, bottom: false, rows: 1 });
+	});
+
+	test("the tail outranks the frame: a pending confirmation keeps its row", () => {
+		// Two rows and a confirmation: the frame gives up its bottom border so
+		// the confirmation — the user's outstanding action — is still drawn.
+		expect(frameLayout(2, 1)).toEqual({ top: true, title: false, bottom: false, rows: 1 });
+		// One row and a confirmation: the frame gives up its borders entirely.
+		expect(frameLayout(1, 1)).toEqual({ top: false, title: false, bottom: false, rows: 0 });
 	});
 });
 
@@ -295,6 +360,32 @@ describe("group allocation (review findings)", () => {
 		const agentsVisible = Math.min(41, shares[0]! - 1);
 
 		expect(agentsVisible).toBeGreaterThanOrEqual(16);
+	});
+
+	test("the selected group is funded first", () => {
+		// A cursor the user cannot see makes the next keypress unpredictable,
+		// so the group holding the selection is funded before the others.
+		const groups = [{ total: 1, priority: 0 }, { total: 1, priority: 0 }];
+		const shares = allocateGroupRows(groups, 4, 0);
+
+		expect(shares[0]).toBe(1);
+		expect(shares[1]).toBe(0);
+	});
+
+	test("the selected group is never released for want of a task row", () => {
+		// A group that cannot show a task beside its title is released so its
+		// rows can go to the others; the one holding the cursor is not.
+		const shares = allocateGroupRows([{ total: 40, priority: 0 }, { total: 40, priority: 0 }], 5, 1);
+
+		expect(shares[1]).toBe(4);
+	});
+
+	test("the last group's blank row is not charged against the list", () => {
+		// The caller pops the trailing blank, so charging it would take away
+		// the one row a group needs to show a task beside its title.
+		const shares = allocateGroupRows([{ total: 40, priority: 0 }, { total: 40, priority: 0 }], 5);
+
+		expect(shares[0]).toBe(2);
 	});
 });
 

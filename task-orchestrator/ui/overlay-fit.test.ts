@@ -311,6 +311,38 @@ describe("review findings on the composed frame", () => {
 		}
 	});
 
+	test("a group whose only row went to the task does not also spend a pager row", async () => {
+		// The pager row has to come out of the group's share: a pager that
+		// pushes the list past its budget is a clipped frame. When the share
+		// is a single row the task wins it and the count of the hidden tasks
+		// is dropped.
+		const tasks = [
+			mkTask(10, true, { running: true }),
+			...Array.from({ length: 40 }, (_, i) => mkTask(100 + i, false, { running: true })),
+		];
+		for (let termRows = 3; termRows <= 14; termRows++) {
+			const inspector = await inspectorWith(tasks, () => termRows);
+			// The cursor sits in the long group, whose share collapses to one
+			// row on a short terminal.
+			inspector.selected = 5;
+			const rows = inspector.render(120);
+
+			expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+		}
+	});
+
+	test("a one-row error banner shows the cause, not a count of hidden lines", async () => {
+		// At this height the banner may spend a single row. A marker row in
+		// that place counts the lines it hid but says nothing about what
+		// failed, so the cause wins the row and the count is dropped.
+		const inspector = await inspectorWith(sixteenRunning(), () => 10);
+		inspector.error = "the backend refused the connection\nsecond line\nthird line";
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("the backend refused the connection");
+		expect(out).not.toContain("more error line");
+	});
+
 	test("a one-row Details pane shows the task state, not a bare label", async () => {
 		// The pane's pinned header is the first thing to go: a lone title
 		// tells the user nothing, while the Status row says what the task is
@@ -340,14 +372,25 @@ describe("review findings on the composed frame", () => {
 		// The allocator funds a group for its live and failed tasks. The
 		// window used to slice the group's order anchored to the selection,
 		// so the reserved rows showed finished history while the running
-		// tasks stayed hidden below them.
-		const tasks = [mkTask(10, false), mkTask(11, false), mkTask(12, false, { running: true }), mkTask(13, false, { running: true })];
+		// tasks stayed hidden below them. The running tasks sit past the
+		// cursor's own window, and the group is long enough to be truncated,
+		// so the pager has something to report.
+		const tasks = [
+			mkTask(10, false),
+			mkTask(11, false),
+			mkTask(12, false),
+			mkTask(13, false, { running: true }),
+			mkTask(14, false, { running: true }),
+			mkTask(15, false),
+			mkTask(16, false),
+			mkTask(17, false),
+		];
 		const inspector = await inspectorWith(tasks, () => 14);
 		const out = inspector.render(120).join("\n");
 
-		expect(out).toContain("#12");
+		expect(out).toContain("#13");
 		expect(out).toContain("❯ #10");
-		expect(out).toMatch(/\d+ of 4 shown/);
+		expect(out).toMatch(/\d+ of 8 shown/);
 	});
 
 	test("the summary fence only shows when a task can still follow it", async () => {
@@ -391,9 +434,10 @@ describe("review findings on the composed frame", () => {
 describe("very short terminals", () => {
 	for (const termRows of [1, 2, 3, 5, 7, 8]) {
 		test(`${termRows}-row terminal still fits its budget`, async () => {
-			// The irreducible frame is top border + title + bottom border. Before
-			// the floor and the optional-row drops, these sizes emitted 7 rows
-			// against a 1-row budget and pi-tui clipped the box.
+			// The budget is the height pi-tui keeps, and the frame adapts to it:
+			// before the budget mirrored the host and the optional-row drops,
+			// these sizes emitted 7 rows against a 1-row budget and pi-tui
+			// clipped the box.
 			const inspector = await inspectorWith(sixtySix(), () => termRows);
 			const rows = inspector.render(120);
 
@@ -401,14 +445,26 @@ describe("very short terminals", () => {
 		});
 	}
 
-	test("the frame never drops below what pi-tui will composite", async () => {
+	test("a terminal too short for the frame keeps the rows pi-tui composites", async () => {
+		// Two rows: pi-tui keeps one, so the frame spends one — the top border.
+		// The bottom border is the row that goes; a box the host cannot show
+		// whole is better than one whose tail is clipped away.
 		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 2);
 		const rows = inspector.render(120);
 
-		// Top border, one content row, bottom border.
-		expect(rows.length).toBe(3);
+		expect(rows.length).toBe(1);
 		expect(rows[0]).toContain("╭");
-		expect(rows[2]).toContain("╰");
+	});
+
+	test("a pending confirmation survives a terminal that cannot hold the frame", async () => {
+		// One row and a confirmation: the frame gives up its borders entirely,
+		// because the confirmation is the user's outstanding action.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 1);
+		inspector.confirmStopId = 1;
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBe(1);
+		expect(rows[0]).toContain("Stop #1?");
 	});
 
 	test("a tiny budget shows a task, not just the summary fence", async () => {
