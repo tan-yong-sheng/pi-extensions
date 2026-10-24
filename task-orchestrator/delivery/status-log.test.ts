@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
@@ -454,6 +455,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [10],
 			explicitIds: true,
 			scopeIsSession: true,
+			isolatedGroup: undefined,
 			states: new Map([[10, "running"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set<string>(),
@@ -631,5 +633,21 @@ describe("action=wait helpers (ticket #9)", () => {
 	test("planWait treats an empty scope as empty", () => {
 		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, isolatedGroup: undefined, states: new Map(), groupOf: () => "g", stashedGroups: new Set(), pausedGroups: new Set() });
 		expect(plan.kind).toBe("empty");
+	});
+
+	test("index.ts wires the snapshot's paused and stashed groups into the wait", () => {
+		// A paused task can never settle, so a wait that covers its group has to
+		// name the task ids instead. The rule lives in `planWait`, but the groups
+		// it needs are read at the call site, and no test reached that call site:
+		// replacing `pausedGroups: pausedGroupsOf(waitState)` with an empty set
+		// left the suite green while the wait named the whole group again — the
+		// wait that can never settle. A behavioural test cannot see the call
+		// site, so assert the call site itself, the way the delivery test pins
+		// its own.
+		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replace(/^\s*\/\/.*$/gm, "");
+		expect(src).toMatch(/^\s*stashedGroups: stashedGroupsOf\(waitState\),$/m);
+		expect(src).toMatch(/^\s*pausedGroups: pausedGroupsOf\(waitState\),$/m);
 	});
 });
