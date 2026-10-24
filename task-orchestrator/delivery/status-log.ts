@@ -214,16 +214,23 @@ export function stashedReason(): string {
 	return "Stashed tasks settle only once enqueued — a `delay:` stash when its delay elapses, a plain one when it is enqueued — so a wait would have ended at whichever came first: the task finishing, or the timeout.";
 }
 
-/** The idle states present in a plan, as `is`/`are` + state words, so a caller can
- * say `pueue:1 is paused` or `pueue:1, pueue:2 are paused and stashed`. Ids are
- * rendered by the caller with whatever display function the surface uses. */
-export function unsettleableClause(plan: { paused: number[]; stashed: number[] }): string {
-	const states: string[] = [];
-	if (plan.paused.length > 0) states.push("paused");
-	if (plan.stashed.length > 0) states.push("stashed");
-	if (states.length === 0) return "";
-	const plural = plan.paused.length + plan.stashed.length > 1;
-	return `${plural ? "are" : "is"} ${states.join(" and ")}`;
+/** The idle states present in a plan, each with the ids in it, so a caller can
+ * say `pueue:1 is paused` or `pueue:1 is paused and pueue:2 is stashed`. Every
+ * id is named with the state IT is in: one clause for both states would say
+ * that every id is in both of them. Ids are rendered by the caller with
+ * whatever display function the surface uses. */
+export function unsettleableClause(
+	plan: { paused: number[]; stashed: number[] },
+	display: (id: number) => string = String,
+): string {
+	const clauses: string[] = [];
+	if (plan.paused.length > 0) {
+		clauses.push(`${plan.paused.map(display).join(", ")} ${plan.paused.length > 1 ? "are" : "is"} paused`);
+	}
+	if (plan.stashed.length > 0) {
+		clauses.push(`${plan.stashed.map(display).join(", ")} ${plan.stashed.length > 1 ? "are" : "is"} stashed`);
+	}
+	return clauses.join(" and ");
 }
 
 /** The whole "nothing to wait for" line, composed from the plan. Exists as one
@@ -235,11 +242,10 @@ export function composeNothingToWaitFor(
 	plan: { paused: number[]; stashed: number[] },
 	display: (id: number) => string = String,
 ): string {
-	const ids = [...plan.paused, ...plan.stashed].map(display).join(", ");
 	const reasons = [plan.paused.length > 0 ? pausedReason() : "", plan.stashed.length > 0 ? stashedReason() : ""]
 		.filter((part) => part.length > 0)
 		.join(" ");
-	return `Nothing to wait for: ${ids} ${unsettleableClause(plan)}. ${reasons}`;
+	return `Nothing to wait for: ${unsettleableClause(plan, display)}. ${reasons}`;
 }
 
 /** The "Not waited on:" fragment appended to a settled wait's header. Same reason
@@ -252,8 +258,7 @@ export function composeNotWaitedOn(
 		(part) => part.length > 0,
 	);
 	if (reasons.length === 0) return "";
-	const ids = [...plan.paused, ...plan.stashed].map(display).join(", ");
-	return `\nNot waited on: ${ids} ${unsettleableClause(plan)} — ${reasons.join(" ")}`;
+	return `\nNot waited on: ${unsettleableClause(plan, display)} — ${reasons.join(" ")}`;
 }
 
 /** Render one waited task's result block: state line + tail. Terminal

@@ -389,12 +389,13 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(stashedReason()).toContain("`delay:`");
 	});
 
-	test("unsettleableClause renders the states present, with correct number", () => {
+	test("unsettleableClause renders each id with the state it is in", () => {
 		expect(unsettleableClause({ paused: [], stashed: [] })).toBe("");
-		expect(unsettleableClause({ paused: [13], stashed: [] })).toBe("is paused");
-		expect(unsettleableClause({ paused: [13, 14], stashed: [] })).toBe("are paused");
-		expect(unsettleableClause({ paused: [], stashed: [9] })).toBe("is stashed");
-		expect(unsettleableClause({ paused: [13], stashed: [9] })).toBe("are paused and stashed");
+		expect(unsettleableClause({ paused: [13], stashed: [] })).toBe("13 is paused");
+		expect(unsettleableClause({ paused: [13, 14], stashed: [] })).toBe("13, 14 are paused");
+		expect(unsettleableClause({ paused: [], stashed: [9] })).toBe("9 is stashed");
+		// One clause for both states would say that every id is in both of them.
+		expect(unsettleableClause({ paused: [13], stashed: [9] })).toBe("13 is paused and 9 is stashed");
 	});
 
 	test("the composed lines name each id once, with the pueue: prefix", () => {
@@ -409,7 +410,7 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(nothing.match(/pueue:13/g)?.length).toBe(1);
 
 		const notWaited = composeNotWaitedOn({ paused: [13], stashed: [9] }, display);
-		expect(notWaited).toContain("Not waited on: pueue:13, pueue:9 are paused and stashed");
+		expect(notWaited).toContain("Not waited on: pueue:13 is paused and pueue:9 is stashed");
 		expect(notWaited.match(/pueue:13/g)?.length).toBe(1);
 		expect(notWaited.match(/pueue:9/g)?.length).toBe(1);
 	});
@@ -433,15 +434,16 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(composeNotWaitedOn({ paused: [], stashed: [] })).toBe("");
 	});
 
-	test("the clause carries no ids of its own, so the caller names them once", () => {
+	test("the clause names each id once, with the state it is in", () => {
 		// Regression (review round 1): the helpers took a display function and emitted
 		// their own id list, so the real line read "Not waited on: 13, 9 - 13 is
 		// paused ..." - ids repeated AND the `pueue:` prefix lost, which the issue's
-		// acceptance asks for ("pueue:N is paused"). The clause now says only the
-		// state words; the caller supplies `displayId`.
-		const clause = unsettleableClause({ paused: [13], stashed: [] });
-		expect(clause).toBe("is paused");
-		expect(clause).not.toMatch(/[0-9]/);
+		// acceptance asks for ("pueue:N is paused"). The clause now carries the ids
+		// and the caller does not, so each id is named exactly once, with the state
+		// that id is in.
+		const clause = unsettleableClause({ paused: [13], stashed: [] }, (id) => `pueue:${id}`);
+		expect(clause).toBe("pueue:13 is paused");
+		expect(clause.match(/pueue:13/g)?.length).toBe(1);
 	});
 
 	test("an explicit-id wait never gets -g, even with nothing else to drop", () => {
