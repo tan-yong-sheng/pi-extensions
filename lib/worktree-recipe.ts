@@ -182,7 +182,11 @@ export function localBranchName(ref: string): string {
 	// Remote-tracking refs are <remote>/<branch> with no additional slashes.
 	const secondSlash = ref.indexOf("/", slash + 1);
 	if (secondSlash !== -1) return ref;
-	return ref.slice(slash + 1);
+	// A local branch can also contain a slash (e.g. feature/foo), so we
+	// cannot reliably distinguish remote-tracking refs from local branches
+	// without resolving against known remotes. Preserve slash-containing
+	// names by default so the recipe targets the correct branch.
+	return ref;
 }
 
 /**

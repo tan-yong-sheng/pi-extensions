@@ -18,17 +18,21 @@ describe("worktree recipe", () => {
 		expect(checkoutWorktreeCommand("feat")).toBe("git worktree add .worktrees/feat feat");
 	});
 
-	test("the checkout form for a remote-tracking ref creates a local branch", () => {
-		// `git checkout --track origin/feat` creates a local `feat` that tracks `origin/feat`.
-		// The recipe should do the same.
+	test("the checkout form for a remote-tracking ref preserves the name", () => {
+		// A slash in the ref name could be a local branch (feature/foo) or a
+		// remote-tracking ref (origin/feat). Without knowing the remotes, the
+		// recipe preserves the name so it targets the correct branch.
+		// The path is percent-encoded and shell-quoted.
 		expect(checkoutWorktreeCommand("origin/feat")).toBe(
-			"git worktree add -b feat .worktrees/feat origin/feat",
+			"git worktree add '.worktrees/origin%2Ffeat' origin/feat",
 		);
 	});
 
-	test("localBranchName derives the local name from a remote-tracking ref", () => {
-		expect(localBranchName("origin/feat")).toBe("feat");
-		expect(localBranchName("upstream/main")).toBe("main");
+	test("localBranchName preserves slash-containing names", () => {
+		// Without knowing the remotes, we cannot distinguish remote-tracking
+		// refs from local branches with slashes.
+		expect(localBranchName("origin/feat")).toBe("origin/feat");
+		expect(localBranchName("feature/foo")).toBe("feature/foo");
 	});
 
 	test("localBranchName leaves a local branch unchanged", () => {

@@ -1949,9 +1949,12 @@ export function readWorktreeRecords(
   try {
     raw = readFileSync(join(dir, "worktrees-registry.json"), "utf8");
   } catch (error) {
-    // No file at all is "no pins". Anything else is "unknown".
+    // No file at all (ENOENT) is "no pins".
+    // ENOTDIR means a component of the registry path is not a directory,
+    // which is an unreadable registry, not evidence that no registry exists.
+    // Return null (unknown) for that case so moves fail closed.
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR" ? [] : null;
+    return code === "ENOENT" ? [] : null;
   }
   let parsed: unknown;
   try {
