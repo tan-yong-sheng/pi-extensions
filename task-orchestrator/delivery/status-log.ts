@@ -116,7 +116,14 @@ export function splitWaitTargets(
  * scope: `-g` selects every task in the group, so a stashed task outside the
  * scope is re-admitted by the flag. Dropping the flag narrows the wait to the
  * caller's own ids — the only direction available, since `-g` cannot exclude
- * anything. */
+ * anything.
+ *
+ * `scopeIsSession` says the wait's targets are the session's own tasks. Only
+ * then may `-g` stand in for the ids. A directory scope is a filter the caller
+ * named, and `-g` would replace it with every task in the group — including
+ * tasks in other directories, which the caller did not ask to wait for. The
+ * ids are named instead, which is the only direction available: `-g` can
+ * widen a wait, never narrow it. */
 export type WaitPlan =
 	| { kind: "empty" }
 	| { kind: "nothing-to-wait-for"; stashed: number[] }
@@ -125,6 +132,7 @@ export type WaitPlan =
 export function planWait(input: {
 	targets: number[];
 	explicitIds: boolean;
+	scopeIsSession: boolean;
 	states: Map<number, string>;
 	groupOf: (id: number) => string;
 	stashedGroups: ReadonlySet<string>;
@@ -141,7 +149,11 @@ export function planWait(input: {
 		args: buildWaitArgs({
 			targets: waitable,
 			groups,
-			groupScoped: !input.explicitIds && stashed.length === 0 && !groupHoldsStashed,
+			groupScoped:
+				!input.explicitIds &&
+				input.scopeIsSession &&
+				stashed.length === 0 &&
+				!groupHoldsStashed,
 		}),
 	};
 }

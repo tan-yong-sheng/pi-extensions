@@ -1308,6 +1308,7 @@ async function handleAction({
 		const plan = planWait({
 			targets,
 			explicitIds,
+			scopeIsSession: listScope === "session",
 			states: stateById,
 			groupOf,
 			stashedGroups: stashedGroupsOf(waitState),

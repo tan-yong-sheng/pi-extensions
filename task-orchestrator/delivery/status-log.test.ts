@@ -328,6 +328,7 @@ describe("action=wait helpers (ticket #9)", () => {
 		const plan = planWait({
 			targets: [9, 10],
 			explicitIds: false,
+			scopeIsSession: true,
 			states,
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(["pi-bg-tasks"]),
@@ -344,6 +345,7 @@ describe("action=wait helpers (ticket #9)", () => {
 		const plan = planWait({
 			targets: [10, 11],
 			explicitIds: false,
+			scopeIsSession: true,
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks-s-abc",
 			stashedGroups: new Set(["pi-bg-tasks-s-abc"]),
@@ -358,6 +360,7 @@ describe("action=wait helpers (ticket #9)", () => {
 		const plan = planWait({
 			targets: [10, 11],
 			explicitIds: false,
+			scopeIsSession: true,
 			states: new Map<number, string>([[10, "done"], [11, "done"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
@@ -367,10 +370,29 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(plan.args).toEqual(["wait", "-q", "-g", "pi-bg-tasks", "10", "11"]);
 	});
 
+	// A directory scope is a filter the caller named. `-g` stands for every
+	// task in the group, so it would replace that filter with the tasks of
+	// other directories; naming the ids is the only way to keep the filter.
+	test("planWait names the ids for a directory-scoped wait instead of the group", () => {
+		const plan = planWait({
+			targets: [10, 11],
+			explicitIds: false,
+			scopeIsSession: false,
+			states: new Map<number, string>([[10, "done"], [11, "running"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set(),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).not.toContain("-g");
+		expect(plan.args).toEqual(["wait", "-q", "10", "11"]);
+	});
+
 	test("planWait keeps a target absent from the state map waitable", () => {
 		const plan = planWait({
 			targets: [10, 12],
 			explicitIds: true,
+			scopeIsSession: true,
 			states: new Map<number, string>([[10, "stashed"]]),
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
@@ -385,6 +407,7 @@ describe("action=wait helpers (ticket #9)", () => {
 		const plan = planWait({
 			targets: [9, 14],
 			explicitIds: true,
+			scopeIsSession: true,
 			states: stashed,
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
@@ -395,7 +418,7 @@ describe("action=wait helpers (ticket #9)", () => {
 	});
 
 	test("planWait treats an empty scope as empty", () => {
-		const plan = planWait({ targets: [], explicitIds: false, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
+		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
 		expect(plan.kind).toBe("empty");
 	});
 });
