@@ -196,11 +196,12 @@ was created for.
   it was recorded under.
 - The refusal carries a recipe that names the branch the move would have
   made: the create form
-  (`git worktree add -b '<name>' .worktrees/'<encoded-name>'`) for a branch the
-  move would create, the checkout form (`git worktree add .worktrees/'<encoded-name>'
+  (`mkdir -p '.worktrees' && git worktree add -b '<name>' .worktrees/'<encoded-name>'`) for a branch the
+  move would create, the checkout form (`mkdir -p '.worktrees' && git worktree add .worktrees/'<encoded-name>'
   '<name>'`) for one that already exists, and both forms when the target has
   no name to substitute. Every form but the generic one names a real branch
-  and runs as it stands. The generic form's placeholders are `<branch name>`
+  and runs as it stands, and each carries the `mkdir -p` because `.worktrees`
+  may not exist in a fresh checkout. The generic form's placeholders are `<branch name>`
   and `<encoded branch name>`, and they are chosen so that copying the
   command fails instead of doing something: a space is not allowed in a ref
   name, so git rejects `<branch name>` with "not a valid branch name" (or
@@ -210,16 +211,17 @@ was created for.
   branch and a worktree behind. The two git forms are not interchangeable — `-b`
   fails on an existing branch and the checkout form fails on a missing one —
   so the recipe follows the intent of the refused move. A creation carries its
-  start point (`git worktree add -b feat .worktrees/feat main`), because a
+  start point (`mkdir -p '.worktrees' && git worktree add -b feat .worktrees/feat main`), because a
   recipe that dropped it would branch off HEAD instead. A creation that names
   no start point starts where the checkout stands — and under a pin the
   recipe runs from the repository's main checkout, so the refusal names the
-  branch the tree is on (`git worktree add -b feat .worktrees/feat
-  feature-task`).
+  branch the tree is on (`mkdir -p '.worktrees' && git worktree add -b feat .worktrees/feat
+  feature-task`), which is also the start point a detached pinned worktree
+  gets, since its own HEAD names no branch to read one from.
   `git switch --orphan <branch>` is read as a creation too — it starts an
   unborn branch, so the checkout form (which cannot create a branch) would
   be the wrong instruction. An orphan creation gets the two-step form
-  (`git worktree add --detach .worktrees/<branch> && git -C .worktrees/<branch>
+  (`mkdir -p '.worktrees' && git worktree add --detach .worktrees/<branch> && git -C .worktrees/<branch>
   switch --orphan <branch>`): `git worktree add --orphan` takes the path alone
   on git 2.43 and names the branch after the path's basename, while a newer
   git expects the branch name first, so neither single-argument form is
@@ -338,8 +340,10 @@ Write `$SCRATCH/tmp/pi-bg-tasks/worktrees-registry.json` with one row inside a
 list —
 `[{"slug":"vpin","path":"/tmp/vpin/repo","branch":"feature-task","owner":"task"}]` —
 and run each journey with `--cwd "$SCRATCH/repo" --env TMPDIR="$SCRATCH/tmp"`.
-The reader takes a list of rows: a bare object is read as no rows at all, so a
-fixture written that way runs without a pin and proves nothing.
+The reader takes a JSON array of rows: a bare object is not one, so it is read as
+an unreadable registry and the guard fails closed on it. A fixture written that
+way proves the fail-closed refusal, not the pin — write rows inside a list to get
+a pin.
 
 ```sh
 # The off-pin fixture: the same tree with HEAD on `dev` while the record
@@ -372,6 +376,10 @@ git -C "$SCRATCH/repo" add tracked.txt
 git -C "$SCRATCH/repo" -c user.email=v@example.com -c user.name=V commit -q -m two
 git -C "$SCRATCH/repo" branch feature-task
 git -C "$SCRATCH/repo" branch feat
+# `other` exists so the delete-another-branch journey deletes a real ref that
+# is not HEAD; `git update-ref -d refs/heads/other` fails on a name that is
+# not there, and that journey requires the call to succeed.
+git -C "$SCRATCH/repo" branch other
 
 # The fourth fixture: a main checkout with a linked worktree, and a
 # registry row pinning that worktree. The journey addresses it through its

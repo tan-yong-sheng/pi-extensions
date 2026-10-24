@@ -1001,7 +1001,11 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
     writeFileSync(join(dir, "worktrees-registry.json"), JSON.stringify({ records: [] }));
     expect(readWorktreeRecords(dir)).toBe(null);
   });
-  it("keeps only rows carrying a non-empty path and a branch", () => {
+  it("reports a registry holding a malformed row as unknown", () => {
+    // A row that does not parse may be the pin for the checkout that is
+    // moving. Dropping it would make that checkout look unpinned, so one
+    // malformed row makes the whole registry unreadable and the guard
+    // fails closed on every row in it.
     const dir = registryDir();
     writeFileSync(
       join(dir, "worktrees-registry.json"),
@@ -1016,10 +1020,28 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
         { path: "/repo/.worktrees/f", branch: "feat-f" },
       ]),
     );
+    expect(readWorktreeRecords(dir)).toBe(null);
+  });
+  it("keeps every row when they all parse", () => {
+    const dir = registryDir();
+    writeFileSync(
+      join(dir, "worktrees-registry.json"),
+      JSON.stringify([
+        { path: "/repo/.worktrees/a", branch: "feat-a", slug: "a" },
+        { path: "/repo/.worktrees/f", branch: "feat-f", slug: "f" },
+      ]),
+    );
     expect(readWorktreeRecords(dir)?.map((row) => ({ path: row.path, branch: row.branch }))).toEqual([
       { path: "/repo/.worktrees/a", branch: "feat-a" },
       { path: "/repo/.worktrees/f", branch: "feat-f" },
     ]);
+  });
+  it("reports a registry path that is a dangling symlink as unknown", () => {
+    // The path exists, so the entry resolving to nothing is an unreadable
+    // registry rather than an absent one: a pin may be hiding behind it.
+    const dir = registryDir();
+    symlinkSync("/nonexistent/target", join(dir, "worktrees-registry.json"));
+    expect(readWorktreeRecords(dir)).toBe(null);
   });
   it("treats a row with an empty branch as no pin", () => {
     // A pin to an empty name could never be landed on, so the row is
@@ -1559,6 +1581,23 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     );
     if (!decision.blocked) throw new Error("expected blocked");
     expect(decision.reason).toContain("unresolvable destination");
+  });
+  it("applies the opaque-payload check to a nested eval", () => {
+    // A payload inside a command substitution or a `bash -c` string goes
+    // through the inner scanner, which recurses into `eval` on its own
+    // path. That path has to apply the same unresolved-expansion check,
+    // or `bash -c "eval '$CMD'"` reports no move at all.
+    for (const cmd of [
+      "bash -c \"eval '$CMD'\"",
+      'sh -c "eval \'$CMD\'"',
+      "echo $(eval '$CMD')",
+    ]) {
+      const moves = findBranchMoves(cmd, "/proj");
+      expect(moves.length).toBeGreaterThan(0);
+      const opaque = moves.find((m) => m.unknownLanding === true);
+      if (!opaque) throw new Error(`expected an opaque landing for: ${cmd}`);
+      expect(opaque.target).toContain("eval payload");
+    }
   });
 
   describe("captureParen — here-doc and nested substitution tracking", () => {

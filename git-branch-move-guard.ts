@@ -76,7 +76,7 @@
  *     A pinned worktree is the exception: losing the pin means losing the
  *     branch the tree exists for, so a detached pinned tree fails closed.
  */
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -1370,6 +1370,33 @@ const SHELL_KEYWORDS = new Set([
 ]);
 
 /**
+ * The moves an `eval` payload performs.
+ *
+ * A payload with unresolved expansion (`$CMD`, `$(...)`, backticks) is a stub
+ * the shell fills in at run time, so recursing into it sees an unrelated
+ * command and emits no move — the switch it will perform goes unseen. Such
+ * a payload is reported as an unknown landing: the decision step blocks a
+ * move off a protected branch and poisons the effective-branch tracker, so
+ * a later move in the same command fails closed too.
+ *
+ * Both the top-level scanner and the inner scanner used for payloads and
+ * `$(...)` route through here, so neither path can skip the check.
+ */
+function evalPayloadMoves(payload: string, cwd: CwdState): BranchMove[] {
+  if (isOpaque(payload)) {
+    return [
+      {
+        target: "an eval payload with unresolved expansion",
+        landsOnProtected: null,
+        unknownLanding: true,
+        repo: { cwd: cwd.path },
+      },
+    ];
+  }
+  return findBranchMovesIn(payload, cwd);
+}
+
+/**
  * Every branch move in a command. Pure: no git, no fs, no Pi. That is what
  * makes the guard auditable against plain strings. Threads shell `cd`/`pushd`
  * state per segment (shared `applyCd` helper) so each move carries the cwd
@@ -1440,16 +1467,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
           // reported as an unknown landing, which blocks a move off a
           // protected branch and poisons the effective-branch tracker so a
           // later move in the same command fails closed.
-          if (isOpaque(rest)) {
-            out.push({
-              target: "an eval payload with unresolved expansion",
-              landsOnProtected: null,
-              unknownLanding: true,
-              repo: { cwd: cur.path },
-            });
-          } else {
-            out.push(...findBranchMovesIn(rest, cur));
-          }
+          out.push(...evalPayloadMoves(rest, cur));
           break;
         }
         const valueFlags = WRAPPER_VALUE_FLAGS[t] ?? new Set<string>();
@@ -1523,7 +1541,7 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
           const saved = cur;
-          for (const move of findBranchMovesIn(rest, cur)) out.push(move);
+          for (const move of evalPayloadMoves(rest, cur)) out.push(move);
           cur = saved;
           break;
         }
@@ -1920,7 +1938,12 @@ export async function decideBranchGuard(
             `Return with \`git switch ${shellQuote(pinned)}\`, or open a new worktree ` +
             `under .worktrees/ instead of switching branches here ` +
             `(run from the repository's main checkout): ` +
-            worktreeRecipe(move),
+            // The worktree is detached, so the recipe cannot read a start
+            // point off HEAD here. The pin still names the branch the tree
+            // exists for, which is the start point the refused move would
+            // have used, so the recipe carries it rather than silently
+            // falling back to the main checkout's tip.
+            worktreeRecipe(move, pinned),
         };
       }
       // No branch to move off (detached, not a repo, lookup failure).
@@ -2007,16 +2030,27 @@ export interface PinnedWorktree {
 export function readWorktreeRecords(
   dir: string = join(tmpdir(), "pi-bg-tasks"),
 ): PinnedWorktree[] | null {
+  const path = join(dir, "worktrees-registry.json");
   let raw: string;
   try {
-    raw = readFileSync(join(dir, "worktrees-registry.json"), "utf8");
+    raw = readFileSync(path, "utf8");
   } catch (error) {
     // No file at all (ENOENT) is "no pins".
     // ENOTDIR means a component of the registry path is not a directory,
     // which is an unreadable registry, not evidence that no registry exists.
-    // Return null (unknown) for that case so moves fail closed.
+    // A dangling symlink is a registry entry that resolves to nothing: the
+    // path exists, so it is unreadable rather than absent. Check the entry
+    // itself with lstat, which does not follow the final symlink, before
+    // deciding.
+    // Return null (unknown) for those cases so moves fail closed.
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" ? [] : null;
+    if (code !== "ENOENT") return null;
+    try {
+      lstatSync(path);
+      return null;
+    } catch (statError) {
+      return (statError as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+    }
   }
   let parsed: unknown;
   try {
@@ -2025,16 +2059,24 @@ export function readWorktreeRecords(
     return null;
   }
   if (!Array.isArray(parsed)) return null;
-  return parsed.filter(
-    (row): row is PinnedWorktree =>
-      typeof row === "object" &&
-      row !== null &&
-      typeof (row as PinnedWorktree).path === "string" &&
-      (row as PinnedWorktree).path.length > 0 &&
-      typeof (row as PinnedWorktree).branch === "string" &&
-      // An empty branch names no branch: a pin to it could never be
-      // landed on, so the row is malformed rather than a pin.
-      (row as PinnedWorktree).branch.length > 0,
+  // A row that does not parse may be the pin for the checkout that is
+  // moving. Dropping it would make that checkout look unpinned and judge
+  // it by the protected-branch rule alone, so one malformed row makes the
+  // whole registry unreadable and the guard fails closed on all of it.
+  if (!parsed.every(isPinnedWorktree)) return null;
+  return parsed;
+}
+
+function isPinnedWorktree(row: unknown): row is PinnedWorktree {
+  if (typeof row !== "object" || row === null) return false;
+  const r = row as PinnedWorktree;
+  return (
+    typeof r.path === "string" &&
+    r.path.length > 0 &&
+    typeof r.branch === "string" &&
+    // An empty branch names no branch: a pin to it could never be
+    // landed on, so the row is malformed rather than a pin.
+    r.branch.length > 0
   );
 }
 
