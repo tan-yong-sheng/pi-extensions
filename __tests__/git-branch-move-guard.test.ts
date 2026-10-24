@@ -1499,4 +1499,24 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     if (!decision.blocked) throw new Error("expected blocked");
     expect(decision.reason).toContain("protected branch");
   });
+  it("blocks forced rename of protected branch to another protected branch", async () => {
+    // git branch -M main release replaces protected branch `release`.
+    const moves = findBranchMoves("git branch -M main release", "/main");
+    const decision = await decideBranchGuard(
+      moves,
+      async () => "main",
+      "/main",
+      async () => null,
+      async () => false,
+      () => false,
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("protected branch");
+  });
+  it("sees a move inside nested eval", () => {
+    // bash -c "eval 'git switch feat'" should still detect the move.
+    const moves = findBranchMoves("bash -c \"eval 'git switch feat'\"", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].target).toBe("feat");
+  });
 });

@@ -1503,6 +1503,14 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
       }
       const payloadFlags = PAYLOAD_FLAGS[t];
       if (payloadFlags !== undefined) {
+        // `eval` takes the rest of the tokens as a command (no flag needed).
+        if (t === "eval") {
+          const rest = toks.slice(i + 1).join(" ");
+          const saved = cur;
+          for (const move of findBranchMovesIn(rest, cur)) out.push(move);
+          cur = saved;
+          break;
+        }
         const valueFlags = WRAPPER_VALUE_FLAGS[t] ?? new Set<string>();
         for (let k = i + 1; k < toks.length; k++) {
           const a = toks[k];
@@ -1705,34 +1713,38 @@ export async function decideBranchGuard(
       const renamesPinned = pinned !== null && move.renames === pinned;
       // A detached worktree can rename a branch pinned by another worktree.
       const renamesPinnedElsewhere = !renamesPinned && move.renames !== undefined && isPinnedBranch(move.renames);
-      if (!renamesHere && !renamesPinned && !renamesPinnedElsewhere) {
-        // Not a move here — but a forced rename can overwrite the destination.
-        // `git branch -M old pinned-branch` deletes `pinned-branch` and renames `old` to it.
-        // `git branch -M feature main` replaces trunk.
-        if (move.createsForced === true && move.creates !== undefined) {
-          const destPinned = pinned !== null && move.creates === pinned;
-          const destPinnedElsewhere = !destPinned && isPinnedBranch(move.creates);
-          const destProtected = PROTECTED_BRANCHES.has(move.creates);
-          if (destPinned || destPinnedElsewhere) {
-            const whose = destPinnedElsewhere ? "another worktree's pin" : "this worktree's pin";
-            return {
-              blocked: true,
-              reason:
-                `Forced rename to "${move.creates}" would overwrite ${whose} on "${move.creates}", ` +
-                `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
-                worktreeRecipe(move),
-            };
-          }
-          if (destProtected) {
-            return {
-              blocked: true,
-              reason:
-                `Forced rename to "${move.creates}" would overwrite the protected branch "${move.creates}", ` +
-                `so it is not allowed. Keep the protected branch name: ` +
-                worktreeRecipe(move),
-            };
-          }
+      
+      // A forced rename can overwrite the destination branch.
+      // `git branch -M old pinned-branch` deletes `pinned-branch` and renames `old` to it.
+      // `git branch -M main release` replaces protected branch `release` with `main`.
+      // This check must run regardless of `renamesHere`.
+      if (move.createsForced === true && move.creates !== undefined) {
+        const destPinned = pinned !== null && move.creates === pinned;
+        const destPinnedElsewhere = !destPinned && isPinnedBranch(move.creates);
+        const destProtected = PROTECTED_BRANCHES.has(move.creates);
+        if (destPinned || destPinnedElsewhere) {
+          const whose = destPinnedElsewhere ? "another worktree's pin" : "this worktree's pin";
+          return {
+            blocked: true,
+            reason:
+              `Forced rename to "${move.creates}" would overwrite ${whose} on "${move.creates}", ` +
+              `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
+              worktreeRecipe(move),
+          };
         }
+        if (destProtected) {
+          return {
+            blocked: true,
+            reason:
+              `Forced rename to "${move.creates}" would overwrite the protected branch "${move.creates}", ` +
+              `so it is not allowed. Keep the protected branch name: ` +
+              worktreeRecipe(move),
+          };
+        }
+      }
+      
+      if (!renamesHere && !renamesPinned && !renamesPinnedElsewhere) {
+        // Not a move here — the rename targets another branch.
         continue;
       }
       if (renamesPinnedElsewhere && !renamesHere) {
