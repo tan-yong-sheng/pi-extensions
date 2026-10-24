@@ -338,7 +338,10 @@ function readHeredoc(
     }
     if (quote === null && ch === "\\" && j + 1 < command.length) {
       // Outside quotes a backslash quotes the character after it.
+      // A backslash-escaped character makes the delimiter quoted too,
+      // which disables expansion in the here-document body.
       delimiter += command[j + 1];
+      quoted = true;
       j += 2;
       continue;
     }

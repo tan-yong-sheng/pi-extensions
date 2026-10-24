@@ -142,11 +142,10 @@ describe("splitSegments — comments, escapes, and here-documents", () => {
 			"cat <<'E$'",
 			"git checkout feat",
 		]);
-		// Unquoted, the backslash quotes the `$` and the body is expanded,
-		// so the substitution in it runs.
+		// A backslash before the delimiter quotes it, so the here-document
+		// body is literal: the substitution in it does not run.
 		expect(splitSegments("cat <<E\\$\n$(git checkout main)\nE$\ngit checkout feat")).toEqual([
 			"cat <<E\\$",
-			"git checkout main",
 			"git checkout feat",
 		]);
 	});

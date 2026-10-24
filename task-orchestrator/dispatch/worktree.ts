@@ -21,6 +21,7 @@ import {
 	readdirSync,
 	renameSync,
 	statSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -307,6 +308,7 @@ export function fileWorktreeRegistry(
 		readFileSync: (p: string, enc: "utf8") => string;
 		writeFileSync: (p: string, data: string, enc: "utf8") => void;
 		renameSync?: (from: string, to: string) => void;
+		unlinkSync?: (p: string) => void;
 	} = defaultRegistryFs(),
 ): WorktreeRegistryStore {
 	const path = worktreeRegistryPath(tmpDir);
@@ -345,8 +347,20 @@ export function fileWorktreeRegistry(
 					// is unique per save, so two processes saving at the same
 					// time cannot overwrite each other's file.
 					const tmp = `${path}.${randomUUID()}.tmp`;
-					fs.writeFileSync(tmp, data, "utf8");
-					fs.renameSync(tmp, path);
+					try {
+						fs.writeFileSync(tmp, data, "utf8");
+						fs.renameSync(tmp, path);
+					} catch (err) {
+						if (fs.unlinkSync) {
+							try {
+								fs.unlinkSync(tmp);
+							} catch {
+								// A failure to remove the temp file must not
+								// hide the error that caused this cleanup.
+							}
+						}
+						throw err;
+					}
 					return;
 				}
 				fs.writeFileSync(path, data, "utf8");
@@ -363,8 +377,9 @@ function defaultRegistryFs(): {
 	readFileSync: (p: string, enc: "utf8") => string;
 	writeFileSync: (p: string, data: string, enc: "utf8") => void;
 	renameSync: (from: string, to: string) => void;
+	unlinkSync: (p: string) => void;
 } {
-	return { readFileSync, writeFileSync, renameSync };
+	return { readFileSync, writeFileSync, renameSync, unlinkSync };
 }
 
 export function memoryWorktreeRegistry(seed: WorktreeRecord[] = []): WorktreeRegistryStore {

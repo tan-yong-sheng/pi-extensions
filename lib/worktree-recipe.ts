@@ -85,12 +85,12 @@ function encodeBranchName(name: string): string {
 	// multi-byte characters encodes to more than the filesystem's limit for
 	// a path component (255 bytes) even though git accepts the name. The
 	// readable form is dropped for those names and a digest of the name
-	// takes its place. A digest is collision-resistant rather than
-	// injective — two names whose digests agree would share a directory —
-	// so the full digest is kept rather than a prefix of it.
+	// takes its place. The `~` prefix cannot be produced by the encoder
+	// (only a-z, 0-9, _, ., +, -, and percent-escapes), so a branch literally
+	// named `h-<64 hex chars>` is encoded and cannot collide with a digest.
 	if (out.length > MAX_PATH_COMPONENT) {
 		const digest = createHash("sha256").update(name).digest("hex");
-		out = `h-${digest}`;
+		out = `~h-${digest}`;
 	}
 	return out;
 }
@@ -146,46 +146,34 @@ export function createWorktreeCommand(name: string, options: CreateOptions = {})
 	const from = options.from === undefined
 		? (options.fromPlaceholder === true ? " '<start-point>'" : "")
 		: ` ${shellQuote(options.from)}`;
+	const mkdir = `mkdir -p '${WORKTREE_DIR}' && `;
 	if (options.orphan === true) {
-		return `git worktree add --detach ${shellQuote(path)}${from} && ` +
+		return mkdir + `git worktree add --detach ${shellQuote(path)}${from} && ` +
 			`git -C ${shellQuote(path)} switch --orphan ${shellQuote(name)}`;
 	}
 	if (options.forced === true) {
-		return `git worktree add --detach ${shellQuote(path)}${from} && ` +
+		return mkdir + `git worktree add --detach ${shellQuote(path)}${from} && ` +
 			`git -C ${shellQuote(path)} switch -C ${shellQuote(name)}`;
 	}
-	return `git worktree add -b ${shellQuote(name)} ${shellQuote(path)}${from}`;
+	return mkdir + `git worktree add -b ${shellQuote(name)} ${shellQuote(path)}${from}`;
 }
 
 /** `git worktree add <path> <name>` — for a branch that already exists.
- * When `name` is a remote-tracking ref like `origin/feat`, the recipe creates
- * a local `feat` branch that tracks it, not a detached worktree.
+ *
+ * Note: a slash in the name could be a local branch (feature/foo) or a
+ * remote-tracking ref (origin/feat). Without knowing the remotes, the
+ * recipe preserves the name so it targets the correct branch.
  */
 export function checkoutWorktreeCommand(name: string): string {
-	const localBranch = localBranchName(name);
-	if (localBranch !== name) {
-		// A remote-tracking ref: create a local branch that tracks it.
-		return `git worktree add -b ${shellQuote(localBranch)} ${shellQuote(worktreePath(localBranch))} ${shellQuote(name)}`;
-	}
-	return `git worktree add ${shellQuote(worktreePath(name))} ${shellQuote(name)}`;
+	return `mkdir -p '${WORKTREE_DIR}' && git worktree add ${shellQuote(worktreePath(name))} ${shellQuote(name)}`;
 }
 
 /**
- * Derive the local branch name from a ref. For a remote-tracking ref like
- * `origin/feat`, returns `feat`. For a local branch, returns it unchanged.
+ * Preserve the branch name as-is. A slash could indicate either a local
+ * branch (feature/foo) or a remote-tracking ref (origin/feat); without
+ * resolving against known remotes, we cannot distinguish them.
  */
 export function localBranchName(ref: string): string {
-	const slash = ref.indexOf("/");
-	if (slash === -1) return ref;
-	// A single component like "origin" is not a remote-tracking ref.
-	// A path like "refs/heads/feat" is not a remote-tracking ref either.
-	// Remote-tracking refs are <remote>/<branch> with no additional slashes.
-	const secondSlash = ref.indexOf("/", slash + 1);
-	if (secondSlash !== -1) return ref;
-	// A local branch can also contain a slash (e.g. feature/foo), so we
-	// cannot reliably distinguish remote-tracking refs from local branches
-	// without resolving against known remotes. Preserve slash-containing
-	// names by default so the recipe targets the correct branch.
 	return ref;
 }
 
@@ -219,7 +207,7 @@ export const GENERIC_ENCODED_BRANCH_PLACEHOLDER = "<encoded branch name>";
  */
 export function genericWorktreeRecipe(): string {
 	return [
-		`git worktree add -b '${GENERIC_BRANCH_PLACEHOLDER}' .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}'   # branch does not exist yet`,
-		`git worktree add .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}' '${GENERIC_BRANCH_PLACEHOLDER}'       # branch already exists`,
+		`mkdir -p '.worktrees' && git worktree add -b '${GENERIC_BRANCH_PLACEHOLDER}' .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}'   # branch does not exist yet`,
+		`mkdir -p '.worktrees' && git worktree add .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}' '${GENERIC_BRANCH_PLACEHOLDER}'       # branch already exists`,
 	].join("\n");
 }

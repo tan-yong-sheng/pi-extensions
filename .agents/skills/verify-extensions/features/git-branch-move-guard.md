@@ -249,8 +249,10 @@ was created for.
   never one of them. Every unsafe byte costs three characters, so a name of
   multi-byte characters can encode to more than the 255 bytes a path
   component may hold; such a name falls back to the full SHA-256 digest of
-  the branch name (`h-<digest>`), which still gives two different names two
-  different directories.
+  the branch name (`~h-<digest>`). The `~` prefix cannot be produced by the
+  encoder, so a branch literally named `h-<64 hex chars>` stays injective
+  against the digest fallback. Two different names still get two different
+  directories.
   When the target has no name to substitute, the generic form names the
   encoded path segment (`<encoded branch name>`) and the branch
   (`<branch name>`) separately: a path built from the raw name would be a

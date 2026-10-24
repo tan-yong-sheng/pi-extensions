@@ -11,11 +11,11 @@ import {
 
 describe("worktree recipe", () => {
 	test("the create form is for a branch that does not exist yet", () => {
-		expect(createWorktreeCommand("feat")).toBe("git worktree add -b feat .worktrees/feat");
+		expect(createWorktreeCommand("feat")).toBe("mkdir -p '.worktrees' && git worktree add -b feat .worktrees/feat");
 	});
 
 	test("the checkout form is for a branch that already exists", () => {
-		expect(checkoutWorktreeCommand("feat")).toBe("git worktree add .worktrees/feat feat");
+		expect(checkoutWorktreeCommand("feat")).toBe("mkdir -p '.worktrees' && git worktree add .worktrees/feat feat");
 	});
 
 	test("the checkout form for a remote-tracking ref preserves the name", () => {
@@ -24,7 +24,7 @@ describe("worktree recipe", () => {
 		// recipe preserves the name so it targets the correct branch.
 		// The path is percent-encoded and shell-quoted.
 		expect(checkoutWorktreeCommand("origin/feat")).toBe(
-			"git worktree add '.worktrees/origin%2Ffeat' origin/feat",
+			"mkdir -p '.worktrees' && git worktree add '.worktrees/origin%2Ffeat' origin/feat",
 		);
 	});
 
@@ -82,10 +82,10 @@ describe("worktree recipe", () => {
 
 	test("carries the start point so the branch starts where the move said", () => {
 		expect(createWorktreeCommand("feat", { from: "main" })).toBe(
-			"git worktree add -b feat .worktrees/feat main",
+			"mkdir -p '.worktrees' && git worktree add -b feat .worktrees/feat main",
 		);
 		expect(createWorktreeCommand("feat", { from: "origin/main" })).toBe(
-			"git worktree add -b feat .worktrees/feat origin/main",
+			"mkdir -p '.worktrees' && git worktree add -b feat .worktrees/feat origin/main",
 		);
 	});
 
@@ -95,7 +95,7 @@ describe("worktree recipe", () => {
 		// branch name first. Neither single-argument form is portable, so
 		// the recipe uses the form that works on both.
 		expect(createWorktreeCommand("feat", { orphan: true })).toBe(
-			"git worktree add --detach .worktrees/feat && " +
+			"mkdir -p '.worktrees' && git worktree add --detach .worktrees/feat && " +
 			"git -C .worktrees/feat switch --orphan feat",
 		);
 	});
@@ -104,7 +104,7 @@ describe("worktree recipe", () => {
 		// The path encodes the slash, so the branch name cannot come from
 		// the path's basename; the two-step form names it explicitly.
 		expect(createWorktreeCommand("feat/x", { orphan: true })).toBe(
-			"git worktree add --detach '.worktrees/feat%2Fx' && " +
+			"mkdir -p '.worktrees' && git worktree add --detach '.worktrees/feat%2Fx' && " +
 			"git -C '.worktrees/feat%2Fx' switch --orphan feat/x",
 		);
 	});
@@ -114,7 +114,7 @@ describe("worktree recipe", () => {
 		// worktree is created detached at the start point and the orphan
 		// branch is started inside it.
 		expect(createWorktreeCommand("feat", { orphan: true, from: "main" })).toBe(
-			"git worktree add --detach .worktrees/feat main && " +
+			"mkdir -p '.worktrees' && git worktree add --detach .worktrees/feat main && " +
 			"git -C .worktrees/feat switch --orphan feat",
 		);
 	});
@@ -123,31 +123,31 @@ describe("worktree recipe", () => {
 		// `-b` fails on a branch that already exists, where `-B`/`-C`
 		// resets it and succeeds.
 		expect(createWorktreeCommand("feat", { forced: true })).toBe(
-			"git worktree add --detach .worktrees/feat && " +
+			"mkdir -p '.worktrees' && git worktree add --detach .worktrees/feat && " +
 			"git -C .worktrees/feat switch -C feat",
 		);
 		expect(createWorktreeCommand("feat", { forced: true, from: "main" })).toBe(
-			"git worktree add --detach .worktrees/feat main && " +
+			"mkdir -p '.worktrees' && git worktree add --detach .worktrees/feat main && " +
 			"git -C .worktrees/feat switch -C feat",
 		);
 	});
 
 	test("quotes a name a shell would act on", () => {
 		expect(createWorktreeCommand("feat;rm")).toBe(
-			"git worktree add -b 'feat;rm' '.worktrees/feat%3Brm'",
+			"mkdir -p '.worktrees' && git worktree add -b 'feat;rm' '.worktrees/feat%3Brm'",
 		);
 		expect(createWorktreeCommand("foo'bar")).toBe(
-			"git worktree add -b 'foo'\\''bar' '.worktrees/foo%27bar'",
+			"mkdir -p '.worktrees' && git worktree add -b 'foo'\\''bar' '.worktrees/foo%27bar'",
 		);
 	});
 
 	test("the generic recipe names both forms and the case each covers", () => {
 		const recipe = genericWorktreeRecipe();
 		expect(recipe).toContain(
-			`git worktree add -b '${GENERIC_BRANCH_PLACEHOLDER}' .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}'`,
+			`mkdir -p '.worktrees' && git worktree add -b '${GENERIC_BRANCH_PLACEHOLDER}' .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}'`,
 		);
 		expect(recipe).toContain(
-			`git worktree add .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}' '${GENERIC_BRANCH_PLACEHOLDER}'`,
+			`mkdir -p '.worktrees' && git worktree add .worktrees/'${GENERIC_ENCODED_BRANCH_PLACEHOLDER}' '${GENERIC_BRANCH_PLACEHOLDER}'`,
 		);
 		expect(recipe).toContain("branch does not exist yet");
 		expect(recipe).toContain("branch already exists");
@@ -196,7 +196,7 @@ describe("worktree recipe", () => {
 		const path = worktreePath(name);
 		const component = path.slice(".worktrees/".length);
 		expect(component.length).toBeLessThanOrEqual(255);
-		expect(component).toMatch(/^h-[0-9a-f]{64}$/);
+		expect(component).toMatch(/^~h-[0-9a-f]{64}$/);
 		expect(worktreePath(`${name}x`)).not.toBe(path);
 	});
 });
