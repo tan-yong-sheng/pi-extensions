@@ -123,7 +123,13 @@ export function splitWaitTargets(
  * named, and `-g` would replace it with every task in the group — including
  * tasks in other directories, which the caller did not ask to wait for. The
  * ids are named instead, which is the only direction available: `-g` can
- * widen a wait, never narrow it. */
+ * widen a wait, never narrow it.
+ *
+ * `isolatedGroup` is the name of the group this session owns alone, and `-g`
+ * may stand in for the ids only for that group. The legacy migration group is
+ * named after the last eight characters of the session id, so two sessions can
+ * share it, and the default group belongs to no session at all: `-g` there
+ * waits for tasks this session never asked about. The ids are named instead. */
 export type WaitPlan =
 	| { kind: "empty" }
 	| { kind: "nothing-to-wait-for"; stashed: number[] }
@@ -133,6 +139,7 @@ export function planWait(input: {
 	targets: number[];
 	explicitIds: boolean;
 	scopeIsSession: boolean;
+	isolatedGroup: string | undefined;
 	states: Map<number, string>;
 	groupOf: (id: number) => string;
 	stashedGroups: ReadonlySet<string>;
@@ -142,6 +149,12 @@ export function planWait(input: {
 	if (waitable.length === 0) return { kind: "nothing-to-wait-for", stashed };
 	const groups = [...new Set(waitable.map((id) => input.groupOf(id)))];
 	const groupHoldsStashed = groups.some((group) => input.stashedGroups.has(group));
+	// `-g` stands for every task in the group, so it may stand in for the ids
+	// only when the group holds this session's tasks and no one else's.
+	const groupIsIsolated =
+		input.isolatedGroup !== undefined &&
+		groups.length === 1 &&
+		groups[0] === input.isolatedGroup;
 	return {
 		kind: "wait",
 		ids: waitable,
@@ -152,6 +165,7 @@ export function planWait(input: {
 			groupScoped:
 				!input.explicitIds &&
 				input.scopeIsSession &&
+				groupIsIsolated &&
 				stashed.length === 0 &&
 				!groupHoldsStashed,
 		}),

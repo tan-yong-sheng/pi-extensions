@@ -329,6 +329,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [9, 10],
 			explicitIds: false,
 			scopeIsSession: true,
+			isolatedGroup: "pi-bg-tasks",
 			states,
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(["pi-bg-tasks"]),
@@ -346,6 +347,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [10, 11],
 			explicitIds: false,
 			scopeIsSession: true,
+			isolatedGroup: "pi-bg-tasks-s-abc",
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks-s-abc",
 			stashedGroups: new Set(["pi-bg-tasks-s-abc"]),
@@ -361,6 +363,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [10, 11],
 			explicitIds: false,
 			scopeIsSession: true,
+			isolatedGroup: "pi-bg-tasks",
 			states: new Map<number, string>([[10, "done"], [11, "done"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
@@ -368,6 +371,29 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
 		expect(plan.args).toEqual(["wait", "-q", "-g", "pi-bg-tasks", "10", "11"]);
+	});
+
+	// `-g` stands for every task in the group, so it may stand in for the ids
+	// only for a group this session owns alone. The legacy migration group is
+	// named after the last eight characters of the session id, so two sessions
+	// can share it, and the default group belongs to no session at all: `-g`
+	// there waits for tasks this session never asked about.
+	test("planWait names the ids when the group is not this session's own", () => {
+		for (const group of ["pi-bg-tasks-1234abcd", "pi-bg-tasks"]) {
+			const plan = planWait({
+				targets: [10, 11],
+				explicitIds: false,
+				scopeIsSession: true,
+				isolatedGroup: "pi-bg-tasks-s-abc",
+				states: new Map<number, string>([[10, "done"], [11, "running"]]),
+				groupOf: () => group,
+				stashedGroups: new Set(),
+			});
+			expect(plan.kind).toBe("wait");
+			if (plan.kind !== "wait") return;
+			expect(plan.args).not.toContain("-g");
+			expect(plan.args).toEqual(["wait", "-q", "10", "11"]);
+		}
 	});
 
 	// A directory scope is a filter the caller named. `-g` stands for every
@@ -378,6 +404,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [10, 11],
 			explicitIds: false,
 			scopeIsSession: false,
+			isolatedGroup: "pi-bg-tasks",
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
@@ -393,6 +420,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [10, 12],
 			explicitIds: true,
 			scopeIsSession: true,
+			isolatedGroup: undefined,
 			states: new Map<number, string>([[10, "stashed"]]),
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
@@ -408,6 +436,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			targets: [9, 14],
 			explicitIds: true,
 			scopeIsSession: true,
+			isolatedGroup: undefined,
 			states: stashed,
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
@@ -418,7 +447,7 @@ describe("action=wait helpers (ticket #9)", () => {
 	});
 
 	test("planWait treats an empty scope as empty", () => {
-		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
+		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, isolatedGroup: undefined, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
 		expect(plan.kind).toBe("empty");
 	});
 });

@@ -1309,6 +1309,7 @@ async function handleAction({
 			targets,
 			explicitIds,
 			scopeIsSession: listScope === "session",
+			isolatedGroup: sessionId ? preferredSessionGroup(sessionId) : undefined,
 			states: stateById,
 			groupOf,
 			stashedGroups: stashedGroupsOf(waitState),
