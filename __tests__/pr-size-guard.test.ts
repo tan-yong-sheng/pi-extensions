@@ -1550,6 +1550,102 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets('"cdx" /a; git push', "/sess")[0]?.cwd).toBe("/sess");
   });
 
+  it("follows a cd whose command word is built from pieces", () => {
+    // Bash concatenates the pieces of a word, so `c"d"` is the word `cd` and
+    // the shell moves. The guard used to miss those spellings and report the
+    // session directory.
+    expect(pushTargets('c"d" /a; git push', "/sess")[0]?.cwd).toBe("/a");
+    expect(pushTargets('"c"d /a; git push', "/sess")[0]?.cwd).toBe("/a");
+    expect(pushTargets('""cd /a; git push', "/sess")[0]?.cwd).toBe("/a");
+    expect(pushTargets("c'd' /a; git push", "/sess")[0]?.cwd).toBe("/a");
+    // An ANSI-C span carries escapes the guard does not read, so it declines
+    // rather than measure a word it cannot spell out.
+    const ansi = pushTargets("$'cd' /a; git push", "/sess")[0];
+    expect(ansi?.cwd).toBe("/a");
+    expect(ansi?.confident).toBe(false);
+    // A word that only starts like a cd is not a cd.
+    expect(pushTargets('c"dx" /a; git push', "/sess")[0]?.cwd).toBe("/sess");
+  });
+
+  it("resolves a physical cd the way the kernel does", () => {
+    // `cd -P` resolves the symlinks first and takes the parent of the
+    // resolved directory, so the path the shell enters is not the path a
+    // lexical fold names. The guard keeps the text and lets the filesystem
+    // resolve it.
+    expect(pushTargets("cd -P /a/link/../b; git push", "/sess")[0]?.cwd).toBe(
+      "/a/link/../b",
+    );
+    // A logical cd folds `..` against the path it keeps.
+    expect(pushTargets("cd /a/link/../b; git push", "/sess")[0]?.cwd).toBe("/a/b");
+  });
+
+  it("declines a sourced script that may move the shell", () => {
+    // A sourced file runs in the current shell, so it may leave the shell
+    // anywhere. The guard cannot see into it, so it declines.
+    expect(pushTargets("source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets(". /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets('"source" /a/x.sh; git push', "/sess")[0]?.confident).toBe(false);
+    // A path that merely starts with a dot is not the source builtin.
+    expect(pushTargets("./x.sh; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("reads a repository override only where it is an assignment", () => {
+    // `echo GIT_DIR=/tmp` prints the text; it sets nothing. The guard used
+    // to read it as an override and decline a push it could have measured.
+    expect(pushTargets("echo GIT_DIR=/tmp; git push", "/sess")[0]?.confident).toBe(true);
+    // These do set it, and the guard's own git calls never inherit it.
+    expect(pushTargets("GIT_DIR=/tmp git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("export GIT_DIR=/tmp; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("env GIT_DIR=/tmp git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("knows the status of a command the shell fixes", () => {
+    // `false` always fails, so the push behind it never happens; measuring
+    // it would report a push the shell never made.
+    expect(pushTargets("false && git push", "/sess")[0]?.confident).toBe(false);
+    // `true` always succeeds, and `false ||` runs the push.
+    expect(pushTargets("true && git push", "/sess")[0]?.confident).toBe(true);
+    expect(pushTargets("false || git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("finds a push whose word a redirection stands in front of", () => {
+    // Bash reads a command's redirections before its arguments, so these
+    // really run `git push`.
+    expect(looksLikeGitPush("git 2>/dev/null push")).toBe(true);
+    expect(pushTargets("git 2>/dev/null push", "/sess")[0]?.cwd).toBe("/sess");
+    expect(looksLikeGitPush("git > /dev/null push")).toBe(true);
+    // The redirection's target is a word: `git > push` redirects to a file
+    // called `push` and runs git with no arguments at all.
+    expect(looksLikeGitPush("git > push")).toBe(false);
+    expect(looksLikeGitPush("git 2> push")).toBe(false);
+  });
+
+  it("reads a double-quoted backslash the way bash does", () => {
+    // Inside double quotes bash removes a backslash before a backslash, so
+    // `cd "dir\\name"` names `dir\\name` with ONE backslash.
+    expect(pushTargets('cd "dir\\\\name"; git push', "/sess")[0]?.cwd).toBe(
+      "/sess/dir\\name",
+    );
+    // A backslash before anything else stays inside double quotes.
+    expect(pushTargets('cd "dir\\name"; git push', "/sess")[0]?.cwd).toBe(
+      "/sess/dir\\name",
+    );
+  });
+
+  it("reads no push inside a heredoc body", () => {
+    // A heredoc body is text bash reads, not code it runs.
+    expect(looksLikeGitPush("cat <<EOF\ngit push\nEOF")).toBe(false);
+    expect(pushTargets("cat <<EOF\ngit push\nEOF", "/sess")).toEqual([]);
+    // A `cd` in the body moves no directory either.
+    expect(pushTargets("cat <<EOF\ncd /a\nEOF\ngit push", "/sess")[0]?.cwd).toBe(
+      "/sess",
+    );
+    // A push after the body is a push.
+    expect(pushTargets("cat <<EOF\nhello\nEOF\ngit push", "/sess")[0]?.cwd).toBe(
+      "/sess",
+    );
+  });
+
   it("finds a push that a redirection stands in front of", () => {    // Bash runs the command after its redirections, so these really push.
     // A matcher that only accepts the command word right after the
     // separator never sees them, and the push is never measured.

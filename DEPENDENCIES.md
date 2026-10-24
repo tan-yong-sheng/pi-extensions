@@ -12,6 +12,7 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 | `secret-guard/` | `betterleaks` CLI | https://github.com/betterleaks/betterleaks | `brew install betterleaks` or `go install github.com/betterleaks/betterleaks@latest` |
 | `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `pr-size-guard.ts` | `git` | https://github.com/git/git | System tool; already present |
 | `pr-size-guard.ts` | `gh` (optional — resolves an existing PR's base) | https://github.com/cli/cli | Optional. `brew install gh`; without it a stacked PR's real base is undiscoverable, so set `PI_PR_SIZE_BASE` or `git config branch.<branch>.piPrBase <parent>`. |
+| `__tests__/pr-size-guard.oracle.test.ts` | `bash` (test-only — the oracle asks the shell which directory a push runs in) | https://www.gnu.org/software/bash/ | System tool; the test skips itself when `bash` is absent. |
 | `herdr-agent-state.ts` | None — talks to the Herdr runtime over `$HERDR_SOCKET_PATH` | — | Managed by `herdr` (reinstall/update of the integration overwrites this file) |
 | `nono-sandbox.ts` | None — the nono security-sandbox integration | https://registry.nono.sh/packages/nolabs-ai/pi | Managed by `nono` (reinstall/update of the integration overwrites this file) |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |

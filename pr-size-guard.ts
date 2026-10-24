@@ -101,9 +101,16 @@ const REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|>\|)[ \t
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. The
  * command word is captured so the caller can find it even when a
- * redirection's target spells it out too (`>git git push`). */
+ * redirection's target spells it out too (`>git git push`).
+ *
+ * A redirection may also stand between the command name and the word `push`:
+ * bash reads a command's redirections before its arguments, so
+ * `git 2>/dev/null push` runs `git push` with its stderr discarded. The
+ * redirection's target is a word, so `git > push` redirects to a file named
+ * `push` and runs git with no arguments — that is not a push, and the
+ * grammar does not match it. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(git)[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?push(?![\\w-])`,
+  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(git)[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?(?:(?:${REDIRECTION}))*push(?![\\w-])`,
   "m",
 );
 
@@ -161,16 +168,22 @@ type Walk = PushTarget & { physical: boolean };
  * stand in front of a push: bash reads a command's redirections before its
  * arguments, so `>/dev/null cd /a` really moves the shell to `/a`.
  * The command word may be quoted: `"cd" /a` builds the word `cd` and moves
- * the shell, so the guard follows it. An escaped command word (`\cd`) builds
- * the same word, but the guard declines it: the text it reads is not the
- * text the shell runs.
+ * the shell, so the guard follows it. Bash builds that word out of pieces
+ * too: `c"d"`, `"c"d` and `""cd` are the word `cd`, so the guard decodes the
+ * word and compares it. An escaped command word (`\cd`) builds the same
+ * word, but the guard declines it: the text it reads is not the text the
+ * shell runs.
  * The argument is optional because a bare `cd` is not a no-op: bash sends it to
  * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
  */
+/** The pieces a shell word is built from. Bash concatenates them, so `c"d"`
+ * builds the word `cd` — and that word is the builtin. */
+const WORD_PIECE = String.raw`(?:[^"'\s;&|<>]+|"[^"]*"|'[^']*')`;
+
 const CD_AT_LIST_START = new RegExp(
   String.raw`^[ \t]*((?:(?:${ASSIGNMENT}|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)` +
     String.raw`(?:${REDIRECTION})*` +
-    String.raw`(?:\\?cd|"cd"|'cd')(?![A-Za-z0-9_.-])(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
+    String.raw`(${WORD_PIECE}+)(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
 );
 
 /**
@@ -292,14 +305,21 @@ function cwdAt(
       const inMasked = CD_AT_LIST_START.exec(masked.slice(listStart, listEnd));
       const cd = inMasked ? CD_AT_LIST_START.exec(list) : null;
       if (inMasked && !cd) confident = false;
-      if (cd) {
+      // The command word may be spelled with quotes: bash builds `cd` out of
+      // `c"d"`, `"cd"` and `$'cd'` too. The word is decoded and compared, so
+      // a list that starts with another command is left alone — and a word
+      // the guard cannot read (`$'c\x64'`) declines rather than guesses.
+      const cdWord = cd ? decodeShellWord(cd[2] ?? "") : undefined;
+      if (cdWord && !cdWord.readable) confident = false;
+      const isCd = cd !== null && cdWord?.readable === true && cdWord.value === "cd";
+      if (cd && isCd) {
         // The mask and the command are index-aligned only where the mask did not
         // consume a backslash or an ANSI-C quote differently from the text. A
         // `cd` whose leading words came out of one of those spans is not
         // reliably a `cd` the shell runs, so decline rather than trust the
         // match. Only the words before the argument are checked: a quoted
         // argument is a real argument either way.
-        const operand = cd[3];
+        const operand = cd[4];
         const words = cd[0].length - (operand?.length ?? 0);
         for (let k = cd.index; k < cd.index + words; k++) {
           if (!locatedAt[listStart + k]) confident = false;
@@ -350,7 +370,7 @@ function cwdAt(
           // `cd -P` resolves symlinks physically, so the shell's directory is
           // the physical path of the target, and a relative name is resolved
           // against that path. This walk is lexical and cannot derive it.
-          const physicalCd = cd[2] === "-P";
+          const physicalCd = cd[3] === "-P";
           // Quoting suppresses tilde expansion: `cd '~'` names a literal
           // `~` directory under the cwd, not $HOME.
           const segment = expandsTilde ? expandHome(arg) : arg;
@@ -363,7 +383,13 @@ function cwdAt(
             // against the path it keeps, so `cd /a/link/../b` lands in `/a/b`
             // even when `link` is a symlink to `/x`. The fold is the shell's
             // own, and the directory it names is the one the shell enters.
-            base = resolve(segment);
+            //
+            // `cd -P` resolves PHYSICALLY: the kernel follows the symlinks
+            // first and takes the parent of the resolved directory, so
+            // `cd -P /a/link/../b` lands in `/x/..` and not in `/a/b`. That
+            // is the `git -C` rule — the path as written — so the text is
+            // kept and the filesystem resolves it.
+            base = physicalCd ? segment : resolve(segment);
             relative = "";
             // The new directory does not depend on the ones before it, so
             // their uncertainty is moot and their targets are not part of the
@@ -418,6 +444,10 @@ function cwdAt(
         }
       }
     }
+    // A list whose status the shell fixes is known without running it:
+    // `false && git push` never pushes, and measuring it would report a
+    // push that did not happen.
+    if (succeeded === undefined) succeeded = fixedStatus(list);
     previousSucceeded = succeeded;
     appliedInAndOrList ||= applied;
   };
@@ -505,7 +535,15 @@ function cwdAt(
   }
   if (uncertainChains.size > 0) confident = false;
 
-  return { cwd: resolve(base, relative), confident, physical, dependsOn };
+  // A physical `cd` leaves the shell on a path the text spells out only
+  // physically: the kernel resolves it, and a lexical fold would name a
+  // directory the shell never entered.
+  const finalCwd = physical
+    ? relative
+      ? joinPath(base, relative)
+      : base
+    : resolve(base, relative);
+  return { cwd: finalCwd, confident, physical, dependsOn };
 }
 
 /**
@@ -516,6 +554,72 @@ function cwdAt(
  */
 function isRedirectionAmp(command: string, i: number): boolean {
   return command[i + 1] === ">" || command[i - 1] === ">" || command[i - 1] === "<";
+}
+
+/**
+ * The next word of the command, and the text bash builds from it. A quoted
+ * word is literal; a bare word ends at the first separator.
+ */
+function readWord(command: string, at: number): { value: string; end: number } | undefined {
+  if (at >= command.length) return undefined;
+  const ch = command[at]!;
+  if (ch === "'" || ch === '"') {
+    const end = command.indexOf(ch, at + 1);
+    if (end === -1) return undefined;
+    return { value: command.slice(at + 1, end), end: end + 1 };
+  }
+  let end = at;
+  while (end < command.length && !/[\s;&|<>]/.test(command[end]!)) end += 1;
+  if (end === at) return undefined;
+  return { value: command.slice(at, end), end };
+}
+
+/**
+ * The bodies of the heredocs in the command: the text bash reads after the
+ * command's own line, up to the delimiter line. The operators are found in
+ * the view with the quoted spans blanked, so a `<<` inside a string is not an
+ * operator. A heredoc without a delimiter line runs to the end of the input
+ * and the command fails, so the rest of the command is body too.
+ */
+function heredocBodies(command: string, code: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let searchFrom = 0;
+  for (;;) {
+    const at = code.indexOf("<<", searchFrom);
+    if (at === -1) break;
+    searchFrom = at + 2;
+    // A here-string (`<<<`) has no body.
+    if (code.startsWith("<<<", at)) {
+      searchFrom = at + 3;
+      continue;
+    }
+    const stripTabs = code[at + 2] === "-";
+    let cursor = at + 2 + (stripTabs ? 1 : 0);
+    while (cursor < command.length && /[ \t]/.test(command[cursor]!)) cursor += 1;
+    const delimiter = readWord(command, cursor);
+    if (!delimiter || delimiter.value === "") continue;
+    const lineEnd = command.indexOf("\n", cursor);
+    if (lineEnd === -1) continue;
+    let lineStart = lineEnd + 1;
+    for (;;) {
+      const end = command.indexOf("\n", lineStart);
+      const stop = end === -1 ? command.length : end;
+      const line = command.slice(lineStart, stop);
+      const candidate = stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate === delimiter.value) {
+        ranges.push([lineEnd + 1, stop]);
+        searchFrom = stop;
+        break;
+      }
+      if (end === -1) {
+        ranges.push([lineEnd + 1, command.length]);
+        searchFrom = command.length;
+        break;
+      }
+      lineStart = end + 1;
+    }
+  }
+  return ranges;
 }
 
 /**
@@ -554,7 +658,7 @@ function maskQuotedOperators(command: string): {
   // `echo "GIT_DIR=/x"` sets nothing, so a repository override has to be told
   // apart from a string that only mentions one.
   let code = "";
-  const located: boolean[] = [];
+  let located: boolean[] = [];
   let quote: string | null = null;
   let ansiC = false;
   for (let i = 0; i < command.length; i++) {
@@ -633,6 +737,18 @@ function maskQuotedOperators(command: string): {
     code += ch;
     located.push(true);
   }
+  // A heredoc body is text bash reads, not code it runs: a `git push` inside
+  // one is not a push, and a `cd` inside one moves no directory. The body is
+  // blanked out of every view before the grammar sees it.
+  for (const [start, end] of heredocBodies(command, code)) {
+    out = out.slice(0, start) + "_".repeat(end - start) + out.slice(end);
+    code = code.slice(0, start) + " ".repeat(end - start) + code.slice(end);
+    located = [
+      ...located.slice(0, start),
+      ...new Array<boolean>(end - start).fill(false),
+      ...located.slice(end),
+    ];
+  }
   // The syntax view is the mask with every position the shell does not read as
   // syntax blanked to `_`: the escaped character of a `\;` is text, so
   // `echo foo\; git push` is one command, not two. The mask keeps the raw text
@@ -669,9 +785,14 @@ const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[
  * compound commands whose body runs in the current shell but does not start the
  * list (`{ …; }`, `if …; then`, `for …; do`). A bare `{` only counts as a group
  * when a separator precedes it, so `${VAR}` is not misread.
+ *
+ * A heredoc body is text, and the walker blanks it out, so a `cd` in it moves
+ * no shell and a `git push` in it is not a push. A command with a heredoc
+ * still declines, because that reading is a model of the shell: a form the
+ * model does not know must not move the shell either.
  */
 const UNTRACKABLE_CWD = new RegExp(
-  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|(?:${EVAL_PREFIX})*eval)\b`,
+  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|(?:${EVAL_PREFIX})*eval)\b|${LIST_START}(?:source|["']source["']|\.|["']\.["'])(?=[ \t]|$)`,
 );
 
 /**
@@ -681,8 +802,43 @@ const UNTRACKABLE_CWD = new RegExp(
  * list also catches `export GIT_DIR=…` and `env GIT_DIR=…`, which the guard's
  * own git calls never inherit.
  */
-const REPO_OVERRIDE =
-  /\bGIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)=/;
+const REPO_OVERRIDE_NAMES =
+  "GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES";
+
+/** The words that hand an assignment to the command they run. */
+const REPO_OVERRIDE_CARRIERS = new Set([
+  "export",
+  "env",
+  "command",
+  "sudo",
+  "nohup",
+  "time",
+  "builtin",
+  "eval",
+]);
+
+/**
+ * Whether the prefix sets a repository variable. The name has to be in an
+ * ASSIGNMENT position: `GIT_DIR=/x git push`, `export GIT_DIR=/x` and
+ * `env GIT_DIR=/x git push` set it, while `echo GIT_DIR=/x` only prints the
+ * text. Reading that as an override made the guard decline a push it could
+ * have measured.
+ */
+function hasRepoOverride(code: string): boolean {
+  const pattern = new RegExp(`\\b(${REPO_OVERRIDE_NAMES})=`, "g");
+  for (const match of code.matchAll(pattern)) {
+    const before = code.slice(0, match.index!);
+    const previous = /(?:^|[ \t])(\S+)[ \t]*$/.exec(before)?.[1] ?? "";
+    if (REPO_OVERRIDE_CARRIERS.has(previous)) return true;
+    // Another assignment in front of it: `FOO=1 GIT_DIR=/x git push` still
+    // sets GIT_DIR for the command.
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(previous)) return true;
+    // At the head of a command: the assignment is the command's own prefix.
+    const trimmed = before.replace(/[ \t]+$/, "");
+    if (trimmed === "" || /[;&|({]$/.test(trimmed)) return true;
+  }
+  return false;
+}
 
 /**
  * Every push in the command, each with the cwd it would run in. A command can
@@ -733,7 +889,7 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // An expansion names a repository this walk cannot resolve either.
     // A quoted span is a word, not syntax: `echo "GIT_DIR=/x"` sets nothing,
     // so only the code outside quotes can name a repository.
-    const override = REPO_OVERRIDE.test(unquoted.slice(0, pushStart));
+    const override = hasRepoOverride(unquoted.slice(0, pushStart));
     const expanded = rawC !== undefined && /[$`]/.test(rawC);
     // No `-C` at all leaves the walk intact; a `-C` that resolved relative to the
     // directory the push runs in inherits that directory's confidence; an absolute
@@ -813,7 +969,97 @@ function expandHome(value: string): string {
   return home ? home + value.slice(1) : value;
 }
 
+/** The text inside a double-quoted span. Bash removes a backslash before
+ * `$`, a backtick, `"`, `\` and a newline; every other backslash stays, so
+ * `cd "dir\\name"` names `dir\name` — one backslash, not two. */
+function decodeDoubleQuoted(span: string): string {
+  return span
+    .slice(1, -1)
+    .replace(/\\(.)/g, (match, ch: string) =>
+      // A backtick is 96; it is spelled as a code so the source carries no
+      // literal backtick.
+      ch === "$" || ch === '"' || ch === "\\" || ch === "\n" || ch.charCodeAt(0) === 96
+        ? ch
+        : match,
+    );
+}
+
+/**
+ * The word bash builds from a command word, and whether it can be read at
+ * all. Quoted spans are literal and are concatenated with the bare text
+ * around them, so `c"d"` is the word `cd`. An ANSI-C span (`$'…'`) carries
+ * escapes this decoder does not read, so a word that contains one is
+ * reported as unreadable and the caller declines.
+ */
+function decodeShellWord(word: string): { value: string; readable: boolean } {
+  let value = "";
+  let i = 0;
+  while (i < word.length) {
+    const ch = word[i]!;
+    if (ch === "\\") {
+      // A backslash escapes the next character, so `\cd` builds `cd`.
+      value += word[i + 1] ?? "";
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && (word[i + 1] === "'" || word[i + 1] === '"')) {
+      const quote = word[i + 1]!;
+      const end = word.indexOf(quote, i + 2);
+      if (end === -1) return { value, readable: false };
+      const body = word.slice(i + 2, end);
+      if (body.includes("\\")) return { value, readable: false };
+      value += body;
+      i = end + 1;
+      continue;
+    }
+    if (ch === "'") {
+      const end = word.indexOf("'", i + 1);
+      if (end === -1) return { value, readable: false };
+      value += word.slice(i + 1, end);
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      const end = word.indexOf('"', i + 1);
+      if (end === -1) return { value, readable: false };
+      value += decodeDoubleQuoted(word.slice(i, end + 1));
+      i = end + 1;
+      continue;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { value, readable: true };
+}
+
+/** A list whose command the shell fixes: `true` and `:` succeed, `false`
+ * fails. Anything else is unknown — the guard must not guess it. */
+const FIXED_STATUS =
+  /^(\S+)(?:[ \t]*(?:[0-9]*(?:&>>?|<<?-?|>>?)|>&|<&)[ \t]*[^\s;|]+)*[ \t]*$/;
+
+function fixedStatus(list: string): boolean | undefined {
+  const text = stripComment(list).trim();
+  const match = FIXED_STATUS.exec(text);
+  if (!match) return undefined;
+  const word = decodeShellWord(match[1] ?? "").value;
+  if (word === "true" || word === ":") return true;
+  if (word === "false") return false;
+  return undefined;
+}
+
+/** The list without its trailing comment. A `#` starts a comment only at the
+ * head of a word, so `false#x` is the word `false#x` and not a comment. */
+function stripComment(list: string): string {
+  const at = /(?:^|[ \t;&|(){}])#/.exec(list);
+  return at ? list.slice(0, at.index) : list;
+}
+
 function unquote(value: string): string {
+  // Inside double quotes bash removes a backslash before `$`, a backtick,
+  // `"`, `\` and a newline, so a quoted path is not the text as written.
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return decodeDoubleQuoted(value);
+  }
   return value.replace(/^['"]|['"]$/g, "");
 }
 

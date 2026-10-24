@@ -118,6 +118,28 @@ const CASES: Case[] = [
     cmd: "cd {ROOT}/missing && cd {ROOT}/b && git push",
     why: "a cd that a cd that may fail gates",
   },
+  {
+    cmd: "cd -P {ROOT}/work/link/../other; git push",
+    why: "a physical cd through a symlink",
+  },
+  {
+    cmd: "source {ROOT}/script.sh; git push",
+    why: "a sourced script that moves the shell",
+  },
+  {
+    cmd: ". {ROOT}/script.sh; git push",
+    why: "the dot source builtin that moves the shell",
+  },
+  { cmd: "echo GIT_DIR=/tmp; git push", why: "an override as an argument" },
+  { cmd: "false && git push", why: "a push behind a failing gate" },
+  { cmd: "git 2>/dev/null push", why: "a redirection after the command name" },
+  { cmd: "git > /dev/null push", why: "a redirection before the push word" },
+  { cmd: 'cd "dir\\\\name"; git push', why: "a double-quoted backslash" },
+  { cmd: "$'cd' {ROOT}/b; git push", why: "a cd in an ANSI-C span" },
+  { cmd: 'c"d" {ROOT}/b; git push', why: "a cd built from two pieces" },
+  { cmd: '""cd {ROOT}/b; git push', why: "a cd behind an empty span" },
+  { cmd: "cat <<EOF\ngit push\nEOF", why: "a push inside a heredoc body" },
+  { cmd: "cat <<EOF\nhello\nEOF\ngit push", why: "a push after a heredoc body" },
 ];
 
 const bash = Bun.which("bash");
@@ -206,6 +228,7 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         "work/~/x",
         "work/*/repo",
         "work/foo*",
+        "work/dir\\name",
         "a",
         "b",
         "cdpath/rel",
@@ -219,6 +242,10 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
       // A symlink, so a path that spells `..` after it is resolved by the
       // filesystem rather than by a lexical fold.
       symlinkSync(join(root, "x"), join(work, "link"));
+      // A script that moves the shell, for the `source` shapes: a sourced
+      // file runs in the current shell, so the push that follows it runs
+      // where the script left the shell.
+      writeFileSync(join(root, "script.sh"), `cd ${join(root, "other")}\n`);
       writeShim(bin, log);
       process.env.HOME = join(root, "home");
       process.env.USERPROFILE = join(root, "home");
