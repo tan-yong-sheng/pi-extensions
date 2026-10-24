@@ -266,11 +266,125 @@ describe("review findings on the composed frame", () => {
 		const out = inspector.render(120).join("\n");
 		const pager = out.split("\n").find((line: string) => line.includes("of") && line.includes("↕"));
 
-		if (pager) {
-			const end = Number(/-(\d+) of/.exec(pager)![1]);
-			const total = Number(/of (\d+)/.exec(pager)![1]);
-			expect(end).toBe(total);
+		// The pager has to be there: a missing one used to pass this test
+		// vacuously, so a regression that dropped it went unnoticed.
+		expect(pager).toBeDefined();
+		const end = Number(/-(\d+) of/.exec(pager!)![1]);
+		const total = Number(/of (\d+)/.exec(pager!)![1]);
+		expect(end).toBe(total);
+	});
+
+	test("every tail state stays inside the budget", async () => {
+		// The confirmation, the busy line and the error banner are rows the
+		// frame emits on top of its own. They used to be budgeted against the
+		// frame alone, so a pending confirmation on a short terminal pushed
+		// the composed frame past the compositor's limit and pi-tui cut the
+		// bottom border off.
+		const tails: Array<(inspector: any) => void> = [
+			(inspector) => { inspector.confirmClear = "all"; },
+			(inspector) => { inspector.confirmStopId = 800; },
+			(inspector) => { inspector.confirmRestartId = 800; },
+			(inspector) => { inspector.busy = true; inspector.busyOp = "stop"; },
+		];
+		for (const arm of tails) {
+			for (let termRows = 3; termRows <= 40; termRows++) {
+				const inspector = await inspectorWith(sixteenRunning(), () => termRows);
+				arm(inspector);
+				const rows = inspector.render(120);
+
+				expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+			}
 		}
+	});
+
+	test("a long error with a pending confirmation stays inside the budget", async () => {
+		// The error banner may spend a third of the free rows. The free rows
+		// have to be what is left AFTER the tail, or the banner and the
+		// confirmation together overrun the budget.
+		for (let termRows = 3; termRows <= 40; termRows++) {
+			const inspector = await inspectorWith(sixteenRunning(), () => termRows);
+			inspector.confirmClear = "all";
+			inspector.error = Array.from({ length: 40 }, (_, i) => `error line ${i}`).join("\n");
+			const rows = inspector.render(120);
+
+			expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+		}
+	});
+
+	test("a one-row Details pane shows the task state, not a bare label", async () => {
+		// The pane's pinned header is the first thing to go: a lone title
+		// tells the user nothing, while the Status row says what the task is
+		// doing.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 6);
+		inspector.expanded = true;
+		inspector.output = "log";
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("Status");
+		expect(out).not.toContain("Details · #1");
+	});
+
+	test("a two-row Details pane shows a body row, not a bare pager", async () => {
+		// Two rows cannot hold the header, a body row and a pager. The body
+		// row is what the user needs; the pager says the rest is below.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 7);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("Status");
+		expect(out).not.toMatch(/1-0 of/);
+	});
+
+	test("the rows a group was funded for show the live tasks", async () => {
+		// The allocator funds a group for its live and failed tasks. The
+		// window used to slice the group's order anchored to the selection,
+		// so the reserved rows showed finished history while the running
+		// tasks stayed hidden below them.
+		const tasks = [mkTask(10, false), mkTask(11, false), mkTask(12, false, { running: true }), mkTask(13, false, { running: true })];
+		const inspector = await inspectorWith(tasks, () => 14);
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("#12");
+		expect(out).toContain("❯ #10");
+		expect(out).toMatch(/\d+ of 4 shown/);
+	});
+
+	test("the summary fence only shows when a task can still follow it", async () => {
+		// Two rows of "Background / blank" carry no task at all, and the
+		// allocator releases a group it cannot give a task row to — leaving
+		// the overlay with neither the fence nor a task.
+		const tasks = [mkTask(10, false), mkTask(11, false), mkTask(12, false, { running: true }), mkTask(13, false, { running: true })];
+		const tight = await inspectorWith(tasks, () => 14);
+		const tightOut = tight.render(120).join("\n");
+
+		expect(tightOut).not.toContain("Background 2 active");
+		expect(tightOut).toContain("#12");
+
+		const roomy = await inspectorWith(tasks, () => 20);
+		expect(roomy.render(120).join("\n")).toContain("Background 2 active");
+	});
+
+	test("a frame-sized budget does not add a placeholder row", async () => {
+		// At a three-row budget the content is zero rows. The empty state
+		// used to add a fourth row, and pi-tui cut the bottom border off.
+		const inspector = await inspectorWith([], () => 5);
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBe(3);
+		expect(rows.join("\n")).not.toContain("No tasks");
+	});
+
+	test("the two-pane header tells the truth about Esc", async () => {
+		// Esc collapses Details in the two-pane layout; the header used to
+		// say it closes the overlay, so users dismissed it by accident.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		inspector.output = "line";
+		const out = inspector.render(140).join("\n");
+
+		expect(out).toContain("Esc collapse");
+		expect(out).not.toContain("Esc close");
 	});
 });
 

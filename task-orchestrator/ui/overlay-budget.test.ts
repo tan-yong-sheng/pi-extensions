@@ -9,6 +9,7 @@ import {
 	MIN_LIST_ROWS,
 	OVERLAY_HEIGHT_FRACTION,
 	overlayRowBudget,
+	priorityRows,
 	splitRows,
 	splitRowsPrioritized,
 	TWO_PANE_MIN_INNER_WIDTH,
@@ -210,6 +211,40 @@ describe("prioritized split (live work before history)", () => {
 		// Round-robin funds the small group in full before the big one keeps
 		// taking rows.
 		expect(shares[1]).toBe(4);
+	});
+});
+
+describe("the rows a group may draw", () => {
+	test("the live and failed tasks are drawn even when the history sits above them", () => {
+		// The window used to be a contiguous slice anchored to the cursor, so
+		// a group's funded rows could show finished history while its
+		// running tasks stayed hidden below the slice.
+		const rows = priorityRows(40, 4, 0, [30, 31]);
+
+		expect(rows.indexes).toContain(30);
+		expect(rows.indexes).toContain(31);
+		expect(rows.indexes.length).toBe(4);
+		expect(rows.hidden).toBe(36);
+	});
+
+	test("the selected task is never dropped for a live task", () => {
+		// A list that hides the selected row is worse than one that shows a
+		// stale task, so the cursor takes the last slot.
+		const rows = priorityRows(40, 2, 5, [30, 31]);
+
+		expect(rows.indexes).toContain(5);
+		expect(rows.indexes.length).toBe(2);
+	});
+
+	test("a group the cursor is not in still shows its history", () => {
+		const rows = priorityRows(40, 3, -1, []);
+
+		expect(rows.indexes).toEqual([0, 1, 2]);
+		expect(rows.hidden).toBe(37);
+	});
+
+	test("no budget draws nothing", () => {
+		expect(priorityRows(40, 0, 3, [30])).toEqual({ indexes: [], hidden: 40 });
 	});
 });
 

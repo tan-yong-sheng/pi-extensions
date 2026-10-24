@@ -87,6 +87,56 @@ export function listWindow(total: number, budget: number, selectedIndex: number)
 	return windowAt(total, budget, selectedIndex - Math.min(budget, total) + 1);
 }
 
+export type PriorityRows = {
+	/** Indexes of the tasks to draw, in the group's own order. */
+	indexes: number[];
+	/** How many of the group's tasks are not drawn. */
+	hidden: number;
+};
+
+/** The rows of a group the list may draw.
+ *
+ * A group is funded for its live and failed tasks, so those are drawn first:
+ * the rows the allocator reserved have to show the work they were reserved
+ * for. The selected task always gets a row — a list that hides the selected
+ * row is worse than one that shows a stale task — so it takes the last slot
+ * when the live tasks filled the budget. Whatever is left goes to the tasks
+ * around the cursor, in the order the list reads.
+ *
+ * The result is a set of indexes rather than a contiguous slice, because live
+ * tasks are scattered through a group and a window can only show one of them.
+ * The caller reports the hidden count: a silent omission is the failure this
+ * exists to prevent. */
+export function priorityRows(
+	total: number,
+	budget: number,
+	selectedIndex: number,
+	priorityIndexes: readonly number[],
+): PriorityRows {
+	if (total <= 0 || budget <= 0) return { indexes: [], hidden: Math.max(0, total) };
+	const chosen = new Set<number>();
+	for (const i of priorityIndexes) {
+		if (chosen.size >= budget) break;
+		if (i >= 0 && i < total) chosen.add(i);
+	}
+	if (selectedIndex >= 0 && selectedIndex < total && !chosen.has(selectedIndex)) {
+		if (chosen.size >= budget) {
+			// The cursor displaces the last live task rather than going
+			// missing: the user has to see where they are.
+			const last = [...chosen].pop();
+			if (last !== undefined) chosen.delete(last);
+		}
+		chosen.add(selectedIndex);
+	}
+	// Whatever is left goes to the tasks around the cursor — or to the top of
+	// the group when the cursor is in another one, so a group the cursor is
+	// not in still shows its history instead of nothing.
+	const near = listWindow(total, budget - chosen.size + 1, selectedIndex);
+	for (let i = near.start; i < near.start + near.count && chosen.size < budget; i++) chosen.add(i);
+	const indexes = [...chosen].sort((a, b) => a - b);
+	return { indexes, hidden: total - indexes.length };
+}
+
 /** Slice of the Details block (fields + log body) to draw, with the
  * scroll position clamped to the last page so `End` cannot render an
  * empty window. */
