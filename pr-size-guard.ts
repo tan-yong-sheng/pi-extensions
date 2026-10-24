@@ -23,7 +23,7 @@
  *     `lib/` helper is deliberately left out of this change.
  */
 import { statSync, writeSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
@@ -88,10 +88,22 @@ const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]
 const CDPATH_ASSIGNED = /\bCDPATH\s*=/;
 const WRAPPER = String.raw`(?:(?:${ASSIGNMENT})|(?:command|sudo|env))[ \t]+`;
 
+/**
+ * A redirection that stands between a command position and the command word.
+ * Bash runs the command after its redirections, so `>/dev/null git push` and
+ * `2>&1 git push` really push — a matcher that only accepts the command word
+ * right after the separator never sees them, and the push is never measured.
+ * The target of the redirection is a word, so it is read the way bash reads
+ * one: quoted, or unquoted up to the next separator.
+ */
+const REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|>\|)[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|])+[ \t]*)+`;
+
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
- * `-` in `git push-pr-review`, a different (alias) command, not a push. */
+ * `-` in `git push-pr-review`, a different (alias) command, not a push. The
+ * command word is captured so the caller can find it even when a
+ * redirection's target spells it out too (`>git git push`). */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:${WRAPPER})*git[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?push(?![\\w-])`,
+  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(git)[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?push(?![\\w-])`,
   "m",
 );
 
@@ -161,6 +173,23 @@ const CD_AT_LIST_START = new RegExp(
  */
 const CD_TRAILER_ONLY_REDIRECTIONS =
   /^(?:[ \t]*(?:[0-9]*(?:&>>?|<<?-?|>>?)|>&|<&)[ \t]*[^\s;|]+)*[ \t]*$/;
+
+/**
+ * Join two path pieces WITHOUT normalizing them.
+ *
+ * The filesystem resolves `..` and symlinks the way the shell and git do, and
+ * a lexical normalization names a different directory: with `link` a symlink
+ * to `/x`, `link/../other` is `/other`, not `<base>/other`. `node:path`'s
+ * `resolve` folds the `..` away before the filesystem ever sees it, so the
+ * guard would measure a repository the push never touches. Keeping the text
+ * as written lets the one authority that resolves paths — the filesystem —
+ * do it, and the guard's own directory check and its own `git` call then
+ * agree with the push.
+ */
+function joinPath(base: string, rest: string): string {
+  if (rest === "") return base;
+  return base.endsWith("/") ? `${base}${rest}` : `${base}/${rest}`;
+}
 
 /**
  * The directory a push runs in, by replaying the shell's cwd rules.
@@ -346,7 +375,7 @@ function cwdAt(
             // directory the relative chain is built on. A later one is a
             // prefix of the final path, which the guard checks anyway, and
             // resolving every one of them would make a deep chain quadratic.
-            if (relative === "") dependsOn.push(resolve(base, segment));
+            if (relative === "") dependsOn.push(joinPath(base, segment));
             relative = relative ? `${relative}/${segment}` : segment;
           }
           // A logical `cd` puts the shell back on a path the text spells out;
@@ -451,7 +480,7 @@ function cwdAt(
   }
   if (uncertainChains.size > 0) confident = false;
 
-  return { cwd: resolve(base, relative), confident, physical, dependsOn };
+  return { cwd: joinPath(base, relative), confident, physical, dependsOn };
 }
 
 /**
@@ -590,11 +619,16 @@ function maskQuotedOperators(command: string): {
 }
 
 /** The words that can precede `eval` and still run the shell's builtin in the
- * current shell: `command`, `time`, an assignment, and `!`. `env` and `sudo`
- * run a program rather than the builtin — `env eval` fails outright, because
- * `eval` is not a program — and `builtin eval` fails for the same reason, so
- * only the words that reach the builtin are listed. */
-const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:command|time))[ \t]+`;
+ * current shell: `command`, `time`, `builtin`, an assignment, and `!`. The
+ * first three take options, and an option form still reaches the builtin:
+ * `command -p eval`, `command -- eval` and `time -p eval` run it. `builtin`
+ * runs a builtin, and `eval` is one, so `builtin eval` runs it too — the
+ * earlier claim that it failed was wrong. `env` and `sudo` run a program
+ * rather than the builtin — `env eval` fails outright, because `eval` is not a
+ * program — so only the words that reach the builtin are listed. `time` is the
+ * one whose option takes an argument (`time -o file eval`), so its options may
+ * be followed by a word; the word may not be the `eval` itself. */
+const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[ \t]+(?:--|-[a-zA-Z-]+))*|(?:time)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]+(?!eval\b)[^\s;&|]+)?))[ \t]+`;
 
 /**
  * Syntax whose `cd` placement this walker cannot replay: subshells and
@@ -631,15 +665,15 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
   // the RAW command at the same offsets, because the mask blanks characters
   // that are text inside quotes and the path the shell builds is the raw text.
   for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
-    const pushStart = push.index! + push[0].indexOf("git");
+    const pushStart = push.index! + (push.indices?.[1]?.[0] ?? push[0].indexOf("git"));
     const inList = cwdAt(command, masked, located, pushStart, cwd);
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
     // relative path is relative to the directory the push runs in, not to the
     // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
     // Quoting suppresses the shell's tilde expansion here exactly as it does
     // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
-    const rawC = push.indices?.[1]
-      ? command.slice(push.indices[1][0], push.indices[1][1])
+    const rawC = push.indices?.[2]
+      ? command.slice(push.indices[2][0], push.indices[2][1])
       : undefined;
     const bare = rawC === undefined ? undefined : unquote(rawC);
     // A quote surviving `unquote` means the argument mixed quoting with bare
@@ -665,20 +699,22 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // directory the push runs in inherits that directory's confidence; an absolute
     // one is confident by itself; one that produced no path at all (mixed quoting)
     // is unknowable and must not ride on the walk's confidence.
-    const resolved: PushTarget =
-      rawC === undefined
-        ? inList
-        : cPath === undefined
-          ? { cwd: inList.cwd, confident: false, dependsOn: inList.dependsOn }
-          : isAbsolute(cPath)
-            ? { cwd: resolve(cwd, cPath), confident: true, dependsOn: [] }
-            : {
-                cwd: resolve(inList.cwd, cPath),
-                // A relative `-C` is resolved against the directory the push
-                // runs in, which `cd -P` made physical.
-                confident: inList.confident && !inList.physical,
-                dependsOn: inList.dependsOn,
-              };
+    let resolved: PushTarget;
+    if (rawC === undefined) {
+      resolved = inList;
+    } else if (cPath === undefined) {
+      resolved = { cwd: inList.cwd, confident: false, dependsOn: inList.dependsOn };
+    } else if (isAbsolute(cPath)) {
+      resolved = { cwd: cPath, confident: true, dependsOn: [] };
+    } else {
+      resolved = {
+        cwd: joinPath(inList.cwd, cPath),
+        // A relative `-C` is resolved against the directory the push
+        // runs in, which `cd -P` made physical.
+        confident: inList.confident && !inList.physical,
+        dependsOn: inList.dependsOn,
+      };
+    }
     // A glob in the path is expanded by the shell, so the directory the push
     // names is whichever entry matched — not the text the guard can see.
     const globbed = rawC !== undefined && hasUnquotedGlob(rawC);

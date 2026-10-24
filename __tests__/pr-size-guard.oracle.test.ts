@@ -19,7 +19,7 @@
  */
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -102,12 +102,22 @@ const CASES: Case[] = [
   },
   { cmd: "command eval 'cd {ROOT}/b'; git push", why: "eval behind a command prefix" },
   { cmd: "cd {ROOT}/missing; cd ..; git push", why: "a failed cd the answer depends on" },
+  { cmd: ">/dev/null git push", why: "a push behind a redirection" },
+  { cmd: "2>&1 git push", why: "a push behind a file-descriptor duplication" },
+  { cmd: "builtin eval 'cd {ROOT}/b'; git push", why: "eval behind the builtin prefix" },
+  { cmd: "command -p eval 'cd {ROOT}/b'; git push", why: "eval behind a command option" },
+  { cmd: "time -p eval 'cd {ROOT}/b'; git push", why: "eval behind a time option" },
+  { cmd: "git -C link/../other push", why: "a -C path through a symlink" },
+  { cmd: "cd link/../other; git push", why: "a cd through a symlink" },
 ];
 
 const bash = Bun.which("bash");
 
 /** The shim records where `git` ran; `git -C dir` does not move the shell, so
- * the shim resolves `-C` the way git does. */
+ * the shim resolves `-C` the way git does — a chdir, which the kernel
+ * resolves component by component, symlinks and `..` included. The physical
+ * path is what is recorded: `pwd -P` is the directory git enters, not the
+ * logical one bash would keep. */
 function writeShim(bin: string, log: string): void {
   writeFileSync(
     join(bin, "git"),
@@ -122,11 +132,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$seen" = 1 ] || exit 0
-case "$dir" in
-  /*) ;;
-  *) dir="$PWD/$dir" ;;
-esac
-echo "PUSH cwd=$dir" >> ${log}
+cd "$dir" 2>/dev/null || exit 0
+echo "PUSH cwd=$(pwd -P)" >> ${log}
 exit 0
 `,
   );
@@ -138,6 +145,18 @@ function isDirectory(path: string): boolean {
     return statSync(path).isDirectory();
   } catch {
     return false;
+  }
+}
+
+/** The directory a path names, with `..` and symlinks resolved. Two paths
+ * that name the same directory are the same answer, however they are
+ * spelled: the guard leaves the path as the command wrote it, because the
+ * filesystem — not a lexical fold — decides what `..` and a symlink mean. */
+function physical(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
   }
 }
 
@@ -173,9 +192,13 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         "glob/x/repo",
         "tmp",
         "other",
+        "x",
       ]) {
         mkdirSync(join(root, dir), { recursive: true });
       }
+      // A symlink, so a path that spells `..` after it is resolved by the
+      // filesystem rather than by a lexical fold.
+      symlinkSync(join(root, "x"), join(work, "link"));
       writeShim(bin, log);
       process.env.HOME = join(root, "home");
       process.env.USERPROFILE = join(root, "home");
@@ -228,10 +251,14 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         if (pushed && targets.length === 0) {
           counts.miss++;
           failures.push(`${raw.why}: the guard found no push, but bash ran one in ${bashCwd}`);
-        } else if (pushed && measured.some((t) => t.cwd !== bashCwd)) {
+        } else if (
+          pushed &&
+          bashCwd !== undefined &&
+          measured.some((t) => physical(t.cwd) !== physical(bashCwd))
+        ) {
           counts.wrong++;
           failures.push(
-            `${raw.why}: the guard would measure ${measured.map((t) => t.cwd).join(", ")}, bash pushed in ${bashCwd}`,
+            `${raw.why}: the guard would measure ${measured.map((t) => physical(t.cwd)).join(", ")}, bash pushed in ${bashCwd}`,
           );
         } else if (pushed && measured.length === 0) {
           // The push ran and the guard did not contradict it. When the guard
@@ -241,7 +268,7 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         } else if (!pushed && measured.length > 0) {
           counts.false++;
           failures.push(
-            `${raw.why}: the guard would measure ${measured.map((t) => t.cwd).join(", ")}, but bash ran no push`,
+            `${raw.why}: the guard would measure ${measured.map((t) => physical(t.cwd)).join(", ")}, but bash ran no push`,
           );
         } else {
           counts.ok++;
@@ -251,6 +278,14 @@ describe.skipIf(!bash)("the guard names the directory bash would use", () => {
         `oracle: ok=${counts.ok} MISS=${counts.miss} WRONG=${counts.wrong} FALSE=${counts.false} of ${CASES.length} shapes`,
       );
       expect(failures).toEqual([]);
+      // A guard that declines every shape would pass the comparison above —
+      // a decline is allowed — so the misses are bounded too. Without this
+      // the oracle would prove nothing about a build that answers "I do not
+      // know" to everything.
+      expect(counts.wrong).toBe(0);
+      expect(counts.false).toBe(0);
+      expect(counts.ok).toBeGreaterThanOrEqual(45);
+      expect(counts.miss).toBeLessThanOrEqual(25);
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;

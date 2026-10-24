@@ -248,8 +248,12 @@ describe("commandWorkingDirectory", () => {
   // function only knew a bare `git -C`, so `sudo git -C ../other push` was
   // checked in the session cwd.
   it("follows the wrappers the detector accepts", () => {
-    expect(commandWorkingDirectory("sudo git -C ../other push", "/sess")).toBe("/other");
-    expect(commandWorkingDirectory("command git -C ../o push", "/sess")).toBe("/o");
+    // The path is left as the command wrote it: the filesystem resolves `..`
+    // (and any symlink in the path) the way the push's own `git` does, and a
+    // lexical fold names a different directory whenever a symlink is in the
+    // path. `git -C ../other` from /sess enters /other either way.
+    expect(commandWorkingDirectory("sudo git -C ../other push", "/sess")).toBe("/sess/../other");
+    expect(commandWorkingDirectory("command git -C ../o push", "/sess")).toBe("/sess/../o");
   });
 
   // An assignment word's value may be quoted and contain spaces. The wrapper
@@ -1169,7 +1173,9 @@ describe("wiring", () => {
         ctx,
       );
       expect(calls.length).toBeGreaterThan(0);
-      expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/other"]));
+      // The path is the one the command wrote; the filesystem resolves it to
+      // the repository the push enters, exactly as the push's own `git` does.
+      expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/repo/../other"]));
     } finally {
       restore();
     }
@@ -1496,8 +1502,39 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("command eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
     expect(pushTargets("time eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
     expect(pushTargets("FOO=1 eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    // `builtin` runs a builtin, and `eval` is one, so `builtin eval` runs it
+    // too — the earlier claim that it failed was wrong.
+    expect(pushTargets("builtin eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("builtin command eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    // An option form still reaches the builtin.
+    expect(pushTargets("command -p eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("command -- eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("time -p eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(false);
     // `env` runs a program, and `eval` is not one.
     expect(pushTargets("env eval 'cd /a'; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("finds a push that a redirection stands in front of", () => {
+    // Bash runs the command after its redirections, so these really push.
+    // A matcher that only accepts the command word right after the
+    // separator never sees them, and the push is never measured.
+    expect(looksLikeGitPush(">/dev/null git push")).toBe(true);
+    expect(pushTargets(">/dev/null git push", "/sess")[0]?.cwd).toBe("/sess");
+    expect(looksLikeGitPush("2>&1 git push")).toBe(true);
+    expect(looksLikeGitPush("< /dev/null git push")).toBe(true);
+    // The redirection's target is a word, not the command: `> git push`
+    // redirects to a file called `git` and runs `push`.
+    expect(looksLikeGitPush("> git push")).toBe(false);
+  });
+
+  it("leaves the path as the command wrote it, for the filesystem to resolve", () => {
+    // A lexical fold names a different directory whenever a symlink is in
+    // the path: with `link` a symlink to /x, `link/../other` is /other, not
+    // <base>/other. Only the filesystem can say which, so the guard does not
+    // fold the path itself — its own directory check and its own `git` call
+    // then resolve it the way the push's `git` does.
+    expect(pushTargets("git -C link/../other push", "/sess")[0]?.cwd).toBe("/sess/link/../other");
+    expect(pushTargets("cd link/../other; git push", "/sess")[0]?.cwd).toBe("/sess/link/../other");
   });
 
   it("declines a relative name after a physical cd", () => {
@@ -1506,6 +1543,9 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("cd -P /a; cd b; git push", "/sess")[0]?.confident).toBe(false);
     // An absolute name is the same directory either way.
     expect(pushTargets("cd -P /a; git push", "/sess")[0]?.confident).toBe(true);
+    // A relative `git -C` is a relative name too: it is resolved against the
+    // directory the push runs in, which `cd -P` made physical.
+    expect(pushTargets("cd -P /a; git -C b push", "/sess")[0]?.confident).toBe(false);
   });
 
   it("names the directories the answer was derived from", () => {
