@@ -271,7 +271,7 @@ denied by the protected-path guard. The three files above are enough — an
 isolated dir holding only them runs a journey.
 
 The credential the model needs travels in the copied `models.json`; no
-`auth.json` is copied, and nothing outside the isolated dir is touched.
+`auth.json` is needed, and nothing outside the isolated dir is touched.
 
 Four fixtures are needed, because the journeys cover four
 different starting states:
