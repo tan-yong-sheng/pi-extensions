@@ -22,7 +22,7 @@
  *     This mirrors `secret-guard/src/core/notify.ts`; promoting the two into one
  *     `lib/` helper is deliberately left out of this change.
  */
-import { writeSync } from "node:fs";
+import { statSync, writeSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
@@ -63,22 +63,35 @@ export interface DiffSize {
  * separator, so a `\s*` that also eats newlines makes every line start rescan
  * the rest of a blank-line run — quadratic on a heredoc-sized command (measured
  * 50k blank lines: 1.7s detection, 6.6s resolution).
- */
-/**
- * A command position: start of the command, a list separator, a group opener,
- * or a reserved word that is followed by a command. `then git push`,
+ *
+ * A command position is the start of the command, a list separator, a group
+ * opener, or a reserved word that is followed by a command: `then git push`,
  * `do git push`, `(git push)` and `{ git push; }` all really run a push, and a
  * grammar that only accepts `;`/`&`/`|`/newline misses them silently — the
  * worst outcome for a guard, because the operator gets no notice at all.
  */
-const SEGMENT = String.raw`(?:^|[;&|(\{\n]|\b(?:then|do|else|elif|while|until)\b)[ \t]*`;
+const LIST_START = String.raw`(?:^|[;&|(\{\n])[ \t]*`;
+/**
+ * The shell keywords that can also open a command (`then`, `do`, …) are list
+ * starters themselves, so they are anchored the same way: a keyword that is
+ * merely a WORD — `echo done; git push` — is text, not syntax, and must not
+ * make the walker give up.
+ *
+ * `!` is a reserved word that negates the pipeline it starts, so `! git push`
+ * really runs a push; it belongs at the head of a list, not inside a word. */
+const SEGMENT = String.raw`${LIST_START}(?:(?:then|do|else|elif|while|until)\b[ \t]*)?(?:![ \t]+)*`;
 const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]+)`;
+
+/** A `CDPATH` the command itself sets. The shell resolves a relative `cd`
+ * through it, so a command that assigns one before the `cd` sends the shell
+ * somewhere this walk cannot see. */
+const CDPATH_ASSIGNED = /\bCDPATH\s*=/;
 const WRAPPER = String.raw`(?:(?:${ASSIGNMENT})|(?:command|sudo|env))[ \t]+`;
 
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:${WRAPPER})*git\\s+(?:-C[ \\t]+("[^"]+"|'[^']+'|\\S+)[ \\t]+)?push(?![\\w-])`,
+  `${SEGMENT}(?:${WRAPPER})*git\\s+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?push(?![\\w-])`,
   "m",
 );
 
@@ -89,7 +102,12 @@ export function looksLikeGitPush(command: string): boolean {
   // known miss: the guard stays out of the way rather than parsing a shell it
   // cannot see. `__tests__/pr-size-guard.test.ts` lists them, so adding one is
   // a visible decision instead of silent drift.
-  return GIT_PUSH.test(command);
+  //
+  // The match runs against the mask, not the raw text: a quoted `;`, `(` or `{`
+  // is TEXT, and reading it as a separator made `echo "; git push"` look like
+  // a push that never happens.
+  const { masked } = maskQuotedOperators(command);
+  return GIT_PUSH.test(masked);
 }
 
 export type PushTarget = {
@@ -116,7 +134,7 @@ export type PushTarget = {
  */
 const CD_AT_LIST_START = new RegExp(
   String.raw`^[ \t]*((?:(?:${ASSIGNMENT}|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)` +
-    String.raw`cd(?![A-Za-z0-9_.-])(?:[ \t]+("[^"]+"|'[^']+'|[^\s;&|<>]+))?`,
+    String.raw`cd(?![A-Za-z0-9_.-])(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
 );
 
 /**
@@ -206,12 +224,23 @@ function cwdAt(
         // reliably a `cd` the shell runs, so decline rather than trust the
         // match. Only the words before the argument are checked: a quoted
         // argument is a real argument either way.
-        const words = cd[0].length - (cd[2]?.length ?? 0);
+        const operand = cd[3];
+        const words = cd[0].length - (operand?.length ?? 0);
         for (let k = cd.index; k < cd.index + words; k++) {
           if (!locatedAt[listStart + k]) confident = false;
         }
-        const quoted = cd[2] !== undefined && /^["']/.test(cd[2]);
-        const arg = cd[2] === undefined ? "~" : unquote(cd[2]);
+        const quoted = operand !== undefined && /^["']/.test(operand);
+        // Bash expands a leading `~` only when it is neither quoted nor
+        // escaped: `cd ~` goes home, `cd '~'` and `cd \~` name a literal `~`
+        // directory. A bare `cd` goes home too.
+        const expandsTilde =
+          operand === undefined || (!quoted && tildeExpands(operand));
+        const arg =
+          operand === undefined
+            ? "~"
+            : quoted
+              ? unquote(operand)
+              : unescapeWord(operand);
         // `!` inverts the status, so `! cd /a && cd /b` never runs the second
         // `cd` while `! cd /a || cd /b` does.
         const negated = ((cd[1] ?? "").match(/(?:^|[ \t])!/g) ?? []).length % 2 === 1;
@@ -228,7 +257,7 @@ function cwdAt(
         } else if (
           // A quoted argument followed directly by a word character is one
           // word to bash: `cd "/b"2>&1` is `cd /b2`, which fails.
-          (/^["']/.test(cd[2] ?? "") && /^[A-Za-z0-9_.-]/.test(list.slice(cd[0].length))) ||
+          (/^["']/.test(operand ?? "") && /^[A-Za-z0-9_.-]/.test(list.slice(cd[0].length))) ||
           !CD_TRAILER_ONLY_REDIRECTIONS.test(list.slice(cd[0].length))
         ) {
           // Extra words make bash's `cd` fail, leaving the cwd untouched.
@@ -246,11 +275,24 @@ function cwdAt(
         } else {
           // Quoting suppresses tilde expansion: `cd '~'` names a literal
           // `~` directory under the cwd, not $HOME.
-          const segment = quoted ? arg : expandHome(arg);
+          const segment = expandsTilde ? expandHome(arg) : arg;
           if (isAbsolute(segment)) {
             base = segment;
             relative = "";
           } else {
+            // A relative name is resolved through `CDPATH` when it is set and
+            // does not start with `./` or `../`, so the directory the shell
+            // moves to is not the one this walk would pick. A glob in the name
+            // is expanded by the shell too, and names whatever matched —
+            // neither is knowable from the text.
+            if (
+              (cdpathIsSet() || CDPATH_ASSIGNED.test(command.slice(0, listStart))) &&
+              !segment.startsWith("./") &&
+              !segment.startsWith("../")
+            ) {
+              confident = false;
+            }
+            if (hasUnquotedGlob(operand ?? "")) confident = false;
             relative = relative ? `${relative}/${segment}` : segment;
           }
           succeeded = !negated;
@@ -368,7 +410,10 @@ function isRedirectionAmp(command: string, i: number): boolean {
  */
 function maskQuotedOperators(command: string): { masked: string; located: boolean[] } {
   const blank = (ch: string): string =>
-    ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "\n" ? "_" : ch;
+    ch === ";" || ch === "&" || ch === "|" || ch === "<" ||
+    ch === ">" || ch === "\n" || ch === "(" || ch === "{" || ch === ")"
+      ? "_"
+      : ch;
   let out = "";
   const located: boolean[] = [];
   let quote: string | null = null;
@@ -436,12 +481,9 @@ function maskQuotedOperators(command: string): { masked: string; located: boolea
  * list (`{ …; }`, `if …; then`, `for …; do`). A bare `{` only counts as a group
  * when a separator precedes it, so `${VAR}` is not misread.
  */
-const UNTRACKABLE_CWD =
-  new RegExp(
-    "\\r|[()`]|(?:^|[\\s;&|])\\{|<<|\\b(?:" +
-      "if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|eval" +
-      ")\\b",
-  );
+const UNTRACKABLE_CWD = new RegExp(
+  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|eval)\b`,
+);
 
 /**
  * Any of these names the repository directly, and beats both the cwd and
@@ -461,7 +503,11 @@ const REPO_OVERRIDE =
 export function pushTargets(command: string, cwd: string): PushTarget[] {
   const targets: PushTarget[] = [];
   const { masked, located } = maskQuotedOperators(command);
-  for (const push of command.matchAll(new RegExp(GIT_PUSH.source, "gm"))) {
+  // The push is located in the MASK, so a quoted `;` or `(` cannot act as a
+  // separator; the `-C` path is then read from the RAW command at the same
+  // offsets, because the mask blanks characters that are text inside quotes
+  // and the path the shell builds is the raw text.
+  for (const push of masked.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
     const pushStart = push.index! + push[0].indexOf("git");
     const inList = cwdAt(command, masked, located, pushStart, cwd);
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
@@ -469,12 +515,20 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
     // Quoting suppresses the shell's tilde expansion here exactly as it does
     // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
-    const rawC = push[1];
+    const rawC = push.indices?.[1]
+      ? command.slice(push.indices[1][0], push.indices[1][1])
+      : undefined;
     const bare = rawC === undefined ? undefined : unquote(rawC);
     // A quote surviving `unquote` means the argument mixed quoting with bare
     // characters (`git -C /r/"a"2`); the word bash builds is not the text here.
     const cPath =
-      bare === undefined || /["']/.test(bare) ? undefined : /^["']/.test(rawC!) ? bare : expandHome(bare);
+      bare === undefined || /["']/.test(bare)
+        ? undefined
+        : /^["']/.test(rawC!)
+          ? bare
+          : tildeExpands(bare)
+            ? expandHome(unescapeWord(bare))
+            : unescapeWord(bare);
     // An expansion names a repository this walk cannot resolve either.
     const override = REPO_OVERRIDE.test(masked.slice(0, pushStart));
     const expanded = rawC !== undefined && /[$`]/.test(rawC);
@@ -490,7 +544,13 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
           : isAbsolute(cPath)
             ? { cwd: resolve(cwd, cPath), confident: true }
             : { cwd: resolve(inList.cwd, cPath), confident: inList.confident };
-    targets.push({ cwd: resolved.cwd, confident: resolved.confident && !override && !expanded });
+    // A glob in the path is expanded by the shell, so the directory the push
+    // names is whichever entry matched — not the text the guard can see.
+    const globbed = rawC !== undefined && hasUnquotedGlob(rawC);
+    targets.push({
+      cwd: resolved.cwd,
+      confident: resolved.confident && !override && !expanded && !globbed,
+    });
   }
   return targets;
 }
@@ -503,6 +563,37 @@ export function commandWorkingDirectory(command: string, cwd: string): string {
   return pushTargets(command, cwd)[0]?.cwd ?? cwd;
 }
 
+/** Whether a word's leading `~` is one the shell expands. Bash expands it
+ * only when the `~` is unquoted and unescaped, so `~/x` is $HOME/x while
+ * `\~/x` and `'~/x'` are literal names under the current directory. */
+function tildeExpands(value: string): boolean {
+  if (!value.startsWith("~")) return false;
+  let backslashes = 0;
+  while (value[backslashes] === "\\") backslashes++;
+  return backslashes % 2 === 0;
+}
+
+/** Whether the shell would expand a glob in this word. A `*`, `?` or `[`
+ * inside quotes or behind a backslash is a literal character, so only the
+ * characters bash would expand count. */
+function hasUnquotedGlob(value: string): boolean {
+  for (let i = 0; i < value.length; ) {
+    const ch = value[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const end = value.indexOf(ch, i + 1);
+      i = end === -1 ? value.length : end + 1;
+      continue;
+    }
+    if (ch === "*" || ch === "?" || ch === "[") return true;
+    i++;
+  }
+  return false;
+}
+
 /** `~/x` is a shell expansion that `pi.exec` never performs — it passes argv. */
 function expandHome(value: string): string {
   if (value !== "~" && !value.startsWith("~/")) return value;
@@ -512,6 +603,19 @@ function expandHome(value: string): string {
 
 function unquote(value: string): string {
   return value.replace(/^['"]|['"]$/g, "");
+}
+
+/** The shell removes a backslash before the character it escapes, so the word
+ * it builds from `foo\ bar` is `foo bar`. Inside quotes the backslash stays,
+ * which is why this is only used for an unquoted operand. */
+function unescapeWord(value: string): string {
+  return value.replace(/\\(.)/g, "$1");
+}
+
+/** Whether `CDPATH` can redirect a relative `cd` somewhere else. */
+function cdpathIsSet(): boolean {
+  const value = process.env.CDPATH;
+  return typeof value === "string" && value.length > 0;
 }
 
 export function gitRunner(run: CommandRunner, cwd: string, gitBin: string = "git"): GitRunner {
@@ -630,6 +734,9 @@ async function ghPrBase(
 export interface GuardDeps {
   resolveGh?: () => string | null;
   resolveGit?: () => string | null;
+  /** Whether a path is a directory. Injected so a test can drive the guard
+   * with paths that are not on this machine. */
+  isDirectory?: (path: string) => boolean;
   /** Where a headless warning goes. Injected so a test can observe it. */
   writeWarning?: (message: string) => void;
 }
@@ -657,6 +764,10 @@ export function stderrWarning(message: string): void {
   writeSync(2, `${message}\n`);
 }
 
+/** One message for a missing `git`, so the startup notice and the per-push
+ * notice state the same fact and the second is not repeated. */
+const GIT_MISSING_WARNING = `${PREFIX} \`git\` was not found, so the pull request size cannot be measured; push is allowed.`;
+
 export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   // Keyed by repo+HEAD+base: a push retried after an unrelated command must not
   // repeat the same warning. Scoped to this runtime, so a reload starts clean.
@@ -664,6 +775,15 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   const resolveGh = deps.resolveGh ?? (() => resolveExecutable({ envVar: "GH_BIN", names: "gh" }));
   const resolveGit = deps.resolveGit ?? (() => resolveExecutable({ envVar: "GIT_BIN", names: "git" }));
   const writeWarning = deps.writeWarning ?? stderrWarning;
+  const isDirectory =
+    deps.isDirectory ??
+    ((path: string) => {
+      try {
+        return statSync(path).isDirectory();
+      } catch {
+        return false;
+      }
+    });
   let ghBin: string | null | undefined;
   let gitBin: string | null | undefined;
 
@@ -697,9 +817,25 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
     }
   };
 
+  // An availability fact is a fact about the machine, not about the push: a
+  // missing `git` does not become present because another push was attempted.
+  // The warning is delivered once, so a session that pushes repeatedly does
+  // not repeat the same line.
+  const warnedAvailability = new Set<string>();
+  const warnOnce = (ctx: ExtensionContext, message: string): void => {
+    if (warnedAvailability.has(message)) return;
+    warnedAvailability.add(message);
+    warn(ctx, message);
+  };
+
   pi.on("session_start", async (_event, ctx) => {
+    // `git` is reported first: without it the guard cannot measure anything at
+    // all, while a missing `gh` only costs the base-branch discovery.
+    if (!gitExecutable()) {
+      warnOnce(ctx, GIT_MISSING_WARNING);
+    }
     if (ghExecutable()) return;
-    warn(
+    warnOnce(
       ctx,
       `${PREFIX} \`gh\` was not found, so an existing PR's base cannot be discovered; the guard falls back to the remote default branch. For a stacked PR set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`. Install gh: https://github.com/cli/cli#installation`,
     );
@@ -712,7 +848,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
 
       const gitExe = gitExecutable();
       if (!gitExe) {
-        warn(ctx, `${PREFIX} \`git\` was not found; push is allowed.`);
+        warnOnce(ctx, GIT_MISSING_WARNING);
         return;
       }
       const run: CommandRunner = (name, args, dir) =>
@@ -724,6 +860,19 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
           warn(
             ctx,
             `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, a repository environment variable or \`cd -\` is involved; push is allowed.`,
+          );
+          continue;
+        }
+
+        // A path that is not a directory is not the directory the push runs
+        // in. That does not prove the `cd` failed — an earlier command in the
+        // same list may create it (`mkdir sub && cd sub && git push`) — but it
+        // does mean the repository the push would target cannot be named, and
+        // naming one that is not there would measure the wrong repository.
+        if (!isDirectory(target.cwd)) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets — ${target.cwd} is not a directory; push is allowed.`,
           );
           continue;
         }

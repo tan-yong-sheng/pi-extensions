@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -812,6 +815,8 @@ function wire(
   respond: (name: string, args: string[]) => CommandResult,
   gh: string | null = "/bin/true",
   hasUI = true,
+  git: string | null = "git",
+  isDirectory: ((path: string) => boolean) | null = () => true,
 ) {
   const previousBase = process.env.PI_PR_SIZE_BASE;
   delete process.env.PI_PR_SIZE_BASE;
@@ -842,7 +847,12 @@ function wire(
     },
   };
 
-  guard(pi, { resolveGh: () => gh, resolveGit: () => "git", writeWarning: (message) => headless.push(message) });
+  guard(pi, {
+    resolveGh: () => gh,
+    resolveGit: () => git,
+    ...(isDirectory ? { isDirectory } : {}),
+    writeWarning: (message) => headless.push(message),
+  });
 
   const restore = () => {
     if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
@@ -1070,6 +1080,7 @@ describe("wiring", () => {
     const ctx = { cwd: "/repo", mode: "json", hasUI: false, signal: undefined, ui: { notify() {} } };
     guard(pi, {
       resolveGh: () => "/bin/true",
+      isDirectory: () => true,
       writeWarning: () => {
         throw new Error("write EPIPE");
       },
@@ -1109,7 +1120,7 @@ describe("wiring", () => {
         },
       },
     };
-    guard(pi, { resolveGh: () => null, writeWarning: (m) => notifications.push(m) });
+    guard(pi, { resolveGh: () => null, isDirectory: () => true, writeWarning: (m) => notifications.push(m) });
     try {
       await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
       expect(notifications).toHaveLength(1);
@@ -1307,6 +1318,170 @@ describe("wiring", () => {
       await handlers
         .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-b push" } }, ctx);
       expect(notifications).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+});
+
+/**
+ * Every case below was measured against real bash: the guard's answer and the
+ * shell's answer disagreed, and the disagreement is what each one pins. The
+ * commands use paths that are not on this machine, so the guard is driven with
+ * an injected `isDirectory` rather than the filesystem.
+ */
+describe("the cwd the guard reports is the cwd bash would use", () => {
+  it("reads a quoted separator as text, not as syntax", () => {
+    expect(looksLikeGitPush('echo "; git push"')).toBe(false);
+    expect(looksLikeGitPush("echo '(git push)'")).toBe(false);
+    expect(looksLikeGitPush("echo '{git push}'")).toBe(false);
+    expect(looksLikeGitPush('echo "& git push"')).toBe(false);
+    // The guard reads pushes through `pushTargets`, not through this helper,
+    // so the same rule is pinned on the path the guard actually takes.
+    expect(pushTargets('echo "; git push"', "/sess")).toEqual([]);
+    expect(pushTargets("echo '(git push)'", "/sess")).toEqual([]);
+  });
+
+  it("treats ! as the head of a pipeline", () => {
+    expect(looksLikeGitPush("! git push")).toBe(true);
+    expect(pushTargets("! git push", "/sess")[0]?.cwd).toBe("/sess");
+    expect(pushTargets("cd /a; ! git push", "/sess")[0]?.cwd).toBe("/a");
+  });
+
+  it("treats a keyword that is only a word as text", () => {
+    expect(pushTargets("echo done; git push", "/sess")[0]?.confident).toBe(true);
+    expect(pushTargets("cd /a; echo done; git push", "/sess")[0]?.cwd).toBe("/a");
+  });
+
+  it("reads the options bash reads", () => {
+    expect(pushTargets("cd -- /repo; git push", "/sess")[0]?.cwd).toBe("/repo");
+    expect(pushTargets("cd -L /repo; git push", "/sess")[0]?.cwd).toBe("/repo");
+    expect(pushTargets("cd -P /repo; git push", "/sess")[0]?.cwd).toBe("/repo");
+  });
+
+  it("drops the backslash the shell drops", () => {
+    expect(pushTargets("cd foo\\ bar; git push", "/sess")[0]?.cwd).toBe("/sess/foo bar");
+  });
+
+  it("declines a relative cd that CDPATH could redirect", () => {
+    const previous = process.env.CDPATH;
+    process.env.CDPATH = "/elsewhere";
+    try {
+      expect(pushTargets("cd rel; git push", "/sess")[0]?.confident).toBe(false);
+      // A name that starts with ./ is never looked up in CDPATH.
+      expect(pushTargets("cd ./rel; git push", "/sess")[0]?.confident).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.CDPATH;
+      else process.env.CDPATH = previous;
+    }
+  });
+
+  it("declines a glob the shell would expand", () => {
+    expect(pushTargets("git -C */repo push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd */repo; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("reads a quoted or escaped glob as the literal name it is", () => {
+    // A glob inside quotes, or behind a backslash, is a literal character:
+    // bash does not expand it, so the name is knowable.
+    expect(pushTargets("cd '*/repo'; git push", "/sess")[0]).toEqual({
+      cwd: "/sess/*/repo",
+      confident: true,
+    });
+    expect(pushTargets("git -C '*/repo' push", "/sess")[0]).toEqual({
+      cwd: "/sess/*/repo",
+      confident: true,
+    });
+    expect(pushTargets("cd foo\\*; git push", "/sess")[0]).toEqual({
+      cwd: "/sess/foo*",
+      confident: true,
+    });
+    expect(pushTargets("git -C foo\\* push", "/sess")[0]).toEqual({
+      cwd: "/sess/foo*",
+      confident: true,
+    });
+  });
+
+  it("does not expand an escaped tilde", () => {
+    // `\\~` is a literal `~`: bash does not expand it, so the directory is
+    // the one under the cwd, not $HOME.
+    expect(pushTargets("cd \\~/x; git push", "/sess")[0]).toEqual({
+      cwd: "/sess/~/x",
+      confident: true,
+    });
+    expect(pushTargets("git -C \\~/x push", "/sess")[0]).toEqual({
+      cwd: "/sess/~/x",
+      confident: true,
+    });
+  });
+
+  it("reads a -C path the shell builds from an escaped space", () => {
+    expect(pushTargets("git -C foo\\ bar push", "/sess")[0]?.cwd).toBe("/sess/foo bar");
+  });
+
+  it("declines a relative cd when the command itself sets CDPATH", () => {
+    expect(pushTargets("export CDPATH=/elsewhere; cd rel; git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("allows the push when the directory it would measure is not there", async () => {
+    const { handlers, ctx, calls, notifications, restore } = wire(
+      oversizedRepo,
+      "/bin/true",
+      true,
+      "git",
+      () => false,
+    );
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(calls).toEqual([]);
+      expect(notifications[0]).toContain("is not a directory");
+      expect(notifications[0]).toContain("push is allowed");
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows the push when the path it would measure is a file", async () => {
+    // The default check asks the filesystem, so the file case is pinned
+    // against the real implementation rather than an injected answer.
+    const dir = mkdtempSync(join(tmpdir(), "pr-size-guard-"));
+    const file = join(dir, "not-a-directory");
+    writeFileSync(file, "x\n");
+    const { handlers, ctx, calls, notifications, restore } = wire(
+      oversizedRepo,
+      "/bin/true",
+      true,
+      "git",
+      null,
+    );
+    try {
+      await handlers
+        .get("tool_call")!(
+          { toolName: "bash", input: { command: `git -C ${file} push` } },
+          ctx,
+        );
+      expect(calls).toEqual([]);
+      expect(notifications[0]).toContain("is not a directory");
+      expect(notifications[0]).toContain("push is allowed");
+    } finally {
+      restore();
+    }
+  });
+
+  it("reports a missing git once, at session start", async () => {
+    const { handlers, notifications, ctx, restore } = wire(
+      oversizedRepo,
+      "/bin/true",
+      true,
+      null,
+    );
+    try {
+      await handlers.get("session_start")!({ type: "session_start" }, ctx);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("`git` was not found");
+      // A later push must not repeat the same line.
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(notifications).toHaveLength(1);
     } finally {
       restore();
     }

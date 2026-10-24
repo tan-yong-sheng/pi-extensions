@@ -30,8 +30,11 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
   | `betterleaks` | `BETTERLEAKS_BIN` |
   | `vp` | `VP_BIN` |
   | `gh` | `GH_BIN` |
+  | `git` | `GIT_BIN` |
 
 - `pr-size-guard.ts` treats `gh` as optional and never blocks a push. With no `gh` it warns once at `session_start` and falls back to the remote default branch, which is wrong for a stacked PR — that is what `PI_PR_SIZE_BASE` and `branch.<branch>.piPrBase` are for. Warnings go through `ctx.ui.notify` in the TUI/RPC and to stderr in print/json (where the UI is a no-op), the same split `secret-guard` uses, so a headless push still reports an oversized diff.
+
+- `pr-size-guard.ts` resolves `git` through the same policy as every other CLI (`resolveExecutable`, so `GIT_BIN` wins over the known bin directories and `PATH`). A missing `git` is reported once at `session_start` — the guard cannot measure a diff without it — and the push is allowed either way.
 
 - `task-orchestrator/subagents/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
 - `dcg-guard.ts` fails open if `dcg` is missing, so a broken install never wedges Pi.
