@@ -1708,9 +1708,11 @@ export async function decideBranchGuard(
       if (!renamesHere && !renamesPinned && !renamesPinnedElsewhere) {
         // Not a move here — but a forced rename can overwrite the destination.
         // `git branch -M old pinned-branch` deletes `pinned-branch` and renames `old` to it.
+        // `git branch -M feature main` replaces trunk.
         if (move.createsForced === true && move.creates !== undefined) {
           const destPinned = pinned !== null && move.creates === pinned;
           const destPinnedElsewhere = !destPinned && isPinnedBranch(move.creates);
+          const destProtected = PROTECTED_BRANCHES.has(move.creates);
           if (destPinned || destPinnedElsewhere) {
             const whose = destPinnedElsewhere ? "another worktree's pin" : "this worktree's pin";
             return {
@@ -1718,6 +1720,15 @@ export async function decideBranchGuard(
               reason:
                 `Forced rename to "${move.creates}" would overwrite ${whose} on "${move.creates}", ` +
                 `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
+                worktreeRecipe(move),
+            };
+          }
+          if (destProtected) {
+            return {
+              blocked: true,
+              reason:
+                `Forced rename to "${move.creates}" would overwrite the protected branch "${move.creates}", ` +
+                `so it is not allowed. Keep the protected branch name: ` +
                 worktreeRecipe(move),
             };
           }
@@ -1762,28 +1773,40 @@ export async function decideBranchGuard(
       const destroysPin = pinned !== null && deleted === pinned;
       // A detached worktree can delete a branch pinned by another worktree.
       // The guard must protect that pin even when this worktree's pin is null.
-      const destroysPinElsewhere = !destroysPin && isPinnedBranch(deleted);
-      if (!destroysHead && !destroysCurrent && !destroysPin && !destroysPinElsewhere) continue;
+      // An opaque delete cannot be checked against pins, so fail closed.
+      const destroysPinElsewhere = !opaque && !destroysPin && isPinnedBranch(deleted);
+      // The deleted ref may itself be a protected branch (main, master, etc).
+      const destroysProtected = !opaque && PROTECTED_BRANCHES.has(deleted);
+      if (!destroysHead && !destroysCurrent && !destroysPin && !destroysPinElsewhere && !destroysProtected) continue;
       // The guard only speaks for the branches it protects: the protected
       // set, the pin, and any branch pinned elsewhere in the registry.
-      const guarded = pinned !== null ||
-        destroysPinElsewhere ||
+      // An opaque delete cannot be proven safe, so fail closed.
+      const guarded = opaque || pinned !== null ||
+        destroysPinElsewhere || destroysProtected ||
         (branch !== null && PROTECTED_BRANCHES.has(branch));
       if (!guarded) continue;
-      const where = destroysPinElsewhere && !destroysPin
-        ? `the branch "${deleted}" another worktree is pinned to`
-        : destroysPin && !destroysHead
-          ? `the branch "${pinned}" this worktree is pinned to`
-          : branch === null
-            ? "this checkout's HEAD"
-            : `the branch "${branch}"`;
-      const keep = destroysPinElsewhere && !destroysPin
-        ? `Keep the branch "${deleted}"`
-        : destroysPin && !destroysHead
-          ? `Keep this checkout on "${pinned}"`
-          : branch === null
-            ? "Keep this checkout as it is"
-            : `Keep this checkout on "${branch}"`;
+      const where = opaque
+        ? "an opaque ref that may be protected or pinned"
+        : destroysPinElsewhere && !destroysPin
+          ? `the branch "${deleted}" another worktree is pinned to`
+          : destroysProtected && !destroysCurrent && !destroysPin
+            ? `the protected branch "${deleted}"`
+            : destroysPin && !destroysHead
+              ? `the branch "${pinned}" this worktree is pinned to`
+              : branch === null
+                ? "this checkout's HEAD"
+                : `the branch "${branch}"`;
+      const keep = opaque
+        ? "Use a literal branch name"
+        : destroysPinElsewhere && !destroysPin
+          ? `Keep the branch "${deleted}"`
+          : destroysProtected && !destroysCurrent
+            ? `Keep the protected branch "${deleted}"`
+            : destroysPin && !destroysHead
+              ? `Keep this checkout on "${pinned}"`
+              : branch === null
+                ? "Keep this checkout as it is"
+                : `Keep this checkout on "${branch}"`;
       return {
         blocked: true,
         reason:

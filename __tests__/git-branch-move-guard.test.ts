@@ -1460,4 +1460,43 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     if (!decision.blocked) throw new Error("expected blocked");
     expect(decision.reason).toContain("overwrite");
   });
+  it("fails closed on forced rename to protected branch", async () => {
+    // git branch -M old main replaces trunk (when old is not current).
+    // The move lands on protected "main".
+    const moves = findBranchMoves("git branch -M old main", "/proj");
+    // The scanner should detect this as a rename to a protected branch.
+    // The move.landsOnProtected should be "main".
+    expect(moves.length).toBe(1);
+    expect(moves[0].landsOnProtected).toBe("main");
+    expect(moves[0].creates).toBe("main");
+    expect(moves[0].createsForced).toBe(true);
+  });
+  it("fails closed on opaque delete that may target a pin", async () => {
+    // git branch -D "$REF" cannot be checked against pins.
+    const moves = findBranchMoves("git branch -D $REF", "/proj");
+    const decision = await decideBranchGuard(
+      moves,
+      async () => null,
+      "/proj",
+      async () => null,
+      async () => false,
+      (branch) => branch === "feature-task",
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("opaque");
+  });
+  it("blocks delete of protected branch from feature checkout", async () => {
+    // git branch -D main from a feature checkout removes trunk.
+    const moves = findBranchMoves("git branch -D main", "/feat");
+    const decision = await decideBranchGuard(
+      moves,
+      async () => "feature",
+      "/feat",
+      async () => null,
+      async () => false,
+      () => false,
+    );
+    if (!decision.blocked) throw new Error("expected blocked");
+    expect(decision.reason).toContain("protected branch");
+  });
 });
