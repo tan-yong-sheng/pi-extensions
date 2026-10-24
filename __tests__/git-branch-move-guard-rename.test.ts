@@ -65,6 +65,9 @@ describe("findBranchMoves — git branch (rename)", () => {
 
 describe("decideBranchGuard — git branch (rename)", () => {
   it("blocks a rename of the protected branch", async () => {
+    // A rename removes the source ref, so `main` would be gone. That is not
+    // a protected landing the way `switch release` is — git recreates only
+    // the destination.
     const decision = await decideBranchGuard(
       findBranchMoves("git branch -m main feature", "/proj"),
       branchAt,
@@ -73,8 +76,7 @@ describe("decideBranchGuard — git branch (rename)", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.reason).toContain("On protected branch \"main\"");
-      expect(decision.reason).toContain("renamed branch 'feature'");
+      expect(decision.reason).toContain("Renaming the protected branch \"main\" would remove it");
       // The recipe opens a worktree with the same history.
       expect(decision.reason).toContain("git worktree add -b feature .worktrees/feature main");
     }
@@ -88,6 +90,21 @@ describe("decideBranchGuard — git branch (rename)", () => {
     );
     expect(decision.blocked).toBe(true);
   });
+  it("blocks a rename of a protected branch from another checkout", async () => {
+    // The checkout stays where it is, but `main` is removed by the rename.
+    // A rename of another branch is normally not a move here; a protected
+    // source is refused wherever the checkout stands.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git branch -m main backup", "/proj"),
+      async () => "feature",
+      "/proj",
+      pinnedAt,
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      expect(decision.reason).toContain("Renaming the protected branch \"main\" would remove it");
+    }
+  });
   it("allows a rename of another branch", async () => {
     // The checkout stays where it is: this is not a move of this checkout.
     const decision = await decideBranchGuard(
@@ -98,16 +115,22 @@ describe("decideBranchGuard — git branch (rename)", () => {
     );
     expect(decision.blocked).toBe(false);
   });
-  it("allows a rename that lands on another protected branch", async () => {
+  it("blocks a rename that lands on another protected branch", async () => {
     // The checkout follows the renamed branch, and `release` is protected,
-    // so this is the same landing as `git switch release` from `main`.
+    // so the landing looks like `git switch release` from `main`. But a
+    // rename removes the source ref: git leaves no `main`, which `switch
+    // release` would have preserved. The protected set loses a branch, so
+    // it is refused.
     const decision = await decideBranchGuard(
       findBranchMoves("git branch -m main release", "/proj"),
       branchAt,
       "/proj",
       pinnedAt,
     );
-    expect(decision.blocked).toBe(false);
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      expect(decision.reason).toContain("Renaming the protected branch \"main\" would remove it");
+    }
   });
   it("blocks a rename whose new name is fully qualified", async () => {
     // Git creates the branch under refs/heads/ whatever the new name looks
@@ -115,7 +138,8 @@ describe("decideBranchGuard — git branch (rename)", () => {
     // refs/heads/refs/heads/release, whose short name is "refs/heads/release"
     // (probed against git 2.43). That is not a protected branch, so the
     // rename moves the checkout off "main" and has to be refused — calling
-    // the landing "release" would let it through.
+    // the landing "release" would let it through. The source is also a
+    // protected branch, which is refused first.
     const decision = await decideBranchGuard(
       findBranchMoves("git branch -m main refs/heads/release", "/proj"),
       branchAt,
@@ -124,7 +148,7 @@ describe("decideBranchGuard — git branch (rename)", () => {
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.reason).toContain("renamed branch 'refs/heads/release'");
+      expect(decision.reason).toContain("Renaming the protected branch \"main\" would remove it");
     }
   });
   it("still reads the old name as git does", async () => {

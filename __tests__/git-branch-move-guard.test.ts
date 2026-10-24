@@ -6,6 +6,7 @@ import protectBranchSwitching from "../git-branch-move-guard.ts";
 import {
   decideBranchGuard,
   findBranchMoves,
+  OPAQUE_REF,
   pinnedBranchIn,
   PROTECTED_BRANCHES,
   readWorktreeRecords,
@@ -1463,10 +1464,31 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     expect(moves[0].deletes).toBe("refs/heads/feat");
   });
   it("fails closed on multiple branch -D operands", () => {
-    // git branch -D unrelated feature-task deletes both; guard fails closed.
+    // git branch -D unrelated feature-task deletes both. The guard cannot
+    // reduce two operands to the one ref it judges, so the result keeps its
+    // delete nature and every operand, and the ref the decision step judges
+    // is opaque so it fails closed.
     const moves = findBranchMoves("git branch -D unrelated feature-task", "/proj");
     expect(moves.length).toBe(1);
-    expect(moves[0].target).toContain("opaque");
+    expect(moves[0].deletes).toBe(OPAQUE_REF);
+    expect(moves[0].deletesAll).toEqual(["unrelated", "feature-task"]);
+  });
+  it("fails closed on a multiple-operand delete that names a protected branch", async () => {
+    // An unpinned feature checkout cannot judge a delete by the current
+    // branch, so the opaque result must not let the command through: one
+    // of the operands is `main`.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git branch -D other main", "/proj"),
+      async () => "feature",
+      "/proj",
+      async () => null,
+      async () => false,
+      () => false,
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      expect(decision.reason).toContain("opaque ref");
+    }
   });
   it("fails closed on forced rename to pinned branch", async () => {
     // git branch -M old pinned-branch overwrites the destination.

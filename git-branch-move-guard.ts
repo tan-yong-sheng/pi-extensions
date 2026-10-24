@@ -191,6 +191,14 @@ export interface BranchMove {
    */
   deletes?: string;
   /**
+   * Every ref a multi-operand delete names (`git branch -D a b c`). The
+   * single-ref `deletes` field names the one the decision step judges,
+   * chosen as the first operand the guard cannot read so the command fails
+   * closed; `deletesAll` keeps the full list so a refusal can name all of
+   * them. Absent for a single-operand delete, where it equals `deletes`.
+   */
+  deletesAll?: string[];
+  /**
    * True for landings the scanner cannot resolve: the previous-branch dash
    * (`switch -`, `checkout -` — shell state, unknowable statically). The
    * move itself is still checked against the current effective branch, but
@@ -271,6 +279,12 @@ const GIT_GLOBALS_WITH_VALUE = new Set([
 function isOpaque(token: string): boolean {
   return /[`$<(~*?\[]/.test(token);
 }
+
+/** Marker for a delete whose operands cannot be resolved to one ref. It is
+ * opaque to `isOpaque`, so the decision step fails closed: the command may
+ * delete a protected or pinned branch, and the guard cannot prove it does
+ * not. */
+export const OPAQUE_REF = "$delete-targets";
 
 /** Strip `refs/heads/` to the local short name. `~`/`^`/`@{`/`^{...}`
  * suffixes are NOT stripped: they resolve to a commit, so real git rejects
@@ -807,13 +821,24 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   // or the pinned branch.
   if (deleteMode) {
     // Fail closed on an unrecognized option that may have shifted operands.
+    // The result keeps its delete nature so the decision step cannot read
+    // it as a landing move and let it through on an unpinned checkout.
     if (unknownOption) {
-      return { target: "opaque target (indirection)", landsOnProtected: null };
+      return { target: "an indirect ref name", landsOnProtected: null, deletes: OPAQUE_REF };
     }
-    // `git branch -D` accepts multiple operands, but the guard only checks
-    // one deletion per move. Fail closed when there is more than one.
+    // `git branch -D` accepts multiple operands, but the guard judges
+    // one deletion per move. Two or more operands cannot be reduced to
+    // that one, so the ref the decision step judges is opaque: the command
+    // may delete a protected or pinned branch the guard never looks at.
+    // Every operand is preserved in `deletesAll` so a refusal can name
+    // them.
     if (positionals.length > 1) {
-      return { target: "opaque target (indirection)", landsOnProtected: null };
+      return {
+        target: `deleted branch(es) \`${positionals.join("', '")}\'`,
+        landsOnProtected: null,
+        deletes: OPAQUE_REF,
+        deletesAll: positionals,
+      };
     }
     const deleted = positionals[0];
     if (deleted === undefined) return null; // no branch named
@@ -1372,12 +1397,24 @@ const SHELL_KEYWORDS = new Set([
 /**
  * The moves an `eval` payload performs.
  *
+/**
+ * The moves an `eval` payload performs.
+ *
  * A payload with unresolved expansion (`$CMD`, `$(...)`, backticks) is a stub
  * the shell fills in at run time, so recursing into it sees an unrelated
  * command and emits no move — the switch it will perform goes unseen. Such
  * a payload is reported as an unknown landing: the decision step blocks a
  * move off a protected branch and poisons the effective-branch tracker, so
  * a later move in the same command fails closed too.
+ *
+ * Quoting does not need to be reconstructed by hand. `splitTokens` strips
+ * only the quoting that scopes the payload and keeps the quoting inside it,
+ * so `eval 'echo "#"; git switch feat'` reaches the recursion as
+ * `echo "#"; git switch feat`, where the `#` is still inside double quotes
+ * and the `;` still separates two commands. The shell parses that text the
+ * same way, so the switch at the end is a move the guard sees. Rewriting
+ * the payload from raw text would be worse: the outer quotes span the whole
+ * payload, so they would hide the `;` and the move with it.
  *
  * Both the top-level scanner and the inner scanner used for payloads and
  * `$(...)` route through here, so neither path can skip the check.
@@ -1460,13 +1497,6 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         // `eval` takes the rest of the tokens as a command (no flag needed).
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
-          // An eval payload with unresolved expansion (`$CMD`, `$(...)`,
-          // backticks) is a stub the shell fills in at run time, so the
-          // recursion below sees an unrelated command and emits no move.
-          // The guard must not let the payload through unseen: it is
-          // reported as an unknown landing, which blocks a move off a
-          // protected branch and poisons the effective-branch tracker so a
-          // later move in the same command fails closed.
           out.push(...evalPayloadMoves(rest, cur));
           break;
         }
@@ -1610,6 +1640,12 @@ interface DeleteCase {
   branch: string | null;
 }
 
+/** Where a recipe has to be run from. The recipe's paths are relative, so a
+ * caller in a linked worktree would create `.worktrees` under that checkout
+ * instead of the repository's main one; saying so is the difference between a
+ * runnable recipe and one that lands in the wrong place. */
+const RECIPE_ROOT_NOTE = " (run from the repository's main checkout)";
+
 function deleteTargetLabel(c: DeleteCase): string {
   if (c.opaque) return "an opaque ref that may be protected or pinned";
   if (c.destroysPinElsewhere && !c.destroysPin) {
@@ -1744,7 +1780,18 @@ export async function decideBranchGuard(
     // A force-create onto the branch HEAD is already on does not change the
     // branch identity: `git switch -C main` on `main` resets the tip and
     // stays on `main`. That is a tip rewrite, not a move.
-    if (move.createsForced === true && move.creates === branch) continue;
+    //
+    // A forced *rename* is excluded even when its destination names the
+    // current branch: `git branch -M feature main` on `main` replaces the
+    // protected `main` ref with `feature`'s history, so it is not the
+    // harmless tip rewrite the shortcut covers. The rename path below
+    // judges that destination.
+    if (
+      move.createsForced === true &&
+      move.creates === branch &&
+      move.renames === undefined &&
+      move.renamesCurrent !== true
+    ) continue;
     const poisons = move.unknownLanding === true ||
       (move.target.startsWith("opaque") && move.landsOnProtected === null);
     // The branch this path is pinned to, or null when nothing records one.
@@ -1776,7 +1823,8 @@ export async function decideBranchGuard(
         reason:
           `The worktree registry could not be read, so the branch this checkout is ` +
           `pinned to cannot be checked. Refusing to move it. Repair or remove the ` +
-          `registry, or run the command in a checkout the registry does not pin: ` +
+          `registry, or run the command in a checkout the registry does not ` +
+          `pin${RECIPE_ROOT_NOTE}: ` +
           worktreeRecipe(move),
       };
     }
@@ -1790,6 +1838,24 @@ export async function decideBranchGuard(
       const renamesPinned = pinned !== null && move.renames === pinned;
       // A detached worktree can rename a branch pinned by another worktree.
       const renamesPinnedElsewhere = !renamesPinned && move.renames !== undefined && isPinnedBranch(move.renames);
+      // A rename removes the source ref, whichever branch is being renamed
+      // and whatever the destination is. Git recreates only the destination:
+      // `git branch -m main backup` leaves no `main`, and neither does
+      // `git branch -m main release` even though `release` is protected.
+      // That is not a move the protected set tolerates — switching to
+      // `release` keeps both refs — so a protected source is refused whether
+      // or not it is this checkout's branch.
+      const renamesProtected = move.renames !== undefined && PROTECTED_BRANCHES.has(move.renames);
+      if (renamesProtected) {
+        return {
+          blocked: true,
+          reason:
+            `Renaming the protected branch "${move.renames}" would remove it, ` +
+            `so it is not allowed. Keep the protected branch name, or open a worktree ` +
+            `under .worktrees/ for any other branch${RECIPE_ROOT_NOTE}: ` +
+            worktreeRecipe(move),
+        };
+      }
       
       // A forced rename can overwrite the destination branch.
       // `git branch -M old pinned-branch` deletes `pinned-branch` and renames `old` to it.
@@ -1805,7 +1871,8 @@ export async function decideBranchGuard(
             blocked: true,
             reason:
               `Forced rename to "${move.creates}" would overwrite ${whose} on "${move.creates}", ` +
-              `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
+              `so it is not allowed. Keep the branch name, or unpin that worktree ` +
+              `first${RECIPE_ROOT_NOTE}: ` +
               worktreeRecipe(move),
           };
         }
@@ -1814,7 +1881,7 @@ export async function decideBranchGuard(
             blocked: true,
             reason:
               `Forced rename to "${move.creates}" would overwrite the protected branch "${move.creates}", ` +
-              `so it is not allowed. Keep the protected branch name: ` +
+              `so it is not allowed. Keep the protected branch name${RECIPE_ROOT_NOTE}: ` +
               worktreeRecipe(move),
           };
         }
@@ -1830,7 +1897,8 @@ export async function decideBranchGuard(
           blocked: true,
           reason:
             `Renaming branch \"${move.renames}\" would leave another worktree's pin pointing at nothing, ` +
-            `so it is not allowed. Keep the branch name, or unpin that worktree first: ` +
+            `so it is not allowed. Keep the branch name, or unpin that worktree ` +
+            `first${RECIPE_ROOT_NOTE}: ` +
             worktreeRecipe(move),
         };
       }
@@ -1840,7 +1908,8 @@ export async function decideBranchGuard(
           blocked: true,
           reason:
             `Renaming branch \"${move.renames}\" would leave the pin on "${pinned}" pointing at nothing, ` +
-            `so it is not allowed. Keep the pinned branch name, or unpin this worktree first: ` +
+            `so it is not allowed. Keep the pinned branch name, or unpin this worktree ` +
+            `first${RECIPE_ROOT_NOTE}: ` +
             worktreeRecipe(move),
         };
       }
@@ -1903,7 +1972,8 @@ export async function decideBranchGuard(
         blocked: true,
         reason:
           `Deleting ${move.target} ${opaque ? "could" : "would"} destroy ${where}, so it is not allowed. ` +
-          `${keep} and open a separate worktree under .worktrees/ for any other branch: ` +
+          `${keep} and open a separate worktree under .worktrees/ for any other ` +
+          `branch${RECIPE_ROOT_NOTE}: ` +
           worktreeRecipe(move),
       };
     }

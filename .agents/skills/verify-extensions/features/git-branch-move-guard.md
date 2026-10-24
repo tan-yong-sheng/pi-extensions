@@ -544,9 +544,13 @@ Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
   `${os.tmpdir()}/pi-bg-tasks/worktrees-registry.json`: other live sessions read
   it, and a stray record pins their trees. Redirect `TMPDIR` and write the copy
   under it; `os.tmpdir()` is read at call time, so the override lands.
-- A malformed row yields no pin rather than an error: a row with no path, or
-  with an empty branch, is dropped. An empty branch names no branch, and a pin
-  to it could never be landed on.
+- A malformed row makes the whole registry unreadable rather than being dropped:
+  a row with no path, or with an empty branch, causes the guard to fail closed
+  on branch moves rather than to ignore that row. The row may have been the
+  pin for the checkout that is moving, and dropping it would make that
+  checkout look unpinned — judged by the protected-branch rule alone, which is
+  exactly the state the pin exists to prevent. An empty branch names no
+  branch, and a pin to it could never be landed on.
 - A registry that cannot be parsed is not an empty registry: it may hold live
   pins, so the pin is unknown and every move in a checkout it might pin fails
   closed. The orchestrator therefore writes the registry through a rename

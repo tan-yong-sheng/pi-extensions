@@ -73,6 +73,15 @@ export function captureParen(seg: string, start: number): { text: string; end: n
   let quote: string | null = null;
   // True at the start of a word, which is where a `#` begins a comment.
   let wordStart = true;
+  // True while inside `${...}`: a parameter expansion keeps its own braces
+  // balanced, and a `)` in its default value (`${x:-)}`) is that value, not
+  // the close of an enclosing `$()`. Nesting is tracked because an
+  // expansion may hold another one (`${a:-${b:-)}}`).
+  let braceDepth = 0;
+  // The here-document delimiters this span has queued and not yet consumed.
+  // A `)` in a here-document body is text the shell will not act on, so the
+  // body is skipped rather than counted as this substitution's close.
+  const heredocQueue: string[] = [];
   for (let j = start; j < seg.length; j++) {
     const ch = seg[j];
     if (quote) {
@@ -83,7 +92,34 @@ export function captureParen(seg: string, start: number): { text: string; end: n
         j++;
         continue;
       }
-      if (ch === quote) quote = null;
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      continue;
+    }
+    // Inside `${...}`: only the matching `}` ends it, and a `)` is part of
+    // the expansion's text.
+    if (braceDepth > 0) {
+      if (ch === "\\" && j + 1 < seg.length) {
+        j += 2;
+        continue;
+      }
+      if (ch === "$" && seg[j + 1] === "{") {
+        braceDepth++;
+        j++;
+        continue;
+      }
+      if (ch === '{') {
+        braceDepth++;
+        continue;
+      }
+      if (ch === '}') {
+        braceDepth--;
+        wordStart = false;
+        continue;
+      }
+      wordStart = false;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -107,6 +143,16 @@ export function captureParen(seg: string, start: number): { text: string; end: n
       }
     }
     if (ch === "$" && seg[j + 1] === "(") {
+      // `$((...))` arithmetic is balanced the same way the command
+      // substitution is: a `)` inside it belongs to the arithmetic.
+      if (seg[j + 2] === "(") {
+        const end = substitutionEnd(seg, j);
+        if (end > j) {
+          j = end - 1;
+          wordStart = false;
+          continue;
+        }
+      }
       depth++;
       j++;
       wordStart = false;
@@ -114,6 +160,66 @@ export function captureParen(seg: string, start: number): { text: string; end: n
     }
     if (ch === "(") {
       depth++;
+      wordStart = false;
+      continue;
+    }
+    if (ch === "$" && seg[j + 1] === "{") {
+      braceDepth = 1;
+      j++;
+      wordStart = false;
+      continue;
+    }
+    // A here-document operator queues the delimiter its body ends at. The
+    // operator starts a new word, so the `#` rule below already ran.
+    if (ch === "<" && seg[j + 1] === "<") {
+      const op = seg[j + 2] === "<" ? "<<<" : (seg[j + 2] === "-" ? "<<-" : "<<");
+      if (op === "<<<") {
+        // A here-string has no body: skip its quoted or bare word.
+        j += 2;
+        let k = j + 1;
+        while (k < seg.length && (seg[k] === ' ' || seg[k] === '\t')) k++;
+        j = k - 1;
+        wordStart = false;
+        continue;
+      }
+      let k = j + op.length;
+      while (k < seg.length && (seg[k] === ' ' || seg[k] === '\t')) k++;
+      let delim = "";
+      let dquote: string | null = null;
+      while (k < seg.length) {
+        const dc = seg[k];
+        if (dquote) {
+          if (dc === '\\' && dquote === '"' && k + 1 < seg.length) {
+            delim += seg[k + 1];
+            k += 2;
+            continue;
+          }
+          if (dc === dquote) dquote = null;
+          else delim += dc;
+          k++;
+          continue;
+        }
+        if (dc === '"' || dc === "'") {
+          dquote = dc;
+          k++;
+          continue;
+        }
+        if (dc === '\\' && k + 1 < seg.length) {
+          delim += seg[k + 1];
+          k += 2;
+          continue;
+        }
+        if (dc === '\\') {
+          delim += dc;
+          k++;
+          continue;
+        }
+        if (isTokenDelimiter(dc)) break;
+        delim += dc;
+        k++;
+      }
+      if (delim.length > 0) heredocQueue.push(delim);
+      j = k - 1;
       wordStart = false;
       continue;
     }
@@ -131,11 +237,43 @@ export function captureParen(seg: string, start: number): { text: string; end: n
     }
     if (isTokenDelimiter(ch)) {
       wordStart = true;
+      // A newline ends the command line, so a queued here-document body
+      // starts here. Its lines are text until a line holds only the
+      // delimiter, so a `)` among them is not this substitution's close.
+      if (ch === "\n" && heredocQueue.length > 0) {
+        j = skipHeredocBody(seg, j + 1, heredocQueue);
+      }
       continue;
     }
     wordStart = false;
   }
   return null;
+}
+
+/**
+ * Index of the newline that ends the last here-document body starting at or
+ * after `bodyStart`, or the length of `seg` when the bodies run to the end.
+ *
+ * Each queued delimiter ends the next line whose only content is that
+ * delimiter, so a `)` or a `$(` among the body's lines is text rather than
+ * syntax. `bodyStart` is the index of the first character after the newline
+ * that ends the command line.
+ */
+function skipHeredocBody(seg: string, bodyStart: number, queue: string[]): number {
+  let i = bodyStart;
+  for (const delimiter of queue) {
+    while (i < seg.length) {
+      const lineEnd = seg.indexOf("\n", i);
+      const line = (lineEnd === -1 ? seg.slice(i) : seg.slice(i, lineEnd));
+      if (line === delimiter) {
+        i = lineEnd === -1 ? seg.length : lineEnd + 1;
+        break;
+      }
+      if (lineEnd === -1) return seg.length;
+      i = lineEnd + 1;
+    }
+  }
+  return i;
 }
 
 /**
@@ -823,3 +961,5 @@ export function splitTokens(segment: string): string[] {
   flush();
   return out;
 }
+
+

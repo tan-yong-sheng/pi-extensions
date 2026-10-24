@@ -1,0 +1,119 @@
+import { describe, expect, it } from "bun:test";
+import {
+  decideBranchGuard,
+  findBranchMoves,
+  OPAQUE_REF,
+} from "../git-branch-move-guard.ts";
+
+// Regression pins for the OCR review round on the candidate that closed the
+// nested-eval bypass. Each case below was reported as a live bypass; the ones
+// marked "verified false positive" were probed end to end and the guard
+// already refused them, and the test keeps that true.
+
+const onProtected = (): string => "main";
+const onFeature = (): string => "feature";
+
+async function decide(cmd: string, branch: () => string, pinned: string | null = null) {
+  return decideBranchGuard(
+    findBranchMoves(cmd, "/proj"),
+    async () => branch(),
+    "/proj",
+    async () => pinned,
+    async () => false,
+    () => false,
+  );
+}
+
+/** Assert the command is refused and that its reason names `needle`. */
+async function expectBlockedWith(cmd: string, branch: () => string, needle: string) {
+  const d = await decide(cmd, branch);
+  expect(d.blocked).toBe(true);
+  if (!d.blocked) throw new Error(`expected blocked: ${cmd}`);
+  expect(d.reason).toContain(needle);
+}
+
+describe("OCR round-9 findings", () => {
+  it("blocks a rename of a protected branch from another checkout", async () => {
+    // From `feature`, `git branch -m main backup` renamed away the protected
+    // `main` ref. The checkout is not moving, but the protected set loses a
+    // branch, so it is refused.
+    await expectBlockedWith("git branch -m main backup", onFeature, "Renaming the protected branch");
+  });
+
+  it("blocks a rename of a protected branch onto another protected branch", async () => {
+    // Unlike `switch release`, a rename removes the source ref, so `main`
+    // would be gone even though `release` is protected.
+    await expectBlockedWith("git branch -m main release", onProtected, "Renaming the protected branch");
+  });
+
+  it("blocks a forced rename whose destination is the current protected branch", async () => {
+    // `git branch -M feature main` on `main` reached the force-create no-op
+    // shortcut (creates === branch) and skipped the destination check, which
+    // replaced the protected `main` ref with `feature`'s history.
+    await expectBlockedWith("git branch -M feature main", onProtected, "protected branch");
+  });
+
+  it("keeps the force-create no-op for a plain switch", async () => {
+    // `git switch -C main` on `main` is still the harmless tip rewrite: the
+    // restriction above must not turn it into a blocked move.
+    const d = await decide("git switch -C main", onProtected);
+    expect(d.blocked).toBe(false);
+  });
+
+  it("fails closed on a multiple-operand delete from an unpinned checkout", async () => {
+    // `git branch -D other main` from `feature` passed because the opaque
+    // result carried no delete marker at all, so the decision step read it
+    // as a landing move off an unprotected branch.
+    const d = await decide("git branch -D other main", onFeature);
+    expect(d.blocked).toBe(true);
+    if (!d.blocked) throw new Error("expected blocked");
+    expect(d.reason).toContain("opaque ref");
+  });
+
+  it("preserves every operand of a multiple-operand delete", () => {
+    const moves = findBranchMoves("git branch -D other main", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].deletes).toBe(OPAQUE_REF);
+    expect(moves[0].deletesAll).toEqual(["other", "main"]);
+  });
+
+  it("sees a switch behind a quoted comment inside an eval payload", async () => {
+    // Verified false positive: `splitTokens` keeps the quoting inside the
+    // payload, so `echo "#"; git switch feat` still splits into two commands
+    // and the switch is seen. Rewriting the payload from raw text would hide
+    // the `;` behind the outer quotes and lose the move.
+    await expectBlockedWith(`eval 'echo "#"; git switch feat'`, onProtected, "'feat'");
+  });
+
+  it("sees a switch inside a here-document body in a command substitution", async () => {
+    // The `)` in the body ended the captured substitution early, so the
+    // switch after it was outside the extent the guard scanned.
+    await expectBlockedWith(
+      "echo \"$(cat <<EOF\n)\nEOF\ngit switch feat)\"",
+      onProtected,
+      "'feat'",
+    );
+  });
+
+  it("sees a switch behind a parameter-expansion default value", async () => {
+    // `${x:-)}` closed the substitution early for the same reason.
+    await expectBlockedWith(
+      "echo \"$(printf %s ${x:-)}; git switch feat)\"",
+      onProtected,
+      "'feat'",
+    );
+  });
+
+  it("names the repository's main checkout on every refusal that carries a recipe", async () => {
+    // A recipe's paths are relative, so a caller in a linked worktree would
+    // create `.worktrees` under that checkout instead of the main one. The
+    // rename and delete refusals used to emit a recipe with no root named.
+    for (const cmd of [
+      "git branch -m main backup",
+      "git branch -M main release",
+      "git branch -D other main",
+    ]) {
+      await expectBlockedWith(cmd, onFeature, "run from the repository's main checkout");
+    }
+  });
+});

@@ -5,7 +5,6 @@ import {
 	GENERIC_BRANCH_PLACEHOLDER,
 	GENERIC_ENCODED_BRANCH_PLACEHOLDER,
 	genericWorktreeRecipe,
-	localBranchName,
 	worktreePath,
 } from "./worktree-recipe.ts";
 
@@ -26,23 +25,6 @@ describe("worktree recipe", () => {
 		expect(checkoutWorktreeCommand("origin/feat")).toBe(
 			"mkdir -p '.worktrees' && git worktree add '.worktrees/origin%2Ffeat' origin/feat",
 		);
-	});
-
-	test("localBranchName preserves slash-containing names", () => {
-		// Without knowing the remotes, we cannot distinguish remote-tracking
-		// refs from local branches with slashes.
-		expect(localBranchName("origin/feat")).toBe("origin/feat");
-		expect(localBranchName("feature/foo")).toBe("feature/foo");
-	});
-
-	test("localBranchName leaves a local branch unchanged", () => {
-		expect(localBranchName("feat")).toBe("feat");
-		expect(localBranchName("main")).toBe("main");
-	});
-
-	test("localBranchName leaves a full ref path unchanged", () => {
-		// refs/heads/feat is not a remote-tracking ref.
-		expect(localBranchName("refs/heads/feat")).toBe("refs/heads/feat");
 	});
 
 	test("the two forms are not interchangeable", () => {
@@ -161,6 +143,18 @@ describe("worktree recipe", () => {
 		expect(GENERIC_BRANCH_PLACEHOLDER).toContain(" ");
 		expect(GENERIC_BRANCH_PLACEHOLDER).not.toBe("<branch>");
 		expect(GENERIC_ENCODED_BRANCH_PLACEHOLDER).toContain(" ");
+	});
+
+	test("encodes a trailing dot so Windows cannot merge two directories", () => {
+		// Windows strips trailing dots, so `feat` and `feat.` would name one
+		// directory there and one branch's recipe would land on the other's.
+		expect(worktreePath("feat.")).not.toBe(worktreePath("feat"));
+		expect(worktreePath("feat.")).toBe(".worktrees/feat%2E");
+		// Every trailing dot is encoded, so the mapping stays injective.
+		expect(worktreePath("feat..")).toBe(".worktrees/feat%2E%2E");
+		// A name that already carries an encoded trailing dot encodes that
+		// dot too, so it never collapses onto the same directory.
+		expect(worktreePath("feat%2E")).toBe(".worktrees/feat%252%45");
 	});
 
 	test("keeps a name off the reserved Windows device names", () => {

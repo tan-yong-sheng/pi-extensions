@@ -81,6 +81,13 @@ function encodeBranchName(name: string): string {
 	if (WINDOWS_RESERVED_NAMES.test(out)) {
 		out = `%${out.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}${out.slice(1)}`;
 	}
+	// Windows strips trailing dots from a directory name, so `feat` and
+	// `feat.` would name one directory there. Encoding every trailing dot
+	// keeps the mapping injective on those filesystems: `feat.` becomes
+	// `feat%2E`, and no other name encodes to it.
+	if (/\.$/.test(out)) {
+		out = out.replace(/\.+$/, (dots) => `%2E`.repeat(dots.length));
+	}
 	// Every unsafe byte costs three characters, so a name of mostly
 	// multi-byte characters encodes to more than the filesystem's limit for
 	// a path component (255 bytes) even though git accepts the name. The
@@ -166,15 +173,6 @@ export function createWorktreeCommand(name: string, options: CreateOptions = {})
  */
 export function checkoutWorktreeCommand(name: string): string {
 	return `mkdir -p '${WORKTREE_DIR}' && git worktree add ${shellQuote(worktreePath(name))} ${shellQuote(name)}`;
-}
-
-/**
- * Preserve the branch name as-is. A slash could indicate either a local
- * branch (feature/foo) or a remote-tracking ref (origin/feat); without
- * resolving against known remotes, we cannot distinguish them.
- */
-export function localBranchName(ref: string): string {
-	return ref;
 }
 
 /**
