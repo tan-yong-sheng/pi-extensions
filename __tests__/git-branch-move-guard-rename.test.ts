@@ -102,4 +102,35 @@ describe("decideBranchGuard — git branch (rename)", () => {
     );
     expect(decision.blocked).toBe(false);
   });
+  it("blocks a rename whose new name is fully qualified", async () => {
+    // Git creates the branch under refs/heads/ whatever the new name looks
+    // like: `git branch -m main refs/heads/release` creates the branch
+    // refs/heads/refs/heads/release, whose short name is "refs/heads/release"
+    // (probed against git 2.43). That is not a protected branch, so the
+    // rename moves the checkout off "main" and has to be refused — calling
+    // the landing "release" would let it through.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git branch -m main refs/heads/release", "/proj"),
+      branchAt,
+      "/proj",
+      pinnedAt,
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      expect(decision.reason).toContain("renamed branch 'refs/heads/release'");
+    }
+  });
+  it("still reads the old name as git does", async () => {
+    // Git resolves the old name as a branch name, so a fully qualified one
+    // names no branch: `git branch -m refs/heads/main feature` fails with
+    // "no branch named 'refs/heads/main'" and moves nothing. The guard
+    // therefore allows it, and git refuses it.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git branch -m refs/heads/main feature", "/proj"),
+      branchAt,
+      "/proj",
+      pinnedAt,
+    );
+    expect(decision.blocked).toBe(false);
+  });
 });

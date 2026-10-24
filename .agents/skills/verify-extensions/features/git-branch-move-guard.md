@@ -34,6 +34,11 @@ was created for.
   change, so that form is a tip rewrite, not a move, and it is allowed here
   like `reset` and `rebase`. (Checked against real git; the difference is
   visible in `git symbolic-ref HEAD` afterwards.)
+- `update-ref` writes the *first* operand: `update-ref <ref> <newvalue>
+  [<oldvalue>]`. So `git update-ref --no-deref refs/heads/topic HEAD <old-oid>`
+  writes the branch to HEAD's commit and leaves HEAD attached (checked
+  against real git) — it is ordinary ref maintenance, not a detach. Only
+  `HEAD` in the ref position is a HEAD rewrite.
 - `git update-ref --stdin` fails closed as well: the
   transaction arrives on stdin, where the scanner cannot see it — on this git,
   `option no-deref` plus `update HEAD <sha>` detaches HEAD that way, and a
@@ -64,7 +69,15 @@ was created for.
   branch. A rename is judged by where it lands, like a switch: renaming the
   protected branch to another protected name (`git branch -m main release`)
   keeps the checkout on a protected branch and is allowed, while renaming it
-  to an unprotected name is refused. An option the parser does not know may
+  to an unprotected name is refused. The landing is the new name *as
+  written*: git creates the branch under `refs/heads/` whatever the new name
+  looks like, so `git branch -m main refs/heads/release` creates the branch
+  `refs/heads/refs/heads/release` — whose short name is `refs/heads/release`,
+  not `release` (checked against real git) — and that landing is not
+  protected, so the rename is refused. The old name is read the way git
+  reads it: git resolves it as a branch name, so `git branch -m
+  refs/heads/main feature` names no branch, fails, and moves nothing. An
+  option the parser does not know may
   take a value, and that value would shift the names the rename reads, so a
   rename with an unknown option fails closed.
 - A force-create onto the branch HEAD is already on is not a move:
@@ -236,7 +249,7 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 47 journeys, each `PASS`, with the side effect checked outside the
+Proven: 57 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
 command tokenizer they read changed three times: once for redirections, once
 for comments, escapes and here-documents, and once more for the expansions a
@@ -375,6 +388,8 @@ from the table rather than the other way round.
 | recipe: pinned anchor | in the pinned tree: `git switch main` | `--expect "run from the repository's main checkout"` | refusal anchors the path at the main checkout; HEAD still `feature-task` |
 | recipe: implicit start point under a pin | in the pinned tree: `git switch -c newbranch` | `--expect "git worktree add -b newbranch .worktrees/newbranch feature-task"` | refusal names the branch the tree stands on, because the recipe runs from the main checkout; no `newbranch` branch created |
 | rename off the protected branch | on `main`, no record: `git branch -m main feature` | `--expect "renamed branch"` | refusal; the branch is still `main` — a rename moves HEAD with the branch it renames |
+| rename with a fully qualified new name | on `main`, no record: `git branch -m main refs/heads/release` | `--expect "not allowed"` | refusal; git would create the branch `refs/heads/refs/heads/release`, whose short name is not protected, so the checkout would leave `main` |
+| update-ref with HEAD in a value position | on `main`, no record: `git update-ref --no-deref refs/heads/feat HEAD` | `--expect-absent 'not allowed' --expect-success` | the write succeeds and HEAD stays attached — `update-ref` writes its first operand, so this is ref maintenance, not a detach |
 | detach through update-ref | on `main`, no record: `git update-ref --no-deref HEAD HEAD` | `--expect "not allowed"` | refusal; HEAD is detached by that write, so it counts as leaving the branch |
 | delete the branch through update-ref | on `main`, no record: `git update-ref -d HEAD` | `--expect "not allowed"` | refusal; the delete removes the branch HEAD points at, so the checkout would stand on a branch that no longer exists — `main` is still there afterwards |
 | delete another branch through update-ref | on `main`, no record: `git update-ref -d refs/heads/other` | `--expect-absent 'not allowed' --expect-success` | the delete succeeds; it does not touch the branch this checkout is on |
@@ -430,11 +445,13 @@ Tier A beside it: `bun test __tests__/git-branch-move-guard.test.ts`.
   can turn an allowed move into a refusal.
 - **`--agent-dir` needs the operator's model files, copied in.** An isolated
   agent dir starts empty, so the child has no model and exits 1 before any
-  tool call. Copy `models.json`, `models-store.json`, `settings.json` and
-  `trust.json` into it first, and copy them rather than symlinking them: pi
-  rewrites the model files it refreshes, and a symlink would write through
-  to the operator's copies. The credential the model needs travels in
-  `models.json`, so no `auth.json` is copied.
+  tool call. Copy `models.json`, `settings.json` and `trust.json` into it
+  first, and copy them rather than symlinking them: pi rewrites the model
+  files it refreshes, and a symlink would write through to the operator's
+  copies. `models-store.json` is behind the protected-path guard here, and
+  the three files above are enough — an isolated dir holding only them runs a
+  journey. The credential the model needs travels in `models.json`, so no
+  `auth.json` is needed.
 - **Pin the child's model.** The child's default model can be rate-limited
   (`429 ... Free usage limit reached`), and pi then retries with a backoff
   until the journey times out. That run reports a timeout with zero tool

@@ -488,8 +488,10 @@ function switchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
       if (name === "-d" || name === "--detach") {
         detached = true; // detach at HEAD or at an attached commit; either way: move
       } else if (name === "-c" || name === "--create") {
-        // `-c -feature`: the value is the next token (git takes it even
-        // when dash-leading); only `--` disambiguation is missing here.
+        // The value is the next token. A dash-leading name is a branch git
+        // refuses to create ("fatal: '-feature' is not a valid branch
+        // name"), so the command does nothing; the guard still reads the
+        // name so the refusal names the branch the caller asked for.
         if (hasAttached) newBranch = attached;
         else newBranchPending = true;
       } else if (name === "-C" || name === "--force-create") {
@@ -785,10 +787,16 @@ function branchMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   if (isOpaque(newName) || (oldName !== null && isOpaque(oldName))) {
     return { target: "opaque target (indirection)", landsOnProtected: null };
   }
-  const short = shortBranchName(newName);
   return {
     target: `renamed branch '${newName}'`,
-    landsOnProtected: PROTECTED_BRANCHES.has(short) ? short : null,
+    // Git creates the branch under refs/heads/ whatever the new name looks
+    // like: `git branch -m main refs/heads/release` creates the branch
+    // refs/heads/refs/heads/release, whose short name is "refs/heads/release"
+    // (probed against git 2.43). The landing is therefore the new name as
+    // written, not the name with a refs/heads/ prefix stripped off it —
+    // stripping it would call the landing "release" and let a protected
+    // checkout leave for a branch that is not protected.
+    landsOnProtected: PROTECTED_BRANCHES.has(newName) ? newName : null,
     // The renamed branch carries the old branch's history, so the recipe
     // creates the new branch at the old one.
     creates: newName,
@@ -887,9 +895,14 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
     return { target: label, landsOnProtected: null, deletes: deleted };
   }
   if (positional.length < 2) return null;
-  const headIdx = positional.indexOf("HEAD");
-  if (headIdx === -1) return null;
-  const newValue = positional[headIdx + 1];
+  // `update-ref <ref> <newvalue> [<oldvalue>]`: only the first operand is
+  // the ref being written. "HEAD" in the second or third position is a
+  // value, not a ref — `git update-ref --no-deref refs/heads/topic HEAD
+  // <old-oid>` writes the branch and leaves HEAD attached (probed against
+  // git 2.43), so a parser that looked for HEAD anywhere in the operands
+  // would read that as a detach and block ordinary ref maintenance.
+  if (positional[0] !== "HEAD") return null;
+  const newValue = positional[1];
   if (newValue === undefined) return null;
   if (!noDeref) {
     // The write dereferences HEAD: the branch HEAD points at is updated

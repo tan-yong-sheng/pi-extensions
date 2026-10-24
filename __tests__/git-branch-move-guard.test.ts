@@ -892,6 +892,18 @@ describe("findBranchMoves — git update-ref (bypass vector)", () => {
     expect(targetOf("git update-ref refs/heads/feat abc123")).toBe(null);
     expect(targetOf("git update-ref --no-deref refs/heads/feat abc123")).toBe(null);
   });
+  it("reads HEAD in a value position as a value, not as the ref", () => {
+    // `update-ref <ref> <newvalue> [<oldvalue>]`: only the first operand is
+    // the ref being written. `git update-ref --no-deref refs/heads/topic
+    // HEAD <old-oid>` writes the branch to HEAD's commit and leaves HEAD
+    // attached (probed against git 2.43), so a parser that looked for HEAD
+    // anywhere in the operands would call it a detach and block ordinary
+    // ref maintenance on a protected checkout.
+    expect(targetOf("git update-ref --no-deref refs/heads/topic HEAD")).toBe(null);
+    expect(targetOf("git update-ref --no-deref refs/heads/topic HEAD abc123")).toBe(null);
+    expect(targetOf("git update-ref refs/heads/topic HEAD abc123")).toBe(null);
+    expect(targetOf("git update-ref refs/heads/topic abc123 HEAD")).toBe(null);
+  });
   it("flags an opaque branch ref (fail-closed)", () => {
     expect(targetOf("git update-ref HEAD refs/heads/$BRANCH")).toBe(null);
     expect(targetOf("git update-ref --no-deref HEAD refs/heads/$BRANCH")).toBe(
