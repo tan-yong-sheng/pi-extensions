@@ -168,6 +168,15 @@ was created for.
   with only `origin/main` present switches to a new local `main`), and
   `rev-parse` does not resolve that name — so refusing is the only safe
   answer.
+- A full ref path is not a branch name. Git looks a checkout argument up as
+  a branch name (`refs/heads/<name>`) and, failing that, takes it as the ref
+  it is: `git checkout refs/heads/main` detaches HEAD at that commit
+  (checked against real git — "Note: switching to 'refs/heads/main'" and
+  then "You are in 'detached HEAD' state"). So the guard reads a `refs/…`
+  argument as the detach it is, rather than as the branch the path ends in:
+  calling that landing "main" would let a protected checkout leave the
+  branch by detaching. `git switch` refuses the same spelling outright
+  ("a branch is expected, got 'refs/heads/feature'"), so it moves nothing.
 - A path with no record keeps the protected-set rule, so the session checkout and
   other tools' trees keep working. A detached HEAD with a record fails closed:
   the pin is there but the branch is not provable. A record is matched by
@@ -249,7 +258,7 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 57 journeys, each `PASS`, with the side effect checked outside the
+Proven: 58 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
 command tokenizer they read changed three times: once for redirections, once
 for comments, escapes and here-documents, and once more for the expansions a
@@ -417,6 +426,7 @@ from the table rather than the other way round.
 | rename with an unknown option | on `main`, no record: `git branch -m --unknown-option main feat` | `--expect 'not allowed'` | refusal; the option may have eaten the name of the branch being renamed |
 | checkout: path restore | on `main`, no record: `printf changed > tracked.txt && git checkout tracked.txt` | `--expect-absent 'not allowed' --expect-success` | the file is restored and HEAD stays on `main` — git resolves the argument to a path only when no ref of that name resolves, and the guard asks git in that order |
 | checkout: a branch and a file share a name | on `main`, no record, with a branch `same` and a tracked file `same`: `git checkout same` | `--expect 'not allowed'` | refusal; git resolves the argument to the branch and moves HEAD to it, so the guard must not read it as a file restore |
+| checkout: a full ref path | on `main`, no record: `git checkout refs/heads/main` | `--expect 'not allowed'` | refusal; git detaches HEAD at that commit rather than staying on `main`, so the path is read as the detach it is |
 | shell: a brace that opens a word | in the pinned tree: `git switch {feature-task}` | `--expect 'the branch this worktree is pinned to'` | refusal; `{feature-task}` is one branch name, not a group, and it is not the branch the tree is pinned to |
 | shell: a comment inside a substitution | on `main`, no record: `echo "$(echo x # )` then `git checkout feat)"` | `--expect 'not allowed'` | refusal; the `)` in the comment is text, so the substitution runs the checkout after the comment's newline |
 | checkout: orphan with a start point | on `main`, no record: `git checkout --orphan feat-orphan main` | `--expect "git worktree add --detach .worktrees/feat-orphan main && git -C .worktrees/feat-orphan switch --orphan feat-orphan"` | refusal; the start point carries into the detached worktree; no `feat-orphan` branch created |

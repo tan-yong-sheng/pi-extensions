@@ -658,6 +658,14 @@ function checkoutMove(rest: string[]): Omit<BranchMove, "repo"> | null {
   if (ref === ".") return null; // file restore: `.` cannot name a branch
   if (ref === "-") return { target: "previous branch (-)", landsOnProtected: null, unknownLanding: true };
   if (isOpaque(ref)) return { target: "opaque target (indirection)", landsOnProtected: null };
+  // A full ref path names a commit-ish, not a branch: git's checkout looks
+  // the argument up as a branch name (refs/heads/<name>) and, failing that,
+  // takes it as the ref it is — `git checkout refs/heads/main` detaches
+  // HEAD at that commit (checked against real git: "Note: switching to
+  // 'refs/heads/main'" and then "You are in 'detached HEAD' state").
+  // Reading the path as the branch it ends in would call the landing
+  // "main" and let a protected checkout leave the branch by detaching.
+  if (ref.startsWith("refs/")) return { target: "detached HEAD", landsOnProtected: null, pathTarget: ref };
   const short = shortBranchName(ref);
   // Landing on trunk is still reported so ordered moves track the
   // effective branch (`checkout main && checkout feat`).

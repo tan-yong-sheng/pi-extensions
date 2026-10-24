@@ -176,12 +176,18 @@ describe("findBranchMoves — git checkout", () => {
   it("allows HEAD refresh", () => {
     expect(targetOf("git checkout HEAD")).toBe(null);
   });
-  it("reports protected-branch targets as landings and normalizes refs/heads/", () => {
-    // OCR medium: `checkout refs/heads/main` stays on trunk — compare the
-    // short name so it is not misreported as a move away.
+  it("reads a full ref path as the commit-ish it is", () => {
+    // `git checkout refs/heads/main` does not stay on trunk: git looks the
+    // argument up as a branch name (refs/heads/<name>), fails, and takes
+    // it as the ref it is — so HEAD detaches at that commit (checked
+    // against real git: "Note: switching to 'refs/heads/main'" and then
+    // "You are in 'detached HEAD' state"). Reading the path as the branch
+    // it ends in would let a protected checkout leave the branch by
+    // detaching.
     const moves = findBranchMoves("git checkout refs/heads/main", "/sess");
     expect(moves).toHaveLength(1);
-    expect(moves[0].landsOnProtected).toBe("main");
+    expect(moves[0].target).toBe("detached HEAD");
+    expect(moves[0].landsOnProtected).toBe(null);
     expect(findBranchMoves("git checkout main", "/sess")[0].landsOnProtected).toBe("main");
   });
   it("fails closed on rev-suffix spellings real git rejects", () => {
