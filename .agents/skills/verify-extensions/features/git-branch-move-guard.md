@@ -91,9 +91,11 @@ was created for.
   a backslash is literal, so the quote after it closes the span, and inside
   backticks it escapes only `$`, a backtick and `\` — `\;` stays escaped
   there, so it does not separate commands.
-- A brace is a reserved word only when it stands alone: `git switch
-  feature{variant}` is one command with one branch name (git allows braces
-  in ref names), while `{ git switch feat; }` is a group.
+- A brace is a reserved word only when it stands alone as a token: `git switch
+  feature{variant}` and `git switch {variant}` are one command with one
+  branch name (git allows braces in ref names), while `{ git switch feat; }`
+  is a group. A brace that opens a word belongs to that word, so the guard
+  sees the whole branch name and not a group boundary.
 - A here-document body is text, not commands: `cat <<EOF ... git checkout
   main ... EOF` writes a file. The body ends at the delimiter and only
   there: the delimiter must match the line exactly (` EOF ` is body text),
@@ -108,7 +110,12 @@ was created for.
   or close a subshell. `git checkout >$(echo out) main` checks out `main`,
   with the substitution naming the file the output goes to. An escaped
   number is an argument, not a file descriptor number: `git checkout \2>err`
-  checks out the branch named `2`, as real git does.
+  checks out the branch named `2`, as real git does. The shell's own rules
+  apply inside the substitution too: a `#` at the start of a word starts a
+  comment that runs to the end of the line, so the `)` in it is text and the
+  substitution continues past it (`echo "$(echo x # )
+  git checkout feat)"` checks out `feat`), and a backtick substitution
+  inside it is one unit, so a `)` in it does not end it either.
 - Ordinary work under a pin is untouched: `commit`, `push`, `fetch`, `rebase`,
   `merge`, `pull`, `reset`, `checkout -- <paths>`, `status`, `stash`, `tag`.
 - A one-positional `git checkout <name>` is resolved the way git resolves it.
@@ -201,7 +208,7 @@ also says which branch it is pinned to and where to run the command from.
 
 ## Driving it with drive.ts
 
-Proven: 45 journeys, each `PASS`, with the side effect checked outside the
+Proven: 47 journeys, each `PASS`, with the side effect checked outside the
 transcript. Every one of them was run against the final candidate, because the
 command tokenizer they read changed three times: once for redirections, once
 for comments, escapes and here-documents, and once more for the expansions a
@@ -357,6 +364,8 @@ from the table rather than the other way round.
 | rename with an unknown option | on `main`, no record: `git branch -m --unknown-option main feat` | `--expect 'not allowed'` | refusal; the option may have eaten the name of the branch being renamed |
 | checkout: path restore | on `main`, no record: `printf changed > tracked.txt && git checkout tracked.txt` | `--expect-absent 'not allowed' --expect-success` | the file is restored and HEAD stays on `main` — git resolves the argument to a path only when no ref of that name resolves, and the guard asks git in that order |
 | checkout: a branch and a file share a name | on `main`, no record, with a branch `same` and a tracked file `same`: `git checkout same` | `--expect 'not allowed'` | refusal; git resolves the argument to the branch and moves HEAD to it, so the guard must not read it as a file restore |
+| shell: a brace that opens a word | in the pinned tree: `git switch {feature-task}` | `--expect 'the branch this worktree is pinned to'` | refusal; `{feature-task}` is one branch name, not a group, and it is not the branch the tree is pinned to |
+| shell: a comment inside a substitution | on `main`, no record: `echo "$(echo x # )` then `git checkout feat)"` | `--expect 'not allowed'` | refusal; the `)` in the comment is text, so the substitution runs the checkout after the comment's newline |
 | checkout: orphan with a start point | on `main`, no record: `git checkout --orphan feat-orphan main` | `--expect "git worktree add --detach .worktrees/feat-orphan main && git -C .worktrees/feat-orphan switch --orphan feat-orphan"` | refusal; the start point carries into the detached worktree; no `feat-orphan` branch created |
 
 Example command, as run:

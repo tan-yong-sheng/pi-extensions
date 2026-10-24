@@ -210,6 +210,28 @@ describe("the shell's own rules for braces and escapes", () => {
 		expect(splitSegments("{ git switch feat; }")).toEqual(["git switch feat"]);
 	});
 
+	test("keeps a brace that opens a word", () => {
+		// A brace is a reserved word only when it stands alone as a
+		// token. `{variant}` is one word, so `git switch {variant}` is one
+		// command with one branch name.
+		expect(splitSegments("git switch {variant}")).toEqual([
+			"git switch {variant}",
+		]);
+		expect(splitTokens("git switch {variant}")).toEqual([
+			"git",
+			"switch",
+			"{variant}",
+		]);
+	});
+
+	test("reads a comment inside a substitution as a comment", () => {
+		// A `#` at the start of a word runs to the end of the line, so the
+		// `)` in it is text and the substitution continues past it. The
+		// command after the newline runs, so it has to be found.
+		const seg = 'echo "$(echo x # )\ngit checkout feat)"';
+		expect(extractInnerCommands(seg)).toEqual(["echo x # )\ngit checkout feat"]);
+	});
+
 	test("reads a single-quoted backslash as a literal", () => {
 		// Inside single quotes a backslash is literal, so the quote after
 		// it closes the span. The substitution is one unit and its inner

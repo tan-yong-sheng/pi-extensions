@@ -285,6 +285,21 @@ describe("findBranchMoves — the shell reads the command before git does", () =
     expect(findBranchMoves("cat <<'EOF'\ngit checkout main\nEOF", "/sess")).toHaveLength(0);
     expect(findBranchMoves("cat <<EOF\ngit checkout main\nEOF\ngit status", "/sess")).toHaveLength(0);
   });
+  it("sees a command that runs after a comment inside a substitution", () => {
+    // The `)` in the comment is text: the substitution ends at the last
+    // `)`, and the checkout after the comment's newline runs inside it.
+    const moves = findBranchMoves('echo "$(echo x # )\ngit checkout feat)"', "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("feat");
+  });
+  it("reads a brace that opens a word as part of the branch name", () => {
+    // `{variant}` is one word, and git allows braces in ref names, so
+    // `git switch {variant}` switches to the branch `{variant}` — not to
+    // `variant}`, and not to a group.
+    const moves = findBranchMoves("git switch {variant}", "/sess");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].target).toBe("{variant}");
+  });
 });
 
 describe("findBranchMoves — in-command aliases", () => {

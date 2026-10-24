@@ -38,14 +38,41 @@ function isWordEnd(ch: string): boolean {
 }
 
 /**
+ * Characters that delimit a token. A brace is a reserved word only when it
+ * stands alone between two of them, so this set decides whether a brace
+ * opens or closes a group or belongs to a word.
+ */
+function isTokenDelimiter(ch: string): boolean {
+  return (
+    ch === " " ||
+    ch === "\t" ||
+    ch === "\n" ||
+    ch === ";" ||
+    ch === "&" ||
+    ch === "|" ||
+    ch === "(" ||
+    ch === ")" ||
+    ch === "<" ||
+    ch === ">"
+  );
+}
+
+/**
  * Capture `(...)` starting after `$(`, returning inner text and end index.
  * The closing parenthesis is the one that matches the opening one, so a
  * nested substitution or a parenthesis in a quoted string does not end it
  * early.
+ *
+ * A comment inside the substitution hides what follows it: `#` at the start
+ * of a word runs to the end of the line, and a `)` inside that comment is
+ * text, not the end of the substitution. A backtick substitution is one
+ * unit too, so a `)` inside it does not end this one either.
  */
 export function captureParen(seg: string, start: number): { text: string; end: number } | null {
   let depth = 1;
   let quote: string | null = null;
+  // True at the start of a word, which is where a `#` begins a comment.
+  let wordStart = true;
   for (let j = start; j < seg.length; j++) {
     const ch = seg[j];
     if (quote) {
@@ -61,26 +88,52 @@ export function captureParen(seg: string, start: number): { text: string; end: n
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      wordStart = false;
       continue;
     }
     if (ch === "\\" && j + 1 < seg.length) {
       j++;
+      wordStart = false;
       continue;
+    }
+    // A backtick substitution is one unit: a `)` inside it belongs to the
+    // nested shell, not to this parenthesis.
+    if (ch === "`") {
+      const end = backtickEnd(seg, j);
+      if (end > j) {
+        j = end - 1;
+        wordStart = false;
+        continue;
+      }
     }
     if (ch === "$" && seg[j + 1] === "(") {
       depth++;
       j++;
+      wordStart = false;
       continue;
     }
     if (ch === "(") {
       depth++;
+      wordStart = false;
       continue;
     }
     if (ch === ")") {
       depth--;
       if (depth === 0) return { text: seg.slice(start, j), end: j + 1 };
+      wordStart = false;
       continue;
     }
+    if (ch === "#" && wordStart) {
+      // The comment runs to the end of the line. Its parentheses are text.
+      while (j < seg.length && seg[j] !== "\n") j++;
+      wordStart = true;
+      continue;
+    }
+    if (isTokenDelimiter(ch)) {
+      wordStart = true;
+      continue;
+    }
+    wordStart = false;
   }
   return null;
 }
@@ -597,11 +650,14 @@ export function splitSegments(command: string): string[] {
       }
     }
     if (ch === "{" || ch === "}") {
-      // A brace is a reserved word only when it stands alone. Inside a
-      // word it is an ordinary character, and git allows braces in ref
-      // names: `git switch feature{variant}` is one command with one
-      // branch name, not a group.
-      if (wordStart) {
+      // A brace is a reserved word only when it stands alone as a token.
+      // POSIX recognises `{` and `}` as reserved words only when they are
+      // separate tokens, and a shell needs a blank after `{`. Git allows
+      // braces in ref names, so `git switch {variant}` is one command with
+      // one branch name, not a group.
+      const before = i === 0 ? " " : command[i - 1];
+      const after = i + 1 >= command.length ? " " : command[i + 1];
+      if (isTokenDelimiter(before) && isTokenDelimiter(after)) {
         push();
         continue;
       }
