@@ -3,8 +3,20 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
+import {
+  gitRunner,
+  inspectDiff,
+  type CommandResult,
+} from "../pr-size-guard.ts";
 import { execGit } from "./bash-tool-call.ts";
-import { gitChildEnv, LOCAL_REPO_ENV_VARS, runGitIn } from "./git-env.ts";
+import {
+  gitChildEnv,
+  LOCAL_REPO_ENV_VARS,
+  MAX_OUTPUT_BYTES,
+  missingLocalRepoEnvVars,
+  runGitIn,
+  runIn,
+} from "./git-env.ts";
 
 const hasGit = (() => {
   try {
@@ -107,15 +119,11 @@ describe("runGitIn", () => {
     const bin = mkdtempSync(join(tmpdir(), "ge-kill-"));
     dirs.push(bin);
     writeFileSync(join(bin, "git"), '#!/bin/sh\ntrap "" TERM\nexec sleep 30\n', { mode: 0o755 });
-    const realPath = process.env.PATH;
-    process.env.PATH = `${bin}:${realPath}`;
-    try {
-      const res = await runGitIn(tmpdir(), ["status"], { timeout: 100 });
-      expect(res.killed).toBe(true);
-      expect(res.code).not.toBe(0);
-    } finally {
-      process.env.PATH = realPath;
-    }
+    const res = await withEnv({ GIT_BIN: join(bin, "git") }, () =>
+      runGitIn(tmpdir(), ["status"], { timeout: 100 }),
+    );
+    expect(res.killed).toBe(true);
+    expect(res.code).not.toBe(0);
   }, 20_000);
 
   it.skipIf(!hasGit)("settles when a descendant outlives the child holding the pipes", async () => {
@@ -127,17 +135,64 @@ describe("runGitIn", () => {
     const bin = mkdtempSync(join(tmpdir(), "ge-idle-"));
     dirs.push(bin);
     writeFileSync(join(bin, "git"), "#!/bin/sh\n(sleep 30 &)\nexit 0\n", { mode: 0o755 });
-    const realPath = process.env.PATH;
-    process.env.PATH = `${bin}:${realPath}`;
-    try {
-      const start = Date.now();
-      const res = await runGitIn(tmpdir(), ["status"], { timeout: 10_000 });
-      expect(Date.now() - start).toBeLessThan(3_000);
-      expect(res.code).toBe(0);
-    } finally {
-      process.env.PATH = realPath;
-    }
+    const start = Date.now();
+    const res = await withEnv({ GIT_BIN: join(bin, "git") }, () =>
+      runGitIn(tmpdir(), ["status"], { timeout: 10_000 }),
+    );
+    expect(Date.now() - start).toBeLessThan(3_000);
+    expect(res.code).toBe(0);
   }, 20_000);
+
+  it.skipIf(!hasGit)(
+    "settles despite output that keeps extending the idle grace",
+    async () => {
+      // Each chunk re-arms the idle timer, so output alone used to postpone
+      // the result forever. The absolute post-exit bound must win over it.
+      const bin = mkdtempSync(join(tmpdir(), "ge-noisy-"));
+      dirs.push(bin);
+      writeFileSync(
+        join(bin, "git"),
+        "#!/bin/sh\n" +
+          "(\n" +
+          "  i=0\n" +
+          "  while [ \"$i\" -lt 200 ]; do\n" +
+          "    printf x\n" +
+          "    sleep 0.02\n" +
+          "    i=$((i + 1))\n" +
+          "  done\n" +
+          ") &\n" +
+          "exit 0\n",
+        { mode: 0o755 },
+      );
+      const start = Date.now();
+      const res = await withEnv({ GIT_BIN: join(bin, "git") }, () =>
+        runGitIn(tmpdir(), ["status"], { timeout: 10_000 }),
+      );
+      expect(Date.now() - start).toBeLessThan(2_500);
+      expect(res.code).toBe(0);
+    },
+    10_000,
+  );
+
+  it("uses the git binary named by GIT_BIN", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "ge-override-"));
+    dirs.push(bin);
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nprintf fake-git-marker\n", {
+      mode: 0o755,
+    });
+    const res = await withEnv({ GIT_BIN: join(bin, "git") }, () =>
+      runGitIn(tmpdir(), ["status"]),
+    );
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("fake-git-marker");
+  });
+
+  it("reports a missing git binary as a failure, not a rejection", async () => {
+    const repo = tempRepo("ge-missing-");
+    const res = await runGitIn(repo, ["status"], { resolveGit: () => null });
+    expect(res.code).not.toBe(0);
+    expect(res.stdout).toBe("");
+  });
 
   it.skipIf(!hasGit)("leaves the parent environment untouched", async () => {
     // Only the child is narrowed. This process inherited those variables for a
@@ -148,6 +203,53 @@ describe("runGitIn", () => {
       await runGitIn(own, ["status"]);
       expect(process.env.GIT_DIR).toBe(join(victim, ".git"));
     });
+  });
+});
+
+describe("runIn output bounds", () => {
+  it("bounds stdout and reports that it was truncated", async () => {
+    const size = 5 * 1024 * 1024;
+    const result = await runIn(process.execPath, tmpdir(), [
+      "-e",
+      `process.stdout.write(Buffer.alloc(${size}, 120))`,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdoutTruncated).toBe(true);
+    expect(Buffer.byteLength(result.stdout)).toBe(MAX_OUTPUT_BYTES);
+  });
+
+  it("bounds stderr and reports that it was truncated", async () => {
+    const size = 5 * 1024 * 1024;
+    const result = await runIn(process.execPath, tmpdir(), [
+      "-e",
+      `process.stderr.write(Buffer.alloc(${size}, 120))`,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stderrTruncated).toBe(true);
+    expect(Buffer.byteLength(result.stderr)).toBe(MAX_OUTPUT_BYTES);
+  });
+
+  it("does not measure a truncated numstat as a complete diff", async () => {
+    const run = async (
+      _command: string,
+      args: string[],
+    ): Promise<CommandResult> => {
+      if (args[0] === "merge-base") {
+        return { stdout: "abc", stderr: "", code: 0, killed: false };
+      }
+      if (args.includes("--numstat")) {
+        return {
+          stdout: "100\t200\tpartial.ts",
+          stderr: "",
+          code: 0,
+          killed: false,
+          stdoutTruncated: true,
+        };
+      }
+      return { stdout: "partial.ts\0", stderr: "", code: 0, killed: false };
+    };
+    const git = gitRunner(run, tmpdir());
+    expect(await inspectDiff(git, "main")).toBeUndefined();
   });
 });
 
@@ -169,22 +271,30 @@ describe("execGit", () => {
 
 describe("LOCAL_REPO_ENV_VARS", () => {
   it.skipIf(!hasGit)("covers what the installed git calls local", () => {
-    // The list is a snapshot of `git rev-parse --local-env-vars`. A test that only
-    // compares the constant to itself cannot notice a git upgrade adding a variable
-    // that every git child would then inherit — so this asks the installed git.
-    // A failure here means: extend the list, do not delete this test.
+    // The list is a snapshot of `git rev-parse --local-env-vars`. A test that
+    // only compares the constant to itself cannot notice a git upgrade adding
+    // a variable that every git child would then inherit — so this asks the
+    // installed git.
+    // The list may be ahead of an older installed git; it may not be behind it.
+    // A failure here means: add the missing name, do not delete this test.
     const env = { ...process.env };
     for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
     const reported = execFileSync("git", ["rev-parse", "--local-env-vars"], { stdio: "pipe", env })
       .toString()
       .split("\n")
       .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .sort();
-    const declared: readonly string[] = [...LOCAL_REPO_ENV_VARS].sort();
+      .filter((line) => line.length > 0);
     // Report the sets, not just a boolean: the fix is "add the missing name".
-    expect({ missing: reported.filter((key) => !declared.includes(key)) }).toEqual({ missing: [] });
-    expect({ stale: declared.filter((key) => !reported.includes(key)) }).toEqual({ stale: [] });
+    expect({
+      missing: missingLocalRepoEnvVars(reported),
+    }).toEqual({ missing: [] });
+  });
+
+  it("allows the declared list to be ahead of an older installed git", () => {
+    const olderGit = LOCAL_REPO_ENV_VARS.slice(0, -1);
+    expect({
+      missing: missingLocalRepoEnvVars(olderGit),
+    }).toEqual({ missing: [] });
   });
 
   it("is unset by the pre-push hook for every name in the list", () => {

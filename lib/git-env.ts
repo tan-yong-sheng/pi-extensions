@@ -1,6 +1,7 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import type { ExecResult } from "@earendil-works/pi-coding-agent";
+import { resolveExecutable } from "./resolve-bin.ts";
 
 /**
  * The environment a git child gets.
@@ -14,10 +15,11 @@ import type { ExecResult } from "@earendil-works/pi-coding-agent";
  *
  * The list is git 2.43's answer, taken whole rather than filtered to the names
  * that look dangerous. The version is where the snapshot came from, not a
- * contract: a snapshot can fall behind git, so `git-env.test.ts` asks the
- * installed git for the same list and fails when the two differ. Upgrading git
- * then surfaces a missing entry as a failing test rather than as a silently
- * retargeted call.
+ * contract: the list may be ahead of the installed git, so older git versions
+ * are supported. It may not be behind it: `git-env.test.ts` asks the installed
+ * git for the same list and fails when git reports a variable the list does not
+ * scrub. Upgrading git then surfaces a missing entry as a failing test rather
+ * than as a silently retargeted call.
  *
  * Deliberately not scrubbed from `process.env` itself: this process inherited
  * those variables for a reason, and another consumer may rely on them. Only the
@@ -41,6 +43,12 @@ export const LOCAL_REPO_ENV_VARS = [
   "GIT_CONFIG_PARAMETERS",
 ] as const;
 
+/** Variables the installed git reports that the scrub list does not declare. */
+export function missingLocalRepoEnvVars(reported: readonly string[]): string[] {
+  const declared = new Set<string>(LOCAL_REPO_ENV_VARS);
+  return reported.filter((key) => !declared.has(key));
+}
+
 // Env vars to prevent git/SSH from prompting for credentials (which hangs the
 // caller). GIT_TERMINAL_PROMPT=0 stops /dev/tty prompts, GIT_ASKPASS='' disables
 // GUI askpass, stdin is ignored by every caller.
@@ -48,6 +56,26 @@ const GIT_NO_PROMPT_ENV: Record<string, string> = {
   GIT_TERMINAL_PROMPT: "0",
   GIT_ASKPASS: "",
 };
+
+const IDLE_GRACE_MS = 100;
+const EXIT_SETTLE_BOUND_MS = 1_000;
+export const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+export interface BoundedExecResult extends ExecResult {
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+}
+
+function failureResult(): BoundedExecResult {
+  return {
+    stdout: "",
+    stderr: "",
+    code: 1,
+    killed: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+  };
+}
 
 /** The environment a git child gets: no-prompt hardening applied, local-repository
  * variables removed. Exported so a test can assert the exact environment rather
@@ -63,6 +91,11 @@ export interface GitRunOptions {
   timeout?: number;
 }
 
+export interface RunGitOptions extends GitRunOptions {
+  /** Test seam for the resolver's not-found branch. */
+  resolveGit?: () => string | null;
+}
+
 /**
  * Run git in `cwd` with `gitChildEnv()`.
  *
@@ -73,8 +106,21 @@ export interface GitRunOptions {
  * `runIn`, or through `runGit` in the task orchestrator, which adds its own
  * hardening flags.
  */
-export function runGitIn(cwd: string, args: string[], options: GitRunOptions = {}): Promise<ExecResult> {
-  return runIn("git", cwd, args, options);
+export function runGitIn(
+  cwd: string,
+  args: string[],
+  options: RunGitOptions = {},
+): Promise<BoundedExecResult> {
+  let git: string | null;
+  try {
+    git = options.resolveGit
+      ? options.resolveGit()
+      : resolveExecutable({ envVar: "GIT_BIN", names: "git" });
+  } catch {
+    return Promise.resolve(failureResult());
+  }
+  if (!git) return Promise.resolve(failureResult());
+  return runIn(git, cwd, args, options);
 }
 
 /**
@@ -90,9 +136,9 @@ export function runIn(
   cwd: string,
   args: string[],
   options: GitRunOptions = {},
-): Promise<ExecResult> {
+): Promise<BoundedExecResult> {
   return new Promise((resolve) => {
-    const fail = (): void => resolve({ stdout: "", stderr: "", code: 1, killed: false });
+    const fail = (): void => resolve(failureResult());
 
     let proc: ChildProcessByStdio<null, Readable, Readable>;
     try {
@@ -112,8 +158,12 @@ export function runIn(
       return;
     }
 
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
     let killed = false;
     let finished = false;
     let exited = false;
@@ -124,6 +174,10 @@ export function runIn(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let escalate: ReturnType<typeof setTimeout> | undefined;
     let idle: ReturnType<typeof setTimeout> | undefined;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const timeoutDeadline = options.timeout && options.timeout > 0
+      ? Date.now() + options.timeout
+      : undefined;
 
     const kill = (): void => {
       if (killed) return;
@@ -152,6 +206,7 @@ export function runIn(
       if (timer) clearTimeout(timer);
       if (escalate) clearTimeout(escalate);
       if (idle) clearTimeout(idle);
+      if (deadline) clearTimeout(deadline);
       options.signal?.removeEventListener("abort", kill);
       // Destroying the pipes matters as much as resolving: `close` never fires
       // while a descendant holds them, so settling on `exit` alone would leave
@@ -160,7 +215,16 @@ export function runIn(
       proc.stderr.destroy();
       // `code` is null when the child died on a signal. Reporting 0 there would
       // turn a killed `git diff` into a confident, truncated answer.
-      resolve({ stdout, stderr, code: code ?? (signalled ? 1 : 0), killed });
+      const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString();
+      const stderr = Buffer.concat(stderrChunks, stderrBytes).toString();
+      resolve({
+        stdout,
+        stderr,
+        code: code ?? (signalled ? 1 : 0),
+        killed,
+        stdoutTruncated,
+        stderrTruncated,
+      });
     };
 
     /**
@@ -179,7 +243,7 @@ export function runIn(
     const settleWhenIdle = (): void => {
       if (!exited || finished) return;
       if (idle) clearTimeout(idle);
-      idle = setTimeout(() => done(exitCode), 100);
+      idle = setTimeout(() => done(exitCode), IDLE_GRACE_MS);
     };
 
     const settleIfPipesClosed = (): void => {
@@ -192,14 +256,24 @@ export function runIn(
       if (options.signal.aborted) kill();
       else options.signal.addEventListener("abort", kill, { once: true });
     }
-    if (options.timeout && options.timeout > 0) timer = setTimeout(kill, options.timeout);
+    if (timeoutDeadline !== undefined) {
+      timer = setTimeout(kill, Math.max(0, timeoutDeadline - Date.now()));
+    }
 
     proc.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
+      const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
+      const kept = chunk.subarray(0, remaining);
+      if (kept.length > 0) stdoutChunks.push(kept);
+      stdoutBytes += kept.length;
+      if (kept.length < chunk.length) stdoutTruncated = true;
       settleWhenIdle();
     });
     proc.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
+      const remaining = MAX_OUTPUT_BYTES - stderrBytes;
+      const kept = chunk.subarray(0, remaining);
+      if (kept.length > 0) stderrChunks.push(kept);
+      stderrBytes += kept.length;
+      if (kept.length < chunk.length) stderrTruncated = true;
       settleWhenIdle();
     });
     proc.stdout.on("end", () => {
@@ -216,6 +290,13 @@ export function runIn(
       signalled = signal !== null;
       exited = true;
       exitCode = code;
+      const remaining = timeoutDeadline === undefined
+        ? EXIT_SETTLE_BOUND_MS
+        : Math.max(
+            0,
+            Math.min(EXIT_SETTLE_BOUND_MS, timeoutDeadline - Date.now()),
+          );
+      deadline = setTimeout(() => done(exitCode), remaining);
       settleIfPipesClosed();
       settleWhenIdle();
     });

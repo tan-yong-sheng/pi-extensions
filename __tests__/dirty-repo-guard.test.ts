@@ -68,6 +68,11 @@ const switchAway = async (cwd: string): Promise<unknown> => {
   return handler!({ reason: "new" }, context(cwd));
 };
 
+const forkAway = async (cwd: string): Promise<unknown> => {
+  const handler = wire().get("session_before_fork");
+  return handler!({}, context(cwd));
+};
+
 describe("dirty-repo-guard reads the session's repository", () => {
   // Issue #49. The guard called `pi.exec("git", ["status", "--porcelain"])` with
   // no cwd and no env control, so it inspected the process's directory and the
@@ -103,5 +108,10 @@ describe("dirty-repo-guard reads the session's repository", () => {
     const plain = mkdtempSync(join(tmpdir(), "drg-plain-"));
     dirs.push(plain);
     expect(await withEnv({ GIT_DIR: undefined, GIT_WORK_TREE: undefined }, () => switchAway(plain))).toBeUndefined();
+  });
+
+  it.skipIf(!hasGit)("blocks a dirty fork and allows a clean one", async () => {
+    expect(await forkAway(tempRepo(true))).toEqual({ cancel: true });
+    expect(await forkAway(tempRepo(false))).toBeUndefined();
   });
 });

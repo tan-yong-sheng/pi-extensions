@@ -32,6 +32,11 @@ export function isBashToolCall(event: ToolCallEvent): event is BashToolCallEvent
   return isToolCallEventType("bash", event);
 }
 
+export type GitCommandRunner = (
+  ctx: Pick<ExtensionContext, "cwd">,
+  args: string[],
+) => Promise<ExecResult>;
+
 /**
  * Run git in a working directory.
  *
@@ -58,8 +63,14 @@ export async function execGit(
  * failure. Callers can therefore treat a non-null result as "this is the branch
  * we are on", with no further error handling.
  */
-export async function currentGitBranch(ctx: Pick<ExtensionContext, "cwd">): Promise<string | null> {
-  const result = await execGit(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+export async function currentGitBranch(
+  ctx: Pick<ExtensionContext, "cwd">,
+  runGit: GitCommandRunner = execGit,
+): Promise<string | null> {
+  const result = await runGit(
+    ctx,
+    ["symbolic-ref", "--quiet", "--short", "HEAD"],
+  );
   if (result.code !== 0) return null;
   const branch = result.stdout.trim();
   return branch.length > 0 ? branch : null;

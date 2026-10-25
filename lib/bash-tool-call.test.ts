@@ -3,7 +3,10 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type {
+  ExecResult,
+  ToolCallEvent,
+} from "@earendil-works/pi-coding-agent";
 import { currentGitBranch, execGit, isBashToolCall } from "./bash-tool-call.ts";
 import { LOCAL_REPO_ENV_VARS } from "./git-env.ts";
 
@@ -89,6 +92,36 @@ describe("currentGitBranch", () => {
       stdio: "pipe",
     });
     expect(await currentGitBranch({ cwd: repo })).toBe("feature/x");
+  });
+
+  it("returns null when git succeeds with whitespace-only output", async () => {
+    const runner = async (): Promise<ExecResult> => ({
+      stdout: "  \n\t",
+      stderr: "",
+      code: 0,
+      killed: false,
+    });
+    expect(await currentGitBranch({ cwd: "/repo" }, runner)).toBeNull();
+  });
+
+  it("returns null when the git lookup fails", async () => {
+    const runner = async (): Promise<ExecResult> => ({
+      stdout: "",
+      stderr: "fatal",
+      code: 128,
+      killed: false,
+    });
+    expect(await currentGitBranch({ cwd: "/repo" }, runner)).toBeNull();
+  });
+
+  it("returns the trimmed branch name from a successful lookup", async () => {
+    const runner = async (): Promise<ExecResult> => ({
+      stdout: "  feature/x\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+    });
+    expect(await currentGitBranch({ cwd: "/repo" }, runner)).toBe("feature/x");
   });
 
   it.skipIf(!hasGit)("returns null outside a repository", async () => {

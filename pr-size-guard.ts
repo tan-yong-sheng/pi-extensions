@@ -43,6 +43,8 @@ export interface CommandResult {
   stderr: string;
   code: number;
   killed: boolean;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
 }
 
 /** Runs one argv command. The only process seam the decision logic needs. */
@@ -53,7 +55,10 @@ export type CommandRunner = (
 ) => Promise<CommandResult>;
 
 /** Trimmed stdout of one `git` invocation, or undefined when it did not succeed. */
-export type GitRunner = (args: string[]) => Promise<string | undefined>;
+export type GitRunner = {
+  (args: string[]): Promise<string | undefined>;
+  isTruncated?: (args: readonly string[]) => boolean;
+};
 
 export interface DiffSize {
   lines: number;
@@ -1112,11 +1117,18 @@ function cdpathIsSet(): boolean {
 }
 
 export function gitRunner(run: CommandRunner, cwd: string, gitBin: string = "git"): GitRunner {
-  return async (args) => {
+  const truncations = new Map<string, boolean>();
+  const runner: GitRunner = async (args) => {
     const result = await run(gitBin, args, cwd);
+    truncations.set(args.join("\0"), result.stdoutTruncated === true);
     if (result.killed || result.code !== 0) return undefined;
     return result.stdout.trim();
   };
+  runner.isTruncated = (args) => truncations.get(args.join("\0")) ?? false;
+  return runner;
+}
+  runner.isTruncated = (args) => truncations.get(args.join("\0")) ?? false;
+  return runner;
 }
 
 /** Explicit base first: the only source that works for a stacked PR. */
@@ -1181,9 +1193,14 @@ export async function inspectDiff(git: GitRunner, base: string): Promise<DiffSiz
   const mergeBase = await git(["merge-base", base, "HEAD"]);
   if (!mergeBase) return undefined;
 
-  const numstat = await git(["diff", "--numstat", `${mergeBase}...HEAD`]);
+  const numstatArgs = ["diff", "--numstat", `${mergeBase}...HEAD`];
+  const numstat = await git(numstatArgs);
+  if (numstat === undefined || git.isTruncated?.(numstatArgs)) {
+    return undefined;
+  }
+
   const names = await git(["diff", "--name-only", "-z", `${mergeBase}...HEAD`]);
-  if (numstat === undefined || names === undefined) return undefined;
+  if (names === undefined) return undefined;
 
   return { lines: countChangedLines(numstat), files: names.split("\0").filter(Boolean).length };
 }
