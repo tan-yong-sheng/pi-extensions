@@ -471,8 +471,26 @@ const STDIN_INTERPRETERS = new Set([
 ]);
 
 /**
+ * Length of the command separator that starts at `i`, or 0 when none does.
+ *
+ * A `&` inside a redirection (`2>&1`, `&>out`) belongs to that redirection,
+ * not to a background operator, and a `|` after `>` belongs to `>|`. Both
+ * must not split the command they sit in - otherwise `bash > out.txt 2>&1
+ * <<'EOF'` reads as if the last command were `1`, and the shell that receives
+ * the here-document is never found.
+ */
+function separatorLengthAt(s: string, i: number): number {
+  if (s.startsWith("&&", i) || s.startsWith("||", i)) return 2;
+  const ch = s[i];
+  if (ch === ";" || ch === "\n") return 1;
+  if (ch === "|" && s[i - 1] !== ">") return 1;
+  if (ch === "&" && s[i - 1] !== ">" && s[i + 1] !== ">") return 1;
+  return 0;
+}
+
+/**
  * The command word that receives a here-document or here-string written in
- * `prefix` — the segment text before the operator — or "" when it holds
+ * `prefix` - the segment text before the operator - or "" when it holds
  * none.
  *
  * The last command of the prefix wins, because the redirection attaches to
@@ -482,8 +500,24 @@ const STDIN_INTERPRETERS = new Set([
  * > f <<EOF` still reads `bash`.
  */
 function heredocCommandWord(prefix: string): string {
-  const last = prefix.split(/[;|&\n()]|\|\||&&/).pop() ?? "";
-  const words = last.split(/[ \t]+/).filter((w) => w.length > 0);
+  // Cut the prefix into commands, then read the first word of the last one.
+  const commands: string[] = [];
+  let start = 0;
+  let i = 0;
+  while (i < prefix.length) {
+    const sep = separatorLengthAt(prefix, i);
+    if (sep === 0) {
+      i++;
+      continue;
+    }
+    commands.push(prefix.slice(start, i));
+    i += sep;
+    start = i;
+  }
+  commands.push(prefix.slice(start));
+  const words = (commands[commands.length - 1] ?? "")
+    .split(/[ \t]+/)
+    .filter((w) => w.length > 0);
   let skipNext = false;
   for (const word of words) {
     if (skipNext) {
@@ -493,14 +527,9 @@ function heredocCommandWord(prefix: string): string {
     if (isEnvAssignmentWord(word)) continue;
     // A redirection operator, and the word it redirects to, are not the
     // command. `>out.txt` and `2>&1` carry their target in the same word.
-    if (/^[0-9]*(?:>>|>|<|<>|&>|&>>)/.test(word)) {
-      if (!/[0-9]*&?>?\S/.test(word) || /^(?:[0-9]*)?(?:>>|>|<|<>)(?:&[0-9]+)?$/.test(word)) {
-        skipNext = true;
-      }
-      continue;
-    }
-    if (word === "&>" || word === "&>>") {
-      skipNext = true;
+    if (/^[0-9]*(?:>>|<|>|<>|&>|&>>)/.test(word)) {
+      const target = /^[0-9]*(?:>>|<|>|<>|&>|&>>)(.*)$/.exec(word);
+      if (target !== null && target[1].length === 0) skipNext = true;
       continue;
     }
     const slash = word.lastIndexOf("/");
@@ -508,6 +537,7 @@ function heredocCommandWord(prefix: string): string {
   }
   return "";
 }
+
 
 /** True for a `NAME=value` assignment word, which never names a command. */
 function isEnvAssignmentWord(word: string): boolean {

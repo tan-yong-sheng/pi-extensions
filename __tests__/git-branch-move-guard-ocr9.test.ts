@@ -170,6 +170,34 @@ describe("OCR round-9 findings", () => {
     expect(moves[0].landsOn).toBe("main");
   });
 
+  it("reads the shell behind a redirection on the here-document line", async () => {
+    // `heredocCommandWord` split the prefix on any `&` to find the last
+    // command, so `bash > out.txt 2>&1 <<'EOF'` read as if the command were
+    // `1` and the shell receiving the here-document was never found. The `&`
+    // in `2>&1` and `&>` is part of the redirection, not a separator, and a
+    // `|` after `>` is part of `>|`.
+    for (const cmd of [
+      "bash > out.txt 2>&1 <<'EOF'\ngit switch feat\nEOF",
+      "bash 2>&1 <<'EOF'\ngit switch feat\nEOF",
+      "bash > out.txt 2> err.txt <<'EOF'\ngit switch feat\nEOF",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+    // A real background separator still splits, and the command after it is
+    // the one the here-document attaches to.
+    await expectBlockedWith(
+      "echo waiting & bash <<'EOF'\ngit switch feat\nEOF",
+      onProtected,
+      "'feat'",
+    );
+    // A filter still receives its body as data, even with redirections.
+    const filtered = await decide(
+      "cat > notes.txt 2>&1 <<'EOF'\ngit switch feat\nEOF",
+      onProtected,
+    );
+    expect(filtered.blocked).toBe(false);
+  });
+
   it("sees a switch on any line of a here-document body feeding a shell", async () => {
     // The body is the interpreter's program, so every command in it runs.
     // A single-line body proved nothing: pushing the whole body as one
