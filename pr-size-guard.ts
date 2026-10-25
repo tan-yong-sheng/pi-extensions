@@ -22,7 +22,7 @@
  *     This mirrors `secret-guard/src/core/notify.ts`; promoting the two into one
  *     `lib/` helper is deliberately left out of this change.
  */
-import { writeSync } from "node:fs";
+import { statSync, writeSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
@@ -63,82 +63,932 @@ export interface DiffSize {
  * separator, so a `\s*` that also eats newlines makes every line start rescan
  * the rest of a blank-line run — quadratic on a heredoc-sized command (measured
  * 50k blank lines: 1.7s detection, 6.6s resolution).
+ *
+ * A command position is the start of the command, a list separator, a group
+ * opener, or a reserved word that is followed by a command: `then git push`,
+ * `do git push`, `(git push)` and `{ git push; }` all really run a push, and a
+ * grammar that only accepts `;`/`&`/`|`/newline misses them silently — the
+ * worst outcome for a guard, because the operator gets no notice at all.
  */
-const SEGMENT = String.raw`(?:^|[;&|\n])[ \t]*`;
-const WRAPPER = String.raw`(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+)|(?:command|sudo|env))[ \t]+`;
+const LIST_START = String.raw`(?:^|[;&|(\{\n])[ \t]*`;
+/**
+ * The shell keywords that can also open a command (`then`, `do`, …) are list
+ * starters themselves, so they are anchored the same way: a keyword that is
+ * merely a WORD — `echo done; git push` — is text, not syntax, and must not
+ * make the walker give up.
+ *
+ * `!` is a reserved word that negates the pipeline it starts, so `! git push`
+ * really runs a push; it belongs at the head of a list, not inside a word. */
+const SEGMENT = String.raw`${LIST_START}(?:(?:if|then|do|else|elif|while|until)\b[ \t]*)?(?:![ \t]+)*`;
+const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)`;
+
+/** A `CDPATH` the command itself sets. The shell resolves a relative `cd`
+ * through it, so a command that assigns one before the `cd` sends the shell
+ * somewhere this walk cannot see. */
+const CDPATH_ASSIGNED = /\bCDPATH\s*=/;
+const WRAPPER = String.raw`(?:(?:${ASSIGNMENT})|(?:command|sudo|env))[ \t]+`;
+
+/**
+ * A redirection that stands between a command position and the command word.
+ * Bash runs the command after its redirections, so `>/dev/null git push` and
+ * `2>&1 git push` really push — a matcher that only accepts the command word
+ * right after the separator never sees them, and the push is never measured.
+ * The target of the redirection is a word, so it is read the way bash reads
+ * one: quoted, or unquoted up to the next separator.
+ */
+const REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|>\|)[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|])+[ \t]*)+`;
 
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
- * `-` in `git push-pr-review`, a different (alias) command, not a push. */
+ * `-` in `git push-pr-review`, a different (alias) command, not a push. The
+ * command word is captured so the caller can find it even when a
+ * redirection's target spells it out too (`>git git push`).
+ *
+ * A redirection may also stand between the command name and the word `push`:
+ * bash reads a command's redirections before its arguments, so
+ * `git 2>/dev/null push` runs `git push` with its stderr discarded. The
+ * redirection's target is a word, so `git > push` redirects to a file named
+ * `push` and runs git with no arguments — that is not a push, and the
+ * grammar does not match it. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:${WRAPPER})*git\\s+(?:-C[ \\t]+("[^"]+"|'[^']+'|\\S+)[ \\t]+)?push(?![\\w-])`,
+  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(git)[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?(?:(?:${REDIRECTION}))*push(?![\\w-])`,
   "m",
 );
 
-/**
- * One `cd` segment. The shell's *last* one before the push decides the cwd.
- * Only command-list separators (`;`, `&`, `&&`, `||`, newline) propagate cwd
- * changes — `cd` in a pipeline stage is in a subshell, so `cd /a | git push`
- * runs git in the original cwd, not /a.
- */
-const CD_SEGMENT = /(?:^|[;&\n])[ \t]*cd[ \t]+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
-
+/** True when the command contains a push this grammar claims to watch. */
 export function looksLikeGitPush(command: string): boolean {
   // A push behind a quoted string, `bash -c`, `$(...)`, or a wrapper this
   // grammar does not know (`nice`, `time`, an absolute `/usr/bin/git`) is a
   // known miss: the guard stays out of the way rather than parsing a shell it
   // cannot see. `__tests__/pr-size-guard.test.ts` lists them, so adding one is
   // a visible decision instead of silent drift.
-  return GIT_PUSH.test(command);
+  //
+  // The match runs against the SYNTAX view, not the raw text: a quoted `;`, `(` or `{`
+  // is TEXT, and reading it as a separator made `echo "; git push"` look like
+  // a push that never happens. An escaped separator is text too: `echo foo\;
+  // git push` prints `foo; git push` and runs no push, so the syntax view
+  // blanks the escaped character as well.
+  const { syntax } = maskQuotedOperators(command);
+  return GIT_PUSH.test(syntax);
 }
 
-export function commandWorkingDirectory(command: string, cwd: string): string {
-  const push = GIT_PUSH.exec(command);
-  if (!push) return cwd;
-  // The match includes the separator (e.g. "| git push"), so find where "git"
-  // actually starts and use that as the boundary.
-  const gitOffset = push[0].indexOf("git");
-  const pushStart = push.index + gitOffset;
-  // `git -C <path> push` targets that repo, so it wins over any `cd`.
-  if (push[1]) return resolve(cwd, expandHome(unquote(push[1])));
-  // Otherwise apply every `cd` the grammar accepts, in order: a later `cd` is
-  // relative to the previous one, and the last one is the shell's cwd. Folding
-  // the relative parts and resolving once is the same answer as resolving per
-  // segment, but linear: `resolve` re-normalizes the whole path it is given, so
-  // per-segment calls cost O(path length) on a path that grows with every `cd`
-  // (measured: 16k relative segments = 1.75s, 4x per doubling, on every bash
-  // tool call).
-  //
-  // Pipeline stages are subshells: `cd /a | git push` runs git in the original
-  // cwd. The grammar excludes `|` from separators, but a stage *ending* just
-  // before the push (e.g. `cd /a && echo hi | git push`) is also isolated.
-  // Skip any cd in earlier stages; only the stage containing the push matters.
-  const beforePush = command.slice(0, pushStart);
-  // Find the last pipeline separator before the push match.
-  // `||` is a command-list operator, not a pipe — skip it.
-  let lastPipe = -1;
-  for (let i = beforePush.length - 1; i >= 0; i--) {
-    if (beforePush[i] !== "|") continue;
-    // Skip `||` — the char before or after must not also be `|`.
-    if (i > 0 && beforePush[i - 1] === "|") continue;
-    if (i + 1 < beforePush.length && beforePush[i + 1] === "|") continue;
-    lastPipe = i;
-    break;
-  }
-  // The push runs in the stage after the last `|` (or the whole command if no `|`).
-  const cdPrefix = lastPipe === -1 ? beforePush : beforePush.slice(lastPipe + 1);
+export type PushTarget = {
+  /** Absolute directory this push's `git` runs in. */
+  cwd: string;
+  /**
+   * False when the command sets the target repo in a way this grammar cannot
+   * follow — a `GIT_DIR`/`GIT_WORK_TREE` prefix, or `cd -`. The guard's own git
+   * calls do not inherit the command's environment, so measuring would inspect
+   * the wrong repository; the caller must skip instead of trusting `cwd`.
+   */
+  confident: boolean;
+  /**
+   * The directories the answer was derived from: the `cd` targets the shell
+   * had to enter for the push to run where it does. A `cd` that did not run
+   * leaves the shell where it was, and every later relative name is then
+   * resolved against the wrong directory. The guard checks each of these
+   * before it measures, because a target that is not a directory cannot be a
+   * directory the shell entered.
+   */
+  dependsOn: string[];
+};
 
-  let base = cwd;
+/** What the walk found: the target, and whether the shell's path is the
+ * physical one — which `cd -P` sets, and which a relative name is then
+ * resolved against. */
+type Walk = PushTarget & { physical: boolean };
+
+/**
+ * A `cd` in command position, with the words that can precede it without
+ * stopping it from running in the current shell. Verified against bash: all of
+ * `command cd /a`, `builtin cd /a`, `! cd /a`, `FOO=1 cd /a` and `time cd /a`
+ * leave the shell in `/a`. Words that cannot run a builtin, such as `nohup` and
+ * `sudo`, are deliberately absent, and so is every word that only happens to
+ * precede the text `cd` — `ls cd /a` and `echo cd /a` must not count.
+ * A redirection may stand in front of the command word, the same way it may
+ * stand in front of a push: bash reads a command's redirections before its
+ * arguments, so `>/dev/null cd /a` really moves the shell to `/a`.
+ * The command word may be quoted: `"cd" /a` builds the word `cd` and moves
+ * the shell, so the guard follows it. Bash builds that word out of pieces
+ * too: `c"d"`, `"c"d` and `""cd` are the word `cd`, so the guard decodes the
+ * word and compares it. An escaped command word (`\cd`) builds the same
+ * word, but the guard declines it: the text it reads is not the text the
+ * shell runs.
+ * The argument is optional because a bare `cd` is not a no-op: bash sends it to
+ * `$HOME`, so `cd /a; cd; git push` pushes from home, not from /a.
+ */
+/** The pieces a shell word is built from. Bash concatenates them, so `c"d"`
+ * builds the word `cd` — and that word is the builtin. */
+const WORD_PIECE = String.raw`(?:[^"'\s;&|<>]+|"[^"]*"|'[^']*')`;
+
+const CD_AT_LIST_START = new RegExp(
+  String.raw`^[ \t]*((?:(?:${ASSIGNMENT}|!)[ \t]+|(?:command|builtin|time)(?:[ \t]+-[a-zA-Z-]+)*[ \t]+)*)` +
+    String.raw`(?:${REDIRECTION})*` +
+    String.raw`(${WORD_PIECE}+)(?:[ \t]+(--|-[LP]))?(?:[ \t]+("[^"]+"|'[^']+'|(?:\\.|[^\s;&|<>])+))?`,
+);
+
+/**
+ * What may follow a `cd` and its argument: nothing, or only redirections. A
+ * `cd` with a further word (`cd&>nohup cd /a`) is a usage error, so bash's `cd`
+ * fails and the shell keeps its directory. Assuming success there would report
+ * a confident directory the push never ran in.
+ */
+const CD_TRAILER_ONLY_REDIRECTIONS =
+  /^(?:[ \t]*(?:[0-9]*(?:&>>?|<<?-?|>>?)|>&|<&)[ \t]*[^\s;|]+)*[ \t]*$/;
+
+/**
+ * Join two path pieces WITHOUT normalizing them.
+ *
+ * This is the `git -C` rule, not the `cd` rule. Git enters the directory with
+ * `chdir(2)`, which the kernel applies component by component: with `link` a
+ * symlink to `/x`, `git -C link/../other` enters `/other`, because the kernel
+ * follows `link` to `/x` and then takes `/x`'s parent. A lexical fold would
+ * name `<base>/other` — a directory the push never touches. Keeping the text
+ * as written lets the one authority that resolves paths — the filesystem —
+ * do it, and the guard's own directory check and its own `git` call then
+ * agree with the push.
+ *
+ * A `cd` destination is the other rule: the shell resolves it LOGICALLY, by
+ * folding `..` against the path it keeps, so `cd link/../other` lands in
+ * `<base>/other`. That fold is `resolve` below.
+ */
+function joinPath(base: string, rest: string): string {
+  if (rest === "") return base;
+  return base.endsWith("/") ? `${base}${rest}` : `${base}/${rest}`;
+}
+
+/**
+ * The directory a push runs in, by replaying the shell's cwd rules.
+ *
+ * The command up to the push is a sequence of command *lists* separated by
+ * `;`, `&&`, `||`, newline, or a backgrounding `&`. Inside one list, `|` starts
+ * a pipeline: every stage runs in its own subshell, so a `cd` there never
+ * reaches the main shell. A list that is backgrounded (`&`) is likewise a
+ * subshell. Only a `cd` that is the whole command of a non-pipelined,
+ * non-backgrounded list changes the cwd later commands inherit.
+ *
+ * Walking left to right (rather than slicing at the last boundary) is what
+ * makes `cd /a && echo hi | git push` resolve to /a — the `cd` runs in the
+ * current shell, then the pipeline inherits it — while `cd /a | cat; git push`
+ * stays at the session cwd, because that `cd` is a pipeline stage.
+ *
+ * One premise this walk cannot verify: a `cd` that is syntactically valid is
+ * assumed to succeed. When that premise is wrong the directory does not exist,
+ * so the guard's own git call there fails and the operator gets a notice — but
+ * only while the failing directory is the last one applied. A later `cd`
+ * supersedes it, and the later directory can exist, so `cd /typo && cd /tmp`
+ * would name /tmp while bash stayed in the session directory. A `cd` behind
+ * `&&` or `||` is the sharper case: it runs only when the gate allows it, and
+ * the gate is the previous list's exit status — assumed here, not observed.
+ * The chain is still followed, because that is the directory the push runs in
+ * when the gate does allow it, but the answer is marked uncertain: only a
+ * push that is itself gated by the same chain proves the `cd` ran.
+ */
+function cwdAt(
+  command: string,
+  masked: string,
+  locatedAt: readonly boolean[],
+  end: number,
+  startCwd: string,
+): Walk {
+  let base = startCwd;
   let relative = "";
-  for (const cd of cdPrefix.matchAll(CD_SEGMENT)) {
-    const segment = expandHome(unquote(cd[1]!));
-    if (isAbsolute(segment)) {
-      base = segment;
-      relative = "";
-    } else {
-      relative = relative ? `${relative}/${segment}` : segment;
+  // Subshells, substitutions and compound commands can move the cwd in ways a
+  // list walk cannot replay: `( cd /a && git push )` pushes from /a, and
+  // `{ cd /a; }; git push` and `if …; then cd /a; fi; git push` do too, because
+  // those bodies run in the current shell. Rather than report the session repo
+  // as if it were the answer, mark the target unknown. Matched against the mask,
+  // so punctuation that is only text inside quotes is not mistaken for syntax.
+  let confident = !UNTRACKABLE_CWD.test(masked.slice(0, end));
+
+  let listStart = 0;
+  let hasPipe = false;
+  // Set by the separator that introduced the list being applied. The two
+  // conditionals are not interchangeable: a list after `&&` runs when the
+  // previous command SUCCEEDED, one after `||` runs when it FAILED.
+  let conditional: "always" | "and" | "or" = "always";
+  // Whether the previous list is a `cd` this walk applied, and what it exited
+  // with. That is the only left-hand side whose status can be inferred, so it is
+  // the only one that makes a following `&&`/`||` followable.
+  let previousSucceeded: boolean | undefined;
+  // The `&&`/`||` chain a `cd` belongs to. A chain starts at a `cd` that is
+  // not itself gated; a `cd` behind `&&` or `||` joins the chain it was gated
+  // against. The chain matters because a gated `cd` may never run at all.
+  let chainId = 0;
+  // The chains whose gated `cd` may never have run. One slot was not enough:
+  // a later chain overwrote the earlier chain's uncertainty, and the push's
+  // own gate then cleared the lot — so a `cd` that never ran stayed in the
+  // answer with the push's confidence.
+  const uncertainChains = new Set<number>();
+  // Whether the shell's directory is the physical path of the last `cd`, which
+  // `cd -P` sets. A relative name is then resolved against that physical
+  // path, which this walk cannot derive from the text.
+  let physical = false;
+  // The directories the answer was derived from: the `cd` targets the final
+  // path depends on. A `cd` that did not run leaves the shell where it was,
+  // and every later relative name is then resolved against the wrong
+  // directory, so the guard checks each of these before it measures.
+  const dependsOn: string[] = [];
+  // Whether the AND-OR list being walked applied a `cd`. `&` backgrounds the
+  // whole AND-OR list, not just its last command, so such a `cd` runs in a
+  // subshell. The `cd` has already been folded into `base` by the `&&`/`||`
+  // that preceded it, and folding a directory back out is not safe, so the
+  // walk withdraws its confidence instead.
+  let appliedInAndOrList = false;
+
+  const applyList = (listEnd: number, backgrounded: boolean): void => {
+    const list = command.slice(listStart, listEnd);
+    let applied = false;
+    let succeeded: boolean | undefined;
+    if (!hasPipe && !backgrounded) {
+      // The cd is located in the mask, then re-read from the command so a quoted
+      // path keeps its real characters. Both strings are index-aligned.
+      const inMasked = CD_AT_LIST_START.exec(masked.slice(listStart, listEnd));
+      const cd = inMasked ? CD_AT_LIST_START.exec(list) : null;
+      if (inMasked && !cd) confident = false;
+      // The command word may be spelled with quotes: bash builds `cd` out of
+      // `c"d"`, `"cd"` and `$'cd'` too. The word is decoded and compared, so
+      // a list that starts with another command is left alone — and a word
+      // the guard cannot read (`$'c\x64'`) declines rather than guesses.
+      const cdWord = cd ? decodeShellWord(cd[2] ?? "") : undefined;
+      if (cdWord && !cdWord.readable) confident = false;
+      const isCd = cd !== null && cdWord?.readable === true && cdWord.value === "cd";
+      if (cd && isCd) {
+        // The mask and the command are index-aligned only where the mask did not
+        // consume a backslash or an ANSI-C quote differently from the text. A
+        // `cd` whose leading words came out of one of those spans is not
+        // reliably a `cd` the shell runs, so decline rather than trust the
+        // match. Only the words before the argument are checked: a quoted
+        // argument is a real argument either way.
+        const operand = cd[4];
+        const words = cd[0].length - (operand?.length ?? 0);
+        for (let k = cd.index; k < cd.index + words; k++) {
+          if (!locatedAt[listStart + k]) confident = false;
+        }
+        const quoted = operand !== undefined && /^["']/.test(operand);
+        // Bash expands a leading `~` only when it is neither quoted nor
+        // escaped: `cd ~` goes home, `cd '~'` and `cd \~` name a literal `~`
+        // directory. A bare `cd` goes home too.
+        const expandsTilde =
+          operand === undefined || (!quoted && tildeExpands(operand));
+        let arg: string;
+        if (operand === undefined) arg = "~";
+        else if (quoted) arg = unquote(operand);
+        else arg = unescapeWord(operand);
+        // `!` inverts the status, so `! cd /a && cd /b` never runs the second
+        // `cd` while `! cd /a || cd /b` does.
+        const negated = ((cd[1] ?? "").match(/(?:^|[ \t])!/g) ?? []).length % 2 === 1;
+        // `|| cd` runs only when the previous command failed, `&& cd` only when
+        // it succeeded. The only status this walk knows is the one it assumed
+        // for a `cd`, so a gated `cd` is followed for the best-effort chain —
+        // but the directory it names is not certain, because the gate may
+        // have gone the other way.
+        const runsHere =
+          conditional === "always" ||
+          (conditional === "and" && previousSucceeded === true) ||
+          (conditional === "or" && previousSucceeded === false);
+        if (!runsHere) {
+          confident = false;
+        } else if (
+          // A quoted argument followed directly by a word character is one
+          // word to bash: `cd "/b"2>&1` is `cd /b2`, which fails.
+          (/^["']/.test(operand ?? "") && /^[A-Za-z0-9_.-]/.test(list.slice(cd[0].length))) ||
+          !CD_TRAILER_ONLY_REDIRECTIONS.test(list.slice(cd[0].length))
+        ) {
+          // Extra words make bash's `cd` fail, leaving the cwd untouched.
+          confident = false;
+        } else if (arg.startsWith("-") && cd[3] !== "--") {
+          // A leading dash is an option to bash's `cd` unless preceded by `--`.
+          // An invalid option (`cd -other`) or OLDPWD (`cd -`) fails or moves
+          // the shell to an unobservable directory, leaving the target uncertain.
+          confident = false;
+        } else if (/[$`]/.test(arg) || /^~[^/]/.test(arg) || /["']/.test(arg)) {
+          // An expansion (`$PWD/../a`), another user's home (`~root`), or a word
+          // that mixed quoting with bare characters (`cd /r/"a"2>/dev/null`) is
+          // resolved by the shell that runs the push, not here: `$PWD/../a` is /a
+          // and the second is /r/a2, while the literal text names a directory that
+          // does not exist. A quote surviving `unquote` signals that mixed case.
+          confident = false;
+        } else {
+          // `cd -P` resolves symlinks physically, so the shell's directory is
+          // the physical path of the target, and a relative name is resolved
+          // against that path. This walk is lexical and cannot derive it.
+          const physicalCd = cd[3] === "-P";
+          // Quoting suppresses tilde expansion: `cd '~'` names a literal
+          // `~` directory under the cwd, not $HOME.
+          const segment = expandsTilde ? expandHome(arg) : arg;
+          // A tilde the guard cannot expand names a directory the shell
+          // resolves and this walk cannot: `~user`, `~+`, `~-`, or `~` with no
+          // HOME. The push is then left alone.
+          if (expandsTilde && segment === arg) confident = false;
+          if (isAbsolute(segment)) {
+            // The shell resolves a `cd` destination logically: it folds `..`
+            // against the path it keeps, so `cd /a/link/../b` lands in `/a/b`
+            // even when `link` is a symlink to `/x`. The fold is the shell's
+            // own, and the directory it names is the one the shell enters.
+            //
+            // `cd -P` resolves PHYSICALLY: the kernel follows the symlinks
+            // first and takes the parent of the resolved directory, so
+            // `cd -P /a/link/../b` lands in `/x/..` and not in `/a/b`. That
+            // is the `git -C` rule — the path as written — so the text is
+            // kept and the filesystem resolves it.
+            base = physicalCd ? segment : resolve(segment);
+            relative = "";
+            // The new directory does not depend on the ones before it, so
+            // their uncertainty is moot and their targets are not part of the
+            // answer -- unless this `cd` only runs when an earlier one
+            // succeeded. Then the earlier target is part of what the answer
+            // depends on: when it is not there, this `cd` never ran and the
+            // shell stayed where it was. A relative `cd` after it records the
+            // resolved path instead, and that path is only there when the
+            // earlier one was.
+            uncertainChains.clear();
+            if (conditional === "always") dependsOn.length = 0;
+            dependsOn.push(base);
+          } else {
+            // A relative name is resolved against the shell's directory, which
+            // `cd -P` made physical, and `cd -P` resolves its own relative
+            // name physically as well. Neither path is in the text.
+            if (physical || physicalCd) confident = false;
+            // A relative name is resolved through `CDPATH` when it is set and
+            // does not start with `./` or `../`, so the directory the shell
+            // moves to is not the one this walk would pick. A glob in the name
+            // is expanded by the shell too, and names whatever matched —
+            // neither is knowable from the text.
+            if (
+              (cdpathIsSet() ||
+                CDPATH_ASSIGNED.test(command.slice(0, listStart)) ||
+                CDPATH_ASSIGNED.test(cd[1] ?? "")) &&
+              !segment.startsWith("./") &&
+              !segment.startsWith("../")
+            ) {
+              confident = false;
+            }
+            if (hasUnquotedGlob(operand ?? "")) confident = false;
+            // The first relative name after the last absolute `cd` is the
+            // directory the relative chain is built on. A later one is a
+            // prefix of the final path, which the guard checks anyway, and
+            // resolving every one of them would make a deep chain quadratic.
+            if (relative === "") dependsOn.push(resolve(base, segment));
+            relative = relative ? `${relative}/${segment}` : segment;
+          }
+          // A logical `cd` puts the shell back on a path the text spells out;
+          // only `-P` leaves it on a physical one.
+          physical = physicalCd;
+          succeeded = !negated;
+          applied = true;
+          if (conditional === "always") {
+            chainId += 1;
+          } else if (previousSucceeded !== undefined) {
+            // The `cd` ran only because the gate let it through, and that gate
+            // is an assumed status: the `cd` may never have run at all.
+            uncertainChains.add(chainId);
+          }
+        }
+      }
+    }
+    // A list whose status the shell fixes is known without running it:
+    // `false && git push` never pushes, and measuring it would report a
+    // push that did not happen.
+    if (succeeded === undefined) succeeded = fixedStatus(list);
+    previousSucceeded = succeeded;
+    appliedInAndOrList ||= applied;
+  };
+
+  for (let i = 0; i < end; i++) {
+    const ch = masked[i]!;
+    // A backslash-hidden character is still raw in the mask, so those positions
+    // have to be skipped here: `echo a\; cd /b` prints `a; cd /b` and runs no
+    // `cd`. Line continuation is the sharper case -- a backslash ending a line
+    // joins it to the next, which turns a following `cd /b` into an argument of
+    // the line above; the push then runs where that line left the shell, and
+    // reading the newline as a separator reported /b.
+    if (!locatedAt[i]) continue;
+    if (ch === "|") {
+      if (masked[i + 1] === "|") {
+        applyList(i, false);
+        i += 1;
+        listStart = i + 1;
+        hasPipe = false;
+        conditional = "or";
+      } else {
+        // Pipeline separator: later `cd`s in this list are subshell-bound. `|&`
+        // is one operator, so its `&` must not be read as backgrounding.
+        if (masked[i + 1] === "&") i += 1;
+        hasPipe = true;
+      }
+      continue;
+    }
+    if (ch === "&") {
+      if (masked[i + 1] === "&") {
+        applyList(i, false);
+        i += 1;
+        listStart = i + 1;
+        hasPipe = false;
+        conditional = "and";
+        continue;
+      }
+      // A redirection `&` does not start a subshell, so the list's `cd` still
+      // reaches the main shell.
+      if (isRedirectionAmp(masked, i)) continue;
+      // `&` backgrounds the list that just ended, so a `cd` in it cannot persist.
+      if (appliedInAndOrList) confident = false;
+      applyList(i, true);
+      listStart = i + 1;
+      hasPipe = false;
+      conditional = "always";
+      appliedInAndOrList = false;
+      continue;
+    }
+    if (ch === ";" || ch === "\n") {
+      applyList(i, false);
+      listStart = i + 1;
+      hasPipe = false;
+      conditional = "always";
+      appliedInAndOrList = false;
     }
   }
-  return resolve(base, relative);
+
+  // The push sits in the tail list, which no separator ever closed, so its own
+  // `cd` needs no handling here. A `cd` cannot precede the push inside that
+  // list: `cd /a git push` is `cd` with extra words, which fails and leaves the
+  // cwd untouched; a `cd` in an earlier list has already been folded in by
+  // `applyList`. Repository overrides are checked in `pushTargets`, which also
+  // covers the `git -C` shortcut.
+  //
+  // What the tail does need is its gate. A tail gated by `&&`/`||` whose gate
+  // this walk resolved to a status that *skips* the push only runs if that
+  // `cd`'s assumed success was wrong -- and in that world the push ran in the
+  // directory from *before* the `cd`, which the walk has already overwritten.
+  if (
+    (conditional === "and" && previousSucceeded === false) ||
+    (conditional === "or" && previousSucceeded === true)
+  ) {
+    confident = false;
+  }
+  // A `cd` that ran only because a gate let it through may never have run: the
+  // gate was an assumed status. The push's own `&&` gate proves the chain it
+  // is linked to ran -- the push ran, so the `cd` before it ran and succeeded,
+  // and through the chain that proves every `cd` the chain gated. A push
+  // outside that chain proves nothing about it, so the directory it would run
+  // in stays uncertain. Every uncertain chain counts: one slot let a later
+  // chain clear an earlier chain's doubt.
+  if (conditional === "and" && previousSucceeded !== undefined) {
+    uncertainChains.delete(chainId);
+  }
+  if (uncertainChains.size > 0) confident = false;
+
+  // A physical `cd` leaves the shell on a path the text spells out only
+  // physically: the kernel resolves it, and a lexical fold would name a
+  // directory the shell never entered.
+  const finalCwd = physical
+    ? relative
+      ? joinPath(base, relative)
+      : base
+    : resolve(base, relative);
+  return { cwd: finalCwd, confident, physical, dependsOn };
+}
+
+/**
+ * `&` is not always the background operator. `&>file` and `&>>file` are bash
+ * redirections, and `2>&1` / `<&3` are file-descriptor duplications. None of
+ * them start a subshell, so a `cd` in that list still reaches the main shell —
+ * treating them as backgrounding drops the `cd` and measures the wrong repo.
+ */
+function isRedirectionAmp(command: string, i: number): boolean {
+  return command[i + 1] === ">" || command[i - 1] === ">" || command[i - 1] === "<";
+}
+
+/**
+ * The next word of the command, and the text bash builds from it. A quoted
+ * word is literal; a bare word ends at the first separator.
+ */
+function readWord(command: string, at: number): { value: string; end: number } | undefined {
+  if (at >= command.length) return undefined;
+  const ch = command[at]!;
+  if (ch === "'" || ch === '"') {
+    const end = command.indexOf(ch, at + 1);
+    if (end === -1) return undefined;
+    return { value: command.slice(at + 1, end), end: end + 1 };
+  }
+  let end = at;
+  while (end < command.length && !/[\s;&|<>]/.test(command[end]!)) end += 1;
+  if (end === at) return undefined;
+  return { value: command.slice(at, end), end };
+}
+
+/**
+ * The bodies of the heredocs in the command: the text bash reads after the
+ * command's own line, up to the delimiter line. The operators are found in
+ * the view with the quoted spans blanked, so a `<<` inside a string is not an
+ * operator. A heredoc without a delimiter line runs to the end of the input
+ * and the command fails, so the rest of the command is body too.
+ */
+function heredocBodies(command: string, code: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let searchFrom = 0;
+  for (;;) {
+    const at = code.indexOf("<<", searchFrom);
+    if (at === -1) break;
+    searchFrom = at + 2;
+    // A here-string (`<<<`) has no body.
+    if (code.startsWith("<<<", at)) {
+      searchFrom = at + 3;
+      continue;
+    }
+    const stripTabs = code[at + 2] === "-";
+    let cursor = at + 2 + (stripTabs ? 1 : 0);
+    while (cursor < command.length && /[ \t]/.test(command[cursor]!)) cursor += 1;
+    const delimiter = readWord(command, cursor);
+    if (!delimiter || delimiter.value === "") continue;
+    const lineEnd = command.indexOf("\n", cursor);
+    if (lineEnd === -1) continue;
+    let lineStart = lineEnd + 1;
+    for (;;) {
+      const end = command.indexOf("\n", lineStart);
+      const stop = end === -1 ? command.length : end;
+      const line = command.slice(lineStart, stop);
+      const candidate = stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate === delimiter.value) {
+        ranges.push([lineEnd + 1, stop]);
+        searchFrom = stop;
+        break;
+      }
+      if (end === -1) {
+        ranges.push([lineEnd + 1, command.length]);
+        searchFrom = command.length;
+        break;
+      }
+      lineStart = end + 1;
+    }
+  }
+  return ranges;
+}
+
+/**
+ * The command with operator characters inside quotes blanked to `_`, so the list
+ * scan cannot split on a `;` or `&` that is only text: `echo "; cd /b"` moves no
+ * shell anywhere, and reading its `;` as a separator reported /b as the push's
+ * directory. Lengths are preserved, so an index in the mask indexes the command
+ * too — structure comes from the mask, paths from the command.
+ *
+ * The second half of the result says, per character, whether that position may
+ * be read as written: `true` for a bare character, for a quote, for the quote
+ * that closes a span, and for every character of a plain quoted span, which
+ * keeps each one at its own index. It is `false` for the character an escape
+ * consumes — and for both halves of an escape inside a double quote or a
+ * `$'…'` — and for every other character inside a `$'…'` body, whose spelling
+ * may be reinterpreted rather than read. That is a different question from
+ * "what text does bash end up with": a top-level `\x` keeps the backslash and
+ * marks only the `x` false. The list scan skips the `false` positions, so an
+ * escaped `;` cannot split a list; the `cd` matcher refuses a leading word that
+ * runs through one.
+ */
+function maskQuotedOperators(command: string): {
+  masked: string;
+  located: boolean[];
+  unquoted: string;
+  syntax: string;
+} {
+  const blank = (ch: string): string =>
+    ch === ";" || ch === "&" || ch === "|" || ch === "<" ||
+    ch === ">" || ch === "\n" || ch === "(" || ch === "{" || ch === ")"
+      ? "_"
+      : ch;
+  let out = "";
+  // The command's code with every quoted span and every comment blanked out.
+  // A quoted span is a word the shell builds, not syntax it reads:
+  // `echo "GIT_DIR=/x"` sets nothing, so a repository override has to be told
+  // apart from a string that only mentions one.
+  let code = "";
+  let located: boolean[] = [];
+  let quote: string | null = null;
+  let ansiC = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+        ansiC = false;
+        out += ch;
+        code += " ";
+        located.push(true);
+      } else if (ch === "\\" && (quote === '"' || ansiC)) {
+        // A backslash escapes the next character, so an escaped quote does not
+        // close the string.
+        out += ch + (command[i + 1] ?? "");
+        code += "  ";
+        located.push(false, false);
+        i += 1;
+      } else if (ansiC) {
+        // Inside `$'…'` a backslash escape is still live: `$'x\\';` has no
+        // separator, because the `;` it contains is escaped.
+        if (ch === "\\") {
+          out += ch + (command[i + 1] ?? "");
+          code += "  ";
+          located.push(false, false);
+          i += 1;
+        } else {
+          out += blank(ch);
+          code += " ";
+          located.push(false);
+        }
+      } else {
+        out += blank(ch);
+        code += " ";
+        // A plain quoted span keeps every character at its own index and the
+        // command keeps the real text, so a leading word that runs through one
+        // is still the word the shell reads. Only escapes (handled above) and
+        // `$'…'` (handled above) diverge from the text.
+        located.push(true);
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      // A backslash itself is escaped and stays in the word; the character it
+      // escapes is too. Both are word characters, so neither is an operator.
+      out += ch + (command[i + 1] ?? "");
+      code += ch + (command[i + 1] ?? "");
+      located.push(true, false);
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      ansiC = ch === "'" && command[i - 1] === "$";
+      out += ch;
+      code += " ";
+      located.push(true);
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /[\s;&|()<>]/.test(command[i - 1]!))) {
+      // A `#` that starts a word begins a comment: the rest of the line is
+      // text the shell never reads, so a `git push` behind it is not a push.
+      // The characters are blanked in place, so every index still lines up
+      // with the command.
+      let j = i;
+      while (j < command.length && command[j] !== "\n") {
+        out += "_";
+        code += " ";
+        located.push(false);
+        j += 1;
+      }
+      i = j - 1;
+      continue;
+    }
+    out += ch;
+    code += ch;
+    located.push(true);
+  }
+  // A heredoc body is text bash reads, not code it runs: a `git push` inside
+  // one is not a push, and a `cd` inside one moves no directory. The body is
+  // blanked out of every view before the grammar sees it.
+  for (const [start, end] of heredocBodies(command, code)) {
+    out = out.slice(0, start) + "_".repeat(end - start) + out.slice(end);
+    code = code.slice(0, start) + " ".repeat(end - start) + code.slice(end);
+    located = [
+      ...located.slice(0, start),
+      ...new Array<boolean>(end - start).fill(false),
+      ...located.slice(end),
+    ];
+  }
+  // The syntax view is the mask with every position the shell does not read as
+  // syntax blanked to `_`: the escaped character of a `\;` is text, so
+  // `echo foo\; git push` is one command, not two. The mask keeps the raw text
+  // (the paths come from there); this view is what a separator may be read
+  // from. Lengths are preserved, so an index in it indexes the command too.
+  let syntax = "";
+  for (let i = 0; i < out.length; i++) syntax += located[i] ? out[i]! : "_";
+  return { masked: out, located, unquoted: code, syntax };
+}
+
+/** A redirection that may stand between a command prefix and the `eval` it
+ * runs: bash reads a command's redirections before its arguments, so
+ * `command >/dev/null eval '…'` runs the builtin with its output redirected.
+ * The target is a word, so `> eval` redirects to a file named `eval` and runs
+ * no builtin — the prefix then reaches no `eval`. */
+const EVAL_REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|\|\|)[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|])+)`;
+
+/** The words that can precede a shell builtin and still run it in the current
+ * shell: `command`, `time`, `builtin`, an assignment, and `!`. The first
+ * three take options, and an option form still reaches the builtin:
+ * `command -p eval`, `command -- eval` and `time -p eval` run it. `builtin`
+ * runs a builtin, and `eval` is one, so `builtin eval` runs it too — the
+ * earlier claim that it failed was wrong. `env` and `sudo` run a program
+ * rather than the builtin — `env eval` fails outright, because `eval` is not a
+ * program — so only the words that reach the builtin are listed. `time` is the
+ * one whose option takes an argument (`time -o file eval`), so its options may
+ * be followed by a word; the word may not be the builtin itself. A redirection
+ * may stand between the prefix and the builtin, because bash reads it there.
+ *
+ * `builtinWord` names the builtin the prefix may precede, so the same shape
+ * serves `eval` and `source`: both run in the current shell, and the script
+ * either of them reads may move it. */
+const builtinPrefix = (builtinWord: string): string =>
+	String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]*${EVAL_REDIRECTION})*|(?:time)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]+(?!${builtinWord})[^\s;&|]+)?(?:[ \t]*${EVAL_REDIRECTION})*))[ \t]+`;
+
+/** The spellings of the `source` builtin and of the `.` builtin. */
+const SOURCE_BUILTIN = String.raw`source|["']source["']|\.|["']\.["']`;
+
+/**
+ * Syntax whose `cd` placement this walker cannot replay: subshells and
+ * substitutions (their `cd` is isolated, or nested where we do not look), and
+ * compound commands whose body runs in the current shell but does not start the
+ * list (`{ …; }`, `if …; then`, `for …; do`). A bare `{` only counts as a group
+ * when a separator precedes it, so `${VAR}` is not misread.
+ *
+ * A heredoc body is text, and the walker blanks it out, so a `cd` in it moves
+ * no shell and a `git push` in it is not a push. A command with a heredoc
+ * still declines, because that reading is a model of the shell: a form the
+ * model does not know must not move the shell either.
+ */
+const UNTRACKABLE_CWD = new RegExp(
+  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|(?:${builtinPrefix("eval\\b")})*eval)\b|${LIST_START}(?:${builtinPrefix(SOURCE_BUILTIN)})*(?:${SOURCE_BUILTIN})(?=[ \t]|$)`,
+);
+
+/**
+ * Any of these names the repository directly, and beats both the cwd and
+ * `git -C` — verified: `GIT_DIR=/x/.git git -C /tmp rev-parse --git-dir`
+ * answers `/x/.git`. Scanning the whole prefix rather than only the push's own
+ * list also catches `export GIT_DIR=…` and `env GIT_DIR=…`, which the guard's
+ * own git calls never inherit.
+ */
+const REPO_OVERRIDE_NAMES =
+  "GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES";
+
+/** The words that hand an assignment to the command they run. */
+const REPO_OVERRIDE_CARRIERS = new Set([
+  "export",
+  "env",
+  "command",
+  "sudo",
+  "nohup",
+  "time",
+  "builtin",
+  "eval",
+  "!",
+]);
+
+/**
+ * Whether the prefix sets a repository variable. The name has to be in an
+ * ASSIGNMENT position: `GIT_DIR=/x git push`, `export GIT_DIR=/x` and
+ * `env GIT_DIR=/x git push` set it, while `echo GIT_DIR=/x` only prints the
+ * text. Reading that as an override made the guard decline a push it could
+ * have measured.
+ */
+function hasRepoOverride(code: string): boolean {
+  const pattern = new RegExp(`\\b(${REPO_OVERRIDE_NAMES})=`, "g");
+  for (const match of code.matchAll(pattern)) {
+    const before = code.slice(0, match.index!);
+    const segStart = Math.max(
+      before.lastIndexOf(";"),
+      before.lastIndexOf("&"),
+      before.lastIndexOf("|"),
+      before.lastIndexOf("("),
+      before.lastIndexOf("{"),
+      before.lastIndexOf("}"),
+      before.lastIndexOf("\n"),
+    );
+    const segment = before.slice(segStart + 1).trim();
+    if (segment === "") return true;
+    const words = segment.split(/[ \t]+/).filter(Boolean);
+    if (words.length === 0) return true;
+    let isPrefix = true;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!;
+      if (REPO_OVERRIDE_CARRIERS.has(w)) continue;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
+      if (w.startsWith("-")) continue;
+      const prev = words[i - 1];
+      if (prev && prev.startsWith("-") && !prev.startsWith("--")) continue;
+      if (prev && ["--user", "--group", "-u", "-g"].includes(prev)) continue;
+      isPrefix = false;
+      break;
+    }
+    if (isPrefix) return true;
+  }
+  return false;
+}
+
+/**
+ * Every push in the command, each with the cwd it would run in. A command can
+ * carry more than one push (`git push; cd /big && git push`), and missing the
+ * second would let it slip past unchecked.
+ */
+export function pushTargets(command: string, cwd: string): PushTarget[] {
+  const targets: PushTarget[] = [];
+  const { masked, located, unquoted, syntax } = maskQuotedOperators(command);
+  // The push is located in the SYNTAX view, so a quoted `;` or `(` cannot act
+  // as a separator, and neither can an escaped one: the syntax view blanks
+  // every character the shell reads as text. The `-C` path is then read from
+  // the RAW command at the same offsets, because the mask blanks characters
+  // that are text inside quotes and the path the shell builds is the raw text.
+  for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
+    const pushStart = push.indices?.[1]?.[0] ?? (push.index! + push[0].indexOf("git"));
+    const inList = cwdAt(command, masked, located, pushStart, cwd);
+    // `git -C <path> push` targets that repo, so it wins over any `cd`. A
+    // relative path is relative to the directory the push runs in, not to the
+    // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
+    // Quoting suppresses the shell's tilde expansion here exactly as it does
+    // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
+    const rawC = push.indices?.[2]
+      ? command.slice(push.indices[2][0], push.indices[2][1])
+      : undefined;
+    const bare = rawC === undefined ? undefined : unquote(rawC);
+    // A quote surviving `unquote` means the argument mixed quoting with bare
+    // characters (`git -C /r/"a"2`); the word bash builds is not the text here.
+    let cPath: string | undefined;
+    if (bare === undefined || /["']/.test(bare)) {
+      cPath = undefined;
+    } else if (/^["']/.test(rawC!)) {
+      // Quoted: the shell builds the word from the text as written, and a
+      // quoted `~` is a literal name.
+      cPath = bare;
+    } else if (tildeExpands(bare)) {
+      const word = unescapeWord(bare);
+      const expanded = expandHome(word);
+      // `~user`, `~+` and `~-` name a directory this guard cannot resolve:
+      // another user's home, the previous directory, the working directory.
+      // `~` without a HOME to expand is the same case. The shell resolves all
+      // of them, so the path the guard would measure is not the path the push
+      // names, and the push has to be left alone.
+      cPath = expanded === word ? undefined : expanded;
+    } else {
+      cPath = unescapeWord(bare);
+    }
+    // An expansion names a repository this walk cannot resolve either.
+    // A quoted span is a word, not syntax: `echo "GIT_DIR=/x"` sets nothing,
+    // so only the code outside quotes can name a repository.
+    const override = hasRepoOverride(unquoted.slice(0, pushStart));
+    const expanded = rawC !== undefined && /[$`]/.test(rawC);
+    // No `-C` at all leaves the walk intact; a `-C` that resolved relative to the
+    // directory the push runs in inherits that directory's confidence; an absolute
+    // one is confident by itself; one that produced no path at all (mixed quoting)
+    // is unknowable and must not ride on the walk's confidence.
+    let resolved: PushTarget;
+    if (rawC === undefined) {
+      resolved = inList;
+    } else if (cPath === undefined) {
+      resolved = { cwd: inList.cwd, confident: false, dependsOn: inList.dependsOn };
+    } else if (isAbsolute(cPath)) {
+      resolved = { cwd: cPath, confident: true, dependsOn: [] };
+    } else {
+      resolved = {
+        cwd: joinPath(inList.cwd, cPath),
+        // A relative `-C` is resolved against the directory the push
+        // runs in, which `cd -P` made physical.
+        confident: inList.confident && !inList.physical,
+        dependsOn: inList.dependsOn,
+      };
+    }
+    // A glob in the path is expanded by the shell, so the directory the push
+    // names is whichever entry matched — not the text the guard can see.
+    const globbed = rawC !== undefined && hasUnquotedGlob(rawC);
+    targets.push({
+      cwd: resolved.cwd,
+      confident: resolved.confident && !override && !expanded && !globbed,
+      dependsOn: resolved.dependsOn,
+    });
+  }
+  return targets;
+}
+
+/**
+ * The directory the first push would run in. `check` goes through
+ * `pushTargets` so it can see every push; this is the single-target view.
+ */
+export function commandWorkingDirectory(command: string, cwd: string): string {
+  return pushTargets(command, cwd)[0]?.cwd ?? cwd;
+}
+
+/** Whether a word's leading `~` is one the shell expands. Bash expands it
+ * only when the `~` is unquoted and unescaped, so `~/x` is $HOME/x while
+ * `\~/x` and `'~/x'` are literal names under the current directory. */
+function tildeExpands(value: string): boolean {
+  if (!value.startsWith("~")) return false;
+  let backslashes = 0;
+  while (value[backslashes] === "\\") backslashes++;
+  return backslashes % 2 === 0;
+}
+
+/** Whether the shell would expand a glob in this word. A `*`, `?` or `[`
+ * inside quotes or behind a backslash is a literal character, so only the
+ * characters bash would expand count. */
+function hasUnquotedGlob(value: string): boolean {
+  for (let i = 0; i < value.length; ) {
+    const ch = value[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const end = value.indexOf(ch, i + 1);
+      i = end === -1 ? value.length : end + 1;
+      continue;
+    }
+    if (ch === "*" || ch === "?" || ch === "[") return true;
+    i++;
+  }
+  return false;
 }
 
 /** `~/x` is a shell expansion that `pi.exec` never performs — it passes argv. */
@@ -148,13 +998,116 @@ function expandHome(value: string): string {
   return home ? home + value.slice(1) : value;
 }
 
+/** The text inside a double-quoted span. Bash removes a backslash before
+ * `$`, a backtick, `"`, `\` and a newline; every other backslash stays, so
+ * `cd "dir\\name"` names `dir\name` — one backslash, not two. */
+function decodeDoubleQuoted(span: string): string {
+  return span
+    .slice(1, -1)
+    .replace(/\\(.)/g, (match, ch: string) =>
+      // A backtick is 96; it is spelled as a code so the source carries no
+      // literal backtick.
+      ch === "$" || ch === '"' || ch === "\\" || ch === "\n" || ch.charCodeAt(0) === 96
+        ? ch
+        : match,
+    );
+}
+
+/**
+ * The word bash builds from a command word, and whether it can be read at
+ * all. Quoted spans are literal and are concatenated with the bare text
+ * around them, so `c"d"` is the word `cd`. An ANSI-C span (`$'…'`) carries
+ * escapes this decoder does not read, so a word that contains one is
+ * reported as unreadable and the caller declines.
+ */
+function decodeShellWord(word: string): { value: string; readable: boolean } {
+  let value = "";
+  let i = 0;
+  while (i < word.length) {
+    const ch = word[i]!;
+    if (ch === "\\") {
+      // A backslash escapes the next character, so `\cd` builds `cd`.
+      value += word[i + 1] ?? "";
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && (word[i + 1] === "'" || word[i + 1] === '"')) {
+      const quote = word[i + 1]!;
+      const end = word.indexOf(quote, i + 2);
+      if (end === -1) return { value, readable: false };
+      const body = word.slice(i + 2, end);
+      if (body.includes("\\")) return { value, readable: false };
+      value += body;
+      i = end + 1;
+      continue;
+    }
+    if (ch === "'") {
+      const end = word.indexOf("'", i + 1);
+      if (end === -1) return { value, readable: false };
+      value += word.slice(i + 1, end);
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      const end = word.indexOf('"', i + 1);
+      if (end === -1) return { value, readable: false };
+      value += decodeDoubleQuoted(word.slice(i, end + 1));
+      i = end + 1;
+      continue;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { value, readable: true };
+}
+
+/** A list whose command the shell fixes: `true` and `:` succeed, `false`
+ * fails. Anything else is unknown — the guard must not guess it. */
+const FIXED_STATUS =
+  /^(\S+)(?:[ \t]*(?:[0-9]*(?:&>>?|<<?-?|>>?)|>&|<&)[ \t]*[^\s;|]+)*[ \t]*$/;
+
+function fixedStatus(list: string): boolean | undefined {
+  const text = stripComment(list).trim();
+  const match = FIXED_STATUS.exec(text);
+  if (!match) return undefined;
+  const word = decodeShellWord(match[1] ?? "").value;
+  if (word === "true" || word === ":") return true;
+  if (word === "false") return false;
+  return undefined;
+}
+
+/** The list without its trailing comment. A `#` starts a comment only at the
+ * head of a word, so `false#x` is the word `false#x` and not a comment. */
+function stripComment(list: string): string {
+  const at = /(?:^|[ \t;&|(){}])#/.exec(list);
+  return at ? list.slice(0, at.index) : list;
+}
+
 function unquote(value: string): string {
+  // Inside double quotes bash removes a backslash before `$`, a backtick,
+  // `"`, `\` and a newline, so a quoted path is not the text as written.
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return decodeDoubleQuoted(value);
+  }
   return value.replace(/^['"]|['"]$/g, "");
 }
 
-export function gitRunner(run: CommandRunner, cwd: string): GitRunner {
+/** The shell removes a backslash before the character it escapes, so the word
+ * it builds from `foo\ bar` is `foo bar`. Inside quotes the backslash stays,
+ * which is why this is only used for an unquoted operand. */
+function unescapeWord(value: string): string {
+  return value.replace(/\\(.)/g, "$1");
+}
+
+/** Whether `CDPATH` can redirect a relative `cd` somewhere else. */
+function cdpathIsSet(): boolean {
+  const value = process.env.CDPATH;
+  return typeof value === "string" && value.length > 0;
+}
+
+export function gitRunner(run: CommandRunner, cwd: string, gitBin: string = "git"): GitRunner {
   return async (args) => {
-    const result = await run("git", args, cwd);
+    const result = await run(gitBin, args, cwd);
     if (result.killed || result.code !== 0) return undefined;
     return result.stdout.trim();
   };
@@ -267,6 +1220,10 @@ async function ghPrBase(
  */
 export interface GuardDeps {
   resolveGh?: () => string | null;
+  resolveGit?: () => string | null;
+  /** Whether a path is a directory. Injected so a test can drive the guard
+   * with paths that are not on this machine. */
+  isDirectory?: (path: string) => boolean;
   /** Where a headless warning goes. Injected so a test can observe it. */
   writeWarning?: (message: string) => void;
 }
@@ -294,17 +1251,37 @@ export function stderrWarning(message: string): void {
   writeSync(2, `${message}\n`);
 }
 
+/** One message for a missing `git`, so the startup notice and the per-push
+ * notice state the same fact and the second is not repeated. */
+const GIT_MISSING_WARNING = `${PREFIX} \`git\` was not found, so the pull request size cannot be measured; push is allowed.`;
+
 export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   // Keyed by repo+HEAD+base: a push retried after an unrelated command must not
   // repeat the same warning. Scoped to this runtime, so a reload starts clean.
   const warned = new Set<string>();
   const resolveGh = deps.resolveGh ?? (() => resolveExecutable({ envVar: "GH_BIN", names: "gh" }));
+  const resolveGit = deps.resolveGit ?? (() => resolveExecutable({ envVar: "GIT_BIN", names: "git" }));
   const writeWarning = deps.writeWarning ?? stderrWarning;
+  const isDirectory =
+    deps.isDirectory ??
+    ((path: string) => {
+      try {
+        return statSync(path).isDirectory();
+      } catch {
+        return false;
+      }
+    });
   let ghBin: string | null | undefined;
+  let gitBin: string | null | undefined;
 
   const ghExecutable = (): string | null => {
     if (ghBin === undefined) ghBin = resolveGh();
     return ghBin;
+  };
+
+  const gitExecutable = (): string | null => {
+    if (gitBin === undefined) gitBin = resolveGit();
+    return gitBin;
   };
 
   /**
@@ -327,9 +1304,25 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
     }
   };
 
+  // An availability fact is a fact about the machine, not about the push: a
+  // missing `git` does not become present because another push was attempted.
+  // The warning is delivered once, so a session that pushes repeatedly does
+  // not repeat the same line.
+  const warnedAvailability = new Set<string>();
+  const warnOnce = (ctx: ExtensionContext, message: string): void => {
+    if (warnedAvailability.has(message)) return;
+    warnedAvailability.add(message);
+    warn(ctx, message);
+  };
+
   pi.on("session_start", async (_event, ctx) => {
+    // `git` is reported first: without it the guard cannot measure anything at
+    // all, while a missing `gh` only costs the base-branch discovery.
+    if (!gitExecutable()) {
+      warnOnce(ctx, GIT_MISSING_WARNING);
+    }
     if (ghExecutable()) return;
-    warn(
+    warnOnce(
       ctx,
       `${PREFIX} \`gh\` was not found, so an existing PR's base cannot be discovered; the guard falls back to the remote default branch. For a stacked PR set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`. Install gh: https://github.com/cli/cli#installation`,
     );
@@ -337,42 +1330,88 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
 
   async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
     try {
-      if (!looksLikeGitPush(command)) return;
+      const targets = pushTargets(command, cwd);
+      if (targets.length === 0) return;
 
-      const target = commandWorkingDirectory(command, cwd);
+      const gitExe = gitExecutable();
+      if (!gitExe) {
+        warnOnce(ctx, GIT_MISSING_WARNING);
+        return;
+      }
       const run: CommandRunner = (name, args, dir) =>
         pi.exec(name, args, { cwd: dir, timeout: CHECK_TIMEOUT_MS, signal: ctx.signal });
-      const git = gitRunner(run, target);
       const gh = ghExecutable();
 
-      const base = await resolveBase(
-        git,
-        async () => (gh ? ghPrBase(run, target, gh) : undefined),
-      );
-      if (!base) {
+      for (const target of targets) {
+        if (!target.confident) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable or \`cd -\` is involved; push is allowed.`,
+          );
+          continue;
+        }
+
+        // A `cd` that did not run leaves the shell where it was, so every
+        // later relative name is resolved against the wrong directory. The
+        // directories the answer was derived from have to be directories for
+        // the answer to hold.
+        const missing = target.dependsOn.find((path) => !isDirectory(path));
+        if (missing !== undefined) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets — ${missing} is not a directory; push is allowed.`,
+          );
+          continue;
+        }
+
+        // A path that is not a directory is not the directory the push runs
+        // in. That does not prove the `cd` failed — an earlier command in the
+        // same list may create it (`mkdir sub && cd sub && git push`) — but it
+        // does mean the repository the push would target cannot be named, and
+        // naming one that is not there would measure the wrong repository.
+        if (!isDirectory(target.cwd)) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets — ${target.cwd} is not a directory; push is allowed.`,
+          );
+          continue;
+        }
+
+        const git = gitRunner(run, target.cwd, gitExe);
+        const base = await resolveBase(
+          git,
+          async () => (gh ? ghPrBase(run, target.cwd, gh) : undefined),
+        );
+        if (!base) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine the comparison base; push is allowed. For a stacked PR, set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`.`,
+          );
+          continue;
+        }
+
+        const diff = await inspectDiff(git, base);
+        if (!diff) {
+          warn(ctx, `${PREFIX} could not calculate the diff against ${base}; push is allowed.`);
+          continue;
+        }
+        if (!isOversized(diff)) continue;
+
+        const head = (await git(["rev-parse", "--short", "HEAD"])) ?? "unknown";
+        const key = `${target.cwd}:${head}:${base}`;
+        if (warned.has(key)) continue;
+        warned.add(key);
+
         warn(
           ctx,
-          `${PREFIX} could not determine the comparison base; push is allowed. For a stacked PR, set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`.`,
+          `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
         );
-        return;
+        // One warning per repository per command: `warned` dedupes a repeat of
+        // the same cwd/HEAD/base, while a second push into a different repo is
+        // still measured. Returning here would leave that one unchecked for as
+        // long as the first stayed oversized.
+        continue;
       }
-
-      const diff = await inspectDiff(git, base);
-      if (!diff) {
-        warn(ctx, `${PREFIX} could not calculate the diff against ${base}; push is allowed.`);
-        return;
-      }
-      if (!isOversized(diff)) return;
-
-      const head = (await git(["rev-parse", "--short", "HEAD"])) ?? "unknown";
-      const key = `${target}:${head}:${base}`;
-      if (warned.has(key)) return;
-      warned.add(key);
-
-      warn(
-        ctx,
-        `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
-      );
     } catch (error) {
       // Never let this guard be the reason a push fails: a throw from a
       // `tool_call` handler blocks the tool, and a `user_bash` handler failure

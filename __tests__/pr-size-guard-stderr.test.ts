@@ -36,7 +36,7 @@ function runHeadless(
     };
     // hasUI: false routes warnings to stderr — the surface whose pipe is closed.
     const ctx = { cwd: "/repo", hasUI: false, signal: undefined, ui: { notify() {} } };
-    guard(pi, { resolveGh: () => "/bin/true" });
+    guard(pi, { resolveGh: () => "/bin/true", isDirectory: () => true });
     ${body}
   `;
   return new Promise((resolve) => {
