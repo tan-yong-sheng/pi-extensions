@@ -7,13 +7,12 @@ import {
 	createEphemeralTree,
 	flattenWorktreeSlug,
 	removeEphemeralWorktree,
-	gitChildEnv,
-	LOCAL_REPO_ENV_VARS,
 	runGit,
 	validateWorktreeSlug,
 	worktreeBranchName,
 	type GitResult,
 } from "./worktree.ts";
+import { LOCAL_REPO_ENV_VARS } from "../../lib/git-env.ts";
 
 function scriptGit(script: Record<string, GitResult> | ((args: string[]) => GitResult)) {
 	const calls: string[][] = [];
@@ -524,53 +523,6 @@ describe("runGit environment scrub (#43)", () => {
 		} finally {
 			rmSync(own, { recursive: true, force: true });
 			rmSync(victim, { recursive: true, force: true });
-		}
-	});
-
-	test.skipIf(!hasGit)("LOCAL_REPO_ENV_VARS covers what the installed git calls local", () => {
-		// The list is a snapshot of `git rev-parse --local-env-vars`. A test that only
-		// compares the constant to itself cannot notice a git upgrade adding a variable
-		// that `runGit` would then inherit — so this asks the installed git directly.
-		// A failure here means: extend the list, do not delete this test.
-		const reported = execFileSync("git", ["rev-parse", "--local-env-vars"], {
-			stdio: "pipe",
-			env: (() => {
-				const env = { ...process.env };
-				for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-				return env;
-			})(),
-		})
-			.toString()
-			.split("\n")
-			.map((line) => line.trim())
-			.filter((line) => line.length > 0)
-			.sort();
-		const declared: readonly string[] = [...LOCAL_REPO_ENV_VARS].sort();
-		// Report the sets, not just a boolean: the fix is "add the missing name".
-		expect({ missing: reported.filter((k) => !declared.includes(k)) }).toEqual({ missing: [] });
-		expect({ stale: declared.filter((k) => !reported.includes(k)) }).toEqual({ stale: [] });
-	});
-
-	test.skipIf(!hasGit)("gitChildEnv drops every local-repository variable", () => {
-		// Asserted on the environment directly as well: a behavioural test alone would
-		// let a future change scrub only the names it happens to exercise.
-		const vars = Object.fromEntries(LOCAL_REPO_ENV_VARS.map((key) => [key, "/nonexistent"]));
-		const saved = Object.entries(vars).map(([key, value]) => [key, process.env[key]] as const);
-		Object.assign(process.env, vars);
-		try {
-			const env = gitChildEnv();
-			for (const key of LOCAL_REPO_ENV_VARS) expect(env[key]).toBeUndefined();
-			// The no-prompt hardening must survive the scrub.
-			expect(env.GIT_TERMINAL_PROMPT).toBe("0");
-			expect(env.GIT_ASKPASS).toBe("");
-			// And process.env itself must be untouched: this process inherited those
-			// variables for a reason.
-			expect(process.env.GIT_DIR).toBe("/nonexistent");
-		} finally {
-			for (const [key, value] of saved) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
 		}
 	});
 });

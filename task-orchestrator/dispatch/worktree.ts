@@ -22,6 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { gitChildEnv } from "../../lib/git-env.ts";
 import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement";
 
 export type GitResult = { code: number | null; stdout: string; stderr: string };
@@ -31,14 +32,6 @@ export type GitRunner = (
 	cwd: string,
 	signal?: AbortSignal,
 ) => Promise<GitResult>;
-
-// Env vars to prevent git/SSH from prompting for credentials (which hangs
-// the caller). Mirrors the spike findings: GIT_TERMINAL_PROMPT=0 stops
-// /dev/tty prompts, GIT_ASKPASS='' disables GUI askpass, stdin ignored.
-const GIT_NO_PROMPT_ENV: Record<string, string> = {
-	GIT_TERMINAL_PROMPT: "0",
-	GIT_ASKPASS: "",
-};
 
 /** Layer 2: config keys that make git run an external program. `-c` overrides
  * repository config, so a background `git worktree add` can never execute the
@@ -794,66 +787,6 @@ function defaultPathFs(): {
   dirname: (p: string) => string;
 } {
   return { existsSync, dirname };
-}
-
-/** Every variable `git rev-parse --local-env-vars` reported when this list was
- * captured (git 2.43 here) — the GIT_* set git itself calls local to a repository,
- * taken whole rather than filtered to the names that look dangerous. The version is
- * where the snapshot came from, not a contract: the drift test in
- * `worktree.test.ts` is what keeps it honest across upgrades.
- *
- * `runGit` removes these from the CHILD's environment (#43). They outrank `-C`, so
- * in any process that inherited one — a git hook, a wrapper script, an editor
- * integration — every git call would otherwise operate on the repository the
- * variable names instead of the one passed as `cwd`. `GIT_DIR` is the sharp edge:
- * with it set, `git -C <tmpdir>` still resolves the repository it names.
- *
- * Deliberately not scrubbed from `process.env` itself: this process inherited those
- * variables for a reason, and another consumer may rely on them. Only the child
- * sees the narrowed environment.
- *
- * Reused by the #33 tests rather than duplicated there, so the list a test asserts
- * against is the list the runner actually applies.
- *
- * Scope: this covers `runGit`, which is the only place THIS extension spawns git
- * directly. `pi.exec("git", …)` call sites elsewhere in the repo (`lib/bash-tool-call.ts`,
- * `dirty-repo-guard.ts`) take no `env` option from the SDK, so they still inherit
- * the ambient variables and can be retargeted the same way. Scrubbing those needs
- * an SDK change or a wrapper at their call sites — issue #49 — rather than claimed
- * fixed here.
- *
- * This is a snapshot, and a snapshot can fall behind git: a future version may add
- * a repository-local variable that this list does not name, and `runGit` would
- * inherit it. A test that only compares this constant against itself cannot catch
- * that, so one does instead: it asks the installed git for
- * `rev-parse --local-env-vars` and fails when the two sets differ. Upgrading git
- * then surfaces a missing entry as a failing test rather than as a silently
- * retargeted git call. */
-export const LOCAL_REPO_ENV_VARS = [
-	"GIT_DIR",
-	"GIT_WORK_TREE",
-	"GIT_IMPLICIT_WORK_TREE",
-	"GIT_INDEX_FILE",
-	"GIT_OBJECT_DIRECTORY",
-	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-	"GIT_COMMON_DIR",
-	"GIT_PREFIX",
-	"GIT_GRAFT_FILE",
-	"GIT_SHALLOW_FILE",
-	"GIT_REPLACE_REF_BASE",
-	"GIT_NO_REPLACE_OBJECTS",
-	"GIT_CONFIG",
-	"GIT_CONFIG_COUNT",
-	"GIT_CONFIG_PARAMETERS",
-] as const;
-
-/** The environment a git child gets: no-prompt hardening applied, local-repository
- * variables removed. Exported so a test can assert the exact environment rather
- * than inferring it from git's behaviour. */
-export function gitChildEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_NO_PROMPT_ENV };
-	for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-	return env;
 }
 
 /** Prod git runner: no-prompt env, ignored stdin, bounded output, hooks

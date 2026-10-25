@@ -6,9 +6,13 @@
  * Both `bash` tool calls and `!` commands are watched, because either can push.
  *
  * Wiring decisions worth keeping:
- *   - `git`/`gh` run through `pi.exec` (argv arrays, no shell), so no user text
- *     reaches an interpreter and timeout/cancel are the SDK's.
- *   - `pi.exec` resolves a child it killed with `code: 0` and whatever partial
+ *   - `git`/`gh` run through `runIn` (argv arrays, no shell), so no user text
+ *     reaches an interpreter. Deliberately not `pi.exec`: the SDK's exec
+ *     options carry no `env`, so its child inherits an ambient `GIT_DIR` and
+ *     every git read — including the one `gh` makes — targets the repository
+ *     that variable names rather than the one the push runs in (issue #49).
+ *     `runIn` spawns with those variables removed.
+ *   - A child killed for exceeding the timeout resolves with whatever partial
  *     stdout had arrived (measured: `printf partial; sleep 5` with a 200 ms
  *     timeout gives `{stdout: "partial", code: 0, killed: true}`). Reading only
  *     `code` would therefore turn a truncated diff into a confident answer, so
@@ -26,6 +30,7 @@ import { statSync, writeSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { runIn } from "./lib/git-env.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 
 const MAX_CHANGED_LINES = 800;
@@ -38,6 +43,8 @@ export interface CommandResult {
   stderr: string;
   code: number;
   killed: boolean;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
 }
 
 /** Runs one argv command. The only process seam the decision logic needs. */
@@ -48,7 +55,10 @@ export type CommandRunner = (
 ) => Promise<CommandResult>;
 
 /** Trimmed stdout of one `git` invocation, or undefined when it did not succeed. */
-export type GitRunner = (args: string[]) => Promise<string | undefined>;
+export type GitRunner = {
+  (args: string[]): Promise<string | undefined>;
+  isTruncated?: (args: readonly string[]) => boolean;
+};
 
 export interface DiffSize {
   lines: number;
@@ -991,7 +1001,8 @@ function hasUnquotedGlob(value: string): boolean {
   return false;
 }
 
-/** `~/x` is a shell expansion that `pi.exec` never performs — it passes argv. */
+/** `~/x` expands here because the child gets an argv array, so no shell has
+ * already turned it into a path. */
 function expandHome(value: string): string {
   if (value !== "~" && !value.startsWith("~/")) return value;
   const home = process.env.HOME || process.env.USERPROFILE;
@@ -1106,11 +1117,15 @@ function cdpathIsSet(): boolean {
 }
 
 export function gitRunner(run: CommandRunner, cwd: string, gitBin: string = "git"): GitRunner {
-  return async (args) => {
+  const truncations = new Map<string, boolean>();
+  const runner: GitRunner = async (args) => {
     const result = await run(gitBin, args, cwd);
+    truncations.set(args.join("\0"), result.stdoutTruncated === true);
     if (result.killed || result.code !== 0) return undefined;
     return result.stdout.trim();
   };
+  runner.isTruncated = (args) => truncations.get(args.join("\0")) ?? false;
+  return runner;
 }
 
 /** Explicit base first: the only source that works for a stacked PR. */
@@ -1175,9 +1190,14 @@ export async function inspectDiff(git: GitRunner, base: string): Promise<DiffSiz
   const mergeBase = await git(["merge-base", base, "HEAD"]);
   if (!mergeBase) return undefined;
 
-  const numstat = await git(["diff", "--numstat", `${mergeBase}...HEAD`]);
+  const numstatArgs = ["diff", "--numstat", `${mergeBase}...HEAD`];
+  const numstat = await git(numstatArgs);
+  if (numstat === undefined || git.isTruncated?.(numstatArgs)) {
+    return undefined;
+  }
+
   const names = await git(["diff", "--name-only", "-z", `${mergeBase}...HEAD`]);
-  if (numstat === undefined || names === undefined) return undefined;
+  if (names === undefined) return undefined;
 
   return { lines: countChangedLines(numstat), files: names.split("\0").filter(Boolean).length };
 }
@@ -1226,7 +1246,21 @@ export interface GuardDeps {
   isDirectory?: (path: string) => boolean;
   /** Where a headless warning goes. Injected so a test can observe it. */
   writeWarning?: (message: string) => void;
+  /**
+   * The process seam for `git`/`gh`. Defaults to `runIn`, which spawns with the
+   * repository-local environment removed; injected so the decision logic can be
+   * driven without spawning anything.
+   */
+  run?: CommandRunnerWithOptions;
 }
+
+/** One argv command plus the bounds the guard puts on it. */
+export type CommandRunnerWithOptions = (
+  command: string,
+  cwd: string,
+  args: string[],
+  options: { timeout: number; signal?: AbortSignal },
+) => Promise<CommandResult>;
 
 /**
  * Prints one line. No ANSI, no control bytes — a CI log is the consumer.
@@ -1271,6 +1305,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         return false;
       }
     });
+  const runProcess = deps.run ?? runIn;
   let ghBin: string | null | undefined;
   let gitBin: string | null | undefined;
 
@@ -1338,8 +1373,14 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         warnOnce(ctx, GIT_MISSING_WARNING);
         return;
       }
+      // Not `pi.exec`: its options carry no `env`, so the child inherits an
+      // ambient `GIT_DIR` and every `git` — and `gh`, which shells out to it —
+      // reads the repository that variable names instead of the target (issue
+      // #49). `runIn` spawns with the repository-local variables removed. It
+      // keeps the timeout and the context signal, and resolves a spawn failure
+      // as `code: 1` rather than rejecting.
       const run: CommandRunner = (name, args, dir) =>
-        pi.exec(name, args, { cwd: dir, timeout: CHECK_TIMEOUT_MS, signal: ctx.signal });
+        runProcess(name, dir, args, { timeout: CHECK_TIMEOUT_MS, signal: ctx.signal });
       const gh = ghExecutable();
 
       for (const target of targets) {
