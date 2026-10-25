@@ -10,6 +10,7 @@ import {
 } from "../pr-size-guard.ts";
 import { execGit } from "./bash-tool-call.ts";
 import {
+  fixtureEnv,
   gitChildEnv,
   LOCAL_REPO_ENV_VARS,
   MAX_OUTPUT_BYTES,
@@ -46,9 +47,7 @@ const withEnv = async <T>(vars: Record<string, string | undefined>, run: () => P
 /** A repository `git init` will accept regardless of the environment this test
  * process inherited — the same guard the #43 fixture uses. */
 const initRepo = (root: string): void => {
-  const env = { ...process.env };
-  for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-  execFileSync("git", ["init", "-q"], { cwd: root, env, stdio: "pipe" });
+  execFileSync("git", ["init", "-q"], { cwd: root, env: fixtureEnv(), stdio: "pipe" });
 };
 
 const dirs: string[] = [];
@@ -277,9 +276,10 @@ describe("LOCAL_REPO_ENV_VARS", () => {
     // installed git.
     // The list may be ahead of an older installed git; it may not be behind it.
     // A failure here means: add the missing name, do not delete this test.
-    const env = { ...process.env };
-    for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-    const reported = execFileSync("git", ["rev-parse", "--local-env-vars"], { stdio: "pipe", env })
+    const reported = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+      stdio: "pipe",
+      env: fixtureEnv(),
+    })
       .toString()
       .split("\n")
       .map((line) => line.trim())
@@ -308,6 +308,34 @@ describe("LOCAL_REPO_ENV_VARS", () => {
     expect(line).toBeDefined();
     for (const key of LOCAL_REPO_ENV_VARS) {
       expect({ [key]: line!.includes(`-u ${key}`) }).toEqual({ [key]: true });
+    }
+  });
+});
+
+describe("fixtureEnv", () => {
+  it("drops every local-repository variable and still honours the extras", () => {
+    // Pins what the helper does: every name in the constant is removed, and
+    // the extras are applied first so passing one cannot defeat the scrub. It
+    // cannot pin membership of the constant — dropping a name from
+    // `LOCAL_REPO_ENV_VARS` leaves this green, and the "covers what the
+    // installed git calls local" test in the block above is what catches that.
+    const vars = Object.fromEntries(LOCAL_REPO_ENV_VARS.map((key) => [key, "/nonexistent"]));
+    const saved = Object.entries(vars).map(([key, value]) => [key, process.env[key]] as const);
+    for (const [key, value] of Object.entries(vars)) process.env[key] = value;
+    try {
+      const env = fixtureEnv();
+      for (const key of LOCAL_REPO_ENV_VARS) {
+        expect({ [key]: env[key] }).toEqual({ [key]: undefined });
+      }
+      // The extras are applied before the scrub, so passing a local-repository
+      // variable cannot defeat it.
+      expect(fixtureEnv({ GIT_DIR: "/nonexistent" }).GIT_DIR).toBeUndefined();
+      expect(fixtureEnv({ FIXTURE_PROBE: "kept" }).FIXTURE_PROBE).toBe("kept");
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });

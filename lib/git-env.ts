@@ -86,6 +86,27 @@ export function gitChildEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** The environment a test fixture needs: the inherited one with every
+ * local-repository variable removed, so a fixture's own `git init` cannot land
+ * inside the repository the suite is running in. Git exports `GIT_DIR` to a
+ * pre-push hook (measured: `/repo/.git/worktrees/wt` when pushing from a linked
+ * worktree), and any of the fifteen can also reach a child by plain
+ * inheritance — which is why the pre-push hook here unsets all of them before
+ * it runs the suite.
+ *
+ * Test-only, and deliberately here rather than beside the fixtures: seven
+ * places across five fixture files each rebuilt this loop over
+ * `LOCAL_REPO_ENV_VARS`, and every fixture added later has to remember it.
+ * Production code wants `gitChildEnv()`, which removes the same names and adds
+ * the no-prompt settings. */
+export function fixtureEnv(
+  extra: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+  return env;
+}
+
 export interface GitRunOptions {
   signal?: AbortSignal;
   timeout?: number;
