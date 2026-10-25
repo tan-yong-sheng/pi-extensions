@@ -170,6 +170,48 @@ describe("OCR round-9 findings", () => {
     expect(moves[0].landsOn).toBe("main");
   });
 
+  it("sees a switch on any line of a here-document body feeding a shell", async () => {
+    // The body is the interpreter's program, so every command in it runs.
+    // A single-line body proved nothing: pushing the whole body as one
+    // segment made it a single word, so a switch on a later line was
+    // invisible. Each of these really leaves main (proved with real bash
+    // and real git in a scratch repo).
+    const bodies = [
+      "git switch feat",
+      "echo benign-prelude\ngit switch -c BREAKS",
+      "git status\ngit switch -c BREAKS",
+      "\ngit switch feat",
+      "# a comment\ngit switch feat",
+      "echo a; git switch feat",
+      "echo x | git switch feat",
+      "cd . && git switch feat",
+      "true\neval 'git switch feat'",
+      "true\nbash -c 'git switch feat'",
+    ];
+    for (const body of bodies) {
+      const d = await decide(`bash <<'EOF'\n${body}\nEOF`, onProtected);
+      expect(d.blocked, body).toBe(true);
+    }
+    // And the target it names is the branch the body switches to, not the
+    // body text up to the first newline.
+    const named = await decide("bash <<'EOF'\necho hi\ngit switch feat\nEOF", onProtected);
+    expect(named.blocked).toBe(true);
+    if (!named.blocked) throw new Error("expected blocked");
+    expect(named.reason).toContain("'feat'");
+  });
+
+  it("does not read a here-document body that only feeds a filter", async () => {
+    // `cat <<'IN'` writes its body to stdout; it never runs it. The nested
+    // here-document is inert, so the switch inside it is not a move — proved
+    // with real bash and real git: HEAD stayed on main and no branch was
+    // created. Scanning it would refuse a command that does nothing.
+    const d = await decide(
+      "bash <<'EOF'\ntrue\ncat <<'IN'\ngit switch feat\nIN\nEOF",
+      onProtected,
+    );
+    expect(d.blocked).toBe(false);
+  });
+
   it("sees a switch under a slot wrapper whose flag takes a value", async () => {
     // `taskset -c 0` fills the wrapper's positional slot with the mask, so
     // the token after it is the command. Eating a positional anyway consumed

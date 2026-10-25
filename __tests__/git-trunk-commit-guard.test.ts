@@ -368,6 +368,31 @@ describe("alias expansion (in-command -c definitions)", () => {
     ).toEqual({ branch: "main", unresolvable: false });
   });
 
+  it("sees a commit on any line of a here-document body feeding a shell", () => {
+    // The verifier reported this hole in this guard. The body is the
+    // interpreter's program, so a commit on any line runs; pushing the whole
+    // body as one segment made it a single word and hid every line after the
+    // first. Both paths — the bare commit site and the checkout-then-commit
+    // pattern — now see it.
+    for (const cmd of [
+      "bash <<'EOF'\ngit commit -m x\nEOF",
+      "bash <<'EOF'\necho benign\ngit commit -m x\nEOF",
+      "bash <<'EOF'\ngit status\ngit commit -m x\nEOF",
+      "bash <<'EOF'\necho a; git commit -m x\nEOF",
+    ]) {
+      expect(findCommitSites(cmd, "/repo").length, cmd).toBe(1);
+    }
+    for (const cmd of [
+      "bash <<'EOF'\ngit checkout main && git commit -m x\nEOF",
+      "bash <<'EOF'\necho benign\ngit checkout main && git commit -m x\nEOF",
+    ]) {
+      expect(protectedCheckoutThenCommit(cmd), cmd).toEqual({
+        branch: "main",
+        unresolvable: false,
+      });
+    }
+  });
+
   it("keeps the parent's pending branch across a command substitution", () => {
     // OCR high: a `$(...)` substitution runs in a subshell, so the checkout
     // inside it cannot be proven to leave the parent's HEAD on `main`. The

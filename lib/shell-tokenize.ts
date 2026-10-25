@@ -634,12 +634,12 @@ function skipHeredocBodies(
     if (!doc.quoted || doc.feedsInterpreter) {
       inners.push(...extractInnerCommands(body, { quotesAreLiteral: true }));
       if (doc.feedsInterpreter) {
-        // The body is the interpreter's program, so its command lines are
-        // not wrapped in a substitution: `git switch feat` on a line of its
-        // own is a command the interpreter runs. The trailing newline that
-        // ended the body is not part of the last command, so it is trimmed:
-        // a branch name carrying it would not match the protected set.
-        inners.push(body.replace(/\n+$/, ""));
+        // The body is the interpreter's program, so each command in it runs.
+        // The body is re-split the way the interpreter splits it, so a line
+        // holding a separator (`echo a; git switch feat`, a pipe, `&&`) has
+        // its later command judged too, and a nested here-document inside
+        // the body is skipped the same way the interpreter skips it.
+        inners.push(...splitSegments(body));
       }
     }
     i = found.end;
