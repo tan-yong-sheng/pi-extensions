@@ -58,25 +58,118 @@ export function parseWaitIds(value: string | undefined): string[] {
 
 /** Build the `pueue wait` argument vector for the resolved target ids.
  *
- * `-g` is emitted only for the implicit whole-scope wait. pueue resolves a
- * selection as `all` > `group` > `task_ids` (pueue v4.0.4,
+ * `-g` is emitted only for a wait that covers the caller's whole group.
+ * pueue resolves a selection as `all` > `group` > `task_ids` (pueue v4.0.4,
  * `client/commands/mod.rs:selection_from_params`), so pairing `-g` with
  * explicit ids does not scope the wait to those ids — it silently discards
- * them and waits for the entire group instead. That pairing is the bug the
- * "never pairs -g with explicit ids" test in status-log.test.ts pins.
+ * them and waits for the entire group instead. `groupScoped` is therefore
+ * false for an explicit-id wait, and false whenever the wait's group holds a
+ * `Stashed` task: `-g` re-admits it whether or not it was in the caller's
+ * scope, so naming the remaining ids is the only way to leave it out.
  *
- * `explicitIds` is a plain boolean because the call site derives it once
- * (`tokens.length > 0`) and uses that same local for both `targets` and this
- * flag, so the two cannot disagree. The call site itself stays outside this
- * seam: `handleAction` has no unit-test entry point, so swapping the call
- * for the old inline expression would not fail these tests. */
+ * `planWait` is the caller: it owns the order — split, then decide scope. */
 export function buildWaitArgs(input: {
 	targets: number[];
 	groups: string[];
-	explicitIds: boolean;
+	groupScoped: boolean;
 }): string[] {
-	const groupFlag = !input.explicitIds && input.groups.length === 1 ? ["-g", input.groups[0]!] : [];
+	const groupFlag = input.groupScoped && input.groups.length === 1 ? ["-g", input.groups[0]!] : [];
 	return ["wait", "-q", ...groupFlag, ...input.targets.map(String)];
+}
+
+/** Split wait targets into the ones `pueue wait` can settle and the ones it
+ * cannot. A stashed task settles only once it is enqueued — a `delay:` stash
+ * re-enqueues at `enqueue_at`, a plain stash waits for `pueue enqueue` — and
+ * `pueue wait` returns when its targets are done, not when they are enqueued,
+ * so were a stashed target waited on, the caller would block until the task
+ * finishes — never, for a plain stash — or until its own timeout or an abort,
+ * whichever comes first.
+ *
+ * The dispatch, restart and reload paths are weaker guards, not the same one:
+ * each keys on a recorded `delay:`, not on the state. `task-dispatch.ts` skips
+ * its waiter when `delayExpr` is set, `restartLinks` (in `task-backend.ts`)
+ * when the previous run recorded a delay, and `delivery.ts` when the task is
+ * still `stashed` *and* carries a delay. A plain stash keeps its waiter on all
+ * three.
+ *
+ * Unrecognized states stay waitable: the split removes only what pueue will
+ * demonstrably not settle. */
+export function splitWaitTargets(
+	targets: number[],
+	stateOf: (id: number) => string,
+): { waitable: number[]; stashed: number[] } {
+	const waitable: number[] = [];
+	const stashed: number[] = [];
+	for (const id of targets) (stateOf(id) === "stashed" ? stashed : waitable).push(id);
+	return { waitable, stashed };
+}
+
+/** The whole wait decision as data: nothing to wait for, only stashed
+ * targets, or the ids and argument vector to wait on.
+ *
+ * This is a module of its own because `handleAction` has no unit-test entry
+ * point: without it, both rules that keep the wait short — drop `Stashed`
+ * targets, and emit `-g` only for a group with nothing stashed in it — are
+ * reachable only through a live session.
+ *
+ * `stashedGroups` must describe the wait's whole group, not just the caller's
+ * scope: `-g` selects every task in the group, so a stashed task outside the
+ * scope is re-admitted by the flag. Dropping the flag narrows the wait to the
+ * caller's own ids — the only direction available, since `-g` cannot exclude
+ * anything.
+ *
+ * `scopeIsSession` says the wait's targets are the session's own tasks. Only
+ * then may `-g` stand in for the ids. A directory scope is a filter the caller
+ * named, and `-g` would replace it with every task in the group — including
+ * tasks in other directories, which the caller did not ask to wait for. The
+ * ids are named instead, which is the only direction available: `-g` can
+ * widen a wait, never narrow it.
+ *
+ * `isolatedGroup` is the name of the group this session owns alone, and `-g`
+ * may stand in for the ids only for that group. The legacy migration group is
+ * named after the last eight characters of the session id, so two sessions can
+ * share it, and the default group belongs to no session at all: `-g` there
+ * waits for tasks this session never asked about. The ids are named instead. */
+export type WaitPlan =
+	| { kind: "empty" }
+	| { kind: "nothing-to-wait-for"; stashed: number[] }
+	| { kind: "wait"; ids: number[]; stashed: number[]; args: string[] };
+
+export function planWait(input: {
+	targets: number[];
+	explicitIds: boolean;
+	scopeIsSession: boolean;
+	isolatedGroup: string | undefined;
+	states: Map<number, string>;
+	groupOf: (id: number) => string;
+	stashedGroups: ReadonlySet<string>;
+}): WaitPlan {
+	if (input.targets.length === 0) return { kind: "empty" };
+	const { waitable, stashed } = splitWaitTargets(input.targets, (id) => input.states.get(id) ?? "unknown");
+	if (waitable.length === 0) return { kind: "nothing-to-wait-for", stashed };
+	const groups = [...new Set(waitable.map((id) => input.groupOf(id)))];
+	const groupHoldsStashed = groups.some((group) => input.stashedGroups.has(group));
+	// `-g` stands for every task in the group, so it may stand in for the ids
+	// only when the group holds this session's tasks and no one else's.
+	const groupIsIsolated =
+		input.isolatedGroup !== undefined &&
+		groups.length === 1 &&
+		groups[0] === input.isolatedGroup;
+	return {
+		kind: "wait",
+		ids: waitable,
+		stashed,
+		args: buildWaitArgs({
+			targets: waitable,
+			groups,
+			groupScoped:
+				!input.explicitIds &&
+				input.scopeIsSession &&
+				groupIsIsolated &&
+				stashed.length === 0 &&
+				!groupHoldsStashed,
+		}),
+	};
 }
 
 /** Render one waited task's result block: state line + tail. Terminal
