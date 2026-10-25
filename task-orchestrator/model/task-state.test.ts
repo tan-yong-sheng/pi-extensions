@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync } from "node:fs";
-import { bgTasksTmpDir, listRowLine, stashedGroupsOf, taskActivity, taskTiming } from "./task-state.ts";
+import { bgTasksTmpDir, listRowLine, pausedGroupsOf, stashedGroupsOf, taskActivity, taskTiming } from "./task-state.ts";
 
 const NOW = Date.parse("2026-10-12T12:00:00.000Z");
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -142,5 +142,45 @@ describe("stashedGroupsOf (issue #29)", () => {
 
 	test("an empty snapshot yields no groups", () => {
 		expect(stashedGroupsOf({} as never).size).toBe(0);
+	});
+});
+
+describe("pausedGroupsOf (issue #41)", () => {
+	const state = (tasks: Record<string, unknown>) => ({ tasks }) as never;
+	const task = (id: number, group: string | undefined, stateName: string) => ({
+		id,
+		...(group === undefined ? {} : { group }),
+		status: { [stateName]: {} },
+	});
+
+	test("collects every group holding a paused task, and only those", () => {
+		// Asymmetric on purpose: a group holding both a paused and a settled
+		// task would still pass with the predicate inverted, and so would a
+		// group holding only a paused task if the stashed set were returned.
+		const groups = pausedGroupsOf(
+			state({
+				"1": task(1, "pi-bg-tasks-s-only-paused", "Paused"),
+				"2": task(2, "pi-bg-tasks-s-only-done", "Done"),
+				"3": task(3, "pi-bg-tasks-s-only-running", "Running"),
+				"4": task(4, "pi-bg-tasks-s-mixed", "Done"),
+				"5": task(5, "pi-bg-tasks-s-mixed", "Paused"),
+				"6": task(6, "pi-bg-tasks-s-stashed", "Stashed"),
+			}),
+		);
+		expect([...groups].sort()).toEqual([
+			"pi-bg-tasks-s-mixed",
+			"pi-bg-tasks-s-only-paused",
+		]);
+	});
+
+	test("ignores a paused task with no group, which no managed-group flag can select", () => {
+		// Size, not contents: bun's `toEqual` ignores an `undefined` element, so
+		// `[...groups]` compares equal to `[]` even with the type guard dropped.
+		const groups = pausedGroupsOf(state({ "1": task(1, undefined, "Paused") }));
+		expect(groups.size).toBe(0);
+	});
+
+	test("an empty snapshot yields no groups", () => {
+		expect(pausedGroupsOf({} as never).size).toBe(0);
 	});
 });
