@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
 	DEEP_READ_LINES,
 	MAX_LOG_LINES,
@@ -18,6 +19,11 @@ import {
 	parseWaitTimeout,
 	splitWaitTargets,
 	planWait,
+	pausedReason,
+	stashedReason,
+	unsettleableClause,
+	composeNothingToWaitFor,
+	composeNotWaitedOn,
 	statusTruncationNote,
 } from "./status-log.ts";
 
@@ -308,6 +314,179 @@ describe("action=wait helpers (ticket #9)", () => {
 		expect(split.stashed).toEqual([9]);
 	});
 
+	test("splitWaitTargets drops Paused targets, which pueue wait never settles", () => {
+		// Regression (#41): a Paused task is equally not-done, so a wait that includes
+		// one burns the caller's whole timeout. Measured on a real daemon: task
+		// Running -> Paused, then `timeout 6 pueue wait -q <id>` -> rc=124 at 6007ms.
+		const states = new Map<number, string>([
+			[9, "stashed"],
+			[10, "done"],
+			[11, "queued"],
+			[12, "running"],
+			[13, "paused"],
+		]);
+		const split = splitWaitTargets([9, 10, 11, 12, 13], (id) => states.get(id) ?? "unknown");
+		expect(split.waitable).toEqual([10, 11, 12]);
+		expect(split.stashed).toEqual([9]);
+		expect(split.paused).toEqual([13]);
+	});
+
+	test("splitWaitTargets keeps Queued and Locked waitable", () => {
+		// Queued will run, and Locked is dependency-transient, so both settle. The
+		// classification is not "not-done = skip", and this pins that line.
+		const states = new Map<number, string>([[20, "queued"], [21, "locked"]]);
+		const split = splitWaitTargets([20, 21], (id) => states.get(id) ?? "unknown");
+		expect(split.waitable).toEqual([20, 21]);
+		expect(split.paused).toEqual([]);
+	});
+
+	test("planWait reports paused and stashed separately", () => {
+		// The two get different sentences: a stash waits for a human `enqueue`, a
+		// pause will continue once resumed. Collapsing them would misdescribe one.
+		const states = new Map<number, string>([[9, "stashed"], [10, "done"], [13, "paused"]]);
+		const plan = planWait({
+			targets: [9, 10, 13],
+			explicitIds: true,
+			scopeIsSession: true,
+			isolatedGroup: undefined,
+			states,
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set<string>(),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.ids).toEqual([10]);
+		expect(plan.paused).toEqual([13]);
+		expect(plan.stashed).toEqual([9]);
+	});
+
+	test("planWait with only paused targets reports nothing to wait for", () => {
+		const plan = planWait({
+			targets: [13],
+			explicitIds: true,
+			scopeIsSession: true,
+			isolatedGroup: undefined,
+			states: new Map([[13, "paused"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set<string>(),
+		});
+		expect(plan.kind).toBe("nothing-to-wait-for");
+		if (plan.kind !== "nothing-to-wait-for") return;
+		expect(plan.paused).toEqual([13]);
+	});
+
+	test("the paused and stashed reasons say resume vs enqueue, and never merge", () => {
+		// #41: the two states need different words. A stash waits for a human
+		// `enqueue`; a pause continues once resumed. One merged sentence would give
+		// half the callers the wrong remedy.
+		expect(pausedReason()).toContain("resume");
+		expect(pausedReason()).not.toContain("enqueued");
+		expect(stashedReason()).toContain("enqueued");
+		expect(stashedReason()).not.toContain("resume");
+		// #29's `delay:` distinction must survive: a plain stash never self-enqueues.
+		expect(stashedReason()).toContain("`delay:`");
+	});
+
+	test("unsettleableClause renders each id with the state it is in", () => {
+		expect(unsettleableClause({ paused: [], stashed: [] })).toBe("");
+		expect(unsettleableClause({ paused: [13], stashed: [] })).toBe("13 is paused");
+		expect(unsettleableClause({ paused: [13, 14], stashed: [] })).toBe("13, 14 are paused");
+		expect(unsettleableClause({ paused: [], stashed: [9] })).toBe("9 is stashed");
+		// One clause for both states would say that every id is in both of them.
+		expect(unsettleableClause({ paused: [13], stashed: [9] })).toBe("13 is paused and 9 is stashed");
+	});
+
+	test("the composed lines name each id once, with the pueue: prefix", () => {
+		// Regression (review round 1): the real output was
+		//   "Not waited on: 13, 9 - 13 is paused ..."
+		// - ids repeated, and the `pueue:` prefix gone, though the issue's acceptance
+		// asks for `pueue:N is paused`. Pinning the COMPOSED string is the point: the
+		// bug lived in the assembly, not in any one helper.
+		const display = (id: number) => `pueue:${id}`;
+		const nothing = composeNothingToWaitFor({ paused: [13], stashed: [] }, display);
+		expect(nothing).toContain("Nothing to wait for: pueue:13 is paused.");
+		expect(nothing.match(/pueue:13/g)?.length).toBe(1);
+
+		const notWaited = composeNotWaitedOn({ paused: [13], stashed: [9] }, display);
+		expect(notWaited).toContain("Not waited on: pueue:13 is paused and pueue:9 is stashed");
+		expect(notWaited.match(/pueue:13/g)?.length).toBe(1);
+		expect(notWaited.match(/pueue:9/g)?.length).toBe(1);
+	});
+
+	test("the composed Not-waited-on line carries the stashed reason, not just the ids", () => {
+		// Round 6 gap, mutation-proven: deleting the stashed reason from
+		// `composeNotWaitedOn` left every test green, because the composed-line test
+		// above only sent a mixed set — where the paused reason alone still satisfied
+		// `toContain`. That is the round-1 bug class (composition silently losing
+		// content), so it needs its own pin: a STASHED-ONLY skip, whose reason is the
+		// only thing the line can say.
+		const display = (id: number) => `pueue:${id}`;
+		const stashedOnly = composeNotWaitedOn({ paused: [], stashed: [9] }, display);
+		expect(stashedOnly).toContain("pueue:9");
+		expect(stashedOnly).toContain("`delay:`");
+		expect(stashedOnly).toContain("enqueued");
+		expect(stashedOnly).not.toContain("resume");
+	});
+
+	test("the composed Not-waited-on line is empty when nothing was skipped", () => {
+		expect(composeNotWaitedOn({ paused: [], stashed: [] })).toBe("");
+	});
+
+	test("the clause names each id once, with the state it is in", () => {
+		// Regression (review round 1): the helpers took a display function and emitted
+		// their own id list, so the real line read "Not waited on: 13, 9 - 13 is
+		// paused ..." - ids repeated AND the `pueue:` prefix lost, which the issue's
+		// acceptance asks for ("pueue:N is paused"). The clause now carries the ids
+		// and the caller does not, so each id is named exactly once, with the state
+		// that id is in.
+		const clause = unsettleableClause({ paused: [13], stashed: [] }, (id) => `pueue:${id}`);
+		expect(clause).toBe("pueue:13 is paused");
+		expect(clause.match(/pueue:13/g)?.length).toBe(1);
+	});
+
+	test("an explicit-id wait never gets -g, even with nothing else to drop", () => {
+		// Regression (review): rewriting `buildWaitArgs` to take `groupScoped` moved the
+		// "never pair -g with explicit ids" policy into `planWait`, and no test pinned it
+		// — every other explicitIds:true case also dropped -g for a stashed/paused
+		// reason, so deleting `!input.explicitIds` would have broken nothing. `-g`
+		// discards explicit ids and waits for the whole group
+		// (pueue v4.0.4 `selection_from_params`), so this is the case that matters.
+		const plan = planWait({
+			targets: [10],
+			explicitIds: true,
+			scopeIsSession: true,
+			isolatedGroup: undefined,
+			states: new Map([[10, "running"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set<string>(),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "10"]);
+		expect(plan.args).not.toContain("-g");
+	});
+
+	test("groupScoped drops -g when the GROUP holds a paused task", () => {
+		// `-g` selects every task in the group, so a paused task outside the caller's
+		// scope would be re-admitted by the flag and hold the wait.
+		const plan = planWait({
+			targets: [10],
+			explicitIds: false,
+			scopeIsSession: true,
+			isolatedGroup: "pi-bg-tasks",
+			states: new Map([[10, "done"]]),
+			groupOf: () => "pi-bg-tasks",
+			stashedGroups: new Set<string>(),
+			pausedGroups: new Set(["pi-bg-tasks"]),
+		});
+		expect(plan.kind).toBe("wait");
+		if (plan.kind !== "wait") return;
+		expect(plan.args).toEqual(["wait", "-q", "10"]);
+	});
+
 	test("splitWaitTargets keeps unrecognized states waitable (fail-open)", () => {
 		const split = splitWaitTargets([7], () => "mystery");
 		expect(split.waitable).toEqual([7]);
@@ -333,6 +512,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states,
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(["pi-bg-tasks"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -351,6 +531,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks-s-abc",
 			stashedGroups: new Set(["pi-bg-tasks-s-abc"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -367,6 +548,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "done"], [11, "done"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -388,6 +570,7 @@ describe("action=wait helpers (ticket #9)", () => {
 				states: new Map<number, string>([[10, "done"], [11, "running"]]),
 				groupOf: () => group,
 				stashedGroups: new Set(),
+				pausedGroups: new Set(),
 			});
 			expect(plan.kind).toBe("wait");
 			if (plan.kind !== "wait") return;
@@ -408,6 +591,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "done"], [11, "running"]]),
 			groupOf: () => "pi-bg-tasks",
 			stashedGroups: new Set(),
+			pausedGroups: new Set(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -424,6 +608,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: new Map<number, string>([[10, "stashed"]]),
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("wait");
 		if (plan.kind !== "wait") return;
@@ -440,6 +625,7 @@ describe("action=wait helpers (ticket #9)", () => {
 			states: stashed,
 			groupOf: () => "g",
 			stashedGroups: new Set(["g"]),
+			pausedGroups: new Set<string>(),
 		});
 		expect(plan.kind).toBe("nothing-to-wait-for");
 		if (plan.kind !== "nothing-to-wait-for") return;
@@ -447,7 +633,23 @@ describe("action=wait helpers (ticket #9)", () => {
 	});
 
 	test("planWait treats an empty scope as empty", () => {
-		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, isolatedGroup: undefined, states: new Map(), groupOf: () => "g", stashedGroups: new Set() });
+		const plan = planWait({ targets: [], explicitIds: false, scopeIsSession: true, isolatedGroup: undefined, states: new Map(), groupOf: () => "g", stashedGroups: new Set(), pausedGroups: new Set() });
 		expect(plan.kind).toBe("empty");
+	});
+
+	test("index.ts wires the snapshot's paused and stashed groups into the wait", () => {
+		// A paused task can never settle, so a wait that covers its group has to
+		// name the task ids instead. The rule lives in `planWait`, but the groups
+		// it needs are read at the call site, and no test reached that call site:
+		// replacing `pausedGroups: pausedGroupsOf(waitState)` with an empty set
+		// left the suite green while the wait named the whole group again — the
+		// wait that can never settle. A behavioural test cannot see the call
+		// site, so assert the call site itself, the way the delivery test pins
+		// its own.
+		const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replace(/^\s*\/\/.*$/gm, "");
+		expect(src).toMatch(/^\s*stashedGroups: stashedGroupsOf\(waitState\),$/m);
+		expect(src).toMatch(/^\s*pausedGroups: pausedGroupsOf\(waitState\),$/m);
 	});
 });
