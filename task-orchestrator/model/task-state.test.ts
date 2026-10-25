@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync } from "node:fs";
-import { bgTasksTmpDir, listRowLine, taskActivity, taskTiming } from "./task-state.ts";
+import { bgTasksTmpDir, listRowLine, stashedGroupsOf, taskActivity, taskTiming } from "./task-state.ts";
 
 const NOW = Date.parse("2026-10-12T12:00:00.000Z");
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -99,5 +99,48 @@ describe("listRowLine", () => {
 		const row = listRowLine({ id: "pueue:1", state: "done", command: "x".repeat(150) }).split(" :: ")[1]!;
 		expect(row.length).toBeLessThanOrEqual(100);
 		expect(row.endsWith("…")).toBe(true);
+	});
+});
+
+describe("stashedGroupsOf (issue #29)", () => {
+	const state = (tasks: Record<string, unknown>) => ({ tasks }) as never;
+	const task = (id: number, group: string | undefined, stateName: string, payload: Record<string, unknown> = {}) => ({
+		id,
+		...(group === undefined ? {} : { group }),
+		status: { [stateName]: payload },
+	});
+
+	test("collects every group holding a stashed task, and only those", () => {
+		// Asymmetric on purpose: the scope filter (session label, working
+		// directory) hides a stashed task from a caller's target list while
+		// leaving it in the group `-g` selects, so the snapshot is read whole.
+		// A fixture where every group holds both a stashed and a settled task
+		// would still pass with the predicate inverted.
+		const groups = stashedGroupsOf(
+			state({
+				"1": task(1, "pi-bg-tasks-s-only-stashed", "Stashed"),
+				"2": task(2, "pi-bg-tasks-s-only-settled", "Done"),
+				"3": task(3, "pi-bg-tasks-s-only-running", "Running"),
+				"4": task(4, "pi-bg-tasks-s-mixed", "Done"),
+				"5": task(5, "pi-bg-tasks-s-mixed", "Stashed"),
+				"6": task(6, "pi-bg-tasks-s-delayed", "Stashed", { enqueue_at: "2026-10-20T12:00:00Z" }),
+			}),
+		);
+		expect([...groups].sort()).toEqual([
+			"pi-bg-tasks-s-delayed",
+			"pi-bg-tasks-s-mixed",
+			"pi-bg-tasks-s-only-stashed",
+		]);
+	});
+
+	test("ignores a stashed task with no group, which no managed-group flag can select", () => {
+		// Size, not contents: bun's `toEqual` ignores an `undefined` element, so
+		// `[...groups]` compares equal to `[]` even with the type guard dropped.
+		const groups = stashedGroupsOf(state({ "1": task(1, undefined, "Stashed") }));
+		expect(groups.size).toBe(0);
+	});
+
+	test("an empty snapshot yields no groups", () => {
+		expect(stashedGroupsOf({} as never).size).toBe(0);
 	});
 });

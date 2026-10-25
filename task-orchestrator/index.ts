@@ -73,6 +73,7 @@ import {
 	normalizeTask,
 	scopedTasks,
 	stallSummary,
+	stashedGroupsOf,
 	taskId,
 	taskState,
 	type PueueTask,
@@ -94,7 +95,7 @@ import {
 import { bgTasksTmpDir } from "./model/task-state.ts";
 import { firstLineSummary } from "./ui/overlay-layout.ts";
 import {
-	buildWaitArgs,
+	planWait,
 	composeListBody,
 	composeStatusTail,
 	composeWaitBlock,
@@ -1302,14 +1303,27 @@ async function handleAction({
 		}
 		const explicitIds = tokens.length > 0;
 		const targets = explicitIds ? ids : scopeTasks.map((t) => t.id);
-		if (targets.length === 0) {
+		const stateById = new Map(scopeTasks.map((task) => [task.id, taskState(task).state]));
+		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
+		const plan = planWait({
+			targets,
+			explicitIds,
+			scopeIsSession: listScope === "session",
+			isolatedGroup: sessionId ? preferredSessionGroup(sessionId) : undefined,
+			states: stateById,
+			groupOf,
+			stashedGroups: stashedGroupsOf(waitState),
+		});
+		if (plan.kind === "empty") {
 			await refreshFooter();
 			return resultText("No background tasks to wait for (empty set returns immediately).", { tasks: [] });
 		}
+		if (plan.kind === "nothing-to-wait-for") {
+			await refreshFooter();
+			return resultText(`Nothing to wait for: ${plan.stashed.map(displayId).join(", ")} ${plan.stashed.length === 1 ? "is" : "are"} stashed. A stashed task settles only once it is enqueued — a \`delay:\` stash when its delay elapses, a plain one when it is enqueued — so a wait would have ended at whichever came first: the task finishing, or the timeout.`, { tasks: [] });
+		}
 		const waitMs = timeout !== undefined ? Math.min(Math.max(timeout, 1000), MAX_WAIT_TIMEOUT_MS) : WAIT_TIMEOUT_MS;
-		const groupOf = (id: number) => scopeTasks.find((t) => t.id === id)?.group || groupName;
-		const groups = [...new Set(targets.map(groupOf))];
-		const waitArgs = buildWaitArgs({ targets, groups, explicitIds });
+		const waitArgs = plan.args;
 		const controller = new AbortController();
 		const onAbort = () => controller.abort();
 		signal?.addEventListener("abort", onAbort);
@@ -1339,7 +1353,7 @@ async function handleAction({
 		const cap = logLinesArg(logLines, LOG_LINES);
 		const blocks: string[] = [];
 		const settledTasks: unknown[] = [];
-		for (const id of targets) {
+		for (const id of plan.ids) {
 			const after = await statusSnapshot(signal, groupOf(id));
 			const task = Object.values(after.tasks || {}).find((item) => item.id === id);
 			if (!task) { blocks.push(`Task pueue:${id}: vanished before the wait completed.`); continue; }
@@ -1372,8 +1386,11 @@ async function handleAction({
 			? `Wait failed (${waitFailed}) — states below are current, not settled; retry the wait once the daemon is healthy.`
 			: timedOut
 				? `Wait timed out after ${Math.round(waitMs / 1000)}s — partial states below (re-wait to continue; chaining loses nothing).`
-				: `All ${targets.length} task${targets.length === 1 ? "" : "s"} settled.`;
-		return resultText(`${head}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
+				: `All ${plan.ids.length} task${plan.ids.length === 1 ? "" : "s"} settled.`;
+		const stashedNote = plan.stashed.length > 0
+			? `\nNot waited on: ${plan.stashed.map(displayId).join(", ")} ${plan.stashed.length === 1 ? "is" : "are"} stashed — stashed tasks settle only once enqueued, so a wait would have ended at whichever came first: the task finishing, or the timeout.`
+			: "";
+		return resultText(`${head}${stashedNote}\n\n${blocks.join("\n\n")}`, { tasks: settledTasks, timedOut, ...(waitFailed !== undefined ? { waitError: waitFailed } : {}) });
 	}
 
 	// agent:// address resolver for session actions (ticket #5): resolves over

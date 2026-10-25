@@ -411,6 +411,23 @@ export function groupTasks(state: PueueState, groupName?: string): PueueTask[] {
 	return Object.values(state.tasks || {}).filter((task) => task && task.group === group).sort((left, right) => left.id - right.id);
 }
 
+/** Every group holding at least one `Stashed` task, across the whole
+ * snapshot. `pueue wait -g <group>` selects every task in the group, so a
+ * caller deciding whether the flag is safe needs the group's stashed
+ * population — the stashed tasks inside one scope are not enough, because
+ * the scope filter can hide one that the flag re-admits.
+ *
+ * Only tasks carrying a group are counted: an ungrouped task lives in the
+ * default group, which no flag naming a managed group can select. */
+export function stashedGroupsOf(state: PueueState): Set<string> {
+	const groups = new Set<string>();
+	for (const task of Object.values(state.tasks || {})) {
+		if (!task || taskState(task).state !== "stashed") continue;
+		if (typeof task.group === "string") groups.add(task.group);
+	}
+	return groups;
+}
+
 function isManagedGroup(groupName: unknown): boolean {
 	return typeof groupName === "string" && (groupName === GROUP || groupName.startsWith(`${SESSION_GROUP_PREFIX}${GROUP}-`));
 }
