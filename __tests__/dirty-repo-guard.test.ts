@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import guard from "../dirty-repo-guard.ts";
-import { LOCAL_REPO_ENV_VARS } from "../lib/git-env.ts";
+import { fixtureEnv } from "../lib/git-env.ts";
 
 const hasGit = (() => {
   try {
@@ -20,8 +20,7 @@ const dirs: string[] = [];
 const tempRepo = (dirty: boolean): string => {
   const dir = mkdtempSync(join(tmpdir(), "drg-"));
   dirs.push(dir);
-  const env = { ...process.env };
-  for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
+  const env = fixtureEnv();
   execFileSync("git", ["init", "-q"], { cwd: dir, env, stdio: "pipe" });
   if (dirty) writeFileSync(join(dir, "uncommitted"), "x");
   return dir;

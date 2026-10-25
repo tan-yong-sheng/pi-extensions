@@ -12,7 +12,7 @@ import {
 	worktreeBranchName,
 	type GitResult,
 } from "./worktree.ts";
-import { LOCAL_REPO_ENV_VARS } from "../../lib/git-env.ts";
+import { fixtureEnv, LOCAL_REPO_ENV_VARS } from "../../lib/git-env.ts";
 
 function scriptGit(script: Record<string, GitResult> | ((args: string[]) => GitResult)) {
 	const calls: string[][] = [];
@@ -496,9 +496,7 @@ describe("runGit environment scrub (#43)", () => {
 
 	const initRepo = (root: string) => {
 		mkdirSync(root, { recursive: true });
-		const env = { ...process.env };
-		for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-		execFileSync("git", ["init", "-q"], { cwd: root, env, stdio: "pipe" });
+		execFileSync("git", ["init", "-q"], { cwd: root, env: fixtureEnv(), stdio: "pipe" });
 	};
 
 	test.skipIf(!hasGit)("an inherited GIT_DIR cannot retarget a runGit call", async () => {
@@ -532,15 +530,6 @@ describe("runGit hardening (layer 2: hooks)", () => {
 		try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
 	})();
 
-
-	// Shared with the production runner (#43): one list, the one with evidence behind
-	// it. A second copy here could drift from what runGit actually scrubs, and the
-	// test would then pass against an environment the runner never sees.
-	function fixtureEnv(): NodeJS.ProcessEnv {
-		const env = { ...process.env };
-		for (const key of LOCAL_REPO_ENV_VARS) delete env[key];
-		return env;
-	}
 
 	// One git call that can only ever see its own fixture. `stdio: "pipe"` only
 	// keeps fixture output out of the test log; execFileSync throws on a non-zero
