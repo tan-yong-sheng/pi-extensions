@@ -1589,6 +1589,25 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     expect(pushTargets("./x.sh; git push", "/sess")[0]?.confident).toBe(true);
   });
 
+  it("declines a sourced script behind a prefix that reaches the builtin", () => {
+    // `command` and `builtin` run the builtin in the current shell, so the
+    // script still moves it. `env` and `sudo` run a PROGRAM named source,
+    // and there is no such program, so they fail and move nothing.
+    expect(pushTargets("command source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("builtin source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("command . /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("builtin . /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("command -p source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("command -- source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("time source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("FOO=1 source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("! source /a/x.sh; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("env source /a/x.sh; git push", "/sess")[0]?.confident).toBe(true);
+    expect(pushTargets("sudo source /a/x.sh; git push", "/sess")[0]?.confident).toBe(true);
+    // A command that merely ends in a dot is not the source builtin.
+    expect(pushTargets("command ls /tmp; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
   it("reads a repository override only where it is an assignment", () => {
     // `echo GIT_DIR=/tmp` prints the text; it sets nothing. The guard used
     // to read it as an override and decline a push it could have measured.
@@ -1843,5 +1862,31 @@ describe("the cwd the guard reports is the cwd bash would use", () => {
     } finally {
       restore();
     }
+  });
+
+  it("recognizes a push in an if condition and marks it uncertain", () => {
+    expect(looksLikeGitPush("if git push; then :; fi")).toBe(true);
+    expect(pushTargets("if git push; then :; fi", "/sess")).toEqual([
+      { cwd: "/sess", confident: false, dependsOn: [] },
+    ]);
+  });
+
+  it("declines a cd with an invalid option flag unless introduced by --", () => {
+    expect(pushTargets("cd -other; git push", "/sess")[0]?.confident).toBe(false);
+    expect(pushTargets("cd -- -other; git push", "/sess")[0]?.cwd).toBe("/sess/-other");
+    expect(pushTargets("cd -- -other; git push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  it("recognizes a repository override behind a pipeline negation", () => {
+    expect(pushTargets("! GIT_DIR=/tmp git push", "/sess")[0]?.confident).toBe(false);
+  });
+
+  it("does not replay a subsequent cd when locating a push", () => {
+    // With `indices[1][0]` double-counting the match offset, the walker would
+    // slice past the push and apply a subsequent cd that ran after it.
+    const cmd = "echo 123456789012345678901234567890; git push; cd /leaked; echo done";
+    expect(pushTargets(cmd, "/sess")).toEqual([
+      { cwd: "/sess", confident: true, dependsOn: [] },
+    ]);
   });
 });

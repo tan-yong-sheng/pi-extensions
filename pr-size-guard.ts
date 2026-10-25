@@ -79,7 +79,7 @@ const LIST_START = String.raw`(?:^|[;&|(\{\n])[ \t]*`;
  *
  * `!` is a reserved word that negates the pipeline it starts, so `! git push`
  * really runs a push; it belongs at the head of a list, not inside a word. */
-const SEGMENT = String.raw`${LIST_START}(?:(?:then|do|else|elif|while|until)\b[ \t]*)?(?:![ \t]+)*`;
+const SEGMENT = String.raw`${LIST_START}(?:(?:if|then|do|else|elif|while|until)\b[ \t]*)?(?:![ \t]+)*`;
 const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)`;
 
 /** A `CDPATH` the command itself sets. The shell resolves a relative `cd`
@@ -356,8 +356,10 @@ function cwdAt(
         ) {
           // Extra words make bash's `cd` fail, leaving the cwd untouched.
           confident = false;
-        } else if (arg === "-") {
-          // The executing shell's OLDPWD is not observable from here.
+        } else if (arg.startsWith("-") && cd[3] !== "--") {
+          // A leading dash is an option to bash's `cd` unless preceded by `--`.
+          // An invalid option (`cd -other`) or OLDPWD (`cd -`) fails or moves
+          // the shell to an unobservable directory, leaving the target uncertain.
           confident = false;
         } else if (/[$`]/.test(arg) || /^~[^/]/.test(arg) || /["']/.test(arg)) {
           // An expansion (`$PWD/../a`), another user's home (`~root`), or a word
@@ -766,18 +768,26 @@ function maskQuotedOperators(command: string): {
  * no builtin — the prefix then reaches no `eval`. */
 const EVAL_REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|\|\|)[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|])+)`;
 
-/** The words that can precede `eval` and still run the shell's builtin in the
- * current shell: `command`, `time`, `builtin`, an assignment, and `!`. The
- * first three take options, and an option form still reaches the builtin:
+/** The words that can precede a shell builtin and still run it in the current
+ * shell: `command`, `time`, `builtin`, an assignment, and `!`. The first
+ * three take options, and an option form still reaches the builtin:
  * `command -p eval`, `command -- eval` and `time -p eval` run it. `builtin`
  * runs a builtin, and `eval` is one, so `builtin eval` runs it too — the
  * earlier claim that it failed was wrong. `env` and `sudo` run a program
  * rather than the builtin — `env eval` fails outright, because `eval` is not a
  * program — so only the words that reach the builtin are listed. `time` is the
  * one whose option takes an argument (`time -o file eval`), so its options may
- * be followed by a word; the word may not be the `eval` itself. A redirection
- * may stand between the prefix and the `eval`, because bash reads it there. */
-const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]*${EVAL_REDIRECTION})*|(?:time)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]+(?!eval\b)[^\s;&|]+)?(?:[ \t]*${EVAL_REDIRECTION})*))[ \t]+`;
+ * be followed by a word; the word may not be the builtin itself. A redirection
+ * may stand between the prefix and the builtin, because bash reads it there.
+ *
+ * `builtinWord` names the builtin the prefix may precede, so the same shape
+ * serves `eval` and `source`: both run in the current shell, and the script
+ * either of them reads may move it. */
+const builtinPrefix = (builtinWord: string): string =>
+	String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]*${EVAL_REDIRECTION})*|(?:time)(?:[ \t]+(?:--|-[a-zA-Z-]+))*(?:[ \t]+(?!${builtinWord})[^\s;&|]+)?(?:[ \t]*${EVAL_REDIRECTION})*))[ \t]+`;
+
+/** The spellings of the `source` builtin and of the `.` builtin. */
+const SOURCE_BUILTIN = String.raw`source|["']source["']|\.|["']\.["']`;
 
 /**
  * Syntax whose `cd` placement this walker cannot replay: subshells and
@@ -792,7 +802,7 @@ const EVAL_PREFIX = String.raw`(?:(?:${ASSIGNMENT})|!|(?:(?:command|builtin)(?:[
  * model does not know must not move the shell either.
  */
 const UNTRACKABLE_CWD = new RegExp(
-  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|(?:${EVAL_PREFIX})*eval)\b|${LIST_START}(?:source|["']source["']|\.|["']\.["'])(?=[ \t]|$)`,
+  String.raw`\r|[()]|(?:^|[\s;&|])\{|<<|${LIST_START}(?:if|then|elif|else|fi|while|until|do|done|for|case|esac|pushd|popd|(?:${builtinPrefix("eval\\b")})*eval)\b|${LIST_START}(?:${builtinPrefix(SOURCE_BUILTIN)})*(?:${SOURCE_BUILTIN})(?=[ \t]|$)`,
 );
 
 /**
@@ -815,6 +825,7 @@ const REPO_OVERRIDE_CARRIERS = new Set([
   "time",
   "builtin",
   "eval",
+  "!",
 ]);
 
 /**
@@ -828,14 +839,32 @@ function hasRepoOverride(code: string): boolean {
   const pattern = new RegExp(`\\b(${REPO_OVERRIDE_NAMES})=`, "g");
   for (const match of code.matchAll(pattern)) {
     const before = code.slice(0, match.index!);
-    const previous = /(?:^|[ \t])(\S+)[ \t]*$/.exec(before)?.[1] ?? "";
-    if (REPO_OVERRIDE_CARRIERS.has(previous)) return true;
-    // Another assignment in front of it: `FOO=1 GIT_DIR=/x git push` still
-    // sets GIT_DIR for the command.
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(previous)) return true;
-    // At the head of a command: the assignment is the command's own prefix.
-    const trimmed = before.replace(/[ \t]+$/, "");
-    if (trimmed === "" || /[;&|({]$/.test(trimmed)) return true;
+    const segStart = Math.max(
+      before.lastIndexOf(";"),
+      before.lastIndexOf("&"),
+      before.lastIndexOf("|"),
+      before.lastIndexOf("("),
+      before.lastIndexOf("{"),
+      before.lastIndexOf("}"),
+      before.lastIndexOf("\n"),
+    );
+    const segment = before.slice(segStart + 1).trim();
+    if (segment === "") return true;
+    const words = segment.split(/[ \t]+/).filter(Boolean);
+    if (words.length === 0) return true;
+    let isPrefix = true;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!;
+      if (REPO_OVERRIDE_CARRIERS.has(w)) continue;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
+      if (w.startsWith("-")) continue;
+      const prev = words[i - 1];
+      if (prev && prev.startsWith("-") && !prev.startsWith("--")) continue;
+      if (prev && ["--user", "--group", "-u", "-g"].includes(prev)) continue;
+      isPrefix = false;
+      break;
+    }
+    if (isPrefix) return true;
   }
   return false;
 }
@@ -854,7 +883,7 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
   // the RAW command at the same offsets, because the mask blanks characters
   // that are text inside quotes and the path the shell builds is the raw text.
   for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
-    const pushStart = push.index! + (push.indices?.[1]?.[0] ?? push[0].indexOf("git"));
+    const pushStart = push.indices?.[1]?.[0] ?? (push.index! + push[0].indexOf("git"));
     const inList = cwdAt(command, masked, located, pushStart, cwd);
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
     // relative path is relative to the directory the push runs in, not to the
