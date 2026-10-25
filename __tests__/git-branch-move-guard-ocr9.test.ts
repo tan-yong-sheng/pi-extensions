@@ -240,6 +240,64 @@ describe("OCR round-9 findings", () => {
     expect(d.blocked).toBe(false);
   });
 
+  it("sees a shell script flock runs after its lockfile", async () => {
+    // `flock <lockfile> -c <script>` runs a shell script, so the switch
+    // inside it really happens. The walk stopped at the lockfile positional
+    // and never read the `-c` after it, so every variant let the move
+    // through unseen (proved with real git: main -> feat).
+    for (const cmd of [
+      "flock /tmp/l -c 'git switch feat'",
+      "flock -x /tmp/l -c 'git switch feat'",
+      "flock -w 0 /tmp/l -c 'git switch feat'",
+      "flock -E 1 /tmp/l -c 'git switch feat'",
+      "flock -n /tmp/l -c 'git switch feat'",
+      "flock -s /tmp/l -c 'git switch feat'",
+      "flock /tmp/l --command 'git switch feat'",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+    // And the script form reaches the same rename rules as any other command.
+    await expectBlockedWith(
+      "flock /tmp/l -c 'git branch -m main backup'",
+      onProtected,
+      "Renaming the protected branch",
+    );
+  });
+
+  it("sees a switch behind a shell option that takes a value", async () => {
+    // The shell's own value-taking flags were not known, so the payload walk
+    // stopped at the first non-dash token and never reached the `-c` whose
+    // payload is the command: `bash -O extglob -c 'git switch feat'` moved
+    // HEAD under real git with the guard seeing no move.
+    for (const cmd of [
+      "bash -O extglob -c 'git switch feat'",
+      "bash -o posix -c 'git switch feat'",
+      "bash --option posix -c 'git switch feat'",
+      "sh -o posix -c 'git switch feat'",
+      "zsh -o posix -c 'git switch feat'",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+    // `-O` takes an optional argument, so a bare one must not swallow the
+    // `-c` that follows it.
+    await expectBlockedWith("bash -O -c 'git switch feat'", onProtected, "'feat'");
+  });
+
+  it("keeps a slot wrapper's positional when only its option took a value", async () => {
+    // Distinguishing the two slot wrappers: `taskset -c 0` writes the mask
+    // into the positional, so the next token is the command; `flock -w 0`
+    // writes a timeout into a value slot and the lockfile positional is
+    // still unfilled. Marking that slot filled stopped the walk early.
+    for (const cmd of [
+      "taskset -c 0 git switch feat",
+      "flock -w 0 /tmp/l git switch feat",
+      "flock -E 1 /tmp/l git switch feat",
+      "flock /tmp/l git switch feat",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+  });
+
   it("sees a switch under a slot wrapper whose flag takes a value", async () => {
     // `taskset -c 0` fills the wrapper's positional slot with the mask, so
     // the token after it is the command. Eating a positional anyway consumed

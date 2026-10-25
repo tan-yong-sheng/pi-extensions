@@ -233,6 +233,16 @@ const WRAPPERS = new Set([
  */
 const SLOT_WRAPPERS = new Set(["flock", "taskset"]);
 
+/** Flags whose value is the wrapper's positional slot, per slot wrapper.
+ *
+ * `taskset -c 0` writes the cpu mask into the positional, so the token after
+ * it is the wrapped command. `flock -w 0` writes a timeout into a value
+ * slot, and the lockfile positional is still unfilled — treating it as filled
+ * would stop the walk one token early and lose the wrapped command. */
+const SLOT_FILLING_FLAGS: Record<string, ReadonlySet<string> | undefined> = {
+  taskset: new Set(["-c", "--cpus"]),
+};
+
 /** Per-wrapper flags that consume a following value token. Kept per-wrapper
  * (not shared): `sudo -n` is boolean while `nice -n` takes a value, so a
  * shared set mis-skips. */
@@ -246,6 +256,16 @@ const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   ionice: new Set(["-c", "--class", "-n", "--classdata", "--class-data", "-p", "--pid"]),
   flock: new Set(["-w", "--timeout", "-E", "--conflict-exit-code"]),
   taskset: new Set(["-p", "-c", "--cpus"]),
+  // A shell's own value-taking flags. Without an entry the payload walk
+  // stops at the first non-dash token, so `bash -O extglob -c 'git switch
+  // feat'` never reaches the `-c` whose payload is the command. `-O` takes an
+  // *optional* argument, so it is deliberately absent: consuming the next
+  // token would eat the `-c` itself when the shell was given bare.
+  bash: new Set(["-o", "--option", "--rcfile", "--init-file", "--tty-start", "--exec-opt", "-O"]),
+  sh: new Set(["-o", "--option", "--rcfile", "--init-file"]),
+  dash: new Set(["-o"]),
+  zsh: new Set(["-o", "--option"]),
+  ksh: new Set(["-o"]),
 };
 
 /** Flags whose value is a command line to run (recurse into it as a command). */
@@ -1070,7 +1090,12 @@ function skipWrapper(
         // The value is the next token; an attached value (`env -uNAME`) is
         // inside this token already and must not eat the command after it.
         j++;
-        slotFilled = true;
+        // Only a flag whose value *is* the wrapper's positional fills the
+        // slot. `taskset -c 0` puts the mask in the positional, so the next
+        // token is the command. `flock -w 0` puts a timeout there and the
+        // lockfile positional is still unfilled, so marking the slot filled
+        // would stop the walk before it and lose the wrapped command.
+        if (SLOT_FILLING_FLAGS[head]?.has(name) === true) slotFilled = true;
       }
       continue;
     }
@@ -1082,6 +1107,18 @@ function skipWrapper(
       // `git` itself and leave the switch unscanned.
       if (!slotFilled) {
         j++; // one positional slot follows
+      }
+      // `flock -c <script>` runs a shell script, so the token after the
+      // positional is a flag whose payload is a command, not the command
+      // itself. The walk above stops at the first positional, so a `-c`
+      // after it is read here: `flock /tmp/l -c 'git switch feat'` runs the
+      // switch, and leaving it unread let the move through unseen.
+      if (head === "flock" && (toks[j] === "-c" || toks[j] === "--command")) {
+        const script = toks[j + 1];
+        if (script !== undefined) {
+          movesOut.push(...evalPayloadMoves(script, segmentCwd));
+        }
+        return toks.length;
       }
       break;
     }
@@ -1520,7 +1557,20 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
             out.push(...findBranchMovesIn(slot ?? toks[k + 1] ?? "", cur));
             break;
           }
-          if (a.startsWith("-") && a !== "-") continue; // the shell's own flags
+          if (a.startsWith("-") && a !== "-") {
+            // A value-taking flag of this shell consumes the token after it,
+            // so the walk does not stop there: `bash -o posix -c 'git switch
+            // feat'` and `bash -O extglob -c '...'` both reach the `-c`
+            // whose payload is the command. A value that is itself a flag
+            // (`bash -O -c '...'`, where `-O`'s argument is optional) is not
+            // consumed, and the walk continues past it as a flag.
+            const { name, hasAttached } = flagParts(a);
+            if (!hasAttached && valueFlags.has(name)) {
+              const next = toks[k + 1];
+              if (next !== undefined && !(next.startsWith("-") && next !== "-")) k++;
+            }
+            continue;
+          }
           break; // a positional before any payload flag: not a -c form
         }
         break;
