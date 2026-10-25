@@ -1127,9 +1127,6 @@ export function gitRunner(run: CommandRunner, cwd: string, gitBin: string = "git
   runner.isTruncated = (args) => truncations.get(args.join("\0")) ?? false;
   return runner;
 }
-  runner.isTruncated = (args) => truncations.get(args.join("\0")) ?? false;
-  return runner;
-}
 
 /** Explicit base first: the only source that works for a stacked PR. */
 async function configuredBase(git: GitRunner): Promise<string | undefined> {

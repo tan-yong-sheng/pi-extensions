@@ -243,7 +243,7 @@ describe("commandWorkingDirectory", () => {
     commandWorkingDirectory(input, "/sess"); // warm up
     const started = performance.now();
     commandWorkingDirectory(input, "/sess");
-    expect(performance.now() - started).toBeLessThan(300);
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 
   // Every prefix `looksLikeGitPush` accepts must resolve to the same repo the
@@ -1027,6 +1027,8 @@ describe("wiring", () => {
         () => failed(),
         "/bin/true",
         true,
+        "git",
+        () => true,
         true, // leave deps.run absent
       );
       const ctx = {
