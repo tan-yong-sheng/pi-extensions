@@ -312,6 +312,24 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedG
 			if (newlyTruncated.length === 0) break;
 			for (const i of newlyTruncated) needsPager.add(i);
 		}
+		// The selected group is never released: a hidden cursor makes the
+		// next keypress unpredictable.
+		if (selectedGroup !== undefined &&
+			selectedGroup >= 0 && selectedGroup < groups.length &&
+			(shares[selectedGroup] ?? 0) === 0) {
+			// `selectedGroup` is an independent guarantee. Priorities normally
+			// fund the cursor first, but they are derived state and can be
+			// exhausted by live work. Move one already-funded row to the
+			// selected group rather than allowing another group to take the
+			// final row and leave the cursor invisible.
+			const donor = active.find((i) =>
+				i !== selectedGroup && (shares[i] ?? 0) > 0,
+			);
+			if (donor !== undefined) {
+				shares[donor] = (shares[donor] ?? 0) - 1;
+				shares[selectedGroup] = 1;
+			}
+		}
 		const viable = active.filter((i, k) => {
 			// The selection's group is never released: a hidden cursor makes the
 			// next keypress unpredictable.

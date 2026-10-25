@@ -25,8 +25,9 @@ import { fitRow, type OverlayTextMetrics } from "./overlay-layout.ts";
  * the wake wording. Because the module is pure, these are testable directly;
  * the golden-frame pin in `overlay-frame.pin.test.ts` is the integration net.
  *
- * Moved verbatim from `background-task-inspector.ts` (no behaviour change);
- * the 27 pinned frames are what proves it.
+ * The extraction changed `shortPath`, `timeText`, and `scheduleCountdown`:
+ * paths now use the fitting seam, row times accept an injected clock, and the
+ * countdown has a width-bounded coarse form. Other functions moved unchanged.
  */
 
 export type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
@@ -101,15 +102,17 @@ export function statusText(task: PueueTask): string {
 export function timeText(task: PueueTask, nowIso?: string): string {
 	const status = taskState(task);
 	const timing = taskTiming(task);
+	const parsedNow = nowIso === undefined ? Date.now() : Date.parse(nowIso);
+	const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
 	if (status.state === "stashed" && timing.scheduledAt) {
-		const countdown = scheduleCountdown(timing.scheduledAt, true, nowIso ? () => Date.parse(nowIso) : Date.now);
+		const countdown = scheduleCountdown(timing.scheduledAt, true, () => nowMs);
 		if (countdown) return countdown;
 	}
 	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
-		const duration = formatDuration(timing.startedAt, timing.finishedAt ?? nowIso);
+		const duration = formatDuration(timing.startedAt, timing.finishedAt, nowMs);
 		if (duration) return duration;
 	}
-	const age = formatAge(timing.createdAt);
+	const age = formatAge(timing.createdAt, nowMs);
 	return age ? `${age} ago` : "";
 }
 

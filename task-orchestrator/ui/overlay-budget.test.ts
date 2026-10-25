@@ -68,10 +68,8 @@ describe("frame chrome and content rows", () => {
 		expect(c).toEqual({ hint: true, spacers: true, rows: MIN_FRAME_ROWS + 3 });
 	});
 
-	test("spacers go before the hint as the frame runs out of room", () => {
-		// Dropping order is load-bearing: the hint names the keys, so it is the
-		// last thing to go when the terminal shrinks. Hint needs 1 more row than
-		// the frame, spacers 4 more (hint + two blanks).
+	test("the hint survives after the spacers are dropped", () => {
+		// The hint names the keys, so it is the last optional row to go.
 		const tight = frameChrome(MIN_FRAME_ROWS + 3);
 		expect(tight.hint).toBe(true);
 		expect(tight.spacers).toBe(false);
@@ -89,7 +87,10 @@ describe("frame chrome and content rows", () => {
 
 	test("content rows subtract the frame and the tail, never going negative", () => {
 		const roomy = contentRows(32, 0);
-		expect(roomy.rows).toBe(32 - roomy.chrome.rows);
+		// 32 - (3 frame rows + 1 hint + 2 spacers) = 26. Spelled out rather
+		// than recomputed from the same `chrome` the implementation returns,
+		// so a wrong chrome count cannot pass this assertion.
+		expect(roomy.rows).toBe(26);
 		// A tail longer than the budget yields zero content, not a negative slice.
 		expect(contentRows(10, 50).rows).toBe(0);
 		expect(contentRows(3, 0).rows).toBe(0);
@@ -288,6 +289,15 @@ describe("group allocation (review findings)", () => {
 		const shares = allocateGroupRows([{ total: 3, priority: 0 }], 10);
 
 		expect(shares[0]).toBe(3);
+	});
+
+	test("the selected group receives a row even without priority", () => {
+		const shares = allocateGroupRows([
+			{ total: 1, priority: 0 },
+			{ total: 1, priority: 0 },
+		], 5, 1);
+
+		expect(shares[1]).toBeGreaterThan(0);
 	});
 
 	test("the selected group is never released, even when others want the rows", () => {

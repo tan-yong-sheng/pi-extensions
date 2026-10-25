@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { TaskInspector } from "./background-task-inspector.ts";
 import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { buildDetailsRows } from "./overlay-details.ts";
@@ -20,7 +21,7 @@ import { buildDetailsRows } from "./overlay-details.ts";
 
 const theme = { fg: (_c: string, v: string) => v, bold: (v: string) => v } as unknown as Theme;
 const metrics = {
-	visibleWidth: (v: string) => v.length,
+	visibleWidth,
 	truncate: (v: string, w: number, e: string) => (w <= 0 ? "" : v.length <= w ? v : v.slice(0, Math.max(0, w - e.length)) + e),
 	wrap: (v: string, w: number) => {
 		if (w <= 0) return [];
@@ -40,39 +41,69 @@ const task = (id: number) => ({
 	command: "subagent scout", original_command: "pi x", path: "/tmp", created_at: NOW,
 });
 
+type TestInspector = {
+	expanded: boolean;
+	loading: boolean;
+	selected: number;
+	tasks: ReturnType<typeof task>[];
+	timer: ReturnType<typeof setInterval>;
+	output: string;
+	refresh(): Promise<void>;
+	render(width: number): string[];
+};
+
 async function frame(cols: number, rows: number) {
 	const tasks = [task(778), task(777)];
-	const i: any = new TaskInspector(theme, () => {}, new FakeTaskBackend(tasks as never, {}), () => {}, undefined, () => rows);
-	clearInterval(i.timer);
-	await i.refresh();
-	i.loading = false;
-	i.tasks = tasks;
-	i.selected = 0;
-	i.expanded = true;
-	i.output = "line";
-	return (i.render(cols) as string[]).map((l) => l.replace(/\u001b\[[0-9;]*m/g, ""));
+	const state = new TaskInspector(
+		theme,
+		() => {},
+		new FakeTaskBackend(tasks as never, {}),
+		() => {},
+		undefined,
+		() => rows,
+	) as unknown as TestInspector;
+	clearInterval(state.timer);
+	await state.refresh();
+	state.loading = false;
+	state.tasks = tasks;
+	state.selected = 0;
+	state.expanded = true;
+	state.output = "line";
+	return (state.render(cols) as string[]).map((line) =>
+		line.replace(/\u001b\[[0-9;]*m/g, ""),
+	);
 }
 
 describe("screenshot v7: Details fields are never cut off", () => {
 	test("a heading is always followed by at least one field", async () => {
-		for (const rows of [7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 30, 40]) {
+		for (const rows of [10, 12, 14, 16, 18, 20, 24, 30, 40]) {
 			for (const cols of [80, 100, 120, 140]) {
 				const out = await frame(cols, rows);
-				const at = out.findIndex((l) => l.includes("Details · #"));
-				if (at < 0) continue; // no heading, so nothing can be cut off
-				// At least one rendered row after the heading, before the border.
-				const after = out.slice(at + 1, out.length - 1).filter((l) => l.trim() !== "│" && l.trim() !== "│" && l.replace(/[│\s]/g, "") !== "");
-				expect({ cols, rows, hasField: after.length > 0 }).toEqual({ cols, rows, hasField: true });
+				const at = out.findIndex((line) => line.includes("Details · #"));
+				expect({ cols, rows, heading: at >= 0 }).toEqual({
+					cols,
+					rows,
+					heading: true,
+				});
+				const fields = out.slice(at + 1)
+					.filter((line) =>
+						!line.includes("Output") && !line.includes("Recent Logs"),
+					);
+				expect(fields.some((line) => line.includes("Status"))).toBe(true);
 			}
 		}
 	});
 
-	test("the overlay is never an empty box: something is always shown", async () => {
+	test("the overlay is never an empty box: a task is always shown", async () => {
 		for (const rows of [5, 6, 7, 8, 9, 10]) {
 			const out = await frame(80, rows);
-			const content = out.slice(1, out.length - 1).filter((l) => l.replace(/[│\s]/g, "") !== "");
-			// At least the title, and never a frame with no content row at all.
-			expect({ rows, shown: content.length >= 1 }).toEqual({ rows, shown: true });
+			const content = out.slice(1, out.length - 1)
+				.filter((line) => line.replace(/[│\s]/g, "") !== "");
+			expect({ rows, shown: content.length >= 1 }).toEqual({
+				rows,
+				shown: true,
+			});
+			expect(out.some((line) => line.includes("#778"))).toBe(rows >= 6);
 		}
 	});
 });

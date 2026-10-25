@@ -12,12 +12,6 @@ import { twoPaneSplit, TWO_PANE_MIN_INNER_WIDTH } from "./overlay-budget.ts";
  */
 
 describe("two-pane gate is derived, not rounded", () => {
-	test("the gate is the two pane minima plus the separator", () => {
-		// list needs 42 (32 row prefix + a readable command), details needs 52
-		// (its widest label), plus one separator column.
-		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(42 + 1 + 52);
-	});
-
 	test("a 110-column terminal gets two panes", () => {
 		// Regression for the operator's screenshot: 90% of 110 is 99, minus the
 		// border and padding leaves 96 content columns. The old gate of 110

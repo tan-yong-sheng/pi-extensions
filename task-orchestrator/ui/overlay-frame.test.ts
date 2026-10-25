@@ -38,6 +38,14 @@ describe("composeFrame: one column", () => {
 		for (const line of lines) expect(line.length).toBe(42);
 	});
 
+	test("content rows reserve the right padding inside the border", () => {
+		const lines = composeFrame(base({ listRows: ["x".repeat(40)] }));
+		const row = lines.find((line) => line.includes("x"))!;
+
+		expect(row).toMatch(/x │$/);
+		expect(row.length).toBe(42);
+	});
+
 	test("header, hint, spacer, content, spacer, rule in order", () => {
 		const lines = composeFrame(base()).map((l) => l.replace(/│/g, "|"));
 
@@ -138,6 +146,14 @@ describe("frameTailRows", () => {
 });
 
 describe("composeFrame contract", () => {
+	test("a confirmation tail stays inside a three-row budget", () => {
+		const tail = frameTailRows(["", "Confirm?"], theme, metrics, 40, 1);
+		const lines = composeFrame(base({ tail, maxRows: 3 }));
+
+		expect(lines.length).toBe(3);
+		expect(lines.some((line) => line.includes("Confirm?"))).toBe(true);
+	});
+
 	test("stacked mode is as tall as its content, not as tall as the budget", () => {
 		// 1 top rule + 1 title + 1 hint + 1 spacer + N content + 1 spacer + 1 rule.
 		// A short list must not be padded out to `contentRows`.

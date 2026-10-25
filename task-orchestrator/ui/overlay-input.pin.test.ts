@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { TaskInspector } from "./background-task-inspector.ts";
 import { FakeTaskBackend } from "../backend/task-backend.ts";
+import type { PueueTask } from "../model/task-state.ts";
+import type { Modal } from "./overlay-modal.ts";
 
 /**
  * Behaviour pin for the modal union refactor (candidate 2).
@@ -20,10 +22,32 @@ import { FakeTaskBackend } from "../backend/task-backend.ts";
  * rendered text, so they survive the modal rewrite.
  */
 
-const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+const theme = new Proxy({}, {
+	get: (_target, property) => property === "bold"
+		? (value: string) => value
+		: (_color: string, value?: string) => value ?? "",
+}) as unknown as Theme;
 const NOW = "2026-10-22T00:00:00.000Z";
 
-const task = (id: number, opts: { agent?: boolean; running?: boolean; done?: boolean } = {}) => {
+type TestInspector = {
+	backend: FakeTaskBackend;
+	error: string | undefined;
+	expanded: boolean;
+	following: boolean;
+	followTaskId: number | undefined;
+	loading: boolean;
+	modal: Modal | null;
+	selected: number;
+	tasks: PueueTask[];
+	timer: ReturnType<typeof setInterval>;
+	handleInput(key: string): void;
+	refresh(): Promise<void>;
+};
+
+const task = (
+	id: number,
+	opts: { agent?: boolean; running?: boolean; done?: boolean } = {},
+): PueueTask => {
 	const agent = opts.agent ?? true;
 	const status = opts.running ? { Running: { start: NOW } } : { Done: { result: "Success", start: NOW, end: NOW } };
 	return {
@@ -38,33 +62,47 @@ const task = (id: number, opts: { agent?: boolean; running?: boolean; done?: boo
 	};
 };
 
-async function inspector(tasks: any[]) {
-	const i: any = new TaskInspector(theme as Theme, () => {}, new FakeTaskBackend(tasks as never, {}), () => {}, undefined, () => 40);
-	clearInterval(i.timer);
-	await i.refresh();
-	i.loading = false;
-	i.tasks = tasks;
-	i.selected = 0;
-	return i;
+async function inspector(tasks: PueueTask[]): Promise<TestInspector> {
+	const backend = new FakeTaskBackend(tasks, {});
+	const state = new TaskInspector(
+		theme,
+		() => {},
+		backend,
+		() => {},
+		undefined,
+		() => 40,
+	) as unknown as TestInspector;
+	state.backend = backend;
+	clearInterval(state.timer);
+	await state.refresh();
+	state.loading = false;
+	state.tasks = tasks;
+	state.selected = 0;
+	return state;
 }
 
 /** Which modal is armed, observed through the single `modal` union.
  *
  * This replaced four independent fields. The SHAPE changed; the routing these
  * tests assert did not — that is the whole point of pinning first. */
-const armed = (i: any) => {
-	const m = i.modal;
+const armed = (i: TestInspector) => {
+	const modal = i.modal;
 	return {
-		kind: m ? m.kind : null,
-		clear: m && m.kind === "clear" ? "all" : null,
-		stop: m && m.kind === "stop" ? m.taskId : null,
-		restart: m && m.kind === "restart" ? m.taskId : null,
-		restartBulk: false,
-		bulkMode: m && m.kind === "restart" ? m.bulkOffer : null,
+		kind: modal ? modal.kind : null,
+		clear: modal && modal.kind === "clear" ? "all" : null,
+		stop: modal && modal.kind === "stop" ? modal.taskId : null,
+		restart: modal && modal.kind === "restart" ? modal.taskId : null,
+		bulkMode: modal && modal.kind === "restart" ? modal.bulkOffer : null,
 	};
 };
 
-const nothingArmed = { kind: null, clear: null, stop: null, restart: null, restartBulk: false, bulkMode: null };
+const nothingArmed = {
+	kind: null,
+	clear: null,
+	stop: null,
+	restart: null,
+	bulkMode: null,
+};
 
 describe("modal pin: arming", () => {
 	test("k arms the stop confirm for a running task", async () => {
@@ -123,7 +161,14 @@ describe("modal pin: arming", () => {
 describe("modal pin: dismissal", () => {
 	test("esc cancels the armed modal instead of closing the overlay", async () => {
 		let closed = false;
-		const i: any = new TaskInspector(theme as Theme, () => { closed = true; }, new FakeTaskBackend([task(1, { running: true })] as never, {}), () => {}, undefined, () => 40);
+		const i = new TaskInspector(
+			theme,
+			() => { closed = true; },
+			new FakeTaskBackend([task(1, { running: true })]),
+			() => {},
+			undefined,
+			() => 40,
+		) as unknown as TestInspector;
 		clearInterval(i.timer);
 		await i.refresh();
 		i.tasks = [task(1, { running: true })];
@@ -172,6 +217,70 @@ describe("modal pin: the f collision", () => {
 });
 
 describe("modal pin: confirm keys", () => {
+	test("a stop confirmation kills the armed task", async () => {
+		const i = await inspector([task(1, { running: true })]);
+		i.handleInput("k");
+		i.handleInput("k");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(i.backend.calls).toContainEqual({
+			op: "kill",
+			id: 1,
+			silent: false,
+		});
+	});
+
+	test("a restart confirmation restarts the armed task", async () => {
+		const i = await inspector([task(1)]);
+		i.handleInput("r");
+		i.handleInput("r");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(i.backend.calls).toContainEqual({ op: "restart", id: 1 });
+	});
+
+	test("clear keys choose their advertised scopes", async () => {
+		const all = await inspector([task(1)]);
+		all.handleInput("c");
+		all.handleInput("c");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(all.backend.calls).toContainEqual({
+			op: "clean",
+			successfulOnly: false,
+		});
+
+		const successful = await inspector([task(1)]);
+		successful.handleInput("c");
+		successful.handleInput("f");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(successful.backend.calls).toContainEqual({
+			op: "clean",
+			successfulOnly: true,
+		});
+	});
+
+	test("the armed task id survives a selection change", async () => {
+		const i = await inspector([
+			task(1, { running: true }),
+			task(2, { running: true }),
+		]);
+		i.handleInput("k");
+		i.selected = 1;
+		i.handleInput("k");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(i.backend.calls).toContainEqual({
+			op: "kill",
+			id: 1,
+			silent: false,
+		});
+		expect(i.backend.calls).not.toContainEqual({
+			op: "kill",
+			id: 2,
+			silent: false,
+		});
+	});
+
 	test("stop accepts k, y and x, and esc cancels", async () => {
 		for (const key of ["k", "y", "x"]) {
 			const i = await inspector([task(1, { running: true })]);
@@ -199,7 +308,9 @@ describe("modal pin: confirm keys", () => {
 		i.handleInput("r");
 		i.handleInput("b");
 
-		expect(armed(i).restartBulk).toBe(false);
+		expect(armed(i).bulkMode).toBeNull();
+		expect(i.backend.calls.some((call) => call.op === "bulkRestart")).toBe(false);
+		expect(i.backend.calls.some((call) => call.op === "restart")).toBe(false);
 	});
 
 	test("clear accepts c and f, and esc cancels", async () => {
@@ -225,7 +336,14 @@ describe("modal pin: body keys reach through when nothing is armed", () => {
 
 	test("esc closes the overlay when no modal is armed", async () => {
 		let closed = false;
-		const i: any = new TaskInspector(theme as Theme, () => { closed = true; }, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40);
+		const i = new TaskInspector(
+			theme,
+			() => { closed = true; },
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+		) as unknown as TestInspector;
 		clearInterval(i.timer);
 		await i.refresh();
 		i.tasks = [task(1)];
@@ -237,7 +355,14 @@ describe("modal pin: body keys reach through when nothing is armed", () => {
 
 	test("esc collapses Details before closing the overlay", async () => {
 		let closed = false;
-		const i: any = new TaskInspector(theme as Theme, () => { closed = true; }, new FakeTaskBackend([task(1)] as never, {}), () => {}, undefined, () => 40);
+		const i = new TaskInspector(
+			theme,
+			() => { closed = true; },
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+		) as unknown as TestInspector;
 		clearInterval(i.timer);
 		await i.refresh();
 		i.tasks = [task(1)];

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { PueueTask } from "../model/task-state.ts";
 import { overlayRowBudget, TWO_PANE_MIN_INNER_WIDTH } from "./overlay-budget.ts";
 
 /**
@@ -14,9 +16,30 @@ import { overlayRowBudget, TWO_PANE_MIN_INNER_WIDTH } from "./overlay-budget.ts"
  * 32-row budget on a 40-row terminal.
  */
 
-const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+const theme = new Proxy({}, {
+	get: (_target, property) => property === "bold"
+		? (value: string) => value
+		: (_color: string, value?: string) => value ?? "",
+}) as unknown as Theme;
 
-const mkTask = (id: number, agent: boolean, opts: { running?: boolean } = {}) => {
+type TestInspector = {
+	detailsScroll: number;
+	expanded: boolean;
+	loading: boolean;
+	selected: number;
+	output: string;
+	tasks: PueueTask[];
+	timer: ReturnType<typeof setInterval>;
+	handleInput(key: string): void;
+	refresh(): Promise<void>;
+	render(width: number): string[];
+};
+
+const mkTask = (
+	id: number,
+	agent: boolean,
+	opts: { running?: boolean } = {},
+): PueueTask => {
 	const now = new Date().toISOString();
 	return {
 		id,
@@ -32,10 +55,17 @@ const mkTask = (id: number, agent: boolean, opts: { running?: boolean } = {}) =>
 	};
 };
 
-async function inspectorWith(tasks: any[], terminalRows: () => number) {
+async function inspectorWith(tasks: PueueTask[], terminalRows: () => number) {
 	const { TaskInspector } = await import("./background-task-inspector.ts");
 	const { FakeTaskBackend } = await import("../backend/task-backend.ts");
-	const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend(tasks as never), () => {}, undefined, terminalRows);
+	const inspector = new TaskInspector(
+		theme,
+		() => {},
+		new FakeTaskBackend(tasks),
+		() => {},
+		undefined,
+		terminalRows,
+	) as unknown as TestInspector;
 	clearInterval(inspector.timer);
 	// The constructor fires `void this.refresh()`. Settle it here: an in-flight
 	// refresh landing between two render() calls rewrites tasks/output and makes
@@ -48,13 +78,13 @@ async function inspectorWith(tasks: any[], terminalRows: () => number) {
 }
 
 /** 46 agents + 20 shell: the shape from the operator's screenshot. */
-const sixtySix = (): any[] => [
+const sixtySix = (): PueueTask[] => [
 	...Array.from({ length: 46 }, (_, i) => mkTask(767 - i, true)),
 	...Array.from({ length: 20 }, (_, i) => mkTask(736 - i, false)),
 ];
 
 /** 16 running agents (the BG_TASKS_PARALLEL default ceiling) + 50 finished. */
-const sixteenRunning = (): any[] => [
+const sixteenRunning = (): PueueTask[] => [
 	...Array.from({ length: 16 }, (_, i) => mkTask(800 - i, true, { running: true })),
 	...Array.from({ length: 50 }, (_, i) => mkTask(700 - i, i % 2 === 0)),
 ];
@@ -104,13 +134,15 @@ describe("every running task is reachable", () => {
 
 	test("a filtered-out task is always reported by a pager", async () => {
 		// Windowed is acceptable; silent is not. Any list window that hides
-		// tasks must say how many rows it is showing.
+		// tasks must say how many rows it is showing — unconditionally, so a
+		// regression that drops the pager entirely fails here.
 		const tasks = Array.from({ length: 80 }, (_, i) => mkTask(900 - i, true, { running: true }));
 		const inspector = await inspectorWith(tasks, () => 40);
 		const out = inspector.render(120).join("\n");
 		const shown = tasks.filter((t) => out.includes(`#${t.id}`)).length;
 
-		if (shown < tasks.length) expect(out).toMatch(/of 80/);
+		expect(shown).toBeLessThan(tasks.length);
+		expect(out).toMatch(/of 80/);
 	});
 });
 
@@ -269,11 +301,11 @@ describe("review findings on the composed frame", () => {
 		const out = inspector.render(120).join("\n");
 		const pager = out.split("\n").find((line: string) => line.includes("of") && line.includes("↕"));
 
-		if (pager) {
-			const end = Number(/-(\d+) of/.exec(pager)![1]);
-			const total = Number(/of (\d+)/.exec(pager)![1]);
-			expect(end).toBe(total);
-		}
+		expect(pager).toBeDefined();
+		const end = Number(/-(\d+) of/.exec(pager!)![1]);
+		const total = Number(/of (\d+)/.exec(pager!)![1]);
+		expect(end).toBe(total);
+		expect(total).toBeGreaterThan(0);
 	});
 });
 

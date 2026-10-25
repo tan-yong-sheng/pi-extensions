@@ -59,6 +59,8 @@ export type FrameInput = {
 	tail: string[];
 	/** Trailing blank row above the bottom rule. */
 	bottomSpacer: boolean;
+	/** Maximum rows the host will composite. Optional for direct callers. */
+	maxRows?: number;
 };
 
 /**
@@ -82,38 +84,79 @@ export function composeFrame(input: FrameInput): string[] {
 	 * last cell also has to carry the reserved padding column: without it the
 	 * row is one column short and pi-tui pads a gutter outside the border. */
 	const border = (...cells: string[]): string => {
-		const widths = cells.length > 1 && pane
-			? [pane.list, pane.details + rightPadding]
-			: [innerWidth];
-		const padded = widths.map((width, i) => padOverlayRow(cells[i] ?? "", width, 0, metrics));
-		return theme.fg("border", "│") + padded.join(theme.fg("border", "│")) + theme.fg("border", "│");
+		if (pane) {
+			const left = padOverlayRow(cells[0] ?? "", pane.list, 0, metrics);
+			const rightWidth = pane.details + rightPadding;
+			const right = padOverlayRow(
+				cells[1] ?? "",
+				rightWidth,
+				rightPadding,
+				metrics,
+			);
+			return theme.fg("border", "│") + left
+				+ theme.fg("border", "│") + right
+				+ theme.fg("border", "│");
+		}
+		const cell = padOverlayRow(cells[0] ?? "", innerWidth, rightPadding, metrics);
+		return theme.fg("border", "│") + cell + theme.fg("border", "│");
 	};
 	const blankContentRow = (): string => (pane ? border("", "") : border(""));
 
-	const lines: string[] = [
-		theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
-		border(` ${theme.fg("accent", theme.bold(input.title))}`),
-	];
-	if (input.hint !== null) lines.push(border(` ${theme.fg("dim", input.hint)}`));
-	if (input.topSpacer) lines.push(border(""));
-
+	const top = theme.fg("border", `╭${"─".repeat(innerWidth)}╮`);
+	const title = [border(` ${theme.fg("accent", theme.bold(input.title))}`)];
+	const hint = input.hint === null
+		? []
+		: [border(` ${theme.fg("dim", input.hint)}`)];
+	const topSpacer = input.topSpacer ? [border("")] : [];
+	const content: string[] = [];
 	if (pane) {
 		// Side by side: both cells share a row index, so the columns line up
 		// row for row and a short side must still pay its separator.
 		for (let i = 0; i < input.contentRows; i++) {
-			lines.push(border(input.listRows[i] ?? "", input.detailRows[i] ?? ""));
+			content.push(border(input.listRows[i] ?? "", input.detailRows[i] ?? ""));
 		}
 	} else {
 		// Stacked: the list sits above Details, so the two lists are just
 		// concatenated. Padding this to `contentRows` would print a column of
 		// empty rows under a short list, which is what the pin caught.
-		for (const row of [...input.listRows, ...input.detailRows]) lines.push(border(row));
+		for (const row of [...input.listRows, ...input.detailRows]) {
+			content.push(border(row));
+		}
 	}
+	const tail = [...input.tail];
+	const bottomSpacer = input.bottomSpacer ? [blankContentRow()] : [];
+	const bottom = theme.fg("border", `╰${"─".repeat(innerWidth)}╯`);
 
-	for (const line of input.tail) lines.push(line);
-	if (input.bottomSpacer) lines.push(blankContentRow());
-	lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
-	return lines;
+	const allRows = (): string[] => [
+		top,
+		...title,
+		...hint,
+		...topSpacer,
+		...content,
+		...tail,
+		...bottomSpacer,
+		bottom,
+	];
+	const maxRows = input.maxRows;
+	if (maxRows === undefined) return allRows();
+
+	const isBlankTail = (row: string): boolean =>
+		row.replace(/\u001b\[[0-9;]*m/g, "").replace(/[│\s]/g, "") === "";
+	while (allRows().length > maxRows) {
+		if (hint.length > 0) hint.pop();
+		else if (topSpacer.length > 0) topSpacer.pop();
+		else if (bottomSpacer.length > 0) bottomSpacer.pop();
+		else if (content.length > 0) content.pop();
+		else if (title.length > 0) title.pop();
+		else {
+			const blank = tail.findIndex(isBlankTail);
+			if (blank >= 0) tail.splice(blank, 1);
+			else if (tail.length > 0) tail.shift();
+			else break;
+		}
+	}
+	const lines = allRows();
+	return maxRows === 1 ? lines.slice(0, 1) : lines;
 }
 
 /** Build the framed tail rows (error banner, confirm prompt, busy note).

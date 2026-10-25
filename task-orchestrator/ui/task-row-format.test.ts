@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
 	commandFor,
 	completionText,
@@ -12,12 +13,20 @@ import {
 
 /**
  * These formatters were previously private to the inspector, reachable only
- * through `render()` at a specific width. Moved verbatim into their own module,
- * they can be asserted directly — which is the point of the extraction: the
+ * through `render()` at a specific width. Moved into their own module, they
+ * can be asserted directly — which is the point of the extraction: the
  * golden-frame pin proves the composition, these prove the wording.
+ *
+ * The extraction was not verbatim: `shortPath`, `timeText` and
+ * `scheduleCountdown` changed behaviour (see the module doc in
+ * `task-row-format.ts`).
  */
 
-const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+const theme = new Proxy({}, {
+	get: (_target, property) => property === "bold"
+		? (value: string) => value
+		: (_color: string, value?: string) => value ?? "",
+}) as unknown as Theme;
 const metrics = { visibleWidth: (v: string) => v.length, truncate: (v: string, w: number, e: string) => (w <= 0 ? "" : v.length <= w ? v : v.slice(0, Math.max(0, w - e.length)) + e), wrap: (v: string, w: number) => [v.slice(0, w)] };
 
 const NOW = "2026-10-22T00:00:00.000Z";
@@ -52,6 +61,25 @@ describe("status presentation", () => {
 });
 
 describe("time column", () => {
+	test("the injected clock drives the scheduled countdown", () => {
+		const at = new Date(Date.parse(NOW) + 40 * 60_000).toISOString();
+
+		expect(timeText(task({ Stashed: { enqueue_at: at } }), NOW)).toBe("in 40m");
+	});
+
+	test("the injected clock drives created age", () => {
+		const created = new Date(Date.parse(NOW) - 3 * 3_600_000).toISOString();
+
+		expect(timeText(
+			task(
+				{ Queued: {} },
+				"pi-session:s;completion:follow-up",
+				{ created_at: created },
+			),
+			NOW,
+		)).toBe("3h ago");
+	});
+
 	test("a finished task reports its runtime", () => {
 		const start = new Date(Date.now() - 90_000).toISOString();
 		const end = new Date().toISOString();
@@ -146,8 +174,33 @@ describe("completion and wake wording", () => {
 
 describe("shortPath", () => {
 	test("home collapses to a tilde", () => {
-		const home = process.env.HOME!;
-		expect(shortPath(`${home}/projects/x`, 80, metrics)).toBe(`~/projects/x`);
+		const previous = process.env.HOME;
+		process.env.HOME = "/home/tester";
+		try {
+			expect(shortPath("/home/tester/projects/x", 80, metrics))
+				.toBe("~/projects/x");
+		} finally {
+			if (previous === undefined) delete process.env.HOME;
+			else process.env.HOME = previous;
+		}
+	});
+
+	test("USERPROFILE is the fallback when HOME is unset", () => {
+		// Windows terminals set USERPROFILE, not HOME: the same collapse
+		// has to happen there.
+		const previousHome = process.env.HOME;
+		const previousProfile = process.env.USERPROFILE;
+		delete process.env.HOME;
+		process.env.USERPROFILE = "/home/tester";
+		try {
+			expect(shortPath("/home/tester/projects/x", 80, metrics))
+				.toBe("~/projects/x");
+		} finally {
+			if (previousHome === undefined) delete process.env.HOME;
+			else process.env.HOME = previousHome;
+			if (previousProfile === undefined) delete process.env.USERPROFILE;
+			else process.env.USERPROFILE = previousProfile;
+		}
 	});
 
 	test("an over-long path keeps its last three segments", () => {

@@ -23,8 +23,6 @@ import type { BulkRestartMode } from "../backend/task-backend.ts";
 
 /** What a key does inside a modal. */
 export type ModalIntent =
-	/** Not this modal's key: the caller must not act on it. */
-	| { type: "ignore" }
 	/** This modal handled the key and stays armed (e.g. an unbound key). */
 	| { type: "swallow" }
 	| { type: "cancel" }
@@ -50,10 +48,9 @@ function is(key: string, letter: string): boolean {
 /**
  * Resolve a keypress against the armed modal.
  *
- * The contract: a modal returns `ignore` ONLY for keys it does not own, and the
- * caller then falls through to the body/global keymaps. Everything else is
- * terminal — `swallow` included — because an armed confirmation must not leak
- * keystrokes to the overlay underneath.
+ * The contract: every key is terminal while a modal is armed. Unbound keys
+ * return `swallow`, so the confirmation keeps the keyboard and no keystroke
+ * leaks to the overlay underneath.
  */
 export function modalKey(modal: Modal, key: string): ModalIntent {
 	if (CANCEL_KEYS.has(key)) return { type: "cancel" };

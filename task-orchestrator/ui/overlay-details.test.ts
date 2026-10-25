@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { buildDetailsRows, type DetailsInput } from "./overlay-details.ts";
 
 /**
@@ -11,7 +12,7 @@ import { buildDetailsRows, type DetailsInput } from "./overlay-details.ts";
 // Identity theme: assert wording and layout, not colour.
 const theme = { fg: (_c: string, v: string) => v, bold: (v: string) => v } as unknown as Theme;
 const metrics = {
-	visibleWidth: (v: string) => v.length,
+	visibleWidth,
 	truncate: (v: string, w: number, e: string) => (w <= 0 ? "" : v.length <= w ? v : v.slice(0, Math.max(0, w - e.length)) + e),
 	// Real wrapping, so width assertions exercise the same path pi-tui uses.
 	wrap: (v: string, w: number) => {
@@ -66,6 +67,28 @@ describe("buildDetailsRows: header and status", () => {
 });
 
 describe("buildDetailsRows: state stamps", () => {
+	test("the injected clock drives scheduled starts", () => {
+		const at = new Date(Date.parse(NOW) + 40 * 60_000).toISOString();
+		const rows = text(buildDetailsRows(input({
+			task: task({ Stashed: { enqueue_at: at } }),
+			nowIso: NOW,
+		})));
+
+		expect(rows).toContain("(in 40m)");
+	});
+
+	test("the injected clock drives last-active age", () => {
+		const activity = new Date(Date.parse(NOW) - 20_000).toISOString();
+		const rows = text(buildDetailsRows(input({
+			task: task({ Running: { start: NOW } }),
+			activityMtime: Date.parse(activity),
+			nowIso: NOW,
+		})));
+
+		expect(rows).toContain("Last active");
+		expect(rows).toContain("20s ago");
+	});
+
 	test("a delayed stash gets a Starts field with an absolute time and countdown", () => {
 		const at = new Date(Date.now() + 40 * 60_000).toISOString();
 		const rows = text(buildDetailsRows(input({ task: task({ Stashed: { enqueue_at: at } }) })));
@@ -200,6 +223,7 @@ describe("buildDetailsRows: output block", () => {
 		const rows = text(buildDetailsRows(input({ pendingReason: "not started yet", output: "" })));
 
 		expect(rows).toContain("not started yet");
+		expect(rows).not.toContain("No output yet");
 	});
 });
 
@@ -217,6 +241,22 @@ describe("buildDetailsRows: completion and wake", () => {
 });
 
 describe("buildDetailsRows: width discipline", () => {
+	test("a long exit code stays inside the pane width", () => {
+		const rows = buildDetailsRows(input({
+			task: task({
+				Done: {
+					result: { Failed: { exit_code: 9_007_199_254_740_991 } },
+				},
+			}),
+			width: 24,
+		}));
+
+		for (const row of rows) {
+			expect(metrics.visibleWidth(row)).toBeLessThanOrEqual(24);
+		}
+		expect(text(rows)).toContain("Exit code");
+	});
+
 	test("every row fits the pane width", () => {
 		const rows = buildDetailsRows(input({
 			width: 40,

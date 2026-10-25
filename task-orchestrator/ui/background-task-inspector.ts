@@ -21,12 +21,11 @@ import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
 	detailWindow,
-	listDetailsShare,
 	listWindow,
 	allocateGroupRows,
 	contentRows,
+	frameChrome,
 	GROUP_CHROME_ROWS,
-	MIN_FRAME_ROWS,
 	overlayRowBudget,
 	SUMMARY_ROWS,
 	twoPaneSplit,
@@ -165,6 +164,7 @@ export class TaskInspector implements Component {
 	// Host-invoked: pi-tui `Component.handleInput?`, called when the overlay has
 	// focus — no production caller by design, since deleting this kills keyboard
 	// input. The overlay-fit tests drive it through Enter/Esc.
+	// fallow-ignore-next-line unused-class-member
 	handleInput(data: string): void {
 		// An armed confirmation owns the keyboard: one modal, resolved by the
 		// pure `modalKey` table rather than by the order of these checks.
@@ -187,7 +187,6 @@ export class TaskInspector implements Component {
 					this.modal = null;
 					void this.restartConfirmed(intent.taskId, intent.bulk);
 					return;
-				case "ignore":
 				case "swallow":
 					// The modal keeps the keystroke; nothing falls through.
 					return;
@@ -818,8 +817,16 @@ export class TaskInspector implements Component {
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		// Two-pane keeps both surfaces live at once, so the header describes
 		// both; every other shape describes whichever single surface is up.
+		const paneHint = [
+			"Esc collapse",
+			`w/s ${this.expanded ? "scroll" : "move"}`,
+			`a/d ${hintHasEdge ? "walk deps" : "switch task"}`,
+			...(hintCanStop ? ["k stop"] : []),
+			...(hintCanRestart ? ["r restart"] : []),
+			...(hintCanWatch ? ["f watch"] : []),
+		].join(" · ");
 		const headerHint = pane
-			? `w/s ${this.expanded ? "scroll" : "move"} · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Esc close${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch" : ""}`
+			? paneHint
 			: this.expanded ? detailsHint : listHint;
 
 		// ── Tail: error banner, inline confirm, busy line ────────────────
@@ -827,23 +834,28 @@ export class TaskInspector implements Component {
 		// composer's `frameTailRows` owns that padding.
 		const tail: string[] = [];
 		const tailRow = (value: string): string => frameTailRows([value], theme, metrics, innerWidth, rightPadding)[0]!;
+		const reservedTailRows = this.modal !== null ? 2 : this.busy ? 1 : 0;
 		if (this.error) {
 			// A backend error is arbitrary text (a daemon dump can be dozens of
 			// lines), so it cannot be appended unbounded: it would push the frame
 			// past the budget and pi-tui would clip the bottom of the overlay.
-			// Keep the FIRST lines (errors lead with the cause), spend at most a
-			// third of the room above the irreducible frame, and always mark the
-			// cut. The `- 1` reserves that marker's own row.
+			// Reserve the actual frame chrome and the modal/busy tail before
+			// choosing how much error text can fit.
 			const errorLines = fitBody(this.error, contentWidth, metrics);
-			const roomAboveFrame = Math.max(0, budget - MIN_FRAME_ROWS);
+			const errorRoom = Math.max(
+				0,
+				budget - frameChrome(budget).rows - reservedTailRows,
+			);
 			// No room at all: drop the banner entirely rather than spend the frame.
-			const cap = roomAboveFrame < 1 ? 0 : Math.max(0, Math.min(Math.floor(roomAboveFrame / 3), roomAboveFrame - 1));
+			const cap = errorRoom < 1
+				? 0
+				: Math.max(0, Math.min(Math.floor(errorRoom / 3), errorRoom - 1));
 			const kept = errorLines.slice(0, cap);
 			const hidden = errorLines.length - kept.length;
 			for (const line of kept) tail.push(tailRow(theme.fg("error", line)));
 			// The marker itself costs a row, so it only appears when there is
 			// room for it beside what was kept.
-			if (hidden > 0 && kept.length + 1 <= roomAboveFrame) {
+			if (hidden > 0 && kept.length + 1 <= errorRoom) {
 				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
 			}
 		}
@@ -894,10 +906,6 @@ export class TaskInspector implements Component {
 			const cmd = fitTaskSummary(commandFor(task), deps.length > 0 ? deps : undefined, avail, metrics);
 			return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
 		};
-
-		/** List rows the content would like, before any windowing: the summary
-		 * block, then one title + one blank per group, then its tasks. */
-		const listDemand = summaryRows + groups.reduce((total, g) => total + g.tasks.length + GROUP_CHROME_ROWS, 0);
 
 		/** Compose the list into at most `rows` rows. Titles and blanks are
 		 * fixed; the remainder is split between groups, and a truncated group
@@ -1066,28 +1074,20 @@ export class TaskInspector implements Component {
 		} else if (!hasDetails) {
 			listRows = buildList(contentRowCount);
 			detailRowList = [];
-		} else if (twoPaneSplit(contentWidth) === null) {
-			// Too narrow for two columns, so Details gets a full-height PAGE of its
-			// own rather than being stacked into a sliver. Esc collapses back to
-			// the list (the same key that closes an expanded task), so the narrow
-			// path needs no new binding.
+		} else {
+			// Details is open and the split failed, so Details gets a full-height
+			// PAGE of its own rather than being stacked into a sliver. Esc
+			// collapses back to the list.
 			const page = detailWindowRows(contentRowCount);
 			if (page.length > 0) {
 				listRows = [];
 				detailRowList = page;
 			} else {
 				// No room even for a heading plus one line. Showing the list's
-				// selected row beats showing nothing at all: the overlay would
-				// otherwise render an empty box on a very short terminal.
+				// selected row beats showing nothing at all.
 				listRows = buildList(contentRowCount);
 				detailRowList = [];
 			}
-		} else {
-			// Stacked (wide enough to split, but Details is closed): the list takes
-			// its demand-driven share.
-			const share = listDetailsShare(contentRowCount, listDemand, true);
-			listRows = buildList(share.list);
-			detailRowList = detailWindowRows(Math.max(0, contentRowCount - listRows.length));
 		}
 
 		return composeFrame({
@@ -1104,6 +1104,7 @@ export class TaskInspector implements Component {
 			contentRows: contentRowCount,
 			tail,
 			bottomSpacer: showSpacers,
+			maxRows: budget,
 		});
 	}
 

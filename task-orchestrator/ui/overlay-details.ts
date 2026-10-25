@@ -58,10 +58,15 @@ function dependencyLabel(id: number, siblings: PueueTask[]): string {
 	const dep = siblings.find((t) => t.id === id);
 	if (!dep) return `#${id} (unknown)`;
 	const st = taskState(dep);
-	const icon = st.state === "done"
-		? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed")
-		: st.state === "running" ? "● Running" : `◷ ${st.state}`;
-	return `#${id} (${icon})`;
+	let label = `◷ ${st.state}`;
+	if (st.state === "done") {
+		if (st.result === "success") label = "✓ Completed";
+		else if (isStoppedResult(st.result)) label = "■ Stopped";
+		else label = "✗ Failed";
+	} else if (st.state === "running") {
+		label = "● Running";
+	}
+	return `#${id} (${label})`;
 }
 
 /** Build the Details rows, pinned header first. */
@@ -78,6 +83,10 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	const presentation = statusPresentation(task);
 	const timing = taskTiming(task);
 	const meta = taskMetadata(task);
+	const parsedNow = input.nowIso === undefined
+		? Date.now()
+		: Date.parse(input.nowIso);
+	const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
 
 	// Pinned header: the one line that says which task these fields describe,
 	// so a scrolled pane never loses its subject.
@@ -85,7 +94,7 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	// Status carries the runtime beside the state (`● Running · 3m 12s`); the
 	// wall-clock stamps get their own rows below.
 	const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
-		? formatDuration(timing.startedAt, timing.finishedAt ?? input.nowIso)
+		? formatDuration(timing.startedAt, timing.finishedAt, nowMs)
 		: undefined;
 	// Routed through the field fitter like every other value: a long runtime
 	// (`· 3d 4h`) or a narrow pane would otherwise emit a Status row wider than
@@ -96,15 +105,13 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	// beside Status instead of hiding inside the (log-less) output block.
 	// Absolute first; one shared `now` keeps the stamp and countdown in step.
 	if (timing.scheduledAt) {
-		const now = Date.now();
-		const absolute = formatWallClock(timing.scheduledAt, now);
-		const remaining = scheduleCountdown(timing.scheduledAt, false, () => now);
+		const absolute = formatWallClock(timing.scheduledAt, nowMs);
+		const remaining = scheduleCountdown(timing.scheduledAt, false, () => nowMs);
 		if (absolute && remaining) addField("Starts      ", `${absolute} (${remaining})`);
 	}
 	// Wall-clock end for a finished task: Status shows runtime, never when that
 	// was, so nothing anchored a done task to the clock.
 	if (timing.finishedAt) {
-		const nowMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
 		const ended = formatWallClock(timing.finishedAt, nowMs);
 		if (ended) addField("Ended       ", ended);
 	}
@@ -146,12 +153,14 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	addField("Wake        ", wakeText(task, theme));
 	// Activity recency (last-log-output time). Missing/stale → no row.
 	try {
-		const activity = taskActivity(task, Date.now(), input.activityMtime);
+		const activity = taskActivity(task, nowMs, input.activityMtime);
 		if (activity) addField(activity.label, activity.value);
 	} catch {
 		// Best-effort: never break Details on a recency failure.
 	}
-	if (status.exitCode !== undefined) rows.push(` Exit code    ${status.exitCode}`);
+	if (status.exitCode !== undefined) {
+		addField("Exit code    ", String(status.exitCode));
+	}
 
 	// Kind-aware payload: a finished-success task shows its OUTPUT (extracted
 	// final text for a subagent, the raw tail for a shell task); every other

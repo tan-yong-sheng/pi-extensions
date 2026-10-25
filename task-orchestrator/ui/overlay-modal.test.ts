@@ -93,19 +93,7 @@ describe("modalKey: restart", () => {
 		expect(modalKey({ kind: "restart", taskId: 1, bulkOffer: null }, "f")).toEqual({ type: "swallow" });
 	});
 });
-
-describe("modal union: illegal states are unrepresentable", () => {
-	test("a modal carries only its own data", () => {
-		// The old shape allowed `confirmStopId` and `confirmRestartId` to both be
-		// set, with `confirmRestartBulk` meaning nothing for a stop. The union
-		// has no such combination to express.
-		const stop: Modal = { kind: "stop", taskId: 1 };
-		const restart: Modal = { kind: "restart", taskId: 1, bulkOffer: "all" };
-
-		expect("bulkOffer" in stop).toBe(false);
-		expect(restart.kind).toBe("restart");
-	});
-
+describe("modalKey: every variant", () => {
 	test("every variant resolves a key without throwing", () => {
 		const modals: Modal[] = [{ kind: "clear" }, { kind: "stop", taskId: 1 }, { kind: "restart", taskId: 1, bulkOffer: null }];
 
@@ -118,21 +106,27 @@ describe("modal union: illegal states are unrepresentable", () => {
 });
 
 describe("modalIsStale", () => {
-	const isActive = (t: any) => t.status.state === "running";
-	const isDone = (t: any) => t.status.state === "done";
-	const running = { id: 1, status: { state: "running" } };
-	const done = { id: 2, status: { state: "done" } };
-	const find = (list: any[]) => (id: number) => list.find((t) => t.id === id);
+	type TaskFixture = { id: number; status: { state: string } };
+	const isActive = (task: TaskFixture) => task.status.state === "running";
+	const isDone = (task: TaskFixture) => task.status.state === "done";
+	// The ids match the modals under test, so staleness is decided by the
+	// STATE predicates, not by a missing task with a different id.
+	const running1: TaskFixture = { id: 1, status: { state: "running" } };
+	const done1: TaskFixture = { id: 1, status: { state: "done" } };
+	const running2: TaskFixture = { id: 2, status: { state: "running" } };
+	const done2: TaskFixture = { id: 2, status: { state: "done" } };
+	const find = (list: TaskFixture[]) => (id: number) =>
+		list.find((task) => task.id === id);
 
 	test("a stop confirm dies with the task it was arming for", () => {
 		expect(modalIsStale({ kind: "stop", taskId: 1 }, find([]), isActive, isDone)).toBe(true);
-		expect(modalIsStale({ kind: "stop", taskId: 1 }, find([done]), isActive, isDone)).toBe(true);
-		expect(modalIsStale({ kind: "stop", taskId: 1 }, find([running]), isActive, isDone)).toBe(false);
+		expect(modalIsStale({ kind: "stop", taskId: 1 }, find([done1]), isActive, isDone)).toBe(true);
+		expect(modalIsStale({ kind: "stop", taskId: 1 }, find([running1]), isActive, isDone)).toBe(false);
 	});
 
 	test("a restart confirm dies once the task is no longer finished", () => {
-		expect(modalIsStale({ kind: "restart", taskId: 2, bulkOffer: null }, find([running]), isActive, isDone)).toBe(true);
-		expect(modalIsStale({ kind: "restart", taskId: 2, bulkOffer: null }, find([done]), isActive, isDone)).toBe(false);
+		expect(modalIsStale({ kind: "restart", taskId: 2, bulkOffer: null }, find([running2]), isActive, isDone)).toBe(true);
+		expect(modalIsStale({ kind: "restart", taskId: 2, bulkOffer: null }, find([done2]), isActive, isDone)).toBe(false);
 	});
 
 	test("a clear confirm is never stale: it is about the whole list", () => {

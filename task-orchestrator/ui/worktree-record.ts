@@ -1,5 +1,9 @@
-import { fileWorktreeRegistry, type WorktreeRecord } from "../dispatch/worktree.ts";
-import { bgTasksTmpDir } from "../model/task-state.ts";
+import {
+	fileWorktreeRegistry,
+	type WorktreeRecord,
+	type WorktreeRegistryStore,
+} from "../dispatch/worktree.ts";
+import { bgTasksTmpDir, canonicalPath } from "../model/task-state.ts";
 
 /**
  * Canonical-path registry lookup for one task.
@@ -14,8 +18,14 @@ import { bgTasksTmpDir } from "../model/task-state.ts";
  * undefined. Best-effort and synchronous (file store); throws only on
  * unexpected failure, so callers guard.
  */
-export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined {
+export function findWorktreeRecord(
+	taskPath: string,
+	store: WorktreeRegistryStore = fileWorktreeRegistry(bgTasksTmpDir()),
+): WorktreeRecord | undefined {
 	if (!taskPath) return undefined;
-	const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-	return records.find((r) => r.path === taskPath);
+	const canonicalTaskPath = canonicalPath(taskPath);
+	const records = store.load();
+	return records.find((record) =>
+		canonicalPath(record.path) === canonicalTaskPath,
+	);
 }

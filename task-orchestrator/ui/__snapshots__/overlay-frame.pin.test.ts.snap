@@ -1,6 +1,6 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
-exports[`render behaviour pin (pre-refactor golden frames) list only, one task: list-only-one 1`] = `
+exports[`render golden frames list only, one task: list-only-one 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
@@ -11,7 +11,7 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, one task: 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) list only, mixed states across both groups: list-only-mixed 1`] = `
+exports[`render golden frames list only, mixed states across both groups: list-only-mixed 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -31,7 +31,7 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, mixed stat
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) list only, narrow terminal: list-only-narrow 1`] = `
+exports[`render golden frames list only, narrow terminal: list-only-narrow 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                  │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close   │
@@ -51,7 +51,7 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, narrow ter
 ╰──────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) list only, wide terminal stays one column: list-only-wide 1`] = `
+exports[`render golden frames list only, wide terminal stays one column: list-only-wide 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                                              │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                                               │
@@ -71,7 +71,7 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, wide termi
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) list only, many tasks with a pager: list-only-many 1`] = `
+exports[`render golden frames list only, many tasks with a pager: list-only-many 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (30)                                                                                         │
 │ w/s move · Enter details · k stop · c clear · Esc close                                                              │
@@ -105,7 +105,7 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, many tasks
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) list only, empty session: list-only-empty 1`] = `
+exports[`render golden frames list only, empty session: list-only-empty 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (0)                                                                                          │
 │ w/s move · Enter details · Esc close                                                                                 │
@@ -115,11 +115,11 @@ exports[`render behaviour pin (pre-refactor golden frames) list only, empty sess
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) details open, narrow (stacked): details-stacked 1`] = `
+exports[`render golden frames details open, narrow (stacked): details-stacked 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (6)                                                                      │
-│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                      │
-│                                                                                                  │
+│ Tasks · Current session (6)              │                                                       │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                       │
+│                                          │                                                       │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                          │
 │                                          │ Status       ● Running · 0s                           │
 │ Agents (4)                               │ Agent        reviewer                                 │
@@ -150,11 +150,11 @@ exports[`render behaviour pin (pre-refactor golden frames) details open, narrow 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) details open, wide (two pane): details-two-pane 1`] = `
+exports[`render golden frames details open, wide (two pane): details-two-pane 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (6)                                                                                                              │
-│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                                              │
-│                                                                                                                                          │
+│ Tasks · Current session (6)              │                                                                                               │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                                                               │
+│                                          │                                                                                               │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                                                  │
 │                                          │ Status       ● Running · 0s                                                                   │
 │ Agents (4)                               │ Agent        reviewer                                                                         │
@@ -185,11 +185,11 @@ exports[`render behaviour pin (pre-refactor golden frames) details open, wide (t
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) details open, long log with a pager: details-pager 1`] = `
+exports[`render golden frames details open, long log with a pager: details-pager 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (1)                                                                                          │
-│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
-│                                                                                                                      │
+│ Tasks · Current session (1)              │                                                                           │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│                                          │                                                                           │
 │ Background 1 active · 1 agents           │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
 │ Agents (1)                               │ Agent        reviewer                                                     │
@@ -220,11 +220,11 @@ exports[`render behaviour pin (pre-refactor golden frames) details open, long lo
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) stopped task shows a stopped status: details-stopped 1`] = `
+exports[`render golden frames stopped task shows a stopped status: details-stopped 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (1)                                                                                          │
-│ w/s scroll · a/d switch task · Esc close · r restart                                                                 │
-│                                                                                                                      │
+│ Tasks · Current session (1)              │                                                                           │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│                                          │                                                                           │
 │ Agents (1)                               │ Details · #9                                                              │
 │ ❯ #9    ■ Stopped     0s        subagent…│ Status       ■ Stopped · 0s                                               │
 │                                          │ Ended        00:00                                                        │
@@ -255,32 +255,32 @@ exports[`render behaviour pin (pre-refactor golden frames) stopped task shows a 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 3 rows (list only): short-3-list 1`] = `
+exports[`render golden frames short terminal 3 rows (list only): short-3-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 4 rows (list only): short-4-list 1`] = `
+exports[`render golden frames short terminal 4 rows (list only): short-4-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 5 rows (list only): short-5-list 1`] = `
+exports[`render golden frames short terminal 5 rows (list only): short-5-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 6 rows (list only): short-6-list 1`] = `
+exports[`render golden frames short terminal 6 rows (list only): short-6-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 8 rows (list only): short-8-list 1`] = `
+exports[`render golden frames short terminal 8 rows (list only): short-8-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -288,7 +288,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 8 rows
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 10 rows (list only): short-10-list 1`] = `
+exports[`render golden frames short terminal 10 rows (list only): short-10-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -298,7 +298,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 10 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 12 rows (list only): short-12-list 1`] = `
+exports[`render golden frames short terminal 12 rows (list only): short-12-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -309,7 +309,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 12 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 14 rows (list only): short-14-list 1`] = `
+exports[`render golden frames short terminal 14 rows (list only): short-14-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -322,7 +322,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 14 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 16 rows (list only): short-16-list 1`] = `
+exports[`render golden frames short terminal 16 rows (list only): short-16-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -336,7 +336,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 16 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 20 rows (list only): short-20-list 1`] = `
+exports[`render golden frames short terminal 20 rows (list only): short-20-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
@@ -354,29 +354,29 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 20 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 6 rows (details open): short-6-details 1`] = `
+exports[`render golden frames short terminal 6 rows (details open): short-6-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (6)                                                                                          │
+│ Tasks · Current session (6)              │                                                                           │
 │ ❯ #1    ● Running     0s        subagent…│                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 10 rows (details open): short-10-details 1`] = `
+exports[`render golden frames short terminal 10 rows (details open): short-10-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (6)                                                                                          │
-│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
-│                                                                                                                      │
+│ Tasks · Current session (6)              │                                                                           │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│                                          │                                                                           │
 │ ❯ #1    ● Running     0s        subagent…│ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
 │                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 14 rows (details open): short-14-details 1`] = `
+exports[`render golden frames short terminal 14 rows (details open): short-14-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (6)                                                                                          │
-│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
-│                                                                                                                      │
+│ Tasks · Current session (6)              │                                                                           │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│                                          │                                                                           │
 │ Agents (4)                               │ Details · #1                                                              │
 │ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
 │   #2    ✗ Failed      0s        subagent…│ Agent        reviewer                                                     │
@@ -386,11 +386,11 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 14 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) short terminal 20 rows (details open): short-20-details 1`] = `
+exports[`render golden frames short terminal 20 rows (details open): short-20-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Tasks · Current session (6)                                                                                          │
-│ w/s scroll · a/d switch task · Esc close · k stop · f watch                                                          │
-│                                                                                                                      │
+│ Tasks · Current session (6)              │                                                                           │
+│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│                                          │                                                                           │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
 │ Agents (4)                               │ Agent        reviewer                                                     │
@@ -405,7 +405,7 @@ exports[`render behaviour pin (pre-refactor golden frames) short terminal 20 row
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) confirm modal: stop armed: modal-stop 1`] = `
+exports[`render golden frames confirm modal: stop armed: modal-stop 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · k stop · Esc close                                                                        │
@@ -420,7 +420,7 @@ exports[`render behaviour pin (pre-refactor golden frames) confirm modal: stop a
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) confirm modal: clear armed: modal-clear 1`] = `
+exports[`render golden frames confirm modal: clear armed: modal-clear 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
@@ -433,7 +433,7 @@ exports[`render behaviour pin (pre-refactor golden frames) confirm modal: clear 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
-exports[`render behaviour pin (pre-refactor golden frames) error banner is capped and marked: error-capped 1`] = `
+exports[`render golden frames error banner is capped and marked: error-capped 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
@@ -448,8 +448,7 @@ exports[`render behaviour pin (pre-refactor golden frames) error banner is cappe
 │ daemon said 5                                                                                                        │
 │ daemon said 6                                                                                                        │
 │ daemon said 7                                                                                                        │
-│ daemon said 8                                                                                                        │
-│ … 11 more error lines                                                                                                │
+│ … 12 more error lines                                                                                                │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
