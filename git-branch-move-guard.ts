@@ -1038,6 +1038,10 @@ function skipWrapper(
   let j = i + 1;
   let wrappedGitDir: string | undefined;
   let workDir: string | undefined;
+  // True once a value-taking flag has consumed the positional that a slot
+  // wrapper would otherwise eat. `taskset -c 0` fills the mask slot with `0`,
+  // so the token after it is the wrapped command, not another positional.
+  let slotFilled = false;
   const captureEnv = head === "env";
   while (j < toks.length) {
     const a = toks[j];
@@ -1066,11 +1070,19 @@ function skipWrapper(
         // The value is the next token; an attached value (`env -uNAME`) is
         // inside this token already and must not eat the command after it.
         j++;
+        slotFilled = true;
       }
       continue;
     }
     if (SLOT_WRAPPERS.has(head)) {
-      j++; // one positional slot (lockfile / cpu mask or pid) precedes the command
+      // A slot wrapper takes one positional — a lockfile, a cpu mask, a pid —
+      // before its command. A value-taking flag already consumed that
+      // positional (`taskset -c 0 git switch feat`), so the slot is filled
+      // and the next token is the command. Eating another one would consume
+      // `git` itself and leave the switch unscanned.
+      if (!slotFilled) {
+        j++; // one positional slot follows
+      }
       break;
     }
     // A bare `NAME=value` inside an `env` prefix applies to the wrapped

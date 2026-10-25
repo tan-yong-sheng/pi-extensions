@@ -137,6 +137,63 @@ describe("OCR round-9 findings", () => {
     );
   });
 
+  it("sees a switch a here-document feeds to a shell's stdin", async () => {
+    // A here-document body runs when the command reading it executes its
+    // stdin. `bash <<'EOF'` is a command, not data, so the body is scanned
+    // even though a quoted delimiter means the outer shell never expands it.
+    // `cat > out.txt <<'EOF'` writes its body to a file, so it stays inert.
+    for (const cmd of [
+      "bash <<'EOF'\ngit switch feat\nEOF",
+      "sh <<'EOF'\ngit switch feat\nEOF",
+      "bash <<EOF\ngit switch feat\nEOF",
+      "bash <<-EOF\n\tgit switch feat\n\tEOF",
+      "bash <<''\ngit switch feat\n\n",
+      "bash <<< 'git switch feat'",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+    // The body delivered to a file is data, and stays unscanned.
+    const data = await decide(
+      "cat > out.txt <<'EOF'\ngit switch feat\nEOF",
+      onProtected,
+    );
+    expect(data.blocked).toBe(false);
+  });
+
+  it("reads the protected name a here-document body switches to", async () => {
+    // The body's trailing newline must not travel with the branch name: a
+    // target of `main\n` never matches the protected set, so switching back
+    // onto trunk would be judged as an unresolved landing instead of a return.
+    const moves = findBranchMoves("bash <<'EOF'\ngit switch main\nEOF", "/proj");
+    expect(moves.length).toBe(1);
+    expect(moves[0].landsOnProtected).toBe("main");
+    expect(moves[0].landsOn).toBe("main");
+  });
+
+  it("sees a switch under a slot wrapper whose flag takes a value", async () => {
+    // `taskset -c 0` fills the wrapper's positional slot with the mask, so
+    // the token after it is the command. Eating a positional anyway consumed
+    // `git` and left the switch unscanned, while `taskset 0` and `flock -x`
+    // were both seen.
+    for (const cmd of [
+      "taskset -c 0 git switch feat",
+      "taskset -c 0 git switch -c feat",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+  });
+
+  it("keeps the slot wrapper's positional when no flag filled it", async () => {
+    // `flock -x /tmp/l` and `taskset 0` still take their positional before
+    // the command, so the command after it is still found.
+    for (const cmd of [
+      "flock -x /tmp/l git switch feat",
+      "taskset 0 git switch feat",
+    ]) {
+      await expectBlockedWith(cmd, onProtected, "'feat'");
+    }
+  });
+
   it("names the repository's main checkout on every refusal that carries a recipe", async () => {
     // A recipe's paths are relative, so a caller in a linked worktree would
     // create `.worktrees` under that checkout instead of the main one. The

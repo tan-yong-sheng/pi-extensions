@@ -453,6 +453,65 @@ interface PendingHeredoc {
    * body, so a command substitution inside it runs.
    */
   quoted: boolean;
+  /**
+   * True when the command this here-document feeds executes its standard
+   * input — a shell (`bash`, `sh`, `dash`, `zsh`) does. The body then runs
+   * as commands whether or not the delimiter was quoted: quoting only
+   * decides whether the outer shell expands the body, not whether the
+   * command reading it executes it.
+   */
+  feedsInterpreter: boolean;
+}
+
+/** Commands whose standard input is executed as shell input. A here-document
+ * feeding one of them is a command, not data, so its body has to be scanned
+ * even when the delimiter was quoted and no expansion happened. */
+const STDIN_INTERPRETERS = new Set([
+  "bash", "sh", "dash", "zsh", "ksh", "csh", "tcsh", "ash",
+]);
+
+/**
+ * The command word that receives a here-document or here-string written in
+ * `prefix` — the segment text before the operator — or "" when it holds
+ * none.
+ *
+ * The last command of the prefix wins, because the redirection attaches to
+ * it: `bash <<EOF` feeds `bash`, `cat > out.txt <<EOF` feeds `cat`, and
+ * `a | sh <<EOF` feeds `sh`. Leading `NAME=value` assignments and the
+ * words belonging to an earlier redirection are skipped, so `GIT_DIR=x bash
+ * > f <<EOF` still reads `bash`.
+ */
+function heredocCommandWord(prefix: string): string {
+  const last = prefix.split(/[;|&\n()]|\|\||&&/).pop() ?? "";
+  const words = last.split(/[ \t]+/).filter((w) => w.length > 0);
+  let skipNext = false;
+  for (const word of words) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (isEnvAssignmentWord(word)) continue;
+    // A redirection operator, and the word it redirects to, are not the
+    // command. `>out.txt` and `2>&1` carry their target in the same word.
+    if (/^[0-9]*(?:>>|>|<|<>|&>|&>>)/.test(word)) {
+      if (!/[0-9]*&?>?\S/.test(word) || /^(?:[0-9]*)?(?:>>|>|<|<>)(?:&[0-9]+)?$/.test(word)) {
+        skipNext = true;
+      }
+      continue;
+    }
+    if (word === "&>" || word === "&>>") {
+      skipNext = true;
+      continue;
+    }
+    const slash = word.lastIndexOf("/");
+    return slash === -1 ? word : word.slice(slash + 1);
+  }
+  return "";
+}
+
+/** True for a `NAME=value` assignment word, which never names a command. */
+function isEnvAssignmentWord(word: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
 }
 
 /** Characters that end a here-document delimiter word. */
@@ -565,9 +624,23 @@ function skipHeredocBodies(
   for (const doc of docs) {
     const bodyStart = i;
     const found = findHeredocEnd(command, i, doc);
-    if (!doc.quoted) {
-      const body = command.slice(bodyStart, found.bodyEnd);
+    // An unquoted body is expanded by the outer shell, so a command
+    // substitution inside it runs there. A quoted one is not expanded, so
+    // only the command reading it can run the text — and when that command
+    // is a shell, the whole body is commands it executes. Both cases make
+    // the body worth scanning; only a body delivered to a file or a filter
+    // (`cat > out.txt <<'EOF'`) is inert data.
+    const body = command.slice(bodyStart, found.bodyEnd);
+    if (!doc.quoted || doc.feedsInterpreter) {
       inners.push(...extractInnerCommands(body, { quotesAreLiteral: true }));
+      if (doc.feedsInterpreter) {
+        // The body is the interpreter's program, so its command lines are
+        // not wrapped in a substitution: `git switch feat` on a line of its
+        // own is a command the interpreter runs. The trailing newline that
+        // ended the body is not part of the last command, so it is trimmed:
+        // a branch name carrying it would not match the protected set.
+        inners.push(body.replace(/\n+$/, ""));
+      }
     }
     i = found.end;
   }
@@ -779,17 +852,45 @@ export function splitSegments(command: string): string[] {
     }
     if (ch === "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
       const doc = readHeredoc(command, i);
-      // An empty delimiter is valid (`<<''`): the body ends at the first
-      // empty line. It is still a here-document, so its body is not a
-      // command.
+      // The body runs only when the command reading it executes its stdin.
+      // `bash <<'EOF'` runs the body; `cat > out.txt <<'EOF'` writes it to a
+      // file. Without this the body of a quoted here-document was dropped
+      // entirely, and `bash <<'EOF'\ngit switch feat\nEOF` moved HEAD with
+      // the guard seeing no move at all.
+      const feeds = STDIN_INTERPRETERS.has(heredocCommandWord(cur));
       heredocs.push({
         delimiter: doc.delimiter,
         stripTabs: doc.stripTabs,
         quoted: doc.quoted,
+        feedsInterpreter: feeds,
       });
       cur += command.slice(i, doc.end);
       i = doc.end - 1;
       wordStart = false;
+      continue;
+    }
+    if (ch === "<" && command[i + 1] === "<" && command[i + 2] === "<") {
+      // A here-string feeds its word to the command's stdin. A shell
+      // receiving one executes it, so `bash <<< 'git switch feat'` is the
+      // same move as `bash -c 'git switch feat'`.
+      if (STDIN_INTERPRETERS.has(heredocCommandWord(cur))) {
+        let k = i + 3;
+        while (k < command.length && (command[k] === " " || command[k] === "\t")) k++;
+        const target = wordEnd(command, k);
+        // The word is one shell word, so it has to be unquoted before it
+        // can be scanned: as a segment `'git switch feat'` is a single
+        // argument whose base name is the whole string, not `git`.
+        const value = splitTokens(command.slice(k, target))[0];
+        if (value !== undefined && value.length > 0) out.push(value);
+        i = target - 1;
+        wordStart = false;
+        continue;
+      }
+      // Not an interpreter: the word is stdin data, not commands. The
+      // operator falls through so the redirection is kept in the segment
+      // and `splitTokens` drops it with its target.
+      i += 2;
+      cur += "<<";
       continue;
     }
     if (ch === "$" && command[i + 1] === "(") {
