@@ -4,6 +4,13 @@ node_modules
 node_modules/
 **/node_modules/
 
+# `bun install` writes a text lockfile next to package.json. It is not this
+# repo's dependency record — package-lock.json is — so a local install should
+# not leave the tree dirty. Only a tracked rule goes out with the repository:
+# a `.gitignore` above the worktree root does not apply, because a worktree is
+# its own root, and `info/exclude` never leaves this clone.
+bun.lock
+
 # Lavish review artifacts — transient collaboration surfaces, not source.
 .lavish/
 
