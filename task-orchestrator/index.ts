@@ -1737,6 +1737,11 @@ export default function (pi: ExtensionAPI) {
 						done,
 						backend,
 						tui.requestRender.bind(tui),
+						undefined,
+						// Height seam: the rows pi-tui will composite. Read per
+						// render, never captured, so a mid-session resize
+						// re-windows the overlay instead of clipping it.
+						() => tui.terminal.rows,
 					),
 					// Fluid width: pi-tui resolves the percentage against the
 					// terminal and hands render() the resolved width, and the
@@ -1745,7 +1750,9 @@ export default function (pi: ExtensionAPI) {
 					// below reserved renders as an unstyled gutter).
 					// minWidth 50 matches the render() floor — narrow
 					// terminals get a real (truncated) list, not a hidden
-					// overlay.
+					// overlay. maxHeight "80%" is mirrored by
+					// `overlayRowBudget` in ui/overlay-budget.ts: change both
+					// together or every window in Details lies.
 					{ overlay: true, overlayOptions: { anchor: "center", width: "90%", minWidth: 50, maxHeight: "80%", margin: 1 } },
 				);
 			} catch (error) {

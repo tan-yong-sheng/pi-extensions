@@ -36,6 +36,16 @@ import {
 	padOverlayRow,
 	type OverlayTextMetrics,
 } from "./overlay-layout.ts";
+import {
+	detailWindow,
+	frameLayout,
+	listDetailsShare,
+	priorityRows,
+	allocateGroupRows,
+	MIN_FRAME_ROWS,
+	overlayRowBudget,
+	twoPaneSplit,
+} from "./overlay-budget.ts";
 // chains++ (Step 1): chain row/grouping helpers no longer imported — the
 // overlay renders every task as a flat row with the `after` summary
 // suffix (fitTaskSummary). chainAfter edges still drive downstream offer
@@ -270,6 +280,11 @@ export class TaskInspector implements Component {
 		private readonly backend: TaskBackend,
 		private readonly requestRender: () => void,
 		private readonly activityMtime: (taskId: number) => number | undefined = logMtimeMs,
+		// Rows the host will composite (pi-tui's `maxHeight: "80%"`). Read per
+		// render, never captured: the terminal can be resized while the
+		// overlay is open. Default keeps direct construction in tests working
+		// at a realistic 40-row terminal.
+		private readonly terminalRows: () => number = () => 40,
 	) {
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -317,8 +332,8 @@ export class TaskInspector implements Component {
 	}
 
 	// Host-invoked: pi-tui `Component.handleInput?`, called when the overlay has
-	// focus. No in-repo caller by design — deleting this kills keyboard input.
-	// fallow-ignore-next-line unused-class-member
+	// focus — no production caller by design, since deleting this kills keyboard
+	// input. The overlay-fit tests drive it through Enter/Esc.
 	handleInput(data: string): void {
 		// Inline clear confirm takes precedence over all other keys.
 		if (this.confirmClear !== null) {
@@ -956,9 +971,17 @@ export class TaskInspector implements Component {
 			truncate: (value: string, width: number, ellipsis: string) => truncateToWidth(value, width, ellipsis),
 			wrap: (value: string, width: number) => wrapTextWithAnsi(value, width),
 		};
-		const pad = (value: string): string => padOverlayRow(value, innerWidth, rightPadding, metrics);
-		const row = (value: string): string =>
-			theme.fg("border", "│") + pad(value) + theme.fg("border", "│");
+		const border = (...cells: string[]): string => {
+			// One row, N cells. Widths come from the geometry above:
+			// `border(content)` is a full-width row, `border(left, right)` is a
+			// two-pane row. The two-pane share divides `contentWidth`
+			// (= innerWidth - rightPadding), so the last cell also carries the
+			// reserved padding column back; without it every two-pane row is one
+			// column short and pi-tui pads a gutter outside the border.
+			const widths = cells.length > 1 ? [listWidth, detailWidth + rightPadding] : [innerWidth];
+			const padded = widths.map((w, i) => padOverlayRow(cells[i] ?? "", w, 0, metrics));
+			return theme.fg("border", "│") + padded.join(theme.fg("border", "│")) + theme.fg("border", "│");
+		};
 		const count = this.tasks.length;
 		const hasAgents = this.tasks.some((t) => !!taskMetadata(t).subagentAgent);
 		const hasShell = this.tasks.some((t) => !taskMetadata(t).subagentAgent);
@@ -974,112 +997,312 @@ export class TaskInspector implements Component {
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
 		const hintClearable = this.finishedCount(false) > 0;
 		const hintHasEdge = !!hintSel && (((taskMetadata(hintSel).chainAfter ?? []).length > 0) || this.tasks.some((t) => (taskMetadata(t).chainAfter ?? []).includes(hintSel.id)));
+
+		// ── Geometry ────────────────────────────────────────────────────
+		// pi-tui hard-slices render()'s tail past `maxHeight` with no marker,
+		// so every row emitted here must fit the budget or it becomes
+		// unreachable by any key. Wide terminals put the list and Details
+		// side by side: they divide columns, not rows, so a full-concurrency
+		// burst cannot squeeze Details out. Narrow terminals stack them and
+		// divide the rows instead.
+		const budget = overlayRowBudget(this.terminalRows());
+		const ordered = this.orderedTasks();
+		const selectedTask = ordered[this.selected];
+		const hasDetails = this.expanded && !!selectedTask;
+		// The pane split is a function of BOTH width and whether Details is open.
+		// Keying it on width alone drew the divider on a collapsed list, leaving
+		// an empty right half and stealing most of the list's columns.
+		const pane = hasDetails ? twoPaneSplit(contentWidth) : null;
+		const listWidth = pane ? pane.list : contentWidth;
+		const detailWidth = pane ? pane.details : contentWidth;
 		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
-		const lines: string[] = [
-			theme.fg("border", `╭${"─".repeat(innerWidth)}╮`),
-			row(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`),
-			row(` ${theme.fg("dim", this.expanded ? detailsHint : listHint)}`),
-			row(""),
-		];
-
-		if (this.loading && this.tasks.length === 0) {
-			lines.push(row(` ${theme.fg("dim", "Loading tasks...")}`));
-		} else if (this.tasks.length === 0) {
-			lines.push(row(` ${theme.fg("dim", "No tasks in the current session.")}`));
-		} else {
-			const orderedSelection = this.orderedTasks();
-			const selectedTask = orderedSelection[this.selected];
-			const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
-			const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
-			const activeCount = this.tasks.filter(isActiveTask).length;
-			const activeAgents = localAgents.filter(isActiveTask).length;
-			const activeShell = shellTasks.filter(isActiveTask).length;
-			// Summary header like claude-code: Background + active counts
-			// (group-switch hint lives in the top header so it shows when idle too).
-			if (activeCount > 0) {
-				lines.push(row(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`));
-				lines.push(row(""));
-			}
-			// Visual-order index range of this group (Chains head, then
-			// agents, then shell).
-			const groupStartIndex = (groupTasks: PueueTask[]): number => {
-				if (groupTasks.length === 0) return 0;
-				const firstId = groupTasks[0]!.id;
-				return Math.max(0, orderedSelection.findIndex((t) => t.id === firstId));
-			};
-			const renderGroup = (title: string, tasks: PueueTask[]) => {
-				if (tasks.length === 0) return;
-				lines.push(row(` ${theme.fg("accent", theme.bold(`${title} (${tasks.length})`))}`));
-				const maxRows = 10;
-				// Window follows the visual-order selection so the highlight
-				// never hides when a group exceeds maxRows.
-				const base = groupStartIndex(tasks);
-				const rel = selectedTask ? this.selected - base : -1;
-				const inGroup = rel >= 0 && rel < tasks.length;
-				const start = inGroup ? Math.min(Math.max(0, rel - maxRows + 1), Math.max(0, tasks.length - maxRows)) : 0;
-				const visibleTasks = tasks.slice(start, start + maxRows);
-				for (const task of visibleTasks) lines.push(row(renderRow(task)));
-				if (tasks.length > maxRows) {
-					lines.push(row(`   ${theme.fg("dim", `${start + 1}-${Math.min(start + maxRows, tasks.length)} of ${tasks.length}`)}`));
-				}
-				lines.push(row(""));
-			};
-			// One list-row renderer (fallow dup: the Agents/shell/Chains
-			// bodies were byte-identical 16-line clones). Chain context
-			// comes from the precomputed maps; selection from closure.
-			const renderRow = (task: PueueTask): string => {
-				const presentation = statusPresentation(task);
-				const isSelected = selectedTask?.id === task.id;
-				const pointer = isSelected ? theme.fg("accent", "❯") : " ";
-				const id = `#${task.id}`.padEnd(5);
-				const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-				const time = timeText(task).padEnd(9);
-				// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
-				// a wider value would silently shift the command column right.
-				const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
-				const avail = Math.max(0, contentWidth - prefixVisible - 1);
-				const rawCmd = commandFor(task);
-				const deps = taskMetadata(task).chainAfter ?? [];
-				// chains++ flat row (Step 1): no chain glyphs; the
-				// fitTaskSummary `after` suffix carries deps.
-				const cmd = fitTaskSummary(rawCmd, deps.length > 0 ? deps : undefined, avail, metrics); // chains++ flat row
-				return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
-			};
-			renderGroup("Agents", localAgents);
-			renderGroup("Background tasks", shellTasks);
-			// Chains section (plan row 4): members moved out of the two
-			// groups above, topo order, subheader only when >1 chain.
-			// Rendered FIRST visually — splice after the fact so the
-			// existing group code stays untouched.
-			// chains++ Step 1: Chains section deleted (no chainGroups)./ Trim trailing blank row if present
-			if (lines.length > 0 && lines[lines.length - 1] === row("")) lines.pop();
+		// Two-pane keeps both surfaces live at once, so the header describes
+		// both; every other shape describes whichever single surface is up.
+		let headerHint = this.expanded ? detailsHint : listHint;
+		if (pane) {
+			const moveWord = this.expanded ? "scroll" : "move";
+			headerHint = `w/s ${moveWord} · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch" : ""}`;
 		}
 
-		if (this.expanded && this.selectedTask()) {
-			const task = this.selectedTask()!;
+		// ── Tail: error banner, inline confirm, busy line ────────────────
+		// The tail is sized FIRST: every row it holds is a row the frame
+		// emits, and a pending confirmation is the user's outstanding action.
+		// The old arithmetic sized the error banner against the frame alone
+		// and dropped the hint and the spacers on the budget alone, so a
+		// confirmation or an error could push the composed frame past the
+		// budget — and pi-tui clips the bottom border of a frame that is too
+		// tall.
+		const tail: string[] = [];
+		const tailRow = (value: string): string => border(value);
+		// A confirmation is one row: the question and its keys share it, and
+		// the blank above it is a separator that only earns a row when there
+		// is content to separate. The busy line is one row.
+		const confirming = this.confirmClear !== null || this.confirmStopId !== null || this.confirmRestartId !== null;
+		const mandatoryTailRows = confirming || this.busy ? 1 : 0;
+		// The frame's own rows: the two borders and the title. The title
+		// yields to a pending confirmation — the question is the user's
+		// outstanding action, the title is context.
+		// The frame's own rows: the top border, the title and the bottom
+		// border. The tail is counted first — a pending confirmation is the
+		// user's outstanding action — so the frame gives up its own rows
+		// before the tail loses one, and on a budget of one row the frame
+		// gives up its borders entirely rather than the tail.
+		const frame = frameLayout(budget, mandatoryTailRows);
+		const frameRows = frame.rows;
+		// The rows left for the error banner, the optional chrome and the
+		// content.
+		const freeRows = Math.max(0, budget - frameRows - mandatoryTailRows);
+		// The error banner may spend at most a third of the free rows, and
+		// always leaves a row for the content or the chrome. With no room at
+		// all the banner is dropped rather than spend the frame.
+		const errorCap = freeRows < 1 ? 0 : Math.max(0, Math.min(Math.floor(freeRows / 3), freeRows - 1));
+		let errorRows = 0;
+		if (this.error) {
+			// A backend error is arbitrary text (a daemon dump can be dozens of
+			// lines), so it cannot be appended unbounded: it would push the
+			// frame past the budget and pi-tui would clip the bottom of the
+			// overlay. Keep the FIRST lines (errors lead with the cause) and
+			// always mark the cut.
+			const errorLines = fitBody(this.error, contentWidth, metrics);
+			// A marker and a cause cannot share one row, so the cause wins:
+			// with a single banner row the first line is shown and the count
+			// of the rest is dropped, because a count where the cause should
+			// be tells the user nothing about what failed.
+			const marked = errorCap >= 2 && errorLines.length > errorCap;
+			const kept = errorLines.slice(0, marked ? errorCap - 1 : errorCap);
+			const hidden = errorLines.length - kept.length;
+			for (const line of kept) tail.push(tailRow(theme.fg("error", line)));
+			// The marker itself costs a row, so it only appears when the cut
+			// left room for it.
+			if (marked && hidden > 0) {
+				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
+			}
+			errorRows = kept.length + (marked && hidden > 0 ? 1 : 0);
+		}
+		// The optional chrome: the hint and the two spacers. The thresholds
+		// keep them only on a budget that has room for them, and the tail and
+		// the error banner take precedence over both: the spacers go first
+		// (they are pure decoration), then the hint. The content keeps a row
+		// whenever the budget can give it one — the tasks are what the
+		// overlay is for.
+		let showSpacers = budget >= MIN_FRAME_ROWS + 4 ? 2 : 0;
+		let showHint = budget >= MIN_FRAME_ROWS + 3;
+		const chromeRows = (): number => (showHint ? 1 : 0) + showSpacers;
+		const contentRoom = (): number => freeRows - errorRows - chromeRows();
+		while (showSpacers > 0 && contentRoom() < 1) showSpacers = 0;
+		while (showHint && contentRoom() < 1) showHint = false;
+		// The tail's blank separator only earns a row when the content can
+		// spare one.
+		const contentBudget = Math.max(0, contentRoom());
+		const separatorRows = confirming && contentBudget >= 2 ? 1 : 0;
+		const contentRows = contentBudget - separatorRows;
+		if (this.confirmClear !== null) {
+			const n = this.finishedCount(this.confirmClear === "successful");
+			if (separatorRows > 0) tail.push(tailRow(""));
+			tail.push(tailRow(
+				` ${theme.fg("warning", theme.bold(`Clear ${n} finished? `))}` +
+					theme.fg("dim", "c = all finished · f = successful only · esc = cancel"),
+			));
+		} else if (this.confirmStopId !== null) {
+			if (separatorRows > 0) tail.push(tailRow(""));
+			tail.push(tailRow(
+				` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
+					theme.fg("dim", "k/y = stop · x = silent kill · esc = cancel"),
+			));
+		} else if (this.confirmRestartId !== null) {
+			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
+			const failed = target ? isFailedTask(target) : true;
+			const stopped = target ? isStoppedResult(taskState(target).result) : false;
+			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
+			const offerBulk = offer !== null;
+			// chains++: reverse chainAfter scan inline (no overlay-layout import).
+			const downCount = offerBulk && target
+				? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
+				: 0;
+			const bulkCopy = offer === "failed"
+				? " + failed downstream (upstream-first)"
+				: offer === "all"
+				? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
+				: "";
+			const title = stopped
+				? `Re-run stopped #${this.confirmRestartId}${bulkCopy}? `
+				: failed
+				? `Restart #${this.confirmRestartId}${bulkCopy}? `
+				: `Re-run successful #${this.confirmRestartId}${bulkCopy}? `;
+			if (separatorRows > 0) tail.push(tailRow(""));
+			tail.push(tailRow(
+				` ${theme.fg("warning", theme.bold(title))}` +
+					theme.fg("dim", offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
+			));
+		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
+
+		// ── List ────────────────────────────────────────────────────────
+		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+		const activeCount = this.tasks.filter(isActiveTask).length;
+		const activeAgents = localAgents.filter(isActiveTask).length;
+		const activeShell = shellTasks.filter(isActiveTask).length;
+		const groups = [
+			{ title: "Agents", tasks: localAgents },
+			{ title: "Background tasks", tasks: shellTasks },
+		].filter((g) => g.tasks.length > 0);
+		// The group holding the cursor. The list must never drop it: a hidden
+		// cursor makes the next keypress unpredictable, because the user
+		// cannot see which task `k`/`r`/`Enter` will act on.
+		const selectedGroup = selectedTask
+			? groups.findIndex((g) => g.tasks.some((t) => t.id === selectedTask.id))
+			: -1;
+		const summaryRows = activeCount > 0 ? 2 : 0;
+		const renderRow = (task: PueueTask): string => {
+			const presentation = statusPresentation(task);
+			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
+			const id = `#${task.id}`.padEnd(5);
+			const state = theme.fg(presentation.color, statusText(task).padEnd(13));
+			const time = timeText(task).padEnd(9);
+			// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
+			// a wider value would silently shift the command column right.
+			const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
+			const avail = Math.max(0, listWidth - prefixVisible - 1);
+			const deps = taskMetadata(task).chainAfter ?? [];
+			// chains++ flat row: no chain glyphs; the fitTaskSummary `after`
+			// suffix carries deps.
+			const cmd = fitTaskSummary(commandFor(task), deps.length > 0 ? deps : undefined, avail, metrics);
+			return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
+		};
+
+		/** List rows the content would like, before any windowing: the summary
+		 * block, then one title + one blank per group, then its tasks. */
+		const listDemand = summaryRows + groups.reduce((total, g) => total + g.tasks.length + 2, 0);
+
+		/** Compose the list into at most `rows` rows. Titles and blanks are
+		 * fixed; the remainder is split between groups, and a truncated group
+		 * spends one of its rows on a pager so hiding is never silent. */
+		const buildList = (rows: number): string[] => {
+			const out: string[] = [];
+			// No room at all: the pane emits no row. A placeholder would push
+			// the frame past its budget — the frame is the floor, and the
+			// caller adds this pane's rows to it.
+			if (rows <= 0) return out;
+			if (groups.length === 0) {
+				// No tasks at all: the list still has to say whether it is still
+				// loading or genuinely empty, or the overlay looks broken.
+				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
+				return out;
+			}
+			// A budget too small for the summary fence AND a task row must not
+			// spend itself on the fence: two rows of "Background / blank" carry no
+			// task at all, and the allocator releases a group it cannot give a
+			// task row to — leaving the overlay with neither the summary nor a
+			// task. The fence only shows when what is left can still render a
+			// group title plus a task and its pager.
+			const fenceRoom = rows - groups.length * 2;
+			const showSummary = activeCount > 0 && fenceRoom - 2 >= 2;
+			const summaryCost = showSummary ? 2 : 0;
+			if (showSummary) {
+				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`);
+				out.push("");
+			}
+			// Live work is funded before finished history: with 16 running
+			// agents and 25 completed shell rows, an even split would hide 6
+			// running tasks behind rows nobody is reading.
+			const shares = allocateGroupRows(
+				groups.map((g, index) => ({
+					total: g.tasks.length,
+					// Live work first, then the group holding the cursor: without
+					// the selection the highlight can vanish on a short list while
+					// some other group renders, so the user cannot see what
+					// `k`/`r`/`Enter` target.
+					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
+						+ (index === selectedGroup ? 1 : 0),
+				})),
+				Math.max(0, rows - summaryCost),
+				selectedGroup >= 0 ? selectedGroup : undefined,
+			);
+			let renderedTasks = 0;
+			groups.forEach((group, index) => {
+				const share = shares[index] ?? 0;
+				if (share <= 0) return;
+				out.push(` ${theme.fg("accent", theme.bold(`${group.title} (${group.tasks.length})`))}`);
+				const truncated = group.tasks.length > share;
+				// A share of 1 on a truncated group would spend its only row on
+				// the title and show no task — which is what happens to the
+				// selected group, since the allocator never releases it. The
+				// task outranks the pager: spend the row on the task and let
+				// the missing pager be the lesser silence.
+				const windowRows = truncated ? Math.max(1, share - 1) : share;
+				if (windowRows <= 0) return;
+				// The selected task is found by ID, not by its position in the
+				// session list: the groups are filtered views, so the global
+				// index only lines up with the group's order by accident.
+				const rel = selectedTask ? group.tasks.findIndex((task) => task.id === selectedTask.id) : -1;
+				// The allocator funds this group for its live and failed tasks,
+				// so those are the rows it may draw: the group's finished
+				// history must not spend the rows that were reserved for the
+				// running work.
+				const priorityIndexes = group.tasks.flatMap((task, i) =>
+					isActiveTask(task) || isFailedTask(task) ? [i] : []);
+				const visible = priorityRows(group.tasks.length, windowRows, rel, priorityIndexes);
+				for (const i of visible.indexes) {
+					const task = group.tasks[i];
+					if (!task) continue;
+					out.push(renderRow(task));
+					renderedTasks++;
+				}
+				if (visible.hidden > 0 && share - windowRows >= 1) {
+					// The pager only claims a row the share paid for: a group
+					// whose single row went to the task has no room left to
+					// say what it is hiding.
+					const pos = `${visible.indexes.length} of ${group.tasks.length} shown`;
+					out.push(`   ${theme.fg("dim", `${pos} · ${visible.hidden} hidden`)}`);
+				}
+				out.push("");
+			});
+			// A dropped trailing group leaves a blank nobody needs.
+			while (out.length > 0 && out[out.length - 1] === "") out.pop();
+			// Tiny-budget floor: on a very short terminal the group chrome (title,
+			// blank) can consume every row the allocator sees, leaving no task at
+			// all. Showing the selected row with no chrome is strictly more useful
+			// than an empty box, and it is never silent: the header still reports
+			// the total session count.
+			if (renderedTasks === 0 && rows >= 1) {
+				const focus = selectedTask ?? groups[0]!.tasks[0];
+				if (focus) {
+					// Drop whatever chrome was emitted (fence and/or a group title): the
+					// task outranks all of it, and keeping a title would let the final
+					// `slice(0, rows)` drop the task instead of the heading.
+					out.length = 0;
+					out.push(renderRow(focus));
+				}
+			}
+			// Hard guarantee: the summary block alone can exceed a tiny budget
+			// (it is emitted before any group allocation runs), and the frame must
+			// never be taller than the host will composite.
+			return out.slice(0, rows);
+		};
+
+		// ── Details ─────────────────────────────────────────────────────
+		const detailCell: string[] = [];
+		if (hasDetails) {
+			const task = selectedTask!;
 			const status = taskState(task);
 			const presentation = statusPresentation(task);
 			const timing = taskTiming(task);
 			const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
 				? formatDuration(timing.startedAt, timing.finishedAt)
 				: undefined;
-			// Whole-Details scroll (f9): the `Details · #id` header row stays
-			// pinned; everything below it (fields + output block) is one
-			// windowed block so ↑↓ pages Status→logs together.
-			const detailLines: string[] = [];
-			const drow = (value: string): string => row(value);
-			lines.push(row(""));
-			lines.push(row(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`));
 			// Label, escape-strip, width budget, hanging indent and the row cap all
 			// live in `fitField` (grill Q1/Q10); this call site supplies only the
 			// label, the value, and the total width it has to work with.
 			const addWrappedField = (label: string, value: string) => {
-				for (const line of fitField(label, value, contentWidth, metrics)) detailLines.push(drow(line));
+				for (const line of fitField(label, value, detailWidth, metrics)) detailCell.push(line);
 			};
-			detailLines.push(drow(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`));
+			// Pinned header: the one line that says which task these fields
+			// describe, so a scrolled pane never loses its subject.
+			detailCell.push(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`);
+			detailCell.push(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`);
 			// A delayed stash's trigger time is a state fact, not output: it sits
 			// beside Status instead of hiding inside the (log-less) output block.
 			// Absolute first — the row above only ever shows the countdown. One
@@ -1100,33 +1323,20 @@ export class TaskInspector implements Component {
 				if (ended) addWrappedField("Ended       ", ended);
 			}
 			const meta = taskMetadata(task);
+			const depIcon = (depId: number): string => {
+				const dep = this.tasks.find((t) => t.id === depId);
+				if (!dep) return `#${depId} (unknown)`;
+				const st = taskState(dep);
+				const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
+				return `#${depId} (${icon})`;
+			};
 			if (meta.chainAfter && meta.chainAfter.length > 0) {
-				const parts = meta.chainAfter.map((depId) => {
-					const dep = this.tasks.find((t) => t.id === depId);
-					if (!dep) return `#${depId} (unknown)`;
-					const st = taskState(dep);
-					const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
-					return `#${depId} (${icon})`;
-				});
-				addWrappedField("Waits on     ", parts.join(", "));
+				addWrappedField("Waits on     ", meta.chainAfter.map(depIcon).join(", "));
 			}
 			// Downstream (plan row 4): who waits on ME — reverse
 			// `chainAfter` scan, session-local, no daemon call.
-			{
-				// chains++: reverse chainAfter scan inline (overlay-layout chain fns
-				// no longer imported).
-				const down = this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(task.id)).map((t) => t.id).sort((a, b) => a - b);
-				if (down.length > 0) {
-					const parts = down.map((downId) => {
-						const dep = this.tasks.find((t) => t.id === downId);
-						if (!dep) return `#${downId} (unknown)`;
-						const st = taskState(dep);
-						const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
-						return `#${downId} (${icon})`;
-					});
-					addWrappedField("Needed by    ", parts.join(", "));
-				}
-			}
+			const down = this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(task.id)).map((t) => t.id).sort((a, b) => a - b);
+			if (down.length > 0) addWrappedField("Needed by    ", down.map(depIcon).join(", "));
 			// chains++ (Step 1): "Chain inputs" row deleted with chain-inputs.ts.
 			// Upstream context is pull-on-demand via the log op; the
 			// Waits-on / Needed-by rows above carry the edges.
@@ -1137,7 +1347,7 @@ export class TaskInspector implements Component {
 			// Subagent display-command is identical to the Agent line above;
 			// show the raw pueue command instead (truthful + copy-pasteable).
 			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
-			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, contentWidth - 14), metrics));
+			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, detailWidth - 14), metrics));
 			// pueue group id: the one Details fact that feeds an id-free CLI verb
 			// (`pueue clean --group X`, `pueue status --group X`). Per-task, not a
 			// pane banner: one session can span the preferred and legacy groups
@@ -1168,7 +1378,7 @@ export class TaskInspector implements Component {
 			} catch {
 				// Best-effort: never break Details on a recency failure.
 			}
-			if (status.exitCode !== undefined) detailLines.push(drow(` Exit code    ${status.exitCode}`));
+			if (status.exitCode !== undefined) detailCell.push(` Exit code    ${status.exitCode}`);
 			// Lifecycle label + kind-aware payload: a finished-success task
 			// shows its OUTPUT (the extracted final text for a subagent, the
 			// raw tail for a shell task — a shell command's output *is* its
@@ -1184,88 +1394,101 @@ export class TaskInspector implements Component {
 				if (result) bodyText = result;
 				else bodyNote = "no final result found — showing raw log";
 			}
-			detailLines.push(drow(""));
-			detailLines.push(drow(` ${theme.fg("accent", outputLabel)}`));
-			if (this.pendingReason) detailLines.push(drow(` ${theme.fg("dim", `(${this.pendingReason})`)}`));
-			else if (this.loading) detailLines.push(drow(` ${theme.fg("dim", "Loading output...")}`));
-			else if (!bodyText) detailLines.push(drow(` ${theme.fg("dim", "No output yet")}`));
+			detailCell.push("");
+			detailCell.push(` ${theme.fg("accent", outputLabel)}`);
+			if (this.pendingReason) detailCell.push(` ${theme.fg("dim", `(${this.pendingReason})`)}`);
+			else if (this.loading) detailCell.push(` ${theme.fg("dim", "Loading output...")}`);
+			else if (!bodyText) detailCell.push(` ${theme.fg("dim", "No output yet")}`);
 			else {
-				if (bodyNote) detailLines.push(drow(` ${theme.fg("dim", `(${bodyNote})`)}`));
+				if (bodyNote) detailCell.push(` ${theme.fg("dim", `(${bodyNote})`)}`);
 				// Byte bound first, then the seam (which strips escapes). Both are
 				// needed: `boundedText` caps context, `fitBody` paints columns.
 				// Subagent results use the 8K cap; shell logs keep the original 4K.
 				const outputLimit = finishedOk && meta.subagentAgent ? SUBAGENT_RESULT_MAX_CHARS : 4_000;
-				for (const line of fitBody(boundedText(bodyText, outputLimit, "overlay output"), contentWidth, metrics)) detailLines.push(row(line));
-			}
-			// Single window over fields + logs (header stays pinned above).
-			{
-				const MAX_VISIBLE_DETAILS = 24;
-				const maxScroll = Math.max(0, detailLines.length - MAX_VISIBLE_DETAILS);
-				this.detailsScroll = Math.max(0, Math.min(this.detailsScroll, maxScroll));
-				const visible = detailLines.slice(this.detailsScroll, this.detailsScroll + MAX_VISIBLE_DETAILS);
-				for (const detailLine of visible) lines.push(detailLine);
-				if (detailLines.length > MAX_VISIBLE_DETAILS) {
-					const moreBelow = detailLines.length - (this.detailsScroll + visible.length);
-					const moreAbove = this.detailsScroll;
-					const pos = `${this.detailsScroll + 1}-${this.detailsScroll + visible.length} of ${detailLines.length}`;
-					const hint = moreBelow > 0 && moreAbove > 0 ? `↕ ${pos} · ${moreAbove} above · ${moreBelow} below`
-						: moreBelow > 0 ? `↕ ${pos} · ${moreBelow} more below`
-						: `↕ ${pos} · ${moreAbove} more above`;
-					lines.push(row(` ${theme.fg("dim", hint)}`));
-				}
+				for (const line of fitBody(boundedText(bodyText, outputLimit, "overlay output"), detailWidth, metrics)) detailCell.push(line);
 			}
 		}
-		if (this.error) {
-			for (const line of fitBody(this.error, contentWidth, metrics)) lines.push(row(theme.fg("error", line)));
+
+		// ── Compose ─────────────────────────────────────────────────────
+		// On a terminal too short for the frame, the spacer and hint rows are
+		// dropped (see `chromeRows`) so the box still fits the budget.
+		const lines: string[] = [];
+		if (frame.top) lines.push(theme.fg("border", `╭${"─".repeat(innerWidth)}╮`));
+		// The title yields to a pending confirmation on a budget that cannot
+		// hold both.
+		if (frame.title) lines.push(border(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`));
+		if (showHint) lines.push(border(` ${theme.fg("dim", headerHint)}`));
+		if (showSpacers > 0) lines.push(border(""));
+
+		/** Rows for the Details pane: its pinned header, a windowed body, and a
+		 * pager when the body is taller than the window. Exact height, so the
+		 * caller can rely on it to stay inside the budget. */
+		const detailRows = (rows: number): string[] => {
+			if (!hasDetails || rows <= 0) return [];
+			const headerLine = detailCell[0] ?? "";
+			const body = detailCell.slice(1);
+			// The pinned header is the first thing to go: a lone title tells
+			// the user nothing, while the first body row — the task's state —
+			// does. From two rows on, the pager is never dropped: a truncated
+			// body that does not say so is silent truncation, so at two rows
+			// the body and the pager share them. A single row cannot hold the
+			// state and the pager together, so it shows the state and says
+			// nothing about the rows below it.
+			if (rows === 1) {
+				const only = detailWindow(body.length, 1, this.detailsScroll);
+				this.detailsScroll = only.start;
+				return [body[only.start] ?? headerLine];
+			}
+			// Capacity depends on whether the pager is needed, so decide that
+			// first: without a pager the body may use every row under the
+			// header, with one it must give a row back. Computing the window
+			// against the wrong capacity leaves the final body line reachable
+			// only at a scroll position the clamp forbids, i.e. never.
+			const needsPager = body.length > rows - 1;
+			// The header only stays when the body and the pager both fit
+			// beside it.
+			const headerCost = needsPager ? (rows >= 3 ? 1 : 0) : 1;
+			const capacity = Math.max(0, rows - headerCost - (needsPager ? 1 : 0));
+			const windowed = detailWindow(body.length, capacity, this.detailsScroll);
+			this.detailsScroll = windowed.start;
+			const out = headerCost > 0 ? [headerLine] : [];
+			out.push(...body.slice(windowed.start, windowed.start + windowed.count));
+			if (needsPager) {
+				const pos = `${windowed.start + 1}-${windowed.start + windowed.count} of ${body.length}`;
+				const hint = windowed.below > 0 && windowed.above > 0 ? `↕ ${pos} · ${windowed.above} above · ${windowed.below} below`
+					: windowed.below > 0 ? `↕ ${pos} · ${windowed.below} more below`
+					: `↕ ${pos} · ${windowed.above} more above`;
+				out.push(` ${theme.fg("dim", hint)}`);
+			}
+			return out;
+		};
+
+		if (pane) {
+			// Side by side: each pane owns the full content height, so a long
+			// list can never squeeze Details into unreadability. Both are
+			// windowed to the same count, keeping the panes aligned row for row.
+			const left = buildList(contentRows);
+			const right = detailRows(contentRows);
+			for (let i = 0; i < contentRows; i++) {
+				lines.push(border(left[i] ?? "", right[i] ?? ""));
+			}
+		} else if (!hasDetails) {
+			const listOnly = buildList(contentRows);
+			for (const line of listOnly) lines.push(border(line));
+		} else {
+			// Stacked: the list takes its demand-driven share, Details the rest.
+			const share = listDetailsShare(contentRows, listDemand, true);
+			const listLines = buildList(share.list);
+			for (const line of listLines) lines.push(border(line));
+			for (const line of detailRows(Math.max(0, contentRows - listLines.length))) lines.push(border(line));
 		}
-		if (this.confirmClear !== null) {
-			const n = this.finishedCount(this.confirmClear === 'successful');
-			lines.push(row(''));
-			lines.push(
-				row(
-					` ${theme.fg('warning', theme.bold(`Clear ${n} finished? `))}` +
-						theme.fg('dim', 'c = all finished · f = successful only · esc = cancel'),
-				),
-			);
-		} else if (this.confirmStopId !== null) {
-			lines.push(row(""));
-			lines.push(
-				row(
-					` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
-						theme.fg("dim", "k/y = stop · x = silent kill · esc = cancel"),
-				),
-			);
-		} else if (this.confirmRestartId !== null) {
-			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
-			const failed = target ? isFailedTask(target) : true;
-			const stopped = target ? isStoppedResult(taskState(target).result) : false;
-			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
-			const offerBulk = offer !== null;
-			// chains++: reverse chainAfter scan inline (no overlay-layout import).
-			const downCount = offerBulk && target
-				? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
-				: 0;
-			const bulkCopy = offer === "failed"
-				? " + failed downstream (upstream-first)"
-				: offer === "all"
-				? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
-				: "";
-			const title = stopped
-				? `Re-run stopped #${this.confirmRestartId}${bulkCopy}? `
-				: failed
-				? `Restart #${this.confirmRestartId}${bulkCopy}? `
-				: `Re-run successful #${this.confirmRestartId}${bulkCopy}? `;
-			lines.push(row(""));
-			lines.push(
-				row(
-					` ${theme.fg("warning", theme.bold(title))}` +
-						theme.fg("dim", offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
-				),
-			);
-		} else if (this.busy) lines.push(row(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
-		// Bottom padding (f6): breathing room between content and border.
-		lines.push(row(""));
-		lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
+
+		for (const line of tail) lines.push(line);
+		// Bottom padding (f6): breathing room between content and border. It is
+		// the same optional spacer as the one above, so a short terminal drops
+		// it rather than overflowing the budget.
+		if (showSpacers > 0) lines.push(pane ? border("", "") : border(""));
+		if (frame.bottom) lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
 		return lines;
 	}
 
