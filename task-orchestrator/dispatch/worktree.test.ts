@@ -206,6 +206,35 @@ describe("worktree registry (U5 R4)", () => {
 		const store = fileWorktreeRegistry("/tmp", fs);
 		expect(() => store.save([rec()])).not.toThrow();
 	});
+	test("the file store writes the registry through a rename", async () => {
+		// A reader that catches the file mid-write sees a half-written
+		// registry, and the guard treats an unreadable registry as an
+		// unknown pin — every move in that checkout fails closed. Writing
+		// beside the file and renaming over it means a reader sees the old
+		// file or the new one, never a partial one.
+		const { fileWorktreeRegistry } = await import("./worktree.ts");
+		const files = new Map<string, string>();
+		const renames: string[] = [];
+		const fs = {
+			readFileSync: (p: string) => {
+				if (!files.has(p)) throw new Error("ENOENT");
+				return files.get(p)!;
+			},
+			writeFileSync: (p: string, data: string) => { files.set(p, data); },
+			renameSync: (from: string, to: string) => {
+				renames.push(`${from} -> ${to}`);
+				files.set(to, files.get(from)!);
+				files.delete(from);
+			},
+		};
+		const store = fileWorktreeRegistry("/tmp", fs);
+		store.save([rec()]);
+		expect(renames).toHaveLength(1);
+		expect(renames[0]).toMatch(
+			/^\/tmp\/worktrees-registry\.json\.[0-9a-f-]{36}\.tmp -> \/tmp\/worktrees-registry\.json$/,
+		);
+		expect(store.load()).toEqual([rec()]);
+	});
 });
 
 // CUT 2026-09-29: `worktreePsRows` row model removed as unwired —

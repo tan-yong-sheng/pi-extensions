@@ -41,6 +41,16 @@ export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The repository's scratch directory, excluded by path and not by name:
+ * `.tmp/` at the root is gitignored scratch space, but a committed
+ * `plugins/.tmp/` is real source and must still be scanned.
+ */
+const SCRATCH_DIR = ".tmp";
+
+const isScratchPath = (rel: string): boolean =>
+  rel === SCRATCH_DIR || rel.startsWith(`${SCRATCH_DIR}/`);
+
+/**
  * `PROBE_DIR` and everything beneath it, as a path relative to the scan root.
  * Every caller scans the repository root, so these are the same paths
  * `lib/managed.ts` creates and gitignores. A caller that scanned a
@@ -77,7 +87,7 @@ export function walkSourceFiles(dir: string, options: { ext?: string } = {}): st
       if (NON_SOURCE_DIRS.has(entry)) continue;
       const full = join(current, entry);
       const relFull = rel === "" ? entry : `${rel}/${entry}`;
-      if (isProbePath(relFull)) continue;
+      if (isProbePath(relFull) || isScratchPath(relFull)) continue;
       const stat = lstatSync(full);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) visit(full, relFull);

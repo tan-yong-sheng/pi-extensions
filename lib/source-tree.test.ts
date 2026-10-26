@@ -30,10 +30,22 @@ describe("source-tree walker", () => {
 			".worktrees/sibling-repo/g.ts",
 			"sub/.worktrees/nested-sibling/h.ts",
 			`${PROBE_DIR}/probe-0.ts`,
+			".tmp/scratch.ts",
 			"notes.md",
 		]);
 		try {
 			expect(walkSourceFiles(dir).sort()).toEqual(["a.ts", "sub/b.ts", "sub/deep/c.ts"]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the scratch directory is excluded by its path, not by its basename at any depth", () => {
+		// `.tmp/` at the root is scratch space, but a committed
+		// `plugins/.tmp/` is real source and must still be scanned.
+		const dir = fixture([".tmp/scratch.ts", "plugins/.tmp/real.ts"]);
+		try {
+			expect(walkSourceFiles(dir).sort()).toEqual(["plugins/.tmp/real.ts"]);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

@@ -36,6 +36,7 @@ import {
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { shellQuote } from "../../lib/shell-quote.ts";
 import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
@@ -490,16 +491,12 @@ export function getPiInvocation(args: string[]): { command: string; args: string
 	}
 	return { command: "pi", args };
 }
-export function shellEscape(arg: string): string {
-	if (/^[A-Za-z0-9_\/\-.=:]+$/.test(arg)) return arg;
-	return `'${arg.replace(/'/g, "'\\''")}'`;
-}
 export function buildPueueShellCommand(command: string, args: string[]): string {
-	const inner = [command, ...args].map(shellEscape).join(" ");
+	const inner = [command, ...args].map(shellQuote).join(" ");
 	// Use script PTY (util-linux) to force TTY line-buffered stdout for `node pi --mode json`.
 	// Direct `node` stdout is block-buffered on pipe (pueued) → `pueue log len 0` until exit/kill,
 	// but sync on TTY per Node docs. `stdbuf -oL` fails via LD_PRELOAD under pueued, so use PTY.
-	return `script -q -c ${shellEscape(inner)} /dev/null`;
+	return `script -q -c ${shellQuote(inner)} /dev/null`;
 }
 
 export type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
