@@ -80,7 +80,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
+import { execGit, isBashToolCall, type GitCommandRunner } from "./lib/bash-tool-call.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
 import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import {
@@ -2335,6 +2335,11 @@ export default function protectBranchSwitching(
   // returns null when the registry could not be read, which the decision
   // treats as an unknown pin.
   readRecords: () => PinnedWorktree[] | null = readWorktreeRecords,
+  // Git runner, injectable for the same reason. `execGit` shells out through
+  // the environment-scrubbed seam (issue #49), so a test cannot intercept it
+  // through the Pi context any more; the handler passes it here instead, the
+  // way `currentGitBranch` does.
+  runGit: GitCommandRunner = execGit,
 ) {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;
@@ -2347,7 +2352,7 @@ export default function protectBranchSwitching(
     // with the call's own global so the metadata dir resolves; otherwise the
     // lookup runs in the move's cwd.
     const branchAt = (repo: { cwd: string; gitDir?: string }): Promise<string | null> =>
-      execGit(
+      runGit(
         { cwd: repo.cwd },
         repo.gitDir === undefined
           ? ["symbolic-ref", "--quiet", "--short", "HEAD"]
@@ -2396,7 +2401,7 @@ export default function protectBranchSwitching(
     ): Promise<boolean> => {
       const withGitDir = (args: string[]): string[] =>
         repo.gitDir === undefined ? args : [`--git-dir=${repo.gitDir}`, ...args];
-      const asRef = await execGit(pi, { cwd: repo.cwd }, withGitDir([
+      const asRef = await runGit({ cwd: repo.cwd }, withGitDir([
         "rev-parse",
         "--verify",
         "--quiet",
@@ -2407,7 +2412,7 @@ export default function protectBranchSwitching(
       // git could not answer, and the argument stays a branch: the move
       // is then refused rather than guessed at.
       if (asRef.code !== 1) return false;
-      const asPath = await execGit(pi, { cwd: repo.cwd }, withGitDir([
+      const asPath = await runGit({ cwd: repo.cwd }, withGitDir([
         "ls-files",
         "--",
         path,

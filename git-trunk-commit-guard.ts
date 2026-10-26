@@ -34,7 +34,7 @@
  * posture.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
+import { execGit, isBashToolCall, type GitCommandRunner } from "./lib/bash-tool-call.ts";
 import { extractInnerCommands, splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
 import { isAbsolute, resolve } from "node:path";
@@ -863,7 +863,14 @@ export function protectedCheckoutThenCommit(command: string): CheckoutThenCommit
   return check(command);
 }
 
-export default function protectGitBranches(pi: ExtensionAPI) {
+export default function protectGitBranches(
+  pi: ExtensionAPI,
+  // Git runner, injectable for the same reason as the branch guard's: `execGit`
+  // shells out itself with the repository-local environment scrubbed (issue
+  // #49), so a test can no longer intercept it through `pi.exec`. Without this
+  // the refusal-recipe tests could not drive the handler at all.
+  runGit: GitCommandRunner = execGit,
+) {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;
 
@@ -910,7 +917,7 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       // Reuse the command's own git globals so `-C`/`--git-dir` targets
       // are judged by the repo they point at, not the session cwd.
       // Passed as argv (no shell), so this cannot reintroduce injection.
-      const result = await execGit({ cwd: site.cwd }, [
+      const result = await runGit({ cwd: site.cwd }, [
         ...site.globals,
         "symbolic-ref",
         "--quiet",

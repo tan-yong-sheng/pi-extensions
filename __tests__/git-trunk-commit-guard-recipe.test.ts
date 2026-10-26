@@ -14,16 +14,19 @@ describe("trunk commit guard — refusal recipe", () => {
       on(_event: string, registered: Handler) {
         handler = registered;
       },
-      exec(_command: string, args: string[], opts: { cwd: string }) {
-        if (args[0] !== "symbolic-ref") return Promise.resolve({ code: 1, stdout: "", stderr: "" });
-        return Promise.resolve(
-          branch === null
-            ? { code: 1, stdout: "", stderr: "" }
-            : { code: 0, stdout: `${branch}\n`, stderr: "" },
-        );
-      },
     };
-    protectGitBranches(pi as never);
+    // The git seam moved out of the Pi context (issue #49): `execGit` spawns
+    // git itself, so `pi.exec` is no longer in the path. Pass the runner as
+    // the handler's second argument instead.
+    const runGit = (_ctx: { cwd: string }, args: string[]) => {
+      if (args[0] !== "symbolic-ref") return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+      return Promise.resolve(
+        branch === null
+          ? { code: 1, stdout: "", stderr: "" }
+          : { code: 0, stdout: `${branch}\n`, stderr: "" },
+      );
+    };
+    protectGitBranches(pi as never, runGit as never);
     return async (
       command: string,
       cwd: string,

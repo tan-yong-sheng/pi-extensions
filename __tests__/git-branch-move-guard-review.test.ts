@@ -241,19 +241,26 @@ describe("the registered handler — a path restore asks git", () => {
       on(_event: string, registered: typeof handler) {
         handler = registered;
       },
-      exec(_command: string, args: string[]) {
-        calls.push(args);
-        if (args[0] === "rev-parse") {
-          const answer = answers.revParse ?? { code: 1, stdout: "" };
-          return Promise.resolve({ ...answer, stderr: "" });
-        }
-        if (args[0] === "ls-files") {
-          return Promise.resolve({ ...answers.lsFiles, stderr: "" });
-        }
-        return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
-      },
     };
-    protectBranchSwitching(pi as never, () => []);
+    // The git seam moved out of the Pi context: `execGit` spawns git itself
+    // with the repository-local environment scrubbed (issue #49), so a test
+    // can no longer intercept it through `pi.exec`. The handler takes the
+    // runner as its third argument instead, the way `currentGitBranch` does.
+    const runGit = (_ctx: { cwd: string }, args: string[]) => {
+      calls.push(args);
+      if (args[0] === "rev-parse") {
+        const answer = answers.revParse ?? { code: 1, stdout: "" };
+        return Promise.resolve({ ...answer, stderr: "" });
+      }
+      if (args[0] === "ls-files") {
+        return Promise.resolve({ ...answers.lsFiles, stderr: "" });
+      }
+      if (args[0] === "symbolic-ref") {
+        return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+      }
+      return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+    };
+    protectBranchSwitching(pi as never, () => [], runGit as never);
     return { handler, calls };
   };
 
