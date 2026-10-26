@@ -1411,6 +1411,23 @@ describe("wiring", () => {
     }
   });
 
+  // Issue #59 at the guard's own call site: a push that carried git's own
+  // option was invisible to the guard, so it ran with no size check and no
+  // notice at all. The grammar tests pin the detection; this one pins the
+  // effect — the guard measures the repository the push would reach.
+  it("measures a push that carries git's own options", async () => {
+    for (const command of ["git --no-pager push", "git -c core.pager=cat push"]) {
+      const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+      try {
+        await handlers.get("tool_call")!({ toolName: "bash", input: { command } }, ctx);
+        expect(calls.length).toBeGreaterThan(0);
+        expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/repo"]));
+      } finally {
+        restore();
+      }
+    }
+  });
+
   // `check` now loops over every push. Without a test that a *small* first push
   // does not end the loop, deleting the `continue` would leave the suite green
   // while the second repository went unchecked.
