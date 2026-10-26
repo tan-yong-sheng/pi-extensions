@@ -63,30 +63,66 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush("git -c core.pager=cat push")).toBe(true);
     expect(looksLikeGitPush("git -c core.pager push")).toBe(true);
     expect(looksLikeGitPush("git --exec-path=/usr/lib/git-core push")).toBe(true);
-    expect(looksLikeGitPush("git -C/repo push")).toBe(true);
+    expect(looksLikeGitPush("git -C /repo push")).toBe(true);
     expect(looksLikeGitPush("git --git-dir=/repo/.git push")).toBe(true);
     expect(looksLikeGitPush("git --work-tree=/repo push")).toBe(true);
+  });
+
+  // Every spelling here is one git rejects before it runs the subcommand, so
+  // no push happens and the guard must not claim one. `-C` is read with
+  // `strcmp(cmd, "-C")` in git's own `git.c`: it is not a long option, and
+  // the attached form stops with "unknown option: -C/repo". A `-c` name has
+  // to pass `do_parse_config_key`, which needs a section before the last dot
+  // and a variable name after it that starts with a letter; a value is
+  // optional. `--exec-path` without `=` prints the path and exits.
+  it("reads no push behind an option git rejects before the subcommand", () => {
+    expect(looksLikeGitPush("git -C/repo push")).toBe(false);
+    expect(looksLikeGitPush("git -ccore.pager=cat push")).toBe(false);
+    expect(looksLikeGitPush("git --exec-path push")).toBe(false);
+    expect(looksLikeGitPush("git --exec-path /usr/lib/git-core push")).toBe(false);
+    for (const key of ["core", "push", "x=y.foo", ".=x", ".b=x", "a.=x", "a.1=x", "a b=x"]) {
+      expect(looksLikeGitPush(`git -c ${key} push`)).toBe(false);
+    }
+    for (const key of ["a.b", "a.b.c", "a..b=x", "a.b-c=x", "1a.b=x", "a.b=", "a-b.c_d=x"]) {
+      expect(looksLikeGitPush(`git -c ${key} push`)).toBe(key !== "a-b.c_d=x");
+    }
   });
 
   it("matches a push behind a nice or time wrapper", () => {
     expect(looksLikeGitPush("nice git push")).toBe(true);
     expect(looksLikeGitPush("nice -n 5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n +5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n -5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice --adjustment=5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice --adjustment 5 git push")).toBe(true);
     expect(looksLikeGitPush("nice -5 git push")).toBe(true);
     expect(looksLikeGitPush("nice -- git push")).toBe(true);
     expect(looksLikeGitPush("time git push")).toBe(true);
     expect(looksLikeGitPush("time -p git push")).toBe(true);
     expect(looksLikeGitPush("time -- git push")).toBe(true);
+    expect(looksLikeGitPush("time -p -- git push")).toBe(true);
   });
 
   // `nice echo git push` runs `echo`, not git: `git push` is echo's argument.
   // Reading any word after the wrapper as one of its options made the guard
   // report a push that never happens. `time` is the shell keyword, whose only
-  // option is `-p`: `time -f fmt git push` runs `-f`, not git.
+  // option is `-p`: `time -f fmt git push` runs `-f`, not git. GNU `nice`
+  // takes a signed integer adjustment and nothing else, so `nice -n echo`
+  // stops with "invalid adjustment" and runs no command at all.
   it("reads no push behind a wrapper whose command is not git", () => {
     expect(looksLikeGitPush("nice echo git push")).toBe(false);
     expect(looksLikeGitPush("time echo git push")).toBe(false);
     expect(looksLikeGitPush("nice -n 5 echo git push")).toBe(false);
     expect(looksLikeGitPush("time -f fmt git push")).toBe(false);
+    expect(looksLikeGitPush("time -o out git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n echo git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n 5.5 git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n 5x git push")).toBe(false);
+    expect(looksLikeGitPush("nice --adjustment=echo git push")).toBe(false);
+    expect(looksLikeGitPush("nice +5 git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n -- git push")).toBe(false);
+    expect(looksLikeGitPush("nice -N 5 git push")).toBe(false);
   });
 
   // `looksLikeGitPush`'s comment names these as a deliberate miss and points at
@@ -142,23 +178,15 @@ describe("commandWorkingDirectory", () => {
   it("resolves `git -C <path> push` against the session cwd", () => {
     expect(commandWorkingDirectory("git -C sub/dir push", "/sess")).toBe("/sess/sub/dir");
     expect(commandWorkingDirectory("git -C /abs/dir push", "/sess")).toBe("/abs/dir");
+    expect(pushTargets("git -C /abs/dir push", "/sess")[0]?.confident).toBe(true);
   });
 
-  // The attached form is one word (`-C/repo`), so the shell builds it whole
-  // and git reads the path out of it. The separated form is two words and the
-  // path is relative to the directory the push runs in.
-  it("resolves an attached `-C<path>` as the directory the push runs in", () => {
-    expect(commandWorkingDirectory("git -C/repo push", "/sess")).toBe("/repo");
-    expect(commandWorkingDirectory("git -C sub/dir push", "/sess")).toBe("/sess/sub/dir");
-    expect(commandWorkingDirectory("cd other && git -C/repo push", "/sess")).toBe("/repo");
-    expect(pushTargets("git -C/repo push", "/sess")[0]?.confident).toBe(true);
-  });
-
-  // The shell expands a tilde only at the start of a word, and the attached
-  // form's word starts with `-`: `-C~/x` names a literal `~` directory, while
-  // the separated form's word is `~/x` and does expand.
-  it("leaves a tilde in an attached -C path alone, as the shell does", () => {
-    expect(commandWorkingDirectory("git -C~/x push", "/sess")).toBe("/sess/~/x");
+  // The path is a word of its own, so the shell expands a leading tilde in
+  // it; `git -C '~/x'` names a literal `~` directory. There is no attached
+  // spelling to handle: git rejects `-C~/x` before the subcommand runs, so
+  // the guard reads no push there and has no cwd to answer with.
+  it("leaves a tilde in a quoted -C path alone, as the shell does", () => {
+    expect(pushTargets("git -C~/x push", "/sess")).toEqual([]);
     expect(commandWorkingDirectory("git -C '~/x' push", "/sess")).toBe("/sess/~/x");
     expect(commandWorkingDirectory("git -C ~/x push", "/sess")).toBe(join(homedir(), "x"));
   });

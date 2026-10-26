@@ -152,7 +152,6 @@ const CASES: Case[] = [
   { cmd: "git -c core.pager=cat push", why: "a config option" },
   { cmd: "git -c 'core.pager=cat' push", why: "a quoted config option" },
   { cmd: "git --exec-path=/usr/lib/git-core push", why: "the exec-path option" },
-  { cmd: "git -C{ROOT}/a push", why: "an attached absolute -C" },
   { cmd: "git --no-pager -C {ROOT}/a push", why: "an option before a -C" },
   { cmd: "git -c core.pager=cat -C {ROOT}/a push", why: "a config option before a -C" },
   { cmd: "cd a; git --no-pager push", why: "an option after a cd" },
@@ -171,8 +170,13 @@ const CASES: Case[] = [
   { cmd: "git -C {ROOT}/a -c core.pager=cat push", why: "a -C before a config option" },
   { cmd: "time -f fmt git push", why: "the shell keyword's time, whose only option is -p" },
   { cmd: "nice -5 git push", why: "a push behind the legacy nice adjustment" },
+  { cmd: "nice -n 5 git push", why: "a push behind a numeric nice adjustment" },
+  { cmd: "nice --adjustment 5 git push", why: "a push behind the separated long adjustment" },
   { cmd: "nice -- git push", why: "a push behind nice, after its option delimiter" },
+  { cmd: "nice -n echo git push", why: "nice rejects the adjustment and runs nothing" },
   { cmd: "time -- git push", why: "a push behind time, after its option delimiter" },
+  { cmd: "time -p -- git push", why: "a push behind time's only option and its delimiter" },
+  { cmd: "git -c a.b push", why: "a config option naming a boolean" },
 ];
 
 const bash = Bun.which("bash");
@@ -192,7 +196,7 @@ seen=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -C) dir="$2"; shift 2 ;;
-    -C*) dir="\${1#-C}"; shift ;;
+    -C*) exit 0 ;;
     push) seen=1; break ;;
     *) shift ;;
   esac

@@ -126,9 +126,20 @@ const SHELL_WORD = String.raw`(?:"[^"]+"|'[^']+'|(?:\\.|[^\s;&|])+)`;
  * the path and exits, and `--exec-path <path>` is not read as an option at
  * all: neither runs a subcommand, so neither is a push. `-c` takes its value
  * as a separate word (`-ca=b` is an unknown option), and the name has to
- * name a section: `git -c push push` is a fatal error, not a push.
+ * pass git's own key rules: `git -c push push` is a fatal error, not a push.
+ *
+ * Those rules are `do_parse_config_key` in git's `config.c`, and the guard
+ * matches them rather than merely requiring a dot, because a name git
+ * rejects runs no push and the guard must not measure a repository for it.
+ * The last dot separates the variable name, everything before it is the
+ * section, and the part before the FIRST dot may hold only alphanumerics and
+ * `-` (`x=y.foo` names the section `x`, which has no dot left, so git reports
+ * "key does not contain a section"); the variable name must be alphanumeric
+ * and `-`, and must start with a letter (`a.1` and `a-b.c_d` are invalid).
+ * The value is optional: a bare name is a boolean setting, and git accepts it.
  */
-const CONFIG_ARG = String.raw`(?=[^\s;&|]*\.)(?:${SHELL_WORD})`;
+const CONFIG_KEY = String.raw`[A-Za-z0-9-]+(?:\.[^\s;&|="']*)*\.[A-Za-z][A-Za-z0-9-]*`;
+const CONFIG_ARG = String.raw`(?:${CONFIG_KEY}(?:=[^\s;&|"']*)?|"${CONFIG_KEY}(?:=[^"]*)?"|'${CONFIG_KEY}(?:=[^']*)?')`;
 const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG})`;
 
 /**
@@ -147,10 +158,14 @@ const REPO_OPTION = String.raw`(?:--git-dir|--work-tree)(?:[ \t]+|=)${SHELL_WORD
 const REPO_OPTION_WORD = /(?:^|[ \t])--(?:git-dir|work-tree)(?=[ \t]|$|=)/;
 
 /**
- * The spelling of `-C`: the attached form (`-C/path`) is one word, the
- * separated form (`-C /path`) is two.
+ * `-C` takes its path as a separate word. It is not a long option, so git
+ * reads it with `strcmp(cmd, "-C")` in `git.c` and the attached spelling is
+ * rejected before any subcommand runs: `git -C/repo push` stops with
+ * "unknown option: -C/repo" (git 2.43 and current master alike). Matching
+ * the attached form measured a repository that no push ever reached, so it
+ * is left out of the grammar entirely.
  */
-const C_PREFIX = String.raw`(?:-C[ \t]+|-C)`;
+const C_PREFIX = String.raw`-C[ \t]+`;
 
 /**
  * One option between the command word and the subcommand. Every element ends
@@ -171,13 +186,23 @@ const GIT_OPTION_ELEMENT = String.raw`(?:${GIT_OPTION}|${REPO_OPTION})[ \t]+`;
  * that may not be the one the push names.
  *
  * Only the options the two take are consumed (`nice -n 5`, `nice -5`,
- * `time -p`), and the `--` that ends their options. `time` is the shell
- * keyword, whose only option is `-p`: in `time -f fmt git push` the shell
- * runs `-f`, not git. Consuming any word instead read `nice echo git push`
- * as a push behind `nice`: `echo` is the command there, and `git push` is
- * its argument.
+ * `time -p`), and the `--` that ends their options — bash's `time` keyword
+ * takes `--` too, and `time -- git push` really does run git. `time` is the
+ * shell keyword, whose only option is `-p`: in `time -f fmt git push` the
+ * shell runs `-f`, not git. Consuming any word instead read `nice echo git
+ * push` as a push behind `nice`: `echo` is the command there, and `git push`
+ * is its argument.
+ *
+ * GNU `nice` takes a signed integer adjustment and nothing else, through
+ * `-n`, `--adjustment` and the legacy `-<adjustment>`. Every other spelling is
+ * a failure that runs no command: `nice -n echo git push` stops with "invalid
+ * adjustment", so a word there is the command (`nice +5 git push` runs `+5`)
+ * and not an adjustment. The value is what makes that distinction, so the
+ * grammar pins the value to an integer and both spellings of `--adjustment`.
  */
-const NICE_OPTIONS = String.raw`(?:[ \t]+(?:-n[ \t]*(?!--)[^\s;&|]+|--adjustment=[^\s;&|]+|-[0-9]+))`;
+const NICE_ADJUSTMENT = String.raw`[+-]?[0-9]+`;
+const NICE_SEP = String.raw`(?:=|[ \t]+)`;
+const NICE_OPTIONS = String.raw`(?:[ \t]+(?:-n[ \t]*${NICE_ADJUSTMENT}|--adjustment${NICE_SEP}${NICE_ADJUSTMENT}|-[0-9]+))`;
 const TIME_OPTIONS = String.raw`(?:[ \t]+(?:-p))`;
 const NICE_TIME = String.raw`(?:nice(?:${NICE_OPTIONS})*|time(?:${TIME_OPTIONS})*)(?:[ \t]+--)?[ \t]+`;
 
@@ -982,17 +1007,11 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
     // relative path is relative to the directory the push runs in, not to the
     // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
-    // Quoting suppresses the shell's tilde expansion here exactly as it does
-    // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
+    // The path is a word of its own, so a leading `~` is expanded by the
+    // shell, while `git -C '~/x'` names a literal `~` directory.
     const rawC = push.indices?.[4]
       ? command.slice(push.indices[4][0], push.indices[4][1])
       : undefined;
-    // `-C/path` and `-C /path` are the same option, but the shell builds
-    // different words for them: the attached form's word starts with `-`, so
-    // a tilde inside it is a literal name and the shell does not expand it.
-    const attached = push.indices?.[3]
-      ? command.slice(push.indices[3][0], push.indices[3][1]) === "-C"
-      : false;
     // A second `-C` is more than the guard can place: git reads the options
     // left to right, and each relative path is relative to the directory the
     // previous one entered. The push is matched and then declined rather than
@@ -1011,7 +1030,7 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
       // Quoted: the shell builds the word from the text as written, and a
       // quoted `~` is a literal name.
       cPath = bare;
-    } else if (!attached && tildeExpands(bare)) {
+    } else if (tildeExpands(bare)) {
       const word = unescapeWord(bare);
       const expanded = expandHome(word);
       // `~user`, `~+` and `~-` name a directory this guard cannot resolve:
