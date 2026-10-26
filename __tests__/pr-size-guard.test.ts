@@ -61,7 +61,7 @@ describe("looksLikeGitPush", () => {
   it("matches a push behind git's own options", () => {
     expect(looksLikeGitPush("git --no-pager push")).toBe(true);
     expect(looksLikeGitPush("git -c core.pager=cat push")).toBe(true);
-    expect(looksLikeGitPush("git -ccore.pager=cat push")).toBe(true);
+    expect(looksLikeGitPush("git -c core.pager push")).toBe(true);
     expect(looksLikeGitPush("git --exec-path=/usr/lib/git-core push")).toBe(true);
     expect(looksLikeGitPush("git -C/repo push")).toBe(true);
     expect(looksLikeGitPush("git --git-dir=/repo/.git push")).toBe(true);
@@ -71,17 +71,22 @@ describe("looksLikeGitPush", () => {
   it("matches a push behind a nice or time wrapper", () => {
     expect(looksLikeGitPush("nice git push")).toBe(true);
     expect(looksLikeGitPush("nice -n 5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -- git push")).toBe(true);
     expect(looksLikeGitPush("time git push")).toBe(true);
     expect(looksLikeGitPush("time -p git push")).toBe(true);
+    expect(looksLikeGitPush("time -- git push")).toBe(true);
   });
 
   // `nice echo git push` runs `echo`, not git: `git push` is echo's argument.
   // Reading any word after the wrapper as one of its options made the guard
-  // report a push that never happens.
+  // report a push that never happens. `time` is the shell keyword, whose only
+  // option is `-p`: `time -f fmt git push` runs `-f`, not git.
   it("reads no push behind a wrapper whose command is not git", () => {
     expect(looksLikeGitPush("nice echo git push")).toBe(false);
     expect(looksLikeGitPush("time echo git push")).toBe(false);
     expect(looksLikeGitPush("nice -n 5 echo git push")).toBe(false);
+    expect(looksLikeGitPush("time -f fmt git push")).toBe(false);
   });
 
   // `looksLikeGitPush`'s comment names these as a deliberate miss and points at
@@ -106,6 +111,13 @@ describe("looksLikeGitPush", () => {
       // `command` only. Listed rather than silently absent.
       "sudo -u root git push",
       "env -i git push",
+      // Spellings git rejects, so no push runs: `-c` takes its value as a
+      // separate word, the name has to name a section, and `--exec-path` on
+      // its own prints the path and exits instead of running a subcommand.
+      "git -ccore.pager=cat push",
+      "git -c push push",
+      "git --exec-path push",
+      "git --exec-path /usr/lib/git-core push",
     ]) {
       expect(looksLikeGitPush(command)).toBe(false);
     }
@@ -157,7 +169,6 @@ describe("commandWorkingDirectory", () => {
     for (const command of [
       "git --no-pager push",
       "git -c core.pager=cat push",
-      "git -ccore.pager=cat push",
       "git --exec-path=/usr/lib/git-core push",
     ]) {
       expect(commandWorkingDirectory(command, "/sess")).toBe("/sess");
@@ -178,7 +189,7 @@ describe("commandWorkingDirectory", () => {
       // not take it, so the guard measured the repository in the cwd.
       "git --git-dir=/repo/.git --no-pager push",
       "git --no-pager --git-dir=/repo/.git push",
-      "git --work-tree=/repo -c a=b push",
+      "git --work-tree=/repo -c core.pager=cat push",
     ]) {
       const target = pushTargets(command, "/sess")[0];
       expect(target).toBeDefined();
@@ -191,7 +202,14 @@ describe("commandWorkingDirectory", () => {
   // command that carries more is matched and declined rather than measured
   // against a path the guard guessed.
   it("declines a push that carries more than one -C", () => {
-    for (const command of ["git -C /a -C /b push", "git -C /a -C /b -C /c push"]) {
+    for (const command of [
+      "git -C /a -C /b push",
+      "git -C /a -C /b -C /c push",
+      // The `-C` options may sit among the other options: git reads them left
+      // to right, so each relative path is relative to the directory the
+      // previous one entered.
+      "git -C /a -C /b --no-pager -C /c push",
+    ]) {
       const target = pushTargets(command, "/sess")[0];
       expect(target).toBeDefined();
       expect(target?.confident).toBe(false);
@@ -202,7 +220,15 @@ describe("commandWorkingDirectory", () => {
   // what they run is not knowable from the command. The push is seen, but it
   // cannot be measured.
   it("declines a push behind a nice or time wrapper", () => {
-    for (const command of ["nice git push", "nice -n 5 git push", "time git push"]) {
+    for (const command of [
+      "nice git push",
+      "nice -n 5 git push",
+      "nice -5 git push",
+      "nice -- git push",
+      "time git push",
+      "time -p git push",
+      "time -- git push",
+    ]) {
       const target = pushTargets(command, "/sess")[0];
       expect(target).toBeDefined();
       expect(target?.confident).toBe(false);

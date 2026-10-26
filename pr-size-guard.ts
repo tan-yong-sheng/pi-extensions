@@ -117,12 +117,19 @@ const SHELL_WORD = String.raw`(?:"[^"]+"|'[^']+'|(?:\\.|[^\s;&|])+)`;
 
 /**
  * The options git accepts between its own name and the subcommand that do not
- * move the command: `--no-pager` and `--exec-path` are flags, and `-c` takes
- * a configuration setting, separated (`-c a=b`) or attached (`-ca=b`). A push
- * behind one of them runs in the directory the shell is in, so the option is
- * matched and then ignored.
+ * move the command: `--no-pager` is a flag, `--exec-path=<path>` names the
+ * directory the subcommands live in, and `-c <name>=<value>` sets a
+ * configuration setting. A push behind one of them runs in the directory the
+ * shell is in, so the option is matched and then ignored.
+ *
+ * The spellings are the ones git accepts. `--exec-path` on its own prints
+ * the path and exits, and `--exec-path <path>` is not read as an option at
+ * all: neither runs a subcommand, so neither is a push. `-c` takes its value
+ * as a separate word (`-ca=b` is an unknown option), and the name has to
+ * name a section: `git -c push push` is a fatal error, not a push.
  */
-const GIT_OPTION = String.raw`(?:--no-pager|--exec-path(?:=[^\s;&|]*)?|-c[ \t]+${SHELL_WORD}|-c${SHELL_WORD})`;
+const CONFIG_ARG = String.raw`(?=[^\s;&|]*\.)(?:${SHELL_WORD})`;
+const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG})`;
 
 /**
  * The options that name the repository directly. `--git-dir` and
@@ -163,13 +170,16 @@ const GIT_OPTION_ELEMENT = String.raw`(?:${GIT_OPTION}|${REPO_OPTION})[ \t]+`;
  * and then declined, with a notice, rather than measured against a repository
  * that may not be the one the push names.
  *
- * Only the options the two tools take are consumed (`nice -n 5`, `time -p`).
- * Consuming any word instead read `nice echo git push` as a push behind
- * `nice`: `echo` is the command there, and `git push` is its argument.
+ * Only the options the two take are consumed (`nice -n 5`, `nice -5`,
+ * `time -p`), and the `--` that ends their options. `time` is the shell
+ * keyword, whose only option is `-p`: in `time -f fmt git push` the shell
+ * runs `-f`, not git. Consuming any word instead read `nice echo git push`
+ * as a push behind `nice`: `echo` is the command there, and `git push` is
+ * its argument.
  */
-const NICE_OPTIONS = String.raw`(?:[ \t]+(?:-n[ \t]*[^\s;&|]+|--adjustment=[^\s;&|]+))`;
-const TIME_OPTIONS = String.raw`(?:[ \t]+(?:-p|-o[ \t]+[^\s;&|]+|--format=[^\s;&|]+|-f[ \t]+[^\s;&|]+))`;
-const NICE_TIME = String.raw`(?:nice(?:${NICE_OPTIONS})*|time(?:${TIME_OPTIONS})*)[ \t]+`;
+const NICE_OPTIONS = String.raw`(?:[ \t]+(?:-n[ \t]*(?!--)[^\s;&|]+|--adjustment=[^\s;&|]+|-[0-9]+))`;
+const TIME_OPTIONS = String.raw`(?:[ \t]+(?:-p))`;
+const NICE_TIME = String.raw`(?:nice(?:${NICE_OPTIONS})*|time(?:${TIME_OPTIONS})*)(?:[ \t]+--)?[ \t]+`;
 
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. The
@@ -185,9 +195,14 @@ const NICE_TIME = String.raw`(?:nice(?:${NICE_OPTIONS})*|time(?:${TIME_OPTIONS})
  *
  * The groups are read by index in `pushTargets`: 1 the `nice`/`time`
  * wrapper, 2 the `git` word, 3 and 4 the spelling of the first `-C` and its
- * path, 5 and 6 the spelling of a second `-C` and its path. */
+ * path, 5 and 6 the spelling of a later `-C` and its path.
+ *
+ * The `-C` options may sit anywhere among the other options, so the second
+ * one is read after the options that follow it: `git -C a -C b --no-pager -C
+ * c push` is three `-C` options, and a grammar that expects them together
+ * misses the push entirely. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(${NICE_TIME})?(git)[ \\t]+(?:${GIT_OPTION_ELEMENT})*(?:(${C_PREFIX})(${SHELL_WORD})[ \\t]+)?(?:${GIT_OPTION_ELEMENT})*(?:(${C_PREFIX})(${SHELL_WORD})[ \\t]+)*(?:${GIT_OPTION_ELEMENT})*(?:(?:${REDIRECTION}))*push(?![\\w-])`,
+  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(${NICE_TIME})?(git)[ \\t]+(?:${GIT_OPTION_ELEMENT})*(?:(${C_PREFIX})(${SHELL_WORD})[ \\t]+)?(?:(?:${GIT_OPTION_ELEMENT})*(?:(${C_PREFIX})(${SHELL_WORD})[ \\t]+))*(?:${GIT_OPTION_ELEMENT})*(?:(?:${REDIRECTION}))*push(?![\\w-])`,
   "m",
 );
 
