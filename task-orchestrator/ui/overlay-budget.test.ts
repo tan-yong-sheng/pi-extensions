@@ -11,6 +11,7 @@ import {
 	MIN_LIST_ROWS,
 	OVERLAY_HEIGHT_FRACTION,
 	OVERLAY_MARGIN,
+	overlayPlan,
 	overlayRowBudget,
 	priorityRows,
 	splitRows,
@@ -32,6 +33,16 @@ import {
  * declaration. A test that compared them to their own literals would keep
  * passing after the declaration changed, so the declaration is the source
  * here. */
+/** The `maxHeight` the overlay declares, read as the literal it is written
+ * as: a quoted string stays a string, a bare number becomes one. */
+function declaredMaxHeight(body: string): string | number | undefined {
+	const match = /maxHeight\s*:\s*("[^"]*"|\d+)/.exec(body);
+	if (!match) return undefined;
+	const raw = match[1]!;
+	if (raw.startsWith('"')) return raw.slice(1, -1);
+	return Number(raw);
+}
+
 function declaredOverlayOptions(): { maxHeight?: string | number; margin?: number } {
 	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
 	const marker = source.indexOf("overlayOptions:");
@@ -43,14 +54,9 @@ function declaredOverlayOptions(): { maxHeight?: string | number; margin?: numbe
 		if (source[i] === "{") depth++;
 		else if (source[i] === "}" && --depth === 0) {
 			const body = source.slice(open + 1, i);
-			const maxHeight = /maxHeight\s*:\s*("[^"]*"|\d+)/.exec(body);
 			const margin = /margin\s*:\s*(\d+)/.exec(body);
 			return {
-				maxHeight: maxHeight
-					? maxHeight[1]!.startsWith('"')
-						? maxHeight[1]!.slice(1, -1)
-						: Number(maxHeight[1])
-					: undefined,
+				maxHeight: declaredMaxHeight(body),
 				margin: margin ? Number(margin[1]) : Number.NaN,
 			};
 		}
@@ -65,6 +71,19 @@ describe("overlay row budget", () => {
 		expect(overlayRowBudget(50)).toBe(40);
 		// floor(37 * 0.8) = 29, not 29.6.
 		expect(overlayRowBudget(37)).toBe(29);
+	});
+
+	test("mirrors pi-tui's 80% resolution, floored", () => {
+		// The floor is ONE row, not a whole frame. pi-tui clamps its own
+		// maxHeight to the space the margins leave and to at least one row,
+		// so a budget above that is a budget the host throws away: the frame
+		// would be clipped and the rows under the cut unreachable by any key.
+		expect(overlayRowBudget(2)).toBe(1);
+		expect(overlayRowBudget(1)).toBe(1);
+		// Nonsense input degrades to a usable fixed height, not NaN.
+		expect(overlayRowBudget(Number.NaN)).toBeGreaterThan(0);
+		expect(overlayRowBudget(-10)).toBe(1);
+		expect(Number.isNaN(overlayRowBudget(Number.NaN))).toBe(false);
 	});
 
 	test("clamps to the space margin leaves, never to zero or negative", () => {
@@ -122,6 +141,81 @@ describe("the frame's own rows", () => {
 		expect(frameLayout(2, 1)).toEqual({ top: true, title: false, bottom: false, rows: 1 });
 		// One row and a confirmation: the frame gives up its borders entirely.
 		expect(frameLayout(1, 1)).toEqual({ top: false, title: false, bottom: false, rows: 0 });
+	});
+});
+
+describe("frame chrome and content rows", () => {
+	/** A plan with nothing but content to place. */
+	const plan = (budget: number, tailRows = 0) =>
+		overlayPlan(budget, { tailRows, separator: false, errorLines: 0, spacers: true });
+
+	test("a roomy terminal keeps the hint and both spacers", () => {
+		const p = plan(32);
+
+		expect(p.hint).toBe(true);
+		expect(p.spacers).toBe(2);
+		expect(p.frame.rows).toBe(MIN_FRAME_ROWS);
+	});
+
+	test("the hint survives after the spacers are dropped", () => {
+		// The hint names the keys, so it is the last optional row to go.
+		const tight = plan(MIN_FRAME_ROWS + 3);
+		expect(tight.hint).toBe(true);
+		expect(tight.spacers).toBe(0);
+
+		const tighter = plan(MIN_FRAME_ROWS + 2);
+		expect(tighter.hint).toBe(false);
+		expect(tighter.spacers).toBe(0);
+	});
+
+	test("the frame never costs more than the rows the host keeps", () => {
+		// The frame adapts to the budget instead of insisting on its three
+		// rows: a frame taller than the host's own limit is clipped, and the
+		// rows under the cut are unreachable by any key.
+		for (const budget of [1, 2, 3]) {
+			expect(plan(budget).frame.rows).toBe(budget);
+		}
+	});
+
+	test("the frame never costs less than the irreducible rows", () => {
+		// The irreducible part of the frame is its top border: a frame with
+		// no border at all is not a frame. (Before the fixes the irreducible
+		// rows were the whole three-row frame; the frame degrades to the
+		// budget now, and one border row is what it cannot do without.)
+		for (const budget of [1, 2, 3, MIN_FRAME_ROWS]) {
+			expect(frameLayout(budget, 0).rows).toBe(Math.min(MIN_FRAME_ROWS, budget));
+			expect(frameLayout(budget, 0).rows).toBeGreaterThanOrEqual(1);
+			expect(frameLayout(budget, 0).top).toBe(true);
+		}
+	});
+
+	test("content rows subtract the frame and the tail, never going negative", () => {
+		const roomy = plan(32);
+		// 32 - (3 frame rows + 1 hint + 2 spacers) = 26. Spelled out rather
+		// than recomputed from the same `chrome` the implementation returns,
+		// so a wrong chrome count cannot pass this assertion.
+		expect(roomy.content).toBe(26);
+		// A tail longer than the budget yields zero content, not a negative slice.
+		expect(plan(10, 50).content).toBe(0);
+		expect(plan(3).content).toBe(0);
+	});
+
+	test("an empty tail leaves the whole remainder to content", () => {
+		const a = plan(40).content;
+		const b = plan(40, 2).content;
+
+		expect(a - b).toBe(2);
+	});
+
+	test("a details-only page spends no row on blank spacers", () => {
+		// The blank rows separate the LIST from the frame. A details-only page
+		// has no list, so the blanks are dead space — and they cost the page
+		// the row that holds the heading naming the task.
+		const page = overlayPlan(32, { tailRows: 0, separator: false, errorLines: 0, spacers: false });
+
+		expect(page.spacers).toBe(0);
+		// 32 - (3 frame rows + 1 hint) = 28.
+		expect(page.content).toBe(28);
 	});
 });
 
@@ -346,6 +440,37 @@ describe("group allocation (review findings)", () => {
 		expect(shares[0]).toBe(3);
 	});
 
+	test("the selected group receives a row even without priority", () => {
+		const shares = allocateGroupRows([
+			{ total: 1, priority: 0 },
+			{ total: 1, priority: 0 },
+		], 5, 1);
+
+		expect(shares[1]).toBeGreaterThan(0);
+	});
+
+	test("the selected group is never released, even when others want the rows", () => {
+		// 20 live agents vs 5 live shell tasks holding the cursor: without this
+		// the shell group got 0 and the highlight vanished from the list.
+		for (const budget of [4, 5, 6, 7, 8]) {
+			const shares = allocateGroupRows([{ total: 20, priority: 20 }, { total: 5, priority: 5 }], budget, 1);
+
+			expect({ budget, shell: shares[1]! > 0 }).toEqual({ budget, shell: true });
+		}
+	});
+
+	test("the selection wins the remainder when nothing can show a title plus a task", () => {
+		const shares = allocateGroupRows([{ total: 20, priority: 20 }, { total: 5, priority: 5 }], 6, 1);
+
+		expect(shares[1]).toBeGreaterThan(0);
+	});
+
+	test("without a selection the largest group still takes the remainder", () => {
+		const shares = allocateGroupRows([{ total: 3, priority: 0 }, { total: 40, priority: 0 }], 6);
+
+		expect(shares[1]).toBeGreaterThan(0);
+	});
+
 	test("a group pushed below its total still shows its priority count", () => {
 		// Two all-active groups: neither knows it will be truncated up front, so
 		// reserving a pager from `priority >= total` cost each one a live task.
@@ -380,6 +505,19 @@ describe("group allocation (review findings)", () => {
 		expect(shares[1]).toBe(4);
 	});
 
+	test("the selected group is funded for a task and its pager", () => {
+		// A share of one row on a truncated group buys that group's pager and
+		// nothing else, so the group holding the cursor would show a pager
+		// and no task — the one thing the user cannot lose sight of.
+		const shares = allocateGroupRows(
+			[{ total: 30, priority: 0 }, { total: 41, priority: 40 }],
+			8,
+			0,
+		);
+
+		expect(shares[0]).toBeGreaterThanOrEqual(2);
+	});
+
 	test("the last group's blank row is not charged against the list", () => {
 		// The caller pops the trailing blank, so charging it would take away
 		// the one row a group needs to show a task beside its title.
@@ -402,13 +540,24 @@ describe("two-pane split", () => {
 
 	test("narrow terminals keep one column so the page fallback takes over", () => {
 		expect(twoPaneSplit(TWO_PANE_MIN_INNER_WIDTH - 1)).toBeNull();
-		// 108 inner columns is below the 110 breakpoint: one column, and the
-		// page fallback puts Details on its own screen.
-		expect(twoPaneSplit(108)).toBeNull();
+		// 94 content columns is one below the derived gate: single column, and
+		// the page fallback puts Details on its own screen.
+		expect(twoPaneSplit(94)).toBeNull();
 		expect(twoPaneSplit(TWO_PANE_MIN_INNER_WIDTH)).not.toBeNull();
 	});
 
+	test("the breakpoint is derived from the two pane minima", () => {
+		// Was a round 110, which put two-pane out of reach on a 110-column
+		// terminal (90% width leaves only 96 content columns). Now 42 + 1 + 52.
+		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(95);
+	});
+
 	test("the breakpoint is the documented one", () => {
-		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(110);
+		// The gate is a published number: the overlay announces the split in
+		// its docs and the two-pane tests read it from here, so it cannot
+		// drift away from the derivation above it.
+		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(95);
+		// 42 columns of list, one separator column, 52 columns of Details.
+		expect(TWO_PANE_MIN_INNER_WIDTH).toBe(42 + 1 + 52);
 	});
 });

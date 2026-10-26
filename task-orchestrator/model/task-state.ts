@@ -94,7 +94,7 @@ export type PueueState = {
 };
 export type TaskState = { state: string; result?: string; exitCode?: number };
 
-function canonicalPath(path: string): string {
+export function canonicalPath(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch {
@@ -235,11 +235,14 @@ export function taskActivity(task: PueueTask, nowMs: number = Date.now(), logMti
 	return undefined;
 }
 
-export function formatAge(value: unknown): string | undefined {
+export function formatAge(
+	value: unknown,
+	nowMs: number = Date.now(),
+): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const timestamp = Date.parse(value);
 	if (!Number.isFinite(timestamp)) return undefined;
-	const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+	const seconds = Math.max(0, Math.floor((nowMs - timestamp) / 1000));
 	if (seconds < 60) return `${seconds}s`;
 	const minutes = Math.floor(seconds / 60);
 	if (minutes < 60) return `${minutes}m`;
@@ -248,10 +251,14 @@ export function formatAge(value: unknown): string | undefined {
 	return `${Math.floor(hours / 24)}d`;
 }
 
-export function formatDuration(start: unknown, end: unknown = new Date().toISOString()): string | undefined {
-	if (typeof start !== "string" || typeof end !== "string") return undefined;
+export function formatDuration(
+	start: unknown,
+	end?: string,
+	nowMs: number = Date.now(),
+): string | undefined {
+	if (typeof start !== "string") return undefined;
 	const startMs = Date.parse(start);
-	const endMs = Date.parse(end);
+	const endMs = end === undefined ? nowMs : Date.parse(end);
 	if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return undefined;
 	const seconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
 	if (seconds < 60) return `${seconds}s`;
