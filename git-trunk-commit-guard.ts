@@ -29,10 +29,14 @@
  * Branch movement AWAY from a protected branch is policed by
  * git-branch-move-guard.ts. The two guards are complementary: this one
  * refuses writes TO trunk, that one refuses movement OFF it. They share
- * this file's `splitSegments`/`splitTokens` and the refusal posture.
+ * lib/shell-tokenize.ts (`splitSegments`/`splitTokens`/`extractInnerCommands`)
+ * and the refusal
+ * posture.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { execGit, isBashToolCall } from "./lib/bash-tool-call.ts";
+import { execGit, isBashToolCall, type GitCommandRunner } from "./lib/bash-tool-call.ts";
+import { extractInnerCommands, splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
+import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
 import { isAbsolute, resolve } from "node:path";
 
 const protectedBranches = new Set([
@@ -257,144 +261,6 @@ const COMMIT_LONG_WITH_VALUE = new Set([
 /** Env vars that redirect git to a different repo. */
 const GIT_TARGET_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"] as const;
 
-/**
- * Split a command line on shell separators, respecting quotes.
- * `(` and `)` are emitted as marker segments so callers can scope
- * subshell state (`cd`, checkout-then-commit) with a stack. `{`, `}`,
- * and backticks are plain separators: brace groups share the shell.
- * Note: `$(...)` inside double quotes is NOT split here — it is extracted
- * separately by `extractInnerCommands`, since single-quoted `$()` must not
- * expand while double-quoted `$()` must.
- */
-export function splitSegments(command: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: string | null = null;
-  const push = () => {
-    const s = cur.trim();
-    if (s) out.push(s);
-    cur = "";
-  };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (quote) {
-      cur += ch;
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    const two = command.slice(i, i + 2);
-    if (two === "&&" || two === "||") {
-      push();
-      i++;
-      continue;
-    }
-    if (ch === "(" || ch === ")") {
-      push();
-      out.push(ch);
-      continue;
-    }
-    if (
-      ch === ";" ||
-      ch === "&" ||
-      ch === "|" ||
-      ch === "\n" ||
-      ch === "{" ||
-      ch === "}" ||
-      ch === "`"
-    ) {
-      push();
-      continue;
-    }
-    cur += ch;
-  }
-  push();
-  return out;
-}
-
-/**
- * Split one segment on whitespace, respecting quotes and backslashes.
- * Empty quoted strings (`cd ""`) are preserved as empty-string tokens
- * so callers can distinguish "no argument" (bare `cd` → $HOME) from
- * "empty argument" (`cd ""` → fails, cwd unchanged).
- */
-export function splitTokens(segment: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: string | null = null;
-  // True once any token char (including an empty quoted pair) is seen, so
-  // `""` yields one empty-string token instead of vanishing.
-  let inToken = false;
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i];
-    if (quote) {
-      inToken = true;
-      if (ch === quote) quote = null;
-      else if (ch === "\\" && quote === '"' && i + 1 < segment.length) cur += segment[++i];
-      else cur += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      inToken = true;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < segment.length) {
-      inToken = true;
-      cur += segment[++i];
-      continue;
-    }
-    if (ch === " " || ch === "\t") {
-      if (inToken) {
-        out.push(cur);
-        cur = "";
-        inToken = false;
-      }
-      continue;
-    }
-    inToken = true;
-    cur += ch;
-  }
-  if (inToken) out.push(cur);
-  return out;
-}
-
-/**
- * Strip a `#` comment from one segment. `#` starts a comment only at the
- * start of a word (start of segment or after space/tab); quoted `#` is
- * literal. The comment runs to the end of the segment (`\n` already splits).
- */
-function stripShellComment(seg: string): string {
-  let quote: string | null = null;
-  for (let i = 0; i < seg.length; i++) {
-    const ch = seg[i];
-    if (quote) {
-      if (ch === "\\" && quote === '"' && i + 1 < seg.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < seg.length) {
-      i++;
-      continue;
-    }
-    if (ch === "#" && (i === 0 || seg[i - 1] === " " || seg[i - 1] === "\t")) {
-      return seg.slice(0, i).trimEnd();
-    }
-  }
-  return seg;
-}
-
 function base(cmd: string): string {
   const b = cmd.split("/").pop() ?? cmd;
   return b.endsWith(".exe") ? b.slice(0, -4) : b;
@@ -581,152 +447,6 @@ function shellPayload(toks: string[]): string | null {
   return null;
 }
 
-/** Capture `(...)` starting after `$(`, returning inner text and end index. */
-function captureParen(seg: string, start: number): { text: string; end: number } | null {
-  let depth = 1;
-  let quote: string | null = null;
-  for (let j = start; j < seg.length; j++) {
-    const ch = seg[j];
-    if (quote) {
-      if (ch === "\\" && j + 1 < seg.length) {
-        j++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "\\" && j + 1 < seg.length) {
-      j++;
-      continue;
-    }
-    if (ch === "$" && seg[j + 1] === "(") {
-      depth++;
-      j++;
-      continue;
-    }
-    if (ch === "(") {
-      depth++;
-      continue;
-    }
-    if (ch === ")") {
-      depth--;
-      if (depth === 0) return { text: seg.slice(start, j), end: j + 1 };
-      continue;
-    }
-  }
-  return null;
-}
-
-/**
- * Inner commands from `$(...)` and backticks. Found unquoted AND inside
- * double quotes (both execute); single-quoted forms are literal and ignored.
- * `$((...))` arithmetic and `${...}` expansion are not commands. Shared with
- * git-branch-move-guard, which scans the same inner commands for moves.
- */
-export function extractInnerCommands(seg: string): string[] {
-  const inners: string[] = [];
-  let quote: string | null = null;
-  let i = 0;
-  while (i < seg.length) {
-    const ch = seg[i];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      i++;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === "\\" && i + 1 < seg.length) {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        quote = null;
-        i++;
-        continue;
-      }
-      if (ch === "`") {
-        const end = seg.indexOf("`", i + 1);
-        if (end === -1) {
-          i++;
-          continue;
-        }
-        inners.push(seg.slice(i + 1, end));
-        i = end + 1;
-        continue;
-      }
-      if (ch === "$" && seg[i + 1] === "(") {
-        if (seg[i + 2] === "(") {
-          i += 3;
-          continue;
-        }
-        const cap = captureParen(seg, i + 2);
-        if (cap) {
-          inners.push(cap.text);
-          i = cap.end;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < seg.length) {
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      i++;
-      continue;
-    }
-    if (ch === "`") {
-      let j = i + 1;
-      let buf = "";
-      let found = false;
-      while (j < seg.length) {
-        if (seg[j] === "\\" && j + 1 < seg.length) {
-          buf += seg[j + 1];
-          j += 2;
-          continue;
-        }
-        if (seg[j] === "`") {
-          found = true;
-          break;
-        }
-        buf += seg[j];
-        j++;
-      }
-      if (found) {
-        inners.push(buf);
-        i = j + 1;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (ch === "$" && seg[i + 1] === "(") {
-      if (seg[i + 2] === "(") {
-        i += 3;
-        continue;
-      }
-      const cap = captureParen(seg, i + 2);
-      if (cap) {
-        inners.push(cap.text);
-        i = cap.end;
-        continue;
-      }
-      i += 2;
-      continue;
-    }
-    i++;
-  }
-  return inners;
-}
 
 /**
  * True only for a real `--dry-run` flag. Skips option values (`-m`, `-F`,
@@ -944,17 +664,16 @@ function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
     cur = saved;
   };
 
-  for (const raw of splitSegments(command)) {
+  for (const seg of splitSegments(command)) {
     // Subshell scope: `(cd /x && git commit)` leaves the parent cwd alone.
-    if (raw === "(") {
+    if (seg === "(") {
       stack.push(cur);
       continue;
     }
-    if (raw === ")") {
+    if (seg === ")") {
       if (stack.length > 0) cur = stack.pop() as CwdState;
       continue;
     }
-    const seg = stripShellComment(raw);
     for (const inner of extractInnerCommands(seg)) scan(inner);
     const { rest: stripped, scans, env } = unwrapPrefixes(splitTokens(seg));
     for (const payload of scans) scan(payload);
@@ -1085,19 +804,26 @@ export function protectedCheckoutThenCommit(command: string): CheckoutThenCommit
   let pending: CheckoutThenCommitBlock | null = null;
   const check = (cmd: string): CheckoutThenCommitBlock | null => {
     const stack: Array<CheckoutThenCommitBlock | null> = [];
-    for (const raw of splitSegments(cmd)) {
+    for (const seg of splitSegments(cmd)) {
       // A checkout inside `(...)` never affects the parent shell.
-      if (raw === "(") {
+      if (seg === "(") {
         stack.push(pending);
         continue;
       }
-      if (raw === ")") {
+      if (seg === ")") {
         if (stack.length > 0) pending = stack.pop() as CheckoutThenCommitBlock | null;
         continue;
       }
-      const seg = stripShellComment(raw);
       for (const inner of extractInnerCommands(seg)) {
+        // A `$(...)` and backtick substitution runs in a subshell, so a
+        // checkout inside it cannot change the parent shell's HEAD. The
+        // recursion must not see — or clear — the parent's pending branch:
+        // `git checkout main && echo $(git checkout feature) && git commit`
+        // leaves the parent on `main`, and the commit is the same protected
+        // write it would have been without the substitution.
+        const parentPending = pending;
         const hit = check(inner);
+        pending = parentPending;
         if (hit) return hit;
       }
       const { rest: stripped, scans } = unwrapPrefixes(splitTokens(seg));
@@ -1137,7 +863,14 @@ export function protectedCheckoutThenCommit(command: string): CheckoutThenCommit
   return check(command);
 }
 
-export default function protectGitBranches(pi: ExtensionAPI) {
+export default function protectGitBranches(
+  pi: ExtensionAPI,
+  // Git runner, injectable for the same reason as the branch guard's: `execGit`
+  // shells out itself with the repository-local environment scrubbed (issue
+  // #49), so a test can no longer intercept it through `pi.exec`. Without this
+  // the refusal-recipe tests could not drive the handler at all.
+  runGit: GitCommandRunner = execGit,
+) {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;
 
@@ -1149,9 +882,23 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       const what = switched.unresolvable
         ? `Command switches to a branch it cannot resolve ("${switched.branch}") and then commits.`
         : `Command switches to protected branch "${switched.branch}" and then commits.`;
+      // Name the branch the checkout is on, not "main": the protected set
+      // is main, master, release and production.
+      const keep = switched.unresolvable
+        ? "Keep this checkout on its current branch"
+        : `Keep this checkout on ${switched.branch}`;
+      // The recipe's paths are relative to the repository the command
+      // ran in. An unresolved *branch* name (`git checkout "$BRANCH"`) says
+      // nothing about which repository that is, so the wording names the
+      // root it already knows rather than claiming the command did not
+      // identify one.
+      const where = "run from the repository root";
       return {
         block: true,
-        reason: `${what} Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+        reason:
+          `${what} ${keep} and work in an isolated worktree under .worktrees/ ` +
+          `instead of checking out a branch here (${where}): ` +
+          genericWorktreeRecipe(),
       };
     }
 
@@ -1159,13 +906,18 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       if (site.unresolvedTarget) {
         return {
           block: true,
-          reason: `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+          reason:
+            `Commit targets an unresolvable repo ("${site.unresolvedTarget}"). ` +
+            `Keep this checkout on its current branch and work in an isolated worktree under .worktrees/ ` +
+            `instead of checking out a branch here (run it from the root of the repository that owns the commit, ` +
+            `which this command does not identify): ` +
+            genericWorktreeRecipe(),
         };
       }
       // Reuse the command's own git globals so `-C`/`--git-dir` targets
       // are judged by the repo they point at, not the session cwd.
       // Passed as argv (no shell), so this cannot reintroduce injection.
-      const result = await execGit({ cwd: site.cwd }, [
+      const result = await runGit({ cwd: site.cwd }, [
         ...site.globals,
         "symbolic-ref",
         "--quiet",
@@ -1177,7 +929,11 @@ export default function protectGitBranches(pi: ExtensionAPI) {
       if (branch && protectedBranches.has(branch)) {
         return {
           block: true,
-          reason: `Committing directly to protected branch "${branch}" is not allowed. Keep this checkout on main and work in an isolated worktree (git worktree add -b <branch> <path>) instead of checking out a branch here.`,
+          reason:
+            `Committing directly to protected branch "${branch}" is not allowed. ` +
+            `Keep this checkout on ${branch} and work in an isolated worktree under .worktrees/ ` +
+            `instead of checking out a branch here (run from the repository root): ` +
+            genericWorktreeRecipe(),
         };
       }
     }
