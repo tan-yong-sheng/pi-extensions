@@ -1,0 +1,536 @@
+import { describe, expect, test } from "bun:test";
+import { overlayRowBudget, TWO_PANE_MIN_INNER_WIDTH } from "./overlay-budget.ts";
+
+/**
+ * The fitting invariant: `render()` must never emit more rows than pi-tui
+ * will composite. pi-tui resolves the overlay's `maxHeight: "80%"`, then
+ * HARD-SLICES the tail past it (`overlayLines.slice(0, maxHeight)`) with no
+ * marker, so any surplus row is unreachable by every key — `detailsScroll`
+ * cannot recover it because the slice always starts at the top.
+ *
+ * These tests are the regression for that: with 66 tasks (46 agents + 20
+ * shell) the old constants (`maxRows = 10` per group, `MAX_VISIBLE_DETAILS =
+ * 24`) rendered 33 rows for the list and 60 with Details open, against a
+ * 32-row budget on a 40-row terminal.
+ */
+
+const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+
+const mkTask = (id: number, agent: boolean, opts: { running?: boolean } = {}) => {
+	const now = new Date().toISOString();
+	return {
+		id,
+		group: "g",
+		status: opts.running ? { Running: { start: now } } : { Done: { result: "Success", start: now, end: now } },
+		label: agent
+			? "pi-session:s;subagent:reviewer;subagent-model:bansos/minimax-m3.1-flash-free;subagent-thinking:low;completion:follow-up"
+			: "pi-session:s;completion:follow-up",
+		command: agent ? "subagent reviewer" : "sh /tmp/gate.sh",
+		original_command: agent ? "pi --subagent reviewer" : "sh /tmp/gate.sh",
+		path: "/home/tys203831/.pi/agent/extensions",
+		created_at: now,
+	};
+};
+
+async function inspectorWith(tasks: any[], terminalRows: () => number) {
+	const { TaskInspector } = await import("./background-task-inspector.ts");
+	const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+	const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend(tasks as never), () => {}, undefined, terminalRows);
+	clearInterval(inspector.timer);
+	// The constructor fires `void this.refresh()`. Settle it here: an in-flight
+	// refresh landing between two render() calls rewrites tasks/output and makes
+	// these assertions racy (observed as a different test failing each run).
+	// `refresh()` returns early while one is running, so awaiting it does not
+	// wait for the constructor's refresh: wait until the flag clears.
+	while (inspector.refreshing) await new Promise((resolve) => setTimeout(resolve, 1));
+	inspector.loading = false;
+	inspector.tasks = tasks;
+	inspector.selected = 0;
+	return inspector;
+}
+
+/** 46 agents + 20 shell: the shape from the operator's screenshot. */
+const sixtySix = (): any[] => [
+	...Array.from({ length: 46 }, (_, i) => mkTask(767 - i, true)),
+	...Array.from({ length: 20 }, (_, i) => mkTask(736 - i, false)),
+];
+
+/** 16 running agents (the BG_TASKS_PARALLEL default ceiling) + 50 finished. */
+const sixteenRunning = (): any[] => [
+	...Array.from({ length: 16 }, (_, i) => mkTask(800 - i, true, { running: true })),
+	...Array.from({ length: 50 }, (_, i) => mkTask(700 - i, i % 2 === 0)),
+];
+
+describe("overlay fits its row budget", () => {
+	for (const termRows of [30, 40, 50]) {
+		test(`${termRows}-row terminal: 66 tasks, list only`, async () => {
+			const inspector = await inspectorWith(sixtySix(), () => termRows);
+			const rows = inspector.render(120);
+			const budget = overlayRowBudget(termRows);
+
+			expect(rows.length).toBeLessThanOrEqual(budget);
+		});
+
+		test(`${termRows}-row terminal: 66 tasks with Details open`, async () => {
+			const inspector = await inspectorWith(sixtySix(), () => termRows);
+			inspector.expanded = true;
+			inspector.output = Array.from({ length: 200 }, (_, i) => `log line ${i}`).join("\n");
+			const rows = inspector.render(120);
+			const budget = overlayRowBudget(termRows);
+
+			expect(rows.length).toBeLessThanOrEqual(budget);
+		});
+	}
+
+	test("a tall terminal is not under-filled by the old fixed windows", async () => {
+		// 60 rows => budget 48. The old code capped the list at 20 visible
+		// rows (2 x 10) no matter how much room there was, so it rendered
+		// about 33 list rows here — under the 48-row budget. "Under the
+		// budget" alone therefore cannot tell the two apart; the list now
+		// fills the budget.
+		const inspector = await inspectorWith(sixtySix(), () => 60);
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBe(overlayRowBudget(60));
+	});
+});
+
+describe("every running task is reachable", () => {
+	test("16 running tasks all appear in the list at 120 columns", async () => {
+		// The old `maxRows = 10` silently dropped 6 running tasks and the
+		// pager read `1-10 of 41`, so the omission looked intentional.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		const out = inspector.render(120).join("\n");
+		const missing = Array.from({ length: 16 }, (_, i) => 800 - i).filter((id) => !out.includes(`#${id}`));
+
+		expect(missing).toEqual([]);
+	});
+
+	test("a filtered-out task is always reported by a pager", async () => {
+		// Windowed is acceptable; silent is not. Any list window that hides
+		// tasks must say how many rows it is showing.
+		const tasks = Array.from({ length: 80 }, (_, i) => mkTask(900 - i, true, { running: true }));
+		const inspector = await inspectorWith(tasks, () => 40);
+		const out = inspector.render(120).join("\n");
+		const shown = tasks.filter((t) => out.includes(`#${t.id}`)).length;
+
+		if (shown < tasks.length) expect(out).toMatch(/of 80/);
+	});
+});
+
+describe("the two-pane split only exists while Details is open", () => {
+	test("a collapsed list uses the full width on a wide terminal", async () => {
+		// The split used to be a function of width alone, so a wide terminal drew
+		// the divider with nothing expanded: the right half was empty space and
+		// the list lost ~60% of its columns for no reason.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		const rows = inspector.render(140);
+		const framed = rows.filter((line: string) => !/[╭╰]/.test(line));
+
+		// One column: only the two outer borders, no inner separator.
+		for (const line of framed) expect((line.match(/│/g) ?? []).length).toBe(2);
+	});
+
+	test("a collapsed row is laid out against the whole inner width", async () => {
+		// A collapsed row must be fitted against the full inner width, not the
+		// narrow pane column: the divider being gone is not proof the command
+		// column got its width back. Measured by where the command text ends.
+		const longCommand = "sh /tmp/a-really-long-verification-command-name.sh --flag value";
+		const task = { ...mkTask(900, false, { running: true }), command: longCommand, original_command: longCommand };
+		const collapsed = await inspectorWith([task], () => 40);
+		const expanded = await inspectorWith([task], () => 40);
+		expanded.expanded = true;
+		expanded.output = "line";
+		const plain = (rows: string[]): number => {
+			const row = rows.find((line: string) => line.includes("#900"))!;
+			return row.replace(/\u001b\[[0-9;]*m/g, "").indexOf("--flag");
+		};
+
+		// The collapsed row shows more of the command, so `--flag` sits further
+		// right (or is visible only there).
+		expect(plain(collapsed.render(140))).toBeGreaterThan(plain(expanded.render(140)));
+	});
+
+	test("pressing Enter is what brings the divider in", async () => {
+		// Driven through handleInput (not by setting `expanded`) so the binding
+		// itself is covered: Enter is the documented way in.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		const before = inspector.render(140).filter((line: string) => !/[╭╰]/.test(line));
+		expect(before.every((line: string) => (line.match(/│/g) ?? []).length === 2)).toBe(true);
+
+		inspector.handleInput("\r");
+		// toggleDetails awaits the log fetch; settle it before rendering.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const after = inspector.render(140).filter((line: string) => !/[╭╰]/.test(line));
+
+		expect(after.some((line: string) => (line.match(/│/g) ?? []).length === 3)).toBe(true);
+		// And Esc brings the single column back.
+		inspector.handleInput("\u001b");
+		const collapsed = inspector.render(140).filter((line: string) => !/[╭╰]/.test(line));
+		expect(collapsed.every((line: string) => (line.match(/│/g) ?? []).length === 2)).toBe(true);
+	});
+
+	test("a narrow terminal stays single-column either way", async () => {
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		inspector.output = "line";
+		const framed = inspector.render(100).filter((line: string) => !/[╭╰]/.test(line));
+
+		for (const line of framed) expect((line.match(/│/g) ?? []).length).toBe(2);
+	});
+});
+
+describe("wide terminals go two-pane", () => {
+	test("list and Details share one screen at 140 columns", async () => {
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 100 }, (_, i) => `log line ${i}`).join("\n");
+		const out = inspector.render(140).join("\n");
+
+		// Both panes are present in one frame: this is what stacking cannot do
+		// at full concurrency.
+		expect(out).toContain("Current session");
+		expect(out).toContain("Details · #800");
+		expect(out).toContain("Recent Logs");
+		// Two separators per content row.
+		const contentRow = out.split("\n").find((line: string) => line.includes("Details · #800"))!;
+		expect(contentRow.match(/│/g)!.length).toBeGreaterThanOrEqual(3);
+	});
+
+	test("narrow terminals stay one column", async () => {
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		const rows = inspector.render(TWO_PANE_MIN_INNER_WIDTH);
+		const out = rows.join("\n");
+
+		expect(out).toContain("Details · #800");
+		// Every framed row carries exactly the two outer borders: no inner
+		// separator means one column, not two. The top and bottom rules use
+		// corner glyphs, so they are excluded.
+		const framed = rows.filter((line: string) => !/[╭╰]/.test(line));
+		expect(framed.length).toBeGreaterThan(10);
+		for (const line of framed) expect((line.match(/│/g) ?? []).length).toBe(2);
+	});
+
+	test("the two-pane row count still respects the budget", async () => {
+		const inspector = await inspectorWith(sixtySix(), () => 40);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 300 }, (_, i) => `log ${i}`).join("\n");
+		const rows = inspector.render(200);
+
+		expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(40));
+	});
+});
+
+describe("review findings on the composed frame", () => {
+	test("two-pane rows fill the reserved width exactly", async () => {
+		// The pane share divides `innerWidth - rightPadding`, so the last cell
+		// must carry the padding column back. Missing it left every two-pane
+		// row one column short, which pi-tui pads as a gutter outside the box.
+		for (const reserved of [110, 120, 130, 140]) {
+			const inspector = await inspectorWith(sixteenRunning(), () => 40);
+			inspector.expanded = true;
+			inspector.output = "line";
+			const widths = new Set(inspector.render(reserved).map((line: string) => line.replace(/\u001b\[[0-9;]*m/g, "").length));
+
+			expect([...widths]).toEqual([reserved]);
+		}
+	});
+
+	test("an empty session still says it is loading or empty", async () => {
+		const loading = await inspectorWith([], () => 40);
+		loading.loading = true;
+		expect(loading.render(120).join("\n")).toContain("Loading tasks...");
+
+		const empty = await inspectorWith([], () => 40);
+		const out = empty.render(120).join("\n");
+		expect(out).toContain("No tasks in the current session.");
+		expect(out).toContain("Current session (0)");
+	});
+
+	test("scrolling to the end reaches the final Details line", async () => {
+		// Computing the window against the unpaginated capacity left the last
+		// body line at a scroll position the clamp forbids: unreachable.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 40);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 200 }, (_, i) => `line ${i} END`).join("\n");
+		// `End` sets the scroll to MAX_SAFE_INTEGER; the render clamps it.
+		inspector.detailsScroll = Number.MAX_SAFE_INTEGER;
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("END");
+		expect(out).toMatch(/line 199/);
+	});
+
+	test("the pager reports the real end, not one short of it", async () => {
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 40);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n");
+		inspector.detailsScroll = Number.MAX_SAFE_INTEGER;
+		const out = inspector.render(120).join("\n");
+		const pager = out.split("\n").find((line: string) => line.includes("of") && line.includes("↕"));
+
+		// The pager has to be there: a missing one used to pass this test
+		// vacuously, so a regression that dropped it went unnoticed.
+		expect(pager).toBeDefined();
+		const end = Number(/-(\d+) of/.exec(pager!)![1]);
+		const total = Number(/of (\d+)/.exec(pager!)![1]);
+		expect(end).toBe(total);
+	});
+
+	test("every tail state stays inside the budget", async () => {
+		// The confirmation, the busy line and the error banner are rows the
+		// frame emits on top of its own. They used to be budgeted against the
+		// frame alone, so a pending confirmation on a short terminal pushed
+		// the composed frame past the compositor's limit and pi-tui cut the
+		// bottom border off.
+		const tails: Array<(inspector: any) => void> = [
+			(inspector) => { inspector.confirmClear = "all"; },
+			(inspector) => { inspector.confirmStopId = 800; },
+			(inspector) => { inspector.confirmRestartId = 800; },
+			(inspector) => { inspector.busy = true; inspector.busyOp = "stop"; },
+		];
+		for (const arm of tails) {
+			for (let termRows = 3; termRows <= 40; termRows++) {
+				const inspector = await inspectorWith(sixteenRunning(), () => termRows);
+				arm(inspector);
+				const rows = inspector.render(120);
+
+				expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+			}
+		}
+	});
+
+	test("a long error with a pending confirmation stays inside the budget", async () => {
+		// The error banner may spend a third of the free rows. The free rows
+		// have to be what is left AFTER the tail, or the banner and the
+		// confirmation together overrun the budget.
+		for (let termRows = 3; termRows <= 40; termRows++) {
+			const inspector = await inspectorWith(sixteenRunning(), () => termRows);
+			inspector.confirmClear = "all";
+			inspector.error = Array.from({ length: 40 }, (_, i) => `error line ${i}`).join("\n");
+			const rows = inspector.render(120);
+
+			expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+		}
+	});
+
+	test("a group whose only row went to the task does not also spend a pager row", async () => {
+		// The pager row has to come out of the group's share: a pager that
+		// pushes the list past its budget is a clipped frame. When the share
+		// is a single row the task wins it and the count of the hidden tasks
+		// is dropped.
+		const tasks = [
+			mkTask(10, true, { running: true }),
+			...Array.from({ length: 40 }, (_, i) => mkTask(100 + i, false, { running: true })),
+		];
+		for (let termRows = 3; termRows <= 14; termRows++) {
+			const inspector = await inspectorWith(tasks, () => termRows);
+			// The cursor sits in the long group, whose share collapses to one
+			// row on a short terminal.
+			inspector.selected = 5;
+			const rows = inspector.render(120);
+
+			expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+		}
+	});
+
+	test("a one-row error banner shows the cause, not a count of hidden lines", async () => {
+		// At this height the banner may spend a single row. A marker row in
+		// that place counts the lines it hid but says nothing about what
+		// failed, so the cause wins the row and the count is dropped.
+		const inspector = await inspectorWith(sixteenRunning(), () => 10);
+		inspector.error = "the backend refused the connection\nsecond line\nthird line";
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("the backend refused the connection");
+		expect(out).not.toContain("more error line");
+	});
+
+	test("a one-row Details pane shows the task state, not a bare label", async () => {
+		// The pane's pinned header is the first thing to go: a lone title
+		// tells the user nothing, while the Status row says what the task is
+		// doing.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 6);
+		inspector.expanded = true;
+		inspector.output = "log";
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("Status");
+		expect(out).not.toContain("Details · #1");
+	});
+
+	test("a two-row Details pane shows a body row, not a bare pager", async () => {
+		// Two rows cannot hold the header, a body row and a pager. The body
+		// row is what the user needs; the pager says the rest is below.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 7);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("Status");
+		expect(out).not.toMatch(/1-0 of/);
+	});
+
+	test("the rows a group was funded for show the live tasks", async () => {
+		// The allocator funds a group for its live and failed tasks. The
+		// window used to slice the group's order anchored to the selection,
+		// so the reserved rows showed finished history while the running
+		// tasks stayed hidden below them. The running tasks sit past the
+		// cursor's own window, and the group is long enough to be truncated,
+		// so the pager has something to report.
+		const tasks = [
+			mkTask(10, false),
+			mkTask(11, false),
+			mkTask(12, false),
+			mkTask(13, false, { running: true }),
+			mkTask(14, false, { running: true }),
+			mkTask(15, false),
+			mkTask(16, false),
+			mkTask(17, false),
+		];
+		const inspector = await inspectorWith(tasks, () => 14);
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("#13");
+		expect(out).toContain("❯ #10");
+		expect(out).toMatch(/\d+ of 8 shown/);
+	});
+
+	test("the summary fence only shows when a task can still follow it", async () => {
+		// Two rows of "Background / blank" carry no task at all, and the
+		// allocator releases a group it cannot give a task row to — leaving
+		// the overlay with neither the fence nor a task.
+		const tasks = [mkTask(10, false), mkTask(11, false), mkTask(12, false, { running: true }), mkTask(13, false, { running: true })];
+		const tight = await inspectorWith(tasks, () => 14);
+		const tightOut = tight.render(120).join("\n");
+
+		expect(tightOut).not.toContain("Background 2 active");
+		expect(tightOut).toContain("#12");
+
+		const roomy = await inspectorWith(tasks, () => 20);
+		expect(roomy.render(120).join("\n")).toContain("Background 2 active");
+	});
+
+	test("a frame-sized budget does not add a placeholder row", async () => {
+		// At a three-row budget the content is zero rows. The empty state
+		// used to add a fourth row, and pi-tui cut the bottom border off.
+		const inspector = await inspectorWith([], () => 5);
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBe(3);
+		expect(rows.join("\n")).not.toContain("No tasks");
+	});
+
+	test("the two-pane header tells the truth about Esc", async () => {
+		// Esc collapses Details in the two-pane layout; the header used to
+		// say it closes the overlay, so users dismissed it by accident.
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		inspector.output = "line";
+		const out = inspector.render(140).join("\n");
+
+		expect(out).toContain("Esc collapse");
+		expect(out).not.toContain("Esc close");
+	});
+});
+
+describe("very short terminals", () => {
+	for (const termRows of [1, 2, 3, 5, 7, 8]) {
+		test(`${termRows}-row terminal still fits its budget`, async () => {
+			// The budget is the height pi-tui keeps, and the frame adapts to it:
+			// before the budget mirrored the host and the optional-row drops,
+			// these sizes emitted 7 rows against a 1-row budget and pi-tui
+			// clipped the box.
+			const inspector = await inspectorWith(sixtySix(), () => termRows);
+			const rows = inspector.render(120);
+
+			expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(termRows));
+		});
+	}
+
+	test("a terminal too short for the frame keeps the rows pi-tui composites", async () => {
+		// Two rows: pi-tui keeps one, so the frame spends one — the top border.
+		// The bottom border is the row that goes; a box the host cannot show
+		// whole is better than one whose tail is clipped away.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 2);
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBe(1);
+		expect(rows[0]).toContain("╭");
+	});
+
+	test("a pending confirmation survives a terminal that cannot hold the frame", async () => {
+		// One row and a confirmation: the frame gives up its borders entirely,
+		// because the confirmation is the user's outstanding action.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 1);
+		inspector.confirmStopId = 1;
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBe(1);
+		expect(rows[0]).toContain("Stop #1?");
+	});
+
+	test("a tiny budget shows a task, not just the summary fence", async () => {
+		// Two content rows spent on "Background / blank" would carry no task at
+		// all. Swept across every short height because the fence and the group
+		// chrome interact: 12-14 rows used to render an empty box while 6-11
+		// rendered a task.
+		const tasks = [mkTask(900, true, { running: true }), mkTask(899, true)];
+		for (let termRows = 6; termRows <= 16; termRows++) {
+			const inspector = await inspectorWith(tasks, () => termRows);
+			const out = inspector.render(120).join("\n");
+
+			expect({ termRows, hasTask: out.includes("#900") || out.includes("#899") }).toEqual({ termRows, hasTask: true });
+		}
+	});
+
+	test("a terminal too short for any content still closes the box", async () => {
+		// 5 rows leaves only the three frame rows; nothing can be shown, and the
+		// frame must still be intact rather than clipped.
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 5);
+		const rows = inspector.render(120);
+
+		expect(rows.length).toBeLessThanOrEqual(overlayRowBudget(5));
+		expect(rows[rows.length - 1]).toContain("╰");
+	});
+});
+
+describe("resize is read per render", () => {
+	test("the same inspector re-windows when the terminal grows", async () => {
+		let termRows = 30;
+		const inspector = await inspectorWith(sixtySix(), () => termRows);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n");
+
+		const small = inspector.render(120).length;
+		termRows = 60;
+		const large = inspector.render(120).length;
+
+		expect(small).toBeLessThanOrEqual(overlayRowBudget(30));
+		expect(large).toBeLessThanOrEqual(overlayRowBudget(60));
+		expect(large).toBeGreaterThan(small);
+	});
+});
+
+describe("Details stays readable under load", () => {
+	test("a full-concurrency list still leaves Details its floor", async () => {
+		const inspector = await inspectorWith(sixteenRunning(), () => 40);
+		inspector.expanded = true;
+		inspector.output = Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n");
+		const out = inspector.render(TWO_PANE_MIN_INNER_WIDTH - 4).join("\n");
+
+		// Status and the output block both survive beside 16 running tasks.
+		expect(out).toContain("Status");
+		expect(out).toMatch(/Recent Logs|Output/);
+	});
+
+	test("an empty output still renders its explicit placeholder", async () => {
+		const inspector = await inspectorWith([mkTask(1, true, { running: true })], () => 40);
+		inspector.expanded = true;
+		inspector.output = "";
+		const out = inspector.render(120).join("\n");
+
+		expect(out).toContain("No output yet");
+	});
+});
