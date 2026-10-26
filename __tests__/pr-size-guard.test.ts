@@ -196,11 +196,16 @@ describe("looksLikeGitPush", () => {
   // measured 1.1s per call, on a guard that runs for every bash command. The
   // subsection body excludes the dot instead, which accepts the same keys
   // because every dot but the last starts a new repetition.
+  //
+  // The run is 28 dots on purpose. That is where a reintroduced dot measures
+  // 1.1s, so the assertion below has a 10,000x margin — and a regression costs
+  // the suite about two seconds per arm instead of the hour a 40-dot run would
+  // take to reach the same verdict.
   it("stays linear on a config name that is a long run of dots", () => {
     for (const input of [
-      `git -c 'a${".".repeat(40)}1=x' push`,
-      `git -c "a${".".repeat(40)}1=x" push`,
-      `git -c a${".".repeat(40)}1=x push`,
+      `git -c 'a${".".repeat(28)}1=x' push`,
+      `git -c "a${".".repeat(28)}1=x" push`,
+      `git -c a${".".repeat(28)}1=x push`,
     ]) {
       looksLikeGitPush(input); // warm up the JIT so this measures the regex
       const started = performance.now();
