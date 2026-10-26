@@ -21,12 +21,11 @@ import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
 	detailWindow,
-	listWindow,
 	allocateGroupRows,
-	contentRows,
-	frameChrome,
 	GROUP_CHROME_ROWS,
+	overlayPlan,
 	overlayRowBudget,
+	priorityRows,
 	SUMMARY_ROWS,
 	twoPaneSplit,
 } from "./overlay-budget.ts";
@@ -834,28 +833,36 @@ export class TaskInspector implements Component {
 		// composer's `frameTailRows` owns that padding.
 		const tail: string[] = [];
 		const tailRow = (value: string): string => frameTailRows([value], theme, metrics, innerWidth, rightPadding)[0]!;
-		const reservedTailRows = this.modal !== null ? 2 : this.busy ? 1 : 0;
+		// A backend error is arbitrary text (a daemon dump can be dozens of
+		// lines), so it cannot be appended unbounded: it would push the frame
+		// past the budget and pi-tui would clip the bottom of the overlay.
+		const errorLines = this.error ? fitBody(this.error, contentWidth, metrics) : [];
+		// The tail is sized FIRST: every row it holds is a row the frame emits,
+		// and a pending confirmation is the user's outstanding action. The budget
+		// module divides the rows and says which of them survive — the view does
+		// not restate the arithmetic.
+		const plan = overlayPlan(budget, {
+			// A confirmation is one row: the question and its keys share it, and
+			// the blank above it is a separator that only earns a row when there
+			// is content to separate. The busy line is one row too.
+			tailRows: this.modal !== null || this.busy ? 1 : 0,
+			separator: this.modal !== null,
+			errorLines: errorLines.length,
+			// The blank rows above and below the content separate the LIST from
+			// the frame. A details-only page has no list, so they would be dead
+			// space between the page and the frame — and they would cost the
+			// page the row that holds the heading that names the task.
+			spacers: !hasDetails || pane !== null,
+		});
 		if (this.error) {
-			// A backend error is arbitrary text (a daemon dump can be dozens of
-			// lines), so it cannot be appended unbounded: it would push the frame
-			// past the budget and pi-tui would clip the bottom of the overlay.
-			// Reserve the actual frame chrome and the modal/busy tail before
-			// choosing how much error text can fit.
-			const errorLines = fitBody(this.error, contentWidth, metrics);
-			const errorRoom = Math.max(
-				0,
-				budget - frameChrome(budget).rows - reservedTailRows,
-			);
-			// No room at all: drop the banner entirely rather than spend the frame.
-			const cap = errorRoom < 1
-				? 0
-				: Math.max(0, Math.min(Math.floor(errorRoom / 3), errorRoom - 1));
-			const kept = errorLines.slice(0, cap);
-			const hidden = errorLines.length - kept.length;
-			for (const line of kept) tail.push(tailRow(theme.fg("error", line)));
-			// The marker itself costs a row, so it only appears when there is
-			// room for it beside what was kept.
-			if (hidden > 0 && kept.length + 1 <= errorRoom) {
+			// Keep the FIRST lines (errors lead with the cause) and mark the cut
+			// when the banner had the room for a marker: a count where the cause
+			// should be tells the user nothing about what failed.
+			for (const line of errorLines.slice(0, plan.error.kept)) {
+				tail.push(tailRow(theme.fg("error", line)));
+			}
+			if (plan.error.marked) {
+				const hidden = errorLines.length - plan.error.kept;
 				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
 			}
 		}
@@ -863,16 +870,15 @@ export class TaskInspector implements Component {
 		// impossible to render, not merely unlikely.
 		if (this.modal !== null) {
 			const banner = this.modalBanner(this.modal, theme);
-			tail.push(tailRow(""));
+			if (plan.separator > 0) tail.push(tailRow(""));
 			tail.push(tailRow(banner));
 		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
 
 		// How much of the frame survives on a short terminal, and what is left for
-		// content, both come from the budget module (see `frameChrome` there).
-		// The view only asks; it no longer restates the arithmetic.
-		const layout = contentRows(budget, tail.length);
-		const contentRowCount = layout.rows;
-		const { hint: showHint, spacers: showSpacers } = layout.chrome;
+		// content, both come from the budget module (see `overlayPlan` there).
+		const contentRowCount = plan.content;
+		const showHint = plan.hint;
+		const showSpacers = plan.spacers > 0;
 
 		// ── List ────────────────────────────────────────────────────────
 		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
@@ -885,11 +891,6 @@ export class TaskInspector implements Component {
 			{ title: "Background tasks", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
-		const groupStartIndex = (tasks: PueueTask[]): number => {
-			if (tasks.length === 0) return 0;
-			const firstId = tasks[0]!.id;
-			return Math.max(0, ordered.findIndex((t) => t.id === firstId));
-		};
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
@@ -923,11 +924,12 @@ export class TaskInspector implements Component {
 			}
 			// A budget too small for the summary fence AND a task row must not
 			// spend itself on the fence: two rows of "Background / blank" carry no
-			// task at all. The fence only shows when what is left can still render
-			// a group title plus a task, and the allocator agrees (see the fallback
-			// below), so short terminals never render an empty box.
-			const chromeNeeded = groups.length * GROUP_CHROME_ROWS + 1;
-			const showSummary = activeCount > 0 && rows - SUMMARY_ROWS >= chromeNeeded;
+			// task at all, and the allocator releases a group it cannot give a
+			// task row to — leaving the overlay with neither the summary nor a
+			// task. The fence only shows when what is left can still render a
+			// group title plus a task.
+			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS;
+			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
 			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
 			if (showSummary) {
 				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`);
@@ -962,21 +964,31 @@ export class TaskInspector implements Component {
 				// pager be the lesser silence.
 				const windowRows = truncated ? Math.max(1, share - 1) : share;
 				if (windowRows <= 0) return;
-				const base = groupStartIndex(group.tasks);
-				const rel = selectedTask ? this.selected - base : -1;
-				const inGroup = rel >= 0 && rel < group.tasks.length;
-				const window = listWindow(group.tasks.length, windowRows, inGroup ? rel : 0);
-				for (const task of group.tasks.slice(window.start, window.start + window.count)) {
+				// The selected task is found by ID, not by its position in the
+				// session list: the groups are filtered views, so the global
+				// index only lines up with the group's order by accident.
+				const rel = selectedTask
+					? group.tasks.findIndex((task) => task.id === selectedTask.id)
+					: -1;
+				// The allocator funds this group for its live and failed tasks,
+				// so those are the rows it may draw: the group's finished
+				// history must not spend the rows that were reserved for the
+				// running work.
+				const priorityIndexes = group.tasks.flatMap((task, i) =>
+					isActiveTask(task) || isFailedTask(task) ? [i] : []);
+				const visible = priorityRows(group.tasks.length, windowRows, rel, priorityIndexes);
+				for (const i of visible.indexes) {
+					const task = group.tasks[i];
+					if (!task) continue;
 					out.push(renderRow(task));
 					renderedTasks++;
 				}
-				// Only claim the pager row when the share actually paid for it.
-				if (truncated && share - 1 >= 1) {
-					const pos = `${window.start + 1}-${window.start + window.count} of ${group.tasks.length}`;
-					const more = window.above > 0 && window.below > 0 ? ` · ${window.above} above · ${window.below} below`
-						: window.below > 0 ? ` · ${window.below} below`
-						: ` · ${window.above} above`;
-					out.push(`   ${theme.fg("dim", `${pos}${more}`)}`);
+				if (visible.hidden > 0 && share - windowRows >= 1) {
+					// The pager only claims a row the share paid for: a group
+					// whose single row went to the task has no room left to
+					// say what it is hiding.
+					const pos = `${visible.indexes.length} of ${group.tasks.length} shown`;
+					out.push(`   ${theme.fg("dim", `${pos} · ${visible.hidden} hidden`)}`);
 				}
 				out.push("");
 			});
@@ -1032,12 +1044,18 @@ export class TaskInspector implements Component {
 		 * caller can rely on it to stay inside the budget. */
 		const detailWindowRows = (rows: number): string[] => {
 			if (!hasDetails || rows <= 0) return [];
-			// Two rows is header + ONE body line, and that is the floor. A heading
-			// with nothing under it claims content that is not there, so below two
-			// rows the pane renders nothing at all rather than a lie.
-			if (rows < 2) return [];
 			const headerLine = detailCell[0] ?? "";
 			const body = detailCell.slice(1);
+			// One row is the task's state, not its heading: a lone title tells
+			// the user nothing, while the Status row says what the task is
+			// doing. A single row cannot hold the state and the pager
+			// together, so it shows the state and says nothing about the rows
+			// below it.
+			if (rows === 1) {
+				const only = detailWindow(body.length, 1, this.detailsScroll);
+				this.detailsScroll = only.start;
+				return [body[only.start] ?? headerLine];
+			}
 			// Capacity depends on whether the pager is needed, so decide that
 			// first: without a pager the body may use every row under the
 			// header, with one it must give a row back. Computing the window
@@ -1047,7 +1065,8 @@ export class TaskInspector implements Component {
 			// second row on a pager instead rendered a heading, a pager reading
 			// "1-0 of N", and no content at all.
 			const wantsPager = body.length > rows - 1;
-			const needsPager = wantsPager && rows - 2 >= 1;			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
+			const needsPager = wantsPager && rows - 2 >= 1;
+			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
 			const windowed = detailWindow(body.length, capacity, this.detailsScroll);
 			this.detailsScroll = windowed.start;
 			const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
@@ -1097,6 +1116,7 @@ export class TaskInspector implements Component {
 			rightPadding,
 			pane,
 			title: `Tasks · Current session (${count})`,
+			frame: plan.frame,
 			hint: showHint ? headerHint : null,
 			topSpacer: showSpacers,
 			listRows,

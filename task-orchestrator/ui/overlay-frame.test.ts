@@ -21,6 +21,7 @@ const base = (over: Partial<FrameInput> = {}): FrameInput => ({
 	rightPadding: 1,
 	pane: null,
 	title: "Tasks · Current session (2)",
+	frame: { top: true, title: true, bottom: true },
 	hint: "w/s move · Enter details",
 	topSpacer: true,
 	listRows: ["row a", "row b"],

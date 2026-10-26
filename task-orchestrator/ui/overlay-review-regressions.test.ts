@@ -75,14 +75,18 @@ describe("overlay review regressions", () => {
 	});
 
 	test("the error banner reserves room for the confirmation tail", async () => {
+		// The tail is sized first, so the banner cannot take the row the
+		// pending confirmation needs. What is left for the banner is one row,
+		// and one row shows the CAUSE: a count of the hidden lines where the
+		// cause should be tells the user nothing about what failed.
 		const state = await inspector([task(1, true, true)], 12);
 		state.error = "daemon failed\nwith details";
 		state.handleInput("k");
 		const rendered = state.render(120).join("\n");
 
-		expect(rendered).not.toContain("daemon failed");
-		expect(rendered).toContain("more error line");
 		expect(rendered).toContain("Stop #1?");
+		expect(rendered).toContain("daemon failed");
+		expect(rendered).not.toContain("more error line");
 	});
 
 	test("the two-pane hint says Esc collapses Details", async () => {
@@ -98,10 +102,10 @@ describe("overlay review regressions", () => {
 	});
 
 	test("the selected group keeps a visible task row", async () => {
-		// 14 rows → budget 11 → 5 content rows: exactly one row is left for
+		// 13 rows → budget 10 → 4 content rows: exactly one row is left for
 		// two one-task groups, so the allocator has to choose. The group
 		// holding the cursor wins that row.
-		const state = await inspector([task(1, true), task(2, false)], 14);
+		const state = await inspector([task(1, true), task(2, false)], 13);
 		state.selected = 1;
 		const rendered = state.render(120).join("\n");
 

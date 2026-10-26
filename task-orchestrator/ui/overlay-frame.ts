@@ -43,6 +43,10 @@ export type FrameInput = {
 	/** Split to use, or null for one column. */
 	pane: PaneSplit | null;
 	title: string;
+	/** Which of the frame's own rows survive: the top border, the title and the
+	 * bottom border. A budget too small for the whole frame gives up the
+	 * bottom border first and the title next (see `frameLayout`). */
+	frame: { top: boolean; title: boolean; bottom: boolean };
 	/** Hint line, or null when the terminal is too short to afford it. */
 	hint: string | null;
 	/** Leading blank row under the header band. */
@@ -102,8 +106,8 @@ export function composeFrame(input: FrameInput): string[] {
 	};
 	const blankContentRow = (): string => (pane ? border("", "") : border(""));
 
-	const top = theme.fg("border", `╭${"─".repeat(innerWidth)}╮`);
-	const title = [border(` ${theme.fg("accent", theme.bold(input.title))}`)];
+	const top = input.frame.top ? [theme.fg("border", `╭${"─".repeat(innerWidth)}╮`)] : [];
+	const title = input.frame.title ? [border(` ${theme.fg("accent", theme.bold(input.title))}`)] : [];
 	const hint = input.hint === null
 		? []
 		: [border(` ${theme.fg("dim", input.hint)}`)];
@@ -125,29 +129,36 @@ export function composeFrame(input: FrameInput): string[] {
 	}
 	const tail = [...input.tail];
 	const bottomSpacer = input.bottomSpacer ? [blankContentRow()] : [];
-	const bottom = theme.fg("border", `╰${"─".repeat(innerWidth)}╯`);
+	const bottom = input.frame.bottom ? [theme.fg("border", `╰${"─".repeat(innerWidth)}╯`)] : [];
 
 	const allRows = (): string[] => [
-		top,
+		...top,
 		...title,
 		...hint,
 		...topSpacer,
 		...content,
 		...tail,
 		...bottomSpacer,
-		bottom,
+		...bottom,
 	];
 	const maxRows = input.maxRows;
 	if (maxRows === undefined) return allRows();
 
 	const isBlankTail = (row: string): boolean =>
 		row.replace(/\u001b\[[0-9;]*m/g, "").replace(/[│\s]/g, "") === "";
+	// The drop order is the priority order: the decoration goes first, then the
+	// content, then the frame's bottom border and title, and the tail — the
+	// user's outstanding action — goes last. The same order the budget module
+	// applies when it divides the rows, so a frame that had to be cut here
+	// looks like one that had been planned.
 	while (allRows().length > maxRows) {
 		if (hint.length > 0) hint.pop();
 		else if (topSpacer.length > 0) topSpacer.pop();
 		else if (bottomSpacer.length > 0) bottomSpacer.pop();
 		else if (content.length > 0) content.pop();
+		else if (bottom.length > 0) bottom.pop();
 		else if (title.length > 0) title.pop();
+		else if (top.length > 0) top.pop();
 		else {
 			const blank = tail.findIndex(isBlankTail);
 			if (blank >= 0) tail.splice(blank, 1);

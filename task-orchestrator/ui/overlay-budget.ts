@@ -24,8 +24,9 @@
  * expressed for the arithmetic here. */
 export const OVERLAY_HEIGHT_FRACTION = 0.8;
 
-/** The smallest frame this component can draw: top border, title, bottom
- * border. A budget below three rows cannot be honoured at all. */
+/** The rows a complete frame spends: top border, title, bottom border. A
+ * budget below three rows cannot carry all three, so the frame gives up its
+ * bottom border first and then its title — see `frameLayout`. */
 export const MIN_FRAME_ROWS = 3;
 
 /** `margin: 1` in index.ts, applied to every side. pi-tui clamps the
@@ -64,56 +65,132 @@ export const MIN_DETAILS_ROWS = 8;
  * window never collapses to a single line under a large Details block. */
 export const MIN_LIST_ROWS = 3;
 
-/** Rows the overlay compositor will keep. Mirrors pi-tui's resolution:
- * floor(rows * fraction), clamped to what the margins leave.
+/** Rows the overlay compositor will keep. Mirrors pi-tui's resolution
+ * exactly: `floor(rows * fraction)`, clamped to what the margins leave, and
+ * never below one row.
  *
- * Floored at `MIN_FRAME_ROWS` (top border + title + bottom border): below that
- * the box cannot exist at all, and a caller that trusts a 1-row budget would
- * emit a 3-row frame that pi-tui silently clips. Reporting the irreducible
- * floor keeps the fitting invariant true for every terminal size instead of
- * only the realistic ones. */
+ * The floor is one row, not a whole frame. pi-tui slices the rendered tail
+ * at this height, so a budget above the host's own limit is a budget the
+ * host throws away: the frame would be clipped and the rows under the cut
+ * would be unreachable by any key. `frameLayout` is what adapts the frame
+ * to the budget it is given. */
 export function overlayRowBudget(termRows: number): number {
 	// Guard the input, not just the product: `Math.max(1, NaN)` is NaN, so a
 	// non-finite height would propagate through every window below.
 	if (!Number.isFinite(termRows)) return 24;
 	const usable = Math.floor(termRows * OVERLAY_HEIGHT_FRACTION);
 	const availHeight = Math.max(1, termRows - 2 * OVERLAY_MARGIN);
-	return Math.max(MIN_FRAME_ROWS, Math.min(usable, availHeight));
+	return Math.max(1, Math.min(usable, availHeight));
 }
 
-export type FrameChrome = {
-	/** Draw the hint line under the title. */
-	hint: boolean;
-	/** Draw the blank spacer above and below the content. */
-	spacers: boolean;
-	/** Rows the frame itself costs, outside content and the tail banners. */
+export type FrameLayout = {
+	/** Draw the top border. */
+	top: boolean;
+	/** Draw the title. */
+	title: boolean;
+	/** Draw the bottom border. */
+	bottom: boolean;
+	/** Rows the frame spends. */
 	rows: number;
 };
 
-/** How much of the frame survives on a short terminal.
+/** How the frame spends a budget.
  *
- * A terminal too short for the frame cannot honour the budget by shrinking
- * content — the frame rows are the floor. So the optional rows are dropped in
- * order (both spacers first, then the hint) and the caller renders only what
- * survives. Keeping this beside `overlayRowBudget` means the answer to "how
- * many content rows do I get?" lives in one module instead of being restated
- * by the view. */
-export function frameChrome(budget: number): FrameChrome {
-	const withHint = budget >= MIN_FRAME_ROWS + 1 + 2;
-	const withSpacers = budget >= MIN_FRAME_ROWS + 2 + 2;
-	return {
-		hint: withHint,
-		spacers: withSpacers,
-		rows: MIN_FRAME_ROWS + (withHint ? 1 : 0) + (withSpacers ? 2 : 0),
-	};
+ * The frame is three rows: top border, title, bottom border. A budget that
+ * cannot hold all three gives up the bottom border first and the title next:
+ * a box without its bottom rule still says what it is, while a box without
+ * its title says nothing.
+ *
+ * `tailRows` is counted first. The tail holds the user's outstanding action
+ * — a pending confirmation, a busy line — and it outranks the frame: the
+ * frame gives up its own rows before the tail loses one. */
+export function frameLayout(budget: number, tailRows: number): FrameLayout {
+	const room = Math.max(0, budget - Math.max(0, tailRows));
+	const rows = Math.min(room, MIN_FRAME_ROWS);
+	return { top: rows >= 1, title: rows >= 2, bottom: rows >= 3, rows };
 }
 
-/** Content rows left after the frame and the tail banners (error line, confirm
- * prompt, busy note). Never negative: a tail that outgrows the budget yields
- * zero content rather than a frame taller than the host will composite. */
-export function contentRows(budget: number, tailRows: number): { rows: number; chrome: FrameChrome } {
-	const chrome = frameChrome(budget);
-	return { rows: Math.max(0, budget - chrome.rows - Math.max(0, tailRows)), chrome };
+/** What the overlay needs from its budget before the rows can be divided. */
+export type OverlayDemand = {
+	/** Rows the tail holds that outrank the frame: a pending confirmation or a
+	 * busy line. The frame gives up its own rows before the tail loses one. */
+	tailRows: number;
+	/** The tail may spend a blank row to separate the content from it. */
+	separator: boolean;
+	/** How many lines the error banner has, if any. */
+	errorLines: number;
+	/** The content is a list and wants a blank row above and below it. A
+	 * details-only page has no list: those blanks would push the page's own
+	 * content out of the budget for nothing. */
+	spacers: boolean;
+};
+
+/** How a budget is spent. */
+export type OverlayPlan = {
+	/** Which of the frame's own rows survive. */
+	frame: FrameLayout;
+	/** Draw the hint line under the title. */
+	hint: boolean;
+	/** Draw the blank spacer above and below the content: 2, or 0. */
+	spacers: number;
+	/** Rows the content may use. */
+	content: number;
+	/** Rows the tail's blank separator takes, if any. */
+	separator: number;
+	/** How much of the error banner fits, and whether the cut is marked. */
+	error: { kept: number; marked: boolean };
+};
+
+/** Divide a budget between the frame, the tail and the content.
+ *
+ * The order is the contract, and it is the opposite of the one the overlay
+ * used to use: the TAIL is sized first, then the frame, then the optional
+ * chrome, and the content takes what is left. A pending confirmation is the
+ * user's outstanding action and an error banner says what failed, so both
+ * outrank the frame's decoration; the content outranks the decoration too.
+ *
+ * Every row is accounted for: `frame.rows + chrome + content + separator +
+ * error + tailRows` is exactly the budget, so the composed frame is never
+ * taller than the host will composite. */
+export function overlayPlan(budget: number, demand: OverlayDemand): OverlayPlan {
+	const frame = frameLayout(budget, demand.tailRows);
+	const freeRows = Math.max(0, budget - frame.rows - demand.tailRows);
+	// The error banner may spend at most a third of the free rows, and always
+	// leaves a row for the content or the chrome. With no room at all the
+	// banner is dropped rather than spend the frame.
+	const errorCap = freeRows < 1 ? 0 : Math.max(0, Math.min(Math.floor(freeRows / 3), freeRows - 1));
+	// A marker and a cause cannot share one row, so the cause wins: with a
+	// single banner row the first line is shown and the count of the rest is
+	// dropped, because a count where the cause should be tells the user
+	// nothing about what failed.
+	const marked = errorCap >= 2 && demand.errorLines > errorCap;
+	const kept = demand.errorLines === 0
+		? 0
+		: marked ? errorCap - 1 : Math.min(demand.errorLines, errorCap);
+	const errorRows = kept + (marked ? 1 : 0);
+	// The optional chrome: the hint and the two spacers. The thresholds keep
+	// them only on a budget that has room for them, and the tail and the
+	// error banner take precedence over both: the spacers go first (they are
+	// pure decoration), then the hint. The content keeps a row whenever the
+	// budget can give it one — the tasks are what the overlay is for.
+	let hint = frame.rows >= MIN_FRAME_ROWS && budget >= MIN_FRAME_ROWS + 3;
+	let spacers = demand.spacers && frame.rows >= MIN_FRAME_ROWS && budget >= MIN_FRAME_ROWS + 4 ? 2 : 0;
+	const chromeRows = (): number => (hint ? 1 : 0) + spacers;
+	const contentRoom = (): number => freeRows - errorRows - chromeRows();
+	while (spacers > 0 && contentRoom() < 1) spacers = 0;
+	while (hint && contentRoom() < 1) hint = false;
+	const contentBudget = Math.max(0, contentRoom());
+	// The tail's blank separator only earns a row when the content can spare
+	// one.
+	const separator = demand.separator && contentBudget >= 2 ? 1 : 0;
+	return {
+		frame,
+		hint,
+		spacers,
+		content: contentBudget - separator,
+		separator,
+		error: { kept, marked },
+	};
 }
 
 /** Rows one list group costs outside its task rows: its title and the blank
@@ -145,6 +222,62 @@ export function listWindow(total: number, budget: number, selectedIndex: number)
 	// Keep the cursor inside the window by scrolling it to the bottom edge
 	// when the selection passes it.
 	return windowAt(total, budget, selectedIndex - Math.min(budget, total) + 1);
+}
+
+export type PriorityRows = {
+	/** Indexes of the tasks to draw, in the group's own order. */
+	indexes: number[];
+	/** How many of the group's tasks are not drawn. */
+	hidden: number;
+};
+
+/** The rows of a group the list may draw.
+ *
+ * A group is funded for its live and failed tasks, so those are drawn first:
+ * the rows the allocator reserved have to show the work they were reserved
+ * for. The selected task always gets a row — a list that hides the selected
+ * row is worse than one that shows a stale task — so it takes the last slot
+ * when the live tasks filled the budget. Whatever is left goes to the tasks
+ * around the cursor, in the order the list reads.
+ *
+ * The result is a set of indexes rather than a contiguous slice, because live
+ * tasks are scattered through a group and a window can only show one of them.
+ * The caller reports the hidden count: a silent omission is the failure this
+ * exists to prevent. */
+export function priorityRows(
+	total: number,
+	budget: number,
+	selectedIndex: number,
+	priorityIndexes: readonly number[],
+): PriorityRows {
+	if (total <= 0 || budget <= 0) return { indexes: [], hidden: Math.max(0, total) };
+	const chosen = new Set<number>();
+	for (const i of priorityIndexes) {
+		if (chosen.size >= budget) break;
+		if (i >= 0 && i < total) chosen.add(i);
+	}
+	if (selectedIndex >= 0 && selectedIndex < total && !chosen.has(selectedIndex)) {
+		if (chosen.size >= budget) {
+			// The cursor displaces the last live task rather than going
+			// missing: the user has to see where they are.
+			const last = [...chosen].pop();
+			if (last !== undefined) chosen.delete(last);
+		}
+		chosen.add(selectedIndex);
+	}
+	// Whatever is left goes to the tasks around the cursor — or to the top of
+	// the group when the cursor is in another one, so a group the cursor is
+	// not in still shows its history instead of nothing.
+	const near = listWindow(total, budget - chosen.size + 1, selectedIndex);
+	for (let i = near.start; i < near.start + near.count && chosen.size < budget; i++) chosen.add(i);
+	// A funded row is never wasted. The window around the cursor overlaps the
+	// rows already taken whenever the cursor sits near the top of the group,
+	// and the group would then draw fewer tasks than it paid for — hiding
+	// one of them with no pager to say so. The group's own order fills the
+	// rest.
+	for (let i = 0; i < total && chosen.size < budget; i++) chosen.add(i);
+	const indexes = [...chosen].sort((a, b) => a - b);
+	return { indexes, hidden: total - indexes.length };
 }
 
 /** Slice of the Details block (fields + log body) to draw, with the
@@ -278,21 +411,42 @@ export type GroupDemand = {
  *   truncated it shows `share - 1`. So a group that must show `priority` live
  *   tasks needs `priority + 1` rows of share, not `priority`.
  * - A share of 1 on a long group renders a bare title and nothing else, so
- *   that group's claim is released and its rows go to the others.
+ *   that group's claim is released and its rows go to the others. If every
+ *   group would be released, the largest one takes the whole remainder
+ *   instead: showing one truncated group beats showing none.
  *
- * `selectedGroup` (optional) is never released: the cursor has to stay visible,
- * or the user cannot see what `k`/`r`/`Enter` act on. When the budget cannot
- * show the selection's group beside the others, that group wins the whole
- * remainder.
+ * `selectedGroup` (optional) is funded FIRST: a cursor the user cannot see
+ * makes the next keypress unpredictable, so its row outranks the live rows of
+ * the other groups. When the budget cannot show the selection's group beside
+ * the others, that group wins the whole remainder.
  *
  * Returns share rows per group, in group order; a dropped group gets 0 and the
  * caller must skip its title too. */
 export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedGroup?: number): number[] {
 	if (groups.length === 0 || rows <= 0) return groups.map(() => 0);
+	// The selection's group is funded first: a cursor the user cannot see
+	// makes the next keypress unpredictable, so its row outranks the live
+	// rows of the other groups. The order of `active` is the funding order;
+	// the shares are still reported per group.
 	let active = groups.map((_, i) => i);
+	if (selectedGroup !== undefined && selectedGroup >= 0 && selectedGroup < groups.length) {
+		active = [selectedGroup, ...active.filter((i) => i !== selectedGroup)];
+	} else {
+		// Without a selection the biggest group is funded first: it is the one
+		// that would otherwise be released entirely, and the one whose history
+		// the user is most likely to be paging through. Ties keep their order.
+		active = active
+			.map((i, order) => ({ i, order }))
+			.sort((a, b) =>
+				groups[b.i]!.total - groups[a.i]!.total || a.order - b.order)
+			.map((entry) => entry.i);
+	}
 	for (let guard = 0; guard <= groups.length + 1; guard++) {
-		// Title + trailing blank per active group come off the top.
-		const room = Math.max(0, rows - active.length * GROUP_CHROME_ROWS);
+		// Title per active group, plus the blank that separates it from the
+		// next one. The last group's blank is popped by the caller, so it is
+		// not charged: reserving a row nobody draws is a row the list cannot
+		// spend on a task.
+		const room = Math.max(0, rows - (active.length * GROUP_CHROME_ROWS - 1));
 		// Whether a group spends a share row on a pager depends on whether it ends
 		// up truncated — which depends on the shares — which depend on the pager
 		// reservations. Converge instead of guessing: start with every group that
@@ -312,24 +466,6 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedG
 			if (newlyTruncated.length === 0) break;
 			for (const i of newlyTruncated) needsPager.add(i);
 		}
-		// The selected group is never released: a hidden cursor makes the
-		// next keypress unpredictable.
-		if (selectedGroup !== undefined &&
-			selectedGroup >= 0 && selectedGroup < groups.length &&
-			(shares[selectedGroup] ?? 0) === 0) {
-			// `selectedGroup` is an independent guarantee. Priorities normally
-			// fund the cursor first, but they are derived state and can be
-			// exhausted by live work. Move one already-funded row to the
-			// selected group rather than allowing another group to take the
-			// final row and leave the cursor invisible.
-			const donor = active.find((i) =>
-				i !== selectedGroup && (shares[i] ?? 0) > 0,
-			);
-			if (donor !== undefined) {
-				shares[donor] = (shares[donor] ?? 0) - 1;
-				shares[selectedGroup] = 1;
-			}
-		}
 		const viable = active.filter((i, k) => {
 			// The selection's group is never released: a hidden cursor makes the
 			// next keypress unpredictable.
@@ -343,8 +479,8 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedG
 			// Nothing can show a task beside its title. Prefer the selection's
 			// group, else the largest, so the list is never mysteriously empty.
 			if (room < 2) {
-				// No room for a title plus a task: give a selected group a bare
-				// task row's worth, which the caller renders without a title.
+				// No room for a title plus a task: give the selected group the
+				// rows it has, and the caller draws the task without a title.
 				const out = new Array<number>(groups.length).fill(0);
 				if (selectedGroup !== undefined && room > 0) out[selectedGroup] = room;
 				return out;

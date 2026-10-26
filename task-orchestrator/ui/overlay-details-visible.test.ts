@@ -103,7 +103,11 @@ describe("screenshot v7: Details fields are never cut off", () => {
 				rows,
 				shown: true,
 			});
-			expect(out.some((line) => line.includes("#778"))).toBe(rows >= 6);
+			// At six rows the content is ONE row, and the Details pane spends it
+			// on the task's state: the pinned heading ("Details · #778") would
+			// be a label with nothing under it, so the state row wins instead.
+			// From seven rows on the heading is back, and it names the task.
+			expect(out.some((line) => line.includes("#778"))).toBe(rows >= 7);
 		}
 	});
 });
