@@ -144,12 +144,20 @@ const SHELL_WORD = String.raw`(?:"[^"]+"|'[^']+'|(?:\\.|[^\s;&|])+)`;
  * excludes only the delimiter it cannot contain — a bare word has no spaces
  * or quotes of its own, a quoted span ends at its own quote — so the
  * subsection is as wide as git's and the section and variable name are not.
+ *
+ * The subsection body excludes the dot as well as its delimiter. A dot there
+ * is not a gap in the language: the last dot is the one the `\.` before the
+ * variable name takes, so every earlier dot starts a new repetition and
+ * `(?:\.[^.]*)*` accepts exactly what `(?:\.[^.]*\.)*` would. Leaving the dot
+ * inside instead gives the repeat two ways to split a run of dots, and a key
+ * like `a........1=x` then costs time exponential in the run length (28 dots
+ * measured 1.1s per call, on a guard that runs for every bash command).
  */
 const CONFIG_SECTION = String.raw`[A-Za-z0-9-]+`;
 const CONFIG_VARIABLE = String.raw`[A-Za-z][A-Za-z0-9-]*`;
-const CONFIG_KEY = String.raw`${CONFIG_SECTION}(?:\.[^\s;&|"']*)*\.${CONFIG_VARIABLE}`;
-const CONFIG_KEY_SQ = String.raw`${CONFIG_SECTION}(?:\.[^'\n]*)*\.${CONFIG_VARIABLE}`;
-const CONFIG_KEY_DQ = String.raw`${CONFIG_SECTION}(?:\.[^"\n]*)*\.${CONFIG_VARIABLE}`;
+const CONFIG_KEY = String.raw`${CONFIG_SECTION}(?:\.[^\s;&|"'.]*)*\.${CONFIG_VARIABLE}`;
+const CONFIG_KEY_SQ = String.raw`${CONFIG_SECTION}(?:\.[^'.\n]*)*\.${CONFIG_VARIABLE}`;
+const CONFIG_KEY_DQ = String.raw`${CONFIG_SECTION}(?:\.[^".\n]*)*\.${CONFIG_VARIABLE}`;
 const CONFIG_ARG = String.raw`(?:${CONFIG_KEY}(?:=[^\s;&|"']*)?|"${CONFIG_KEY_DQ}(?:=[^"]*)?"|'${CONFIG_KEY_SQ}(?:=[^']*)?')`;
 const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG})`;
 

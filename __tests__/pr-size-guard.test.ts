@@ -97,6 +97,12 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush(`git -c "a.'b c'.d=x" push`)).toBe(true);
     expect(looksLikeGitPush(`git -c '"a b".c=x' push`)).toBe(false);
     expect(looksLikeGitPush(`git -c '"ab".c=x' push`)).toBe(false);
+    // The shell dequotes `a.foo\ bar.d=x` to a key git takes, and the masked
+    // view the grammar reads keeps the escaped space in one word, so this push
+    // is measured. A real space ends the word: `git -c a.foo bar.d=x push` runs
+    // `bar.d=x` as the subcommand, so there is no push to find.
+    expect(looksLikeGitPush("git -c a.foo\\ bar.d=x push")).toBe(true);
+    expect(looksLikeGitPush("git -c a.foo bar.d=x push")).toBe(false);
     expect(looksLikeGitPush(`git -c "core.pager=cat" push`)).toBe(true);
   });
 
@@ -183,6 +189,24 @@ describe("looksLikeGitPush", () => {
     looksLikeGitPush(input);
     commandWorkingDirectory(input, "/repo");
     expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  // A `-c` name is read dot by dot, and a dot left inside the repeated
+  // subsection gives that repetition two ways to split a run of them: 28 dots
+  // measured 1.1s per call, on a guard that runs for every bash command. The
+  // subsection body excludes the dot instead, which accepts the same keys
+  // because every dot but the last starts a new repetition.
+  it("stays linear on a config name that is a long run of dots", () => {
+    for (const input of [
+      `git -c 'a${".".repeat(40)}1=x' push`,
+      `git -c "a${".".repeat(40)}1=x" push`,
+      `git -c a${".".repeat(40)}1=x push`,
+    ]) {
+      looksLikeGitPush(input); // warm up the JIT so this measures the regex
+      const started = performance.now();
+      looksLikeGitPush(input);
+      expect(performance.now() - started).toBeLessThan(100);
+    }
   });
 });
 
