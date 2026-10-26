@@ -108,6 +108,55 @@ const WRAPPER = String.raw`(?:(?:${ASSIGNMENT})|(?:command|sudo|env))[ \t]+`;
  */
 const REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|>\|)[ \t]*(?:"[^"]*"|'[^']*'|[^\s;&|])+[ \t]*)+`;
 
+/**
+ * A shell word: quoted whole, or bare up to the next separator, with a
+ * backslash escaping the next character. Git takes its option values as
+ * words, so the value of `-C` is read this way.
+ */
+const SHELL_WORD = String.raw`(?:"[^"]+"|'[^']+'|(?:\\.|[^\s;&|])+)`;
+
+/**
+ * The options git accepts between its own name and the subcommand that do not
+ * move the command: `--no-pager` and `--exec-path` are flags, and `-c` takes
+ * a configuration setting, separated (`-c a=b`) or attached (`-ca=b`). A push
+ * behind one of them runs in the directory the shell is in, so the option is
+ * matched and then ignored.
+ */
+const GIT_OPTION = String.raw`(?:--no-pager|--exec-path(?:=[^\s;&|]*)?|-c[ \t]+${SHELL_WORD}|-c${SHELL_WORD})`;
+
+/**
+ * The options that name the repository directly. `--git-dir` and
+ * `--work-tree` move the repository out from under the directory the command
+ * runs in, exactly as `GIT_DIR=` and `GIT_WORK_TREE=` do, so a push behind
+ * one is matched and then declined: the guard would otherwise measure the
+ * repository in the cwd instead of the one the push names.
+ */
+const GIT_REPO_OPTION = String.raw`(?:--git-dir|--work-tree)(?:[ \t]+|=)`;
+
+/**
+ * One option between the command word and the subcommand. Every element ends
+ * in whitespace, so a word that is not an option (`push` itself) cannot be
+ * swallowed by one.
+ *
+ * `-C` is not an option element: it names the directory the push runs in, so
+ * the guard reads its path instead of ignoring it. It may sit before or after
+ * the options.
+ */
+const GIT_OPTION_ELEMENT = String.raw`(?:${GIT_OPTION}|${GIT_REPO_OPTION}(${SHELL_WORD}))[ \t]+`;
+
+/**
+ * `nice` and `time` run the command they are given, and the guard cannot see
+ * what that command resolves to: either may be a shell function or a program
+ * from `PATH` that does something else entirely. A push behind one is matched
+ * and then declined, with a notice, rather than measured against a repository
+ * that may not be the one the push names.
+ *
+ * Their own options are consumed as words (`nice -n 5 git push`), but the
+ * command word itself is not: the grammar has to reach `git` to recognise the
+ * push.
+ */
+const NICE_TIME = String.raw`(?:nice|time)(?:[ \t]+(?!git\b)[^\s;&|]+)*[ \t]+`;
+
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. The
  * command word is captured so the caller can find it even when a
@@ -118,19 +167,23 @@ const REDIRECTION = String.raw`(?:(?:[0-9]+|&)?(?:>>|<<-?|<<<|>|<|>&|<&|>\|)[ \t
  * `git 2>/dev/null push` runs `git push` with its stderr discarded. The
  * redirection's target is a word, so `git > push` redirects to a file named
  * `push` and runs git with no arguments — that is not a push, and the
- * grammar does not match it. */
+ * grammar does not match it.
+ *
+ * The groups are read by index in `pushTargets`: 1 the `nice`/`time`
+ * wrapper, 2 the `git` word, 3 and 6 the value of a `--git-dir`/
+ * `--work-tree` option, 4 the spelling of `-C` and 5 its path. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(git)[ \\t]+(?:-C[ \\t]+("[^"]+"|'[^']+'|(?:\\\\.|[^\\s;&|])+)[ \\t]+)?(?:(?:${REDIRECTION}))*push(?![\\w-])`,
+  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(${NICE_TIME})?(git)[ \\t]+(?:${GIT_OPTION_ELEMENT})*(?:((?:-C[ \\t]+|-C))(${SHELL_WORD})[ \\t]+)?(?:${GIT_OPTION_ELEMENT})*(?:(?:${REDIRECTION}))*push(?![\\w-])`,
   "m",
 );
 
 /** True when the command contains a push this grammar claims to watch. */
 export function looksLikeGitPush(command: string): boolean {
-  // A push behind a quoted string, `bash -c`, `$(...)`, or a wrapper this
-  // grammar does not know (`nice`, `time`, an absolute `/usr/bin/git`) is a
-  // known miss: the guard stays out of the way rather than parsing a shell it
-  // cannot see. `__tests__/pr-size-guard.test.ts` lists them, so adding one is
-  // a visible decision instead of silent drift.
+  // A push behind a quoted string, `bash -c`, `$(...)`, or a launcher this
+  // grammar does not know (an absolute `/usr/bin/git`, `exec`, `nohup`,
+  // `timeout`) is a known miss: the guard stays out of the way rather than
+  // parsing a shell it cannot see. `__tests__/pr-size-guard.test.ts` lists
+  // them, so adding one is a visible decision instead of silent drift.
   //
   // The match runs against the SYNTAX view, not the raw text: a quoted `;`, `(` or `{`
   // is TEXT, and reading it as a separator made `echo "; git push"` look like
@@ -893,16 +946,24 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
   // the RAW command at the same offsets, because the mask blanks characters
   // that are text inside quotes and the path the shell builds is the raw text.
   for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
-    const pushStart = push.indices?.[1]?.[0] ?? (push.index! + push[0].indexOf("git"));
+    const pushStart =
+      push.indices?.[2]?.[0] ??
+      push.index! + push[0].search(/(?<![\w=-])git(?=\s)/);
     const inList = cwdAt(command, masked, located, pushStart, cwd);
     // `git -C <path> push` targets that repo, so it wins over any `cd`. A
     // relative path is relative to the directory the push runs in, not to the
     // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
     // Quoting suppresses the shell's tilde expansion here exactly as it does
     // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
-    const rawC = push.indices?.[2]
-      ? command.slice(push.indices[2][0], push.indices[2][1])
+    const rawC = push.indices?.[5]
+      ? command.slice(push.indices[5][0], push.indices[5][1])
       : undefined;
+    // `-C/path` and `-C /path` are the same option, but the shell builds
+    // different words for them: the attached form's word starts with `-`, so
+    // a tilde inside it is a literal name and the shell does not expand it.
+    const attached = push.indices?.[4]
+      ? command.slice(push.indices[4][0], push.indices[4][1]) === "-C"
+      : false;
     const bare = rawC === undefined ? undefined : unquote(rawC);
     // A quote surviving `unquote` means the argument mixed quoting with bare
     // characters (`git -C /r/"a"2`); the word bash builds is not the text here.
@@ -913,7 +974,7 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
       // Quoted: the shell builds the word from the text as written, and a
       // quoted `~` is a literal name.
       cPath = bare;
-    } else if (tildeExpands(bare)) {
+    } else if (!attached && tildeExpands(bare)) {
       const word = unescapeWord(bare);
       const expanded = expandHome(word);
       // `~user`, `~+` and `~-` name a directory this guard cannot resolve:
@@ -953,9 +1014,18 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // A glob in the path is expanded by the shell, so the directory the push
     // names is whichever entry matched — not the text the guard can see.
     const globbed = rawC !== undefined && hasUnquotedGlob(rawC);
+    // A `--git-dir`/`--work-tree` option names the repository directly, the
+    // same way `GIT_DIR=` does: the directory the command runs in is not the
+    // repository the push reaches. The push is matched and then declined,
+    // with a notice, instead of being measured against the wrong repository.
+    const repoOption = push.indices?.[3] !== undefined || push.indices?.[6] !== undefined;
+    // `nice`/`time` may be a function or a program from `PATH`, so what they
+    // run is not knowable from the command. The push is matched and declined.
+    const wrapped = push.indices?.[1] !== undefined;
     targets.push({
       cwd: resolved.cwd,
-      confident: resolved.confident && !override && !expanded && !globbed,
+      confident:
+        resolved.confident && !override && !expanded && !globbed && !repoOption && !wrapped,
       dependsOn: resolved.dependsOn,
     });
   }
@@ -1387,7 +1457,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         if (!target.confident) {
           warn(
             ctx,
-            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable or \`cd -\` is involved; push is allowed.`,
+            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable, a \`--git-dir\`/\`--work-tree\` option, a \`nice\`/\`time\` wrapper or \`cd -\` is involved; push is allowed.`,
           );
           continue;
         }

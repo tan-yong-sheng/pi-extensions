@@ -54,17 +54,34 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush("")).toBe(false);
   });
 
+  // The grammar used to stop at the command word, so an ordinary push that
+  // carried an option or a wrapper was invisible: the push ran unchecked.
+  // Each form is pinned so a narrower grammar fails here instead of silently
+  // letting a push through.
+  it("matches a push behind git's own options", () => {
+    expect(looksLikeGitPush("git --no-pager push")).toBe(true);
+    expect(looksLikeGitPush("git -c core.pager=cat push")).toBe(true);
+    expect(looksLikeGitPush("git -ccore.pager=cat push")).toBe(true);
+    expect(looksLikeGitPush("git --exec-path=/usr/lib/git-core push")).toBe(true);
+    expect(looksLikeGitPush("git -C/repo push")).toBe(true);
+    expect(looksLikeGitPush("git --git-dir=/repo/.git push")).toBe(true);
+    expect(looksLikeGitPush("git --work-tree=/repo push")).toBe(true);
+  });
+
+  it("matches a push behind a nice or time wrapper", () => {
+    expect(looksLikeGitPush("nice git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n 5 git push")).toBe(true);
+    expect(looksLikeGitPush("time git push")).toBe(true);
+    expect(looksLikeGitPush("time -p git push")).toBe(true);
+  });
+
   // `looksLikeGitPush`'s comment names these as a deliberate miss and points at
   // this list. Pinned so extending the grammar stays a visible decision and a
   // silent widening of what counts as a push fails the suite.
   it("misses these forms, as documented", () => {
     for (const command of [
-      "git --no-pager push",
       "/usr/bin/git push",
-      "git -C repo -c a=b push",
       "bash -c 'git push'",
-      "nice git push",
-      "time git push",
       // Shell builtins and launchers that take the command as an argument are
       // misses by decision, not by omission. Following them means parsing an
       // argument string as a nested command, and a wrong guess there reports on
@@ -104,6 +121,65 @@ describe("commandWorkingDirectory", () => {
   it("resolves `git -C <path> push` against the session cwd", () => {
     expect(commandWorkingDirectory("git -C sub/dir push", "/sess")).toBe("/sess/sub/dir");
     expect(commandWorkingDirectory("git -C /abs/dir push", "/sess")).toBe("/abs/dir");
+  });
+
+  // The attached form is one word (`-C/repo`), so the shell builds it whole
+  // and git reads the path out of it. The separated form is two words and the
+  // path is relative to the directory the push runs in.
+  it("resolves an attached `-C<path>` as the directory the push runs in", () => {
+    expect(commandWorkingDirectory("git -C/repo push", "/sess")).toBe("/repo");
+    expect(commandWorkingDirectory("git -C sub/dir push", "/sess")).toBe("/sess/sub/dir");
+    expect(commandWorkingDirectory("cd other && git -C/repo push", "/sess")).toBe("/repo");
+    expect(pushTargets("git -C/repo push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  // The shell expands a tilde only at the start of a word, and the attached
+  // form's word starts with `-`: `-C~/x` names a literal `~` directory, while
+  // the separated form's word is `~/x` and does expand.
+  it("leaves a tilde in an attached -C path alone, as the shell does", () => {
+    expect(commandWorkingDirectory("git -C~/x push", "/sess")).toBe("/sess/~/x");
+    expect(commandWorkingDirectory("git -C '~/x' push", "/sess")).toBe("/sess/~/x");
+    expect(commandWorkingDirectory("git -C ~/x push", "/sess")).toBe(join(homedir(), "x"));
+  });
+
+  // An option that does not move the command leaves the push in the directory
+  // the shell is in, so the guard can still measure it.
+  it("reads a push behind git's own options as running in the session cwd", () => {
+    for (const command of [
+      "git --no-pager push",
+      "git -c core.pager=cat push",
+      "git -ccore.pager=cat push",
+      "git --exec-path=/usr/lib/git-core push",
+    ]) {
+      expect(commandWorkingDirectory(command, "/sess")).toBe("/sess");
+      expect(pushTargets(command, "/sess")[0]?.confident).toBe(true);
+    }
+  });
+
+  // `--git-dir` and `--work-tree` name the repository directly, the same way
+  // `GIT_DIR=` does: the directory the command runs in is not the repository
+  // the push reaches. The push is seen, but it cannot be measured.
+  it("declines a push that names the repository itself", () => {
+    for (const command of [
+      "git --git-dir=/repo/.git push",
+      "git --git-dir /repo/.git push",
+      "git --work-tree=/repo push",
+    ]) {
+      const target = pushTargets(command, "/sess")[0];
+      expect(target).toBeDefined();
+      expect(target?.confident).toBe(false);
+    }
+  });
+
+  // `nice` and `time` may be a shell function or a program from `PATH`, so
+  // what they run is not knowable from the command. The push is seen, but it
+  // cannot be measured.
+  it("declines a push behind a nice or time wrapper", () => {
+    for (const command of ["nice git push", "nice -n 5 git push", "time git push"]) {
+      const target = pushTargets(command, "/sess")[0];
+      expect(target).toBeDefined();
+      expect(target?.confident).toBe(false);
+    }
   });
 
   it("resolves a relative -C against the directory the push runs in", () => {
@@ -1412,6 +1488,10 @@ describe("wiring", () => {
       "cd - && git push",
       "( cd /big && git push )",
       "if true; then cd /big; fi; git push",
+      "git --git-dir=/big/.git push",
+      "git --work-tree=/big push",
+      "nice git push",
+      "time git push",
     ]) {
       const { handlers, ctx, calls, notifications, restore } = wire(oversizedRepo);
       try {

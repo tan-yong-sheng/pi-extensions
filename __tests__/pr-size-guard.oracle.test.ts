@@ -148,6 +148,18 @@ const CASES: Case[] = [
   { cmd: '""cd {ROOT}/b; git push', why: "a cd behind an empty span" },
   { cmd: "cat <<EOF\ngit push\nEOF", why: "a push inside a heredoc body" },
   { cmd: "cat <<EOF\nhello\nEOF\ngit push", why: "a push after a heredoc body" },
+  { cmd: "git --no-pager push", why: "the no-pager option" },
+  { cmd: "git -c core.pager=cat push", why: "a config option" },
+  { cmd: "git -c'core.pager=cat' push", why: "a quoted config option" },
+  { cmd: "git --exec-path=/usr/lib/git-core push", why: "the exec-path option" },
+  { cmd: "git -C{ROOT}/a push", why: "an attached absolute -C" },
+  { cmd: "git --no-pager -C {ROOT}/a push", why: "an option before a -C" },
+  { cmd: "git -c a=b -C {ROOT}/a push", why: "a config option before a -C" },
+  { cmd: "cd a; git --no-pager push", why: "an option after a cd" },
+  { cmd: "git --git-dir={ROOT}/a/.git push", why: "the git-dir option" },
+  { cmd: "git --work-tree={ROOT}/a push", why: "the work-tree option" },
+  { cmd: "nice git push", why: "a push behind nice" },
+  { cmd: "time git push", why: "a push behind time" },
 ];
 
 const bash = Bun.which("bash");
@@ -167,6 +179,7 @@ seen=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -C) dir="$2"; shift 2 ;;
+    -C*) dir="\${1#-C}"; shift ;;
     push) seen=1; break ;;
     *) shift ;;
   esac
