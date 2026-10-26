@@ -130,8 +130,20 @@ const GIT_OPTION = String.raw`(?:--no-pager|--exec-path(?:=[^\s;&|]*)?|-c[ \t]+$
  * runs in, exactly as `GIT_DIR=` and `GIT_WORK_TREE=` do, so a push behind
  * one is matched and then declined: the guard would otherwise measure the
  * repository in the cwd instead of the one the push names.
+ *
+ * Whether one is there is read from the matched command rather than from a
+ * capture in the grammar: a capture inside a repeated group is reset by the
+ * iteration that does not take it, so `git --git-dir=/x --no-pager push` lost
+ * the option and the guard measured the repository in the cwd.
  */
-const GIT_REPO_OPTION = String.raw`(?:--git-dir|--work-tree)(?:[ \t]+|=)`;
+const REPO_OPTION = String.raw`(?:--git-dir|--work-tree)(?:[ \t]+|=)${SHELL_WORD}`;
+const REPO_OPTION_WORD = /(?:^|[ \t])--(?:git-dir|work-tree)(?=[ \t]|$|=)/;
+
+/**
+ * The spelling of `-C`: the attached form (`-C/path`) is one word, the
+ * separated form (`-C /path`) is two.
+ */
+const C_PREFIX = String.raw`(?:-C[ \t]+|-C)`;
 
 /**
  * One option between the command word and the subcommand. Every element ends
@@ -142,7 +154,7 @@ const GIT_REPO_OPTION = String.raw`(?:--git-dir|--work-tree)(?:[ \t]+|=)`;
  * the guard reads its path instead of ignoring it. It may sit before or after
  * the options.
  */
-const GIT_OPTION_ELEMENT = String.raw`(?:${GIT_OPTION}|${GIT_REPO_OPTION}(${SHELL_WORD}))[ \t]+`;
+const GIT_OPTION_ELEMENT = String.raw`(?:${GIT_OPTION}|${REPO_OPTION})[ \t]+`;
 
 /**
  * `nice` and `time` run the command they are given, and the guard cannot see
@@ -151,11 +163,13 @@ const GIT_OPTION_ELEMENT = String.raw`(?:${GIT_OPTION}|${GIT_REPO_OPTION}(${SHEL
  * and then declined, with a notice, rather than measured against a repository
  * that may not be the one the push names.
  *
- * Their own options are consumed as words (`nice -n 5 git push`), but the
- * command word itself is not: the grammar has to reach `git` to recognise the
- * push.
+ * Only the options the two tools take are consumed (`nice -n 5`, `time -p`).
+ * Consuming any word instead read `nice echo git push` as a push behind
+ * `nice`: `echo` is the command there, and `git push` is its argument.
  */
-const NICE_TIME = String.raw`(?:nice|time)(?:[ \t]+(?!git\b)[^\s;&|]+)*[ \t]+`;
+const NICE_OPTIONS = String.raw`(?:[ \t]+(?:-n[ \t]*[^\s;&|]+|--adjustment=[^\s;&|]+))`;
+const TIME_OPTIONS = String.raw`(?:[ \t]+(?:-p|-o[ \t]+[^\s;&|]+|--format=[^\s;&|]+|-f[ \t]+[^\s;&|]+))`;
+const NICE_TIME = String.raw`(?:nice(?:${NICE_OPTIONS})*|time(?:${TIME_OPTIONS})*)[ \t]+`;
 
 /** The trailing `(?![\w-])` is not decoration: `\b` puts a boundary before the
  * `-` in `git push-pr-review`, a different (alias) command, not a push. The
@@ -170,10 +184,10 @@ const NICE_TIME = String.raw`(?:nice|time)(?:[ \t]+(?!git\b)[^\s;&|]+)*[ \t]+`;
  * grammar does not match it.
  *
  * The groups are read by index in `pushTargets`: 1 the `nice`/`time`
- * wrapper, 2 the `git` word, 3 and 6 the value of a `--git-dir`/
- * `--work-tree` option, 4 the spelling of `-C` and 5 its path. */
+ * wrapper, 2 the `git` word, 3 and 4 the spelling of the first `-C` and its
+ * path, 5 and 6 the spelling of a second `-C` and its path. */
 const GIT_PUSH = new RegExp(
-  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(${NICE_TIME})?(git)[ \\t]+(?:${GIT_OPTION_ELEMENT})*(?:((?:-C[ \\t]+|-C))(${SHELL_WORD})[ \\t]+)?(?:${GIT_OPTION_ELEMENT})*(?:(?:${REDIRECTION}))*push(?![\\w-])`,
+  `${SEGMENT}(?:(?:${REDIRECTION})|(?:${WRAPPER}))*(${NICE_TIME})?(git)[ \\t]+(?:${GIT_OPTION_ELEMENT})*(?:(${C_PREFIX})(${SHELL_WORD})[ \\t]+)?(?:${GIT_OPTION_ELEMENT})*(?:(${C_PREFIX})(${SHELL_WORD})[ \\t]+)*(?:${GIT_OPTION_ELEMENT})*(?:(?:${REDIRECTION}))*push(?![\\w-])`,
   "m",
 );
 
@@ -955,15 +969,23 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // session: `cd /a && git -C ../b push` pushes in /b's sibling of /a.
     // Quoting suppresses the shell's tilde expansion here exactly as it does
     // for a `cd` argument, so `git -C '~/x'` names a literal `~` directory.
-    const rawC = push.indices?.[5]
-      ? command.slice(push.indices[5][0], push.indices[5][1])
+    const rawC = push.indices?.[4]
+      ? command.slice(push.indices[4][0], push.indices[4][1])
       : undefined;
     // `-C/path` and `-C /path` are the same option, but the shell builds
     // different words for them: the attached form's word starts with `-`, so
     // a tilde inside it is a literal name and the shell does not expand it.
-    const attached = push.indices?.[4]
-      ? command.slice(push.indices[4][0], push.indices[4][1]) === "-C"
+    const attached = push.indices?.[3]
+      ? command.slice(push.indices[3][0], push.indices[3][1]) === "-C"
       : false;
+    // A second `-C` is more than the guard can place: git reads the options
+    // left to right, and each relative path is relative to the directory the
+    // previous one entered. The push is matched and then declined rather than
+    // measured against a path the guard guessed.
+    if (push.indices?.[5] !== undefined) {
+      targets.push({ cwd: inList.cwd, confident: false, dependsOn: inList.dependsOn });
+      continue;
+    }
     const bare = rawC === undefined ? undefined : unquote(rawC);
     // A quote surviving `unquote` means the argument mixed quoting with bare
     // characters (`git -C /r/"a"2`); the word bash builds is not the text here.
@@ -1018,7 +1040,7 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     // same way `GIT_DIR=` does: the directory the command runs in is not the
     // repository the push reaches. The push is matched and then declined,
     // with a notice, instead of being measured against the wrong repository.
-    const repoOption = push.indices?.[3] !== undefined || push.indices?.[6] !== undefined;
+    const repoOption = REPO_OPTION_WORD.test(push[0]);
     // `nice`/`time` may be a function or a program from `PATH`, so what they
     // run is not knowable from the command. The push is matched and declined.
     const wrapped = push.indices?.[1] !== undefined;

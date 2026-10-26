@@ -160,6 +160,11 @@ const CASES: Case[] = [
   { cmd: "git --work-tree={ROOT}/a push", why: "the work-tree option" },
   { cmd: "nice git push", why: "a push behind nice" },
   { cmd: "time git push", why: "a push behind time" },
+  { cmd: "nice echo git push", why: "echo's argument, not a push" },
+  { cmd: "git -C {ROOT}/a -C {ROOT}/b push", why: "two -C options" },
+  { cmd: "git --git-dir={ROOT}/a/.git --no-pager push", why: "a repository option before another option" },
+  { cmd: "cd a; git -c a=b push", why: "a config option after a cd" },
+  { cmd: "git --exec-path=/x -C {ROOT}/a push", why: "an option before a -C" },
 ];
 
 const bash = Bun.which("bash");

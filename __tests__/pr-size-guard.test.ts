@@ -75,6 +75,15 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush("time -p git push")).toBe(true);
   });
 
+  // `nice echo git push` runs `echo`, not git: `git push` is echo's argument.
+  // Reading any word after the wrapper as one of its options made the guard
+  // report a push that never happens.
+  it("reads no push behind a wrapper whose command is not git", () => {
+    expect(looksLikeGitPush("nice echo git push")).toBe(false);
+    expect(looksLikeGitPush("time echo git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n 5 echo git push")).toBe(false);
+  });
+
   // `looksLikeGitPush`'s comment names these as a deliberate miss and points at
   // this list. Pinned so extending the grammar stays a visible decision and a
   // silent widening of what counts as a push fails the suite.
@@ -164,7 +173,25 @@ describe("commandWorkingDirectory", () => {
       "git --git-dir=/repo/.git push",
       "git --git-dir /repo/.git push",
       "git --work-tree=/repo push",
+      // Another option after the repository option must not hide it: a
+      // capture inside a repeated group is reset by the iteration that does
+      // not take it, so the guard measured the repository in the cwd.
+      "git --git-dir=/repo/.git --no-pager push",
+      "git --no-pager --git-dir=/repo/.git push",
+      "git --work-tree=/repo -c a=b push",
     ]) {
+      const target = pushTargets(command, "/sess")[0];
+      expect(target).toBeDefined();
+      expect(target?.confident).toBe(false);
+    }
+  });
+
+  // Git reads `-C` left to right, and each relative path is relative to the
+  // directory the previous one entered. The guard places one of them, so a
+  // command that carries more is matched and declined rather than measured
+  // against a path the guard guessed.
+  it("declines a push that carries more than one -C", () => {
+    for (const command of ["git -C /a -C /b push", "git -C /a -C /b -C /c push"]) {
       const target = pushTargets(command, "/sess")[0];
       expect(target).toBeDefined();
       expect(target?.confident).toBe(false);
