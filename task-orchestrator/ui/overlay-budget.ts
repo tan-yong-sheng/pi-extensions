@@ -36,10 +36,26 @@ export const OVERLAY_MARGIN = 1;
 /** Below this many inner columns two panes stop being readable: the list
  * rows carry a 32-column prefix before their command (`❯ #767  ● Running
  *   23m 38s  `), so a narrower list column shows no command at all. */
-export const TWO_PANE_MIN_INNER_WIDTH = 110;
 
 /** Narrowest list column a two-pane layout may produce. */
 const TWO_PANE_MIN_LIST = 30;
+
+/** Columns the list needs before a command is readable at all: the row prefix
+ * (`❯ #800  ✓ Completed   12s        `) is 32 wide, plus ten characters of
+ * command. Narrower than this and the list says nothing about what runs. */
+const LIST_MIN_WIDTH = 42;
+
+/** Columns Details needs for its label column plus a readable value. The
+ * widest label is `Completion  `, so below this the fields wrap into noise. */
+const DETAILS_MIN_WIDTH = 52;
+
+/** Two panes need both minima plus the separator between them. Derived, not
+ * rounded: 42 + 1 + 52 = 95 contentWidth, i.e. terminal ~98 columns. */
+const TWO_PANE_GATE = LIST_MIN_WIDTH + 1 + DETAILS_MIN_WIDTH;
+
+/** Content width at which two panes become viable. Exported for tests and for
+ * the page-fallback threshold; `twoPaneSplit` derives it from the minima. */
+export const TWO_PANE_MIN_INNER_WIDTH = TWO_PANE_GATE;
 
 /** Details never shrinks below this while the list is stacked above it:
  * the floor that keeps Status + Agent + a few log lines on screen. */
@@ -93,6 +109,98 @@ export function frameLayout(budget: number, tailRows: number): FrameLayout {
 	const rows = Math.min(room, MIN_FRAME_ROWS);
 	return { top: rows >= 1, title: rows >= 2, bottom: rows >= 3, rows };
 }
+
+/** What the overlay needs from its budget before the rows can be divided. */
+export type OverlayDemand = {
+	/** Rows the tail holds that outrank the frame: a pending confirmation or a
+	 * busy line. The frame gives up its own rows before the tail loses one. */
+	tailRows: number;
+	/** The tail may spend a blank row to separate the content from it. */
+	separator: boolean;
+	/** How many lines the error banner has, if any. */
+	errorLines: number;
+	/** The content is a list and wants a blank row above and below it. A
+	 * details-only page has no list: those blanks would push the page's own
+	 * content out of the budget for nothing. */
+	spacers: boolean;
+};
+
+/** How a budget is spent. */
+export type OverlayPlan = {
+	/** Which of the frame's own rows survive. */
+	frame: FrameLayout;
+	/** Draw the hint line under the title. */
+	hint: boolean;
+	/** Draw the blank spacer above and below the content: 2, or 0. */
+	spacers: number;
+	/** Rows the content may use. */
+	content: number;
+	/** Rows the tail's blank separator takes, if any. */
+	separator: number;
+	/** How much of the error banner fits, and whether the cut is marked. */
+	error: { kept: number; marked: boolean };
+};
+
+/** Divide a budget between the frame, the tail and the content.
+ *
+ * The order is the contract, and it is the opposite of the one the overlay
+ * used to use: the TAIL is sized first, then the frame, then the optional
+ * chrome, and the content takes what is left. A pending confirmation is the
+ * user's outstanding action and an error banner says what failed, so both
+ * outrank the frame's decoration; the content outranks the decoration too.
+ *
+ * Every row is accounted for: `frame.rows + chrome + content + separator +
+ * error + tailRows` is exactly the budget, so the composed frame is never
+ * taller than the host will composite. */
+export function overlayPlan(budget: number, demand: OverlayDemand): OverlayPlan {
+	const frame = frameLayout(budget, demand.tailRows);
+	const freeRows = Math.max(0, budget - frame.rows - demand.tailRows);
+	// The error banner may spend at most a third of the free rows, and always
+	// leaves a row for the content or the chrome. With no room at all the
+	// banner is dropped rather than spend the frame.
+	const errorCap = freeRows < 1 ? 0 : Math.max(0, Math.min(Math.floor(freeRows / 3), freeRows - 1));
+	// A marker and a cause cannot share one row, so the cause wins: with a
+	// single banner row the first line is shown and the count of the rest is
+	// dropped, because a count where the cause should be tells the user
+	// nothing about what failed.
+	const marked = errorCap >= 2 && demand.errorLines > errorCap;
+	const kept = demand.errorLines === 0
+		? 0
+		: marked ? errorCap - 1 : Math.min(demand.errorLines, errorCap);
+	const errorRows = kept + (marked ? 1 : 0);
+	// The optional chrome: the hint and the two spacers. The thresholds keep
+	// them only on a budget that has room for them, and the tail and the
+	// error banner take precedence over both: the spacers go first (they are
+	// pure decoration), then the hint. The content keeps a row whenever the
+	// budget can give it one — the tasks are what the overlay is for.
+	let hint = frame.rows >= MIN_FRAME_ROWS && budget >= MIN_FRAME_ROWS + 3;
+	let spacers = demand.spacers && frame.rows >= MIN_FRAME_ROWS && budget >= MIN_FRAME_ROWS + 4 ? 2 : 0;
+	const chromeRows = (): number => (hint ? 1 : 0) + spacers;
+	const contentRoom = (): number => freeRows - errorRows - chromeRows();
+	while (spacers > 0 && contentRoom() < 1) spacers = 0;
+	while (hint && contentRoom() < 1) hint = false;
+	const contentBudget = Math.max(0, contentRoom());
+	// The tail's blank separator only earns a row when the content can spare
+	// one.
+	const separator = demand.separator && contentBudget >= 2 ? 1 : 0;
+	return {
+		frame,
+		hint,
+		spacers,
+		content: contentBudget - separator,
+		separator,
+		error: { kept, marked },
+	};
+}
+
+/** Rows one list group costs outside its task rows: its title and the blank
+ * line under it. The allocator subtracts these before sharing out task rows,
+ * and the inspector spends the same amount when it decides whether group
+ * titles fit at all — one constant so the two cannot drift apart. */
+export const GROUP_CHROME_ROWS = 2;
+
+/** Rows the "Background N active" summary block costs: its line and a blank. */
+export const SUMMARY_ROWS = 2;
 
 export type Window = { start: number; count: number; above: number; below: number };
 
@@ -162,6 +270,12 @@ export function priorityRows(
 	// not in still shows its history instead of nothing.
 	const near = listWindow(total, budget - chosen.size + 1, selectedIndex);
 	for (let i = near.start; i < near.start + near.count && chosen.size < budget; i++) chosen.add(i);
+	// A funded row is never wasted. The window around the cursor overlaps the
+	// rows already taken whenever the cursor sits near the top of the group,
+	// and the group would then draw fewer tasks than it paid for — hiding
+	// one of them with no pager to say so. The group's own order fills the
+	// rest.
+	for (let i = 0; i < total && chosen.size < budget; i++) chosen.add(i);
 	const indexes = [...chosen].sort((a, b) => a - b);
 	return { indexes, hidden: total - indexes.length };
 }
@@ -186,7 +300,7 @@ export function splitRows(demands: number[], budget: number): number[] {
 	if (demands.length === 0 || budget <= 0) return out;
 	let remaining = budget;
 	for (;;) {
-		const open = demands.map((_, i) => i).filter((i) => out[i]! < Math.max(0, demands[i]!));
+		const open = demands.map((d, i) => i).filter((i) => out[i]! < Math.max(0, demands[i]!));
 		if (remaining <= 0 || open.length === 0) return out;
 		for (const i of open) {
 			if (remaining <= 0) return out;
@@ -221,15 +335,22 @@ export function listDetailsShare(contentRows: number, listDemand: number, expand
 	return { list, details };
 }
 
-/** Side-by-side split when the term is wide enough for both panes to say
- * something. One column goes to the separator. Null means "stack instead",
- * which the narrow-width path turns into a full-height Details page. */export function twoPaneSplit(innerWidth: number): { list: number; details: number } | null {
-	if (innerWidth < TWO_PANE_MIN_INNER_WIDTH) return null;
-	// Details carries the label column (`Command     `, `Directory   `) and
-	// needs the wider share; the list only ever shows one-line rows.
-	const details = Math.max(TWO_PANE_MIN_LIST, Math.floor((innerWidth - 1) * 0.6));
-	const list = innerWidth - 1 - details;
-	if (list < TWO_PANE_MIN_LIST || details <= list) return null;
+/** Side-by-side split, or null when the terminal is too narrow for both panes
+ * to say anything — the caller then shows one column at a time (Details on its
+ * own full-height page). One column goes to the separator.
+ *
+ * Adaptive, not a fixed ratio: the list is pinned at its own minimum and
+ * Details absorbs every surplus column. The list stops gaining from width past
+ * ~60 columns (id, status, time and a readable command all fit), while Details
+ * keeps benefiting, so the surplus belongs there. At the 95-column gate this
+ * is 42|52 = 45%; at 200 columns it is 42|157 = 21%. */
+export function twoPaneSplit(innerWidth: number): { list: number; details: number } | null {
+	if (innerWidth < TWO_PANE_GATE) return null;
+	const list = Math.max(TWO_PANE_MIN_LIST, LIST_MIN_WIDTH);
+	const details = innerWidth - 1 - list;
+	// The gate guarantees this, but keep the invariant local: a pane below its
+	// minimum is worse than stacking.
+	if (details < DETAILS_MIN_WIDTH) return null;
 	return { list, details };
 }
 
@@ -294,10 +415,10 @@ export type GroupDemand = {
  *   group would be released, the largest one takes the whole remainder
  *   instead: showing one truncated group beats showing none.
  *
- * `selectedGroup` (optional) is never released: the cursor has to stay visible,
- * or the user cannot see what `k`/`r`/`Enter` act on. When the budget cannot
- * show the selection's group beside the others, that group wins the whole
- * remainder.
+ * `selectedGroup` (optional) is funded FIRST: a cursor the user cannot see
+ * makes the next keypress unpredictable, so its row outranks the live rows of
+ * the other groups. When the budget cannot show the selection's group beside
+ * the others, that group wins the whole remainder.
  *
  * Returns share rows per group, in group order; a dropped group gets 0 and the
  * caller must skip its title too. */
@@ -310,13 +431,22 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedG
 	let active = groups.map((_, i) => i);
 	if (selectedGroup !== undefined && selectedGroup >= 0 && selectedGroup < groups.length) {
 		active = [selectedGroup, ...active.filter((i) => i !== selectedGroup)];
+	} else {
+		// Without a selection the biggest group is funded first: it is the one
+		// that would otherwise be released entirely, and the one whose history
+		// the user is most likely to be paging through. Ties keep their order.
+		active = active
+			.map((i, order) => ({ i, order }))
+			.sort((a, b) =>
+				groups[b.i]!.total - groups[a.i]!.total || a.order - b.order)
+			.map((entry) => entry.i);
 	}
 	for (let guard = 0; guard <= groups.length + 1; guard++) {
 		// Title per active group, plus the blank that separates it from the
 		// next one. The last group's blank is popped by the caller, so it is
 		// not charged: reserving a row nobody draws is a row the list cannot
 		// spend on a task.
-		const room = Math.max(0, rows - (active.length * 2 - 1));
+		const room = Math.max(0, rows - (active.length * GROUP_CHROME_ROWS - 1));
 		// Whether a group spends a share row on a pager depends on whether it ends
 		// up truncated — which depends on the shares — which depend on the pager
 		// reservations. Converge instead of guessing: start with every group that
@@ -326,7 +456,15 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedG
 		const needsPager = new Set<number>(active.filter((i) => groups[i]!.priority < groups[i]!.total));
 		let shares: number[] = [];
 		for (let round = 0; round <= active.length; round++) {
-			const priorities = active.map((i) => Math.max(0, groups[i]!.priority) + (needsPager.has(i) ? 1 : 0));
+			const priorities = active.map((i) => {
+				// The group holding the cursor is funded for at least one task:
+				// a share of a single row would buy that group's pager and
+				// nothing else, so the cursor's own task would be the one
+				// thing the group does not show.
+				const floor = i === selectedGroup ? 1 : 0;
+				const funded = Math.max(Math.max(0, groups[i]!.priority), floor);
+				return funded + (needsPager.has(i) ? 1 : 0);
+			});
 			shares = splitRowsPrioritized(
 				active.map((i) => groups[i]!.total),
 				priorities,

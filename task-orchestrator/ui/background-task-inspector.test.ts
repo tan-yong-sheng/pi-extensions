@@ -238,6 +238,10 @@ describe("details activity-recency row (issue #11)", () => {
 		expect(details).toContain("Last active");
 		expect(details).toContain("20s ago");
 		expect(details).not.toContain("3h ago");
+		// The same activity row must survive in the composed two-pane frame.
+		const twoPane = (inspector.render(140) as string[]).join("\n");
+		expect(twoPane).toContain("Last active");
+		expect(twoPane).toContain("20s ago");
 		// List rows carry no recency: started-age only.
 		inspector.expanded = false;
 		const rows = (inspector.render(100) as string[]).join("\n");
@@ -275,7 +279,11 @@ describe("details activity-recency row (issue #11)", () => {
 			label: "pi-session:s;completion:follow-up",
 			command: "sleep 999", path: "/tmp", created_at: twoMinAgo,
 		} as never;
-		const showDetails = (tasks: never[], mtime?: (id: number) => number | undefined) => {
+		const showDetails = (
+			tasks: never[],
+			mtime?: (id: number) => number | undefined,
+			width = 90,
+		) => {
 			const inspector: any = mtime
 				? new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, mtime)
 				: new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {});
@@ -284,10 +292,14 @@ describe("details activity-recency row (issue #11)", () => {
 			inspector.tasks = tasks;
 			inspector.selected = 0;
 			inspector.expanded = true;
-			const out = (inspector.render(100) as string[]).join("\n");
+			// Render at a width below the two-pane gate so Details gets its own
+			// full-height page. Splitting on "Details · " only isolates the Details
+			// half when the panes are stacked: in two-pane mode the rows interleave,
+			// so a list row's created-age would leak into the slice. The two-pane
+			// shape is covered separately, on the whole frame.
+			const out = (inspector.render(width) as string[]).join("\n");
 			clearInterval(inspector.timer);
-			// Details-only: everything below the pinned header.
-			return out.split("Details · ")[1] ?? "";
+			return width >= 120 ? out : out.split("Details · ")[1] ?? "";
 		};
 		const doneDetails = showDetails([done]);
 		expect(doneDetails).toContain("Completed");
@@ -298,6 +310,13 @@ describe("details activity-recency row (issue #11)", () => {
 		expect(queuedDetails).not.toContain("2m ago");
 		// No log file → no row, no crash.
 		expect(showDetails([silentRunning], () => undefined)).not.toContain("Last active");
+		// The same exclusion must hold in the two-pane layout, which is the
+		// shape the operator actually sees on a wide terminal: the Details
+		// half still carries no ended-age row.
+		const twoPane = showDetails([done], undefined, 140);
+		expect(twoPane).toContain("Details · #2");
+		expect(twoPane).toContain("Status");
+		expect(twoPane).not.toContain("2m ago");
 	});
 
 	test("mtime is cached on refresh, not stat'ed per render (OCR perf)", async () => {

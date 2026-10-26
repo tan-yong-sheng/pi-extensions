@@ -3,47 +3,30 @@ import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Compo
 import { boundedText } from "../../lib/output-limits.ts";
 import { getPueueBin, spawnFollow } from "../backend/pueue-process.ts";
 import {
-	formatAge,
-	formatDuration,
 	isActiveTask,
 	isFailedTask,
 	isStoppedResult,
-	taskActivity,
 	taskState,
 	taskTiming,
 	type PueueTask,
 } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
-import { extractSubagentFinalOutput, SUBAGENT_RESULT_MAX_CHARS } from "../delivery/subagent-output.ts";
-import { fileWorktreeRegistry, type WorktreeRecord } from "../dispatch/worktree.ts";
-import { bgTasksTmpDir } from "../model/task-state.ts";
 
-/** U3 R7 details-not-rows: canonical-path registry lookup for one task.
- * Returns the record when the task runs inside a registered worktree,
- * else undefined. Best-effort sync read; throws only on unexpected
- * failure (caller guards). Exported for tests. */
-export function findWorktreeRecord(taskPath: string): WorktreeRecord | undefined {
-	if (!taskPath) return undefined;
-	const records = fileWorktreeRegistry(bgTasksTmpDir()).load();
-	return records.find((r) => r.path === taskPath);
-}
 import { POLL_MS } from "../backend/pueue-process.ts";
-import {
-	fitBody,
-	fitField,
-	fitRow,
-	fitTaskSummary,
-	padOverlayRow,
-	type OverlayTextMetrics,
-} from "./overlay-layout.ts";
+import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
+import { composeFrame, frameTailRows } from "./overlay-frame.ts";
+import { findWorktreeRecord } from "./worktree-record.ts";
+import { buildDetailsRows } from "./overlay-details.ts";
+import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
+import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
 	detailWindow,
-	frameLayout,
-	listDetailsShare,
-	priorityRows,
 	allocateGroupRows,
-	MIN_FRAME_ROWS,
+	GROUP_CHROME_ROWS,
+	overlayPlan,
 	overlayRowBudget,
+	priorityRows,
+	SUMMARY_ROWS,
 	twoPaneSplit,
 } from "./overlay-budget.ts";
 // chains++ (Step 1): chain row/grouping helpers no longer imported — the
@@ -60,164 +43,6 @@ import {
 import type { TaskBackend } from "../backend/task-backend.ts";
 import type { BulkRestartMode } from "../backend/task-backend.ts";
 import { logMtimeMs } from "../backend/task-backend.ts";
-type StatusColor = "success" | "accent" | "warning" | "error" | "muted";
-type StatusPresentation = { icon: string; label: string; color: StatusColor };
-
-function agentThinkingSuffix(meta: { subagentThinking?: string }): string {
-	return meta.subagentThinking ? ` (${meta.subagentThinking})` : "";
-}
-/** The command as the daemon holds it. Deliberately un-truncated: fitting is
- * the renderer's job (grill Q2), so the width budget lives in one place.
- *
- * This previously sliced long commands to 80 chars + "..." here, which is how a
- * wrap-capable field ended up wrapping an already-truncated string. The slice
- * was also a raw JS index, not `visibleWidth`: a 72-code-unit CJK command
- * measures 132 columns and `.slice(0, 80)` returned it whole, 52 columns over
- * budget. */
-function commandFor(task: PueueTask): string {
-	const meta = taskMetadata(task);
-	if (meta.subagentAgent) {
-		const modelSuffix = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
-		return `subagent ${meta.subagentAgent}${modelSuffix}${agentThinkingSuffix(meta)}`;
-	}
-	return String(task.original_command ?? task.command ?? "");
-}
-function subagentLabel(task: PueueTask): string | undefined {
-	const meta = taskMetadata(task);
-	if (!meta.subagentAgent) return undefined;
-	const model = meta.subagentModel ? ` · ${meta.subagentModel}` : "";
-	return `${meta.subagentAgent}${model}${agentThinkingSuffix(meta)}`;
-}
-
-/** Display transform only: `~` for $HOME, else the last 3 segments. The final
- * column clamp is a fitting concern, so it delegates to the seam (grill Q11) —
- * which is also what makes it newline-safe. */
-function shortPath(value: unknown, availableWidth: number, metrics: OverlayTextMetrics): string {
-	if (typeof value !== "string" || !value) return "Unknown directory";
-	const home = process.env.HOME || process.env.USERPROFILE;
-	const display = home && (value === home || value.startsWith(`${home}/`) || value.startsWith(`${home}\\`))
-		? `~${value.slice(home.length)}`
-		: value;
-	if (metrics.visibleWidth(display) <= availableWidth) return display;
-	const parts = display.split(/[\\/]/).filter(Boolean);
-	const tail = parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : `…${display.slice(-Math.max(0, availableWidth - 1))}`;
-	return fitRow(tail || display, availableWidth, metrics);
-}
-
-
-
-function statusPresentation(task: PueueTask): StatusPresentation {
-	const status = taskState(task);
-	if (status.state === "running") return { icon: "●", label: "Running", color: "accent" };
-	if (status.state === "paused") return { icon: "Ⅱ", label: "Paused", color: "warning" };
-	if (status.state === "queued") return { icon: "◷", label: "Queued", color: "warning" };
-	if (status.state === "stashed") {
-		// A `--delay` stash carries an `enqueue_at`; a plain `--stashed` is an
-		// indefinite hold. Both are pre-start, but only the timed one can
-		// promise a start time, so they must not share the word "Queued".
-		if (taskTiming(task).scheduledAt) return { icon: "◷", label: "Scheduled", color: "warning" };
-		return { icon: "⏸", label: "Stashed", color: "warning" };
-	}
-	if (status.state === "done") {
-		if (isStoppedResult(status.result)) {
-			return { icon: "■", label: "Stopped", color: "muted" };
-		}
-		if (status.result === "success") return { icon: "✓", label: "Completed", color: "success" };
-		return { icon: "✗", label: "Failed", color: "error" };
-	}
-	return { icon: "?", label: "Unknown", color: "muted" };
-}
-
-function statusText(task: PueueTask): string {
-	const presentation = statusPresentation(task);
-	return `${presentation.icon} ${presentation.label}`;
-}
-
-function timeText(task: PueueTask): string {
-	const status = taskState(task);
-	const timing = taskTiming(task);
-	if (status.state === "stashed" && timing.scheduledAt) {
-		const countdown = scheduleCountdown(timing.scheduledAt, true);
-		if (countdown) return countdown;
-	}
-	if (timing.startedAt && (status.state !== "done" || timing.finishedAt)) {
-		const duration = formatDuration(timing.startedAt, timing.finishedAt);
-		if (duration) return duration;
-	}
-	const age = formatAge(timing.createdAt);
-	return age ? `${age} ago` : "";
-}
-
-/** Countdown to a delayed stash's `enqueue_at`: "in 41m". Past-due or
- * clock-skewed stamps read "starting…", never "in 0s"; a missing/invalid
- * stamp returns undefined so the row falls back to created-age.
- *
- * `coarse` bounds the result to the row's 9-column time budget — Details
- * keeps the precise form. Seconds appear only in the last minute, and the
- * lower unit is dropped once the leading value needs two digits, so the
- * longest form is "in 9h 59m" (9). Widening past that shifts the command
- * column, so `renderRow`'s hard-coded 9 depends on this bound.
- *
- * `now` defaults to `Date.now` but can be overridden for testing. */
-function scheduleCountdown(scheduledAt: string | undefined, coarse = false, now: () => number = Date.now): string | undefined {
-	if (typeof scheduledAt !== "string") return undefined;
-	const atMs = Date.parse(scheduledAt);
-	if (!Number.isFinite(atMs)) return undefined;
-	// Under a second out reads as starting: `formatDuration` floors, so a
-	// 1–999 ms gap would otherwise print the forbidden "in 0s".
-	const nowMs = now();
-	const seconds = Math.floor((atMs - nowMs) / 1000);
-	if (seconds < 1) return "starting…";
-	if (!coarse) {
-		const duration = formatDuration(new Date(nowMs).toISOString(), scheduledAt);
-		return duration ? `in ${duration}` : "starting…";
-	}
-	if (seconds < 60) return `in ${seconds}s`;
-	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `in ${minutes}m`;
-	const hours = Math.floor(minutes / 60);
-	if (hours < 24) return minutes % 60 > 0 && hours < 10 ? `in ${hours}h ${minutes % 60}m` : `in ${hours}h`;
-	const days = Math.floor(hours / 24);
-	return hours % 24 > 0 && days < 10 ? `in ${days}d ${hours % 24}h` : `in ${days}d`;
-}
-
-/** Date-aware local wall clock for a Starts/Ended stamp, so a bare
- * "21:20" is never ambiguous across midnight: today, `tomorrow`/`yesterday`,
- * a weekday inside the week, else `Apr 1 18:30`. */
-function formatWallClock(stamp: string, nowMs: number): string | undefined {
-	const at = new Date(stamp);
-	if (!Number.isFinite(at.getTime())) return undefined;
-	const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-	// Count calendar days, not elapsed ms: a 23h/25h DST day would skew an
-	// elapsed-ms division, while a UTC day index stays exact.
-	const dayIndex = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / 86_400_000;
-	const days = dayIndex(at) - dayIndex(new Date(nowMs));
-	if (days === 0) return time;
-	if (days === 1) return `tomorrow ${time}`;
-	if (days === -1) return `yesterday ${time}`;
-	if (days > 1 && days < 7) return `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][at.getDay()]} ${time}`;
-	return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][at.getMonth()]} ${at.getDate()} ${time}`;
-}
-
-function completionText(task: PueueTask): string {
-	const completion = taskMetadata(task).onCompletion;
-	// Legacy `hold` (decode-only, U6) displays as silent: it behaves silent.
-	if (completion === "silent" || completion === "hold") return "No notification";
-	if (completion === "notify") return "Notify me";
-	return "Continue automatically";
-}
-
-/** Details wake line: will this task reply back into the terminal
- * session? follow-up wakes a turn, notify shows a terminal note only,
- * silent stays quiet (still inspectable via status/log). Legacy `hold`
- * behaves silent. Lives in Details next to Completion — not in list
- * rows, where it would eat command columns at narrow widths. */
-function wakeText(task: PueueTask, theme: Theme): string {
-	const completion = taskMetadata(task).onCompletion;
-	if (completion === "silent" || completion === "hold") return theme.fg("muted", "○ silent — never wakes, poll manually");
-	if (completion === "notify") return theme.fg("warning", "◐ notify — terminal note only, no turn");
-	return theme.fg("success", "● wake — follow-up turn on completion");
-}
 
 function sortTasks(tasks: PueueTask[]): PueueTask[] {
 	return [...tasks].sort((left, right) => {
@@ -251,15 +76,14 @@ export class TaskInspector implements Component {
 	private error: string | undefined;
 	private refreshing = false;
 	private detailsScroll = 0;
-	// Inline stop confirm armed by `s`: task id being confirmed, or null.
-	private confirmStopId: number | null = null;
-	// Inline restart confirm armed by `r` (done tasks only): id or null.
-	private confirmRestartId: number | null = null;
+	// The one armed confirmation, if any. A discriminated union rather than one
+	// field per modal: two armed at once was representable before, and the `f`
+	// key meant different things depending on check order (see overlay-modal.ts).
+	private modal: Modal | null = null;
 	// Which operation set `busy`: drives the busy render line so a confirmed
 	// restart shows "Restarting task..." instead of "Stopping task...".
 	private busyOp: "stop" | "restart" | null = null;
-	// Inline clear confirm armed by `c`: 'all' | 'successful' | null.
-	private confirmClear: 'all' | 'successful' | null = null;
+
 	// Live watch (`f` on expanded running Details): single `pueue follow -l`
 	// stream for the selected id. Opt-in only — polling stays the default
 	// for all states. Killed on selection change, esc-collpase, errors/exit.
@@ -273,6 +97,9 @@ export class TaskInspector implements Component {
 	// for active tasks, read by render(). Keeps the sync statSync off
 	// the per-redraw path — render never calls the activityMtime seam.
 	private readonly activityMtimeCache = new Map<number, number | undefined>();
+	// Clock injection for deterministic golden-frame tests: when set, timeText
+	// and formatDuration use this instead of real now.
+	private readonly nowIso?: string;
 
 	constructor(
 		private readonly theme: Theme,
@@ -285,7 +112,9 @@ export class TaskInspector implements Component {
 		// overlay is open. Default keeps direct construction in tests working
 		// at a realistic 40-row terminal.
 		private readonly terminalRows: () => number = () => 40,
+		options?: { nowIso?: string },
 	) {
+		this.nowIso = options?.nowIso;
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
 	}
@@ -327,84 +156,40 @@ export class TaskInspector implements Component {
 
 	private async clearConfirmed(successfulOnly: boolean): Promise<void> {
 		if (this.busy) return;
-		this.confirmClear = null;
+		this.modal = null;
 		await this.runOp(null, () => this.backend.clean(successfulOnly), () => { this.selected = 0; });
 	}
 
 	// Host-invoked: pi-tui `Component.handleInput?`, called when the overlay has
 	// focus — no production caller by design, since deleting this kills keyboard
 	// input. The overlay-fit tests drive it through Enter/Esc.
+	// fallow-ignore-next-line unused-class-member
 	handleInput(data: string): void {
-		// Inline clear confirm takes precedence over all other keys.
-		if (this.confirmClear !== null) {
-			if (matchesKey(data, 'escape')) {
-				this.confirmClear = null;
-				this.requestRender();
-				return;
+		// An armed confirmation owns the keyboard: one modal, resolved by the
+		// pure `modalKey` table rather than by the order of these checks.
+		if (this.modal !== null) {
+			const intent = modalKey(this.modal, data);
+			switch (intent.type) {
+				case "cancel":
+					this.modal = null;
+					this.requestRender();
+					return;
+				case "clear":
+					this.modal = null;
+					void this.clearConfirmed(intent.successfulOnly);
+					return;
+				case "stop":
+					this.modal = null;
+					void this.killConfirmed(intent.taskId, intent.silent);
+					return;
+				case "restart":
+					this.modal = null;
+					void this.restartConfirmed(intent.taskId, intent.bulk);
+					return;
+				case "swallow":
+					// The modal keeps the keystroke; nothing falls through.
+					return;
 			}
-			// `c` = clear all finished, `f` = successful only (keep failed/stopped).
-			if (data === 'c' || data === 'C') {
-				this.confirmClear = null;
-				void this.clearConfirmed(false);
-				return;
-			}
-			if (data === 'f' || data === 'F') {
-				this.confirmClear = null;
-				void this.clearConfirmed(true);
-				return;
-			}
-			return;
-		}
-		// Inline restart confirm takes precedence over stop/clear.
-		// Single `r` entry: the modal offers single vs +downstream when
-		// downstream exists. Second key decides: `r`/`R`/`y` = single,
-		// `b`/`B` = bulk (`b` mnemonic bulk/below, no Shift).
-		if (this.confirmRestartId !== null) {
-			if (matchesKey(data, "escape")) {
-				this.confirmRestartId = null;
-				this.confirmRestartBulk = false;
-				this.confirmBulkMode = null;
-				this.bulkOffer = null;
-				this.requestRender();
-				return;
-			}
-			const bulkAvailable = this.bulkOffer !== null;
-			const wantBulkKey = data === "b" || data === "B";
-			if (wantBulkKey && !bulkAvailable) return; // nothing downstream: ignore
-			if (data === "r" || data === "R" || data === "y" || data === "Y" || wantBulkKey) {
-				const id = this.confirmRestartId;
-				this.confirmRestartId = null;
-				// Bulk runs in the offered mode (`failed` red chain,
-				// `all` green re-run); anything else is single.
-				this.confirmBulkMode = wantBulkKey ? this.bulkOffer : null;
-				this.confirmRestartBulk = wantBulkKey;
-				this.bulkOffer = null;
-				void this.restartConfirmed(id);
-				return;
-			}
-			return;
-		}
-		// Inline stop confirm takes precedence over all other keys.
-		if (this.confirmStopId !== null) {
-			if (matchesKey(data, "escape")) {
-				this.confirmStopId = null;
-			this.requestRender();
-			return;
-			}
-			// `k`/`y` = stop with reply, `x` = silent kill (no reply to agent).
-			if (data === "k" || data === "K" || data === "y" || data === "Y") {
-				const id = this.confirmStopId;
-				this.confirmStopId = null;
-				void this.killConfirmed(id, false);
-				return;
-			}
-			if (data === "x" || data === "X") {
-				const id = this.confirmStopId;
-				this.confirmStopId = null;
-				void this.killConfirmed(id, true);
-				return;
-			}
-			return;
 		}
 		if (matchesKey(data, "escape")) {
 			if (this.expanded) {
@@ -483,21 +268,17 @@ export class TaskInspector implements Component {
 		}
 		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
 		if (data === "k" || data === "K") {
-			this.confirmClear = null;
 			this.armStopConfirm();
 			return;
 		}
 		if (data === "r" || data === "R") {
-			this.confirmClear = null;
-			this.confirmStopId = null;
 			// One entry: `R` lands in the same modal (muscle memory).
 			this.armRestartConfirm();
 			return;
 		}
 		if (data === "c" || data === "C") {
 			if (!this.busy && this.finishedCount(false) > 0) {
-				this.confirmStopId = null;
-				this.confirmClear = 'all';
+				this.modal = { kind: "clear" };
 				this.requestRender();
 			}
 			return;
@@ -574,7 +355,7 @@ export class TaskInspector implements Component {
 	/** Shared selection reset: confirm cleared, follow killed, output
 	 * cleared, scroll home. `collapse` additionally closes Details. */
 	private resetSelection(collapse: boolean): void {
-		this.confirmStopId = null;
+		this.modal = null;
 		this.stopFollow();
 		if (collapse) this.expanded = false;
 		this.output = "";
@@ -638,7 +419,7 @@ export class TaskInspector implements Component {
 		const idx = ordered.findIndex((t) => this.groupOf(t) === group);
 		if (idx < 0) return;
 		this.selected = idx;
-		this.confirmStopId = null;
+		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;
 		this.output = "";
@@ -694,22 +475,21 @@ export class TaskInspector implements Component {
 					this.activityMtimeCache.set(task.id, undefined);
 				}
 			}
-			// Clear stale inline confirm if the task finished or vanished.
-			if (this.confirmStopId !== null) {
-				const pending = tasks.find((t) => t.id === this.confirmStopId);
-				if (!pending || !isActiveTask(pending)) this.confirmStopId = null;
-			}
-			if (this.confirmRestartId !== null) {
-				const pending = tasks.find((t) => t.id === this.confirmRestartId);
-				if (!pending) { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
-				else {
-					const st = taskState(pending);
-					if (st.state !== 'done') { this.confirmRestartId = null; this.confirmRestartBulk = false; this.confirmBulkMode = null; this.bulkOffer = null; }
-					else if (this.bulkOffer !== null) {
-						// Recompute the offer on fresh poll data: downstream
-						// may have healed or failed since arming.
-						this.bulkOffer = this.downstreamOffer(pending.id);
-					}
+			// A confirm must not outlive the state that justified it.
+			// `modalIsStale` owns that rule; this poll merely applies it.
+			if (this.modal !== null) {
+				const live = this.modal;
+				const stale = modalIsStale(
+					live,
+					(id) => tasks.find((t) => t.id === id),
+					(t: PueueTask) => isActiveTask(t),
+					(t: PueueTask) => taskState(t).state === "done",
+				);
+				if (stale) this.modal = null;
+				// Recompute the bulk offer on fresh poll data: downstream may have
+				// healed or failed since arming.
+				else if (live.kind === "restart" && live.bulkOffer !== null) {
+					this.modal = { kind: "restart", taskId: live.taskId, bulkOffer: this.downstreamOffer(live.taskId) };
 				}
 			}
 			if (this.expanded && this.selectedTask() && !this.following) {
@@ -867,16 +647,11 @@ export class TaskInspector implements Component {
 	private armStopConfirm(): void {
 		const task = this.selectedTask();
 		if (!task || this.busy || !isActiveTask(task)) return;
-		this.confirmStopId = task.id;
+		this.modal = { kind: "stop", taskId: task.id };
 		this.requestRender();
 	}
 
-	private confirmRestartBulk = false;
-	// Offered bulk mode when the armed confirm shows +downstream:
-	// `failed` = red chain (failed links downstream), `all` = green
-	// re-run (success links downstream). Null = single-only modal.
-	private bulkOffer: BulkRestartMode | null = null;
-	private confirmBulkMode: BulkRestartMode | null = null;
+
 	private armRestartConfirm(): void {
 		const task = this.selectedTask();
 		if (!task || this.busy) return;
@@ -886,13 +661,10 @@ export class TaskInspector implements Component {
 		// edges included) is preserved — killing a root no longer
 		// orphans its chain with no recovery path.
 		if (state.state !== "done") return;
-		this.confirmRestartId = task.id;
-		this.confirmRestartBulk = false;
-		this.confirmBulkMode = null;
-		// Offer bulk when restartable downstream exists (in-memory
-		// scan, no daemon call): otherwise the modal stays single-option,
-		// byte-identical to the non-chain case.
-		this.bulkOffer = this.downstreamOffer(task.id);
+		// Offer bulk when restartable downstream exists (in-memory scan, no
+		// daemon call): otherwise the modal stays single-option, identical to
+		// the non-chain case.
+		this.modal = { kind: "restart", taskId: task.id, bulkOffer: this.downstreamOffer(task.id) };
 		this.requestRender();
 	}
 	/** Bulk offer for id: `failed` when a failed link sits downstream
@@ -929,27 +701,61 @@ export class TaskInspector implements Component {
 		return sawRestartable ? "all" : null;
 	}
 
-	private async restartConfirmed(taskId: number): Promise<void> {
+	private async restartConfirmed(taskId: number, bulkMode: BulkRestartMode | undefined): Promise<void> {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy) return;
 		const state = taskState(task);
 		if (state.state !== "done") return;
-		const bulkMode = this.confirmRestartBulk ? (this.confirmBulkMode ?? undefined) : undefined;
-		const bulk = bulkMode !== undefined;
-		const clearRestartConfirm = () => {
-			this.confirmRestartId = null;
-			this.confirmRestartBulk = false;
-			this.confirmBulkMode = null;
-			this.bulkOffer = null;
-		};
-		if (bulk) await this.runOp("restart", () => this.backend.bulkRestart(task, bulkMode!), clearRestartConfirm);
-		else await this.runOp("restart", () => this.backend.restart(task), clearRestartConfirm);
+		const clearModal = () => { this.modal = null; };
+		// `bulkMode` arrives from the modal intent, so the mode the user picked is
+		// the mode that runs: no second field can disagree with it.
+		if (bulkMode !== undefined) await this.runOp("restart", () => this.backend.bulkRestart(task, bulkMode), clearModal);
+		else await this.runOp("restart", () => this.backend.restart(task), clearModal);
 	}
 
-	private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
+	/** The prompt line for the armed modal. Extracted from `render` so the
+	 * banner text and the keys `modalKey` accepts are read together: the hint
+	 * names exactly the keys that resolve to a non-`swallow` intent. */
+	private modalBanner(modal: Modal, theme: Theme): string {
+		const hint = (value: string) => theme.fg("dim", value);
+		if (modal.kind === "clear") {
+			// The prompt names BOTH scopes with their own counts. A single total
+			// misdescribed the `f` action whenever failures or stopped tasks were
+			// present, so a user could confirm a scope they had not read.
+			const all = this.finishedCount(false);
+			const successful = this.finishedCount(true);
+			return ` ${theme.fg("warning", theme.bold(`Clear finished? `))}`
+				+ hint(`c = all ${all} · f = successful only ${successful} · esc = cancel`);
+		}
+		if (modal.kind === "stop") {
+			return ` ${theme.fg("warning", theme.bold(`Stop #${modal.taskId}? `))}` + hint("k/y = stop · x = silent kill · esc = cancel");
+		}
+		const target = this.tasks.find((t) => t.id === modal.taskId);
+		const failed = target ? isFailedTask(target) : true;
+		const stopped = target ? isStoppedResult(taskState(target).result) : false;
+		const offer = modal.bulkOffer;
+		const offerBulk = offer !== null;
+		const downCount = offerBulk && target
+			? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
+			: 0;
+		const bulkCopy = offer === "failed"
+			? " + failed downstream (upstream-first)"
+			: offer === "all"
+			? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
+			: "";
+		const title = stopped
+			? `Re-run stopped #${modal.taskId}${bulkCopy}? `
+			: failed
+			? `Restart #${modal.taskId}${bulkCopy}? `
+			: `Re-run successful #${modal.taskId}${bulkCopy}? `;
+		return ` ${theme.fg("warning", theme.bold(title))}` +
+			hint(offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel");
+	}
+
+		private async killConfirmed(taskId: number, silent: boolean): Promise<void> {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy || !isActiveTask(task)) return;
-		await this.runOp("stop", () => this.backend.kill(task, silent), () => { this.confirmStopId = null; });
+		await this.runOp("stop", () => this.backend.kill(task, silent), () => { this.modal = null; });
 	}
 
 	render(width: number): string[] {
@@ -970,17 +776,6 @@ export class TaskInspector implements Component {
 			visibleWidth,
 			truncate: (value: string, width: number, ellipsis: string) => truncateToWidth(value, width, ellipsis),
 			wrap: (value: string, width: number) => wrapTextWithAnsi(value, width),
-		};
-		const border = (...cells: string[]): string => {
-			// One row, N cells. Widths come from the geometry above:
-			// `border(content)` is a full-width row, `border(left, right)` is a
-			// two-pane row. The two-pane share divides `contentWidth`
-			// (= innerWidth - rightPadding), so the last cell also carries the
-			// reserved padding column back; without it every two-pane row is one
-			// column short and pi-tui pads a gutter outside the border.
-			const widths = cells.length > 1 ? [listWidth, detailWidth + rightPadding] : [innerWidth];
-			const padded = widths.map((w, i) => padOverlayRow(cells[i] ?? "", w, 0, metrics));
-			return theme.fg("border", "│") + padded.join(theme.fg("border", "│")) + theme.fg("border", "│");
 		};
 		const count = this.tasks.length;
 		const hasAgents = this.tasks.some((t) => !!taskMetadata(t).subagentAgent);
@@ -1021,123 +816,69 @@ export class TaskInspector implements Component {
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		// Two-pane keeps both surfaces live at once, so the header describes
 		// both; every other shape describes whichever single surface is up.
-		let headerHint = this.expanded ? detailsHint : listHint;
-		if (pane) {
-			const moveWord = this.expanded ? "scroll" : "move";
-			headerHint = `w/s ${moveWord} · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch" : ""}`;
-		}
+		const paneHint = [
+			"Esc collapse",
+			`w/s ${this.expanded ? "scroll" : "move"}`,
+			`a/d ${hintHasEdge ? "walk deps" : "switch task"}`,
+			...(hintCanStop ? ["k stop"] : []),
+			...(hintCanRestart ? ["r restart"] : []),
+			...(hintCanWatch ? ["f watch"] : []),
+		].join(" · ");
+		const headerHint = pane
+			? paneHint
+			: this.expanded ? detailsHint : listHint;
 
 		// ── Tail: error banner, inline confirm, busy line ────────────────
-		// The tail is sized FIRST: every row it holds is a row the frame
-		// emits, and a pending confirmation is the user's outstanding action.
-		// The old arithmetic sized the error banner against the frame alone
-		// and dropped the hint and the spacers on the budget alone, so a
-		// confirmation or an error could push the composed frame past the
-		// budget — and pi-tui clips the bottom border of a frame that is too
-		// tall.
+		// Banners sit outside both panes, so they span the full inner width; the
+		// composer's `frameTailRows` owns that padding.
 		const tail: string[] = [];
-		const tailRow = (value: string): string => border(value);
-		// A confirmation is one row: the question and its keys share it, and
-		// the blank above it is a separator that only earns a row when there
-		// is content to separate. The busy line is one row.
-		const confirming = this.confirmClear !== null || this.confirmStopId !== null || this.confirmRestartId !== null;
-		const mandatoryTailRows = confirming || this.busy ? 1 : 0;
-		// The frame's own rows: the two borders and the title. The title
-		// yields to a pending confirmation — the question is the user's
-		// outstanding action, the title is context.
-		// The frame's own rows: the top border, the title and the bottom
-		// border. The tail is counted first — a pending confirmation is the
-		// user's outstanding action — so the frame gives up its own rows
-		// before the tail loses one, and on a budget of one row the frame
-		// gives up its borders entirely rather than the tail.
-		const frame = frameLayout(budget, mandatoryTailRows);
-		const frameRows = frame.rows;
-		// The rows left for the error banner, the optional chrome and the
-		// content.
-		const freeRows = Math.max(0, budget - frameRows - mandatoryTailRows);
-		// The error banner may spend at most a third of the free rows, and
-		// always leaves a row for the content or the chrome. With no room at
-		// all the banner is dropped rather than spend the frame.
-		const errorCap = freeRows < 1 ? 0 : Math.max(0, Math.min(Math.floor(freeRows / 3), freeRows - 1));
-		let errorRows = 0;
+		const tailRow = (value: string): string => frameTailRows([value], theme, metrics, innerWidth, rightPadding)[0]!;
+		// A backend error is arbitrary text (a daemon dump can be dozens of
+		// lines), so it cannot be appended unbounded: it would push the frame
+		// past the budget and pi-tui would clip the bottom of the overlay.
+		const errorLines = this.error ? fitBody(this.error, contentWidth, metrics) : [];
+		// The tail is sized FIRST: every row it holds is a row the frame emits,
+		// and a pending confirmation is the user's outstanding action. The budget
+		// module divides the rows and says which of them survive — the view does
+		// not restate the arithmetic.
+		const plan = overlayPlan(budget, {
+			// A confirmation is one row: the question and its keys share it, and
+			// the blank above it is a separator that only earns a row when there
+			// is content to separate. The busy line is one row too.
+			tailRows: this.modal !== null || this.busy ? 1 : 0,
+			separator: this.modal !== null,
+			errorLines: errorLines.length,
+			// The blank rows above and below the content separate the LIST from
+			// the frame. A details-only page has no list, so they would be dead
+			// space between the page and the frame — and they would cost the
+			// page the row that holds the heading that names the task.
+			spacers: !hasDetails || pane !== null,
+		});
 		if (this.error) {
-			// A backend error is arbitrary text (a daemon dump can be dozens of
-			// lines), so it cannot be appended unbounded: it would push the
-			// frame past the budget and pi-tui would clip the bottom of the
-			// overlay. Keep the FIRST lines (errors lead with the cause) and
-			// always mark the cut.
-			const errorLines = fitBody(this.error, contentWidth, metrics);
-			// A marker and a cause cannot share one row, so the cause wins:
-			// with a single banner row the first line is shown and the count
-			// of the rest is dropped, because a count where the cause should
-			// be tells the user nothing about what failed.
-			const marked = errorCap >= 2 && errorLines.length > errorCap;
-			const kept = errorLines.slice(0, marked ? errorCap - 1 : errorCap);
-			const hidden = errorLines.length - kept.length;
-			for (const line of kept) tail.push(tailRow(theme.fg("error", line)));
-			// The marker itself costs a row, so it only appears when the cut
-			// left room for it.
-			if (marked && hidden > 0) {
+			// Keep the FIRST lines (errors lead with the cause) and mark the cut
+			// when the banner had the room for a marker: a count where the cause
+			// should be tells the user nothing about what failed.
+			for (const line of errorLines.slice(0, plan.error.kept)) {
+				tail.push(tailRow(theme.fg("error", line)));
+			}
+			if (plan.error.marked) {
+				const hidden = errorLines.length - plan.error.kept;
 				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
 			}
-			errorRows = kept.length + (marked && hidden > 0 ? 1 : 0);
 		}
-		// The optional chrome: the hint and the two spacers. The thresholds
-		// keep them only on a budget that has room for them, and the tail and
-		// the error banner take precedence over both: the spacers go first
-		// (they are pure decoration), then the hint. The content keeps a row
-		// whenever the budget can give it one — the tasks are what the
-		// overlay is for.
-		let showSpacers = budget >= MIN_FRAME_ROWS + 4 ? 2 : 0;
-		let showHint = budget >= MIN_FRAME_ROWS + 3;
-		const chromeRows = (): number => (showHint ? 1 : 0) + showSpacers;
-		const contentRoom = (): number => freeRows - errorRows - chromeRows();
-		while (showSpacers > 0 && contentRoom() < 1) showSpacers = 0;
-		while (showHint && contentRoom() < 1) showHint = false;
-		// The tail's blank separator only earns a row when the content can
-		// spare one.
-		const contentBudget = Math.max(0, contentRoom());
-		const separatorRows = confirming && contentBudget >= 2 ? 1 : 0;
-		const contentRows = contentBudget - separatorRows;
-		if (this.confirmClear !== null) {
-			const n = this.finishedCount(this.confirmClear === "successful");
-			if (separatorRows > 0) tail.push(tailRow(""));
-			tail.push(tailRow(
-				` ${theme.fg("warning", theme.bold(`Clear ${n} finished? `))}` +
-					theme.fg("dim", "c = all finished · f = successful only · esc = cancel"),
-			));
-		} else if (this.confirmStopId !== null) {
-			if (separatorRows > 0) tail.push(tailRow(""));
-			tail.push(tailRow(
-				` ${theme.fg("warning", theme.bold(`Stop #${this.confirmStopId}? `))}` +
-					theme.fg("dim", "k/y = stop · x = silent kill · esc = cancel"),
-			));
-		} else if (this.confirmRestartId !== null) {
-			const target = this.tasks.find((t) => t.id === this.confirmRestartId);
-			const failed = target ? isFailedTask(target) : true;
-			const stopped = target ? isStoppedResult(taskState(target).result) : false;
-			const offer = this.confirmRestartBulk ? this.confirmBulkMode : this.bulkOffer;
-			const offerBulk = offer !== null;
-			// chains++: reverse chainAfter scan inline (no overlay-layout import).
-			const downCount = offerBulk && target
-				? this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(target.id)).length
-				: 0;
-			const bulkCopy = offer === "failed"
-				? " + failed downstream (upstream-first)"
-				: offer === "all"
-				? ` + downstream (${downCount} link${downCount === 1 ? "" : "s"}, logs overwritten)`
-				: "";
-			const title = stopped
-				? `Re-run stopped #${this.confirmRestartId}${bulkCopy}? `
-				: failed
-				? `Restart #${this.confirmRestartId}${bulkCopy}? `
-				: `Re-run successful #${this.confirmRestartId}${bulkCopy}? `;
-			if (separatorRows > 0) tail.push(tailRow(""));
-			tail.push(tailRow(
-				` ${theme.fg("warning", theme.bold(title))}` +
-					theme.fg("dim", offerBulk ? "r/y = single · b = + downstream · esc = cancel" : "r/y = restart (log overwritten) · esc = cancel"),
-			));
+		// One modal, so at most one banner: the union makes "two prompts at once"
+		// impossible to render, not merely unlikely.
+		if (this.modal !== null) {
+			const banner = this.modalBanner(this.modal, theme);
+			if (plan.separator > 0) tail.push(tailRow(""));
+			tail.push(tailRow(banner));
 		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
+
+		// How much of the frame survives on a short terminal, and what is left for
+		// content, both come from the budget module (see `overlayPlan` there).
+		const contentRowCount = plan.content;
+		const showHint = plan.hint;
+		const showSpacers = plan.spacers > 0;
 
 		// ── List ────────────────────────────────────────────────────────
 		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
@@ -1149,19 +890,13 @@ export class TaskInspector implements Component {
 			{ title: "Agents", tasks: localAgents },
 			{ title: "Background tasks", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
-		// The group holding the cursor. The list must never drop it: a hidden
-		// cursor makes the next keypress unpredictable, because the user
-		// cannot see which task `k`/`r`/`Enter` will act on.
-		const selectedGroup = selectedTask
-			? groups.findIndex((g) => g.tasks.some((t) => t.id === selectedTask.id))
-			: -1;
-		const summaryRows = activeCount > 0 ? 2 : 0;
+		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
 			const id = `#${task.id}`.padEnd(5);
 			const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-			const time = timeText(task).padEnd(9);
+			const time = timeText(task, this.nowIso).padEnd(9);
 			// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
 			// a wider value would silently shift the command column right.
 			const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
@@ -1173,22 +908,17 @@ export class TaskInspector implements Component {
 			return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
 		};
 
-		/** List rows the content would like, before any windowing: the summary
-		 * block, then one title + one blank per group, then its tasks. */
-		const listDemand = summaryRows + groups.reduce((total, g) => total + g.tasks.length + 2, 0);
-
 		/** Compose the list into at most `rows` rows. Titles and blanks are
 		 * fixed; the remainder is split between groups, and a truncated group
 		 * spends one of its rows on a pager so hiding is never silent. */
 		const buildList = (rows: number): string[] => {
 			const out: string[] = [];
-			// No room at all: the pane emits no row. A placeholder would push
-			// the frame past its budget — the frame is the floor, and the
-			// caller adds this pane's rows to it.
-			if (rows <= 0) return out;
 			if (groups.length === 0) {
 				// No tasks at all: the list still has to say whether it is still
-				// loading or genuinely empty, or the overlay looks broken.
+				// loading or genuinely empty, or the overlay looks broken. Nothing
+				// renders without a row to spend (a short terminal may give the
+				// frame and the tail the whole budget).
+				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
 				return out;
 			}
@@ -1197,10 +927,10 @@ export class TaskInspector implements Component {
 			// task at all, and the allocator releases a group it cannot give a
 			// task row to — leaving the overlay with neither the summary nor a
 			// task. The fence only shows when what is left can still render a
-			// group title plus a task and its pager.
-			const fenceRoom = rows - groups.length * 2;
-			const showSummary = activeCount > 0 && fenceRoom - 2 >= 2;
-			const summaryCost = showSummary ? 2 : 0;
+			// group title plus a task.
+			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS;
+			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
+			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
 			if (showSummary) {
 				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`);
 				out.push("");
@@ -1209,17 +939,17 @@ export class TaskInspector implements Component {
 			// agents and 25 completed shell rows, an even split would hide 6
 			// running tasks behind rows nobody is reading.
 			const shares = allocateGroupRows(
-				groups.map((g, index) => ({
+				groups.map((g) => ({
 					total: g.tasks.length,
-					// Live work first, then the group holding the cursor: without
-					// the selection the highlight can vanish on a short list while
-					// some other group renders, so the user cannot see what
-					// `k`/`r`/`Enter` target.
+					// Live work first, then the group holding the cursor: without the
+					// selection the highlight can vanish on a short list while some
+					// other group renders, so the user cannot see what `k`/`r` target.
 					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
-						+ (index === selectedGroup ? 1 : 0),
+						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
 				})),
 				Math.max(0, rows - summaryCost),
-				selectedGroup >= 0 ? selectedGroup : undefined,
+				// The group holding the cursor is never released.
+				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
 			);
 			let renderedTasks = 0;
 			groups.forEach((group, index) => {
@@ -1227,17 +957,19 @@ export class TaskInspector implements Component {
 				if (share <= 0) return;
 				out.push(` ${theme.fg("accent", theme.bold(`${group.title} (${group.tasks.length})`))}`);
 				const truncated = group.tasks.length > share;
-				// A share of 1 on a truncated group would spend its only row on
-				// the title and show no task — which is what happens to the
-				// selected group, since the allocator never releases it. The
-				// task outranks the pager: spend the row on the task and let
-				// the missing pager be the lesser silence.
+				// A share of 1 on a truncated group would render its title and its
+				// pager and no task — which is exactly what happens to the SELECTED
+				// group, since the allocator never releases it. Column order matters
+				// more than the pager: spend the row on the task and let the missing
+				// pager be the lesser silence.
 				const windowRows = truncated ? Math.max(1, share - 1) : share;
 				if (windowRows <= 0) return;
 				// The selected task is found by ID, not by its position in the
 				// session list: the groups are filtered views, so the global
 				// index only lines up with the group's order by accident.
-				const rel = selectedTask ? group.tasks.findIndex((task) => task.id === selectedTask.id) : -1;
+				const rel = selectedTask
+					? group.tasks.findIndex((task) => task.id === selectedTask.id)
+					: -1;
 				// The allocator funds this group for its live and failed tasks,
 				// so those are the rows it may draw: the group's finished
 				// history must not spend the rows that were reserved for the
@@ -1284,175 +1016,63 @@ export class TaskInspector implements Component {
 		};
 
 		// ── Details ─────────────────────────────────────────────────────
-		const detailCell: string[] = [];
-		if (hasDetails) {
-			const task = selectedTask!;
-			const status = taskState(task);
-			const presentation = statusPresentation(task);
-			const timing = taskTiming(task);
-			const duration = timing.startedAt && (status.state !== "done" || timing.finishedAt)
-				? formatDuration(timing.startedAt, timing.finishedAt)
-				: undefined;
-			// Label, escape-strip, width budget, hanging indent and the row cap all
-			// live in `fitField` (grill Q1/Q10); this call site supplies only the
-			// label, the value, and the total width it has to work with.
-			const addWrappedField = (label: string, value: string) => {
-				for (const line of fitField(label, value, detailWidth, metrics)) detailCell.push(line);
-			};
-			// Pinned header: the one line that says which task these fields
-			// describe, so a scrolled pane never loses its subject.
-			detailCell.push(` ${theme.fg("accent", theme.bold(`Details · #${task.id}`))}`);
-			detailCell.push(` Status       ${theme.fg(presentation.color, `${statusText(task)}${duration ? ` · ${duration}` : ""}`)}`);
-			// A delayed stash's trigger time is a state fact, not output: it sits
-			// beside Status instead of hiding inside the (log-less) output block.
-			// Absolute first — the row above only ever shows the countdown. One
-			// shared `now` keeps the stamp and the countdown in step.
-			if (timing.scheduledAt) {
-				const now = Date.now();
-				const absolute = formatWallClock(timing.scheduledAt, now);
-				const countdown = scheduleCountdown(timing.scheduledAt, false, () => now);
-				if (absolute && countdown) addWrappedField("Starts      ", `${absolute} (${countdown})`);
-			}
-			// Wall-clock end for a finished task. The row shows runtime
-			// (`Completed · 2m 30s`), never when that was, so nothing anchored a
-			// done task to the clock. From the daemon's `end`: a state-transition
-			// stamp that can lag real exit by a poll tick — hence "Ended", not
-			// "finished at". Never co-occurs with Starts (pre-start vs done).
-			if (timing.finishedAt) {
-				const ended = formatWallClock(timing.finishedAt, Date.now());
-				if (ended) addWrappedField("Ended       ", ended);
-			}
-			const meta = taskMetadata(task);
-			const depIcon = (depId: number): string => {
-				const dep = this.tasks.find((t) => t.id === depId);
-				if (!dep) return `#${depId} (unknown)`;
-				const st = taskState(dep);
-				const icon = st.state === "done" ? (st.result === "success" ? "✓ Completed" : isStoppedResult(st.result) ? "■ Stopped" : "✗ Failed") : st.state === "running" ? "● Running" : `◷ ${st.state}`;
-				return `#${depId} (${icon})`;
-			};
-			if (meta.chainAfter && meta.chainAfter.length > 0) {
-				addWrappedField("Waits on     ", meta.chainAfter.map(depIcon).join(", "));
-			}
-			// Downstream (plan row 4): who waits on ME — reverse
-			// `chainAfter` scan, session-local, no daemon call.
-			const down = this.tasks.filter((t) => (taskMetadata(t).chainAfter ?? []).includes(task.id)).map((t) => t.id).sort((a, b) => a - b);
-			if (down.length > 0) addWrappedField("Needed by    ", down.map(depIcon).join(", "));
-			// chains++ (Step 1): "Chain inputs" row deleted with chain-inputs.ts.
-			// Upstream context is pull-on-demand via the log op; the
-			// Waits-on / Needed-by rows above carry the edges.
-			if (meta.subagentAgent) {
-				addWrappedField("Agent       ", `${meta.subagentAgent}${meta.subagentModel ? ` · ${meta.subagentModel}` : ""}${agentThinkingSuffix(meta)}`);
-				if (meta.subagentTaskPreview) addWrappedField("Task        ", meta.subagentTaskPreview);
-			}
-			// Subagent display-command is identical to the Agent line above;
-			// show the raw pueue command instead (truthful + copy-pasteable).
-			addWrappedField("Command     ", meta.subagentAgent ? String(task.original_command ?? task.command ?? "") : commandFor(task));
-			addWrappedField("Directory   ", shortPath(task.path, Math.max(10, detailWidth - 14), metrics));
-			// pueue group id: the one Details fact that feeds an id-free CLI verb
-			// (`pueue clean --group X`, `pueue status --group X`). Per-task, not a
-			// pane banner: one session can span the preferred and legacy groups
-			// (`resolveSessionGroups`), so a header-level name would lie.
-			if (typeof task.group === "string" && task.group) addWrappedField("Group       ", task.group);
-			// Worktree line (U3 R7, details-not-rows): shown only when the
-			// task's canonical daemon path matches a registry record.
-			// Places live in Details, not in the task list — the list
-			// stays purely processes. Registry read is best-effort and
-			// synchronous (file store); failure renders no line.
-			try {
-				const wtRecord = findWorktreeRecord(String(task.path ?? ""));
-				if (wtRecord) addWrappedField("Worktree    ", `${wtRecord.path} (${wtRecord.branch})`);
-			} catch {
-				// Best-effort: never break Details on registry failure.
-			}
-			addWrappedField("Completion  ", completionText(task));
-			addWrappedField("Wake        ", wakeText(task, theme));
-			// Activity recency (issue #11, Last-active-only): running/paused →
-			// last log-output time via the task log file's mtime (pueue
-			// 4.0.4 exposes no per-task updated stamp). Read-time only —
-			// the overlay's normal poll interval refreshes it.
-			// Missing/stale → no row (never a crash, never negative).
-			// Details only: list rows already surface started-age.
-			try {
-				const activity = taskActivity(task, Date.now(), this.activityMtimeCache.get(task.id));
-				if (activity) addWrappedField(activity.label, activity.value);
-			} catch {
-				// Best-effort: never break Details on a recency failure.
-			}
-			if (status.exitCode !== undefined) detailCell.push(` Exit code    ${status.exitCode}`);
-			// Lifecycle label + kind-aware payload: a finished-success task
-			// shows its OUTPUT (the extracted final text for a subagent, the
-			// raw tail for a shell task — a shell command's output *is* its
-			// log); every other state keeps the live RECENT LOGS tail.
-			// Failures stay raw: the diagnostic lives in the log, not in the
-			// shaped success view (and extraction may find no final message).
-			const finishedOk = status.state === "done" && status.result === "success";
-			const outputLabel = finishedOk ? "Output" : "Recent Logs";
-			let bodyText = this.output;
-			let bodyNote: string | undefined;
-			if (finishedOk && meta.subagentAgent && this.output) {
-				const result = extractSubagentFinalOutput(this.output);
-				if (result) bodyText = result;
-				else bodyNote = "no final result found — showing raw log";
-			}
-			detailCell.push("");
-			detailCell.push(` ${theme.fg("accent", outputLabel)}`);
-			if (this.pendingReason) detailCell.push(` ${theme.fg("dim", `(${this.pendingReason})`)}`);
-			else if (this.loading) detailCell.push(` ${theme.fg("dim", "Loading output...")}`);
-			else if (!bodyText) detailCell.push(` ${theme.fg("dim", "No output yet")}`);
-			else {
-				if (bodyNote) detailCell.push(` ${theme.fg("dim", `(${bodyNote})`)}`);
-				// Byte bound first, then the seam (which strips escapes). Both are
-				// needed: `boundedText` caps context, `fitBody` paints columns.
-				// Subagent results use the 8K cap; shell logs keep the original 4K.
-				const outputLimit = finishedOk && meta.subagentAgent ? SUBAGENT_RESULT_MAX_CHARS : 4_000;
-				for (const line of fitBody(boundedText(bodyText, outputLimit, "overlay output"), detailWidth, metrics)) detailCell.push(line);
-			}
-		}
+		// The field block and log body live in `buildDetailsRows`; the pager and
+		// the scroll window stay here, because they depend on the row budget the
+		// frame composer owns.
+		const detailCell: string[] = hasDetails
+			? buildDetailsRows({
+				task: selectedTask!,
+				siblings: this.tasks,
+				theme,
+				metrics,
+				width: detailWidth,
+				output: this.output,
+				pendingReason: this.pendingReason,
+				loading: this.loading,
+				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
+				nowIso: this.nowIso,
+			})
+			: [];
+
 
 		// ── Compose ─────────────────────────────────────────────────────
-		// On a terminal too short for the frame, the spacer and hint rows are
-		// dropped (see `chromeRows`) so the box still fits the budget.
-		const lines: string[] = [];
-		if (frame.top) lines.push(theme.fg("border", `╭${"─".repeat(innerWidth)}╮`));
-		// The title yields to a pending confirmation on a budget that cannot
-		// hold both.
-		if (frame.title) lines.push(border(` ${theme.fg("accent", theme.bold(`Tasks · Current session (${count})`))}`));
-		if (showHint) lines.push(border(` ${theme.fg("dim", headerHint)}`));
-		if (showSpacers > 0) lines.push(border(""));
+		// Frame, padding and the pane interleave belong to `composeFrame`; this
+		// method only supplies the content cells and the chrome decisions.
 
 		/** Rows for the Details pane: its pinned header, a windowed body, and a
 		 * pager when the body is taller than the window. Exact height, so the
 		 * caller can rely on it to stay inside the budget. */
-		const detailRows = (rows: number): string[] => {
+		const detailWindowRows = (rows: number): string[] => {
 			if (!hasDetails || rows <= 0) return [];
 			const headerLine = detailCell[0] ?? "";
 			const body = detailCell.slice(1);
-			// The pinned header is the first thing to go: a lone title tells
-			// the user nothing, while the first body row — the task's state —
-			// does. From two rows on, the pager is never dropped: a truncated
-			// body that does not say so is silent truncation, so at two rows
-			// the body and the pager share them. A single row cannot hold the
-			// state and the pager together, so it shows the state and says
-			// nothing about the rows below it.
+			// One row is the task's state, not its heading: a lone title tells
+			// the user nothing, while the Status row says what the task is
+			// doing. A single row cannot hold the state and the pager
+			// together, so it shows the state and says nothing about the rows
+			// below it.
 			if (rows === 1) {
-				const only = detailWindow(body.length, 1, this.detailsScroll);
-				this.detailsScroll = only.start;
-				return [body[only.start] ?? headerLine];
+				// The lone row is the task's state, whatever the scroll position:
+				// a scrolled pane that lands on an output row hides the only
+				// thing that says what the task is doing. The scroll itself is
+				// left alone, so the pane resumes where the user left it once
+				// there is room for more rows again.
+				return [body[0] ?? headerLine];
 			}
 			// Capacity depends on whether the pager is needed, so decide that
 			// first: without a pager the body may use every row under the
 			// header, with one it must give a row back. Computing the window
 			// against the wrong capacity leaves the final body line reachable
 			// only at a scroll position the clamp forbids, i.e. never.
-			const needsPager = body.length > rows - 1;
-			// The header only stays when the body and the pager both fit
-			// beside it.
-			const headerCost = needsPager ? (rows >= 3 ? 1 : 0) : 1;
-			const capacity = Math.max(0, rows - headerCost - (needsPager ? 1 : 0));
+			// Two rows is header + ONE body line, and that is the floor: spending the
+			// second row on a pager instead rendered a heading, a pager reading
+			// "1-0 of N", and no content at all.
+			const wantsPager = body.length > rows - 1;
+			const needsPager = wantsPager && rows - 2 >= 1;
+			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
 			const windowed = detailWindow(body.length, capacity, this.detailsScroll);
 			this.detailsScroll = windowed.start;
-			const out = headerCost > 0 ? [headerLine] : [];
-			out.push(...body.slice(windowed.start, windowed.start + windowed.count));
+			const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
 			if (needsPager) {
 				const pos = `${windowed.start + 1}-${windowed.start + windowed.count} of ${body.length}`;
 				const hint = windowed.below > 0 && windowed.above > 0 ? `↕ ${pos} · ${windowed.above} above · ${windowed.below} below`
@@ -1463,33 +1083,52 @@ export class TaskInspector implements Component {
 			return out;
 		};
 
+		// Content cells for each shape. The composer owns framing, padding and the
+		// row interleave; this method only decides WHAT each pane contains.
+		let listRows: string[];
+		let detailRowList: string[];
 		if (pane) {
 			// Side by side: each pane owns the full content height, so a long
 			// list can never squeeze Details into unreadability. Both are
 			// windowed to the same count, keeping the panes aligned row for row.
-			const left = buildList(contentRows);
-			const right = detailRows(contentRows);
-			for (let i = 0; i < contentRows; i++) {
-				lines.push(border(left[i] ?? "", right[i] ?? ""));
-			}
+			listRows = buildList(contentRowCount);
+			detailRowList = detailWindowRows(contentRowCount);
 		} else if (!hasDetails) {
-			const listOnly = buildList(contentRows);
-			for (const line of listOnly) lines.push(border(line));
+			listRows = buildList(contentRowCount);
+			detailRowList = [];
 		} else {
-			// Stacked: the list takes its demand-driven share, Details the rest.
-			const share = listDetailsShare(contentRows, listDemand, true);
-			const listLines = buildList(share.list);
-			for (const line of listLines) lines.push(border(line));
-			for (const line of detailRows(Math.max(0, contentRows - listLines.length))) lines.push(border(line));
+			// Details is open and the split failed, so Details gets a full-height
+			// PAGE of its own rather than being stacked into a sliver. Esc
+			// collapses back to the list.
+			const page = detailWindowRows(contentRowCount);
+			if (page.length > 0) {
+				listRows = [];
+				detailRowList = page;
+			} else {
+				// No room even for a heading plus one line. Showing the list's
+				// selected row beats showing nothing at all.
+				listRows = buildList(contentRowCount);
+				detailRowList = [];
+			}
 		}
 
-		for (const line of tail) lines.push(line);
-		// Bottom padding (f6): breathing room between content and border. It is
-		// the same optional spacer as the one above, so a short terminal drops
-		// it rather than overflowing the budget.
-		if (showSpacers > 0) lines.push(pane ? border("", "") : border(""));
-		if (frame.bottom) lines.push(theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
-		return lines;
+		return composeFrame({
+			theme,
+			metrics,
+			innerWidth,
+			rightPadding,
+			pane,
+			title: `Tasks · Current session (${count})`,
+			frame: plan.frame,
+			hint: showHint ? headerHint : null,
+			topSpacer: showSpacers,
+			listRows,
+			detailRows: detailRowList,
+			contentRows: contentRowCount,
+			tail,
+			bottomSpacer: showSpacers,
+			maxRows: budget,
+		});
 	}
 
 	// Host-invoked: pi-tui `Component.invalidate()`, called on theme change.
