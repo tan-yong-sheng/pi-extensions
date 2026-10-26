@@ -1052,9 +1052,12 @@ export class TaskInspector implements Component {
 			// together, so it shows the state and says nothing about the rows
 			// below it.
 			if (rows === 1) {
-				const only = detailWindow(body.length, 1, this.detailsScroll);
-				this.detailsScroll = only.start;
-				return [body[only.start] ?? headerLine];
+				// The lone row is the task's state, whatever the scroll position:
+				// a scrolled pane that lands on an output row hides the only
+				// thing that says what the task is doing. The scroll itself is
+				// left alone, so the pane resumes where the user left it once
+				// there is room for more rows again.
+				return [body[0] ?? headerLine];
 			}
 			// Capacity depends on whether the pager is needed, so decide that
 			// first: without a pager the body may use every row under the

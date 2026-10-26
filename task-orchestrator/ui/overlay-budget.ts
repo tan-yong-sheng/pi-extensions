@@ -456,7 +456,15 @@ export function allocateGroupRows(groups: GroupDemand[], rows: number, selectedG
 		const needsPager = new Set<number>(active.filter((i) => groups[i]!.priority < groups[i]!.total));
 		let shares: number[] = [];
 		for (let round = 0; round <= active.length; round++) {
-			const priorities = active.map((i) => Math.max(0, groups[i]!.priority) + (needsPager.has(i) ? 1 : 0));
+			const priorities = active.map((i) => {
+				// The group holding the cursor is funded for at least one task:
+				// a share of a single row would buy that group's pager and
+				// nothing else, so the cursor's own task would be the one
+				// thing the group does not show.
+				const floor = i === selectedGroup ? 1 : 0;
+				const funded = Math.max(Math.max(0, groups[i]!.priority), floor);
+				return funded + (needsPager.has(i) ? 1 : 0);
+			});
 			shares = splitRowsPrioritized(
 				active.map((i) => groups[i]!.total),
 				priorities,

@@ -78,7 +78,15 @@ async function inspectorWith(tasks: PueueTask[], terminalRows: () => number) {
 	// these assertions racy (observed as a different test failing each run).
 	// `refresh()` returns early while one is running, so awaiting it does not
 	// wait for the constructor's refresh: wait until the flag clears.
-	while (inspector.refreshing) await new Promise((resolve) => setTimeout(resolve, 1));
+	// The wait is bounded: a refresh that never settles must fail the test
+	// with a diagnostic, not hang the suite forever.
+	const deadline = Date.now() + 5_000;
+	while (inspector.refreshing) {
+		if (Date.now() > deadline) {
+			throw new Error("the inspector's constructor refresh never settled");
+		}
+		await new Promise((resolve) => setTimeout(resolve, 1));
+	}
 	inspector.loading = false;
 	inspector.tasks = tasks;
 	inspector.selected = 0;

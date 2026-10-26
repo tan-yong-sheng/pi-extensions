@@ -48,11 +48,12 @@ type TestInspector = {
 	tasks: ReturnType<typeof task>[];
 	timer: ReturnType<typeof setInterval>;
 	output: string;
+	detailsScroll: number;
 	refresh(): Promise<void>;
 	render(width: number): string[];
 };
 
-async function frame(cols: number, rows: number) {
+async function frame(cols: number, rows: number, detailsScroll = 0) {
 	const tasks = [task(778), task(777)];
 	const state = new TaskInspector(
 		theme,
@@ -69,6 +70,7 @@ async function frame(cols: number, rows: number) {
 	state.selected = 0;
 	state.expanded = true;
 	state.output = "line";
+	state.detailsScroll = detailsScroll;
 	return (state.render(cols) as string[]).map((line) =>
 		line.replace(/\u001b\[[0-9;]*m/g, ""),
 	);
@@ -107,8 +109,25 @@ describe("screenshot v7: Details fields are never cut off", () => {
 			// on the task's state: the pinned heading ("Details · #778") would
 			// be a label with nothing under it, so the state row wins instead.
 			// From seven rows on the heading is back, and it names the task.
+			if (rows === 6) {
+				// The one row is the task's state, not merely "some content":
+				// without this the test would still pass if the pane rendered
+				// an unrelated row.
+				expect(out.some((line) => line.includes("Status") || line.includes("Completed"))).toBe(true);
+			}
 			expect(out.some((line) => line.includes("#778"))).toBe(rows >= 7);
 		}
+	});
+
+	test("a scrolled one-row Details pane still shows the task's state", async () => {
+		// The lone row of a one-row pane is the task's state. A scrolled pane
+		// that landed on an output row would hide the only thing that says
+		// what the task is doing — and the scroll is the user's own doing.
+		const out = await frame(80, 6, Number.MAX_SAFE_INTEGER);
+
+		expect(out.some((line) => line.includes("Status"))).toBe(true);
+		// The output row is what the scroll would have landed on instead.
+		expect(out.some((line) => line.replace(/[│\s]/g, "") === "line")).toBe(false);
 	});
 });
 

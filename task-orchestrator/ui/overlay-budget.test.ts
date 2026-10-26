@@ -33,6 +33,16 @@ import {
  * declaration. A test that compared them to their own literals would keep
  * passing after the declaration changed, so the declaration is the source
  * here. */
+/** The `maxHeight` the overlay declares, read as the literal it is written
+ * as: a quoted string stays a string, a bare number becomes one. */
+function declaredMaxHeight(body: string): string | number | undefined {
+	const match = /maxHeight\s*:\s*("[^"]*"|\d+)/.exec(body);
+	if (!match) return undefined;
+	const raw = match[1]!;
+	if (raw.startsWith('"')) return raw.slice(1, -1);
+	return Number(raw);
+}
+
 function declaredOverlayOptions(): { maxHeight?: string | number; margin?: number } {
 	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
 	const marker = source.indexOf("overlayOptions:");
@@ -44,14 +54,9 @@ function declaredOverlayOptions(): { maxHeight?: string | number; margin?: numbe
 		if (source[i] === "{") depth++;
 		else if (source[i] === "}" && --depth === 0) {
 			const body = source.slice(open + 1, i);
-			const maxHeight = /maxHeight\s*:\s*("[^"]*"|\d+)/.exec(body);
 			const margin = /margin\s*:\s*(\d+)/.exec(body);
 			return {
-				maxHeight: maxHeight
-					? maxHeight[1]!.startsWith('"')
-						? maxHeight[1]!.slice(1, -1)
-						: Number(maxHeight[1])
-					: undefined,
+				maxHeight: declaredMaxHeight(body),
 				margin: margin ? Number(margin[1]) : Number.NaN,
 			};
 		}
@@ -498,6 +503,19 @@ describe("group allocation (review findings)", () => {
 		const shares = allocateGroupRows([{ total: 40, priority: 0 }, { total: 40, priority: 0 }], 5, 1);
 
 		expect(shares[1]).toBe(4);
+	});
+
+	test("the selected group is funded for a task and its pager", () => {
+		// A share of one row on a truncated group buys that group's pager and
+		// nothing else, so the group holding the cursor would show a pager
+		// and no task — the one thing the user cannot lose sight of.
+		const shares = allocateGroupRows(
+			[{ total: 30, priority: 0 }, { total: 41, priority: 40 }],
+			8,
+			0,
+		);
+
+		expect(shares[0]).toBeGreaterThanOrEqual(2);
 	});
 
 	test("the last group's blank row is not charged against the list", () => {
