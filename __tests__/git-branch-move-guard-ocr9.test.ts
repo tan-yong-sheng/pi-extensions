@@ -283,6 +283,21 @@ describe("OCR round-9 findings", () => {
     await expectBlockedWith("bash -O -c 'git switch feat'", onProtected, "'feat'");
   });
 
+  it("sees a switch in the -c payload of every shell that takes one", async () => {
+    // `ksh`, `csh`, `tcsh` and `ash` were absent from the payload-flag table,
+    // so the payload walk never ran for them and `ksh -c 'git switch feat'`
+    // was allowed with no move reported while bash/sh/dash/zsh were refused.
+    // The value-flag table had entries for them too, which were unreachable
+    // dead config precisely because they were missing here.
+    for (const shell of ["bash", "sh", "dash", "zsh", "ksh", "csh", "tcsh", "ash"]) {
+      await expectBlockedWith(
+        `${shell} -c 'git switch feat'`,
+        onProtected,
+        "'feat'",
+      );
+    }
+  });
+
   it("keeps a slot wrapper's positional when only its option took a value", async () => {
     // Distinguishing the two slot wrappers: `taskset -c 0` writes the mask
     // into the positional, so the next token is the command; `flock -w 0`

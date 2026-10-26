@@ -276,6 +276,13 @@ const PAYLOAD_FLAGS: Record<string, ReadonlySet<string>> = {
   sh: new Set(["-c"]),
   dash: new Set(["-c"]),
   zsh: new Set(["-c"]),
+  // Shells that take a `-c` payload but were left out, which made each one a
+  // hole: `ksh -c 'git switch feat'` was allowed with no move reported while
+  // bash/sh/dash/zsh were all refused.
+  ksh: new Set(["-c"]),
+  csh: new Set(["-c"]),
+  tcsh: new Set(["-c"]),
+  ash: new Set(["-c"]),
   // `eval` takes the rest of the tokens as a command (no flag needed).
   eval: new Set([""]),
 };
