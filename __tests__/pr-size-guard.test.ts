@@ -54,17 +54,102 @@ describe("looksLikeGitPush", () => {
     expect(looksLikeGitPush("")).toBe(false);
   });
 
+  // The grammar used to stop at the command word, so an ordinary push that
+  // carried an option or a wrapper was invisible: the push ran unchecked.
+  // Each form is pinned so a narrower grammar fails here instead of silently
+  // letting a push through.
+  it("matches a push behind git's own options", () => {
+    expect(looksLikeGitPush("git --no-pager push")).toBe(true);
+    expect(looksLikeGitPush("git -c core.pager=cat push")).toBe(true);
+    expect(looksLikeGitPush("git -c core.pager push")).toBe(true);
+    expect(looksLikeGitPush("git --exec-path=/usr/lib/git-core push")).toBe(true);
+    expect(looksLikeGitPush("git -C /repo push")).toBe(true);
+    expect(looksLikeGitPush("git --git-dir=/repo/.git push")).toBe(true);
+    expect(looksLikeGitPush("git --work-tree=/repo push")).toBe(true);
+  });
+
+  // Every spelling here is one git rejects before it runs the subcommand, so
+  // no push happens and the guard must not claim one. `-C` is read with
+  // `strcmp(cmd, "-C")` in git's own `git.c`: it is not a long option, and
+  // the attached form stops with "unknown option: -C/repo". A `-c` name has
+  // to pass `do_parse_config_key`, which needs a section before the last dot
+  // and a variable name after it that starts with a letter; a value is
+  // optional. `--exec-path` without `=` prints the path and exits.
+  it("reads no push behind an option git rejects before the subcommand", () => {
+    expect(looksLikeGitPush("git -C/repo push")).toBe(false);
+    expect(looksLikeGitPush("git -ccore.pager=cat push")).toBe(false);
+    expect(looksLikeGitPush("git --exec-path push")).toBe(false);
+    expect(looksLikeGitPush("git --exec-path /usr/lib/git-core push")).toBe(false);
+    for (const key of ["core", "push", "x=y.foo", ".=x", ".b=x", "a.=x", "a.1=x", "a b=x"]) {
+      expect(looksLikeGitPush(`git -c ${key} push`)).toBe(false);
+    }
+    for (const key of ["a.b", "a.b.c", "a..b=x", "a.b-c=x", "1a.b=x", "a.b=", "a-b.c_d=x"]) {
+      expect(looksLikeGitPush(`git -c ${key} push`)).toBe(key !== "a-b.c_d=x");
+    }
+  });
+
+  // git rejects only a newline between the first and the last dot, so a quoted
+  // SUBSECTION is a key it takes (`a."b c".d=x` reaches the subcommand), while
+  // a quoted SECTION is not (`"a b".c=x` is "invalid key"). Each arm is as
+  // wide as its own delimiter allows, so both are read the way git reads them.
+  it("reads a quoted subsection as the key git takes, and a quoted section as none", () => {
+    expect(looksLikeGitPush(`git -c 'a."b c".d=x' push`)).toBe(true);
+    expect(looksLikeGitPush(`git -c "a.'b c'.d=x" push`)).toBe(true);
+    expect(looksLikeGitPush(`git -c '"a b".c=x' push`)).toBe(false);
+    expect(looksLikeGitPush(`git -c '"ab".c=x' push`)).toBe(false);
+    // The shell dequotes `a.foo\ bar.d=x` to a key git takes, and the masked
+    // view the grammar reads keeps the escaped space in one word, so this push
+    // is measured. A real space ends the word: `git -c a.foo bar.d=x push` runs
+    // `bar.d=x` as the subcommand, so there is no push to find.
+    expect(looksLikeGitPush("git -c a.foo\\ bar.d=x push")).toBe(true);
+    expect(looksLikeGitPush("git -c a.foo bar.d=x push")).toBe(false);
+    expect(looksLikeGitPush(`git -c "core.pager=cat" push`)).toBe(true);
+  });
+
+  it("matches a push behind a nice or time wrapper", () => {
+    expect(looksLikeGitPush("nice git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n 5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n +5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -n -5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice --adjustment=5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice --adjustment 5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -5 git push")).toBe(true);
+    expect(looksLikeGitPush("nice -- git push")).toBe(true);
+    expect(looksLikeGitPush("time git push")).toBe(true);
+    expect(looksLikeGitPush("time -p git push")).toBe(true);
+    expect(looksLikeGitPush("time -- git push")).toBe(true);
+    expect(looksLikeGitPush("time -p -- git push")).toBe(true);
+  });
+
+  // `nice echo git push` runs `echo`, not git: `git push` is echo's argument.
+  // Reading any word after the wrapper as one of its options made the guard
+  // report a push that never happens. `time` is the shell keyword, whose only
+  // option is `-p`: `time -f fmt git push` runs `-f`, not git. GNU `nice`
+  // takes a signed integer adjustment and nothing else, so `nice -n echo`
+  // stops with "invalid adjustment" and runs no command at all.
+  it("reads no push behind a wrapper whose command is not git", () => {
+    expect(looksLikeGitPush("nice echo git push")).toBe(false);
+    expect(looksLikeGitPush("time echo git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n 5 echo git push")).toBe(false);
+    expect(looksLikeGitPush("time -f fmt git push")).toBe(false);
+    expect(looksLikeGitPush("time -o out git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n echo git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n 5.5 git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n 5x git push")).toBe(false);
+    expect(looksLikeGitPush("nice --adjustment=echo git push")).toBe(false);
+    expect(looksLikeGitPush("nice +5 git push")).toBe(false);
+    expect(looksLikeGitPush("nice -n -- git push")).toBe(false);
+    expect(looksLikeGitPush("nice -N 5 git push")).toBe(false);
+  });
+
   // `looksLikeGitPush`'s comment names these as a deliberate miss and points at
   // this list. Pinned so extending the grammar stays a visible decision and a
   // silent widening of what counts as a push fails the suite.
   it("misses these forms, as documented", () => {
     for (const command of [
-      "git --no-pager push",
       "/usr/bin/git push",
-      "git -C repo -c a=b push",
       "bash -c 'git push'",
-      "nice git push",
-      "time git push",
       // Shell builtins and launchers that take the command as an argument are
       // misses by decision, not by omission. Following them means parsing an
       // argument string as a nested command, and a wrong guess there reports on
@@ -80,6 +165,13 @@ describe("looksLikeGitPush", () => {
       // `command` only. Listed rather than silently absent.
       "sudo -u root git push",
       "env -i git push",
+      // Spellings git rejects, so no push runs: `-c` takes its value as a
+      // separate word, the name has to name a section, and `--exec-path` on
+      // its own prints the path and exits instead of running a subcommand.
+      "git -ccore.pager=cat push",
+      "git -c push push",
+      "git --exec-path push",
+      "git --exec-path /usr/lib/git-core push",
     ]) {
       expect(looksLikeGitPush(command)).toBe(false);
     }
@@ -98,12 +190,118 @@ describe("looksLikeGitPush", () => {
     commandWorkingDirectory(input, "/repo");
     expect(performance.now() - started).toBeLessThan(500);
   });
+
+  // A `-c` name is read dot by dot, and a dot left inside the repeated
+  // subsection gives that repetition two ways to split a run of them: 28 dots
+  // measured 1.1s per call, on a guard that runs for every bash command. The
+  // subsection body excludes the dot instead, which accepts the same keys
+  // because every dot but the last starts a new repetition.
+  //
+  // The run is 28 dots on purpose. That is where a reintroduced dot measures
+  // 1.1s, so the assertion below has a 10,000x margin — and a regression costs
+  // the suite about two seconds per arm instead of the hour a 40-dot run would
+  // take to reach the same verdict.
+  it("stays linear on a config name that is a long run of dots", () => {
+    for (const input of [
+      `git -c 'a${".".repeat(28)}1=x' push`,
+      `git -c "a${".".repeat(28)}1=x" push`,
+      `git -c a${".".repeat(28)}1=x push`,
+    ]) {
+      looksLikeGitPush(input); // warm up the JIT so this measures the regex
+      const started = performance.now();
+      looksLikeGitPush(input);
+      expect(performance.now() - started).toBeLessThan(100);
+    }
+  });
 });
 
 describe("commandWorkingDirectory", () => {
   it("resolves `git -C <path> push` against the session cwd", () => {
     expect(commandWorkingDirectory("git -C sub/dir push", "/sess")).toBe("/sess/sub/dir");
     expect(commandWorkingDirectory("git -C /abs/dir push", "/sess")).toBe("/abs/dir");
+    expect(pushTargets("git -C /abs/dir push", "/sess")[0]?.confident).toBe(true);
+  });
+
+  // The path is a word of its own, so the shell expands a leading tilde in
+  // it; `git -C '~/x'` names a literal `~` directory. There is no attached
+  // spelling to handle: git rejects `-C~/x` before the subcommand runs, so
+  // the guard reads no push there and has no cwd to answer with.
+  it("leaves a tilde in a quoted -C path alone, as the shell does", () => {
+    expect(pushTargets("git -C~/x push", "/sess")).toEqual([]);
+    expect(commandWorkingDirectory("git -C '~/x' push", "/sess")).toBe("/sess/~/x");
+    expect(commandWorkingDirectory("git -C ~/x push", "/sess")).toBe(join(homedir(), "x"));
+  });
+
+  // An option that does not move the command leaves the push in the directory
+  // the shell is in, so the guard can still measure it.
+  it("reads a push behind git's own options as running in the session cwd", () => {
+    for (const command of [
+      "git --no-pager push",
+      "git -c core.pager=cat push",
+      "git --exec-path=/usr/lib/git-core push",
+    ]) {
+      expect(commandWorkingDirectory(command, "/sess")).toBe("/sess");
+      expect(pushTargets(command, "/sess")[0]?.confident).toBe(true);
+    }
+  });
+
+  // `--git-dir` and `--work-tree` name the repository directly, the same way
+  // `GIT_DIR=` does: the directory the command runs in is not the repository
+  // the push reaches. The push is seen, but it cannot be measured.
+  it("declines a push that names the repository itself", () => {
+    for (const command of [
+      "git --git-dir=/repo/.git push",
+      "git --git-dir /repo/.git push",
+      "git --work-tree=/repo push",
+      // Another option after the repository option must not hide it: a
+      // capture inside a repeated group is reset by the iteration that does
+      // not take it, so the guard measured the repository in the cwd.
+      "git --git-dir=/repo/.git --no-pager push",
+      "git --no-pager --git-dir=/repo/.git push",
+      "git --work-tree=/repo -c core.pager=cat push",
+    ]) {
+      const target = pushTargets(command, "/sess")[0];
+      expect(target).toBeDefined();
+      expect(target?.confident).toBe(false);
+    }
+  });
+
+  // Git reads `-C` left to right, and each relative path is relative to the
+  // directory the previous one entered. The guard places one of them, so a
+  // command that carries more is matched and declined rather than measured
+  // against a path the guard guessed.
+  it("declines a push that carries more than one -C", () => {
+    for (const command of [
+      "git -C /a -C /b push",
+      "git -C /a -C /b -C /c push",
+      // The `-C` options may sit among the other options: git reads them left
+      // to right, so each relative path is relative to the directory the
+      // previous one entered.
+      "git -C /a -C /b --no-pager -C /c push",
+    ]) {
+      const target = pushTargets(command, "/sess")[0];
+      expect(target).toBeDefined();
+      expect(target?.confident).toBe(false);
+    }
+  });
+
+  // `nice` and `time` may be a shell function or a program from `PATH`, so
+  // what they run is not knowable from the command. The push is seen, but it
+  // cannot be measured.
+  it("declines a push behind a nice or time wrapper", () => {
+    for (const command of [
+      "nice git push",
+      "nice -n 5 git push",
+      "nice -5 git push",
+      "nice -- git push",
+      "time git push",
+      "time -p git push",
+      "time -- git push",
+    ]) {
+      const target = pushTargets(command, "/sess")[0];
+      expect(target).toBeDefined();
+      expect(target?.confident).toBe(false);
+    }
   });
 
   it("resolves a relative -C against the directory the push runs in", () => {
@@ -1335,6 +1533,23 @@ describe("wiring", () => {
     }
   });
 
+  // Issue #59 at the guard's own call site: a push that carried git's own
+  // option was invisible to the guard, so it ran with no size check and no
+  // notice at all. The grammar tests pin the detection; this one pins the
+  // effect — the guard measures the repository the push would reach.
+  it("measures a push that carries git's own options", async () => {
+    for (const command of ["git --no-pager push", "git -c core.pager=cat push"]) {
+      const { handlers, ctx, calls, restore } = wire(oversizedRepo);
+      try {
+        await handlers.get("tool_call")!({ toolName: "bash", input: { command } }, ctx);
+        expect(calls.length).toBeGreaterThan(0);
+        expect(new Set(calls.map((c) => c.cwd))).toEqual(new Set(["/repo"]));
+      } finally {
+        restore();
+      }
+    }
+  });
+
   // `check` now loops over every push. Without a test that a *small* first push
   // does not end the loop, deleting the `continue` would leave the suite green
   // while the second repository went unchecked.
@@ -1412,6 +1627,10 @@ describe("wiring", () => {
       "cd - && git push",
       "( cd /big && git push )",
       "if true; then cd /big; fi; git push",
+      "git --git-dir=/big/.git push",
+      "git --work-tree=/big push",
+      "nice git push",
+      "time git push",
     ]) {
       const { handlers, ctx, calls, notifications, restore } = wire(oversizedRepo);
       try {
