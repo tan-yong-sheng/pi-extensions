@@ -137,9 +137,20 @@ const SHELL_WORD = String.raw`(?:"[^"]+"|'[^']+'|(?:\\.|[^\s;&|])+)`;
  * "key does not contain a section"); the variable name must be alphanumeric
  * and `-`, and must start with a letter (`a.1` and `a-b.c_d` are invalid).
  * The value is optional: a bare name is a boolean setting, and git accepts it.
+ *
+ * Between the first and the last dot git rejects only a newline, so a quoted
+ * subsection is a key git takes: `a."b c".d=x` reaches the subcommand while
+ * `"a b".c=x` does not, because that quotes the SECTION. Each arm therefore
+ * excludes only the delimiter it cannot contain — a bare word has no spaces
+ * or quotes of its own, a quoted span ends at its own quote — so the
+ * subsection is as wide as git's and the section and variable name are not.
  */
-const CONFIG_KEY = String.raw`[A-Za-z0-9-]+(?:\.[^\s;&|="']*)*\.[A-Za-z][A-Za-z0-9-]*`;
-const CONFIG_ARG = String.raw`(?:${CONFIG_KEY}(?:=[^\s;&|"']*)?|"${CONFIG_KEY}(?:=[^"]*)?"|'${CONFIG_KEY}(?:=[^']*)?')`;
+const CONFIG_SECTION = String.raw`[A-Za-z0-9-]+`;
+const CONFIG_VARIABLE = String.raw`[A-Za-z][A-Za-z0-9-]*`;
+const CONFIG_KEY = String.raw`${CONFIG_SECTION}(?:\.[^\s;&|"']*)*\.${CONFIG_VARIABLE}`;
+const CONFIG_KEY_SQ = String.raw`${CONFIG_SECTION}(?:\.[^'\n]*)*\.${CONFIG_VARIABLE}`;
+const CONFIG_KEY_DQ = String.raw`${CONFIG_SECTION}(?:\.[^"\n]*)*\.${CONFIG_VARIABLE}`;
+const CONFIG_ARG = String.raw`(?:${CONFIG_KEY}(?:=[^\s;&|"']*)?|"${CONFIG_KEY_DQ}(?:=[^"]*)?"|'${CONFIG_KEY_SQ}(?:=[^']*)?')`;
 const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG})`;
 
 /**

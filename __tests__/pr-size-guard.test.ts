@@ -88,6 +88,18 @@ describe("looksLikeGitPush", () => {
     }
   });
 
+  // git rejects only a newline between the first and the last dot, so a quoted
+  // SUBSECTION is a key it takes (`a."b c".d=x` reaches the subcommand), while
+  // a quoted SECTION is not (`"a b".c=x` is "invalid key"). Each arm is as
+  // wide as its own delimiter allows, so both are read the way git reads them.
+  it("reads a quoted subsection as the key git takes, and a quoted section as none", () => {
+    expect(looksLikeGitPush(`git -c 'a."b c".d=x' push`)).toBe(true);
+    expect(looksLikeGitPush(`git -c "a.'b c'.d=x" push`)).toBe(true);
+    expect(looksLikeGitPush(`git -c '"a b".c=x' push`)).toBe(false);
+    expect(looksLikeGitPush(`git -c '"ab".c=x' push`)).toBe(false);
+    expect(looksLikeGitPush(`git -c "core.pager=cat" push`)).toBe(true);
+  });
+
   it("matches a push behind a nice or time wrapper", () => {
     expect(looksLikeGitPush("nice git push")).toBe(true);
     expect(looksLikeGitPush("nice -n 5 git push")).toBe(true);
