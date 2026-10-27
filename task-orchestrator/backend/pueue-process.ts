@@ -17,6 +17,27 @@ export const MAX_MODEL_OUTPUT_CHARS = positiveLimit(
 	100_000,
 );
 export const LOG_LINES = positiveLimit(process.env.BG_TASKS_LOG_LINES, 15);
+
+/** Window for a SUBAGENT's log.
+ *
+ * A subagent's log is its `pi --mode json` event stream, and a complete tool
+ * call is rare in it: measured on a real 2,375-line log, 38 of the lines were
+ * `tool_execution_start` (1.6%) among 1,961 `message_update` noise events
+ * (mostly thinking deltas). Tool calls sat a median of 35 lines apart and 114
+ * lines apart at p90.
+ *
+ * So a window counted in RAW LINES is a coin flip: 15 lines held one tool
+ * call, and when it held none the pane had nothing to turn into `→` rows and
+ * fell back to printing the raw JSONL. 400 lines measured 11 complete tool
+ * calls, and the bytes are dominated by the giant event lines near the end
+ * either way (15 lines = 699 KB, 400 lines = 891 KB), so the wider window
+ * costs ~12% more bytes than the 200-line one.
+ *
+ * Never `pueue log --full`: the daemon materialises the whole log as one
+ * non-streamable JSON blob, and its own help warns that huge logs "can use
+ * all of your machine's RAM". This is a bounded window, like every other.
+ */
+export const SUBAGENT_LOG_LINES = 400;
 export const POLL_MS = positiveLimit(process.env.BG_TASKS_POLL_MS, 3_000);
 
 const CLI_TIMEOUT_MS = 15_000;

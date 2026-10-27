@@ -155,6 +155,165 @@ detail in *Next (background-management only)* below). Index-level facts:
   notification and loses the output — closed 2026-10-19 (durable
   `outputReady:false` + resume re-read, `delivery.ts`).
 
+### SHIPPED — Details activity view + `o` full output (2026-10-26)
+
+The operator's report: the Details pane printed a background subagent's log as
+the literal JSON event stream, and a shell task's output stopped at 4,000
+characters with no way to see more.
+
+- **Activity view.** A background subagent's pueue log IS its `pi --mode json`
+  event stream (verified against `~/.local/share/pueue/task_logs/944.log`: 2,376
+  lines, 100% parseable, PTY-written so `\r\n`-terminated). Details now parses
+  it — `delivery/subagent-output.ts:extractLogActivity` — and renders one
+  `→` row per tool call through the SAME formatter the inline subagent card
+  uses (`model/tool-call-format.ts`, extracted from `subagents/subagent.ts` so
+  `ui/` need not import a process-spawning module). A failed run leads with its
+  error (`extractLogError`), mirroring the inline card; a successful one still
+  shows only the extracted final answer. Shell tasks are never parsed. Any log
+  that yields no items falls back to today's raw tail, and the fallback is
+  NAMED (found live: the old copy said "showing the log" while the pane showed
+  activity rows).
+- **`o` full output.** `o` on expanded Details lifts the display bound (4k →
+  `DEEP_OUTPUT_MAX_CHARS` 100k, subagent answer 8k → 100k) plus the activity
+  cap, and for a SHELL task it also widens the daemon-side window
+  (`LOG_LINES` 15 → `DEEP_READ_LINES` 200). The section label gains ` · full`
+  so an active mode is visible. It never maps to `pueue log --full` — the
+  daemon's non-streamable JSON blob is still forbidden. Turning it off is free
+  (no second fetch). A subagent's window does NOT change with `o`: it is
+  already the wide one its event stream needs (see below), so `o` shows MORE
+  of the same window — every row, and a far larger character budget.
+- **Why 100k, not unbounded.** `fitBody` re-wraps the whole body on EVERY
+  render, and the pane re-renders on every poll tick (3 s) and keypress.
+  Measured: 4k → 5 ms, 100k → 39 ms, 1 MB → 283 ms per re-wrap. The bound keeps
+  scrolling responsive; the truncation marker says the real cut, so the label
+  never promises completeness.
+- **Where the cap that mattered actually was.** Measured on the real log:
+  `pueue log --lines 15` returned 716 KB; `--lines 200` returned 816 KB. The
+  fetch was already expensive and ~99% discarded — the 4,000-char display bound
+  was the binding constraint, and a readable activity list needs the larger line
+  window (15 lines held 1 tool call, 200 held 6-7).
+
+Verified: `bun run validate` (typecheck + sdk gate + watch-sdk + 1555 tests / 0
+fail), a live `drive.ts` session proving the extension loads and its tool fires,
+and a scripted render of the real 944 log through the real pipeline at both
+depths. Snapshots updated (7 header-hint frames — the only intended drift).
+
+#### Review round 1 — 4 Important found, 4 fixed (independent reviewer)
+
+An independent read-only reviewer (`magpie/nvidia/minimaxai/minimax-m3.1-flash`)
+found four Important defects. All four are fixed, each with a test that fails
+without its fix:
+
+1. **Terminal-escape injection (security).** A tool NAME from the log stream
+   went to the screen unstripped, and `fitStyledBody` deliberately preserves
+   ANSI — so an OSC sequence in a tool name could drive the terminal (title
+   set, clipboard, hyperlink). Fixed at the boundary: `safeArgs` now strips
+   escapes from every string at any depth, and the tool name is stripped too.
+   `safeArgs` also became shape-preserving (numbers/booleans/null keep their
+   types; objects and arrays recurse), because the old version stringified
+   every value and made `read /p:1-2` render as `read /p:1-2` only by luck of
+   the formatter's `String()`. Test: "a tool name carrying an OSC sequence
+   cannot drive the terminal".
+2. **The activity path ignored the character bound (DoS).** `ACTIVITY_ITEM_CAP`
+   capped the ITEM count, not the rendered size: a synthetic 5 MB log produced
+   **50,518 rows / 2,167 ms per render**, and the pane re-renders every poll
+   tick and every keypress. Fixed with `ACTIVITY_MAX_CHARS` (4k shallow,
+   `DEEP_OUTPUT_MAX_CHARS` deep): items are walked newest-first against a
+   character budget and rendered as ONE styled block, with honest notices
+   (`… N earlier actions · o for all`, `… output cut at N characters`). An
+   oversized single item is itself bounded. After the fix the same log renders
+   **54 rows / 47.5 ms** (~30× faster); deep mode 1,024 rows / 68.7 ms.
+3. **`deep` leaked onto a different task.** When the selected task vanished at
+   poll time, the inspector fell back to index 0 — of a DIFFERENT task — while
+   keeping `deep`, so the replacement was rendered as "· full" off a shallow
+   fetch. Fixed: the removal path clears `output`, `pendingReason`,
+   `detailsScroll` and `deep`.
+4. **`o` during live watch lied.** The 50-line follow stream overwrites
+   `output` on every chunk, so the pane would say "· full" over a shallower
+   watch window. Fixed: `o` ends the watch (`f` brings it back), and the follow
+   stream is seeded with the current mode's window (`DEEP_READ_LINES` in deep
+   mode) instead of a hard-coded 50.
+
+Two smaller findings, also fixed:
+
+- **A flaky test, not a regression.** "a delayed stash gets a Starts field"
+  took `Date.now()` in the test and again inside the renderer, so the
+  countdown lost a millisecond and read "39m 59s" instead of "40m" — it passed
+  only when both calls landed in the same millisecond. Now the clock is
+  injected (`nowIso`), which the module already supported for this purpose.
+- **Two readers parse the same log.** The failure path parses the log twice
+  (activity + error). Measured: 13.7 ms + 9.9 ms on a 5 MB log, and the
+  success path parses once. Kept separate on purpose — the two readers have
+  distinct contracts and independent tests, and the total stays inside the
+  measured render budget — but recorded here so the cost is not a surprise.
+
+Re-verified after the fixes: `bun run validate` → 1565 pass / 0 fail (27
+snapshots). `fallow --changed-since HEAD` reports no dead code and no clone
+group in the touched files; the one remaining clone group
+(`task-backend.ts:153-163` vs `297-307`) and the health-threshold findings are
+PRE-EXISTING at HEAD, and the one "unused file" is the untracked
+`ai-memory-pi.ts`, which this change does not own.
+
+#### The operator's own observation: the pane alternated between JSONL and `→` rows
+
+The operator asked why "Recent Logs" sometimes showed JSONL and sometimes
+`→ …`. The cause was measured, not guessed:
+
+- A subagent's log is its `pi --mode json` event stream, and a COMPLETE tool
+  call is **1.6%** of its lines. On the real 2,375-line log: 38
+  `tool_execution_start` events among 1,961 `message_update` events (mostly
+  `thinking_delta` — the agent's private reasoning, never user-visible).
+  Tool calls sat a median of **35 lines apart**, 114 at p90.
+- The fetch window was counted in RAW LINES (15). A tool call therefore landed
+  in the window **by luck**. When it missed, the pane had no `→` row to
+  convert and fell back to printing the raw stream — the JSONL the operator
+  saw. The same log, same pane, two different looks.
+
+Fixed in two parts, because the window alone was not enough:
+
+1. **The window is sized in tool calls, not in raw lines.** A subagent always
+   gets `SUBAGENT_LOG_LINES` (400 lines); a shell task keeps `LOG_LINES`.
+   Measured on the real log: 15 lines = 699 KB and **1** tool call, 200 lines =
+   797 KB and 7, 400 lines = 891 KB and **11** — the wide window costs ~12%
+   more bytes than the 200-line one, because the bytes are dominated by the
+   giant event lines near the end either way. One owner for the rule
+   (`logLinesFor`), used by the fetch AND the live-watch seed. `deep` never
+   fetches LESS than shallow: a "more" key that quietly narrows the window
+   would be a lie.
+2. **The pane never shows the wire format.** `extractLogActivity` now reports
+   how many EVENT records the text held, so one parse answers both "is this an
+   event stream?" and "what did the agent do?". A subagent whose window has
+   events but no displayable items gets a plain statement — "(no tool activity
+   in the fetched window — the agent may still be working)" — instead of the
+   raw JSONL. A shell task is unaffected: its output is plain text with no
+   events, and it still shows its raw output.
+
+So "Recent Logs" for a subagent is now CONSTANT: `→ read /path:1-40` /
+`→ $ cmd` rows, or one honest line saying there is nothing yet. Never the
+wire format. A shell task still shows its plain output — there is no tool name
+to show, because its log is not an event stream (the operator's earlier
+decision: shell output is never parsed as activity).
+
+#### One more defect found in the final self-review: the bound kept the WRONG end
+
+The activity view walks items newest-first, but the raw-log fallback used
+`boundedText`, which keeps the HEAD. The fetched text is a LOG TAIL (the last
+N lines), so the head is the OLDEST end of that window: in deep mode the pane
+showed the first 100k characters of the last 200 lines and DROPPED the most
+recent output — the opposite of what "Recent Logs" and the `o` key promise.
+Fixed with `boundedTail` (`lib/output-limits.ts`), a tail-keeping bound used
+by both log paths (the fallback body and the live follow buffer — a follow
+chunk is the newest bytes, so a head cut there threw away the chunk that had
+just arrived). The marker says so explicitly: "showing the last 4000
+characters of 20000". A tail cut can land inside an astral character, so the
+helper drops an orphaned surrogate half at the start (the head cut's guard
+cannot see that case) and the test sweeps the bound values rather than
+pinning one, because which value lands the cut depends on the marker's own
+length.
+
+Verified: the new test fails against the old head-keeping bound (3 failures)
+and passes with `boundedTail`; `bun run validate` → 1572 pass / 0 fail.
+
 ### Session-scoped settled flush — SHIPPED 2026-10-05 (`5e3e1ef`)
 
 `Delivery.flushable()` filters by `currentSession` (set via `beginSession(sessionId)` on `session_start`; a new id purges foreign settled+outbox rows, same id keeps them). Non-`reload` `session_shutdown` calls `dropSession(closingId)` so the closing session's rows can never flush into the next session. Fixes 2026-10-05 leak: `pueue:59/63` (session `01a10aa5…`) delivered into `01a10b5d…` via the unfiltered flush (`index.ts:flushSettledNotifies`, `delivery.ts:flushable`). Task kill on non-reload shutdown already existed (`stopSessionTasks`); this closes the notify half. Verified: typecheck + `bun test` 480/0 (3 new `session-scoped-flush` tests) + `bun run gate` PASS + live file-level probe against the real GROUP-keyed outbox (old-session row queued → new-id `beginSession` purges to 0, same-id reload still flushes 1, residue 0).

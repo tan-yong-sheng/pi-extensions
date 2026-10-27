@@ -18,10 +18,14 @@ export const DETAIL_FIELD_MAX_ROWS = 12;
  *
  * - `fitRow`   — one line. A list row cannot hold a newline.
  * - `fitField` — a labelled block, wrapped, capped, hanging-indented.
- * - `fitBody`  — an unlabelled block, wrapped, uncapped.
+ * - `fitBody`  — an unlabelled block, wrapped, uncapped, escape-stripped.
+ * - `fitStyledBody` — the same block for text the caller already made safe
+ *   and painted (activity rows); wraps, never strips.
  *
- * All three strip terminal escapes first (grill Q10): task-derived text reaches
- * a display:true sink and must not drive the terminal.
+ * The first three strip terminal escapes first (grill Q10): task-derived text
+ * reaches a display:true sink and must not drive the terminal. `fitStyledBody`
+ * is the one exception and says so at its definition — its caller owns that
+ * duty, because the escapes it carries are its own colours.
  *
  * All three take `availableWidth` as the TOTAL columns the returned row(s) may
  * occupy, and each reserves its own prefix out of that budget. Callers pass the
@@ -117,12 +121,29 @@ export function fitField(
 
 /** Unlabelled body (log output, error banner): wraps, no row cap. Callers that
  * need a byte bound apply their own before calling — the log path already
- * bounds with `boundedText`. */
+ * bounds with `boundedTail`, which keeps the NEWEST end because a log is a
+ * tail. Strips escapes: task-derived text reaches a display:true sink.
+ */
 export function fitBody(value: string, availableWidth: number, metrics: OverlayTextMetrics): string[] {
+	return fitStyledBody(stripTerminalEscapes(value ?? ""), availableWidth, metrics);
+}
+
+/** The same body policy for text whose ANSI is the caller's own.
+ *
+ * A row that paints itself (`→ $ cmd`, coloured by the theme) cannot go
+ * through `fitBody`: stripping escapes would remove the colours that carry the
+ * meaning. So the split is explicit — the CALLER makes the text safe (the
+ * activity rows strip escapes off each log field before formatting), and this
+ * function then only wraps. There is no unstripped path that skips that duty:
+ * `fitBody` is this function plus the strip, and the one caller of this
+ * function (the activity section in `overlay-details.ts`) strips every log
+ * string before it is formatted.
+ */
+export function fitStyledBody(value: string, availableWidth: number, metrics: OverlayTextMetrics): string[] {
 	if (availableWidth <= 0) return [];
 	// One column goes to the leading space this policy owns.
 	const valueWidth = Math.max(1, availableWidth - 1);
-	return metrics.wrap(stripTerminalEscapes(value ?? ""), valueWidth).map((line) => ` ${line}`);
+	return metrics.wrap(value ?? "", valueWidth).map((line) => ` ${line}`);
 }
 
 // chains++ (Step 1): chain row/grouping helpers deleted — flat rows with the

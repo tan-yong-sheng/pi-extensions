@@ -919,12 +919,44 @@ describe("scheduled stash status and kind-aware Output block", () => {
 		expect(out).not.toContain("Recent Logs");
 	});
 
-	test("failed subagent keeps the raw tail under Recent Logs", async () => {
-		const log = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "PARTIAL" }] } });
+	test("failed subagent shows its error and activity, never raw JSON", async () => {
+		const log = [
+			JSON.stringify({ type: "tool_execution_start", toolName: "bash", args: { command: "curl https://x" } }),
+			JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "PARTIAL" }], stopReason: "error", errorMessage: "provider refused" } }),
+		].join("\n");
 		const out = await render(task({ Done: { result: { Failed: 1 } } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: log });
 		expect(out).toContain("Recent Logs");
-		expect(out).toContain("message_end");
+		// The failure leads, so a dead run never reads as a busy one.
+		expect(out).toContain("provider refused");
+		// The activity list, not the event stream it is parsed from.
+		expect(out).toContain("curl https://x");
+		expect(out).not.toContain("message_end");
 		expect(out).not.toContain("Output");
+	});
+
+	test("a finished successful subagent still shows only its final answer", async () => {
+		const log = [
+			JSON.stringify({ type: "tool_execution_start", toolName: "read", args: { path: "/tmp/x" } }),
+			JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "FINAL ANSWER TEXT" }] } }),
+		].join("\n");
+		const out = await render(task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: log });
+		expect(out).toContain("FINAL ANSWER TEXT");
+		expect(out).not.toContain("→ read");
+	});
+
+	test("a subagent log with no parseable event falls back to the raw tail", async () => {
+		const out = await render(task({ Done: { result: { Failed: 1 } } }, "pi-session:s;completion:follow-up;subagent:scout"), { 1: "plain text, not an event stream" });
+		expect(out).toContain("Recent Logs");
+		expect(out).toContain("plain text, not an event stream");
+	});
+
+	test("a shell task never gets an activity list", async () => {
+		// A shell task's output that happens to look like an event stream is still
+		// the human's output: only a stamped subagent task is parsed.
+		const log = JSON.stringify({ type: "tool_execution_start", toolName: "bash", args: { command: "echo hi" } });
+		const out = await render(task({ Done: { result: "Success" } }, "pi-session:s;completion:follow-up"), { 1: log });
+		expect(out).toContain("Output");
+		expect(out).toContain("tool_execution_start");
 	});
 
 	test("successful shell task labels its raw tail Output", async () => {
