@@ -36,6 +36,7 @@ export const MANAGED_BY_THIRD_PARTY: readonly ManagedExtension[] = [
   { path: "nono-sandbox.ts", owner: "nono", upstream: "https://registry.nono.sh/packages/nolabs-ai/pi" },
   { path: "dcg-guard.ts", owner: "destructive_command_guard", upstream: "github.com/Dicklesworthstone/destructive_command_guard" },
   { path: "rtk.ts", owner: "rtk", upstream: "rtk init --agent pi" },
+  { path: "ai-memory-pi.ts", owner: "ai-memory", upstream: "ai-memory install-hooks --agent pi --apply" },
 ] as const;
 
 /** Bare filenames, for fast membership tests while scanning. */

@@ -2,6 +2,7 @@
   "include": ["**/*.{md}", "**/*.test.ts", "**/__tests__/**"],
   "exclude": [
     "package-lock.json",
+    "ai-memory-pi.ts",
     "vision-proxy_read.ts",
     "orca-*.ts",
     "herdr-agent-state.ts",

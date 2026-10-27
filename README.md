@@ -141,6 +141,7 @@ and the owner overwrites them:
 | `herdr-agent-state.ts` | `herdr` | rewritten by the Herdr integration |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | Orca IDE | rewritten on Orca update |
 | `vision-proxy_read.ts` | `vp integration install pi` | generated; embeds this machine's project paths |
+| `ai-memory-pi.ts` | `ai-memory` | rewritten by `ai-memory install-hooks --agent pi --apply` |
 
 Not extensions at all:
 
