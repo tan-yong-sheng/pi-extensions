@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
-import { boundedText } from "../../lib/output-limits.ts";
+import { boundedTail } from "../../lib/output-limits.ts";
 import { getPueueBin, spawnFollow } from "../backend/pueue-process.ts";
 import {
 	isActiveTask,
@@ -16,7 +16,7 @@ import { POLL_MS } from "../backend/pueue-process.ts";
 import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
 import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
-import { buildDetailsRows } from "./overlay-details.ts";
+import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
@@ -42,7 +42,15 @@ import {
 // deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "../backend/task-backend.ts";
 import type { BulkRestartMode } from "../backend/task-backend.ts";
-import { logMtimeMs } from "../backend/task-backend.ts";
+import { logLinesFor, logMtimeMs } from "../backend/task-backend.ts";
+
+/** Header-hint label for the full-output key. One string for both hint
+ * shapes, so the two headers cannot describe the same key differently; it is
+ * deliberately short because the two-pane hint row is clipped at the list
+ * column's width. */
+function outputHint(deep: boolean): string {
+	return deep ? "o less" : "o more";
+}
 
 function sortTasks(tasks: PueueTask[]): PueueTask[] {
 	return [...tasks].sort((left, right) => {
@@ -76,6 +84,18 @@ export class TaskInspector implements Component {
 	private error: string | undefined;
 	private refreshing = false;
 	private detailsScroll = 0;
+	// Full-output mode (`o` on expanded Details): the pane lifts its display
+	// bounds, so a truncated tail can be read in place instead of "more via
+	// bg_task status". For a SHELL task it also widens the daemon-side line
+	// window (see `logLinesFor`); a subagent's window is already the wide one
+	// its event stream needs, so `o` shows MORE of the same window rather
+	// than a different slice.
+	//
+	// It is display state per selected task, not per session, so every path
+	// that moves the selection or collapses the pane resets it with the rest
+	// of `resetSelection` — an `o` left on would silently make the next
+	// task deep too.
+	private deep = false;
 	// The one armed confirmation, if any. A discriminated union rather than one
 	// field per modal: two armed at once was representable before, and the `f`
 	// key meant different things depending on check order (see overlay-modal.ts).
@@ -142,6 +162,7 @@ export class TaskInspector implements Component {
 			this.expanded = false;
 			this.output = '';
 			this.detailsScroll = 0;
+			this.deep = false;
 			after?.();
 			await this.refresh();
 		} catch (error) {
@@ -197,6 +218,7 @@ export class TaskInspector implements Component {
 				this.expanded = false;
 				this.output = "";
 				this.detailsScroll = 0;
+				this.deep = false;
 				this.requestRender();
 				return;
 			}
@@ -283,6 +305,32 @@ export class TaskInspector implements Component {
 			}
 			return;
 		}
+		// Full output: `o` on expanded Details only. The fetch is awaited like
+		// Enter's, so the pane shows the wider window rather than a stale tail
+		// under a promising label. Off is free: it falls back to the
+		// already-fetched `output`, so no second round trip.
+		if (data === "o" || data === "O") {
+			if (!this.expanded || this.busy) return;
+			if (this.deep) {
+				this.deep = false;
+				this.requestRender();
+				return;
+			}
+			this.deep = true;
+			this.detailsScroll = 0;
+			// Live watch and the deep fetch are two different windows: the follow
+			// stream is seeded with its own line count and every chunk REPLACES
+			// `output`, so leaving it running would overwrite the deep fetch with
+			// the shallower stream and label the pane "· full" while showing
+			// the watch window. The watch wins the key press and is dropped; `f`
+			// brings it back, seeded through the same `logLinesFor` rule.
+			if (this.following) this.stopFollow();
+			this.requestRender();
+			const task = this.selectedTask();
+			if (!task || TaskInspector.preStartReason(task) !== null) return;
+			void this.loadLogInto(task, false);
+			return;
+		}
 		// Live watch: `f` on expanded running Details only. Polling stays
 		// the default; `f` is free here (only the clear modal binds `f`).
 		if (data === "f" || data === "F") {
@@ -361,6 +409,7 @@ export class TaskInspector implements Component {
 		this.output = "";
 		this.pendingReason = null;
 		this.detailsScroll = 0;
+		this.deep = false;
 	}
 
 	private moveSelection(delta: number): void {
@@ -425,6 +474,7 @@ export class TaskInspector implements Component {
 		this.output = "";
 		this.pendingReason = null;
 		this.detailsScroll = 0;
+		this.deep = false;
 		this.requestRender();
 	}
 
@@ -450,6 +500,17 @@ export class TaskInspector implements Component {
 			if (selectedId !== undefined) {
 				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
 				this.selected = nextIndex >= 0 ? nextIndex : Math.min(this.selected, Math.max(0, ordered.length - 1));
+				if (nextIndex < 0) {
+					// The selected task vanished (cleared, or another session's
+					// cleanup took it). The index now points at a DIFFERENT task,
+					// so every piece of selection-scoped state belongs to a task
+					// that is gone: keeping it would show the dead task's log — and
+					// its deep mode — under the new task's header.
+					this.output = "";
+					this.pendingReason = null;
+					this.detailsScroll = 0;
+					this.deep = false;
+				}
 				// Selection moved under an live follow stream (task
 				// vanished or index shifted): kill the stale stream so
 				// old-task output never renders under the new task
@@ -512,13 +573,14 @@ export class TaskInspector implements Component {
 					// selection guard.
 					const request = ++this.logRequest;
 					const taskId = current.id;
+					const deep = this.deep;
 					try {
-						const output = await this.backend.log(current);
-						if (request === this.logRequest && this.expanded && this.selectedTask()?.id === taskId) {
+						const output = await this.backend.log(current, deep);
+						if (request === this.logRequest && deep === this.deep && this.expanded && this.selectedTask()?.id === taskId) {
 							this.output = output;
 						}
 					} catch (error) {
-						if (request === this.logRequest && this.expanded && this.selectedTask()?.id === taskId) {
+						if (request === this.logRequest && deep === this.deep && this.expanded && this.selectedTask()?.id === taskId) {
 							this.error = error instanceof Error ? error.message : String(error);
 						}
 					}
@@ -556,11 +618,29 @@ export class TaskInspector implements Component {
 		const abort = new AbortController();
 		this.followAbort = abort;
 		try {
-			const handle = spawnFollow(task.id, 50, (chunk) => {
+			// The stream's initial window follows the CURRENT MODE and the task
+			// kind, through the same rule the fetch uses: a deep pane watching
+			// live must show at least what the deep fetch showed, or the "· full"
+			// label would promise more than the stream carries; and a subagent
+			// needs the wide window even shallow, because its tool calls are
+			// 1.6% of the stream's lines.
+			//
+			// The floor is the watch's own 50-line seed: the live view has always
+			// opened with that much history, and a mode switch must not quietly
+			// narrow it.
+			const handle = spawnFollow(task.id, Math.max(50, logLinesFor(task, this.deep)), (chunk) => {
 				if (abort.signal.aborted) return;
 			if (this.followTaskId !== task.id) return; // stale stream
 				this.followChunks++;
-				this.followBuffer = boundedText(this.followBuffer + chunk, 4_000, "follow stream");
+				// The live buffer carries the SAME bound the pane will display:
+				// capping it at the shallow 4k would leave `o` empty in live mode,
+				// because the bytes the wider window needs are already dropped. The
+				// pane's own bound only truncates, never widens, so a deep buffer
+				// stays honest in the default view.
+				// The TAIL is kept: a follow chunk is the newest output, and the
+				// buffer is bounded, so a head-keeping cut would throw away the
+				// very bytes the chunk just delivered.
+				this.followBuffer = boundedTail(this.followBuffer + chunk, this.deep ? DEEP_OUTPUT_MAX_CHARS : 4_000, "follow stream");
 				this.output = this.followBuffer;
 				this.loading = false;
 				this.detailsScroll = Number.MAX_SAFE_INTEGER;
@@ -597,6 +677,7 @@ export class TaskInspector implements Component {
 		this.output = "";
 		this.pendingReason = null;
 		this.detailsScroll = 0;
+		this.deep = false;
 		if (!this.expanded) {
 			this.requestRender();
 			return;
@@ -624,16 +705,23 @@ export class TaskInspector implements Component {
 	private async loadLogInto(task: PueueTask, resetScroll: boolean): Promise<void> {
 		const request = ++this.logRequest;
 		const taskId = task.id;
+		// The MODE is part of what a result means: a deep window that lands
+		// after the user pressed `o` again would put the wider output under
+		// the shallow label. A result fetched in the other mode is stale, so
+		// it is dropped — the pane keeps the window it was already showing.
+		const deep = this.deep;
 		this.loading = true;
 		this.requestRender();
 		try {
-			const output = await this.backend.log(task);
+			const output = await this.backend.log(task, deep);
 			if (request !== this.logRequest) return;
+			if (deep !== this.deep) return;
 			if (!this.expanded || this.selectedTask()?.id !== taskId) return;
 			this.output = output;
 			this.error = undefined;
 		} catch (error) {
 			if (request !== this.logRequest) return;
+			if (deep !== this.deep) return;
 			if (!this.expanded || this.selectedTask()?.id !== taskId) return;
 			this.error = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -813,12 +901,19 @@ export class TaskInspector implements Component {
 		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
-			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
+			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · ${outputHint(this.deep)} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
 		// Two-pane keeps both surfaces live at once, so the header describes
 		// both; every other shape describes whichever single surface is up.
+		// `o` sits third and stays terse: this hint renders in the LIST pane's
+		// header, the narrow half of a two-pane frame, and everything past its
+		// width is clipped. A longer label here pushed `a/d switch task` off the
+		// row entirely, and a key the user cannot see is a key that does not
+		// exist. Which output mode is ACTIVE is stated by the section label in
+		// the pane itself, so the hint only has to name the key.
 		const paneHint = [
 			"Esc collapse",
 			`w/s ${this.expanded ? "scroll" : "move"}`,
+			outputHint(this.deep),
 			`a/d ${hintHasEdge ? "walk deps" : "switch task"}`,
 			...(hintCanStop ? ["k stop"] : []),
 			...(hintCanRestart ? ["r restart"] : []),
@@ -1031,6 +1126,7 @@ export class TaskInspector implements Component {
 				loading: this.loading,
 				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
 				nowIso: this.nowIso,
+				deep: this.deep,
 			})
 			: [];
 

@@ -589,6 +589,128 @@ describe("resize is read per render", () => {
 	});
 });
 
+describe("full output mode (`o`)", () => {
+	// The toggle changes WHAT is fetched, so the fake records the deep flag
+	// through the log call's second argument rather than through rendered text
+	// alone: a render-only assertion would pass even if `o` never reached the
+	// daemon, which is the whole point of the key.
+	const deepFetching = async () => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+		const backend = new FakeTaskBackend([mkTask(1, true, { running: true })]);
+		const seen: Array<boolean | undefined> = [];
+		const original = backend.log.bind(backend);
+		backend.log = async (task, deep) => { seen.push(deep); return original(task, deep); };
+		const inspector = new TaskInspector(theme, () => {}, backend, () => {}, undefined, () => 40) as unknown as TestInspector & { deep: boolean };
+		clearInterval(inspector.timer);
+		while (inspector.refreshing) await new Promise((r) => setTimeout(r, 1));
+		inspector.loading = false;
+		inspector.tasks = await backend.list();
+		inspector.selected = 0;
+		return { inspector, seen };
+	};
+
+	test("`o` widens the fetch and `o` again narrows it back", async () => {
+		const { inspector, seen } = await deepFetching();
+		inspector.handleInput("\r");
+		await new Promise((r) => setTimeout(r, 1));
+		const before = seen.length;
+		inspector.handleInput("o");
+		await new Promise((r) => setTimeout(r, 1));
+		expect(seen.slice(before)).toContain(true);
+		expect(inspector.deep).toBe(true);
+
+		const afterDeep = seen.length;
+		inspector.handleInput("o");
+		await new Promise((r) => setTimeout(r, 1));
+		expect(inspector.deep).toBe(false);
+		// Turning it off is free: no second round trip for a tail already held.
+		expect(seen.slice(afterDeep)).toHaveLength(0);
+	});
+
+	test("`o` is inert on a collapsed list, so the key never fetches behind the user", async () => {
+		const { inspector, seen } = await deepFetching();
+		const before = seen.length;
+		inspector.handleInput("o");
+		await new Promise((r) => setTimeout(r, 1));
+		expect(inspector.deep).toBe(false);
+		expect(seen.slice(before)).toHaveLength(0);
+	});
+
+	test("moving the selection resets it, so the next task is not deep by accident", async () => {
+		const { inspector } = await deepFetching();
+		inspector.handleInput("\r");
+		await new Promise((r) => setTimeout(r, 1));
+		inspector.handleInput("o");
+		expect(inspector.deep).toBe(true);
+		inspector.handleInput("\u001b"); // esc collapses Details
+		expect(inspector.deep).toBe(false);
+	});
+
+	test("`o` drops live watch, so the stream cannot overwrite the deep fetch", async () => {
+		// The follow stream replaces `output` on every chunk and is seeded
+		// with its own window, so leaving it running would put the watch
+		// window under the "· full" label. `o` therefore ends the watch; `f`
+		// brings it back, seeded to the current mode.
+		const { inspector } = await deepFetching();
+		inspector.handleInput("\r");
+		await new Promise((r) => setTimeout(r, 1));
+		(inspector as unknown as { following: boolean }).following = true;
+		inspector.handleInput("o");
+		await new Promise((r) => setTimeout(r, 1));
+		expect((inspector as unknown as { following: boolean }).following).toBe(false);
+		expect(inspector.deep).toBe(true);
+	});
+
+	test("a task removed at poll time does not leave deep mode on its replacement", async () => {
+		// The selected task vanished (cleared, or another session's cleanup).
+		// The index now points at a DIFFERENT task, so the deep flag must not
+		// carry over: the replacement was never asked for a deep fetch.
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+		const backend = new FakeTaskBackend([mkTask(1, true, { running: true })]);
+		const inspector = new TaskInspector(theme, () => {}, backend, () => {}, undefined, () => 40) as unknown as TestInspector & { deep: boolean };
+		clearInterval(inspector.timer);
+		while (inspector.refreshing) await new Promise((r) => setTimeout(r, 1));
+		inspector.loading = false;
+		inspector.tasks = await backend.list();
+		inspector.selected = 0;
+		inspector.handleInput("\r");
+		await new Promise((r) => setTimeout(r, 1));
+		inspector.handleInput("o");
+		expect(inspector.deep).toBe(true);
+
+		// The task disappears; the list still holds one task, so the index
+		// stays in range and points at a replacement.
+		backend.setTasks([mkTask(2, true, { running: true })]);
+		await inspector.refresh();
+		expect(inspector.deep).toBe(false);
+		expect(inspector.output).toBe("");
+	});
+
+	test("the hint names the current meaning of `o`, not a fixed label", async () => {
+		const { inspector } = await deepFetching();
+		inspector.handleInput("\r");
+		await new Promise((r) => setTimeout(r, 1));
+		// The hint renders in the LIST pane's header, the narrow half of a
+		// two-pane frame, so `o more` must survive there — and `a/d switch task`
+		// beside it must still survive too, which is why the label is terse.
+		for (const width of [80, 140]) {
+			const header = inspector.render(width).join("\n");
+			expect(header).toContain("o more");
+			expect(header).toContain("a/d");
+		}
+		inspector.handleInput("o");
+		await new Promise((r) => setTimeout(r, 1));
+		for (const width of [80, 140]) {
+			expect(inspector.render(width).join("\n")).toContain("o less");
+		}
+		// The section label states which mode is ACTIVE, so a deep pane is not
+		// indistinguishable from a shallow one.
+		expect(inspector.render(140).join("\n")).toContain("Recent Logs · full");
+	});
+});
+
 describe("Details stays readable under load", () => {
 	test("a full-concurrency list still leaves Details its floor", async () => {
 		const inspector = await inspectorWith(sixteenRunning(), () => 40);
