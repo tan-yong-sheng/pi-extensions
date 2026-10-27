@@ -119,7 +119,7 @@ exports[`render golden frames list only, empty session: list-only-empty 1`] = `
 exports[`render golden frames details open, narrow (stacked): details-stacked 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)              │                                                       │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                       │
+│ Esc collapse · w/s scroll · o more · a/d │                                                       │
 │                                          │                                                       │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                          │
 │                                          │ Status       ● Running · 0s                           │
@@ -154,7 +154,7 @@ exports[`render golden frames details open, narrow (stacked): details-stacked 1`
 exports[`render golden frames details open, wide (two pane): details-two-pane 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)              │                                                                                               │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                                                               │
+│ Esc collapse · w/s scroll · o more · a/d │                                                                                               │
 │                                          │                                                                                               │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                                                  │
 │                                          │ Status       ● Running · 0s                                                                   │
@@ -189,7 +189,7 @@ exports[`render golden frames details open, wide (two pane): details-two-pane 1`
 exports[`render golden frames details open, long log with a pager: details-pager 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)              │                                                                           │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
 │ Background 1 active · 1 agents           │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
@@ -224,7 +224,7 @@ exports[`render golden frames details open, long log with a pager: details-pager
 exports[`render golden frames stopped task shows a stopped status: details-stopped 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)              │                                                                           │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
 │ Agents (1)                               │ Details · #9                                                              │
 │ ❯ #9    ■ Stopped     0s        subagent…│ Status       ■ Stopped · 0s                                               │
@@ -365,7 +365,7 @@ exports[`render golden frames short terminal 6 rows (details open): short-6-deta
 exports[`render golden frames short terminal 10 rows (details open): short-10-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)              │                                                                           │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
 │ Agents (4)                               │ Details · #1                                                              │
 │ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
@@ -376,7 +376,7 @@ exports[`render golden frames short terminal 10 rows (details open): short-10-de
 exports[`render golden frames short terminal 14 rows (details open): short-14-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)              │                                                                           │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
 │ Agents (4)                               │ Details · #1                                                              │
 │ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
@@ -390,7 +390,7 @@ exports[`render golden frames short terminal 14 rows (details open): short-14-de
 exports[`render golden frames short terminal 20 rows (details open): short-20-details 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)              │                                                                           │
-│ Esc collapse · w/s scroll · a/d switch ta│                                                                           │
+│ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │

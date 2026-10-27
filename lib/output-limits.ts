@@ -31,6 +31,15 @@ function cutSafely(value: string, max: number): string {
 	return HIGH_SURROGATE_AT_END.test(cut) ? cut.slice(0, -1) : cut;
 }
 
+/** A UTF-16 low surrogate sitting at the START of a tail-cut string. */
+const LOW_SURROGATE_AT_START = /^[\uDC00-\uDFFF]/;
+
+/** Drop a leading half of an astral character. A tail cut can land on one; the
+ * head cut's high-surrogate guard cannot see it. */
+function dropLowSurrogateAtStart(value: string): string {
+	return LOW_SURROGATE_AT_START.test(value) ? value.slice(1) : value;
+}
+
 /** Bound plain text while preserving a useful, explicit truncation marker. */
 export function boundedText(
 	text: string,
@@ -46,4 +55,43 @@ export function boundedText(
 	// returned "\n\n[\ud83d".
 	if (marker.length >= maxChars) return cutSafely(marker, maxChars);
 	return cutSafely(text, maxChars - marker.length) + marker;
+}
+
+/** Bound plain text to its TAIL, with an explicit truncation marker.
+ *
+ * `boundedText` keeps the HEAD, which is right for a tool result the model
+ * reads from the start. A LOG TAIL is the opposite: the newest bytes are the
+ * ones that matter, and a head-keeping bound silently drops them — the pane
+ * labelled "Recent Logs" would show the OLDEST end of the window it fetched
+ * and throw away what just happened.
+ *
+ * The marker names the cut honestly: how many characters survived, out of how
+ * many there were, and that the END is what is shown. It has to be honest
+ * about its own cost too — the marker spends part of the budget, so the count
+ * it states is the count that actually survived, and the two are settled
+ * together. A bound too small for the marker keeps the tail and drops the
+ * notice: the log is worth more than the sentence about it.
+ */
+export function boundedTail(
+	text: string,
+	maxChars: number,
+	label = "output",
+): string {
+	if (maxChars <= 0) return "";
+	if (text.length <= maxChars) return text;
+	const prefix = `\n\n[${label} truncated: showing the last `;
+	const suffix = ` characters of ${text.length}]`;
+	// The kept count and the marker's length depend on each other (the count
+	// is part of the marker), so try the digit widths: the first one whose
+	// candidate really has that many digits is the exact solution, because
+	// count + marker then equals the bound to the character.
+	for (let digits = 1; digits <= 8; digits++) {
+		const kept = maxChars - prefix.length - suffix.length - digits;
+		if (kept <= 0) break;
+		if (String(kept).length !== digits) continue;
+		const content = text.slice(text.length - kept);
+		return dropLowSurrogateAtStart(content) + `${prefix}${kept}${suffix}`;
+	}
+	// No room for an honest marker: show the tail itself.
+	return dropLowSurrogateAtStart(cutSafely(text.slice(-maxChars), maxChars));
 }

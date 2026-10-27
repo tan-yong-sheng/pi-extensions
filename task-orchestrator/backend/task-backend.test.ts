@@ -47,6 +47,35 @@ describe("FakeTaskBackend", () => {
 	});
 });
 
+describe("logLinesFor — the window a task's log is fetched with", () => {
+	const shell = task(1, running());
+	const subagent = task(2, running(), { label: "pi-session:s;subagent:scout;completion:follow-up" });
+
+	test("a shell task's log is plain output, so the plain window fits", async () => {
+		const { logLinesFor } = await import("./task-backend.ts");
+		expect(logLinesFor(shell, false)).toBe(15);
+	});
+
+	test("a subagent's log is an event stream, so it gets the wide window", async () => {
+		const { logLinesFor } = await import("./task-backend.ts");
+		// A complete tool call is 1.6% of that stream's lines, so the plain
+		// 15-line window holds one by luck — and when it misses, the pane has
+		// no "→" row to show.
+		expect(logLinesFor(subagent, false)).toBe(400);
+	});
+
+	test("deep never fetches LESS than shallow", async () => {
+		const { logLinesFor } = await import("./task-backend.ts");
+		expect(logLinesFor(shell, true)).toBeGreaterThan(logLinesFor(shell, false));
+		expect(logLinesFor(subagent, true)).toBeGreaterThanOrEqual(logLinesFor(subagent, false));
+	});
+
+	test("the window is bounded — never the daemon's --full", async () => {
+		const { logLinesFor } = await import("./task-backend.ts");
+		expect(logLinesFor(subagent, true)).toBeLessThanOrEqual(1000);
+	});
+});
+
 describe("pueueLogDir + logMtimeMs (issue #11)", () => {
 	test("portable resolution: override, XDG, then ~/.local/share fallback", async () => {
 		const { pueueLogDir } = await import("./task-backend.ts");

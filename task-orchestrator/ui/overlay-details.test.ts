@@ -90,8 +90,16 @@ describe("buildDetailsRows: state stamps", () => {
 	});
 
 	test("a delayed stash gets a Starts field with an absolute time and countdown", () => {
-		const at = new Date(Date.now() + 40 * 60_000).toISOString();
-		const rows = text(buildDetailsRows(input({ task: task({ Stashed: { enqueue_at: at } }) })));
+		// The clock is INJECTED, not read twice: the old form took `Date.now()`
+		// here and again inside the renderer, so the countdown lost a
+		// millisecond between them and read "39m 59s" instead of "40m" — a
+		// race that passed only when both calls landed in the same
+		// millisecond.
+		const at = new Date(Date.parse(NOW) + 40 * 60_000).toISOString();
+		const rows = text(buildDetailsRows(input({
+			task: task({ Stashed: { enqueue_at: at } }),
+			nowIso: NOW,
+		})));
 
 		// The stamp is date-aware, so a run near midnight legitimately says
 		// "tomorrow HH:MM" or even a weekday. Pin the shape, not the hour.

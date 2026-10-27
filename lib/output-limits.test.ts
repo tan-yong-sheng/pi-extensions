@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boundedText, positiveLimit } from "./output-limits.ts";
+import { boundedTail, boundedText, positiveLimit } from "./output-limits.ts";
 
 describe("boundedText", () => {
 	test("returns short text unchanged", () => {
@@ -98,5 +98,74 @@ describe("positiveLimit", () => {
 		["NaN", "NaN"],
 	])("falls back for %s", (_label, value) => {
 		expect(positiveLimit(value, 42)).toBe(42);
+	});
+});
+describe("boundedTail", () => {
+	test("text inside the bound is untouched", () => {
+		expect(boundedTail("hello", 100)).toBe("hello");
+	});
+
+	test("a non-positive bound yields nothing", () => {
+		expect(boundedTail("hello", 0)).toBe("");
+		expect(boundedTail("hello", -1)).toBe("");
+	});
+
+	test("it keeps the END, not the start", () => {
+		const out = boundedTail("OLD".padEnd(500, ".") + "NEW", 120, "log");
+		expect(out).toContain("NEW");
+		expect(out).not.toContain("OLD");
+	});
+
+	test("the marker says how much was dropped and that the end survived", () => {
+		const out = boundedTail("x".repeat(1000), 200, "overlay output");
+		expect(out).toContain("overlay output truncated");
+		expect(out).toContain("characters of 1000");
+	});
+
+	test("the count in the marker is the count that actually survived", () => {
+		// The marker spends part of the budget, so a marker claiming the
+		// WHOLE bound over-promises by its own length. The stated count must
+		// be the number of source characters kept, or the pane lies about
+		// how much of the log the reader is looking at.
+		const source = "x".repeat(1000);
+		const out = boundedTail(source, 200, "overlay output");
+		const stated = Number(out.match(/showing the last (\d+) characters/)?.[1]);
+		expect(Number.isFinite(stated)).toBe(true);
+		expect(stated).toBeGreaterThan(0);
+		const kept = out.slice(0, out.indexOf("\n\n["));
+		expect(kept.length).toBe(stated);
+		expect(kept).toBe(source.slice(source.length - stated));
+	});
+
+	test("a bound too small for the marker keeps the tail anyway", () => {
+		// The marker used to be able to swallow the whole budget: a tiny
+		// bound returned a truncated MARKER and no log at all, which is the
+		// opposite of what a tail bound is for.
+		const source = "HEAD".padEnd(500, ".") + "TAIL";
+		const out = boundedTail(source, 40, "log");
+		expect(out.length).toBeLessThanOrEqual(40);
+		expect(out).toContain("TAIL");
+		expect(out).not.toContain("HEAD");
+	});
+
+	test("the result never exceeds the bound", () => {
+		const out = boundedTail("y".repeat(1000), 200);
+		expect(out.length).toBeLessThanOrEqual(200);
+	});
+
+	test("the kept tail never starts on half an astral character", () => {
+		const emoji = "\u{1F600}";
+		const text = "a".repeat(200) + emoji;
+		// Which bound lands the cut INSIDE the emoji depends on the marker's
+		// own length, so sweep the bounds instead of pinning one: for some
+		// values the kept tail starts on the low half, for others on the high
+		// half, and a lone surrogate at the start is the broken outcome.
+		for (let max = 40; max <= 120; max++) {
+			const out = boundedTail(text, max);
+			expect(out.length).toBeLessThanOrEqual(max);
+			const first = out.codePointAt(0)!;
+			const loneSurrogate = first >= 0xd800 && first <= 0xdfff;
+			expect(loneSurrogate).toBe(false);
+		}
 	});
 });

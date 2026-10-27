@@ -16,7 +16,8 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { cliError, parseJson, LOG_LINES, type CliResult } from "./pueue-process.ts";
+import { cliError, parseJson, LOG_LINES, SUBAGENT_LOG_LINES, type CliResult } from "./pueue-process.ts";
+import { DEEP_READ_LINES } from "../delivery/status-log.ts";
 import { stopTask } from "./task-ops.ts";
 import { taskMetadata, type CompletionMode } from "../model/task-label.ts";
 import {
@@ -41,7 +42,11 @@ export type BulkRestartMode = "failed" | "all";
 // never imports pueue, Delivery, or labels. */
 export interface TaskBackend {
 	list(): Promise<PueueTask[]>;
-	log(task: PueueTask): Promise<string>;
+	/** Log text for one task. `deep` widens the daemon-side line window
+	 * (`LOG_LINES` → `DEEP_READ_LINES`) for the overlay's full-output mode.
+	 * It deliberately does NOT map to `pueue log --full`: pueued would then
+	 * materialize the whole log as one non-streamable JSON blob. */
+	log(task: PueueTask, deep?: boolean): Promise<string>;
 	kill(task: PueueTask, silent: boolean): Promise<void>;
 	restart(task: PueueTask): Promise<void>;
 	bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]>;
@@ -104,7 +109,7 @@ export class FakeTaskBackend implements TaskBackend {
 		return this.tasks.map((t) => ({ ...t }));
 	}
 
-	async log(task: PueueTask): Promise<string> {
+	async log(task: PueueTask, _deep = false): Promise<string> {
 		if (this.failOn.log) throw new Error(this.failOn.log);
 		this.calls.push({ op: "log", id: task.id });
 		return this.logs[task.id] ?? "";
@@ -163,6 +168,29 @@ export type PiBackendDeps = {
 	escapeXml: (value: unknown) => string;
 };
 
+/**
+ * The `pueue log --lines` window for a task's log.
+ *
+ * One owner, because the window means different things for the two kinds of
+ * log and the difference is not cosmetic:
+ *
+ * - A SHELL task's log is plain output. Its window is `LOG_LINES`, and the
+ *   overlay's `o` widens it to `DEEP_READ_LINES`.
+ * - A SUBAGENT's log is a `pi --mode json` event stream, where a complete
+ *   tool call is 1.6% of the lines (see `SUBAGENT_LOG_LINES`). A window
+ *   sized for plain text is a coin flip on whether the pane has any tool call
+ *   to show, so a subagent always gets the wide window — and `o` then shows
+ *   MORE of it (every row, and a far larger character budget) rather than
+ *   fetching a different slice.
+ *
+ * `deep` never fetches LESS than the shallow path: a "more" key that quietly
+ * narrows the window would be a lie.
+ */
+export function logLinesFor(task: PueueTask, deep: boolean): number {
+	const shallow = taskMetadata(task).subagentAgent ? SUBAGENT_LOG_LINES : LOG_LINES;
+	return deep ? Math.max(shallow, DEEP_READ_LINES) : shallow;
+}
+
 export class PiTaskBackend implements TaskBackend {
 	constructor(
 		private readonly deps: PiBackendDeps,
@@ -178,8 +206,9 @@ export class PiTaskBackend implements TaskBackend {
 		return this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
 	}
 
-	async log(task: PueueTask): Promise<string> {
-		const result = await this.pueueLog(["log", "--json", "--lines", String(LOG_LINES), String(task.id)]);
+	async log(task: PueueTask, deep = false): Promise<string> {
+		const lines = logLinesFor(task, deep);
+		const result = await this.pueueLog(["log", "--json", "--lines", String(lines), String(task.id)]);
 		if (result.code !== 0) throw cliError(result, "pueue log");
 		if (!result.stdout.trim()) return "";
 		const logs = parseJson<Record<string, { output?: string }>>(result, "pueue log");
