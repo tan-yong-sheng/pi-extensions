@@ -573,13 +573,14 @@ export class TaskInspector implements Component {
 					// selection guard.
 					const request = ++this.logRequest;
 					const taskId = current.id;
+					const deep = this.deep;
 					try {
-						const output = await this.backend.log(current, this.deep);
-						if (request === this.logRequest && this.expanded && this.selectedTask()?.id === taskId) {
+						const output = await this.backend.log(current, deep);
+						if (request === this.logRequest && deep === this.deep && this.expanded && this.selectedTask()?.id === taskId) {
 							this.output = output;
 						}
 					} catch (error) {
-						if (request === this.logRequest && this.expanded && this.selectedTask()?.id === taskId) {
+						if (request === this.logRequest && deep === this.deep && this.expanded && this.selectedTask()?.id === taskId) {
 							this.error = error instanceof Error ? error.message : String(error);
 						}
 					}
@@ -704,16 +705,23 @@ export class TaskInspector implements Component {
 	private async loadLogInto(task: PueueTask, resetScroll: boolean): Promise<void> {
 		const request = ++this.logRequest;
 		const taskId = task.id;
+		// The MODE is part of what a result means: a deep window that lands
+		// after the user pressed `o` again would put the wider output under
+		// the shallow label. A result fetched in the other mode is stale, so
+		// it is dropped — the pane keeps the window it was already showing.
+		const deep = this.deep;
 		this.loading = true;
 		this.requestRender();
 		try {
-			const output = await this.backend.log(task, this.deep);
+			const output = await this.backend.log(task, deep);
 			if (request !== this.logRequest) return;
+			if (deep !== this.deep) return;
 			if (!this.expanded || this.selectedTask()?.id !== taskId) return;
 			this.output = output;
 			this.error = undefined;
 		} catch (error) {
 			if (request !== this.logRequest) return;
+			if (deep !== this.deep) return;
 			if (!this.expanded || this.selectedTask()?.id !== taskId) return;
 			this.error = error instanceof Error ? error.message : String(error);
 		} finally {

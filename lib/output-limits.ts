@@ -66,7 +66,11 @@ export function boundedText(
  * and throw away what just happened.
  *
  * The marker names the cut honestly: how many characters survived, out of how
- * many there were, and that the END is what is shown.
+ * many there were, and that the END is what is shown. It has to be honest
+ * about its own cost too — the marker spends part of the budget, so the count
+ * it states is the count that actually survived, and the two are settled
+ * together. A bound too small for the marker keeps the tail and drops the
+ * notice: the log is worth more than the sentence about it.
  */
 export function boundedTail(
 	text: string,
@@ -75,8 +79,19 @@ export function boundedTail(
 ): string {
 	if (maxChars <= 0) return "";
 	if (text.length <= maxChars) return text;
-	const marker = `\n\n[${label} truncated: showing the last ${maxChars} characters of ${text.length}]`;
-	if (marker.length >= maxChars) return cutSafely(marker, maxChars);
-	const kept = text.slice(text.length - (maxChars - marker.length));
-	return dropLowSurrogateAtStart(kept) + marker;
+	const prefix = `\n\n[${label} truncated: showing the last `;
+	const suffix = ` characters of ${text.length}]`;
+	// The kept count and the marker's length depend on each other (the count
+	// is part of the marker), so try the digit widths: the first one whose
+	// candidate really has that many digits is the exact solution, because
+	// count + marker then equals the bound to the character.
+	for (let digits = 1; digits <= 8; digits++) {
+		const kept = maxChars - prefix.length - suffix.length - digits;
+		if (kept <= 0) break;
+		if (String(kept).length !== digits) continue;
+		const content = text.slice(text.length - kept);
+		return dropLowSurrogateAtStart(content) + `${prefix}${kept}${suffix}`;
+	}
+	// No room for an honest marker: show the tail itself.
+	return dropLowSurrogateAtStart(cutSafely(text.slice(-maxChars), maxChars));
 }

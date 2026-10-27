@@ -81,6 +81,11 @@ export const ACTIVITY_TEXT_PREVIEW_LINES = 3;
  * ~40 ms. */
 export const ACTIVITY_MAX_CHARS = 4_000;
 
+/** The shallow budget for a raw body section (the log tail, a failure
+ * message). One name for one budget: the body and the error beside it are
+ * the same kind of text and must be bounded the same way. */
+export const BODY_MAX_CHARS = 4_000;
+
 /** Body bound in full-output mode. The fetch already caps the line count, but a
  * single log line can be megabytes (a JSON event carrying a file read), and
  * `fitBody` re-wraps the WHOLE body on every render — every poll tick and every
@@ -311,7 +316,13 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 		const failure = meta.subagentAgent ? extractLogError(output) : undefined;
 		if (failure) {
 			const label = failure.stopReason ? ` [${failure.stopReason}]` : "";
-			pushBody(`${failure.errorMessage ? `${failure.errorMessage}${label}` : label.trim()}`);
+			const message = failure.errorMessage ? `${failure.errorMessage}${label}` : label.trim();
+			// The failure leads, because it is the diagnosis. But it is log
+			// text: `pushBody` only WRAPS, so an unbounded errorMessage would
+			// put thousands of rows in the pane on every render. Bound it like
+			// the raw body below, keeping the tail — the end of a provider
+			// error is the part that names the failure.
+			pushBody(boundedTail(message, deep ? DEEP_OUTPUT_MAX_CHARS : BODY_MAX_CHARS, "error"));
 		}
 		pushActivity(activity.items);
 		return rows;
@@ -335,6 +346,6 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 	// window is the last N lines, and a head-keeping cut would drop the most
 	// recent output — exactly what the user pressed `o` to see. The activity
 	// view above already walks newest-first for the same reason.
-	pushBody(boundedTail(output, deep ? DEEP_OUTPUT_MAX_CHARS : 4_000, "overlay output"));
+	pushBody(boundedTail(output, deep ? DEEP_OUTPUT_MAX_CHARS : BODY_MAX_CHARS, "overlay output"));
 	return rows;
 }

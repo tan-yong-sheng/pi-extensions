@@ -59,6 +59,23 @@ describe("log activity", () => {
 		expect((items[1] as any).text).toBe("done");
 	});
 
+	test("strips terminal escapes off ARGUMENT KEYS too", () => {
+		// An unknown tool's fallback prints `JSON.stringify(args)`, so a key
+		// carrying an escape reaches the terminal through the KEY. Values were
+		// stripped already; keys are the other half of the same hole.
+		const log = [
+			JSON.stringify({
+				type: "tool_execution_start",
+				toolName: "mystery_tool",
+				args: { "\u001b]0;stolen\u0007": "v", nested: { "\u001b[31m": "v" } },
+			}),
+		].join("\n");
+
+		const { items } = extractLogActivity(log);
+		expect(JSON.stringify(items)).not.toContain("\\u001b");
+		expect((items[0] as any).args.nested).toEqual({ "": "v" });
+	});
+
 	test("no activity yields an empty list so the caller can fall back", () => {
 		expect(extractLogActivity("")).toEqual({ items: [], events: 0 });
 		expect(extractLogActivity(undefined)).toEqual({ items: [], events: 0 });

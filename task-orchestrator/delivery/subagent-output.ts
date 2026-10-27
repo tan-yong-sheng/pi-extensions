@@ -169,13 +169,16 @@ export function extractLogActivity(jsonLines: string | undefined): LogActivity {
  *
  * Every string inside is escape-stripped, at any depth: the log is
  * task-derived bytes and the styled wrap downstream preserves escapes.
+ * KEYS are stripped too: an unknown tool's fallback prints
+ * `JSON.stringify(args)`, so a key carrying an OSC sequence would reach the
+ * terminal through the key rather than the value.
  */
 function safeArgs(raw: unknown): Record<string, unknown> {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
 	const args: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
 		const safe = safeValue(value);
-		if (safe !== undefined) args[key] = safe;
+		if (safe !== undefined) args[stripTerminalEscapes(key)] = safe;
 	}
 	return args;
 }
@@ -193,7 +196,7 @@ function safeValue(value: unknown): unknown {
 		const out: Record<string, unknown> = {};
 		for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
 			const safe = safeValue(item);
-			if (safe !== undefined) out[key] = safe;
+			if (safe !== undefined) out[stripTerminalEscapes(key)] = safe;
 		}
 		return out;
 	}

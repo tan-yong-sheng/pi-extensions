@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS, type DetailsInput } from "./overlay-details.ts";
+import { buildDetailsRows, BODY_MAX_CHARS, DEEP_OUTPUT_MAX_CHARS, type DetailsInput } from "./overlay-details.ts";
 
 /**
  * The activity list: a subagent's log is a `pi --mode json` event stream, and
@@ -84,6 +84,23 @@ describe("buildDetailsRows: the pane never shows the wire format", () => {
 		})));
 
 		expect(rows).toContain("plain command output");
+	});
+
+	test("a huge provider error is bounded instead of flooding the pane", () => {
+		// The failure leads, because it is the diagnosis — but it is log text,
+		// and the body helper only WRAPS. An unbounded error message would put
+		// thousands of rows in the pane on every poll tick.
+		const output = [
+			toolCall("bash", { command: "ls" }),
+			ev({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "E".repeat(50_000) } }),
+		].join("\n");
+		const rows = text(buildDetailsRows(input({
+			task: task({ Done: { result: "Error" } }, "pi-session:s;subagent:scout;completion:follow-up"),
+			output,
+		})));
+
+		expect(rows.length).toBeLessThan(20_000);
+		expect(rows).toContain("error truncated");
 	});
 });
 
@@ -285,8 +302,15 @@ describe("buildDetailsRows: deep output mode", () => {
 		})));
 
 		// The marker is a long phrase in a wrapped body, so it legitimately
-		// spans rows: compare with whitespace collapsed.
-		expect(rows.replace(/\s+/g, " ")).toContain("truncated: showing the last 4000 characters of 20000");
+		// spans rows: compare with whitespace collapsed. It also has to be
+		// honest: the marker spends part of the bound, so the count it states
+		// is the count that survived — never the whole bound.
+		const flat = rows.replace(/\s+/g, " ");
+		expect(flat).toContain("truncated: showing the last");
+		expect(flat).toContain("characters of 20000");
+		const stated = Number(flat.match(/showing the last (\d+) characters of 20000/)?.[1]);
+		expect(stated).toBeGreaterThan(0);
+		expect(stated).toBeLessThan(BODY_MAX_CHARS);
 	});
 
 	test("the bound keeps the NEWEST output, because the log is a tail", () => {
@@ -309,7 +333,12 @@ describe("buildDetailsRows: deep output mode", () => {
 			deep: true,
 		})));
 
-		expect(rows.replace(/\s+/g, " ")).toContain(`truncated: showing the last ${DEEP_OUTPUT_MAX_CHARS} characters of ${DEEP_OUTPUT_MAX_CHARS + 5_000}`);
+		const flat = rows.replace(/\s+/g, " ");
+		expect(flat).toContain("truncated: showing the last");
+		expect(flat).toContain(`characters of ${DEEP_OUTPUT_MAX_CHARS + 5_000}`);
+		const stated = Number(flat.match(/showing the last (\d+) characters of/)?.[1]);
+		expect(stated).toBeGreaterThan(0);
+		expect(stated).toBeLessThan(DEEP_OUTPUT_MAX_CHARS);
 	});
 
 	test("deep mode raises the extracted subagent answer bound", () => {

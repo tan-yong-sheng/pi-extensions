@@ -1086,3 +1086,53 @@ describe("the overlay row budget is the height the host keeps", () => {
 		expect(mismatches).toEqual([]);
 	});
 });
+
+describe("the `o` full-output toggle cannot label the wrong window", () => {
+	test("a deep fetch that lands after `o` was pressed again is discarded", async () => {
+		// Pressing `o` twice quickly means "on, then off". The deep fetch is
+		// still in flight when the second press arrives, and its result used
+		// to land under the SHALLOW label — the pane claimed to show the
+		// ordinary window while showing the wider one.
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const task = {
+			id: 1, group: "g", status: { Running: {} },
+			label: "pi-session:s;subagent:scout;completion:follow-up",
+			command: "pi --mode json", path: "/tmp", created_at: new Date().toISOString(),
+		};
+		let release: ((value: string) => void) | undefined;
+		const backend = new FakeTaskBackend([task as never]);
+		backend.log = async (_task: never, deep = false) => {
+			if (!deep) return "SHALLOW";
+			return new Promise<string>((resolve) => { release = resolve; });
+		};
+
+		const inspector: any = new TaskInspector(theme, () => {}, backend, () => {});
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		inspector.tasks = [task];
+		inspector.selected = 0;
+		inspector.expanded = true;
+		// Let the constructor's own refresh settle FIRST: it fetches the
+		// shallow window, and a fetch still in flight would invalidate the
+		// deep request through the request token instead of through the mode
+		// guard this test is about.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The shallow window is already on screen when the user asks for more.
+		inspector.output = "SHALLOW";
+
+		inspector.handleInput("o"); // deep fetch starts, never settles
+		expect(release).toBeDefined();
+		inspector.handleInput("o"); // deep off again
+		expect(inspector.deep).toBe(false);
+
+		release!("DEEP");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(inspector.output).toBe("SHALLOW");
+		// The stale fetch must not leave the pane stuck on "Loading output...".
+		expect(inspector.loading).toBe(false);
+		clearInterval(inspector.timer);
+	});
+});

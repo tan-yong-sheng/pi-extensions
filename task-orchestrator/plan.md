@@ -304,8 +304,11 @@ recent output — the opposite of what "Recent Logs" and the `o` key promise.
 Fixed with `boundedTail` (`lib/output-limits.ts`), a tail-keeping bound used
 by both log paths (the fallback body and the live follow buffer — a follow
 chunk is the newest bytes, so a head cut there threw away the chunk that had
-just arrived). The marker says so explicitly: "showing the last 4000
-characters of 20000". A tail cut can land inside an astral character, so the
+just arrived). The marker says so explicitly, and it is honest about its own
+cost: "showing the last <N> characters of 20000", where <N> is the number that
+actually SURVIVED — the marker spends part of the bound, so a marker claiming
+the whole bound over-promises by its own length. A tail cut can land inside an
+astral character, so the
 helper drops an orphaned surrogate half at the start (the head cut's guard
 cannot see that case) and the test sweeps the bound values rather than
 pinning one, because which value lands the cut depends on the marker's own
@@ -313,6 +316,53 @@ length.
 
 Verified: the new test fails against the old head-keeping bound (3 failures)
 and passes with `boundedTail`; `bun run validate` → 1572 pass / 0 fail.
+
+#### Review round 2 — `ocr review --from origin/main --to <branch>`
+
+The second reviewer (`ocr`, 17 files, 15 comments) found five distinct defects
+— three of them the same root cause reported from three files. All five are
+fixed, each with a test that fails without its fix:
+
+- **Terminal-escape injection through ARGUMENT KEYS (security, high).** The
+  first round stripped escapes from argument VALUES. Keys were copied
+  verbatim, and an unknown tool's fallback prints `JSON.stringify(args)` — so
+  a log event carrying an OSC sequence in a KEY still reached the terminal
+  through the styled wrap, which preserves escapes by design. Keys are now
+  stripped at every nesting depth (`safeValue`).
+- **A malformed event could crash the pane (bug, medium).** The formatter
+  assumed `path`/`command`/`content` were strings and called string methods on
+  them; the log is untrusted JSON, so `{path: 42}` threw inside the overlay's
+  draw. The formatter now coerces each field it reads (`asText`/`asCount`) and
+  degrades to the fallback instead of throwing — which also makes the shared
+  formatter total for the inline card.
+- **An unbounded failure message (correctness, medium).** The error leads the
+  activity section, and `pushBody` only WRAPS: a provider error of megabytes
+  put thousands of rows in the pane on every render, past both the activity
+  and output budgets. The error is now bounded like the raw body, keeping the
+  tail (the end of a provider error is the part that names the failure).
+- **The truncation marker over-promised (correctness, medium).** `boundedTail`
+  said "showing the last <maxChars> characters" while the marker itself had
+  eaten that many, and a bound too small for the marker returned the marker
+  ALONE — a notice with no log in it. The kept count and the marker's length
+  are now settled together, so the stated count is the count that survived,
+  and a bound with no room for the marker keeps the tail and drops the notice.
+- **A deep fetch could land under the shallow label (state, medium).** Pressing
+  `o` twice quickly meant "on, then off", but the in-flight deep fetch still
+  landed and put the wider window under the ordinary label. A result fetched in
+  the other mode is now stale and is dropped (the pane keeps the window it was
+  already showing); the request token already covered selection changes.
+
+**The performance finding was measured, not fixed.** The reviewer noted that
+Details parses the event stream up to three times per render. Measured on a
+real 685 KB window (`pueue` log 1082, 400 lines): `extractLogActivity` 3.7 ms,
+`extractLogError` 3.0 ms, `extractSubagentFinalOutput` 2.9 ms — about 9.6 ms
+per render, against a 16 ms frame. The pane re-renders on a 3 s poll tick and
+on keypresses, so this is not a user-visible cost, and a single-pass scanner
+would be a refactor of three functions for no observable gain. Recorded here
+rather than silently ignored.
+
+Verified: each fix has a test that fails without it (5/5 red); `bun run
+validate` → typecheck 0, gate PASS, `bun test` 1587 pass / 0 fail.
 
 ### Session-scoped settled flush — SHIPPED 2026-10-05 (`5e3e1ef`)
 

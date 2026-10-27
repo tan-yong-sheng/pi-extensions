@@ -119,7 +119,33 @@ describe("boundedTail", () => {
 	test("the marker says how much was dropped and that the end survived", () => {
 		const out = boundedTail("x".repeat(1000), 200, "overlay output");
 		expect(out).toContain("overlay output truncated");
-		expect(out).toContain("showing the last 200 characters of 1000");
+		expect(out).toContain("characters of 1000");
+	});
+
+	test("the count in the marker is the count that actually survived", () => {
+		// The marker spends part of the budget, so a marker claiming the
+		// WHOLE bound over-promises by its own length. The stated count must
+		// be the number of source characters kept, or the pane lies about
+		// how much of the log the reader is looking at.
+		const source = "x".repeat(1000);
+		const out = boundedTail(source, 200, "overlay output");
+		const stated = Number(out.match(/showing the last (\d+) characters/)?.[1]);
+		expect(Number.isFinite(stated)).toBe(true);
+		expect(stated).toBeGreaterThan(0);
+		const kept = out.slice(0, out.indexOf("\n\n["));
+		expect(kept.length).toBe(stated);
+		expect(kept).toBe(source.slice(source.length - stated));
+	});
+
+	test("a bound too small for the marker keeps the tail anyway", () => {
+		// The marker used to be able to swallow the whole budget: a tiny
+		// bound returned a truncated MARKER and no log at all, which is the
+		// opposite of what a tail bound is for.
+		const source = "HEAD".padEnd(500, ".") + "TAIL";
+		const out = boundedTail(source, 40, "log");
+		expect(out.length).toBeLessThanOrEqual(40);
+		expect(out).toContain("TAIL");
+		expect(out).not.toContain("HEAD");
 	});
 
 	test("the result never exceeds the bound", () => {

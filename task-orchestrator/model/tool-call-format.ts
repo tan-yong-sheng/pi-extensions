@@ -29,21 +29,30 @@ export type DisplayItem =
 	| { type: "toolCall"; name: string; args: Record<string, any> };
 
 export function formatToolCall(toolName: string, args: Record<string, unknown>, themeFg: (color: any, text: string) => string): string {
+	// The log is UNTRUSTED JSON: a malformed or version-skewed event can carry
+	// a number where a path belongs. These coercions keep the render total —
+	// a bad field degrades to the fallback instead of throwing inside the
+	// overlay's draw. The inline card's own args are always strings, so they
+	// pass through unchanged.
+	const asText = (value: unknown, fallback: string): string =>
+		typeof value === "string" && value ? value : fallback;
+	const asCount = (value: unknown): number | undefined =>
+		typeof value === "number" && Number.isFinite(value) ? value : undefined;
 	const shortenPath = (p: string) => {
 		const home = os.homedir();
 		return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
 	};
 	switch (toolName) {
 		case "bash": {
-			const command = (args.command as string) || "...";
+			const command = asText(args.command, "...");
 			const preview = command.length > 60 ? `${command.slice(0, 60)}...` : command;
 			return themeFg("muted", "$ ") + themeFg("toolOutput", preview);
 		}
 		case "read": {
-			const rawPath = (args.file_path || args.path || "...") as string;
+			const rawPath = asText(args.file_path, asText(args.path, "..."));
 			const filePath = shortenPath(rawPath);
-			const offset = args.offset as number | undefined;
-			const limit = args.limit as number | undefined;
+			const offset = asCount(args.offset);
+			const limit = asCount(args.limit);
 			let text = themeFg("accent", filePath);
 			if (offset !== undefined || limit !== undefined) {
 				const startLine = offset ?? 1;
@@ -53,34 +62,34 @@ export function formatToolCall(toolName: string, args: Record<string, unknown>, 
 			return themeFg("muted", "read ") + text;
 		}
 		case "write": {
-			const rawPath = (args.file_path || args.path || "...") as string;
+			const rawPath = asText(args.file_path, asText(args.path, "..."));
 			const filePath = shortenPath(rawPath);
-			const content = (args.content || "") as string;
+			const content = asText(args.content, "");
 			const lines = content.split("\n").length;
 			let text = themeFg("muted", "write ") + themeFg("accent", filePath);
 			if (lines > 1) text += themeFg("dim", ` (${lines} lines)`);
 			return text;
 		}
 		case "edit": {
-			const rawPath = (args.file_path || args.path || "...") as string;
+			const rawPath = asText(args.file_path, asText(args.path, "..."));
 			return themeFg("muted", "edit ") + themeFg("accent", shortenPath(rawPath));
 		}
 		case "ls": {
-			const rawPath = (args.path || ".") as string;
+			const rawPath = asText(args.path, ".");
 			return themeFg("muted", "ls ") + themeFg("accent", shortenPath(rawPath));
 		}
 		case "find": {
-			const pattern = (args.pattern || "*") as string;
-			const rawPath = (args.path || ".") as string;
+			const pattern = asText(args.pattern, "*");
+			const rawPath = asText(args.path, ".");
 			return themeFg("muted", "find ") + themeFg("accent", pattern) + themeFg("dim", ` in ${shortenPath(rawPath)}`);
 		}
 		case "grep": {
-			const pattern = (args.pattern || "") as string;
-			const rawPath = (args.path || ".") as string;
+			const pattern = asText(args.pattern, "");
+			const rawPath = asText(args.path, ".");
 			return themeFg("muted", "grep ") + themeFg("accent", `/${pattern}/`) + themeFg("dim", ` in ${shortenPath(rawPath)}`);
 		}
 		default: {
-			const argsStr = JSON.stringify(args);
+			const argsStr = JSON.stringify(args ?? {}) ?? "{}";
 			const preview = argsStr.length > 50 ? `${argsStr.slice(0, 50)}...` : argsStr;
 			return themeFg("accent", toolName) + themeFg("dim", ` ${preview}`);
 		}
