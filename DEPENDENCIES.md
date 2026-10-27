@@ -18,6 +18,7 @@ All paths are relative to this directory (`~/.pi/agent/extensions`).
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |
 | `vision-proxy_read.ts` | `vp` CLI (vision-proxy) | Local project (no public repo): `/home/tys203831/Documents/Coding/vision-proxy` | Build the project; regenerate this file with `vp integration install pi` |
 | `rtk.ts` | `rtk` CLI | https://github.com/rtk-ai/rtk | `rtk init --agent pi` regenerates this file; `brew install rtk` puts the binary on PATH. Managed by rtk — do not hand-edit, the rewrite rules live in its Rust registry. |
+| `ai-memory-pi.ts` | `git` — reads the repo identity (common dir, remotes) to scope the memory project | https://github.com/akitaonrails/ai-memory | Managed by ai-memory — `ai-memory install-hooks --agent pi --apply` regenerates this file; `brew install akitaonrails/tap/ai-memory` provides the CLI and the server. Do not hand-edit. |
 | `bash-timeout.ts`, `protected-paths.ts`, `pi-perf.ts`, `sdk-presence.ts`, `sleep-guard.ts`, `scheduler.ts`, `lib/` | None | — | — |
 
 ## Notes on how binaries are found

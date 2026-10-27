@@ -1,6 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
+    "ai-memory-pi.ts",
     "bash-timeout.ts",
     "task-orchestrator/index.ts",
     "dcg-guard.ts",
@@ -23,6 +24,7 @@
   ],
   "ignorePatterns": [
     ".lavish/**",
+    "ai-memory-pi.ts",
     "lib/.probes/**",
     "tsconfig.generated.json",
     "dcg-guard.ts",

@@ -5,9 +5,10 @@ description: Maintain the third-party-managed Pi extension list (MANAGED_BY_THIR
 
 # Managed extensions
 
-Third-party tools (Orca IDE, herdr, vision-proxy, nono, dcg) generate or own
-extension files at the repo root and overwrite them on reinstall. Those files
-must stay out of typecheck, the SDK gate, `ocr` review, and fallow.
+Third-party tools (Orca IDE, herdr, vision-proxy, nono, dcg, rtk, ai-memory)
+generate or own extension files at the repo root and overwrite them on
+reinstall. Those files must stay out of typecheck, the SDK gate, `ocr` review,
+and fallow.
 `lib/managed.ts` `MANAGED_BY_THIRD_PARTY` is the single source of truth; every
 other list is derived from it. A second hand-maintained copy is how a managed
 file silently drifts out of an exclusion set.
@@ -36,8 +37,8 @@ entries in each of those three.
 
 ## Local edits are hidden: `skip-worktree`
 
-The eight managed files carry `git update-index --skip-worktree`, so a local
-edit to one produces **no `git status` entry and no diff**. That is deliberate —
+The managed files carry `git update-index --skip-worktree`, so a local edit to
+one produces **no `git status` entry and no diff**. That is deliberate —
 the tools rewrite these files, so their contents are not ours to review — but it
 means an edit can be silently lost from a commit.
 
@@ -56,11 +57,11 @@ Two consequences worth knowing:
   performance hint git is free to ignore, and does not survive an index refresh
   reliably.
 
-`rtk.ts` is a different case: it is **untracked** and listed in `.gitignore`,
-because it is a removed extension (`1cdba96`) that is deliberately kept on disk
-without re-entering the repo. Do not add the tracked managed files to
-`.gitignore` — it has no effect on a tracked path, so it would be a misleading
-no-op.
+`rtk.ts` was a different case once: it was removed (`1cdba96`) and kept on
+disk without re-entering the repo, which is why it was untracked and ignored.
+It came back as a managed extension (`55d9f3c`), so it is tracked like the
+rest — do not add the tracked managed files to `.gitignore`, which has no
+effect on a tracked path and would be a misleading no-op.
 
 ## Add a managed path
 
