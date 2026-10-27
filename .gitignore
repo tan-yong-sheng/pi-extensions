@@ -18,6 +18,16 @@ bun.lock
 # within a single run; never committed.
 lib/.probes/
 .tmp/
+.audit/
+
+# ai-memory's Pi hook adapter, written by `ai-memory install-hooks --agent pi
+# --apply` and rewritten on every reinstall. This repo does not ship
+# ai-memory — it is not in the extension table or DEPENDENCIES.md — so a fresh
+# clone does not need it, unlike the eight tracked tool-owned files, which the
+# docs do describe. Tracking it would put 1,300 lines of another project's
+# generated code in this history, churning on every ai-memory upgrade. The
+# tool writes the file itself; nothing here depends on the copy.
+ai-memory-pi.ts
 
 # Written from lib/managed.ts by the gate, and rebuilt by `pretypecheck`.
 # Derived state, so it is not history. The baseline files beside it

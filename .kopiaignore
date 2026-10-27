@@ -1,3 +1,5 @@
+**/.worktrees/
+**/.tmp/
 **/.fallow/
 **/.pi/
 **/.claude/
