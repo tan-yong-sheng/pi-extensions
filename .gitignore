@@ -20,6 +20,12 @@ lib/.probes/
 .tmp/
 .audit/
 
+# Kopia's backup-ignore list. Kopia is this machine's backup tool, not
+# something the repo ships: the file's rules are a local backup policy, not
+# source, and they differ per machine. Untracked on purpose (the file was
+# tracked until now) — it stays on disk, where Kopia reads it.
+.kopiaignore
+
 # Written from lib/managed.ts by the gate, and rebuilt by `pretypecheck`.
 # Derived state, so it is not history. The baseline files beside it
 # (lib/.sdk-gate-baseline.json, lib/.sdk-contract.json) ARE committed:
