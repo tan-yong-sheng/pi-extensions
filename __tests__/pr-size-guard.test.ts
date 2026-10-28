@@ -861,6 +861,29 @@ describe("inspectDiff", () => {
     expect(await inspectDiff(git, "main")).toBeUndefined();
   });
 
+  it("does not measure a truncated numstat as a complete diff", async () => {
+    const run = async (
+      _command: string,
+      args: string[],
+    ): Promise<CommandResult> => {
+      if (args[0] === "merge-base") {
+        return { stdout: "abc", stderr: "", code: 0, killed: false };
+      }
+      if (args.includes("--numstat")) {
+        return {
+          stdout: "100\t200\tpartial.ts",
+          stderr: "",
+          code: 0,
+          killed: false,
+          stdoutTruncated: true,
+        };
+      }
+      return { stdout: "partial.ts\0", stderr: "", code: 0, killed: false };
+    };
+    const git = gitRunner(run, tmpdir());
+    expect(await inspectDiff(git, "main")).toBeUndefined();
+  });
+
   it("returns a zero size for an empty diff rather than treating it as a failure", async () => {
     const git = fakeGit({
       "merge-base main HEAD": "abc",
