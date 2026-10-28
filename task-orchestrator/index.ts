@@ -449,19 +449,8 @@ bindHostShims({
 	noteDispatch: (sessionId, numericId, entry) => deliveryHost().noteDispatch(sessionId, numericId, entry),
 });
 
-// Seen-tracking for finished tasks, retained for the `c` clean flow (footer
-// `done` badge bookkeeping lives here, next to the footer it serves).
-const seenFinishedTasks = new Set<string>();
-function finishedKey(sessionId: string, numericId: number): string {
-	return `${sessionId}:${numericId}`;
-}
-function isSeenFinished(task: PueueTask): boolean {
-	const sessionId = footerSessionId;
-	return !!sessionId && seenFinishedTasks.has(finishedKey(sessionId, task.id));
-}
-function markFinishedSeen(sessionId: string | undefined, numericId: number): void {
-	if (sessionId) seenFinishedTasks.add(finishedKey(sessionId, numericId));
-}
+// Seen-tracking for finished tasks removed: Delivery is the single
+// authoritative source of truth for task delivery state.
 
 
 
@@ -574,7 +563,7 @@ function deliverImmediate(task: PueueTask, sessionId: string, silenced: boolean)
 		// Follow-up notifications queue for the fast host flush (which owns
 		// the delivered mark); everything else confirms synchronously here.
 		const meta = taskMetadata(task);
-		if (meta.onCompletion !== "follow-up" || deliveryHost().isSilent(sessionId, task.id)) {
+		if (meta.onCompletion !== "follow-up" || silenced) {
 			deliveryHost().confirmImmediate(sessionId, task.id);
 		}
 	} catch (error) {
@@ -1064,20 +1053,15 @@ function configureCompletionNotifier(): void {
 		// throw propagates so deliverImmediate() leaves delivery truth
 		// untouched and the next pass retries instead of stranding.
 		try {
-			const wantsTurn = !silenced && meta.onCompletion === "follow-up";
-			const kind = wantsTurn ? ("followUp" as const) : ("immediate" as const);
+			const kind = "immediate" as const;
 			const rid = sender.send(kind, sessionId, task.id, bodyText, normalized);
 			// Unbound sender (pre-session_start edge) marks the receipt
 			// dropped and returns undefined — never confirm delivery
 			// truth on an unsent note, or the retry is lost (OCR high).
 			if (rid === undefined) throw new Error("extension host unavailable");
-			if (kind === "immediate") {
-				host.confirmImmediate(sessionId, task.id);
-				sender.confirm(rid);
-				rescueWorktreeIfOwned(task, sessionId, "immediate");
-			}
-			// followUp kind never reaches here (queued above); immediate
-			// confirms synchronously — the flush path owns followUp marks.
+			host.confirmImmediate(sessionId, task.id);
+			sender.confirm(rid);
+			rescueWorktreeIfOwned(task, sessionId, "immediate");
 		} catch (error) {
 			console.error(
 				`[bg-tasks] completion notification failed for ${normalized.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1671,9 +1655,7 @@ export default function (pi: ExtensionAPI) {
 		completionNotifier = null;
 		clearHostGateway();
 		deliveryHost().shutdown();
-		// seenFinishedTasks intentionally survives: a reload must not resurrect
-		// `done` badges the user already acknowledged — same rule as the
-		// reference seenTaskIds set.
+		// seenFinishedTasks removed — Delivery owns authoritative delivery truth.
 		executionPolicy.clear();
 		executionInputs.clear();
 		stopFooter();
@@ -1726,7 +1708,6 @@ export default function (pi: ExtensionAPI) {
 					supersede: (sid, id, reason) => sender.supersede(sid, id, reason),
 					sendSupersededNote: (sid, id, reason, preview) => sendSupersededNote(sid, id, reason, preview),
 					recreateWorktree: (task) => recreateWorktreeForRestart(task),
-					markFinishedSeen,
 					refreshFooter: () => { void refreshFooter(); },
 					blob: (id) => deliveryHost().blob(id),
 					escapeXml,

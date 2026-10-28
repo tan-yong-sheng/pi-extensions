@@ -295,8 +295,3 @@ export async function ensureReady(signal?: AbortSignal, onReady?: () => void): P
 	});
 	return readiness;
 }
-
-/** Test hook: was the daemon ever booted/used through this module? */
-export function wasDaemonUsed(): boolean {
-	return daemonUsed;
-}

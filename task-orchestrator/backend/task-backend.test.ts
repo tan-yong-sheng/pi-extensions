@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FakeTaskBackend, restartLinks, type TaskBackend } from "./task-backend.ts";
+import { FakeTaskBackend, restartLinks, type PiBackendDeps, type TaskBackend } from "./task-backend.ts";
 import type { PueueTask } from "../model/task-state.ts";
 
 function task(id: number, status: Record<string, unknown>, extra: Record<string, unknown> = {}): PueueTask {
@@ -235,6 +235,14 @@ describe("inspector drives the backend interface", () => {
 });
 
 describe("PiTaskBackend runners", () => {
+	// Compile-time pin: `clean()` owns no finish bookkeeping. The removed
+	// `markFinishedSeen` dep is the hook this forbids — if a finish-registry
+	// dep returns to PiBackendDeps, this alias stops satisfying `never` and
+	// `bun run typecheck` (part of `bun run validate`) fails.
+	type FinishRegistryDep = Extract<keyof PiBackendDeps, "markFinishedSeen">;
+	type MustBeNever<T extends never> = T;
+	type _NoFinishRegistryDep = MustBeNever<FinishRegistryDep>;
+
 	function piDeps(over: Record<string, unknown> = {}) {
 		const seen: number[] = [];
 		return {
@@ -251,7 +259,6 @@ describe("PiTaskBackend runners", () => {
 				spawnWaiter: () => {},
 				supersede: () => 0,
 				sendSupersededNote: () => {},
-				markFinishedSeen: (_sid: string | undefined, id: number) => { seen.push(id); },
 				refreshFooter: () => {},
 				blob: () => undefined,
 				escapeXml: (v: unknown) => String(v),
@@ -260,21 +267,41 @@ describe("PiTaskBackend runners", () => {
 		};
 	}
 
-	test("clean(successfulOnly) marks only removed successful tasks seen", async () => {
+	test("clean() runs pueue clean and owns no finish bookkeeping", async () => {
 		const { PiTaskBackend } = await import("./task-backend.ts");
-		const ok = task(1, done("Success"));
+		// Only a failed done task survives `clean --successful-only`, so the
+		// returned count is 1 — and it must come from the POST-clean snapshot.
 		const failed = task(2, done("Failed"));
-		let calls = 0;
-		const snapshots = [[ok, failed], [failed]];
-		const { seen, deps } = piDeps({
-			listSessionTasks: async () => snapshots[calls++] ?? [],
+		let listCalls = 0;
+		// Every delivery-state write the backend can reach. clean() must touch
+		// none of them: finish truth belongs to Delivery, and re-adding a marker
+		// write here is the regression this pins. (The old implementation called
+		// a `markFinishedSeen` dep for each removed task; the assertions below
+		// fail if that bookkeeping comes back through any remaining dep.)
+		const writes: string[] = [];
+		const { deps } = piDeps({
+			listSessionTasks: async () => { listCalls += 1; return [failed] as never[]; },
+			markSilent: () => { writes.push("markSilent"); },
+			resetForRestart: () => { writes.push("resetForRestart"); },
+			noteDispatch: () => { writes.push("noteDispatch"); },
+			stampCreatedAt: () => { writes.push("stampCreatedAt"); },
+			spawnWaiter: () => { writes.push("spawnWaiter"); },
+			supersede: () => { writes.push("supersede"); return 0; },
+			sendSupersededNote: () => { writes.push("sendSupersededNote"); },
 		});
-		const pueueClean = async () => ({ code: 0, stdout: "", stderr: "" });
-		const backend = new PiTaskBackend(deps as never, async (a) => ({ code: 0, stdout: "", stderr: "" }), async (a, s) => ({ code: 0, stdout: "", stderr: "" }), pueueClean as never);
-		const remaining = await backend.clean(true);
-		expect(remaining).toBe(1);
-		// Only the removed SUCCESS task marks seen; retained failed keeps badge.
-		expect(seen).toEqual([1]);
+		let cleanArgs: string[] = [];
+		const pueueClean = async (args: string[]) => {
+			cleanArgs = args;
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const backend = new PiTaskBackend(deps as never, async () => ({ code: 0, stdout: "", stderr: "" }), async () => ({ code: 0, stdout: "", stderr: "" }), pueueClean as never);
+		expect(await backend.clean(true)).toBe(1);
+		expect(cleanArgs).toEqual(["clean", "--successful-only", "--group", "g"]);
+		// One post-clean snapshot and one pueue clean. No pre-clean snapshot (it
+		// would be a wasted daemon round-trip now that nothing reads it), and no
+		// delivery dep.
+		expect(listCalls).toBe(1);
+		expect(writes).toEqual([]);
 	});
 
 	test("restart routes stopped tasks through the shared closure with supersede", async () => {
