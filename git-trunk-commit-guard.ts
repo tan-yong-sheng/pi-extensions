@@ -37,14 +37,17 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall, type GitCommandRunner } from "./lib/bash-tool-call.ts";
 import { extractInnerCommands, splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import { genericWorktreeRecipe } from "./lib/worktree-recipe.ts";
-import { isAbsolute, resolve } from "node:path";
+import {
+  applyCd,
+  base,
+  type CwdState,
+  expandCommandAlias,
+  homeDir,
+  isUnresolvableTarget,
+  PROTECTED_BRANCHES,
+} from "./lib/git-command.ts";
 
-const protectedBranches = new Set([
-  "main",
-  "master",
-  "release",
-  "production",
-]);
+const protectedBranches = PROTECTED_BRANCHES;
 
 /**
  * Known ceiling (deliberate, not bugs): static tokenizing cannot see through
@@ -261,11 +264,6 @@ const COMMIT_LONG_WITH_VALUE = new Set([
 /** Env vars that redirect git to a different repo. */
 const GIT_TARGET_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"] as const;
 
-function base(cmd: string): string {
-  const b = cmd.split("/").pop() ?? cmd;
-  return b.endsWith(".exe") ? b.slice(0, -4) : b;
-}
-
 function parseEnvAssign(tok: string): [string, string] | null {
   const m = /^([A-Za-z_]\w*)=(.*)$/.exec(tok);
   return m ? [m[1], m[2]] : null;
@@ -329,76 +327,7 @@ interface GitCall {
   rest: string[];
 }
 
-/**
- * `alias.<name>=<body>` pairs from the call's own `-c` globals. Only the
- * separate-value `-c NAME=VALUE` spelling exists: git rejects `-calias.x=y`
- * (unknown option) and has no `--config` long form. git also refuses
- * aliases that shadow real commands, so a body may never replace `commit`
- * itself.
- */
-function commandAliases(globals: string[]): Map<string, string> {
-  const out = new Map<string, string>();
-  for (let i = 0; i < globals.length - 1; i++) {
-    if (globals[i] !== "-c") continue;
-    const m = /^alias\.([^=]+)=([\s\S]*)$/.exec(globals[i + 1]);
-    if (m) out.set(m[1], m[2]);
-  }
-  return out;
-}
-
-/**
- * Real git subcommand names an in-command alias can never replace: git
- * ignores an alias that shadows a builtin and runs the builtin instead
- * (so `git -c alias.status=commit status` still runs `status`). Best-effort
- * porcelain-plus-common-plumbing list; a missing obscure name degrades to
- * expanding an alias git would ignore — a false block, never a bypass.
- */
-const GIT_BUILTINS = new Set([
-  "add", "am", "apply", "archive", "bisect", "blame", "branch",
-  "bugreport", "bundle", "checkout", "cherry", "cherry-pick", "citool",
-  "clean", "clone", "column", "commit", "commit-graph", "commit-tree",
-  "config", "count-objects", "credential", "describe", "diff", "difftool",
-  "fast-export", "fast-import", "fetch", "filter-branch", "fmt-merge-msg",
-  "for-each-ref", "format-patch", "fsck", "gc", "get-tar-commit-id",
-  "gitk", "grep", "gui", "hash-object", "help", "init", "instaweb",
-  "log", "ls-files", "ls-remote", "ls-tree", "maintenance", "merge",
-  "merge-base", "mergetool", "mv", "notes", "prune", "pull", "push",
-  "range-diff", "rebase", "reflog", "remote", "repack", "replace",
-  "request-pull", "reset", "restore", "revert", "rev-list", "rev-parse",
-  "rm", "send-email", "shortlog", "show", "show-branch", "show-index",
-  "show-ref", "sparse-checkout", "stash", "status", "stripspace",
-  "submodule", "switch", "symbolic-ref", "tag", "update-index",
-  "update-ref", "var", "verify-commit", "verify-tag", "whatchanged",
-  "worktree",
-]);
-
-/**
- * Expand in-command `-c alias.name=body` definitions (git runs the alias
- * body in place of the subcommand, so `git -c alias.ci=commit ci` IS a
- * commit). Shared with git-branch-move-guard so both guards see the same
- * subcommand. Expansion is one-name-at-a-time with a seen set, so alias
- * cycles stop instead of looping. Names git would never alias-expand
- * (real builtins) are left alone; `!`-prefixed shell bodies and aliases
- * not defined in the command line are a documented ceiling.
- */
-export function expandCommandAlias(
-  subcommand: string | null,
-  rest: string[],
-  globals: string[],
-): { subcommand: string | null; rest: string[] } {
-  const aliases = commandAliases(globals);
-  const seen = new Set<string>();
-  while (subcommand !== null && !GIT_BUILTINS.has(subcommand) && !seen.has(subcommand) && aliases.has(subcommand)) {
-    seen.add(subcommand);
-    const body = splitTokens(aliases.get(subcommand) as string);
-    if (body.length === 0) return { subcommand: null, rest: [] };
-    // `!`-prefixed bodies run in a shell: not statically expandable.
-    if (body[0].startsWith("!")) break;
-    rest = [...body.slice(1), ...rest];
-    subcommand = body[0];
-  }
-  return { subcommand, rest };
-}
+export { expandCommandAlias };
 
 /**
  * Parse `git [globals] <subcommand> [args]`. Null when not a git call.
@@ -495,12 +424,6 @@ export interface CommitSite {
   unresolvedTarget?: string;
 }
 
-/** Values we cannot resolve statically → fail closed. */
-function isUnresolvableTarget(val: string): boolean {
-  if (!val) return false;
-  return val.includes("$") || val.includes("`") || val.includes("*") || val.includes("?");
-}
-
 /**
  * Expand a leading `~/` the way the shell would. `execGit` runs git via
  * argv (no shell), so an unexpanded `~` would fail the branch lookup and
@@ -532,114 +455,13 @@ function envToGlobals(env: Record<string, string>): { globals: string[]; unresol
   return { globals };
 }
 
-function homeDir(): string | null {
-  return process.env.HOME || process.env.USERPROFILE || null;
-}
-
 /**
  * Cwd state threaded through a command: the best statically-resolved path,
  * plus a fail-closed marker when the last `cd`/`pushd` destination cannot
  * be resolved statically (`$VAR`, `$(...)`, glob). Shared with
  * git-branch-move-guard, which threads the same state to its branch lookup.
  */
-export interface CwdState {
-  path: string;
-  unresolved?: string;
-  /** `pushd`-pushed directories, newest last. `popd` restores from it;
-   * an empty stack on `popd` (or a `+N` rotation, which reorders entries
-   * we never saw pushed) marks the cwd unresolved — fail closed. */
-  stack?: string[];
-}
-
-/**
- * Resolve `cd`/`pushd`/`popd` to a new cwd, skipping options (`-L`/`-P`/`-e`,
- * `--`, `pushd +N`). Bare `cd` → `$HOME`; `cd -` / bare `pushd` (previous
- * dir / stack rotation) are unknowable — the cwd is left unchanged, a
- * documented ceiling. A destination the shell would expand (`$VAR`,
- * `$(...)`, glob) cannot be resolved here; guessing a path makes the
- * branch lookup error out and (with the old fail-open lookup) allowed the
- * commit, so the destination is marked unresolved and commit sites under
- * it fail closed. A no-op cd (`cd ""`, which fails in a real shell)
- * preserves the previous marker: the cwd did not change.
- * `pushd <dir>` pushes the current path and cds; `popd` restores the
- * newest pushed entry, or marks unresolved when the stack is empty or a
- * `+N` rotation reorders entries the scanner never saw pushed.
- */
-export function applyCd(toks: string[], cur: CwdState): CwdState {
-  const cmd = base(toks[0]);
-  const isPushd = cmd === "pushd";
-  const isPopd = cmd === "popd";
-  const stack = cur.stack === undefined ? [] : [...cur.stack];
-  if (isPopd) {
-    // `popd [+N] [dir]`: any argument form reorders or names entries the
-    // scanner may never have seen pushed — unknowable, fail closed. Bare
-    // `popd` restores the newest pushed entry, or fails closed on an
-    // empty stack (it would pop the real shell's stack, which we lack).
-    const args = toks.slice(1).filter((a) => a !== "--" && a !== "-L" && a !== "-P" && a !== "-e" && a !== "-n");
-    if (args.length > 0) return { path: cur.path, unresolved: "popd with arguments", stack };
-    const prev = stack.pop();
-    if (prev === undefined) return { path: cur.path, unresolved: "popd on an empty directory stack", stack };
-    return { path: prev, stack };
-  }
-  let i = 1;
-  let sawRotation = false;
-  while (i < toks.length) {
-    const a = toks[i];
-    if (a === "--") {
-      i++;
-      break;
-    }
-    if (isPushd && /^\+[0-9]+$/.test(a)) {
-      // `pushd +N`: rotates entries the scanner never saw pushed —
-      // unknowable even with a destination, so fail closed below.
-      sawRotation = true;
-      i++;
-      continue;
-    }
-    if (a === "-L" || a === "-P" || a === "-e" || a === "-n") {
-      i++;
-      continue;
-    }
-    break;
-  }
-  const dest = toks[i];
-  // `pushd +N` rotates entries the scanner never saw pushed — unknowable
-  // even with a destination, so fail closed before resolving anything.
-  if (isPushd && sawRotation) {
-    return { path: cur.path, unresolved: `pushd rotation`, stack };
-  }
-  // No argument (bare `cd`) → $HOME. An empty *quoted* argument (`cd ""`)
-  // fails in a real shell and leaves cwd unchanged — not $HOME.
-  if (dest === undefined) {
-    if (!isPushd) {
-      const home = homeDir();
-      if (home) return { path: home, stack };
-    }
-    return { ...cur, stack };
-  }
-  if (dest === "" || dest === "-") return { ...cur, stack };
-  if (isUnresolvableTarget(dest)) return { path: cur.path, unresolved: `${cmd} ${dest}`, stack };
-  if (cur.unresolved !== undefined && !isAbsolute(dest) && !dest.startsWith("~")) {
-    // Relative destination on an unresolved base (`cd "$X" && cd sub`):
-    // the result is relative to the unexpanded `$X`, not the recorded
-    // path — keep the marker so sites under it fail closed. Only an
-    // absolute destination (or `~`, which anchors at $HOME) re-establishes
-    // a known cwd.
-    return { path: cur.path, unresolved: cur.unresolved, stack };
-  }
-  if (dest.startsWith("~")) {
-    const home = homeDir();
-    if (home && (dest === "~" || dest.startsWith("~/"))) {
-      const path = resolve(home, dest.slice(dest.startsWith("~/") ? 2 : 1));
-      if (isPushd) stack.push(cur.path);
-      return { path, stack };
-    }
-    return { ...cur, stack };
-  }
-  const path = resolve(cur.path, dest);
-  if (isPushd) stack.push(cur.path);
-  return { path, stack };
-}
+export { applyCd, type CwdState };
 
 /**
  * Find every non-dry-run `git commit` in a command, tracking `cd`/`pushd`/
