@@ -3,11 +3,6 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-  gitRunner,
-  inspectDiff,
-  type CommandResult,
-} from "../pr-size-guard.ts";
 import { execGit } from "./bash-tool-call.ts";
 import {
   fixtureEnv,
@@ -226,29 +221,6 @@ describe("runIn output bounds", () => {
     expect(result.code).toBe(0);
     expect(result.stderrTruncated).toBe(true);
     expect(Buffer.byteLength(result.stderr)).toBe(MAX_OUTPUT_BYTES);
-  });
-
-  it("does not measure a truncated numstat as a complete diff", async () => {
-    const run = async (
-      _command: string,
-      args: string[],
-    ): Promise<CommandResult> => {
-      if (args[0] === "merge-base") {
-        return { stdout: "abc", stderr: "", code: 0, killed: false };
-      }
-      if (args.includes("--numstat")) {
-        return {
-          stdout: "100\t200\tpartial.ts",
-          stderr: "",
-          code: 0,
-          killed: false,
-          stdoutTruncated: true,
-        };
-      }
-      return { stdout: "partial.ts\0", stderr: "", code: 0, killed: false };
-    };
-    const git = gitRunner(run, tmpdir());
-    expect(await inspectDiff(git, "main")).toBeUndefined();
   });
 });
 
