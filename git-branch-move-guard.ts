@@ -92,16 +92,11 @@ import {
   applyCd,
   type CwdState,
   expandCommandAlias,
-} from "./git-trunk-commit-guard.ts";
+  PROTECTED_BRANCHES,
+} from "./lib/git-command.ts";
 import { extractInnerCommands } from "./lib/shell-tokenize.ts";
 
-/** Kept in sync with the set in git-trunk-commit-guard.ts (same trunk branches). */
-export const PROTECTED_BRANCHES = new Set([
-  "main",
-  "master",
-  "release",
-  "production",
-]);
+export { PROTECTED_BRANCHES };
 
 /** A branch move a command performs (or attempts). */
 export interface BranchMove {
