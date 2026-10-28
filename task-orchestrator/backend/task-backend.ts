@@ -162,7 +162,6 @@ export type PiBackendDeps = {
 	supersede: (sessionId: string, numericId: number, reason: string) => number;
 	sendSupersededNote: (sessionId: string, numericId: number, reason: string, commandPreview: string) => void;
 	recreateWorktree?: RestartRecreateHook;
-	markFinishedSeen: (sessionId: string | undefined, numericId: number) => void;
 	refreshFooter: () => void;
 	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
 	escapeXml: (value: unknown) => string;
@@ -253,23 +252,14 @@ export class PiTaskBackend implements TaskBackend {
 	}
 
 	async clean(successfulOnly: boolean): Promise<number> {
-		const before = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
 		const args = successfulOnly
 			? ["clean", "--successful-only", "--group", this.deps.groupName]
 			: ["clean", "--group", this.deps.groupName];
 		const result = await this.pueueClean(args);
 		if (result.code !== 0) throw cliError(result, "pueue clean");
-		// Pueue removes finished tasks, so mark the REMOVED ones seen:
-		// with --successful-only, failed/stopped tasks survive the clean
-		// and must keep their badges/notifies — only successful dones
-		// clear. Without the flag every done task is gone, so all mark.
+		// Finish bookkeeping lives in Delivery: clean() reports how many
+		// finished tasks survived, and takes no pre-clean snapshot of its own.
 		const after = await this.deps.listSessionTasks(this.deps.sessionId, this.deps.groupNames);
-		const afterIds = new Set(after.map((t) => t.id));
-		for (const t of before) {
-			if (taskState(t).state !== "done" || afterIds.has(t.id)) continue;
-			if (successfulOnly && taskState(t).result !== "success") continue;
-			this.deps.markFinishedSeen(this.deps.sessionId, t.id);
-		}
 		return after.filter((t) => taskState(t).state === "done").length;
 	}
 

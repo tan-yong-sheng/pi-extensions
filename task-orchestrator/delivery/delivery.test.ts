@@ -866,6 +866,24 @@ describe("restart-reset", () => {
 	});
 });
 
+describe("silenced follow-up routing", () => {
+	test("a killed follow-up link classifies immediate with silenced:true, never the wake path", () => {
+		// The host's immediate arm sends a manual-stop note and confirms
+		// synchronously; the trusted follow-up queue is never involved. This
+		// is what makes the host's `kind` a constant there rather than a
+		// per-task decision, and why the non-silenced case above must stay in
+		// `followUp` — the two arms are disjoint by construction.
+		const d = settled([]);
+		d.observe([shellTask(7, "Running")], SID, "poll", true);
+		d.markSilent(SID, 7);
+		const out = d.observe([shellTask(7, "Done", "success")], SID, "poll", true);
+		expect(out.followUp).toEqual([]);
+		expect(out.immediate.map((t) => t.task.id)).toEqual([7]);
+		// The classify-time flag rides the effect, so the host never re-asks.
+		expect(out.immediate.map((t) => t.silenced)).toEqual([true]);
+	});
+});
+
 describe("m3-forged-label", () => {
 	test("first-sight follow-up label with no dispatch blob degrades to untrusted, never follow-up", () => {
 		const d = settled([]);
