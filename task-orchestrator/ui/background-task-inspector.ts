@@ -184,7 +184,6 @@ export class TaskInspector implements Component {
 	// Host-invoked: pi-tui `Component.handleInput?`, called when the overlay has
 	// focus — no production caller by design, since deleting this kills keyboard
 	// input. The overlay-fit tests drive it through Enter/Esc.
-	// fallow-ignore-next-line unused-class-member
 	handleInput(data: string): void {
 		// An armed confirmation owns the keyboard: one modal, resolved by the
 		// pure `modalKey` table rather than by the order of these checks.
