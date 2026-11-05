@@ -32,7 +32,6 @@ export const MANAGED_BY_THIRD_PARTY: readonly ManagedExtension[] = [
   { path: "orca-prefill.ts", owner: "Orca IDE", upstream: "@orca-managed-pi-extension" },
   { path: "orca-titlebar-spinner.ts", owner: "Orca IDE", upstream: "@orca-managed-pi-extension" },
   { path: "herdr-agent-state.ts", owner: "herdr", upstream: "reinstall the herdr integration" },
-  { path: "vision-proxy_read.ts", owner: "vp / vision-proxy", upstream: "vp integration install pi" },
   { path: "nono-sandbox.ts", owner: "nono", upstream: "https://registry.nono.sh/packages/nolabs-ai/pi" },
   { path: "dcg-guard.ts", owner: "destructive_command_guard", upstream: "github.com/Dicklesworthstone/destructive_command_guard" },
   { path: "rtk.ts", owner: "rtk", upstream: "rtk init --agent pi" },
