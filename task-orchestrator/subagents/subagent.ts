@@ -454,7 +454,7 @@ async function resolveSubagentModel(
 	signal: AbortSignal | undefined,
 ): Promise<{ model?: string; error?: string }> {
 	const query = override.trim();
-	if (!query) return {};
+	if (!query || query === "inherit") return {};
 	const invocation = getPiInvocation(["--list-models", "--", query]);
 	let stdout = "";
 	try {
@@ -1177,8 +1177,13 @@ export function registerSubagent(pi: any) {
 			const paramsModel = typeof params.model === "string" && params.model.trim()
 				? params.model.trim()
 				: undefined;
-			const overrideModelRaw = paramsModel
-				?? (typeof inlineModelRaw === "string" ? inlineModelRaw : undefined);
+			// "inherit" is a display convention meaning "inherit the parent
+			// session model", not a real model name. Normalize it to absent so
+			// model resolution falls through to agent.model /
+			// dispatchDefaults.model (session inheritance) instead of a
+			// catalog lookup that fails with "Unknown model inherit".
+			const rawCandidate = paramsModel ?? (typeof inlineModelRaw === "string" ? inlineModelRaw : undefined);
+			const overrideModelRaw = rawCandidate === "inherit" ? undefined : rawCandidate;
 			const overrideThinkingLevel = typeof params.thinkingLevel === "string" ? (params.thinkingLevel as ThinkingLevel) : undefined;
 			let overrideModel = overrideModelRaw;
 			if (overrideModelRaw) {

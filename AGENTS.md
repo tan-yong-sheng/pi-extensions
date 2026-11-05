@@ -8,7 +8,6 @@ Personal Pi extensions in `~/.pi/agent/extensions/`. Start with `README.md` for 
 - Validating → `package.json` scripts.
 - Adding an external binary → `DEPENDENCIES.md`.
 - Working in `task-orchestrator/` → `task-orchestrator/AGENTS.md`.
-- Working in `secret-guard/` → `secret-guard/AGENTS.md`.
 
 ## Worktree placement
 
