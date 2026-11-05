@@ -52,12 +52,6 @@
         ]
       },
       {
-        "name": "secret-guard",
-        "patterns": [
-          "secret-guard/**"
-        ]
-      },
-      {
         "name": "root-entries",
         "patterns": [
           "*.ts"
@@ -67,12 +61,6 @@
     "rules": [
       {
         "from": "task-orchestrator",
-        "allow": [
-          "shared"
-        ]
-      },
-      {
-        "from": "secret-guard",
         "allow": [
           "shared"
         ]

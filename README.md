@@ -85,13 +85,13 @@ Rules (per [Pi docs](https://pi.dev)):
 - A **single `.ts`/`.js` file** directly under `extensions/` is one extension.
   Example: copy `dcg-guard.ts` to `~/.pi/agent/extensions/dcg-guard.ts`.
 - A **subdirectory with `index.ts`/`index.js`** is one extension.
-  Example: copy the whole `task-orchestrator/` or `secret-guard/` folder.
+  Example: copy the whole `task-orchestrator/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
 > **Most extensions need `lib/` too.** Eight of the ten copyable extensions
 > import a helper from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
 > `git-branch-move-guard.ts`,
-> `protected-paths.ts`, `task-orchestrator/`, `secret-guard/`, `web-browser/`. Copy the
+> `protected-paths.ts`, `task-orchestrator/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
 > nothing.
@@ -129,7 +129,6 @@ binary either degrades or blocks.
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |
 | `rtk.ts` | Rewrites `bash` commands to `rtk` equivalents for token savings | commands rewritten in the transcript | `rtk >= 0.23.0` | logs to stderr, disables itself |
 | `task-orchestrator/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload` | `pueue` + `pueued` | startup warning, extension inert |
-| `secret-guard/` | Scans prompts and tool results for secrets with `betterleaks` | a warning per finding; under TUI the content is withheld | `betterleaks` | warns, but **fails closed under TUI/RPC** |
 | `web-browser/` | Browser automation (`open`, `snapshot`, `click`, `fill`, …), agent-browser or Orca backend | tools reachable through the `web_browser` loader | `agent-browser` + Chrome, or Orca IDE | startup warning, tools unavailable |
 | `sdk-presence.ts` | Startup check that the Pi SDK symbols used here exist at runtime | a warning listing any missing symbol | nothing | — |
 
@@ -165,7 +164,7 @@ Install only what your chosen extensions need. Full map: `DEPENDENCIES.md`.
 ```sh
 brew install pueue                                    # task-orchestrator/
 brew install dicklesworthstone/tap/dcg                # dcg-guard.ts
-brew install betterleaks                              # secret-guard/
+brew install pueue                              # task-orchestrator/
 npm i -g agent-browser && agent-browser install       # web-browser/ (agent-browser backend)
 brew install rtk                                      # rtk.ts (>= 0.23.0)
 brew install lefthook                                 # dev only: git hooks
@@ -181,7 +180,6 @@ Binaries resolve lazily: an env-var override wins, then known bin dirs and
 | Chrome/Chromium | `WEB_BROWSER_TOOL_CHROME_BIN` |
 | `orca-ide` | `WEB_BROWSER_TOOL_ORCA_BIN` |
 | `dcg` | `DCG_BIN` |
-| `betterleaks` | `BETTERLEAKS_BIN` |
 | `vp` | `VP_BIN` |
 | `gh` | `GH_BIN` |
 
@@ -190,8 +188,7 @@ Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_PR_SIZE_BASE` (the revision `pr-size-guard.ts` compares against; also settable per
 branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked
 PR needs), `WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
-(see header of `task-orchestrator/index.ts`), `PI_SECRET_GUARD_STRICT=1` (withhold
-unscannable content in headless mode too). Backend/selection details:
+(see header of `task-orchestrator/index.ts`). Backend/selection details:
 `web-browser/README.md`.
 
 ## Verify it worked
@@ -245,8 +242,7 @@ For code and extension conventions, see
 - `README.md` (this file) — install and use.
 - `AGENTS.md` — contributor/plugin-development guide.
 - `DEPENDENCIES.md` — which file needs which binary, and how binaries resolve.
-- `web-browser/README.md`, `task-orchestrator/plan.md`, `secret-guard/plan.md` —
-  per-extension depth.
+- `web-browser/README.md`, `task-orchestrator/plan.md` — per-extension depth.
 - `plan.md` — history of repo-level decisions (e.g. why this stays personal,
   not a package).
 
@@ -255,8 +251,5 @@ For code and extension conventions, see
 - Extensions run inside the Pi process with your permissions: they can read
   prompts, files, and credentials. Load only sources you trust; review
   third-party code before dropping it into `extensions/`.
-- Failing open (`dcg-guard`) vs failing closed (`secret-guard` under TUI) is
-  a per-extension choice — the table above records which is which, because it
-  changes what a missing binary means for you.
 - `protected-paths.ts` ships with this machine's paths. Audit its lists
   before copying it elsewhere.

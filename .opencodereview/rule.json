@@ -32,12 +32,7 @@
     },
     {
       "path": "**/*.test.ts",
-      "rule": "The test must fail without the production change. Flag tautological assertions (asserting a literal, a mock echoing back its own input, or a value the test just recomputed) and snapshots re-recorded in the same diff with no behavioral justification. The edge cases the diff introduces \u2014 empty input, missing field, error path, boundary value \u2014 need coverage, not just the happy path. If this touches `SCANNER_ENV_KEYS` or the scanner environment, the secret-guard scanner-env test must exercise the real binary with the stripped environment in the same change. Preserve existing tests; do not weaken or delete an assertion to make a run pass.",
-      "merge_system_rule": true
-    },
-    {
-      "path": "secret-guard/**",
-      "rule": "Security boundary \u2014 treat every change as fail-safe. The `betterleaks` child process receives an allowlisted environment (`SCANNER_ENV_KEYS`: `PATH`, `HOME`, temp dirs, locale, Windows `SystemRoot`/`ComSpec`), never the parent environment, so no credential in Pi's env is visible to the scanner. Never widen this to inherit the parent env; add the one specific variable to the allowlist instead, and report a scan failure as such. Do not cache a missing-binary decision: an install performed mid-session must recover on the next scan. A missing `betterleaks` fails open headless but fails closed in TUI/RPC \u2014 never let a new execution mode silently succeed where scanning is unavailable; `PI_SECRET_GUARD_STRICT=1` withholds unscannable prompts and tool results. Headless warnings go to stderr, never `ctx.ui.notify` (print/json modes bind a no-op UI that discards them). Never log, export, embed, or quote a matched secret value; report the non-sensitive location only.",
+      "rule": "The test must fail without the production change. Flag tautological assertions (asserting a literal, a mock echoing back its own input, or a value the test just recomputed) and snapshots re-recorded in the same diff with no behavioral justification. The edge cases the diff introduces \u2014 empty input, missing field, error path, boundary value \u2014 need coverage, not just the happy path. Preserve existing tests; do not weaken or delete an assertion to make a run pass.",
       "merge_system_rule": true
     },
     {
