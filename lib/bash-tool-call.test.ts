@@ -91,6 +91,7 @@ describe("currentGitBranch", () => {
       stderr: "",
       code: 0,
       killed: false,
+      truncated: false,
     });
     expect(await currentGitBranch({ cwd: "/repo" }, runner)).toBeNull();
   });
@@ -101,6 +102,7 @@ describe("currentGitBranch", () => {
       stderr: "fatal",
       code: 128,
       killed: false,
+      truncated: false,
     });
     expect(await currentGitBranch({ cwd: "/repo" }, runner)).toBeNull();
   });
@@ -111,6 +113,7 @@ describe("currentGitBranch", () => {
       stderr: "",
       code: 0,
       killed: false,
+      truncated: false,
     });
     expect(await currentGitBranch({ cwd: "/repo" }, runner)).toBe("feature/x");
   });
