@@ -3,12 +3,12 @@
   "entry": [
     "ai-memory-pi.ts",
     "bash-timeout.ts",
-    "task-orchestrator/index.ts",
     "dcg-guard.ts",
     "dirty-repo-guard.ts",
-    "git-trunk-commit-guard.ts",
     "git-branch-move-guard.ts",
+    "git-trunk-commit-guard.ts",
     "herdr-agent-state.ts",
+    "magpie.ts",
     "nono-sandbox.ts",
     "orca-agent-status.ts",
     "orca-prefill.ts",
@@ -16,25 +16,25 @@
     "pi-perf.ts",
     "pr-size-guard.ts",
     "protected-paths.ts",
+    "rtk.ts",
     "scheduler.ts",
     "sdk-presence.ts",
     "sleep-guard.ts",
-    "vision-proxy_read.ts",
-    "rtk.ts"
+    "task-orchestrator/index.ts"
   ],
   "ignorePatterns": [
     ".lavish/**",
     "ai-memory-pi.ts",
-    "lib/.probes/**",
-    "tsconfig.generated.json",
     "dcg-guard.ts",
     "herdr-agent-state.ts",
+    "lib/.probes/**",
+    "magpie.ts",
     "nono-sandbox.ts",
     "orca-agent-status.ts",
     "orca-prefill.ts",
     "orca-titlebar-spinner.ts",
-    "vision-proxy_read.ts",
-    "rtk.ts"
+    "rtk.ts",
+    "tsconfig.generated.json"
   ],
   "ignoreExportsUsedInFile": true,
   "boundaries": {
@@ -52,12 +52,6 @@
         ]
       },
       {
-        "name": "secret-guard",
-        "patterns": [
-          "secret-guard/**"
-        ]
-      },
-      {
         "name": "root-entries",
         "patterns": [
           "*.ts"
@@ -67,12 +61,6 @@
     "rules": [
       {
         "from": "task-orchestrator",
-        "allow": [
-          "shared"
-        ]
-      },
-      {
-        "from": "secret-guard",
         "allow": [
           "shared"
         ]

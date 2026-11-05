@@ -72,6 +72,7 @@ function failureResult(): BoundedExecResult {
     stderr: "",
     code: 1,
     killed: false,
+    truncated: false,
     stdoutTruncated: false,
     stderrTruncated: false,
   };
@@ -243,6 +244,7 @@ export function runIn(
         stderr,
         code: code ?? (signalled ? 1 : 0),
         killed,
+        truncated: false,
         stdoutTruncated,
         stderrTruncated,
       });

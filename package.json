@@ -32,7 +32,7 @@
     "watch-sdk": "bun run lib/sdk-watch.ts",
     "//validate": "The pre-push chain. watch-sdk was manual until this commit — plan.md recorded that gap as unanswered. A plain run is read-only (only --accept writes) and exits 1 on contract drift, so after `pi update` the first push fails until the drift is reviewed and --accept is run deliberately.",
     "validate": "bun run typecheck && bun run gate && bun run watch-sdk && bun test",
-    "//test": "One runner for the whole tree. secret-guard/ was ported off vitest onto bun:test, so its suite executes here instead of sitting unrunnable behind a missing dependency.",
+    "//test": "One runner for the whole tree. Executes every test suite via bun:test.",
     "test": "bun test",
     "sync-sdk": "bun run lib/sdk-sync.ts",
     "//sync-sdk": "After pi update: installs the running Pi SDK version into node_modules (manifest untouched) so gate/watch-sdk typecheck the right SDK. Never touches the contract snapshot."

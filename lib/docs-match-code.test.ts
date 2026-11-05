@@ -40,8 +40,7 @@ describe("docs-match-code pins (retro ENV #1)", () => {
 	test("every ALL_CAPS env-var named in DEPENDENCIES.md is read somewhere in code", () => {
 		const deps = fs.readFileSync(path.join(ROOT, "DEPENDENCIES.md"), "utf-8");
 		// Scope to the override table ("| Binary | Env-var override |"):
-		// prose backticks elsewhere name constants (SCANNER_ENV_KEYS,
-		// HOST_PACKAGES), not overrides — harvesting every ALL_CAPS
+		// prose backticks elsewhere name constants (HOST_PACKAGES), not overrides — harvesting every ALL_CAPS
 		// token over-accepts and under-specifies at once.
 		const table = deps.split("| Binary | Env-var override |")[1]?.split("\n\n")[0] ?? "";
 		const names = new Set<string>();

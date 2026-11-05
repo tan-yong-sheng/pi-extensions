@@ -17,8 +17,6 @@ two tiers, and the evidence directory.
 
 Not yet mapped, and why:
 
-- `secret-guard/` — needs `betterleaks` and a detectable fake secret; the journey
-  is worth writing once someone proves which pattern the scanner reports.
 - `protected-paths.ts` — its own filename is denied to tools, so a session
   journey cannot name what it is testing; a matcher-level probe is the honest
   tier.

@@ -23,8 +23,6 @@
  *   - `ctx.ui.notify` is a no-op in print/json modes, so a warning there would be
  *     lost. Headless runs get the same message on stderr instead — the only
  *     surface a CI or `-p` run can see. Never both: stderr would corrupt the TUI.
- *     This mirrors `secret-guard/src/core/notify.ts`; promoting the two into one
- *     `lib/` helper is deliberately left out of this change.
  */
 import { statSync, writeSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
