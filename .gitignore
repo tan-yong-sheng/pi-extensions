@@ -1,55 +1,56 @@
-# Dependencies — 608 MB against a ~14 MB commit candidate. Without this line
-# a `git add -A` stages the entire install.
-node_modules
-node_modules/
+# Allowlist, not a denylist.
+#
+# This repository's root is ~/.pi/agent, a live agent directory that also holds
+# credentials (auth.json, mcp-auth.json, peers/), 3 GB of session transcripts
+# (sessions/), a package store, caches, and installed binaries. A denylist here
+# would have to enumerate all of it and stay correct forever; one missed entry
+# means a credential commit. So the default is: nothing is tracked. Each entry
+# below is an explicit opt-in, mirroring ~/.kopiaignore, which already decided
+# that "settings.json plus extensions/" is the unit worth preserving.
+#
+# Consequence, and the reason this file must stay at the top: a new directory
+# under this root is ignored until someone adds a rule here. That failure mode
+# is "a file is not versioned yet", not "secrets are public".
+
+/*
+!/.gitignore
+!/settings.json
+!/extensions/
+
+# Inside the opt-in trees, ignore local build and tool state. The old nested
+# extensions/.gitignore documented each of these; its rules were root-relative
+# to extensions/ and remain correct one level down.
+/extensions/node_modules/
 **/node_modules/
-
-# `bun install` writes a text lockfile next to package.json. It is not this
-# repo's dependency record — package-lock.json is — so a local install should
-# not leave the tree dirty. Only a tracked rule goes out with the repository:
-# a `.gitignore` above the worktree root does not apply, because a worktree is
-# its own root, and `info/exclude` never leaves this clone.
 bun.lock
-
-# Lavish review artifacts — transient collaboration surfaces, not source.
+tsconfig.generated.json
 .lavish/
-
-# Scratch space for sdk-watch's generated probe files. Written and deleted
-# within a single run; never committed.
 lib/.probes/
 .tmp/
 .audit/
-
-# Kopia's backup-ignore list. Kopia is this machine's backup tool, not
-# something the repo ships: the file's rules are a local backup policy, not
-# source, and they differ per machine. Untracked on purpose (the file was
-# tracked until now) — it stays on disk, where Kopia reads it.
-.kopiaignore
-
-# Written from lib/managed.ts by the gate, and rebuilt by `pretypecheck`.
-# Derived state, so it is not history. The baseline files beside it
-# (lib/.sdk-gate-baseline.json, lib/.sdk-contract.json) ARE committed:
-# they record the agreed starting point, and a ratchet change is worth
-# reviewing in a diff.
-tsconfig.generated.json
-
-# Editor / OS noise
-.DS_Store
-*.swp
-
-# Coding agents
+.fallow/
+.worktrees/
 .pi/
 .claude/
 .codex/
 
-# Worktrees
-.worktrees/
+# Editor scratch, but extensions/.vscode/settings.json IS committed: it pins the
+# workspace TypeScript config that the gate assumes. Only other editors' state
+# is dropped.
+.vscode/
+!/extensions/.vscode/
+!/extensions/.vscode/settings.json
 
-## LLM-generated plan files
+# LLM-generated plan files are scratch by default (the old nested rule was
+# `**/docs/plans/`), but one plan is tracked history and a denial here would
+# silently stop versioning it.
 **/docs/plans/
+!/extensions/task-orchestrator/docs/plans/
+!/extensions/task-orchestrator/docs/plans/**
 
-# No third-party managed file belongs here. All nine (rtk.ts included) are
-# TRACKED, because a fresh clone must contain the extensions this repo's docs
-# describe, and a .gitignore rule is a no-op on a tracked path. They are quietened
-# with `git update-index --skip-worktree` instead. See
-# .agents/skills/manage-third-party-extensions/SKILL.md.
+# Worktrees are sibling checkouts of this same repository. They are separate
+# roots with their own index, never content of the main tree.
+**/.worktrees/
+
+.DS_Store
+*.swp

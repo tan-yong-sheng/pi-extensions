@@ -1,0 +1,67 @@
+{
+  "defaultModel": "group/group-coding-router",
+  "defaultProvider": "magpie",
+  "compaction": {
+    "enabled": true,
+    "keepRecentTokens": 8000,
+    "reserveTokens": 32768
+  },
+  "defaultThinkingLevel": "off",
+  "defaultTools": [
+    "+codemode",
+    "+tool_search",
+    "-agent",
+    "-send_message",
+    "-list_agents",
+    "-stop_agent",
+    "-ask_user_question",
+    "-schedule_wakeup"
+  ],
+  "enableSkillCommands": true,
+  "hideThinkingBlock": true,
+  "images": {
+    "autoResize": true,
+    "blockImages": false
+  },
+  "lastChangelogVersion": "1.5.0",
+  "markdown": {
+    "mermaid": "streaming"
+  },
+  "npmCommand": [
+    "pnpm"
+  ],
+  "packages": [
+    "npm:pi-cross-session",
+    "npm:@tmustier/pi-queue-steer",
+    "npm:@sanity-labs/pi-mcp-events"
+  ],
+  "quietStartup": true,
+  "showHardwareCursor": true,
+  "requiresReasoningContentOnAssistantMessages": true,
+  "retry": {
+    "baseDelayMs": 2000,
+    "enabled": true,
+    "maxRetries": 10,
+    "provider": {
+      "maxRetries": 0,
+      "maxRetryDelayMs": 60000,
+      "timeoutMs": 3600000
+    }
+  },
+  "theme": "dark",
+  "thinkingBudgets": {
+    "minimal": 1024,
+    "low": 4096,
+    "medium": 8192,
+    "high": 16384
+  },
+  "transport": "auto",
+  "deviceId": "2ff9966e-9175-4dc8-926d-e49191170d32",
+  "showCacheMissNotices": true,
+  "fullscreenScrollbar": "auto",
+  "steeringMode": "one-at-a-time",
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:@tmustier/pi-queue-steer\",\"scope\":\"user\"}": "0.2.2",
+    "{\"source\":\"npm:@sanity-labs/pi-mcp-events\",\"scope\":\"user\"}": "0.1.0"
+  }
+}

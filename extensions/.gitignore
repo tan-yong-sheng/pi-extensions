@@ -1,0 +1,60 @@
+# Dependencies — 608 MB against a ~14 MB commit candidate. Without this line
+# a `git add -A` stages the entire install.
+node_modules
+node_modules/
+**/node_modules/
+
+# `bun install` writes a text lockfile next to package.json. It is not this
+# repo's dependency record — package-lock.json is — so a local install should
+# not leave the tree dirty. Only a tracked rule goes out with the repository:
+# a `.gitignore` above the worktree root does not apply, because a worktree is
+# its own root, and `info/exclude` never leaves this clone.
+bun.lock
+
+# Lavish review artifacts — transient collaboration surfaces, not source.
+.lavish/
+
+# Scratch space for sdk-watch's generated probe files. Written and deleted
+# within a single run; never committed.
+lib/.probes/
+.tmp/
+.audit/
+
+# Kopia's backup-ignore list. Kopia is this machine's backup tool, not
+# something the repo ships: the file's rules are a local backup policy, not
+# source, and they differ per machine. Untracked on purpose (the file was
+# tracked until now) — it stays on disk, where Kopia reads it.
+.kopiaignore
+
+# Written from lib/managed.ts by the gate, and rebuilt by `pretypecheck`.
+# Derived state, so it is not history. The baseline files beside it
+# (lib/.sdk-gate-baseline.json, lib/.sdk-contract.json) ARE committed:
+# they record the agreed starting point, and a ratchet change is worth
+# reviewing in a diff.
+tsconfig.generated.json
+
+# Editor / OS noise
+.DS_Store
+*.swp
+
+# Coding agents
+.pi/
+.claude/
+.codex/
+
+# Worktrees
+.worktrees/
+
+## LLM-generated plan files
+# One plan is tracked history (task-orchestrator/docs/plans/), so scratch is
+# excluded by name rather than by the whole `docs/plans/` directory. The
+# directory-level denial below would have blocked re-staging that file.
+**/docs/plans/*
+!/task-orchestrator/docs/plans/
+!/task-orchestrator/docs/plans/**
+
+# No third-party managed file belongs here. All nine (rtk.ts included) are
+# TRACKED, because a fresh clone must contain the extensions this repo's docs
+# describe, and a .gitignore rule is a no-op on a tracked path. They are quietened
+# with `git update-index --skip-worktree` instead. See
+# .agents/skills/manage-third-party-extensions/SKILL.md.
