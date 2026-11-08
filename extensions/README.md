@@ -139,7 +139,6 @@ and the owner overwrites them:
 |---|---|---|
 | `herdr-agent-state.ts` | `herdr` | rewritten by the Herdr integration |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | Orca IDE | rewritten on Orca update |
-| `vision-proxy_read.ts` | `vp integration install pi` | generated; embeds this machine's project paths |
 | `ai-memory-pi.ts` | `ai-memory` | rewritten by `ai-memory install-hooks --agent pi --apply` |
 
 Not extensions at all:
@@ -154,8 +153,6 @@ Not extensions at all:
 - **`protected-paths.ts` ships with this machine's paths.** Its `DENY` lists
   name real auth files and key locations. Audit or replace them before it runs
   anywhere else — as shipped it may block paths you need or miss ones you have.
-- **`vision-proxy_read.ts` embeds an absolute local path** to a project that
-  does not exist on your machine. Generated output, not portable.
 
 ## External dependencies
 
