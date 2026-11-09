@@ -1,3 +1,0 @@
-{
-    "window.title": "${dirty}${activeEditorShort}${separator}extensions${separator}${profileName}${separator}${appName}"
-}
