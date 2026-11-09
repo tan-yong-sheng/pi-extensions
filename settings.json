@@ -32,8 +32,7 @@
   ],
   "packages": [
     "npm:pi-cross-session",
-    "npm:@tmustier/pi-queue-steer",
-    "npm:@sanity-labs/pi-mcp-events"
+    "npm:@tmustier/pi-queue-steer"
   ],
   "quietStartup": true,
   "showHardwareCursor": true,
