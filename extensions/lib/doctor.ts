@@ -67,6 +67,8 @@ function buildReport(): Report[] {
 }
 
 const args = process.argv.slice(2);
+const KNOWN_FLAGS = new Set(["--json", "--all", "--help", "-h"]);
+
 if (args.includes("--help") || args.includes("-h")) {
 	console.log(
 		[
@@ -80,6 +82,16 @@ if (args.includes("--help") || args.includes("-h")) {
 		].join("\n"),
 	);
 	process.exit(0);
+}
+
+// A mistyped flag must not read as a clean bill of health. An unknown option
+// exits 2 before anything is reported, so the caller cannot mistake silence
+// for success.
+const unknown = args.filter((a) => !KNOWN_FLAGS.has(a));
+if (unknown.length > 0) {
+	console.error(`Unknown option: ${unknown.join(", ")}`);
+	console.error("Usage: bun run lib/doctor.ts [--json] [--all]");
+	process.exit(2);
 }
 
 const reports = buildReport();

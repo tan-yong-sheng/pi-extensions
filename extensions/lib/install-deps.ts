@@ -42,7 +42,7 @@ if (args.includes("--help") || args.includes("-h")) {
 			"",
 			"  --dry-run          report what would be installed, change nothing",
 			"  --include-managed  also install third-party-managed binaries (herdr, nono)",
-			"  --only <name>      install just one binary",
+			"  --only <name>      install just one binary, whatever its severity",
 			"",
 			"Downloads are sha256-verified against the pins in lib/binary-deps.ts.",
 		].join("\n"),
@@ -50,9 +50,25 @@ if (args.includes("--help") || args.includes("-h")) {
 	process.exit(0);
 }
 
+// Validate the option list before anything is selected or installed. A typo
+// such as --dry-rnu used to be ignored, which turned a requested preview into
+// a real install — including the sudo dpkg path. A malformed invocation must
+// stop here, not halfway through.
+const KNOWN_FLAGS = new Set(["--dry-run", "--include-managed", "--only", "--help", "-h"]);
+const unknown = args.filter((a) => a.startsWith("--") && !KNOWN_FLAGS.has(a));
+if (unknown.length > 0) {
+	console.error(`Unknown option: ${unknown.join(", ")}`);
+	console.error("Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>]");
+	process.exit(2);
+}
+
 const dryRun = args.includes("--dry-run");
 const includeManaged = args.includes("--include-managed");
 const onlyIndex = args.indexOf("--only");
+if (onlyIndex >= 0 && (!args[onlyIndex + 1] || args[onlyIndex + 1]!.startsWith("--"))) {
+	console.error("--only requires a dependency name");
+	process.exit(2);
+}
 const only = onlyIndex >= 0 ? args[onlyIndex + 1] : undefined;
 
 const PLATFORM = `${process.platform}-${normalizeArch(process.arch)}`;
@@ -210,9 +226,12 @@ async function install(dep: BinaryDependency): Promise<InstallOutcome> {
 		return { name: dep.name, status: "present", detail: resolved };
 	}
 	if (dep.install === "none") {
+		// A required dependency we cannot install is a failure, not a skip:
+		// the contract promises the required set is present, and reporting
+		// success on a machine without git would break that promise.
 		return {
 			name: dep.name,
-			status: "skipped",
+			status: dep.severity === "required" ? "failed" : "skipped",
 			detail: "no automated install path — install by hand",
 		};
 	}
@@ -220,7 +239,7 @@ async function install(dep: BinaryDependency): Promise<InstallOutcome> {
 	if (!asset) {
 		return {
 			name: dep.name,
-			status: "skipped",
+			status: dep.severity === "required" ? "failed" : "skipped",
 			detail: `no release asset for platform ${PLATFORM}`,
 		};
 	}
@@ -245,11 +264,19 @@ if (includeManaged) {
 	targets = BINARY_DEPENDENCIES.filter((d) => d.severity !== "optional");
 }
 if (only) {
-	targets = targets.filter((d) => d.name === only);
-	if (targets.length === 0) {
-		console.error(`No installable dependency named "${only}"`);
+	// --only names one binary directly, so it resolves against the whole
+	// contract rather than the severity-filtered set. Asking for a managed
+	// binary by name is an explicit request; requiring --include-managed as
+	// well would make the flag reject a name the user just typed.
+	const match = BINARY_DEPENDENCIES.find((d) => d.name === only);
+	if (!match) {
+		console.error(`No dependency named "${only}"`);
+		console.error(
+			`Known: ${BINARY_DEPENDENCIES.map((d) => d.name).join(", ")}`,
+		);
 		process.exit(2);
 	}
+	targets = [match];
 }
 
 console.log(

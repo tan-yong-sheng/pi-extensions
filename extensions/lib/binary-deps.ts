@@ -241,6 +241,8 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		sha256: {
 			"nono-cli_0.81.0_amd64.deb":
 				"db6b825aab7bcdf9b9465307a70d0a5c124250d5266e6805c85dcdf486f77050",
+			"nono-cli_0.81.0_arm64.deb":
+				"f2456caec342c136761e72fe8db3d62f169023154dd84849f0e9324225b541f1",
 		},
 		degradeMode:
 			"The extension only activates under NONO_CAP_FILE, which the sandbox itself sets. Installing the binary does not sandbox a session by itself.",

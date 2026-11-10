@@ -117,6 +117,20 @@ describe("DEPENDENCIES.md matches lib/binary-deps.ts", () => {
 		}
 	});
 
+	test("every declared asset has a sha256 pin", () => {
+		// An asset without a pin is an asset the installer refuses to place:
+		// the check is `dep.sha256?.[asset]`, so a missing key means that
+		// platform can never be installed, even though the contract advertises
+		// the asset. The pin and the asset list have to agree exactly.
+		const unpinned: string[] = [];
+		for (const dep of BINARY_DEPENDENCIES) {
+			for (const asset of Object.values(dep.assets ?? {})) {
+				if (!dep.sha256?.[asset]) unpinned.push(`${dep.name}/${asset}`);
+			}
+		}
+		expect(unpinned).toEqual([]);
+	});
+
 	test("every installable dependency declares a release asset per known platform", () => {
 		for (const dep of BINARY_DEPENDENCIES) {
 			if (dep.install === "none") continue;
