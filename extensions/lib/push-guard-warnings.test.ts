@@ -25,17 +25,17 @@ function target(overrides: Partial<PushTarget> = {}): PushTarget {
 
 describe("createWarner", () => {
   it("warns through the TUI when the mode has one", () => {
-    const notifications: string[] = [];
+    const notifications: Array<{ message: string; level: string }> = [];
     const headless: string[] = [];
     const { warn } = createWarner(
       { writeWarning: (m) => headless.push(m), sendMessage: () => {} },
       "test",
     );
     warn(
-      ctx({ ui: { notify: (m: string) => notifications.push(m) } }),
+      ctx({ ui: { notify: (m: string, level: string) => notifications.push({ message: m, level }) } }),
       "hello",
     );
-    expect(notifications).toEqual(["hello"]);
+    expect(notifications).toEqual([{ message: "hello", level: "warning" }]);
     expect(headless).toEqual([]);
   });
 
