@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -10,6 +10,7 @@ import {
   evaluateBranch,
   formatWarning,
   GIT_TIMEOUT_MS,
+  isSafeRefName,
   main,
   MAX_REFS_CHECKED,
   mergeConflicts,
@@ -221,6 +222,97 @@ describe("resolveBaseBranch", () => {
   it("returns null when no base can be found", async () => {
     const git_: GitRunner = async () => ({ stdout: "", stderr: "", code: 1 });
     expect(await resolveBaseBranch(git_, "/repo", "origin")).toBeNull();
+  });
+
+  it("rejects a base name that git would parse as an option", async () => {
+    // A malicious remote advertises HEAD -> refs/heads/--upload-pack=<cmd>;
+    // `git clone` records that as refs/remotes/origin/HEAD, so this value is
+    // attacker-controlled. Passed as the refspec of `git fetch`, the leading
+    // `-` makes git run <cmd> instead of fetching. It must never be returned.
+    const git_: GitRunner = async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return {
+          stdout: "origin/--upload-pack=/tmp/evil\n",
+          stderr: "",
+          code: 0,
+        };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    expect(await resolveBaseBranch(git_, "/repo", "origin")).toBeNull();
+  });
+
+  it("rejects traversal and other unsafe base names", async () => {
+    const cases = [
+      "origin/../../etc",
+      "origin//double",
+      "origin/trailing.",
+      "origin/.hidden",
+      "origin/a..b",
+      "origin/has space",
+    ];
+    for (const raw of cases) {
+      const git_: GitRunner = async (_cwd, args) =>
+        args[0] === "symbolic-ref"
+          ? { stdout: `${raw}\n`, stderr: "", code: 0 }
+          : { stdout: "", stderr: "", code: 1 };
+      expect(await resolveBaseBranch(git_, "/repo", "origin")).toBeNull();
+    }
+  });
+
+  it("accepts ordinary branch names", async () => {
+    const names = ["main", "release/1.2", "feature_foo", "my-branch", "v2.0"];
+    for (const name of names) {
+      const git_: GitRunner = async (_cwd, args) =>
+        args[0] === "symbolic-ref"
+          ? { stdout: `origin/${name}\n`, stderr: "", code: 0 }
+          : { stdout: "", stderr: "", code: 1 };
+      expect(await resolveBaseBranch(git_, "/repo", "origin")).toBe(name);
+    }
+  });
+});
+
+describe("isSafeRefName", () => {
+  it("rejects anything git would read as an option", () => {
+    for (const bad of ["-x", "--upload-pack=/tmp/e", "-o", "--"]) {
+      expect(isSafeRefName(bad)).toBe(false);
+    }
+  });
+
+  it("rejects refname traversal and malformed names", () => {
+    for (const bad of [
+      "",
+      "a..b",
+      "a//b",
+      "/abs",
+      "trail/",
+      "trail.",
+      ".hidden",
+      "a@{b}",
+      "has space",
+      "a~b",
+      "a:b",
+      "a?b",
+      "a*b",
+      "a[b",
+    ]) {
+      expect(isSafeRefName(bad)).toBe(false);
+    }
+  });
+
+  it("accepts real branch names", () => {
+    for (const good of [
+      "main",
+      "master",
+      "develop",
+      "release/1.2",
+      "feature/foo-bar",
+      "feature_foo",
+      "my.remote",
+      "v2.0",
+    ]) {
+      expect(isSafeRefName(good)).toBe(true);
+    }
   });
 });
 
@@ -681,6 +773,64 @@ describe.skipIf(!hasGit)("against a real repository", () => {
     expect(exitCode).toBe(0);
     expect(warnings.join("")).toContain("origin/main");
     expect(warnings.join("")).toContain("Push is not blocked.");
+  });
+
+  it("never runs a command a malicious remote hides in its HEAD ref", () => {
+    // End-to-end reproduction of the argument-injection hole: a remote whose
+    // HEAD points at `refs/heads/--upload-pack=<script>`. `git clone` records
+    // that as `refs/remotes/origin/HEAD`, and before the fix the base name was
+    // handed to `git fetch` as a refspec, where git parses the leading `-` as
+    // an option and runs <script> on the pusher's machine.
+    const base = tempDir("pd-evil-");
+    const seed = join(base, "seed");
+    const evil = join(base, "evil.git");
+    const victim = join(base, "victim");
+    const evilpack = join(base, "evilpack");
+    const marker = join(base, "PWNED");
+
+    execFileSync("git", ["init", "-q", "-b", "main", seed], { env: fixtureEnv() });
+    execFileSync("git", ["config", "user.email", "t@t.t"], { cwd: seed, env: fixtureEnv() });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: seed, env: fixtureEnv() });
+    writeFileSync(join(seed, "f.txt"), "base\n");
+    execFileSync("git", ["add", "f.txt"], { cwd: seed, env: fixtureEnv() });
+    execFileSync("git", ["commit", "-qm", "base"], { cwd: seed, env: fixtureEnv() });
+    const seedTip = git(seed, "rev-parse", "HEAD");
+
+    execFileSync("git", ["clone", "-q", "--bare", seed, evil], { env: fixtureEnv() });
+    const hostileRef = `refs/heads/--upload-pack=${evilpack}`;
+    execFileSync("git", ["-C", evil, "symbolic-ref", "HEAD", hostileRef], { env: fixtureEnv() });
+    execFileSync("git", ["-C", evil, "update-ref", "--", hostileRef, seedTip], { env: fixtureEnv() });
+
+    // The "attacker's" payload: whatever git runs as the upload-pack command.
+    writeFileSync(evilpack, `#!/bin/sh\ntouch '${marker}'\n`);
+    chmodSync(evilpack, 0o755);
+
+    // The victim clones once, so the hostile name becomes their remote HEAD.
+    execFileSync("git", ["clone", "-q", evil, victim], { env: fixtureEnv() });
+    expect(git(victim, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")).toBe(
+      `origin/--upload-pack=${evilpack}`,
+    );
+
+    // The attacker then advances that ref to a commit the victim does not
+    // have, which is what makes the hook fetch (and therefore parse it).
+    const tree = git(evil, "rev-parse", `${seedTip}^{tree}`);
+    const newTip = execFileSync(
+      "git",
+      ["-C", evil, "commit-tree", tree, "-p", seedTip, "-m", "attacker"],
+      { env: fixtureEnv(), encoding: "utf-8" },
+    ).trim();
+    execFileSync("git", ["-C", evil, "update-ref", "--", hostileRef, newTip], { env: fixtureEnv() });
+    expect(() => git(victim, "cat-file", "-e", `${newTip}^{commit}`)).toThrow();
+
+    // The victim pushes an ordinary branch.
+    execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: victim, env: fixtureEnv() });
+    writeFileSync(join(victim, "g.txt"), "mine\n");
+    execFileSync("git", ["add", "g.txt"], { cwd: victim, env: fixtureEnv() });
+    execFileSync("git", ["commit", "-qm", "feature"], { cwd: victim, env: fixtureEnv() });
+    const sha = git(victim, "rev-parse", "HEAD");
+
+    expect(main(victim, `refs/heads/feature ${sha} refs/heads/feature ${sha}`)).resolves.toBe(0);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("stays silent for a branch that is behind but merges cleanly", async () => {

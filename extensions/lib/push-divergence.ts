@@ -46,6 +46,38 @@ export interface PushedBranch {
 
 const ZERO_SHA = /^0+$/;
 
+/** Characters git forbids in a refname, plus ASCII control bytes. */
+const UNSAFE_REF_CHARS = /[\s~^:?*[\]\\\x00-\x1f\x7f]/;
+
+/**
+ * Whether a string is safe to place in a git argv position as a ref or branch
+ * name.
+ *
+ * The base branch name comes from `refs/remotes/<remote>/HEAD`, a symbolic
+ * ref whose target git sets from the remote's advertised HEAD at clone time.
+ * That makes it attacker-controlled: a malicious remote can point HEAD at
+ * `refs/heads/--upload-pack=<cmd>`. The name is then passed as the refspec of
+ * `git fetch --no-tags <remote> <name>`, and git parses an argument starting
+ * with `-` as an *option*, not a refspec — so it runs `<cmd>` on the pusher's
+ * machine. Verified against git 2.43: `git fetch origin
+ * --upload-pack=/tmp/evil main` executed the script.
+ *
+ * Rejecting a leading `-` is the load-bearing rule; the rest mirrors git's own
+ * refname rules closely enough to keep legitimate names (`release/1.2`,
+ * `feature_foo`, `my.remote`) working while refusing traversal (`..`) and
+ * option-shaped input.
+ */
+export function isSafeRefName(name: string): boolean {
+	if (name.length === 0) return false;
+	if (name.startsWith("-") || name.startsWith("/")) return false;
+	if (name.endsWith("/") || name.endsWith(".")) return false;
+	if (name.includes("..") || name.includes("@{") || name.includes("//")) {
+		return false;
+	}
+	if (UNSAFE_REF_CHARS.test(name)) return false;
+	return !name.split("/").some((part) => part.startsWith("."));
+}
+
 /**
  * Parse the ref lines git feeds a pre-push hook on stdin.
  *
@@ -181,7 +213,10 @@ export async function resolveBaseBranch(
 		const prefix = `${remote}/`;
 		if (raw.startsWith(prefix)) {
 			const name = raw.slice(prefix.length);
-			if (name) return name;
+			// The value is attacker-controlled (see isSafeRefName). Anything
+			// option-shaped falls through to the `main`/`master` candidates
+			// rather than reaching `git fetch` as a refspec.
+			if (isSafeRefName(name)) return name;
 		}
 	}
 	for (const candidate of ["main", "master"]) {
@@ -208,7 +243,12 @@ export async function resolveRemote(
 		`branch.${branch}.remote`,
 	]);
 	const name = configured.stdout.trim();
-	return name || "origin";
+	// Same argument-injection concern as the base name: a remote name reaches
+	// `ls-remote` and `fetch` as argv. This is repository configuration rather
+	// than remote-controlled data, so it is defence in depth, but a malformed
+	// value should not silently become the remote.
+	if (name && isSafeRefName(name)) return name;
+	return "origin";
 }
 
 /**
