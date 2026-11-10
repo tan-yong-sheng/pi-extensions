@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
+	applyFollowUpRequests,
 	applySteerRequests,
 	buildRunnerPlan,
 	projectEvent,
@@ -56,6 +57,12 @@ function fakeSession(events: AgentSessionEvent[], prompts: string[]): RunnerSess
 		},
 		async followUp() {
 			return "handled";
+		},
+		agent: {
+			async continue() {},
+			hasQueuedMessages() {
+				return false;
+			},
 		},
 	};
 }
@@ -354,6 +361,12 @@ describe("control watch (steer lane, #99)", () => {
 			async followUp() {
 				return "handled";
 			},
+			agent: {
+				async continue() {},
+				hasQueuedMessages() {
+					return false;
+				},
+			},
 		};
 	}
 
@@ -608,6 +621,425 @@ describe("control inbox", () => {
 		} finally {
 			if (previous === undefined) delete process.env.PI_AGENT_INBOX;
 			else process.env.PI_AGENT_INBOX = previous;
+		}
+	});
+});
+
+describe("control watch (follow-up lane, #100)", () => {
+	function inboxDir(): { dir: string; cleanup: () => void } {
+		const dir = mkdtempSync(join(tmpdir(), "runner-followup-"));
+		return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+	}
+
+	/** A session that records the order steer/followUp/continue calls arrive
+	 * in, and models the agent queue: followUp("queued") parks a message
+	 * until agent.continue() drains it. */
+	function followUpSession(disposition: unknown = "queued") {
+		const calls: string[] = [];
+		const followed: string[] = [];
+		let queued = false;
+		const session: RunnerSession & { calls: string[]; followed: string[] } = {
+			calls,
+			followed,
+			subscribe() {
+				return () => {};
+			},
+			async prompt() {},
+			async bindExtensions() {},
+			sessionManager: { getHeader: () => null },
+			async steer(text: string) {
+				calls.push(`steer:${text}`);
+				return "handled";
+			},
+			async followUp(text: string) {
+				calls.push(`followUp:${text}`);
+				followed.push(text);
+				if (disposition === "queued") queued = true;
+				return disposition;
+			},
+			agent: {
+				async continue() {
+					calls.push("continue");
+					queued = false;
+				},
+				hasQueuedMessages() {
+					return queued;
+				},
+			},
+		};
+		return session;
+	}
+
+	test("a follow-up request reaches session.followUp and logs a marker line", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "then also do Y", id: "fu-1", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			const applied = await applyFollowUpRequests(session, dir, io);
+			expect(applied).toBe(1);
+			expect(session.followed).toEqual(["then also do Y"]);
+			const log = io.errors.join("\n");
+			expect(log).toContain("@@task-orchestrator-follow-up");
+			expect(log).toContain("fu-1");
+			expect(log).toContain("queued");
+			// The marker is distinguishable from the steer marker.
+			expect(log).not.toContain("@@task-orchestrator-steer");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("two follow-ups apply in (timestamp, id) order, each exactly once", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "second", id: "f-2", timestamp: 20 });
+			submitControlRequest(dir, { kind: "follow-up", message: "first", id: "f-1", timestamp: 10 });
+			const io = collectIO();
+			const session = followUpSession();
+			expect(await applyFollowUpRequests(session, dir, io)).toBe(2);
+			expect(session.followed).toEqual(["first", "second"]);
+			expect(await applyFollowUpRequests(session, dir, io)).toBe(0);
+			expect(session.followed).toEqual(["first", "second"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("the steer lane is left pending — follow-up drain never claims it", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "correct now", id: "st-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "follow-up", message: "later", id: "fu-1", timestamp: 2 });
+			const io = collectIO();
+			const session = followUpSession();
+			await applyFollowUpRequests(session, dir, io);
+			expect(session.followed).toEqual(["later"]);
+			expect(session.calls.filter((c) => c.startsWith("steer:"))).toEqual([]);
+			const listed = listControlInbox(dir);
+			expect(listed.requests.map((r) => r.id)).toEqual(["st-1"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a session refusal is reported on the log, never swallowed", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "do it", id: "fref-1", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession();
+			session.followUp = async () => {
+				throw new Error("extension command not allowed");
+			};
+			const applied = await applyFollowUpRequests(session, dir, io);
+			expect(applied).toBe(0);
+			const log = io.errors.join("\n");
+			expect(log).toContain("fref-1");
+			expect(log).toContain("refused");
+			expect(log).toContain("extension command not allowed");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("runRunnerPrint queues a pre-start follow-up and runs its turn before exit", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "queued work", id: "fu-exit", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["original prompt"], io, dir);
+			expect(code).toBe(0);
+			expect(session.followed).toEqual(["queued work"]);
+			// The queued message was actually run before exit.
+			expect(session.calls).toContain("continue");
+			expect(io.errors.join("\n")).toContain("fu-exit");
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a follow-up submitted mid-run is applied during the run and its turn runs before exit", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			const io = collectIO();
+			const session = followUpSession("queued");
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let appliedDuringRun = false;
+			session.prompt = async () => {
+				submitControlRequest(dir, { kind: "follow-up", message: "mid-run follow-up", id: "fu-mid", timestamp: 1 });
+				await gate;
+				// The watch ticked while the prompt was parked: the request
+				// was consumed and queued via session.followUp mid-run —
+				// the parent can already see the "handled" marker.
+				appliedDuringRun = session.followed.length === 1;
+			};
+			const runtime = fakeRuntime(session);
+			const running = runRunnerPrint(runtime as never, ["do it"], io, dir, { controlPollMs: 10 });
+			await new Promise((resolve) => setTimeout(resolve, 80));
+			release();
+			const code = await running;
+			expect(code).toBe(0);
+			expect(appliedDuringRun).toBe(true);
+			expect(session.followed).toEqual(["mid-run follow-up"]);
+			// The mock prompt does not drain the agent queue the way the
+			// real session.prompt settle loop does, so the exit backstop
+			// drives the queued turn with agent.continue() before exit.
+			expect(session.calls).toContain("continue");
+			expect(io.errors.join("\n")).toContain("fu-mid");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a steer in flight is not displaced: steer applies first, follow-up after, in order", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "correct the run", id: "st-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "follow-up", message: "then do more", id: "fu-1", timestamp: 2 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			const steered: string[] = [];
+			session.steer = async (text: string) => {
+				session.calls.push(`steer:${text}`);
+				steered.push(text);
+				return "handled";
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(steered).toEqual(["correct the run"]);
+			expect(session.followed).toEqual(["then do more"]);
+			// Ordering: the steer call precedes the followUp call, and the
+			// queued follow-up turn runs last.
+			const steerIdx = session.calls.indexOf("steer:correct the run");
+			const fuIdx = session.calls.indexOf("followUp:then do more");
+			const continueIdx = session.calls.indexOf("continue");
+			expect(steerIdx).toBeLessThan(fuIdx);
+			expect(fuIdx).toBeLessThan(continueIdx);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("the drain loops until the lane is empty — a follow-up arriving mid-drain still runs", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "first", id: "fu-a", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// Track the parked queue explicitly: the startup drain queues
+			// "first" before the prompt, each continue() drains it, and a
+			// follow-up landing mid-continue re-parks the queue.
+			let parked = false;
+			session.followUp = async (text: string) => {
+				session.calls.push(`followUp:${text}`);
+				session.followed.push(text);
+				parked = true;
+				return "queued";
+			};
+			let continues = 0;
+			session.agent = {
+				async continue() {
+					continues++;
+					session.calls.push("continue");
+					parked = false;
+					// A follow-up lands while the queued turn is running.
+					if (continues === 1) {
+						submitControlRequest(dir, { kind: "follow-up", message: "second", id: "fu-b", timestamp: 2 });
+					}
+				},
+				hasQueuedMessages() {
+					return parked;
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(session.followed).toEqual(["first", "second"]);
+			expect(continues).toBe(2);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a steer arriving during the exit drain is applied and outranks the queued follow-up", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "queued work", id: "fu-drain", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// Model the agent's two queues separately: a follow-up parks in
+			// the follow-up queue, a steer in the steering queue, and
+			// agent.continue() drains STEERING first (verified against the
+			// shipped Agent). hasQueuedMessages is true while either holds.
+			let fuParked = false;
+			let steerParked = false;
+			session.followUp = async (text: string) => {
+				session.calls.push(`followUp:${text}`);
+				session.followed.push(text);
+				fuParked = true;
+				return "queued";
+			};
+			session.steer = async (text: string) => {
+				session.calls.push(`steer:${text}`);
+				steerParked = true;
+				return "queued";
+			};
+			let continues = 0;
+			session.agent = {
+				async continue() {
+					continues++;
+					session.calls.push("continue");
+					if (continues === 1) {
+						// A correction lands while the queued follow-up's turn
+						// is running — after the prompts resolved, so only the
+						// exit drain can deliver it.
+						submitControlRequest(dir, { kind: "steer", message: "late correction", id: "st-late", timestamp: 2 });
+					}
+					// One continue() runs one message; steering drains first.
+					if (steerParked) steerParked = false;
+					else fuParked = false;
+				},
+				hasQueuedMessages() {
+					return fuParked || steerParked;
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			// The late steer was consumed by the exit drain (not left in the
+			// inbox to be closed unreported) and its turn ran.
+			expect(session.calls).toContain("steer:late correction");
+			const log = io.errors.join("\n");
+			expect(log).toContain("@@task-orchestrator-steer");
+			expect(log).toContain("st-late");
+			// Steer was applied before the follow-up turn it outranked ran:
+			// continue#1 ran the follow-up, the steer was claimed on the
+			// next pass, and continue#2 ran the steering queue first.
+			expect(continues).toBe(2);
+			const steerIdx = session.calls.indexOf("steer:late correction");
+			const fuIdx = session.calls.indexOf("followUp:queued work");
+			expect(steerIdx).toBeGreaterThan(fuIdx);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("two queued follow-ups each get their own turn — the drain does not stop after one", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "first", id: "f-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "follow-up", message: "second", id: "f-2", timestamp: 2 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// Faithful to the shipped Agent's default "one-at-a-time"
+			// follow-up mode (verified against pi-agent-core): each
+			// agent.continue() drains exactly ONE queued message, so two
+			// parked follow-ups need two continue() calls. A drain that
+			// stopped when the inbox lane went empty would exit with the
+			// second still parked — silently dropped.
+			const queue: string[] = [];
+			const ran: string[] = [];
+			session.followUp = async (text: string) => {
+				session.calls.push(`followUp:${text}`);
+				queue.push(text);
+				return "queued";
+			};
+			let continues = 0;
+			session.agent = {
+				async continue() {
+					continues++;
+					const next = queue.shift();
+					if (next !== undefined) {
+						session.calls.push(`run:${next}`);
+						ran.push(next);
+					}
+				},
+				hasQueuedMessages() {
+					return queue.length > 0;
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(ran).toEqual(["first", "second"]);
+			expect(continues).toBe(2);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("an empty follow-up lane costs nothing — no followUp, no continue", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			const io = collectIO();
+			const session = followUpSession();
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(session.followed).toEqual([]);
+			expect(session.calls).toEqual([]);
+			expect(io.errors).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("the final answer on the wire is the last applied turn's", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "what is 2+2?", id: "fu-ans", timestamp: 1 });
+			const io = collectIO();
+			const listeners = new Set<(event: AgentSessionEvent) => void>();
+			const emit = (events: AgentSessionEvent[]) => {
+				for (const event of events) for (const l of [...listeners]) l(event);
+			};
+			const assistantEnd = (text: string) =>
+				({
+					type: "message_end",
+					message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] },
+				}) as AgentSessionEvent;
+			let queued = false;
+			const session: RunnerSession = {
+				subscribe(listener) {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+				async prompt() {
+					emit([assistantEnd("original answer")]);
+				},
+				async bindExtensions() {},
+				sessionManager: { getHeader: () => null },
+				async steer() {
+					return "handled";
+				},
+				async followUp() {
+					queued = true;
+					return "queued";
+				},
+				agent: {
+					async continue() {
+						queued = false;
+						emit([assistantEnd("follow-up answer")]);
+					},
+					hasQueuedMessages() {
+						return queued;
+					},
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["original prompt"], io, dir);
+			expect(code).toBe(0);
+			expect(extractSubagentFinalOutput(io.lines.join("\n"))).toBe("follow-up answer");
+		} finally {
+			cleanup();
 		}
 	});
 });

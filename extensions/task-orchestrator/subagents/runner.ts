@@ -39,7 +39,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
-import { closeControlInbox, consumeControlInbox, createControlInboxAt, steerLogLine } from "./control-inbox.ts";
+import { closeControlInbox, consumeControlInbox, createControlInboxAt, followUpLogLine, steerLogLine } from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	AgentSessionRuntime,
@@ -383,6 +383,16 @@ export interface RunnerSession {
 	// the inbox watcher can attach without reshaping this module.
 	steer(text: string): Promise<unknown>;
 	followUp(text: string): Promise<unknown>;
+	/** The agent's queued-message run (#100): AgentSession.agent.continue()
+	 * runs whatever followUp() parked — the same call the session's own
+	 * settle loop uses to drain its queues. Required, not optional: without
+	 * it a drained follow-up would be claimed from the inbox and never
+	 * produce a turn, which is exactly the failure this lane exists to
+	 * prevent. */
+	agent: {
+		continue(): Promise<void>;
+		hasQueuedMessages(): boolean;
+	};
 }
 
 export interface RunnerIO {
@@ -469,6 +479,37 @@ export async function applySteerRequests(session: RunnerSession, inboxDir: strin
 	return applied;
 }
 
+/** Apply every pending follow-up request to the session, exactly once
+ * each (consumeControlInbox claims files atomically, narrowed to the
+ * follow-up lane so a steer is never stranded here and a follow-up is
+ * never claimed by the steer watch). Returns the number of requests
+ * session.followUp accepted. Same reporting contract as
+ * applySteerRequests: every outcome is one stderr marker line so the
+ * parent can tell queued from handled from refused; a session-level
+ * rejection is surfaced, never swallowed. followUp() only QUEUES — the
+ * session's own settle loop runs the queued turns before prompt()
+ * returns, and the exit drain drives agent.continue() for anything
+ * still parked afterwards. Applied mid-run this is what makes the
+ * parent's follow-up call observable ("handled") instead of a blind
+ * "pending". */
+export async function applyFollowUpRequests(session: RunnerSession, inboxDir: string, io: RunnerIO): Promise<number> {
+	const { requests, rejected } = consumeControlInbox(inboxDir, ["follow-up"]);
+	for (const rejection of rejected) {
+		io.error(followUpLogLine(`rejected-${rejection.name}`, `refused: ${rejection.reason}`));
+	}
+	let applied = 0;
+	for (const request of requests) {
+		try {
+			const disposition = await session.followUp(request.message);
+			applied++;
+			io.error(followUpLogLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
+		} catch (error) {
+			io.error(followUpLogLine(request.id, `refused: ${error instanceof Error ? error.message : String(error)}`));
+		}
+	}
+	return applied;
+}
+
 function firstLine(text: string): string {
 	const line = text.split("\n", 1)[0] ?? "";
 	return line.length > 160 ? `${line.slice(0, 160)}…` : line;
@@ -501,17 +542,22 @@ export async function runRunnerPrint(
 		await attach();
 	});
 	let watch: ReturnType<typeof setInterval> | undefined;
-	// Set while a drain is in flight so a slow session.steer cannot stack
-	// overlapping consume passes (claims are atomic anyway; this keeps the
-	// log ordering sane).
-	let draining = false;
-	const drainSteer = () => {
-		if (draining) return;
-		draining = true;
-		void applySteerRequests(session, controlInboxDir!, io)
-			.catch((error) => io.error(`steer watch failed: ${error instanceof Error ? error.message : String(error)}`))
+	// The in-flight drain pass, if any. A slow session.steer/followUp
+	// cannot stack overlapping consume passes (claims are atomic anyway;
+	// this keeps the log ordering sane), and the exit backstop awaits it
+	// so the watch and the backstop never race on the same lane.
+	let drainInFlight: Promise<void> | undefined;
+	const drainControl = () => {
+		if (drainInFlight !== undefined) return;
+		drainInFlight = (async () => {
+			// Steer first: an interrupt must never wait behind a queued
+			// follow-up application in the same tick.
+			await applySteerRequests(session, controlInboxDir!, io);
+			await applyFollowUpRequests(session, controlInboxDir!, io);
+		})()
+			.catch((error) => io.error(`control watch failed: ${error instanceof Error ? error.message : String(error)}`))
 			.finally(() => {
-				draining = false;
+				drainInFlight = undefined;
 			});
 	};
 	try {
@@ -524,17 +570,58 @@ export async function runRunnerPrint(
 		// loudly rather than starting unsteerable.
 		if (controlInboxDir !== undefined) {
 			createControlInboxAt(controlInboxDir);
-			// #99: drain once up front so a steer written before the runner
-			// started is applied before the first prompt, then poll for the
-			// life of the run. The follow-up lane is never touched here.
+			// #99/#100: drain once up front so a request written before the
+			// runner started is applied before the first prompt — steer
+			// interrupts, follow-up queues behind the coming answer — then
+			// poll both lanes for the life of the run. A follow-up applied
+			// here is only QUEUED by session.followUp; the session's own
+			// settle loop runs its turn before prompt() returns, so the
+			// final answer on the wire is still the last applied turn's.
 			await applySteerRequests(session, controlInboxDir, io);
-			watch = setInterval(drainSteer, options?.controlPollMs ?? STEER_WATCH_POLL_MS);
+			await applyFollowUpRequests(session, controlInboxDir, io);
+			watch = setInterval(drainControl, options?.controlPollMs ?? STEER_WATCH_POLL_MS);
 			// The watch must never be the reason the process stays alive.
 			watch.unref?.();
 		}
 		for (const message of prompts) {
 			if (!message) continue;
 			await session.prompt(message);
+		}
+		// #100 backstop: anything the watch could not deliver before
+		// prompt() returned — a follow-up that landed between the last
+		// tick and the settle, or a queued turn the settle loop left
+		// parked — is applied and RUN here via agent.continue(), the same
+		// call the session's own loop uses, awaited so a failure is
+		// reported, not swallowed.
+		//
+		// The watch is stopped first and any in-flight pass awaited: the
+		// backstop must be the ONLY consumer of the inbox. A watch tick
+		// racing it could claim the same lane concurrently and apply
+		// requests out of (timestamp, id) order, or let a follow-up
+		// overtake a steer that should outrank it. Each pass then drains
+		// steer before follow-up (as the watch does) and loops until
+		// BOTH lanes are empty AND nothing is queued — a request arriving
+		// mid-drain is applied on the next pass. Only then does the run
+		// end.
+		if (controlInboxDir !== undefined) {
+			if (watch !== undefined) {
+				clearInterval(watch);
+				watch = undefined;
+			}
+			await drainInFlight;
+			for (;;) {
+				const steered = await applySteerRequests(session, controlInboxDir, io);
+				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
+				const queued = session.agent.hasQueuedMessages();
+				if (applied === 0 && !queued) break;
+				if (!queued) continue;
+				try {
+					await session.agent.continue();
+				} catch (error) {
+					io.error(`control drain failed: ${error instanceof Error ? error.message : String(error)}`);
+					break;
+				}
+			}
 		}
 		// JSON print mode exits 0 once the prompt resolves, including when the
 		// assistant ended on an error stopReason — same contract as
