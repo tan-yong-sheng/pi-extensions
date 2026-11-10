@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeControlInbox } from "./control-inbox.ts";
 import {
+	cancelControlInbox,
+	controlInboxStatus,
 	FOLLOW_UP_LOG_MARKER,
 	followUpTask,
 	parseFollowUpLogLine,
@@ -338,5 +340,139 @@ describe("parseFollowUpLogLine", () => {
 	test("a refused line carries its reason", () => {
 		const log = `${FOLLOW_UP_LOG_MARKER} follow-up req-x refused: inbox is closed`;
 		expect(parseFollowUpLogLine(log, "req-x")).toEqual({ kind: "refused", reason: "inbox is closed" });
+	});
+});
+
+describe("controlInboxStatus (#101)", () => {
+	test("reports pending counts per lane, existence and closed state", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt, submitControlRequest } = await import("./control-inbox.ts");
+			createControlInboxAt(dir);
+			submitControlRequest(dir, { kind: "steer", message: "one", id: "s-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "steer", message: "two", id: "s-2", timestamp: 2 });
+			submitControlRequest(dir, { kind: "follow-up", message: "three", id: "f-1", timestamp: 3 });
+			const report = controlInboxStatus({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(report.ok).toBe(true);
+			if (report.ok) {
+				expect(report.inbox).toBe(dir);
+				expect(report.exists).toBe(true);
+				expect(report.closed).toBe(false);
+				expect(report.pendingSteer).toBe(2);
+				expect(report.pendingFollowUp).toBe(1);
+				expect(report.rejected).toBe(0);
+			}
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a closed inbox reports closed with its pending counts intact", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt, submitControlRequest } = await import("./control-inbox.ts");
+			createControlInboxAt(dir);
+			submitControlRequest(dir, { kind: "steer", message: "pending", id: "s-1", timestamp: 1 });
+			closeControlInbox(dir);
+			const report = controlInboxStatus({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(report.ok).toBe(true);
+			if (report.ok) {
+				expect(report.closed).toBe(true);
+				expect(report.pendingSteer).toBe(1);
+			}
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a missing inbox directory reports exists=false, not an error", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const gone = join(dir, "never-created.inbox");
+			const report = controlInboxStatus({ numericId: 7, subagentAgent: "scout", controlInbox: gone });
+			expect(report.ok).toBe(true);
+			if (report.ok) {
+				expect(report.exists).toBe(false);
+				expect(report.closed).toBe(false);
+				expect(report.pendingSteer).toBe(0);
+				expect(report.pendingFollowUp).toBe(0);
+			}
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a shell task reports not-a-subagent rather than erroring", () => {
+		const report = controlInboxStatus({ numericId: 9 });
+		expect(report.ok).toBe(false);
+		if (!report.ok) expect(report.reason).toContain("not a subagent");
+	});
+
+	test("a subagent with no recorded inbox reports that fact", () => {
+		const report = controlInboxStatus({ numericId: 9, subagentAgent: "scout" });
+		expect(report.ok).toBe(false);
+		if (!report.ok) expect(report.reason).toContain("no recorded control inbox");
+	});
+});
+
+describe("cancelControlInbox (#101)", () => {
+	test("closing the inbox makes every subsequent request fail naming the closed state", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt, submitControlRequest } = await import("./control-inbox.ts");
+			createControlInboxAt(dir);
+			const cancel = cancelControlInbox({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(cancel.ok).toBe(true);
+			if (cancel.ok) expect(cancel.alreadyClosed).toBe(false);
+			const refused = submitControlRequest(dir, { kind: "steer", message: "late", id: "s-9", timestamp: 9 });
+			expect(refused.ok).toBe(false);
+			if (!refused.ok) expect(refused.reason).toContain("inbox is closed");
+			// A second cancel reports the already-closed state, not an error.
+			const again = cancelControlInbox({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(again.ok).toBe(true);
+			if (again.ok) expect(again.alreadyClosed).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("already-pending requests are not retracted by cancel", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt, submitControlRequest, consumeControlInbox } = await import("./control-inbox.ts");
+			createControlInboxAt(dir);
+			submitControlRequest(dir, { kind: "follow-up", message: "queued before cancel", id: "f-1", timestamp: 1 });
+			cancelControlInbox({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			const { requests } = consumeControlInbox(dir);
+			expect(requests.map((r) => r.id)).toEqual(["f-1"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a shell task reports not-a-subagent rather than erroring", () => {
+		const cancel = cancelControlInbox({ numericId: 9 });
+		expect(cancel.ok).toBe(false);
+		if (!cancel.ok) expect(cancel.reason).toContain("not a subagent");
+	});
+
+	test("a subagent with no recorded inbox reports that fact", () => {
+		const cancel = cancelControlInbox({ numericId: 9, subagentAgent: "scout" });
+		expect(cancel.ok).toBe(false);
+		if (!cancel.ok) expect(cancel.reason).toContain("no recorded control inbox");
+	});
+
+	test("a missing inbox directory reports missing rather than creating one", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const gone = join(dir, "never-created.inbox");
+			const cancel = cancelControlInbox({ numericId: 7, subagentAgent: "scout", controlInbox: gone });
+			expect(cancel.ok).toBe(false);
+			if (!cancel.ok) expect(cancel.reason).toContain("missing");
+			const { existsSync } = await import("node:fs");
+			expect(existsSync(gone)).toBe(false);
+		} finally {
+			cleanup();
+		}
 	});
 });
