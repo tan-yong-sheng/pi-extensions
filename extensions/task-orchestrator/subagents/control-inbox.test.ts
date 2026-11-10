@@ -333,6 +333,25 @@ describe("consumeControlInbox", () => {
 		expect(requests).toEqual([]);
 		expect(rejected).toEqual([]);
 	});
+
+	test("a kinds filter consumes only the named lanes and leaves the rest pending", () => {
+		const { dir, cleanup } = inbox();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "s", id: "flt-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "follow-up", message: "f", id: "flt-2", timestamp: 2 });
+			// The steer watch (#99) drains only its own lane: a follow-up
+			// claimed here would be stranded in consumed/ and never reach
+			// the exit drain (#100).
+			const { requests } = consumeControlInbox(dir, ["steer"]);
+			expect(requests.map((r) => r.id)).toEqual(["flt-1"]);
+			const listed = listControlInbox(dir);
+			expect(listed.requests.map((r) => r.id)).toEqual(["flt-2"]);
+			const rest = consumeControlInbox(dir);
+			expect(rest.requests.map((r) => r.id)).toEqual(["flt-2"]);
+		} finally {
+			cleanup();
+		}
+	});
 });
 
 describe("closeControlInbox", () => {

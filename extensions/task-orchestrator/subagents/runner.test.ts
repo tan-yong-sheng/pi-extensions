@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
+	applySteerRequests,
 	buildRunnerPlan,
 	projectEvent,
 	resolveRunnerProjectTrust,
@@ -330,6 +331,191 @@ describe("runRunnerPrint", () => {
 	});
 });
 
+describe("control watch (steer lane, #99)", () => {
+	function inboxDir(): { dir: string; cleanup: () => void } {
+		const dir = mkdtempSync(join(tmpdir(), "runner-watch-"));
+		return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+	}
+
+	function steerSession(disposition: unknown = "queued"): RunnerSession & { steered: string[] } {
+		const steered: string[] = [];
+		return {
+			steered,
+			subscribe() {
+				return () => {};
+			},
+			async prompt() {},
+			async bindExtensions() {},
+			sessionManager: { getHeader: () => null },
+			async steer(text: string) {
+				steered.push(text);
+				return disposition;
+			},
+			async followUp() {
+				return "handled";
+			},
+		};
+	}
+
+	test("a steer request reaches session.steer and logs a readable line", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "focus on the parser", id: "req-1", timestamp: 1 });
+			const io = collectIO();
+			const session = steerSession("queued");
+			const applied = await applySteerRequests(session, dir, io);
+			expect(applied).toBe(1);
+			expect(session.steered).toEqual(["focus on the parser"]);
+			const log = io.errors.join("\n");
+			expect(log).toContain("req-1");
+			expect(log).toContain("queued");
+			expect(log).toContain("focus on the parser");
+			// Readable line, not a raw JSON blob.
+			expect(log).not.toContain('"kind"');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("two steers apply in (timestamp, id) order, not submit order", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "second", id: "s-2", timestamp: 20 });
+			submitControlRequest(dir, { kind: "steer", message: "first", id: "s-1", timestamp: 10 });
+			const io = collectIO();
+			const session = steerSession();
+			await applySteerRequests(session, dir, io);
+			expect(session.steered).toEqual(["first", "second"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a steer is applied exactly once — a second drain yields nothing", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "once", id: "once-1", timestamp: 1 });
+			const io = collectIO();
+			const session = steerSession();
+			expect(await applySteerRequests(session, dir, io)).toBe(1);
+			expect(await applySteerRequests(session, dir, io)).toBe(0);
+			expect(session.steered).toEqual(["once"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("the follow-up lane is left pending for the exit drain (#100)", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "correct now", id: "st-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "follow-up", message: "then also do this", id: "fu-1", timestamp: 2 });
+			const io = collectIO();
+			const session = steerSession();
+			await applySteerRequests(session, dir, io);
+			expect(session.steered).toEqual(["correct now"]);
+			// The follow-up was NOT claimed: still pending in its lane.
+			const listed = listControlInbox(dir);
+			expect(listed.requests.map((r) => r.id)).toEqual(["fu-1"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("an empty steer lane costs nothing", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			const io = collectIO();
+			const session = steerSession();
+			expect(await applySteerRequests(session, dir, io)).toBe(0);
+			expect(session.steered).toEqual([]);
+			expect(io.errors).toEqual([]);
+			expect(io.lines).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a session refusal is reported on the log, never swallowed", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "do it", id: "ref-1", timestamp: 1 });
+			const io = collectIO();
+			const session = steerSession();
+			session.steer = async () => {
+				throw new Error("no model configured");
+			};
+			const applied = await applySteerRequests(session, dir, io);
+			expect(applied).toBe(0);
+			const log = io.errors.join("\n");
+			expect(log).toContain("ref-1");
+			expect(log).toContain("refused");
+			expect(log).toContain("no model configured");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a rejected payload is reported and never reaches the session", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			mkdirSync(join(dir, "steer"), { recursive: true });
+			writeFileSync(join(dir, "steer", "corrupt.json"), "{not json");
+			const io = collectIO();
+			const session = steerSession();
+			await applySteerRequests(session, dir, io);
+			expect(session.steered).toEqual([]);
+			expect(io.errors.join("\n")).toContain("corrupt.json");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("runRunnerPrint applies a steer submitted while the run is in flight", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			const io = collectIO();
+			const session = steerSession("handled");
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			session.prompt = async () => {
+				// The parent writes mid-run; the watch picks it up on a tick.
+				submitControlRequest(dir, { kind: "steer", message: "mid-run correction", id: "mid-1", timestamp: 1 });
+				await gate;
+			};
+			const runtime = fakeRuntime(session);
+			const running = runRunnerPrint(runtime as never, ["do it"], io, dir, { controlPollMs: 10 });
+			await new Promise((resolve) => setTimeout(resolve, 80));
+			release();
+			const code = await running;
+			expect(code).toBe(0);
+			expect(session.steered).toEqual(["mid-run correction"]);
+			expect(io.errors.join("\n")).toContain("mid-1");
+			// The inbox still closes on exit.
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a steer submitted before the runner starts is applied at startup", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "steer", message: "early correction", id: "early-1", timestamp: 1 });
+			const io = collectIO();
+			const session = steerSession("queued");
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(session.steered).toEqual(["early correction"]);
+		} finally {
+			cleanup();
+		}
+	});
+});
+
 describe("control inbox", () => {
 	function inboxDir(): { dir: string; cleanup: () => void } {
 		const dir = mkdtempSync(join(tmpdir(), "runner-inbox-"));
@@ -352,7 +538,7 @@ describe("control inbox", () => {
 		}
 	});
 
-	test("a request written before the runner starts is still listable after it opens (startup race)", async () => {
+	test("a request written before the runner starts is claimed and applied at startup (#99)", async () => {
 		const { dir, cleanup } = inboxDir();
 		try {
 			// The parent can submit while the child is still booting: the
@@ -360,13 +546,19 @@ describe("control inbox", () => {
 			submitControlRequest(dir, { kind: "steer", message: "early steer", id: "s-1", timestamp: 1 });
 			const io = collectIO();
 			const session = fakeSession([], ["do it"]);
+			const steered: string[] = [];
+			session.steer = async (text: string) => {
+				steered.push(text);
+				return "queued";
+			};
 			const runtime = fakeRuntime(session);
 			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
 			expect(code).toBe(0);
-			// #98 consumes nothing, so the request is still pending in its
-			// lane; #99's watcher is what will claim it.
+			// #99's startup drain claims the lane file and applies it before
+			// the first prompt — nothing is left pending.
+			expect(steered).toEqual(["early steer"]);
 			const listed = listControlInbox(dir);
-			expect(listed.requests.map((r) => r.id)).toContain("s-1");
+			expect(listed.requests).toEqual([]);
 		} finally {
 			cleanup();
 		}
