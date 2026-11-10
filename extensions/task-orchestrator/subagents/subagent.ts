@@ -40,6 +40,7 @@ import { shellQuote } from "../../lib/shell-quote.ts";
 import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
+import { getRunnerInvocation } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, type DispatchWake } from "../model/task-label.ts";
 import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "../dispatch/task-dispatch.ts";
 
@@ -796,7 +797,11 @@ export async function runSingleAgentBackground(
 	// convention) — the tail push still delivers full ancestry at
 	// completion. The task passes through unprefixed.
 	args.push(`Task: ${task}`);
-	const invocation = getPiInvocation(args);
+	// #105: the dispatched child is the runner, not a `pi --mode json -p`
+	// CLI call — identical argv, runner script under the same runtime,
+	// unchanged PTY wrapper. #101's off-by-default flag switches this one
+	// call back to getPiInvocation(args); keep the choice in this spot only.
+	const invocation = getRunnerInvocation(args);
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
 	const groupNames = sessionGroups(sessionId);
