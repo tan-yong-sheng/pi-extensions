@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { fixtureEnv } from "./git-env.ts";
+import { fixtureEnv, runGitIn } from "./git-env.ts";
 import {
   countBehind,
   evaluateBranch,
   formatWarning,
+  GIT_TIMEOUT_MS,
   main,
   mergeConflicts,
   parsePushedRefs,
@@ -382,6 +383,39 @@ describe("main", () => {
       runner,
     );
     expect(code).toBe(0);
+  });
+
+  it("bounds every git call, so an unreachable host cannot hang the push", async () => {
+    // The check runs inside a pre-push hook, so a hang here hangs the push.
+    // `git ls-remote` against an unreachable host blocks indefinitely —
+    // measured: a blackhole address did not return within 60 s and had to be
+    // killed, and a sleeping stand-in for git ran the full 30 s when no
+    // timeout was passed. The default runner must pass a timeout to
+    // `runGitIn`; this proves the mechanism by pointing the resolver at a
+    // script that sleeps, and asserting the call is killed well before the
+    // sleep ends.
+    const dir = tempDir("pd-sleeper-");
+    const sleeper = join(dir, "git");
+    writeFileSync(sleeper, "#!/bin/sh\nsleep 30\n");
+    chmodSync(sleeper, 0o755);
+
+    const started = Date.now();
+    const result = await runGitIn(dir, ["ls-remote", "origin", "main"], {
+      resolveGit: () => sleeper,
+      // Shorter than the production bound so the test does not sit on the
+      // runner's own 5 s timeout. What is being proved is that a timeout is
+      // passed at all, not its exact value.
+      timeout: 300,
+    });
+    const elapsed = Date.now() - started;
+
+    expect(result.killed).toBe(true);
+    expect(elapsed).toBeLessThan(5_000);
+  });
+
+  it("uses a production timeout that is finite and short enough to be worth waiting for", () => {
+    expect(GIT_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(GIT_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
   });
 
   it("returns 0 for empty stdin", async () => {

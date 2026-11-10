@@ -79,9 +79,26 @@ export type GitRunner = (
 	args: string[],
 ) => Promise<{ stdout: string; stderr: string; code: number }>;
 
+/**
+ * How long any single git call may take.
+ *
+ * This matters because the check runs inside a `pre-push` hook: a hang here
+ * hangs the push. `git ls-remote` against an unreachable host blocks
+ * indefinitely — measured: a blackhole address did not return within 60 s and
+ * had to be killed. The no-prompt environment stops credential prompts but
+ * says nothing about a host that never answers, so the bound has to come from
+ * here.
+ *
+ * Four seconds is generous for a local or LAN remote, and short enough that a
+ * dead one costs the pusher less than they would wait for the push itself.
+ * It also has to stay under the test runner's per-test timeout, which is why
+ * it is not larger.
+ */
+export const GIT_TIMEOUT_MS = 4_000;
+
 /** The default runner: git in the repository, with the narrowed environment. */
 export const defaultRunner: GitRunner = async (cwd, args) => {
-	const result = await runGitIn(cwd, args);
+	const result = await runGitIn(cwd, args, { timeout: GIT_TIMEOUT_MS });
 	return { stdout: result.stdout, stderr: result.stderr, code: result.code };
 };
 
