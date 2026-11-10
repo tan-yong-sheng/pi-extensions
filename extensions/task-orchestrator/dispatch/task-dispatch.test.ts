@@ -378,6 +378,76 @@ describe("dispatchTask", () => {
 			rmSync(minted, { recursive: true, force: true });
 		});
 
+		test("C1: the dispatch record (with controlInbox) is persisted BEFORE pueue start", async () => {
+			const r = runners();
+			const entries: NoteDispatchEntry[] = [];
+			let minted = "";
+			r.pueueEnvSet = async (_id, _key, value) => {
+				r.calls.push("envset");
+				minted = value;
+				return { code: 0, stdout: "", stderr: "" };
+			};
+			r.noteDispatch = (_sid, _id, entry) => { entries.push(entry); r.calls.push("noteDispatch"); };
+			const outcome = await dispatchTask("pi --mode json -p x", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(outcome.ok).toBe(true);
+			// C1: noteDispatch (which records controlInbox) must precede pueue
+			// start, so a /reload in the start→persist window cannot lose the
+			// record and leave the task permanently unsteerable.
+			expect(r.calls.indexOf("noteDispatch")).toBeGreaterThan(-1);
+			expect(r.calls.indexOf("noteDispatch")).toBeLessThan(r.calls.indexOf("start:41"));
+			expect(entries).toHaveLength(1);
+			expect(entries[0]?.controlInbox).toBe(minted);
+			rmSync(minted, { recursive: true, force: true });
+		});
+
+		test("C1: the managed (worktree) path also persists the record BEFORE start", async () => {
+			// The subagent tool passes BOTH `worktree` and `controlInbox`, so a
+			// worktree-dispatched subagent gets a control inbox too — and it
+			// takes the managed path. Before this fix the managed path
+			// persisted the record AFTER start, leaving the same /reload
+			// window open for every worktree-dispatched subagent.
+			const r = runners({
+				claimEphemeral: async () => ({ claimed: true as const, path: "/wt/claimed" }),
+				createEphemeral: async () => ({ ok: true as const }),
+				removeEphemeral: async () => {},
+				settleEphemeral: () => {},
+			});
+			let minted = "";
+			r.pueueEnvSet = async (_id, _key, value) => {
+				minted = value;
+				return { code: 0, stdout: "", stderr: "" };
+			};
+			const outcome = await dispatchTask(
+				"pi --mode json -p x",
+				SID,
+				["g"],
+				"/tmp",
+				r,
+				{ ...subLabel, worktree: "ephemeral" },
+				inboxExtra,
+			);
+			expect(outcome.ok).toBe(true);
+			expect(r.calls.indexOf("noteDispatch")).toBeGreaterThan(-1);
+			expect(r.calls.indexOf("noteDispatch")).toBeLessThan(r.calls.indexOf("start:41"));
+			if (minted !== "") rmSync(minted, { recursive: true, force: true });
+		});
+
+		test("C1: a failed start removes the dispatch record it had already persisted", async () => {
+			// The record is written BEFORE the start, so a failed start must
+			// take it with the task and the inbox. A surviving blob would
+			// later vanish-note a task that never ran.
+			const r = runners();
+			r.pueueEnvSet = async () => ({ code: 0, stdout: "", stderr: "" });
+			r.pueueStart = async () => ({ code: 1, stdout: "", stderr: "start refused" });
+			const removed: number[] = [];
+			r.removeDispatch = (id: number) => { removed.push(id); };
+			const outcome = await dispatchTask("pi --mode json -p x", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(outcome.ok).toBe(false);
+			expect(r.calls.indexOf("noteDispatch")).toBeGreaterThan(-1);
+			// The record is dropped exactly once, for the task that failed.
+			expect(removed).toEqual([41]);
+		});
+
 		test("two inbox dispatches mint distinct paths", async () => {
 			const minted: string[] = [];
 			const r = runners({

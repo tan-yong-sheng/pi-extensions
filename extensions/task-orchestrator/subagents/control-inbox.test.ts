@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -236,6 +236,46 @@ describe("submitControlRequest storage", () => {
 			cleanup();
 		}
 	});
+
+	test("a real concurrent submit of the same id+timestamp refuses the loser without altering the winner (#107 A2/A3)", async () => {
+		// The bug class is INTERLEAVING: two writers publishing the same
+		// file name must not both be told "accepted" while the second
+		// payload silently replaces the first. Real concurrency (separate
+		// worker threads racing on the same inbox), not a simulated one.
+		const { dir, cleanup } = inbox();
+		try {
+			const modulePath = new URL("./control-inbox.ts", import.meta.url).href;
+			const workers = Array.from({ length: 6 }, (_, index) => new Worker(
+				`
+				const { parentPort, workerData } = require("node:worker_threads");
+				const { submitControlRequest } = require(workerData.modulePath);
+				const r = submitControlRequest(workerData.dir, { kind: "steer", message: "body-" + workerData.index, id: "race-id", timestamp: 4242 });
+				parentPort.postMessage(r.ok ? { ok: true, message: r.request.message } : { ok: false });
+				`,
+				{ eval: true, workerData: { dir, modulePath, index } },
+			));
+			type RaceResult = { ok: true; message: string } | { ok: false };
+			const results = await Promise.all(workers.map((worker) => new Promise<RaceResult>((resolve) => {
+				worker.on("message", (message) => resolve(message as RaceResult));
+				worker.on("error", () => resolve({ ok: false }));
+			})));
+			for (const worker of workers) worker.terminate();
+			// Exactly ONE writer may be told "accepted".
+			expect(results.filter((r) => r.ok)).toHaveLength(1);
+			// And the stored payload is that winner's, unaltered.
+			const files = laneFiles(dir, "steer");
+			expect(files).toHaveLength(1);
+			const stored = JSON.parse(readFileSync(join(dir, "steer", files[0]!), "utf8")) as ControlRequest;
+			const winner = results.find((r): r is { ok: true; message: string } => r.ok === true);
+			expect(winner).toBeDefined();
+			expect(stored.message).toBe(winner!.message);
+			expect(stored.id).toBe("race-id");
+			// No temp leftovers from the refused writers.
+			expect(allTmpLeftovers(dir)).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
 });
 
 describe("consumeControlInbox", () => {
@@ -349,6 +389,65 @@ describe("consumeControlInbox", () => {
 			expect(listed.requests.map((r) => r.id)).toEqual(["flt-2"]);
 			const rest = consumeControlInbox(dir);
 			expect(rest.requests.map((r) => r.id)).toEqual(["flt-2"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a rejection whose move fails is not re-reported on every scan (#107 A5)", () => {
+		const { dir, cleanup } = inbox();
+		try {
+			// A bad payload that cannot be moved into rejected/ stays in the
+			// live lane. Before the fix it was reported as a fresh rejection
+			// on EVERY scan — the runner's steer watch ticks every 250ms, so
+			// that was an unbounded re-report loop that also starved the
+			// rejected surface.
+			mkdirSync(join(dir, "steer"), { recursive: true });
+			writeFileSync(join(dir, "steer", "bad-json.json"), "{not json");
+			// Make the destination unwritable so the claim fails.
+			mkdirSync(join(dir, "rejected"), { recursive: true, mode: 0o700 });
+			mkdirSync(join(dir, "rejected", "steer"), { mode: 0o500 });
+			const first = consumeControlInbox(dir);
+			// Not reported as a rejection: the move never happened.
+			expect(first.rejected).toEqual([]);
+			// The failed move is reported DISTINCTLY, so the stuck file is
+			// visible without being re-reported as a fresh rejection.
+			expect(first.moveFailed).toHaveLength(1);
+			expect(first.moveFailed?.[0]?.name).toBe("bad-json.json");
+			expect(first.moveFailed?.[0]?.reason).toContain("JSON");
+			// A second scan must not turn it into a rejection either.
+			const second = consumeControlInbox(dir);
+			expect(second.rejected).toEqual([]);
+			expect(second.moveFailed).toHaveLength(1);
+			// The file is still in the live lane (it was never moved).
+			expect(laneFiles(dir, "steer")).toEqual(["bad-json.json"]);
+		} finally {
+			// Restore write permission so the cleanup can remove the tree.
+			try {
+				chmodSync(join(dir, "rejected", "steer"), 0o700);
+			} catch {
+				// Best-effort: the cleanup removes the tree recursively anyway.
+			}
+			cleanup();
+		}
+	});
+
+	test("a rejection is reported once, after its file moved into rejected/", () => {
+		const { dir, cleanup } = inbox();
+		try {
+			mkdirSync(join(dir, "steer"), { recursive: true });
+			writeFileSync(join(dir, "steer", "bad-json.json"), "{not json");
+			const first = consumeControlInbox(dir);
+			expect(first.rejected).toHaveLength(1);
+			expect(first.rejected[0]?.reason).toContain("JSON");
+			expect(first.moveFailed).toBeUndefined();
+			// The payload moved aside: the lane is clean and a second scan
+			// reports nothing at all.
+			expect(laneFiles(dir, "steer")).toEqual([]);
+			expect(readdirSync(join(dir, "rejected", "steer"))).toHaveLength(1);
+			const second = consumeControlInbox(dir);
+			expect(second.rejected).toEqual([]);
+			expect(second.moveFailed).toBeUndefined();
 		} finally {
 			cleanup();
 		}

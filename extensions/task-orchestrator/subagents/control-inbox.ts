@@ -26,9 +26,12 @@
 //
 // Exactly-once: consumption claims a file by hard-linking it into
 // consumed/ then unlinking the lane copy — link(2) fails EEXIST if
-// another consumer already claimed it (rename() fallback where
-// hardlinks are unsupported; one runner per inbox makes the residual
-// race unreachable in practice). A request id is additionally
+// another consumer already claimed it, and any OTHER link(2) failure
+// fails the claim rather than falling back to a replacing rename()
+// (a stranded pending file is retried next pass; a silently overwritten
+// one is lost work). One runner consumes each inbox, so the EEXIST race
+// is unreachable in practice; the no-replace property is what matters
+// when link(2) itself is unavailable. A request id is additionally
 // deduplicated across pending files: the first in (timestamp, id)
 // order wins, later duplicates are rejected. A rejected request never
 // reaches a session.
@@ -211,8 +214,15 @@ export type ControlRejection = {
 export type ControlInboxResult = {
 	/** Valid requests in consumption order: (timestamp, then id). */
 	requests: ControlRequest[];
-	/** Payloads refused at the boundary, each with a stated reason. */
+	/** Payloads refused at the boundary, each with a stated reason. Only
+	 * reported once their file has actually moved into rejected/. */
 	rejected: ControlRejection[];
+	/** Payloads whose claim into rejected/ failed on this pass. They stay
+	 * in the live lane (not consumed, not reported as rejected) and are
+	 * retried next scan. Absent when every move succeeded, so a caller
+	 * that only cares about fresh rejections is not flooded by a stuck
+	 * file. */
+	moveFailed?: ControlRejection[];
 };
 
 type ScanEntry = {
@@ -474,18 +484,14 @@ function claimFile(src: string, destDir: string, name: string): ClaimResult {
 	try {
 		linkSync(src, dest);
 	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "EEXIST") return "exists";
-		// link(2) is unavailable on some filesystems (network mounts, exotic
-		// perms). Fall back to rename: still atomic for readers (never a
-		// partial file), and the single-runner-per-inbox design means the
-		// EEXIST claim race cannot occur in practice.
-		try {
-			renameSync(src, dest);
-			return "moved";
-		} catch {
-			return "error";
-		}
+		// link(2) + EEXIST is the ONLY no-replace claim primitive. A
+		// non-EEXIST failure means the claim could not be made atomically
+		// (link unavailable on this filesystem, perms, ...). Fail the claim
+		// and leave the source pending for the next pass rather than fall
+		// back to rename(), which would silently overwrite an existing
+		// destination and break the exactly-once invariant.
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
+		return "error";
 	}
 	try {
 		unlinkSync(src);
@@ -523,11 +529,21 @@ export function consumeControlInbox(inboxDir: string, kinds?: readonly ControlKi
 		// consume does not deliver it — at-most-once holds.
 	}
 	const rejections: ControlRejection[] = [];
+	const moveFailed: ControlRejection[] = [];
 	for (const entry of rejected) {
-		rejections.push({ kind: entry.kind, name: entry.name, reason: entry.reason! });
-		claimFile(entry.path, join(inboxDir, "rejected", entry.kind), entry.name);
+		const rejection: ControlRejection = { kind: entry.kind, name: entry.name, reason: entry.reason! };
+		if (claimFile(entry.path, join(inboxDir, "rejected", entry.kind), entry.name) === "moved") {
+			rejections.push(rejection);
+		} else {
+			// The payload could not be moved aside: it stays in the live lane.
+			// Report the transport failure distinctly so it is not re-reported
+			// as a fresh rejection on every scan (an unbounded retry loop).
+			moveFailed.push(rejection);
+		}
 	}
-	return { requests, rejected: rejections };
+	const result: ControlInboxResult = { requests, rejected: rejections };
+	if (moveFailed.length > 0) result.moveFailed = moveFailed;
+	return result;
 }
 
 /** Read-only view of the inbox for the status surface: same ordering and

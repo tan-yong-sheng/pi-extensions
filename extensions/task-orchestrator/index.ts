@@ -467,6 +467,7 @@ bindHostShims({
 	spawnCompletionWaiter,
 	stampDaemonCreatedAt,
 	noteDispatch: (sessionId, numericId, entry) => deliveryHost().noteDispatch(sessionId, numericId, entry),
+	removeDispatch: (numericId) => deliveryHost().removeBlob(numericId),
 });
 
 // Seen-tracking for finished tasks removed: Delivery is the single
@@ -1184,6 +1185,7 @@ async function handleAction({
 			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
 			noteDispatched: () => { lastDispatchAt = Date.now(); },
 			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
+			removeDispatch: (id) => deliveryHost().removeBlob(id),
 			stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },
 			spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
 			catchUp: (sid) => { void catchUpTransitions(sid); },
@@ -1469,12 +1471,18 @@ async function handleAction({
 		const report = await deliver(
 			{
 				readLog: async (id) => {
-					const logResult = await runPueue(["log", "--json", "--lines", String(SUBAGENT_LOG_LINES), String(id)], signal);
-					if (logResult.code !== 0 || !logResult.stdout.trim()) return "";
 					try {
+						const logResult = await runPueue(["log", "--json", "--lines", String(SUBAGENT_LOG_LINES), String(id)], signal);
+						if (logResult.code !== 0 || !logResult.stdout.trim()) return "";
 						const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
 						return logs[String(id)]?.output ?? "";
 					} catch {
+						// C3: runPueue throws on timeout / binary-missing / non-zero
+						// exit, and parseJson throws on malformed output. A log-read
+						// failure must not escape after submitControlRequest has
+						// already committed the request — the poll loop treats ""
+						// as "no outcome line yet" and keeps polling until the
+						// deadline, then reports "pending".
 						return "";
 					}
 				},

@@ -285,7 +285,19 @@ async function deliverControlRequest(
 	const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
 	const deadline = Date.now() + deadlineMs;
 	for (;;) {
-		const parsed = parseControlLogLine(await deps.readLog(target.numericId), requestId, lane.marker, lane.laneWord);
+		// C3: a throwing readLog dep (e.g. runPueue timeout / binary-missing)
+		// must not escape AFTER submitControlRequest has already committed the
+		// request — the caller would retry with a fresh id (the duplicate guard
+		// misses it) and one user action becomes two applied instructions.
+		// Degrade to "" (no outcome line yet); the loop keeps polling until the
+		// deadline and reports "pending".
+		let logText: string;
+		try {
+			logText = await deps.readLog(target.numericId);
+		} catch {
+			logText = "";
+		}
+		const parsed = parseControlLogLine(logText, requestId, lane.marker, lane.laneWord);
 		if (parsed !== undefined) {
 			if (parsed.kind === "refused") {
 				return { ok: false, reason: `the runner refused the ${lane.noun}: ${parsed.reason}` };
