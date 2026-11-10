@@ -11,13 +11,16 @@
 // tool result.
 //
 // Seam: callers learn steerTask, followUpTask, parseSteerLogLine,
-// parseFollowUpLogLine and the report types. Everything else — refusal
-// ordering, the outcome poll, the deadline — stays inside.
+// parseFollowUpLogLine, controlInboxStatus, cancelControlInbox and the
+// report types. Everything else — refusal ordering, the outcome poll, the
+// deadline — stays inside.
 
 import { existsSync } from "node:fs";
 import {
+	closeControlInbox,
 	controlInboxClosed,
 	FOLLOW_UP_LOG_MARKER,
+	listControlInbox,
 	STEER_LOG_MARKER,
 	submitControlRequest,
 	type ControlKind,
@@ -67,6 +70,98 @@ export type ControlReport =
 export type SteerReport = ControlReport;
 /** The follow-up lane's report — same shape, different lane. */
 export type FollowUpReport = ControlReport;
+
+/** What the parent knows about a task's control inbox for the status and
+ * cancel actions (#101) — the SteerTarget fields those paths need, minus
+ * the message text they never send. index.ts assembles this from the
+ * daemon task + delivery blob. */
+export type ControlInboxTarget = {
+	/** Daemon numeric id — used in report text. */
+	numericId: number;
+	/** Set only for subagent dispatches — a plain shell task has no inbox. */
+	subagentAgent?: string;
+	/** Per-run inbox path recorded at dispatch (#98); absent on shell
+	 * tasks, flag-off dispatches and pre-#98 blobs. */
+	controlInbox?: string;
+};
+
+export type ControlInboxStatus =
+	| {
+			ok: true;
+			inbox: string;
+			exists: boolean;
+			closed: boolean;
+			pendingSteer: number;
+			pendingFollowUp: number;
+			rejected: number;
+	  }
+	| { ok: false; reason: string };
+
+export type ControlInboxCancel =
+	| { ok: true; inbox: string; alreadyClosed: boolean }
+	| { ok: false; reason: string };
+
+/** Read-only inbox report (#101): pending request counts per lane, whether
+ * the inbox directory exists, and whether it is closed. Uses
+ * listControlInbox — it claims nothing, so a later consume still yields
+ * every pending request. A non-subagent or an unrecorded inbox is
+ * reported as a fact (ok:false + reason), not thrown. */
+export function controlInboxStatus(target: ControlInboxTarget): ControlInboxStatus {
+	if (target.subagentAgent === undefined) {
+		return { ok: false, reason: `pueue:${target.numericId} is a shell task, not a subagent — it has no control inbox.` };
+	}
+	if (target.controlInbox === undefined) {
+		return {
+			ok: false,
+			reason: `pueue:${target.numericId} has no recorded control inbox (dispatched with the control channel off, before the control channel, or the record was lost).`,
+		};
+	}
+	const inbox = target.controlInbox;
+	const exists = existsSync(inbox);
+	const listed = listControlInbox(inbox);
+	return {
+		ok: true,
+		inbox,
+		exists,
+		closed: controlInboxClosed(inbox),
+		pendingSteer: listed.requests.filter((r) => r.kind === "steer").length,
+		pendingFollowUp: listed.requests.filter((r) => r.kind === "follow-up").length,
+		rejected: listed.rejected.length,
+	};
+}
+
+/** Close a subagent's control inbox (#101): every subsequent
+ * submitControlRequest is refused with "inbox is closed". Distinct from
+ * kill — this stops new INPUT, not the process; requests already accepted
+ * still drain through consumeControlInbox and are not retracted. A missing
+ * inbox directory is reported rather than created. */
+export function cancelControlInbox(target: ControlInboxTarget): ControlInboxCancel {
+	if (target.subagentAgent === undefined) {
+		return { ok: false, reason: `pueue:${target.numericId} is a shell task, not a subagent — it has no control inbox to cancel.` };
+	}
+	if (target.controlInbox === undefined) {
+		return {
+			ok: false,
+			reason: `pueue:${target.numericId} has no recorded control inbox (dispatched with the control channel off, before the control channel, or the record was lost).`,
+		};
+	}
+	const inbox = target.controlInbox;
+	if (!existsSync(inbox)) {
+		return { ok: false, reason: `control inbox for pueue:${target.numericId} is missing: ${inbox}` };
+	}
+	const alreadyClosed = controlInboxClosed(inbox);
+	if (!alreadyClosed) {
+		try {
+			closeControlInbox(inbox);
+		} catch (error) {
+			return {
+				ok: false,
+				reason: `control inbox for pueue:${target.numericId} could not be closed: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+	}
+	return { ok: true, inbox, alreadyClosed };
+}
 
 const DEFAULT_DEADLINE_MS = 30_000;
 const DEFAULT_POLL_MS = 1_000;
