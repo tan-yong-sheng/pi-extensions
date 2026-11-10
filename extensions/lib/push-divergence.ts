@@ -36,18 +36,6 @@
 import { runGitIn } from "./git-env.ts";
 import { shellQuote } from "./shell-quote.ts";
 
-/** One line of a pre-push hook's stdin, parsed. */
-export interface PushedRef {
-	/** The local ref being pushed, e.g. `refs/heads/mybranch`. */
-	localRef: string;
-	/** The local commit being pushed. All zeroes means "delete this ref". */
-	localSha: string;
-	/** The remote ref it lands on. */
-	remoteRef: string;
-	/** The remote's current commit at that ref. All zeroes means it is new. */
-	remoteSha: string;
-}
-
 /** A pushed ref that is a branch, i.e. worth checking against a base. */
 export interface PushedBranch {
 	/** Branch name without the `refs/heads/` prefix. */
