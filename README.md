@@ -76,12 +76,14 @@ brew install dicklesworthstone/tap/dcg   # dcg-guard.ts
 ```
 
 **Direct install (no Homebrew required)** — on Linux servers, CI, Docker, or
-any machine without Homebrew, use the scripts in `extensions/lib/`:
+any machine without Homebrew, use the scripts in `extensions/lib/`. Run them
+from the `extensions/` directory:
 
 ```sh
-bun run lib/install-deps.ts      # install every required binary
-bun run lib/install-deps.ts --dry-run   # preview first
-bun run lib/doctor.ts            # confirm everything is present
+cd extensions
+bun run install-deps      # install every required binary
+bun run install-deps --dry-run   # preview first
+bun run doctor            # confirm everything is present
 ```
 
 Downloads are SHA-256-verified before being written, and binaries land in

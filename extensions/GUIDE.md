@@ -23,32 +23,36 @@ binary resolution. This is an **alternative**, not a replacement.
 - **`git`** — required by several guards, but not installable by these
   scripts. Install it through your system package manager (`apt`, `brew`,
   `choco`, …) first.
-- On **macOS**, `tar` must be available (it ships with macOS).
-- On **Linux** for `.deb` packages (`nono`), `sudo` and `dpkg-deb` are
-  needed. `dpkg-deb` ships with Debian/Ubuntu; install it if missing.
+- **`tar` with xz support** — needed to extract `dcg` on **both** macOS and
+  Linux. It ships with macOS and is usually present on Linux; without xz
+  support the extraction fails.
+- On **Linux** for `.deb` packages (`nono`), **`sudo`**, **`dpkg-deb`** and
+  **`dpkg`** are all needed: `dpkg-deb -x` extracts the package, and
+  `sudo dpkg -i` installs it. Both ship with Debian/Ubuntu.
 
 ## Quick start
 
-Copy the extensions you want into your Pi extensions directory, then:
+Copy the extensions you want into your Pi extensions directory, then run
+these commands **from that directory** — the one containing `lib/`:
 
 ```sh
 # See what would be installed without changing anything
-bun run lib/install-deps.ts --dry-run
+bun run install-deps --dry-run
 
 # Install every required binary
-bun run lib/install-deps.ts
+bun run install-deps
 
 # Also install managed binaries herdr / nono (owned by third-party tools)
-bun run lib/install-deps.ts --include-managed
+bun run install-deps --include-managed
 
 # Install just one binary
-bun run lib/install-deps.ts --only dcg
+bun run install-deps --only dcg
 ```
 
 Then run the doctor to confirm everything is present:
 
 ```sh
-bun run lib/doctor.ts
+bun run doctor
 ```
 
 Expected output looks like:
@@ -79,7 +83,7 @@ degrade.
 | (none) | Install all **required** binaries that are missing. |
 | `--dry-run` | Print the install plan (URLs) without downloading or writing anything. |
 | `--include-managed` | Also try to install managed binaries (`herdr`, `nono`). Normally these are skipped because a third-party tool owns them. |
-| `--only <name>` | Install just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. |
+| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. Note that a name with no automated install recipe (`gh`, `git`, `rtk`) is reported as skipped — the installer cannot fetch those. |
 | `--help`, `-h` | Print usage. |
 
 Unknown flags exit with code `2` before anything is installed.
@@ -96,17 +100,21 @@ Required binaries are installed to:
 ```
 
 Pi resolves binaries lazily: an environment-variable override wins, then
-known bin directories (including `~/.local/bin`), then `PATH`. So once
-`~/.local/bin/` is on your `PATH` (it usually is), Pi picks them up
-automatically.
+known bin directories, then `PATH`. `~/.local/bin` is one of the known
+directories, so binaries placed there are found whether or not that
+directory is on your `PATH`.
 
-| Binary | Env override | Default search path |
+| Binary | Env override | How it is found |
 |---|---|---|
-| `pueue` | `BG_TASKS_PUEUE_BIN` | `~/.local/bin`, then `PATH` |
-| `pueued` | `BG_TASKS_PUEUED_BIN` | `~/.local/bin`, then `PATH` |
-| `dcg` | `DCG_BIN` | `~/.local/bin`, then `PATH` |
-| `gh` | `GH_BIN` | `PATH` only |
-| `git` | `GIT_BIN` | `PATH` only |
+| `pueue` | `BG_TASKS_PUEUE_BIN` | Known bin directories, then `PATH` |
+| `pueued` | `BG_TASKS_PUEUED_BIN` | Known bin directories, then `PATH` |
+| `dcg` | `DCG_BIN` | Known bin directories, then `PATH` |
+| `gh` | `GH_BIN` | Known bin directories, then `PATH` |
+| `git` | `GIT_BIN` | Known bin directories, then `PATH` |
+
+The known directories are `~/.local/bin` and `~/bin` everywhere, plus
+`/opt/homebrew/bin` and `/usr/local/bin` on macOS, and
+`/home/linuxbrew/.linuxbrew/bin`, `/usr/local/bin` and `/usr/bin` on Linux.
 
 ## Homebrew vs direct install — which to use
 
@@ -118,15 +126,18 @@ Docker, or any machine where installing Homebrew itself is undesired.
 
 ## Verifying after install
 
-1. `bun run lib/doctor.ts` — required binaries all `OK`.
+1. `bun run doctor` — required binaries all `OK`.
 2. Copy the extension files into `~/.pi/agent/extensions/` (see
    [extensions/README.md](README.md#install)).
 3. Start Pi and run `/reload`.
 4. Trigger each extension you copied (e.g. a `git commit` on `main` for the
    commit guard, or a destructive shell command for `dcg-guard.ts`).
 
-A missing binary produces a startup warning, not a crash — if an extension
-seems to do nothing, run the doctor first.
+A missing binary does not crash Pi, but how it shows up depends on the
+extension. Most warn at startup. **`dcg-guard.ts` does not** — it fails
+open by design, so without `dcg` it silently allows every command and
+nothing tells you the destructive-command protection is off. Check the
+doctor first whenever an extension seems to do nothing.
 
 ## Platform support
 
@@ -149,15 +160,18 @@ Where an asset does not exist for a platform, the doctor reports
 - Archives are extracted into a private `mkdtemp` staging directory under
   `/tmp`, not a predictable shared path. No other user can swap the archive
   between checksum verification and extraction.
-- `.deb` packages are extracted and handed to `sudo dpkg -i`; `install-deps`
-  never writes outside its own staging directory plus the final install
-  location.
+- `.deb` packages are extracted into the private staging directory and then
+  handed to `sudo dpkg -i`. That install is **system-wide**: `dpkg` places
+  the package's files and updates the system package database, so it
+  writes beyond the single binary path. `install-deps` itself only writes
+  inside its staging directory; the rest is dpkg's doing, which is why
+  it needs root.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `doctor` reports `MISSING` after install | `~/.local/bin` not on `PATH`, or binary under a different name | Add `~/.local/bin` to `PATH`, or set the env override (table above) |
+| `doctor` reports `MISSING` after install | The file is not in a known bin directory, is not runnable, or has a different name | `~/.local/bin` is searched directly, so being on `PATH` is not the issue — check the file name and permissions, or set the env override (table above) |
 | SHA-256 mismatch | Downloaded bytes do not match the pin; possible transient corruption | Re-run `install-deps`; if it repeats, file an issue with the platform and binary name |
 | `dpkg -i failed (needs sudo)` | `nono` deb requires root | Run with `sudo`, or install `nono` through your package manager instead |
 | `no release asset for platform` | Your OS/arch has no pinned asset | Install manually from the upstream project named in `DEPENDENCIES.md` |
@@ -165,6 +179,7 @@ Where an asset does not exist for a platform, the doctor reports
 
 ## See also
 
-- `extensions/DEPENDENCIES.md` — human-readable map of which binary each extension needs.
-- `extensions/lib/binary-deps.ts` — the machine-readable contract (the source of truth these scripts read).
-- `extensions/lib/resolve-bin.ts` — how Pi resolves binaries at runtime.
+- `DEPENDENCIES.md` — human-readable map of which binary each extension needs.
+- `lib/binary-deps.ts` — the machine-readable contract (the source of truth these scripts read).
+- `lib/resolve-bin.ts` — how Pi resolves binaries at runtime.
+- `README.md` — which extensions to copy and what each one does.
