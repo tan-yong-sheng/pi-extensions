@@ -23,7 +23,7 @@ the managed code.
 |---|---|---|
 | `lib/managed.ts` | `MANAGED_BY_THIRD_PARTY` entry `{ path, owner, upstream }` | **edit this first** — source of truth |
 | `.fallowrc.json` | add to `entry` **and** `ignorePatterns` | hand-edit; the coverage test pins union membership (path in `entry` ∪ `ignorePatterns`) |
-| `.opencodereview/rule.json` | path in `exclude` (exact, or extend a glob like `orca-*.ts`) | hand-edit; test-pinned |
+| repo-root `.opencodereview/rule.json` | path in `exclude` — repo-root-relative, so prefix `extensions/` (exact, or extend a glob like `extensions/orca-*.ts`) | hand-edit; test-pinned |
 | `tsconfig.generated.json` | `exclude` (typecheck) | **generated** — `bun run gate`; never hand-edit, not committed |
 | `DEPENDENCIES.md` | one row: dependency / source / install + "managed by X, do not hand-edit" | keep consistent |
 
@@ -72,8 +72,8 @@ effect on a tracked path and would be a misleading no-op.
    `fallow fix` may delete them; the existing managed entries live in both).
    The coverage test pins only union membership, so the path must be in at
    least one list — keep both, as the existing entries do.
-3. `.opencodereview/rule.json` `exclude`: add `new-file.ts`, or confirm an
-   existing glob (e.g. `orca-*.ts`) already covers it.
+3. repo-root `.opencodereview/rule.json` `exclude`: add `extensions/new-file.ts`,
+   or confirm an existing glob (e.g. `extensions/orca-*.ts`) already covers it.
 4. `bun run gate` — regenerates `tsconfig.generated.json` from `lib/managed.ts`.
    Do not add `exclude` to `tsconfig.json`: a child `exclude` replaces the
    parent's and drops every managed exclusion.
@@ -84,7 +84,7 @@ effect on a tracked path and would be a misleading no-op.
 ## Remove a managed path
 
 Reverse the steps: drop it from `lib/managed.ts`, `.fallowrc.json`
-(entry + ignorePatterns), `.opencodereview/rule.json` `exclude`, and the
+(entry + ignorePatterns), repo-root `.opencodereview/rule.json` `exclude`, and the
 `DEPENDENCIES.md` row; delete the file; `bun run gate`. If a config still lists
 a removed path, the test's "resolves on disk" direction fails — that is the
 drift catch. Fix the config, not the test.
@@ -93,7 +93,7 @@ drift catch. Fix the config, not the test.
 
 `lib/managed-coverage.test.ts` pins both directions:
 - every `MANAGED_BY_THIRD_PARTY` path is covered by `.fallowrc.json`, the
-  generated tsconfig, **and** `.opencodereview/rule.json`;
+  generated tsconfig, **and** the repo-root `.opencodereview/rule.json`;
 - every plain config path resolves on disk (no stale entries).
 
 Run it to finish any add or remove. Never edit it to make a run pass.
