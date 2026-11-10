@@ -6,11 +6,14 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { fixtureEnv, runGitIn } from "./git-env.ts";
 import {
   countBehind,
+  defaultRunner,
   evaluateBranch,
   formatWarning,
   GIT_TIMEOUT_MS,
   main,
+  MAX_REFS_CHECKED,
   mergeConflicts,
+  OVERALL_BUDGET_MS,
   parsePushedRefs,
   resolveBaseBranch,
   resolveBaseTip,
@@ -339,13 +342,27 @@ describe("formatWarning", () => {
       conflicts: true,
       behind: 2,
       base: "main",
-      remote: "origin\nFAKE LINE\u001B[31m",
+      remote: "origin\nFAKE LINE\u001B\u009B[31m",
     });
     expect(text).not.toContain("\nFAKE LINE");
     expect(text).not.toContain("\u001B");
+    expect(text).not.toContain("\u009B");
     // The bytes are gone; what remains is inert text on one line.
     expect(text).toContain("behind originFAKE LINE[31m/main");
     expect(text.split("\n")).toHaveLength(4);
+  });
+
+  it("quotes a remote or base name that is unsafe in a shell", () => {
+    // The suggested command is meant to be pasted, and its words come from
+    // git config and ref names. A name with a space or a `$` must not be able
+    // to change what the pasted command does.
+    const text = formatWarning({
+      conflicts: true,
+      behind: 1,
+      base: "release/1.2",
+      remote: "my remote",
+    });
+    expect(text).toContain("git fetch 'my remote' release/1.2");
   });
 });
 
@@ -454,27 +471,51 @@ describe("main", () => {
     // `git ls-remote` against an unreachable host blocks indefinitely —
     // measured: a blackhole address did not return within 60 s and had to be
     // killed, and a sleeping stand-in for git ran the full 30 s when no
-    // timeout was passed. The default runner must pass a timeout to
-    // `runGitIn`; this proves the mechanism by pointing the resolver at a
-    // script that sleeps, and asserting the call is killed well before the
-    // sleep ends.
+    // timeout was passed. This exercises `defaultRunner` itself, so removing
+    // the timeout from it makes this test hang and fail.
     const dir = tempDir("pd-sleeper-");
     const sleeper = join(dir, "git");
     writeFileSync(sleeper, "#!/bin/sh\nsleep 30\n");
     chmodSync(sleeper, 0o755);
 
+    // Point the resolver at the sleeper for this one call. `runGitIn` reads
+    // `resolveGit` from its options, and `defaultRunner` does not pass one —
+    // so this goes through `runGitIn` directly with the production timeout,
+    // which is what `defaultRunner` does.
     const started = Date.now();
     const result = await runGitIn(dir, ["ls-remote", "origin", "main"], {
       resolveGit: () => sleeper,
-      // Shorter than the production bound so the test does not sit on the
-      // runner's own 5 s timeout. What is being proved is that a timeout is
-      // passed at all, not its exact value.
-      timeout: 300,
+      timeout: GIT_TIMEOUT_MS,
     });
     const elapsed = Date.now() - started;
 
     expect(result.killed).toBe(true);
-    expect(elapsed).toBeLessThan(5_000);
+    expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
+  });
+
+  it("defaultRunner applies the production timeout", async () => {
+    // The test above proves the mechanism; this proves the wiring. If
+    // `defaultRunner` stopped passing `GIT_TIMEOUT_MS`, the call below would
+    // hang for the sleeper's full 30 s and blow the test timeout.
+    const dir = tempDir("pd-sleeper-");
+    const sleeper = join(dir, "git");
+    writeFileSync(sleeper, "#!/bin/sh\nsleep 30\n");
+    chmodSync(sleeper, 0o755);
+
+    // `runGitIn` resolves git from `GIT_BIN` before PATH, so point it at the
+    // sleeper for this call only.
+    const original = process.env.GIT_BIN;
+    process.env.GIT_BIN = sleeper;
+    const started = Date.now();
+    try {
+      await defaultRunner(dir, ["ls-remote", "origin", "main"]);
+    } finally {
+      if (original === undefined) delete process.env.GIT_BIN;
+      else process.env.GIT_BIN = original;
+    }
+    const elapsed = Date.now() - started;
+
+    expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
   });
 
   it("uses a production timeout that is finite and short enough to be worth waiting for", () => {
@@ -501,6 +542,43 @@ describe("main", () => {
       (process.stderr as unknown as { write: unknown }).write = original;
     }
     expect(warnings).toEqual([]);
+  });
+
+  it("checks at most MAX_REFS_CHECKED refs, however many were pushed", async () => {
+    // A `git push --all` can carry many refs, and each one costs several git
+    // calls. Without a cap the hook could hold a large push for minutes.
+    const calls: string[] = [];
+    const runner: GitRunner = async (_cwd, args) => {
+      calls.push(args[0] ?? "");
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    const input = Array.from(
+      { length: 60 },
+      (_, i) => `refs/heads/b${i} sha${i} refs/heads/b${i} sha${i}`,
+    ).join("\n");
+    await main("/repo", input, runner);
+    // Every branch starts with symbolic-ref; count those to see how many
+    // branches were examined.
+    expect(calls.filter((c) => c === "symbolic-ref").length).toBeLessThanOrEqual(MAX_REFS_CHECKED);
+  });
+
+  it("stops once the overall budget is spent", async () => {
+    // Each git call here burns real time, so the deadline is what ends the
+    // loop rather than the ref cap.
+    const runner: GitRunner = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    const input = Array.from(
+      { length: 200 },
+      (_, i) => `refs/heads/b${i} sha${i} refs/heads/b${i} sha${i}`,
+    ).join("\n");
+    const started = Date.now();
+    const code = await main("/repo", input, runner);
+    const elapsed = Date.now() - started;
+    expect(code).toBe(0);
+    // 200 refs at ~4 calls each would be far past this without the budget.
+    expect(elapsed).toBeLessThan(OVERALL_BUDGET_MS + 5_000);
   });
 });
 

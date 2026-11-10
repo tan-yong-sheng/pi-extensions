@@ -23,6 +23,7 @@
  */
 
 import { runGitIn } from "./git-env.ts";
+import { shellQuote } from "./shell-quote.ts";
 
 /** One line of a pre-push hook's stdin, parsed. */
 export interface PushedRef {
@@ -95,6 +96,20 @@ export type GitRunner = (
  * it is not larger.
  */
 export const GIT_TIMEOUT_MS = 4_000;
+
+/**
+ * How many pushed refs the check will look at, and how long the whole check
+ * may take across all of them.
+ *
+ * Each branch costs several git calls, and a push can carry many refs (a
+ * `git push --all`, or a tag-and-branch push). Without a bound, a large push
+ * against a slow remote could hold the hook for minutes even though every
+ * individual call times out. Ten seconds total is enough to check the handful
+ * of branches a normal push carries, and a push larger than that is unusual
+ * enough that skipping the warning is the right trade.
+ */
+export const MAX_REFS_CHECKED = 20;
+export const OVERALL_BUDGET_MS = 10_000;
 
 /** The default runner: git in the repository, with the narrowed environment. */
 export const defaultRunner: GitRunner = async (cwd, args) => {
@@ -310,10 +325,16 @@ export function formatWarning(verdict: DivergenceVerdict): string {
 	const behind = verdict.behind;
 	const base = stripControlBytes(verdict.base);
 	const remote = stripControlBytes(verdict.remote);
+	// The suggested command is meant to be copied and pasted, and its words
+	// came from git config and ref names — both attacker-influenced in a
+	// cloned repository. Quote them so a name containing `;`, `$` or a space
+	// cannot turn the suggestion into a different command.
+	const quotedBase = shellQuote(base);
+	const quotedRemote = shellQuote(remote);
 	return [
 		`push divergence: this branch is ${behind} commit(s) behind ${remote}/${base} and the merge conflicts.`,
 		"Rebase before opening the PR:",
-		`  git fetch ${remote} ${base} && git rebase ${remote}/${base}`,
+		`  git fetch ${quotedRemote} ${quotedBase} && git rebase ${quotedRemote}/${quotedBase}`,
 		"Push is not blocked.",
 	].join("\n");
 }
@@ -354,7 +375,14 @@ export async function main(
 ): Promise<number> {
 	try {
 		const branches = parsePushedRefs(input);
-		for (const branch of branches) {
+		// Bound the whole check, not just each git call. A push can carry many
+		// refs, and each branch costs several git invocations; without a cap a
+		// large push could hold the hook for minutes even though every
+		// individual call times out. Past the cap the check stops and stays
+		// silent — a warning is worth having, a slow push is not.
+		const deadline = Date.now() + OVERALL_BUDGET_MS;
+		for (const branch of branches.slice(0, MAX_REFS_CHECKED)) {
+			if (Date.now() >= deadline) break;
 			const verdict = await evaluateBranch(git, cwd, branch);
 			if (verdict) process.stderr.write(`${formatWarning(verdict)}\n`);
 		}
