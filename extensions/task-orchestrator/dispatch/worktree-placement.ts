@@ -73,15 +73,30 @@ const VOLATILE_ROOTS = [
 ];
 
 function normalizeVolatilePath(p: string): string {
-	const normalized = p.replace(/\\/g, "/").replace(/\/+$/g, "");
+	// Backslash is a separator only on Windows. On POSIX it is a legal
+	// filename character, so converting it there would make a durable path
+	// like /tmp\archive look like /tmp/archive and get it refused.
+	const separated = process.platform === "win32" ? p.replace(/\\/g, "/") : p;
+	const normalized = separated.replace(/\/+$/g, "");
 	return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/** True for a root that would make every path under it volatile: "/" on POSIX,
+ * a drive root such as "c:" on Windows. */
+function isDegenerateRoot(root: string): boolean {
+	if (root === "") return true;
+	if (root === "/") return true;
+	// A Windows drive root normalizes to "c:" — every path on that volume
+	// starts with it, so treating it as a root would refuse the whole drive.
+	return /^[a-z]:$/.test(root);
 }
 
 function volatileRoots(): string[] {
 	const roots = VOLATILE_ROOTS.map(normalizeVolatilePath);
 	const tmp = normalizeVolatilePath(tmpdir());
-	// A TMPDIR of "/" would make every absolute path volatile; guard the degenerate case.
-	if (tmp && tmp !== "/" && !roots.includes(tmp)) roots.push(tmp);
+	// A TMPDIR of "/" (or a Windows drive root) would make every absolute
+	// path volatile; guard the degenerate case.
+	if (tmp && !isDegenerateRoot(tmp) && !roots.includes(tmp)) roots.push(tmp);
 	return roots;
 }
 

@@ -281,6 +281,29 @@ describe("resolveWorktreePlacement — volatile storage is never durable", () =>
 		}
 	});
 
+	test("a TMPDIR of / does not make every path volatile", () => {
+		// The degenerate root: treating "/" as volatile would refuse every
+		// absolute path, including perfectly durable ones.
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = "/";
+		try {
+			expect(isVolatilePath("/home/u/trees")).toBe(false);
+			expect(isVolatilePath("/tmp/trees")).toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+		}
+	});
+
+	test("a backslash is a filename character on POSIX, not a separator", () => {
+		// /tmp\archive is one directory named "tmp\archive" under the root
+		// filesystem, not a tree inside /tmp. Converting the separator
+		// unconditionally on POSIX would refuse a durable path.
+		if (process.platform === "win32") return;
+		expect(isVolatilePath("/tmp\\archive")).toBe(false);
+		expect(isVolatilePath("/home/u\\trees")).toBe(false);
+	});
+
 	test("the ladder never returns a volatile path for any step", () => {
 		const cases = [
 			probeWith({ dirs: ["/repo/.worktrees"] }),
