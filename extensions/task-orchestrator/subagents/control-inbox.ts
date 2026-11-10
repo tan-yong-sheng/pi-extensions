@@ -52,6 +52,21 @@ import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
 export const CONTROL_KINDS = ["steer", "follow-up"] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
 
+// ── Steer outcome wire format (#99) ────────────────────────────────────────
+//
+// The runner reports each steer it applied (or refused) as ONE stderr line
+// carrying this marker, the request id, and the outcome. The parent polls
+// `pueue log` for the marker to report queued/handled/refused back to the
+// caller — stderr, never stdout, so the JSON event stream the log readers
+// parse stays byte-clean. One definition here because both ends of the
+// protocol must agree on the format.
+
+export const STEER_LOG_MARKER = "@@task-orchestrator-steer";
+
+export function steerLogLine(requestId: string, outcome: string): string {
+	return `${STEER_LOG_MARKER} steer ${requestId} ${outcome}`;
+}
+
 /** Declared bound on the stored (escape-stripped) message body, in UTF-8
  * bytes. Matches the 128 KiB cap recorded in the control-channel research
  * (docs/research/subagent-control-channel.md §4a). */
@@ -282,9 +297,9 @@ export function submitControlRequest(inboxDir: string, input: ControlSubmitInput
  * in consumption order plus every refused payload with its reason. Shared
  * by consumeControlInbox (which then claims the files) and
  * listControlInbox (read-only, for the status surface). */
-function scanInbox(inboxDir: string): { ordered: ScanEntry[]; rejected: ScanEntry[] } {
+function scanInbox(inboxDir: string, kinds: readonly ControlKind[] = CONTROL_KINDS): { ordered: ScanEntry[]; rejected: ScanEntry[] } {
 	const entries: ScanEntry[] = [];
-	for (const kind of CONTROL_KINDS) {
+	for (const kind of kinds) {
 		const dir = laneDir(inboxDir, kind);
 		let dirents;
 		try {
@@ -384,13 +399,17 @@ function claimFile(src: string, destDir: string, name: string): ClaimResult {
 	}
 }
 
-/** Consume every pending request: valid ones are claimed into
+/** Consume pending requests: valid ones are claimed into
  * consumed/<kind>/ and returned in (timestamp, id) order; refused
  * payloads are moved into rejected/<kind>/ and reported with reasons.
- * Reading the same inbox twice never yields the same request twice. */
-export function consumeControlInbox(inboxDir: string): ControlInboxResult {
+ * Reading the same inbox twice never yields the same request twice.
+ *
+ * `kinds` narrows the drain to specific lanes — the steer watch (#99)
+ * consumes only `steer` so a follow-up queued for the exit drain (#100)
+ * is never claimed early and stranded in consumed/. */
+export function consumeControlInbox(inboxDir: string, kinds?: readonly ControlKind[]): ControlInboxResult {
 	if (!existsSync(inboxDir)) return { requests: [], rejected: [] };
-	const { ordered, rejected } = scanInbox(inboxDir);
+	const { ordered, rejected } = scanInbox(inboxDir, kinds);
 	const requests: ControlRequest[] = [];
 	for (const entry of ordered) {
 		if (claimFile(entry.path, join(inboxDir, "consumed", entry.kind), entry.name) === "moved") {

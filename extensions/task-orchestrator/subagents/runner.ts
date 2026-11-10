@@ -39,7 +39,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
-import { closeControlInbox, createControlInboxAt } from "./control-inbox.ts";
+import { closeControlInbox, consumeControlInbox, createControlInboxAt, steerLogLine } from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	AgentSessionRuntime,
@@ -429,11 +429,67 @@ async function attachSession(
 	});
 }
 
+// ── Steer watch (#99) ──────────────────────────────────────────────────────
+//
+// The runner drains ONLY the steer lane while the session runs; the
+// follow-up lane stays pending for the exit drain (#100). Delivery is a
+// bounded-interval poll, not fs.watch: the inbox is a handful of tiny
+// files under a tmp root that may sit on a network filesystem where
+// inotify/fsevents coverage is unreliable, and a missed event there means
+// a silently dropped correction. 250 ms is far below human reaction time
+// and invisible next to multi-second model turns; the poll is a readdir +
+// a couple of stats, cheap enough to run for the life of the child.
+
+/** Default steer-watch poll interval. Overridable in tests via
+ * RunOptions.controlPollMs — production callers never set it. */
+export const STEER_WATCH_POLL_MS = 250;
+
+/** Apply every pending steer request to the session, exactly once each
+ * (consumeControlInbox claims files atomically). Returns the number of
+ * requests session.steer accepted. Every outcome is reported on stderr as
+ * a STEER_LOG_MARKER line so the parent can tell queued from handled from
+ * refused — a session-level rejection (e.g. an extension command in the
+ * message) is surfaced, never swallowed. Rejected payloads are logged
+ * with their boundary reason and never reach the session. */
+export async function applySteerRequests(session: RunnerSession, inboxDir: string, io: RunnerIO): Promise<number> {
+	const { requests, rejected } = consumeControlInbox(inboxDir, ["steer"]);
+	for (const rejection of rejected) {
+		io.error(steerLogLine(`rejected-${rejection.name}`, `refused: ${rejection.reason}`));
+	}
+	let applied = 0;
+	for (const request of requests) {
+		try {
+			const disposition = await session.steer(request.message);
+			applied++;
+			io.error(steerLogLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
+		} catch (error) {
+			io.error(steerLogLine(request.id, `refused: ${error instanceof Error ? error.message : String(error)}`));
+		}
+	}
+	return applied;
+}
+
+function firstLine(text: string): string {
+	const line = text.split("\n", 1)[0] ?? "";
+	return line.length > 160 ? `${line.slice(0, 160)}…` : line;
+}
+
+export interface RunOptions {
+	/** Steer-watch poll interval override — tests only. */
+	controlPollMs?: number;
+}
+
 /** Run the print-mode loop against a live runtime: header line, extension
  * binding, event subscription, one prompt per message, then disposal.
  * Returns the process exit code (0 on a completed run, 1 on failure) — the
  * same contract `pi --mode json -p` gives the daemon today. */
-export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: string[], io: RunnerIO, controlInboxDir?: string): Promise<number> {
+export async function runRunnerPrint(
+	runtime: AgentSessionRuntime,
+	prompts: string[],
+	io: RunnerIO,
+	controlInboxDir?: string,
+	options?: RunOptions,
+): Promise<number> {
 	let session = runtime.session as unknown as RunnerSession;
 	let unsubscribe: (() => void) | undefined;
 	const attach = async () => {
@@ -444,6 +500,20 @@ export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: stri
 		session = runtime.session as unknown as RunnerSession;
 		await attach();
 	});
+	let watch: ReturnType<typeof setInterval> | undefined;
+	// Set while a drain is in flight so a slow session.steer cannot stack
+	// overlapping consume passes (claims are atomic anyway; this keeps the
+	// log ordering sane).
+	let draining = false;
+	const drainSteer = () => {
+		if (draining) return;
+		draining = true;
+		void applySteerRequests(session, controlInboxDir!, io)
+			.catch((error) => io.error(`steer watch failed: ${error instanceof Error ? error.message : String(error)}`))
+			.finally(() => {
+				draining = false;
+			});
+	};
 	try {
 		const header = session.sessionManager.getHeader();
 		if (header) io.write(JSON.stringify(header));
@@ -451,10 +521,16 @@ export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: stri
 		// #98: open (and verify) the parent-minted inbox before the first
 		// prompt. createControlInboxAt is idempotent on the minted dir and
 		// throws on an unsafe path — a bad PI_AGENT_INBOX fails the run
-		// loudly rather than starting unsteerable. The steer/follow-up
-		// consume loop attaches here in #99/#100.
+		// loudly rather than starting unsteerable.
 		if (controlInboxDir !== undefined) {
 			createControlInboxAt(controlInboxDir);
+			// #99: drain once up front so a steer written before the runner
+			// started is applied before the first prompt, then poll for the
+			// life of the run. The follow-up lane is never touched here.
+			await applySteerRequests(session, controlInboxDir, io);
+			watch = setInterval(drainSteer, options?.controlPollMs ?? STEER_WATCH_POLL_MS);
+			// The watch must never be the reason the process stays alive.
+			watch.unref?.();
 		}
 		for (const message of prompts) {
 			if (!message) continue;
@@ -468,6 +544,7 @@ export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: stri
 		io.error(error instanceof Error ? error.message : String(error));
 		return 1;
 	} finally {
+		if (watch !== undefined) clearInterval(watch);
 		unsubscribe?.();
 		if (controlInboxDir !== undefined) {
 			try {
