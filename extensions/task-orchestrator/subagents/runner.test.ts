@@ -869,6 +869,113 @@ describe("control watch (follow-up lane, #100)", () => {
 		}
 	});
 
+	test("a steer arriving during the exit drain is applied and outranks the queued follow-up", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "queued work", id: "fu-drain", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// Model the agent's two queues separately: a follow-up parks in
+			// the follow-up queue, a steer in the steering queue, and
+			// agent.continue() drains STEERING first (verified against the
+			// shipped Agent). hasQueuedMessages is true while either holds.
+			let fuParked = false;
+			let steerParked = false;
+			session.followUp = async (text: string) => {
+				session.calls.push(`followUp:${text}`);
+				session.followed.push(text);
+				fuParked = true;
+				return "queued";
+			};
+			session.steer = async (text: string) => {
+				session.calls.push(`steer:${text}`);
+				steerParked = true;
+				return "queued";
+			};
+			let continues = 0;
+			session.agent = {
+				async continue() {
+					continues++;
+					session.calls.push("continue");
+					if (continues === 1) {
+						// A correction lands while the queued follow-up's turn
+						// is running — after the prompts resolved, so only the
+						// exit drain can deliver it.
+						submitControlRequest(dir, { kind: "steer", message: "late correction", id: "st-late", timestamp: 2 });
+					}
+					// One continue() runs one message; steering drains first.
+					if (steerParked) steerParked = false;
+					else fuParked = false;
+				},
+				hasQueuedMessages() {
+					return fuParked || steerParked;
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			// The late steer was consumed by the exit drain (not left in the
+			// inbox to be closed unreported) and its turn ran.
+			expect(session.calls).toContain("steer:late correction");
+			const log = io.errors.join("\n");
+			expect(log).toContain("@@task-orchestrator-steer");
+			expect(log).toContain("st-late");
+			// Steer was applied before the follow-up turn it outranked ran:
+			// continue#1 ran the follow-up, the steer was claimed on the
+			// next pass, and continue#2 ran the steering queue first.
+			expect(continues).toBe(2);
+			const steerIdx = session.calls.indexOf("steer:late correction");
+			const fuIdx = session.calls.indexOf("followUp:queued work");
+			expect(steerIdx).toBeGreaterThan(fuIdx);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("two queued follow-ups each get their own turn — the drain does not stop after one", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "first", id: "f-1", timestamp: 1 });
+			submitControlRequest(dir, { kind: "follow-up", message: "second", id: "f-2", timestamp: 2 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// Faithful to the shipped Agent's default "one-at-a-time"
+			// follow-up mode (verified against pi-agent-core): each
+			// agent.continue() drains exactly ONE queued message, so two
+			// parked follow-ups need two continue() calls. A drain that
+			// stopped when the inbox lane went empty would exit with the
+			// second still parked — silently dropped.
+			const queue: string[] = [];
+			const ran: string[] = [];
+			session.followUp = async (text: string) => {
+				session.calls.push(`followUp:${text}`);
+				queue.push(text);
+				return "queued";
+			};
+			let continues = 0;
+			session.agent = {
+				async continue() {
+					continues++;
+					const next = queue.shift();
+					if (next !== undefined) {
+						session.calls.push(`run:${next}`);
+						ran.push(next);
+					}
+				},
+				hasQueuedMessages() {
+					return queue.length > 0;
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(ran).toEqual(["first", "second"]);
+			expect(continues).toBe(2);
+		} finally {
+			cleanup();
+		}
+	});
+
 	test("an empty follow-up lane costs nothing — no followUp, no continue", async () => {
 		const { dir, cleanup } = inboxDir();
 		try {

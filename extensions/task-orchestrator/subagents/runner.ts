@@ -542,14 +542,14 @@ export async function runRunnerPrint(
 		await attach();
 	});
 	let watch: ReturnType<typeof setInterval> | undefined;
-	// Set while a drain is in flight so a slow session.steer/followUp
+	// The in-flight drain pass, if any. A slow session.steer/followUp
 	// cannot stack overlapping consume passes (claims are atomic anyway;
-	// this keeps the log ordering sane).
-	let draining = false;
+	// this keeps the log ordering sane), and the exit backstop awaits it
+	// so the watch and the backstop never race on the same lane.
+	let drainInFlight: Promise<void> | undefined;
 	const drainControl = () => {
-		if (draining) return;
-		draining = true;
-		void (async () => {
+		if (drainInFlight !== undefined) return;
+		drainInFlight = (async () => {
 			// Steer first: an interrupt must never wait behind a queued
 			// follow-up application in the same tick.
 			await applySteerRequests(session, controlInboxDir!, io);
@@ -557,7 +557,7 @@ export async function runRunnerPrint(
 		})()
 			.catch((error) => io.error(`control watch failed: ${error instanceof Error ? error.message : String(error)}`))
 			.finally(() => {
-				draining = false;
+				drainInFlight = undefined;
 			});
 	};
 	try {
@@ -592,19 +592,33 @@ export async function runRunnerPrint(
 		// tick and the settle, or a queued turn the settle loop left
 		// parked — is applied and RUN here via agent.continue(), the same
 		// call the session's own loop uses, awaited so a failure is
-		// reported, not swallowed. The loop repeats until the lane is
-		// empty AND nothing is queued: a follow-up arriving mid-drain is
-		// applied on the next pass. Only then does the run end.
+		// reported, not swallowed.
+		//
+		// The watch is stopped first and any in-flight pass awaited: the
+		// backstop must be the ONLY consumer of the inbox. A watch tick
+		// racing it could claim the same lane concurrently and apply
+		// requests out of (timestamp, id) order, or let a follow-up
+		// overtake a steer that should outrank it. Each pass then drains
+		// steer before follow-up (as the watch does) and loops until
+		// BOTH lanes are empty AND nothing is queued — a request arriving
+		// mid-drain is applied on the next pass. Only then does the run
+		// end.
 		if (controlInboxDir !== undefined) {
+			if (watch !== undefined) {
+				clearInterval(watch);
+				watch = undefined;
+			}
+			await drainInFlight;
 			for (;;) {
-				const applied = await applyFollowUpRequests(session, controlInboxDir, io);
+				const steered = await applySteerRequests(session, controlInboxDir, io);
+				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
 				const queued = session.agent.hasQueuedMessages();
 				if (applied === 0 && !queued) break;
 				if (!queued) continue;
 				try {
 					await session.agent.continue();
 				} catch (error) {
-					io.error(`follow-up drain failed: ${error instanceof Error ? error.message : String(error)}`);
+					io.error(`control drain failed: ${error instanceof Error ? error.message : String(error)}`);
 					break;
 				}
 			}
