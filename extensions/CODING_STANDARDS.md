@@ -90,7 +90,7 @@ A type error is erased at load and arrives in a live session as `undefined`.
   the proving test or command — an uncited claim is a finding.
 - Reviewer notes: docs must match code (commands, paths, env vars, keys —
   actionable mismatches only; pinned by `lib/docs-match-code.test.ts`);
-  `.opencodereview/rule.json` matches the
+  `.opencodereview/rule.json` at the repository root matches the
   first glob in order and reads `rule.json` alone. Name the helper's role
   or symbol first (path second for the stable address) — roles locate the
   seam, paths name conventions and stable addresses
