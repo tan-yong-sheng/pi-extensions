@@ -67,6 +67,17 @@ export function steerLogLine(requestId: string, outcome: string): string {
 	return `${STEER_LOG_MARKER} steer ${requestId} ${outcome}`;
 }
 
+// The follow-up lane's marker (#100): same wire shape as the steer marker
+// but a distinct marker AND lane word, so a parent's poll for one lane can
+// never be satisfied by a line the other lane wrote. The runner emits it
+// from the exit drain; the parent parses it with parseFollowUpLogLine.
+
+export const FOLLOW_UP_LOG_MARKER = "@@task-orchestrator-follow-up";
+
+export function followUpLogLine(requestId: string, outcome: string): string {
+	return `${FOLLOW_UP_LOG_MARKER} follow-up ${requestId} ${outcome}`;
+}
+
 /** Declared bound on the stored (escape-stripped) message body, in UTF-8
  * bytes. Matches the 128 KiB cap recorded in the control-channel research
  * (docs/research/subagent-control-channel.md §4a). */
