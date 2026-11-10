@@ -257,6 +257,53 @@ describe("resolveWorktreePlacement — volatile storage is never durable", () =>
 		expect(isVolatilePath("/my/tmp/x")).toBe(false);
 	});
 
+	test("the macOS spellings behind the /tmp and /var symlinks are volatile", () => {
+		// Path comparison does not resolve symlinks, so both spellings have to
+		// be named: /tmp and /private/tmp are the same place on macOS.
+		expect(isVolatilePath("/private/tmp/trees")).toBe(true);
+		expect(isVolatilePath("/private/var/tmp/trees")).toBe(true);
+		expect(isVolatilePath("/var/folders/xy/trees")).toBe(true);
+		expect(isVolatilePath("/private/var/folders/xy/trees")).toBe(true);
+	});
+
+	test("a custom TMPDIR is volatile, whatever it points at", () => {
+		// The whole point of a durable tree is that it survives a reboot, so a
+		// tree under the OS temp dir is not durable wherever TMPDIR points.
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = "/mnt/custom-tmp";
+		try {
+			expect(isVolatilePath("/mnt/custom-tmp/trees")).toBe(true);
+			expect(isVolatilePath("/mnt/custom-tmp")).toBe(true);
+			expect(isVolatilePath("/mnt/other/trees")).toBe(false);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+		}
+	});
+
+	test("a TMPDIR of / does not make every path volatile", () => {
+		// The degenerate root: treating "/" as volatile would refuse every
+		// absolute path, including perfectly durable ones.
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = "/";
+		try {
+			expect(isVolatilePath("/home/u/trees")).toBe(false);
+			expect(isVolatilePath("/tmp/trees")).toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+		}
+	});
+
+	test("a backslash is a filename character on POSIX, not a separator", () => {
+		// /tmp\archive is one directory named "tmp\archive" under the root
+		// filesystem, not a tree inside /tmp. Converting the separator
+		// unconditionally on POSIX would refuse a durable path.
+		if (process.platform === "win32") return;
+		expect(isVolatilePath("/tmp\\archive")).toBe(false);
+		expect(isVolatilePath("/home/u\\trees")).toBe(false);
+	});
+
 	test("the ladder never returns a volatile path for any step", () => {
 		const cases = [
 			probeWith({ dirs: ["/repo/.worktrees"] }),

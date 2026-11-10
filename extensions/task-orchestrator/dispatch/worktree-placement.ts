@@ -5,6 +5,8 @@
 // (`git worktree list`) never feeds this decision — it feeds inventory and
 // lifecycle, which live elsewhere.
 
+import { tmpdir } from "node:os";
+
 export type PlacementStep = "explicit" | "existing" | "in-repo-default" | "global-fallback";
 
 export type Placement = {
@@ -54,8 +56,49 @@ export const EXISTING_WORKTREE_DIRS = [".worktrees", ".pi/worktrees", ".claude/w
 export const IN_REPO_DEFAULT = ".worktrees";
 
 /** Durable trees never live on volatile storage: the whole point is that
- * uncommitted agent work survives shutdown and reboot. */
-const VOLATILE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm"];
+ * uncommitted agent work survives shutdown and reboot.
+ *
+ * The list is the OS temp dir plus the Unix volatile conventions that stay
+ * volatile even when TMPDIR points elsewhere. `/private/*` covers the canonical
+ * spelling macOS uses behind its `/tmp` and `/var` symlinks; path comparison
+ * does not resolve symlinks, so both spellings have to be named. */
+const VOLATILE_ROOTS = [
+	"/tmp",
+	"/private/tmp",
+	"/var/tmp",
+	"/private/var/tmp",
+	"/dev/shm",
+	"/var/folders",
+	"/private/var/folders",
+];
+
+function normalizeVolatilePath(p: string): string {
+	// Backslash is a separator only on Windows. On POSIX it is a legal
+	// filename character, so converting it there would make a durable path
+	// like /tmp\archive look like /tmp/archive and get it refused.
+	const separated = process.platform === "win32" ? p.replace(/\\/g, "/") : p;
+	const normalized = separated.replace(/\/+$/g, "");
+	return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/** True for a root that would make every path under it volatile: "/" on POSIX,
+ * a drive root such as "c:" on Windows. */
+function isDegenerateRoot(root: string): boolean {
+	if (root === "") return true;
+	if (root === "/") return true;
+	// A Windows drive root normalizes to "c:" — every path on that volume
+	// starts with it, so treating it as a root would refuse the whole drive.
+	return /^[a-z]:$/.test(root);
+}
+
+function volatileRoots(): string[] {
+	const roots = VOLATILE_ROOTS.map(normalizeVolatilePath);
+	const tmp = normalizeVolatilePath(tmpdir());
+	// A TMPDIR of "/" (or a Windows drive root) would make every absolute
+	// path volatile; guard the degenerate case.
+	if (tmp && !isDegenerateRoot(tmp) && !roots.includes(tmp)) roots.push(tmp);
+	return roots;
+}
 
 /** A dir name that reads as a worktrees container. Deliberately narrow: the name
  * must end in "worktrees" (so `.worktrees`, `.pi/worktrees`, `worktrees`, and
@@ -93,7 +136,8 @@ function isDurableExplicitOverride(input: PlacementInput, probe: PlacementProbe)
 }
 
 export function isVolatilePath(dir: string): boolean {
-	return VOLATILE_ROOTS.some((root) => dir === root || dir.startsWith(`${root}/`));
+	const d = normalizeVolatilePath(dir);
+	return volatileRoots().some((root) => d === root || d.startsWith(`${root}/`));
 }
 
 /** Sanitize a path segment so it can name a directory: no separators, no
@@ -165,7 +209,7 @@ export function resolveWorktreePlacement(input: PlacementInput): PlacementResult
 		if (isVolatilePath(dir)) {
 			return {
 				ok: false,
-				reason: `worktree.dir points at volatile storage (${dir}); durable worktrees must not live in ${VOLATILE_ROOTS.join(", ")}`,
+				reason: `worktree.dir points at volatile storage (${dir}); durable worktrees must not live in ${volatileRoots().join(", ")}`,
 			};
 		}
 		return {
