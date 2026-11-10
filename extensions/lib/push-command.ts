@@ -612,11 +612,12 @@ function cwdAt(
   // A physical `cd` leaves the shell on a path the text spells out only
   // physically: the kernel resolves it, and a lexical fold would name a
   // directory the shell never entered.
-  const finalCwd = physical
-    ? relative
-      ? joinPath(base, relative)
-      : base
-    : resolve(base, relative);
+  let finalCwd: string;
+  if (physical) {
+    finalCwd = relative ? joinPath(base, relative) : base;
+  } else {
+    finalCwd = resolve(base, relative);
+  }
   return { cwd: finalCwd, confident, physical, dependsOn };
 }
 
