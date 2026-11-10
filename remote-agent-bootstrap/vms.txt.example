@@ -1,0 +1,5 @@
+# One SSH target per line. Examples:
+# laptop-vm
+# ubuntu@203.0.113.10
+# deploy@my-vm.tailnet-name.ts.net
+laptop-vm

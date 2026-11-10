@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# magpie-web-launcher — Smart launcher for Magpie Web Console
+# Works on local desktops (opens browser) and remote headless servers (prints SSH tunnel instructions).
+set -euo pipefail
+
+SERVICE_FILE="${HOME}/.config/systemd/user/magpie.service"
+URL=""
+PORT="3430"
+KEY=""
+
+# 1. Try to get the authenticated URL directly from magpie daemon status
+if command -v magpie >/dev/null 2>&1; then
+  STATUS=$(magpie daemon status 2>&1 || true)
+  PAGE_URL=$(echo "$STATUS" | awk '/page/ {print $2}')
+  if [ -n "$PAGE_URL" ]; then
+    URL="$PAGE_URL"
+  fi
+fi
+
+# 2. Fallback: parse systemd service file if daemon status didn't yield a URL
+if [ -z "$URL" ] && [ -f "$SERVICE_FILE" ]; then
+  EXEC_LINE=$(grep -m1 '^ExecStart=' "$SERVICE_FILE" 2>/dev/null || true)
+  ENV_LINE=$(grep -m1 '^Environment="MAGPIE_WEB_KEY=' "$SERVICE_FILE" 2>/dev/null || true)
+
+  if [ -n "$EXEC_LINE" ]; then
+    PARSED_PORT=$(echo "$EXEC_LINE" | grep -oE '\-\-web=[^:]+:([0-9]+)' | grep -oE '[0-9]+$' || true)
+    [ -n "$PARSED_PORT" ] && PORT="$PARSED_PORT"
+  fi
+
+  if [ -n "$ENV_LINE" ]; then
+    KEY=$(echo "$ENV_LINE" | sed -n 's/.*MAGPIE_WEB_KEY=//p' | tr -d '"')
+  fi
+
+  if [ -n "$KEY" ]; then
+    URL="http://127.0.0.1:${PORT}/?k=${KEY}"
+  fi
+fi
+
+# 3. Parse command-line arguments
+PRINT_ONLY=false
+TUNNEL_ONLY=false
+NO_OPEN=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --url|-u|--print-url)
+      PRINT_ONLY=true
+      ;;
+    --tunnel|-t|--ssh)
+      TUNNEL_ONLY=true
+      ;;
+    --no-open)
+      NO_OPEN=true
+      ;;
+    --help|-h)
+      cat <<EOF
+Usage: magpie-web-launcher [OPTIONS]
+
+Smart launcher for the Magpie Web Console.
+
+Options:
+  --url, -u, --print-url   Print the authenticated URL and exit
+  --tunnel, -t, --ssh      Print the SSH tunnel command to run on your local machine
+  --no-open                Do not attempt to open a browser automatically
+  --help, -h               Show this help message
+EOF
+      exit 0
+      ;;
+  esac
+done
+
+if [ -z "$URL" ]; then
+  echo "Error: Could not determine Magpie Web Console URL." >&2
+  echo "Ensure Magpie is installed and the web service is running:" >&2
+  echo "  magpie daemon install --web" >&2
+  exit 1
+fi
+
+# Extract port from URL robustly
+URL_PORT=$(echo "$URL" | sed -n 's|https\?://[^:/]*:\([0-9]*\)/.*|\1|p')
+[ -n "$URL_PORT" ] && PORT="$URL_PORT"
+[ -z "$PORT" ] && PORT="3430"
+
+CURRENT_USER=$(whoami)
+
+# Determine SSH connection target if in remote session
+SSH_TARGET=""
+if [ -n "${SSH_CONNECTION:-}" ]; then
+  # SSH_CONNECTION format: <client_ip> <client_port> <server_ip> <server_port>
+  SSH_TARGET=$(echo "$SSH_CONNECTION" | awk '{print $3}')
+fi
+
+# Fallback target
+if [ -z "$SSH_TARGET" ]; then
+  SSH_TARGET=$(hostname -f 2>/dev/null || hostname)
+fi
+
+TUNNEL_CMD="ssh -L ${PORT}:127.0.0.1:${PORT} ${CURRENT_USER}@${SSH_TARGET}"
+
+if [ "$PRINT_ONLY" = true ]; then
+  echo "$URL"
+  exit 0
+fi
+
+if [ "$TUNNEL_ONLY" = true ]; then
+  echo "$TUNNEL_CMD"
+  exit 0
+fi
+
+# Check if running in headless remote SSH session
+IS_HEADLESS=false
+if [ -n "${SSH_CONNECTION:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  IS_HEADLESS=true
+fi
+
+if [ "$IS_HEADLESS" = true ] && [ "$NO_OPEN" = false ]; then
+  cat <<EOF
+============================================================
+  MAGPIE WEB CONSOLE (Remote Server Access)
+============================================================
+  Server Port : 127.0.0.1:${PORT}
+  Auth URL    : ${URL}
+
+  To access from your local machine:
+
+  1. Open a terminal on YOUR LOCAL MACHINE and run:
+     ${TUNNEL_CMD}
+
+  2. Then open in your web browser:
+     ${URL}
+
+  (Tip: To keep the tunnel open in the background, add -f -N:
+   ${TUNNEL_CMD} -f -N)
+============================================================
+EOF
+  exit 0
+fi
+
+# Desktop / GUI session
+OPENED=false
+if [ "$NO_OPEN" = false ]; then
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+  if [ "$OPENED" = false ] && command -v gio >/dev/null 2>&1; then
+    gio open "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+  if [ "$OPENED" = false ] && command -v gnome-open >/dev/null 2>&1; then
+    gnome-open "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+  if [ "$OPENED" = false ] && command -v kde-open >/dev/null 2>&1; then
+    kde-open "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+  if [ "$OPENED" = false ] && command -v sensible-browser >/dev/null 2>&1; then
+    sensible-browser "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+  if [ "$OPENED" = false ] && command -v wslview >/dev/null 2>&1; then
+    wslview "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+  if [ "$OPENED" = false ] && command -v cmd.exe >/dev/null 2>&1; then
+    cmd.exe /c start "$URL" >/dev/null 2>&1 && OPENED=true || true
+  fi
+
+  # Copy URL to clipboard if possible
+  if command -v wl-copy >/dev/null 2>&1; then
+    echo -n "$URL" | wl-copy 2>/dev/null || true
+  elif command -v xclip >/dev/null 2>&1; then
+    echo -n "$URL" | xclip -selection clipboard 2>/dev/null || true
+  elif command -v xsel >/dev/null 2>&1; then
+    echo -n "$URL" | xsel --clipboard --input 2>/dev/null || true
+  fi
+fi
+
+if [ "$NO_OPEN" = true ]; then
+  echo "Magpie Web Console URL:"
+  echo "$URL"
+elif [ "$OPENED" = true ]; then
+  echo "✓ Opened Magpie Web Console in your browser."
+  echo "  URL: $URL"
+else
+  echo "Could not auto-open browser. Please open this URL manually:"
+  echo "$URL"
+fi
