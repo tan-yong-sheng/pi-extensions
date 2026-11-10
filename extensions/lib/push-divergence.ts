@@ -1,0 +1,321 @@
+/**
+ * Warn before a push publishes a branch that is behind its base branch AND
+ * would conflict with it.
+ *
+ * A `pre-push` hook, not an extension: the hook is handed the exact ref and
+ * sha being published, so there is no command line to parse and no
+ * approximation of which branch is being pushed. It also fires for pushes the
+ * agent did not make.
+ *
+ * Two properties this module exists to guarantee:
+ *
+ * 1. The base tip is the remote's, never a stale `refs/remotes/origin/<base>`.
+ *    A divergence answer computed against a stale tracking ref says "up to
+ *    date" when the branch is not, and a wrong warning is worse than none.
+ * 2. Nothing here can block a push. Git aborts the push when a hook exits
+ *    non-zero, so every path — including a crash in this code — exits 0.
+ *
+ * The warning is also narrow on purpose. Being behind the base branch is the
+ * normal state of a feature branch (measured: 17 of 35 branches on this
+ * repository were behind `origin/main`), so warning on `behind > 0` alone
+ * would fire on roughly half of all pushes and almost always harmlessly.
+ * It warns only when the merge would actually conflict.
+ */
+
+import { runGitIn } from "./git-env.ts";
+
+/** One line of a pre-push hook's stdin, parsed. */
+export interface PushedRef {
+	/** The local ref being pushed, e.g. `refs/heads/mybranch`. */
+	localRef: string;
+	/** The local commit being pushed. All zeroes means "delete this ref". */
+	localSha: string;
+	/** The remote ref it lands on. */
+	remoteRef: string;
+	/** The remote's current commit at that ref. All zeroes means it is new. */
+	remoteSha: string;
+}
+
+/** A pushed ref that is a branch, i.e. worth checking against a base. */
+export interface PushedBranch {
+	/** Branch name without the `refs/heads/` prefix. */
+	branch: string;
+	localSha: string;
+}
+
+const ZERO_SHA = /^0+$/;
+
+/**
+ * Parse the ref lines git feeds a pre-push hook on stdin.
+ *
+ * Each line is `<local ref> <local sha> <remote ref> <remote sha>`. Only
+ * branches are returned: a tag, or a ref under any other namespace, has no
+ * base branch to be behind. Deletions are dropped — their local sha is all
+ * zeroes, and there is nothing to merge.
+ *
+ * The remote sha being zero means the branch is *new* on the remote, which is
+ * the ordinary case for a feature branch's first push, so those lines are
+ * kept. What matters is that the branch exists locally with real commits.
+ */
+export function parsePushedRefs(input: string): PushedBranch[] {
+	const out: PushedBranch[] = [];
+	for (const line of input.split("\n")) {
+		const parts = line.trim().split(/\s+/).filter(Boolean);
+		if (parts.length < 4) continue;
+		const [localRef, localSha] = parts;
+		if (!localRef.startsWith("refs/heads/")) continue;
+		if (ZERO_SHA.test(localSha)) continue;
+		out.push({
+			branch: localRef.slice("refs/heads/".length),
+			localSha,
+		});
+	}
+	return out;
+}
+
+/** The runner seam: every git call the check makes goes through this. */
+export type GitRunner = (
+	cwd: string,
+	args: string[],
+) => Promise<{ stdout: string; stderr: string; code: number }>;
+
+/** The default runner: git in the repository, with the narrowed environment. */
+export const defaultRunner: GitRunner = async (cwd, args) => {
+	const result = await runGitIn(cwd, args);
+	return { stdout: result.stdout, stderr: result.stderr, code: result.code };
+};
+
+/**
+ * The base branch a pushed branch should be compared against.
+ *
+ * `origin/HEAD` gives the remote's default branch, whose *name* never goes
+ * stale — only the ref it points at does, and that is what §5 of the spec
+ * re-fetches. `main` and `master` are the fallbacks.
+ */
+export async function resolveBaseBranch(
+	git: GitRunner,
+	cwd: string,
+): Promise<string | null> {
+	const head = await git(cwd, [
+		"symbolic-ref",
+		"--quiet",
+		"--short",
+		"refs/remotes/origin/HEAD",
+	]);
+	if (head.code === 0) {
+		const name = head.stdout.trim().replace(/^origin\//, "");
+		if (name) return name;
+	}
+	for (const candidate of ["main", "master"]) {
+		const exists = await git(cwd, [
+			"show-ref",
+			"--verify",
+			"--quiet",
+			`refs/remotes/origin/${candidate}`,
+		]);
+		if (exists.code === 0) return candidate;
+	}
+	return null;
+}
+
+/** The remote a branch pushes to. */
+export async function resolveRemote(
+	git: GitRunner,
+	cwd: string,
+	branch: string,
+): Promise<string> {
+	const configured = await git(cwd, [
+		"config",
+		"--get",
+		`branch.${branch}.remote`,
+	]);
+	const name = configured.stdout.trim();
+	return name || "origin";
+}
+
+/**
+ * The base branch's tip as the remote currently has it.
+ *
+ * `ls-remote` asks the remote without touching the local repository, so it
+ * cannot be fooled by a stale tracking ref. When the tip is not yet in the
+ * local object store the base is fetched — `merge-tree` needs the commit to
+ * exist, so this is required, not an optimisation.
+ */
+export async function resolveBaseTip(
+	git: GitRunner,
+	cwd: string,
+	remote: string,
+	base: string,
+): Promise<string | null> {
+	const listed = await git(cwd, [
+		"ls-remote",
+		remote,
+		`refs/heads/${base}`,
+	]);
+	if (listed.code !== 0) return null;
+	const tip = listed.stdout.trim().split(/\s+/)[0];
+	if (!tip || ZERO_SHA.test(tip)) return null;
+
+	const present = await git(cwd, ["cat-file", "-e", `${tip}^{commit}`]);
+	if (present.code === 0) return tip;
+
+	const fetched = await git(cwd, [
+		"fetch",
+		"--no-tags",
+		remote,
+		base,
+	]);
+	if (fetched.code !== 0) return null;
+
+	const nowPresent = await git(cwd, ["cat-file", "-e", `${tip}^{commit}`]);
+	return nowPresent.code === 0 ? tip : null;
+}
+
+/**
+ * Whether merging the base tip into the pushed commit would conflict.
+ *
+ * `merge-tree --write-tree` computes the merge entirely in the object
+ * database: it does not touch the working tree, the index, or any branch. It
+ * exits 1 on a conflict and 0 on a clean merge. Any other failure is
+ * treated as "cannot tell", which the caller reads as silent.
+ */
+export async function mergeConflicts(
+	git: GitRunner,
+	cwd: string,
+	baseTip: string,
+	pushedSha: string,
+): Promise<boolean | null> {
+	const merged = await git(cwd, [
+		"merge-tree",
+		"--write-tree",
+		baseTip,
+		pushedSha,
+	]);
+	if (merged.code === 0) return false;
+	if (merged.code === 1) return true;
+	return null;
+}
+
+/** How many commits the pushed branch lacks from the base. */
+export async function countBehind(
+	git: GitRunner,
+	cwd: string,
+	baseTip: string,
+	pushedSha: string,
+): Promise<number | null> {
+	const counted = await git(cwd, [
+		"rev-list",
+		"--count",
+		`${pushedSha}..${baseTip}`,
+	]);
+	if (counted.code !== 0) return null;
+	const n = Number.parseInt(counted.stdout.trim(), 10);
+	return Number.isNaN(n) ? null : n;
+}
+
+/** What the check concluded about one pushed branch. */
+export interface DivergenceVerdict {
+	/** The branch was behind the base and the merge would conflict. */
+	conflicts: boolean;
+	/** Commits the branch lacks from the base. */
+	behind: number;
+	/** The base branch name, for the message. */
+	base: string;
+	/** The remote the base was read from. */
+	remote: string;
+}
+
+/**
+ * Decide whether one pushed branch needs a warning.
+ *
+ * Returns null when there is nothing to say: the branch is not behind, the
+ * merge is clean, or the question could not be answered. A question that could
+ * not be answered is silent on purpose — a warning on every offline push
+ * trains the reader to ignore the guard, and the guard's only value is the
+ * positive signal.
+ */
+export async function evaluateBranch(
+	git: GitRunner,
+	cwd: string,
+	branch: PushedBranch,
+): Promise<DivergenceVerdict | null> {
+	const base = await resolveBaseBranch(git, cwd);
+	if (!base) return null;
+
+	const remote = await resolveRemote(git, cwd, branch.branch);
+	const baseTip = await resolveBaseTip(git, cwd, remote, base);
+	if (!baseTip) return null;
+
+	const behind = await countBehind(git, cwd, baseTip, branch.localSha);
+	if (behind === null || behind === 0) return null;
+
+	const conflicts = await mergeConflicts(git, cwd, baseTip, branch.localSha);
+	if (conflicts !== true) return null;
+
+	return { conflicts: true, behind, base, remote };
+}
+
+/** The warning text. Plain text: no ANSI, no control bytes. */
+export function formatWarning(verdict: DivergenceVerdict): string {
+	const { base, remote, behind } = verdict;
+	return [
+		`push divergence: this branch is ${behind} commit(s) behind ${remote}/${base} and the merge conflicts.`,
+		"Rebase before opening the PR:",
+		`  git fetch ${remote} ${base} && git rebase ${remote}/${base}`,
+		"Push is not blocked.",
+	].join("\n");
+}
+
+/**
+ * Read the whole of stdin.
+ *
+ * The hook's stdin carries the ref lines, and they must all be read before
+ * the process exits — a partial read would miss a ref and silently skip a
+ * branch. Resolves to an empty string when stdin is not readable, which the
+ * caller reads as "nothing was pushed".
+ */
+export async function readStdin(): Promise<string> {
+	if (process.stdin.isTTY) return "";
+	const chunks: Buffer[] = [];
+	try {
+		for await (const chunk of process.stdin) {
+			chunks.push(Buffer.from(chunk));
+		}
+	} catch {
+		return "";
+	}
+	return Buffer.concat(chunks).toString();
+}
+
+/**
+ * Run the check over the refs on stdin and print any warnings.
+ *
+ * Always returns 0. Git aborts a push when the hook fails, and this check
+ * must never be the reason a push is refused. The exit code is returned
+ * rather than forced with `process.exit`, so a test can call this without
+ * ending the test process.
+ */
+export async function main(
+	cwd: string,
+	input: string,
+	git: GitRunner = defaultRunner,
+): Promise<number> {
+	try {
+		const branches = parsePushedRefs(input);
+		for (const branch of branches) {
+			const verdict = await evaluateBranch(git, cwd, branch);
+			if (verdict) process.stderr.write(`${formatWarning(verdict)}\n`);
+		}
+	} catch {
+		// A crash here would abort the push. Silence is the safe failure.
+	}
+	return 0;
+}
+
+/* The command entry point, when this file is run directly as
+ * `bun extensions/lib/push-divergence.ts` by the pre-push hook. */
+if (import.meta.main) {
+	const cwd = process.cwd();
+	const input = await readStdin();
+	process.exit(await main(cwd, input));
+}

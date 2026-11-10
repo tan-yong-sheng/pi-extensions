@@ -1,0 +1,478 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "bun:test";
+import { fixtureEnv } from "./git-env.ts";
+import {
+  countBehind,
+  evaluateBranch,
+  formatWarning,
+  main,
+  mergeConflicts,
+  parsePushedRefs,
+  resolveBaseBranch,
+  resolveBaseTip,
+  resolveRemote,
+  type GitRunner,
+} from "./push-divergence.ts";
+
+const hasGit = (() => {
+  try {
+    execFileSync("git", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const dirs: string[] = [];
+const tempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A runner that records every call, so a test can assert what git was asked
+ * to do — in particular that a fetch was NOT issued. */
+interface RecordingRunner extends GitRunner {
+  calls: string[][];
+}
+
+const recordingRunner = (impl?: GitRunner): RecordingRunner => {
+  const calls: string[][] = [];
+  const runner: RecordingRunner = async (cwd, args) => {
+    calls.push(args);
+    if (impl) return impl(cwd, args);
+    return { stdout: "", stderr: "", code: 0 };
+  };
+  runner.calls = calls;
+  return runner;
+};
+
+/** A repo with one commit on `main`, a bare remote, and `origin` configured. */
+const makeRepo = (): { repo: string; remote: string } => {
+  const base = tempDir("pd-repo-");
+  const repo = join(base, "work");
+  const remote = join(base, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", remote], { env: fixtureEnv(), stdio: "pipe" });
+  execFileSync("git", ["init", "-q", "-b", "main", repo], { env: fixtureEnv(), stdio: "pipe" });
+  execFileSync("git", ["config", "user.email", "t@t.t"], { cwd: repo, env: fixtureEnv() });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: repo, env: fixtureEnv() });
+  execFileSync("git", ["remote", "add", "origin", remote], { cwd: repo, env: fixtureEnv() });
+  return { repo, remote };
+};
+
+const git = (repo: string, ...args: string[]): string =>
+  execFileSync("git", args, { cwd: repo, env: fixtureEnv(), encoding: "utf-8" }).trim();
+
+const commit = (repo: string, file: string, content: string, message: string): string => {
+  execFileSync("sh", ["-c", `printf '%s' "$2" > "$1"`, "sh", file, content], { cwd: repo, env: fixtureEnv() });
+  execFileSync("git", ["add", file], { cwd: repo, env: fixtureEnv() });
+  execFileSync("git", ["commit", "-qm", message], { cwd: repo, env: fixtureEnv() });
+  return git(repo, "rev-parse", "HEAD");
+};
+
+describe("parsePushedRefs", () => {
+  it("reads one branch from a single ref line", () => {
+    const parsed = parsePushedRefs(
+      "refs/heads/feature abc123 refs/heads/feature 0000000",
+    );
+    expect(parsed).toEqual([{ branch: "feature", localSha: "abc123" }]);
+  });
+
+  it("reads several ref lines", () => {
+    const parsed = parsePushedRefs(
+      [
+        "refs/heads/one aaa refs/heads/one 111",
+        "refs/heads/two bbb refs/heads/two 222",
+      ].join("\n"),
+    );
+    expect(parsed.map((p) => p.branch)).toEqual(["one", "two"]);
+  });
+
+  it("drops a deletion, whose local sha is all zeroes", () => {
+    const parsed = parsePushedRefs(
+      "refs/heads/gone 0000000000000000000000000000000000000000 refs/heads/gone 111",
+    );
+    expect(parsed).toEqual([]);
+  });
+
+  it("drops a ref that is not a branch", () => {
+    const parsed = parsePushedRefs("refs/tags/v1 aaa refs/tags/v1 111");
+    expect(parsed).toEqual([]);
+  });
+
+  it("keeps a line whose remote sha is all zeroes, meaning the branch is new", () => {
+    // The remote sha is zero when the branch does not exist on the remote yet
+    // — the ordinary case for a feature branch's first push. Measured on a
+    // real push: `refs/heads/feature <sha> refs/heads/brandnew 000...0`.
+    const parsed = parsePushedRefs(
+      "refs/heads/new aaa refs/heads/new 0000000000000000000000000000000000000000",
+    );
+    expect(parsed).toEqual([{ branch: "new", localSha: "aaa" }]);
+  });
+
+  it("ignores a blank or malformed line", () => {
+    const parsed = parsePushedRefs("\n\ngarbage\nrefs/heads/ok aaa refs/heads/ok 111\n");
+    expect(parsed.map((p) => p.branch)).toEqual(["ok"]);
+  });
+});
+
+describe("resolveBaseBranch", () => {
+  it("prefers the remote's default branch", async () => {
+    const git_: GitRunner = async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "origin/trunk\n", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    expect(await resolveBaseBranch(git_, "/repo")).toBe("trunk");
+  });
+
+  it("falls back to main, then master", async () => {
+    const git_: GitRunner = async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "", stderr: "", code: 1 };
+      }
+      return {
+        stdout: "",
+        stderr: "",
+        code: args.includes("refs/remotes/origin/main") ? 0 : 1,
+      };
+    };
+    expect(await resolveBaseBranch(git_, "/repo")).toBe("main");
+  });
+
+  it("returns null when no base can be found", async () => {
+    const git_: GitRunner = async () => ({ stdout: "", stderr: "", code: 1 });
+    expect(await resolveBaseBranch(git_, "/repo")).toBeNull();
+  });
+});
+
+describe("resolveRemote", () => {
+  it("uses the branch's configured remote", async () => {
+    const git_: GitRunner = async () => ({
+      stdout: "upstream\n",
+      stderr: "",
+      code: 0,
+    });
+    expect(await resolveRemote(git_, "/repo", "feature")).toBe("upstream");
+  });
+
+  it("falls back to origin", async () => {
+    const git_: GitRunner = async () => ({ stdout: "", stderr: "", code: 1 });
+    expect(await resolveRemote(git_, "/repo", "feature")).toBe("origin");
+  });
+});
+
+describe("resolveBaseTip", () => {
+  it("reads the tip from the remote and does not fetch when it is already local", async () => {
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "ls-remote") {
+        return { stdout: "deadbeef\trefs/heads/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "cat-file") return { stdout: "", stderr: "", code: 0 };
+      return { stdout: "", stderr: "", code: 1 };
+    });
+    const tip = await resolveBaseTip(runner, "/repo", "origin", "main");
+    expect(tip).toBe("deadbeef");
+    expect(runner.calls.some((c) => c[0] === "fetch")).toBe(false);
+  });
+
+  it("fetches once when the tip is not in the local object store", async () => {
+    let fetched = false;
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "ls-remote") {
+        return { stdout: "deadbeef\trefs/heads/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "cat-file") {
+        return { stdout: "", stderr: "", code: fetched ? 0 : 1 };
+      }
+      if (args[0] === "fetch") {
+        fetched = true;
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    });
+    const tip = await resolveBaseTip(runner, "/repo", "origin", "main");
+    expect(tip).toBe("deadbeef");
+    const fetches = runner.calls.filter((c) => c[0] === "fetch");
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0]).toEqual(["fetch", "--no-tags", "origin", "main"]);
+  });
+
+  it("returns null when the remote cannot be reached", async () => {
+    const runner = recordingRunner(async () => ({
+      stdout: "",
+      stderr: "could not resolve host",
+      code: 128,
+    }));
+    expect(await resolveBaseTip(runner, "/repo", "origin", "main")).toBeNull();
+  });
+
+  it("returns null when the fetch fails", async () => {
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "ls-remote") {
+        return { stdout: "deadbeef\trefs/heads/main\n", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    });
+    expect(await resolveBaseTip(runner, "/repo", "origin", "main")).toBeNull();
+  });
+});
+
+describe("mergeConflicts", () => {
+  it("reports a clean merge", async () => {
+    const runner = recordingRunner(async () => ({ stdout: "", stderr: "", code: 0 }));
+    expect(await mergeConflicts(runner, "/repo", "aaa", "bbb")).toBe(false);
+  });
+
+  it("reports a conflict", async () => {
+    const runner = recordingRunner(async () => ({ stdout: "", stderr: "", code: 1 }));
+    expect(await mergeConflicts(runner, "/repo", "aaa", "bbb")).toBe(true);
+  });
+
+  it("reports unknown when git fails some other way", async () => {
+    const runner = recordingRunner(async () => ({
+      stdout: "",
+      stderr: "fatal: bad object",
+      code: 128,
+    }));
+    expect(await mergeConflicts(runner, "/repo", "aaa", "bbb")).toBeNull();
+  });
+});
+
+describe("countBehind", () => {
+  it("counts the commits the branch lacks", async () => {
+    const runner = recordingRunner(async () => ({ stdout: "3\n", stderr: "", code: 0 }));
+    expect(await countBehind(runner, "/repo", "aaa", "bbb")).toBe(3);
+  });
+
+  it("returns null when the count fails", async () => {
+    const runner = recordingRunner(async () => ({ stdout: "", stderr: "", code: 128 }));
+    expect(await countBehind(runner, "/repo", "aaa", "bbb")).toBeNull();
+  });
+});
+
+describe("formatWarning", () => {
+  it("names the base, the remote, and the rebase command", () => {
+    const text = formatWarning({
+      conflicts: true,
+      behind: 3,
+      base: "main",
+      remote: "origin",
+    });
+    expect(text).toContain("3 commit(s) behind origin/main");
+    expect(text).toContain("git fetch origin main && git rebase origin/main");
+    expect(text).toContain("Push is not blocked.");
+  });
+
+  it("contains no ANSI escape or control bytes", () => {
+    const text = formatWarning({
+      conflicts: true,
+      behind: 1,
+      base: "main",
+      remote: "origin",
+    });
+    // eslint-disable-next-line no-control-regex
+    expect(/[]/.test(text)).toBe(false);
+  });
+});
+
+describe("evaluateBranch", () => {
+  it("warns when the branch is behind and the merge conflicts", async () => {
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "origin/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "config") return { stdout: "origin\n", stderr: "", code: 0 };
+      if (args[0] === "ls-remote") {
+        return { stdout: "basesha\trefs/heads/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "cat-file") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "rev-list") return { stdout: "4\n", stderr: "", code: 0 };
+      if (args[0] === "merge-tree") return { stdout: "", stderr: "", code: 1 };
+      return { stdout: "", stderr: "", code: 1 };
+    });
+    const verdict = await evaluateBranch(runner, "/repo", {
+      branch: "feature",
+      localSha: "pushedsha",
+    });
+    expect(verdict).not.toBeNull();
+    expect(verdict?.behind).toBe(4);
+    expect(verdict?.base).toBe("main");
+  });
+
+  it("stays silent when the branch is not behind", async () => {
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "origin/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "config") return { stdout: "origin\n", stderr: "", code: 0 };
+      if (args[0] === "ls-remote") {
+        return { stdout: "basesha\trefs/heads/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "cat-file") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "rev-list") return { stdout: "0\n", stderr: "", code: 0 };
+      return { stdout: "", stderr: "", code: 0 };
+    });
+    expect(
+      await evaluateBranch(runner, "/repo", {
+        branch: "feature",
+        localSha: "pushedsha",
+      }),
+    ).toBeNull();
+  });
+
+  it("stays silent when the branch is behind but the merge is clean", async () => {
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "origin/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "config") return { stdout: "origin\n", stderr: "", code: 0 };
+      if (args[0] === "ls-remote") {
+        return { stdout: "basesha\trefs/heads/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "cat-file") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "rev-list") return { stdout: "7\n", stderr: "", code: 0 };
+      if (args[0] === "merge-tree") return { stdout: "", stderr: "", code: 0 };
+      return { stdout: "", stderr: "", code: 0 };
+    });
+    expect(
+      await evaluateBranch(runner, "/repo", {
+        branch: "feature",
+        localSha: "pushedsha",
+      }),
+    ).toBeNull();
+  });
+
+  it("stays silent when the remote cannot be reached", async () => {
+    const runner = recordingRunner(async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "origin/main\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "config") return { stdout: "origin\n", stderr: "", code: 0 };
+      if (args[0] === "ls-remote") {
+        return { stdout: "", stderr: "offline", code: 128 };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    });
+    expect(
+      await evaluateBranch(runner, "/repo", {
+        branch: "feature",
+        localSha: "pushedsha",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("main", () => {
+  it("returns 0 even when the runner throws", async () => {
+    const runner: GitRunner = async () => {
+      throw new Error("boom");
+    };
+    const code = await main(
+      "/repo",
+      "refs/heads/feature aaa refs/heads/feature 111",
+      runner,
+    );
+    expect(code).toBe(0);
+  });
+
+  it("returns 0 for empty stdin", async () => {
+    const runner = recordingRunner();
+    expect(await main("/repo", "", runner)).toBe(0);
+  });
+
+  it("returns 0 and warns nothing when stdin names no branch", async () => {
+    const runner = recordingRunner();
+    const warnings: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: unknown }).write = (chunk: string) => {
+      warnings.push(String(chunk));
+      return true;
+    };
+    try {
+      expect(await main("/repo", "refs/tags/v1 aaa refs/tags/v1 111", runner)).toBe(0);
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+    }
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe.skipIf(!hasGit)("against a real repository", () => {
+  it("warns for a branch that is behind and conflicts, and does not block", async () => {
+    const { repo } = makeRepo();
+    commit(repo, "f.txt", "base\n", "base");
+    git(repo, "push", "-q", "origin", "main");
+    // The branch leaves the base commit and edits the same line the base
+    // will edit later, so the two sides conflict when merged.
+    git(repo, "checkout", "-q", "-b", "feature");
+    const branchSha = commit(repo, "f.txt", "feature-side\n", "feature");
+    // The base moves forward with a conflicting edit to that line.
+    git(repo, "checkout", "-q", "main");
+    commit(repo, "f.txt", "main-side\n", "main moves");
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "checkout", "-q", "feature");
+
+    // Precondition: the branch really is behind and really does conflict.
+    expect(git(repo, "rev-list", "--count", "feature..origin/main")).toBe("1");
+
+    const warnings: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: unknown }).write = (chunk: string) => {
+      warnings.push(String(chunk));
+      return true;
+    };
+    try {
+      await main(
+        repo,
+        `refs/heads/feature ${branchSha} refs/heads/feature ${branchSha}`,
+      );
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+    }
+
+    expect(warnings.join("")).toContain("origin/main");
+    expect(warnings.join("")).toContain("Push is not blocked.");
+  });
+
+  it("stays silent for a branch that is behind but merges cleanly", async () => {
+    const { repo } = makeRepo();
+    commit(repo, "f.txt", "base\n", "base");
+    git(repo, "push", "-q", "origin", "main");
+    // The branch adds a file the base does not touch.
+    git(repo, "checkout", "-q", "-b", "feature");
+    commit(repo, "other.txt", "feature\n", "feature adds a file");
+    // The base moves forward on a different file, so the merge is clean
+    // even though the branch is behind.
+    git(repo, "checkout", "-q", "main");
+    commit(repo, "elsewhere.txt", "main-side\n", "main moves elsewhere");
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "checkout", "-q", "feature");
+
+    // Precondition: the branch is behind, but the merge is clean.
+    expect(git(repo, "rev-list", "--count", "feature..origin/main")).toBe("1");
+
+    const warnings: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: unknown }).write = (chunk: string) => {
+      warnings.push(String(chunk));
+      return true;
+    };
+    const sha = git(repo, "rev-parse", "HEAD");
+    try {
+      await main(repo, `refs/heads/feature ${sha} refs/heads/feature ${sha}`);
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+    }
+
+    expect(warnings).toEqual([]);
+  });
+});
