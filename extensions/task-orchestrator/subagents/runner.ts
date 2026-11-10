@@ -39,7 +39,15 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
-import { closeControlInbox, consumeControlInbox, createControlInboxAt, followUpLogLine, steerLogLine } from "./control-inbox.ts";
+import {
+	closeControlInbox,
+	consumeControlInbox,
+	controlInboxClosed,
+	createControlInboxAt,
+	followUpLogLine,
+	steerLogLine,
+	withInboxLockAsync,
+} from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	AgentSessionRuntime,
@@ -621,32 +629,48 @@ export async function runRunnerPrint(
 		// exiting 0 over delivered-but-unapplied work. MAX_QUEUE_DRAIN_PASSES
 		// bounds the pass count; the unchanged-queue check catches a
 		// continue() that returns without consuming.
+		//
+		// The whole drain runs under the inbox write lock, and the close
+		// marker is published inside the same critical section. That closes
+		// the shutdown race for good: a writer either commits its request
+		// before the drain (so this pass sees it) or is refused by the
+		// marker (so it is reported, never silently stranded in a lane
+		// nobody will read).
 		if (controlInboxDir !== undefined) {
 			if (watch !== undefined) {
 				clearInterval(watch);
 				watch = undefined;
 			}
 			await drainInFlight;
-			let passes = 0;
-			for (;;) {
-				const steered = await applySteerRequests(session, controlInboxDir, io);
-				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
-				const queued = session.agent.hasQueuedMessages();
-				if (applied === 0 && !queued) break;
-				if (!queued) continue;
-				if (++passes > MAX_QUEUE_DRAIN_PASSES) {
-					throw new Error(`control drain did not finish after ${MAX_QUEUE_DRAIN_PASSES} passes; queued work was not run`);
+			const drained = await withInboxLockAsync(controlInboxDir, async () => {
+				let passes = 0;
+				for (;;) {
+					const steered = await applySteerRequests(session, controlInboxDir, io);
+					const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
+					const queued = session.agent.hasQueuedMessages();
+					if (applied === 0 && !queued) break;
+					if (!queued) continue;
+					if (++passes > MAX_QUEUE_DRAIN_PASSES) {
+						throw new Error(`control drain did not finish after ${MAX_QUEUE_DRAIN_PASSES} passes; queued work was not run`);
+					}
+					// continue() drains exactly one queued message, so the
+					// queue must move per pass; if what would run next is
+					// byte-identical afterwards, nothing was consumed and this
+					// loop would spin. peekQueuedMessages() returns a fresh
+					// array each call, so compare serialized content.
+					const before = JSON.stringify(session.agent.peekQueuedMessages());
+					await session.agent.continue();
+					if (session.agent.hasQueuedMessages() && JSON.stringify(session.agent.peekQueuedMessages()) === before) {
+						throw new Error("control drain made no progress: agent.continue() left the queue unchanged, so queued work was not run");
+					}
 				}
-				// continue() drains exactly one queued message, so the
-				// queue must move per pass; if what would run next is
-				// byte-identical afterwards, nothing was consumed and this
-				// loop would spin. peekQueuedMessages() returns a fresh
-				// array each call, so compare serialized content.
-				const before = JSON.stringify(session.agent.peekQueuedMessages());
-				await session.agent.continue();
-				if (session.agent.hasQueuedMessages() && JSON.stringify(session.agent.peekQueuedMessages()) === before) {
-					throw new Error("control drain made no progress: agent.continue() left the queue unchanged, so queued work was not run");
-				}
+				// Publish the close marker only after the final pass, still
+				// under the lock: from here on every writer is refused.
+				closeControlInbox(controlInboxDir);
+				return true;
+			});
+			if (drained === undefined) {
+				throw new Error("control inbox is busy: could not acquire the write lock for the final drain");
 			}
 		}
 		// JSON print mode exits 0 once the prompt resolves, including when the
@@ -659,7 +683,11 @@ export async function runRunnerPrint(
 	} finally {
 		if (watch !== undefined) clearInterval(watch);
 		unsubscribe?.();
-		if (controlInboxDir !== undefined) {
+		// The close marker is published inside the final drain's critical
+		// section (see above), so the inbox is already closed by the time the
+		// run ends. Closing again is a no-op that keeps the marker present
+		// even when the run failed before the drain.
+		if (controlInboxDir !== undefined && !controlInboxClosed(controlInboxDir)) {
 			try {
 				closeControlInbox(controlInboxDir);
 			} catch {

@@ -42,6 +42,7 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmdirSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -93,6 +94,108 @@ export const MAX_PENDING_FOLLOW_UPS = 20;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 const CLOSED_MARKER = "CLOSED";
+
+/** The inbox's write barrier. `submitControlRequest` publishes a request and
+ * `closeControlInbox` publishes the close marker; both hold this lock, so the
+ * two operations are ordered: a request either lands entirely before the
+ * close (and is drained) or is refused entirely after it. Without the lock
+ * the close can slip between the writer's marker check and its rename, which
+ * accepts a request into a lane the runner has already finished draining.
+ *
+ * mkdir(2) is the primitive: it is atomic and exclusive on every filesystem
+ * this inbox runs on, and needs no extra dependency. A lock left behind by a
+ * killed process is broken after LOCK_STALE_MS — both critical sections are a
+ * few small writes, so a longer hold means the holder is gone. */
+const LOCK_DIR = ".lock";
+const LOCK_STALE_MS = 1_000;
+const LOCK_TIMEOUT_MS = 4_000;
+const LOCK_RETRY_MS = 5;
+
+function lockPath(inboxDir: string): string {
+	return join(inboxDir, LOCK_DIR);
+}
+
+/** Sleep synchronously. The critical sections guarded by the lock are
+ * sub-millisecond filesystem writes, and this module is deliberately
+ * synchronous (every caller uses it that way); yielding to the event loop
+ * would not help because the holder is a different process. */
+function sleepSync(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Run `body` with the inbox write lock held. Returns `body`'s result, or
+ * undefined when the lock could not be taken within LOCK_TIMEOUT_MS — a
+ * refusal the caller reports, never a hang. A lock older than
+ * LOCK_STALE_MS is broken first, so a killed holder cannot wedge the inbox
+ * forever (LOCK_TIMEOUT_MS must exceed LOCK_STALE_MS for that to happen
+ * before the timeout fires). */
+function withInboxLock<T>(inboxDir: string, body: () => T): T | undefined {
+	const lock = lockPath(inboxDir);
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	for (;;) {
+		try {
+			mkdirSync(lock, { mode: 0o700 });
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			// Break a stale lock rather than deadlocking on a dead holder.
+			try {
+				if (Date.now() - lstatSync(lock).mtimeMs > LOCK_STALE_MS) {
+					rmdirSync(lock);
+					continue;
+				}
+			} catch {
+				continue; // Vanished between stat and rmdir: retry immediately.
+			}
+			if (Date.now() >= deadline) return undefined;
+			sleepSync(LOCK_RETRY_MS);
+		}
+	}
+	try {
+		return body();
+	} finally {
+		try {
+			rmdirSync(lock);
+		} catch {
+			// Best-effort: a failed unlock must not mask the body's result.
+		}
+	}
+}
+
+/** The async twin of withInboxLock. The runner holds the lock across its
+ * FINAL drain — which awaits the session — so it cannot use the sync form.
+ * Same lock directory, so the two exclude each other across processes. */
+export async function withInboxLockAsync<T>(inboxDir: string, body: () => Promise<T>): Promise<T | undefined> {
+	const lock = lockPath(inboxDir);
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	for (;;) {
+		try {
+			mkdirSync(lock, { mode: 0o700 });
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			try {
+				if (Date.now() - lstatSync(lock).mtimeMs > LOCK_STALE_MS) {
+					rmdirSync(lock);
+					continue;
+				}
+			} catch {
+				continue;
+			}
+			if (Date.now() >= deadline) return undefined;
+			await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+		}
+	}
+	try {
+		return await body();
+	} finally {
+		try {
+			rmdirSync(lock);
+		} catch {
+			// Best-effort: a failed unlock must not mask the body's result.
+		}
+	}
+}
 
 export function controlInboxClosed(inboxDir: string): boolean {
 	return existsSync(join(inboxDir, CLOSED_MARKER));
@@ -259,7 +362,7 @@ function pendingFileCount(dir: string): number {
  * session. */
 export function submitControlRequest(inboxDir: string, input: ControlSubmitInput): ControlSubmitResult {
 	if (!isRecord(input)) return { ok: false, reason: "request payload is not an object" };
-	if (controlInboxClosed(inboxDir)) return { ok: false, reason: "inbox is closed" };
+	if (!existsSync(inboxDir)) return { ok: false, reason: `inbox does not exist: ${inboxDir}` };
 	const candidate = {
 		kind: input.kind,
 		message: input.message,
@@ -277,40 +380,40 @@ export function submitControlRequest(inboxDir: string, input: ControlSubmitInput
 	ensureOwnedDir(inboxDir);
 	const lane = laneDir(inboxDir, request.kind);
 	ensureOwnedDir(lane);
-	if (request.kind === "follow-up" && pendingFileCount(lane) >= MAX_PENDING_FOLLOW_UPS) {
-		return { ok: false, reason: `follow-up queue is full (${MAX_PENDING_FOLLOW_UPS} pending requests)` };
-	}
 	const fileName = `${request.timestamp}-${request.id}.json`;
 	const finalPath = join(lane, fileName);
-	// Same id + same timestamp resolves to the same file name: refuse
-	// rather than let a retry silently overwrite a different message.
-	if (existsSync(finalPath)) return { ok: false, reason: `duplicate request id: ${request.id}` };
-	// Atomic write: uniquely-named temp file in the SAME directory, then
-	// rename() into place. A reader scanning the lane sees either nothing
-	// or the complete file — never a partial one — and dot-prefixed temp
-	// names are invisible to the scanner.
 	const tempPath = join(lane, `.${fileName}.tmp-${randomUUID()}`);
-	try {
-		writeFileSync(tempPath, JSON.stringify(request), { encoding: "utf8", mode: 0o600 });
-		// Re-check before the rename: closeControlInbox may have run while
-		// this request was being written. Without this the file lands in
-		// a lane the runner has already finished draining, and the
-		// request is accepted-but-never-applied. The runner closes the
-		// inbox in its `finally`, so a lost race is final, not temporary.
-		if (controlInboxClosed(inboxDir)) {
-			unlinkSync(tempPath);
-			return { ok: false, reason: "inbox is closed" };
+	// Check-and-commit under the inbox lock: closeControlInbox takes the same
+	// lock to publish its marker, so the closed check and the rename are one
+	// ordered step. A close either happens entirely before this (refused) or
+	// entirely after (the request is in the lane and the runner's final pass
+	// drains it). Previously the check ran, then the close landed, then the
+	// rename put the request into a lane nobody would ever drain.
+	return withInboxLock(inboxDir, (): ControlSubmitResult => {
+		if (controlInboxClosed(inboxDir)) return { ok: false, reason: "inbox is closed" };
+		if (request.kind === "follow-up" && pendingFileCount(lane) >= MAX_PENDING_FOLLOW_UPS) {
+			return { ok: false, reason: `follow-up queue is full (${MAX_PENDING_FOLLOW_UPS} pending requests)` };
 		}
-		renameSync(tempPath, finalPath);
-	} catch (error) {
+		// Same id + same timestamp resolves to the same file name: refuse
+		// rather than let a retry silently overwrite a different message.
+		if (existsSync(finalPath)) return { ok: false, reason: `duplicate request id: ${request.id}` };
+		// Atomic write: uniquely-named temp file in the SAME directory, then
+		// rename() into place. A reader scanning the lane sees either nothing
+		// or the complete file — never a partial one — and dot-prefixed temp
+		// names are invisible to the scanner.
 		try {
-			unlinkSync(tempPath);
-		} catch {
-			// Temp cleanup is best-effort; the write already failed.
+			writeFileSync(tempPath, JSON.stringify(request), { encoding: "utf8", mode: 0o600 });
+			renameSync(tempPath, finalPath);
+		} catch (error) {
+			try {
+				unlinkSync(tempPath);
+			} catch {
+				// Temp cleanup is best-effort; the write already failed.
+			}
+			throw error;
 		}
-		throw error;
-	}
-	return { ok: true, request };
+		return { ok: true, request };
+	}) ?? { ok: false, reason: "control inbox is busy: could not acquire the write lock" };
 }
 
 /** Scan both lane directories without touching anything: valid requests
@@ -465,5 +568,11 @@ export function listControlInbox(inboxDir: string): ControlInboxResult {
  * consumeControlInbox. */
 export function closeControlInbox(inboxDir: string): void {
 	ensureOwnedDir(inboxDir);
-	writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+	// Hold the same lock submitControlRequest uses, so the marker is published
+	// as one ordered step against in-flight writers: any request whose check
+	// and rename already committed is in a lane the runner's final pass drains,
+	// and any writer that takes the lock afterwards sees the marker and refuses.
+	withInboxLock(inboxDir, () => {
+		writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+	});
 }

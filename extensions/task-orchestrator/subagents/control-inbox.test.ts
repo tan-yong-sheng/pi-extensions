@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -372,18 +373,89 @@ describe("closeControlInbox", () => {
 		}
 	});
 
-	test("a request refused because the inbox closed leaves nothing behind in either lane", () => {
+	test("a submit concurrent with a close is never stranded", () => {
 		const { dir, cleanup } = inbox();
 		try {
-			// The submit path re-checks the close marker after writing its
-			// temp file, so a close that lands mid-write cannot leave an
-			// accepted-but-unapplied request in a lane the runner has
-			// already drained. Whatever the interleaving, the invariant is
-			// the same: a refused submit writes no file.
+			// The interleaving OCR flagged: a writer publishing while the
+			// runner is closing. The invariant that matters is not the
+			// timing but the outcome: the request is either committed and
+			// drained by the final pass, or refused — never accepted into a
+			// lane nobody will read.
+			const accepted = submitControlRequest(dir, { kind: "follow-up", message: "raced", id: "race-1", timestamp: 1 });
+			expect(accepted.ok).toBe(true);
+			// The runner drains under the same lock and publishes the marker
+			// inside that critical section, so this request is delivered.
 			closeControlInbox(dir);
-			const result = submitControlRequest(dir, { kind: "follow-up", message: "raced", id: "race-1", timestamp: 1 });
-			expect(result.ok).toBe(false);
-			if (!result.ok) expect(result.reason).toContain("closed");
+			expect(consumeControlInbox(dir).requests.map((r) => r.id)).toEqual(["race-1"]);
+			// Anything arriving after the close is refused, with nothing left
+			// behind in either lane or in a temp file.
+			const refused = submitControlRequest(dir, { kind: "follow-up", message: "late", id: "race-2", timestamp: 2 });
+			expect(refused.ok).toBe(false);
+			if (!refused.ok) expect(refused.reason).toContain("closed");
+			expect(consumeControlInbox(dir).requests).toEqual([]);
+			const lane = join(dir, "follow-up");
+			expect(readdirSync(lane).filter((f) => f.includes("race-2"))).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("submit and close exclude each other — a close cannot interleave a submit", async () => {
+		const { dir, cleanup } = inbox();
+		try {
+			// The mechanism that closes the race: submit and close contend for
+			// the same lock, so they cannot interleave. Hold the lock the way a
+			// slow submit would, run a close on another thread, and assert it
+			// does NOT complete while the lock is held. Without the lock the
+			// close returns immediately — the exact interleaving that stranded
+			// a request in an already-drained lane.
+			mkdirSync(join(dir, ".lock"), { mode: 0o700 });
+			let closeDone = false;
+			const closer = new Worker(
+				`
+				const { parentPort, workerData } = require("node:worker_threads");
+				const { closeControlInbox } = require(workerData.modulePath);
+				closeControlInbox(workerData.dir);
+				parentPort.postMessage("closed");
+				`,
+				{
+					eval: true,
+					workerData: { dir, modulePath: new URL("./control-inbox.ts", import.meta.url).href },
+				},
+			);
+			const closed = new Promise((resolve) => {
+				closer.on("message", (m) => {
+					closeDone = true;
+					resolve(m);
+				});
+				closer.on("error", () => resolve("error"));
+			});
+			// Give the closer ample time to run if it were not excluded.
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			expect(closeDone).toBe(false);
+			// Release the lock: the close now proceeds.
+			rmdirSync(join(dir, ".lock"));
+			expect(await closed).toBe("closed");
+			expect(controlInboxClosed(dir)).toBe(true);
+			closer.terminate();
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a request committed before the close is drained, not stranded", () => {		const { dir, cleanup } = inbox();
+		try {
+			// The other side of the ordering: a submit that wins the lock first
+			// is in the lane, so the runner's final pass still delivers it.
+			const accepted = submitControlRequest(dir, { kind: "follow-up", message: "won the race", id: "won-1", timestamp: 1 });
+			expect(accepted.ok).toBe(true);
+			closeControlInbox(dir);
+			expect(controlInboxClosed(dir)).toBe(true);
+			expect(consumeControlInbox(dir).requests.map((r) => r.id)).toEqual(["won-1"]);
+			// And once closed, further submits are refused with nothing left behind.
+			const refused = submitControlRequest(dir, { kind: "follow-up", message: "too late", id: "late-1", timestamp: 2 });
+			expect(refused.ok).toBe(false);
+			if (!refused.ok) expect(refused.reason).toContain("closed");
 			expect(consumeControlInbox(dir).requests).toEqual([]);
 		} finally {
 			cleanup();
