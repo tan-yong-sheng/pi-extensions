@@ -16,6 +16,7 @@
 !/.gitignore
 !/README.md
 !/settings.json
+!/.opencodereview/
 !/extensions/
 
 # Inside the opt-in trees, ignore local build and tool state. The old nested

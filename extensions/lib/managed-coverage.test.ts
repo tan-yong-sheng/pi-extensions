@@ -12,6 +12,11 @@ import { MANAGED_BY_THIRD_PARTY, syncGeneratedTsconfig } from "./managed.ts";
 // every managed path is covered, and every listed config path resolves.
 
 const ROOT = path.resolve(import.meta.dir, "..");
+// `ocr` resolves its project rule at `<git-root>/.opencodereview/rule.json`
+// and nowhere else, so that file's patterns are repo-root-relative while
+// every other config here is extensions-relative.
+const REPO_ROOT = path.resolve(ROOT, "..");
+const OCR_RULE = "../.opencodereview/rule.json";
 
 type JsonConfig = {
 	entry?: unknown;
@@ -80,11 +85,19 @@ describe("managed-file config coverage (retro #1+#2)", () => {
 		expect(tsUncovered).toEqual([]);
 	});
 
+	test("ocr rule file sits where OCR discovers it", () => {
+		// `ocr` looks only at `<git-root>/.opencodereview/rule.json`. The file
+		// used to live at `extensions/.opencodereview/rule.json`, where it was
+		// silently ignored and every review ran on the built-in system rules.
+		expect(fs.existsSync(path.join(REPO_ROOT, ".opencodereview/rule.json"))).toBe(true);
+		expect(fs.existsSync(path.join(ROOT, ".opencodereview/rule.json"))).toBe(false);
+	});
+
 	test("every MANAGED_BY_THIRD_PARTY path is excluded from ocr review (rule.json)", () => {
-		const ocr = readJson(".opencodereview/rule.json");
+		const ocr = readJson(OCR_RULE);
 		const patterns = asStringList(ocr.exclude);
 		const uncovered = MANAGED_BY_THIRD_PARTY.map((m) => m.path).filter(
-			(p) => !patterns.some((pat) => matchesPattern(pat, p)),
+			(p) => !patterns.some((pat) => matchesPattern(pat, `extensions/${p}`)),
 		);
 		expect(uncovered).toEqual([]);
 	});
@@ -100,17 +113,21 @@ describe("managed-file config coverage (retro #1+#2)", () => {
 	test("every managed path and every plain config path resolves on disk", () => {
 		const fallowrc = readJson(".fallowrc.json");
 		const generated = readJson("tsconfig.generated.json");
-		const ocr = readJson(".opencodereview/rule.json");
+		const ocr = readJson(OCR_RULE);
 		const candidates = [
 			...MANAGED_BY_THIRD_PARTY.map((m) => m.path),
 			...asStringList(fallowrc.entry).filter(isPlainPath),
 			...asStringList(fallowrc.ignorePatterns).filter(isPlainPath),
 			...asStringList(generated.exclude).filter(isPlainPath),
-			...asStringList(ocr.exclude).filter(isPlainPath),
 		];
 		const missing = [...new Set(candidates)].filter(
 			(p) => !fs.existsSync(path.join(ROOT, p)),
 		);
+		// rule.json entries are repo-root-relative, so they resolve from there.
+		const ocrMissing = [...new Set(asStringList(ocr.exclude).filter(isPlainPath))].filter(
+			(p) => !fs.existsSync(path.join(REPO_ROOT, p)),
+		);
 		expect(missing).toEqual([]);
+		expect(ocrMissing).toEqual([]);
 	});
 });
