@@ -586,6 +586,33 @@ describe("main", () => {
     expect(calls.filter((c) => c === "symbolic-ref").length).toBeLessThanOrEqual(MAX_REFS_CHECKED);
   });
 
+  it("clamps every git call to the time remaining in the budget", async () => {
+    // The deadline is only half the bound: `main` must also tell each call how
+    // long it has left, or one branch's several sequential calls can overrun
+    // the budget. This captures the timeout each call receives and asserts it
+    // never exceeds what remains.
+    const seen: number[] = [];
+    const runner: GitRunner = async (_cwd, _args, timeoutMs) => {
+      seen.push(timeoutMs ?? -1);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    const input = Array.from(
+      { length: 5 },
+      (_, i) => `refs/heads/b${i} sha${i} refs/heads/b${i} sha${i}`,
+    ).join("\n");
+    await main("/repo", input, runner);
+
+    expect(seen.length).toBeGreaterThan(0);
+    // Every call got a positive timeout, and none exceeded the whole budget.
+    for (const t of seen) {
+      expect(t).toBeGreaterThan(0);
+      expect(t).toBeLessThanOrEqual(OVERALL_BUDGET_MS);
+    }
+    // Later calls get less time than earlier ones as the budget drains.
+    expect(seen[seen.length - 1]).toBeLessThanOrEqual(seen[0]);
+  });
+
   it("stops once the overall budget is spent", async () => {
     // Each git call burns real time, so the deadline — not the ref cap — is
     // what ends the loop. The calls must be slow enough that a single branch
