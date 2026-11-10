@@ -526,17 +526,20 @@ describe("main", () => {
     const original = process.env.GIT_BIN;
     process.env.GIT_BIN = sleeper;
     const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const result = await Promise.race([
         defaultRunner(dir, ["ls-remote", "origin", "main"]).then(() => "done"),
-        new Promise<string>((resolve) =>
-          setTimeout(() => resolve("timed-out"), GIT_TIMEOUT_MS + 3_000),
-        ),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve("timed-out"), GIT_TIMEOUT_MS + 3_000);
+        }),
       ]);
       const elapsed = Date.now() - started;
       expect(result).toBe("done");
       expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
     } finally {
+      // Clear the losing timer so it cannot keep the test process alive.
+      if (timer) clearTimeout(timer);
       if (original === undefined) delete process.env.GIT_BIN;
       else process.env.GIT_BIN = original;
     }
@@ -609,8 +612,9 @@ describe("main", () => {
       expect(t).toBeGreaterThan(0);
       expect(t).toBeLessThanOrEqual(OVERALL_BUDGET_MS);
     }
-    // Later calls get less time than earlier ones as the budget drains.
-    expect(seen[seen.length - 1]).toBeLessThanOrEqual(seen[0]);
+    // Later calls must get strictly less time: passing the full budget on
+    // every call satisfies a non-increasing check but defeats the clamp.
+    expect(seen[seen.length - 1]).toBeLessThan(seen[0]);
   });
 
   it("stops once the overall budget is spent", async () => {

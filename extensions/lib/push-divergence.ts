@@ -111,9 +111,17 @@ export const GIT_TIMEOUT_MS = 4_000;
  * Each branch costs several git calls, and a push can carry many refs (a
  * `git push --all`, or a tag-and-branch push). Without a bound, a large push
  * against a slow remote could hold the hook for minutes even though every
- * individual call times out. Ten seconds total is enough to check the handful
- * of branches a normal push carries, and a push larger than that is unusual
+ * individual call times out. Ten seconds is enough to check the handful of
+ * branches a normal push carries, and a push larger than that is unusual
  * enough that skipping the warning is the right trade.
+ *
+ * This is a budget for *starting* new work, not a hard wall-clock guarantee.
+ * `runGitIn` sends SIGTERM at the timeout and waits up to 5 s for SIGKILL if
+ * the child ignores it, so the last in-flight call can finish a few seconds
+ * past the deadline. The worst case is therefore the budget plus one call's
+ * timeout plus that grace — about 19 s — which is still far below the minutes
+ * an unbounded check could take, and is the reason the number is not
+ * advertised as an exact bound.
  */
 export const MAX_REFS_CHECKED = 20;
 export const OVERALL_BUDGET_MS = 10_000;
