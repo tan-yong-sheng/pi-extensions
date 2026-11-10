@@ -23,9 +23,12 @@
  *     throws blocks the tool, so every path — including a crash — resolves
  *     to "push is allowed". `pi.sendMessage` is synchronous in practice but
  *     a throw there is caught for the same reason.
- *   - `deliverAs: "followUp"` not `"steer"`: the warning describes the push
- *     that just ran, not the command in flight, so it waits until the agent
- *     has nothing left to do rather than interrupting mid-turn.
+ *   - The delivery mode depends on whether a run is in flight. While one is,
+ *     `deliverAs: "steer"` with `triggerTurn: true` puts the warning in the
+ *     next provider request of the CURRENT turn, so the model can still act
+ *     on it before it does anything else. While idle, the same warning would
+ *     open a turn nobody asked for, so it is queued with `deliverAs:
+ *     "nextTurn"` for the next user prompt.
  *   - `ctx.ui.notify` is a no-op in print/json modes, so a warning there
  *     would be lost. Headless runs get the same message on stderr instead —
  *     the only surface a CI or `-p` run can see. Never both: stderr would
@@ -158,12 +161,28 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
     }
   };
 
-  /** The warning reaches the LLM as a real message, not just the TUI. */
+  /** The warning reaches the model as a real message, not just the TUI.
+   *
+   * While a run is in flight, `steer` with `triggerTurn: true` delivers it in
+   * the next provider request of the current turn, so the model can still act
+   * on it (rebase, then push again) before it does anything else. While idle,
+   * `steer` would open a fresh turn to deliver a notice about a push the user
+   * ran themselves, so the warning is queued with `deliverAs: "nextTurn"` and
+   * `triggerTurn: false` instead — it waits for the next user prompt.
+   *
+   * `nextTurn` is the only `deliverAs` honoured together with
+   * `triggerTurn: false`: the SDK checks it first, because a
+   * `triggerTurn: false` message is otherwise appended at the end of the turn
+   * regardless of the mode named.
+   */
   const warnLLM = (ctx: ExtensionContext, message: string): void => {
+    const streaming = ctx.signal !== undefined;
     try {
       sendMessage(
         { customType: "push-divergence", content: message, display: true },
-        { deliverAs: "followUp", triggerTurn: false },
+        streaming
+          ? { deliverAs: "steer", triggerTurn: true }
+          : { deliverAs: "nextTurn", triggerTurn: false },
       );
     } catch {
       // Best effort only. A warning that cannot be delivered is not an error

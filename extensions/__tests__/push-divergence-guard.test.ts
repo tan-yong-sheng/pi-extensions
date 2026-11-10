@@ -14,6 +14,8 @@ type GitKey = string; // `${cwd}|${args.join(" ")}`
 
 interface Captured {
   messages: Array<{ customType: string; content: string; display: boolean }>;
+  /** The delivery options the guard chose for each message, in order. */
+  deliveries: Array<{ deliverAs: string; triggerTurn: boolean }>;
   headless: string[];
   /** Every git invocation the guard made, as `cwd|argv`, in order. */
   calls: string[];
@@ -26,7 +28,7 @@ function makeDeps(
     gitAvailable?: () => boolean;
   } = {},
 ): { deps: GuardDeps; captured: Captured } {
-  const captured: Captured = { messages: [], headless: [], calls: [] };
+  const captured: Captured = { messages: [], deliveries: [], headless: [], calls: [] };
   const deps: GuardDeps = {
     runGit: async (cwd, args) => {
       const key = `${cwd}|${args.join(" ")}`;
@@ -36,8 +38,9 @@ function makeDeps(
     isDirectory: opts.isDirectory ?? (() => true),
     gitAvailable: opts.gitAvailable ?? (() => true),
     writeWarning: (m) => captured.headless.push(m),
-    sendMessage: (message) => {
+    sendMessage: (message, options) => {
       captured.messages.push(message);
+      captured.deliveries.push(options);
     },
   };
   return { deps, captured };
@@ -209,6 +212,76 @@ describe("push-divergence-guard extension", () => {
     expect(captured.messages[0].display).toBe(true);
     expect(notifications.length).toBeGreaterThan(0);
     expect(notifications[0]).toContain("push divergence:");
+  });
+
+  // The delivery mode is the difference between a warning the model can still
+  // act on and one it only learns about later. While a run is in flight,
+  // `steer` with `triggerTurn: true` puts the message in the next provider
+  // request of the CURRENT turn, so the model can rebase and push again before
+  // it moves on. `followUp` would wait until the agent had nothing left to do,
+  // and `triggerTurn: false` would defer the message past the turn boundary.
+  it("steers the warning into the current turn while a run is in flight", async () => {
+    const cwd = "/repo";
+    const { deps, captured } = makeDeps(verdictTable(cwd));
+    const handlers = new Map<string, (e: unknown, c: unknown) => Promise<unknown>>();
+    const pi = {
+      on(event: string, handler: (e: unknown, c: unknown) => Promise<unknown>) {
+        handlers.set(event, handler);
+        return () => {};
+      },
+      sendMessage: () => {},
+    } as unknown as ExtensionAPI;
+    guard(pi, deps);
+
+    // The SDK documents `signal` as "the current abort signal, or undefined
+    // when the agent is not streaming" — this is the streaming case.
+    const ctx = {
+      cwd,
+      hasUI: true,
+      signal: new AbortController().signal,
+      ui: { notify: () => {} },
+    } as unknown as ExtensionContext;
+
+    await handlers.get("tool_call")!(
+      { toolName: "bash", input: { command: "git push" } },
+      ctx,
+    );
+
+    expect(captured.deliveries).toEqual([{ deliverAs: "steer", triggerTurn: true }]);
+  });
+
+  // An idle `steer` would open a fresh turn to deliver a notice about a push
+  // the user ran themselves: tokens spent on a turn nobody asked for. So an
+  // idle warning waits for the next user prompt. `nextTurn` is the only
+  // `deliverAs` the SDK honours together with `triggerTurn: false` — it is
+  // checked first, because a `triggerTurn: false` message is otherwise
+  // appended at the end of the turn whatever the mode named.
+  it("queues the warning for the next prompt when the agent is idle", async () => {
+    const cwd = "/repo";
+    const { deps, captured } = makeDeps(verdictTable(cwd));
+    const handlers = new Map<string, (e: unknown, c: unknown) => Promise<unknown>>();
+    const pi = {
+      on(event: string, handler: (e: unknown, c: unknown) => Promise<unknown>) {
+        handlers.set(event, handler);
+        return () => {};
+      },
+      sendMessage: () => {},
+    } as unknown as ExtensionAPI;
+    guard(pi, deps);
+
+    const ctx = {
+      cwd,
+      hasUI: true,
+      signal: undefined,
+      ui: { notify: () => {} },
+    } as unknown as ExtensionContext;
+
+    await handlers.get("tool_call")!(
+      { toolName: "bash", input: { command: "git push" } },
+      ctx,
+    );
+
+    expect(captured.deliveries).toEqual([{ deliverAs: "nextTurn", triggerTurn: false }]);
   });
 
   it("stays silent when the dry-run fails", async () => {

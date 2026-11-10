@@ -10,7 +10,31 @@
  *     is context-overflow insurance, not a cache optimisation.
  *   - positiveLimit reads a positive int from the environment with a safe
  *     fallback, so a bad or absent value degrades instead of throwing.
+ *   - plainText strips control bytes from text an extension forwards into the
+ *     model's context.
  */
+
+/** Control bytes, ASCII and C1. */
+const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
+
+/**
+ * Strip control bytes, leaving printable text and UTF-8 glyphs alone.
+ *
+ * A branch name, a base ref, or a remote name can come from a cloned
+ * repository — `git config`, the remote HEAD symref, or `gh`'s answer about an
+ * existing PR — so it is attacker-influenced before the user ever pushes. Once
+ * such a value is forwarded into the model's context it is read as text the
+ * user is looking at, and a control byte can rewrite what a terminal shows or
+ * split a line into two. Stripping them keeps the value readable as the name
+ * it is.
+ *
+ * Newline and tab are control bytes too, and they are stripped here on
+ * purpose: the callers are single-line names, and a name carrying a newline is
+ * not a name — it is a second line trying to be read as one.
+ */
+export function plainText(value: string): string {
+	return value.replace(CONTROL_BYTES, "");
+}
 
 /** Parse a positive environment-configured limit with a safe fallback. */
 export function positiveLimit(

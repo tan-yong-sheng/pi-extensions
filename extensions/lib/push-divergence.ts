@@ -34,6 +34,7 @@
  */
 
 import { runGitIn } from "./git-env.ts";
+import { plainText } from "./output-limits.ts";
 import { shellQuote } from "./shell-quote.ts";
 
 /** A pushed ref that is a branch, i.e. worth checking against a base. */
@@ -386,29 +387,11 @@ export async function evaluateBranch(
 	return { conflicts: true, behind, base, remote };
 }
 
-/**
- * Strip terminal control bytes from a value that came from git config.
- *
- * `branch.<name>.remote` is repository configuration, which is not a trusted
- * source: a cloned repository can carry any string there. Interpolated raw into
- * the warning it could inject a newline and forge extra output lines, or carry
- * an escape sequence. The warning is read by a human in a terminal, so the
- * safe move is to remove the bytes rather than trust the config.
- *
- * C0 controls, DEL, and C1 controls are all dropped; everything else is left
- * alone so a legitimate remote name survives. Newline is a C0 control, so it
- * goes too — that is the byte that would let a config value forge an extra
- * output line.
- */
-function stripControlBytes(value: string): string {
-	return value.replace(/[\x00-\x1F\x7F-\x9F]/g, "");
-}
-
 /** The warning text. Plain text: no ANSI, no control bytes. */
 export function formatWarning(verdict: DivergenceVerdict): string {
 	const behind = verdict.behind;
-	const base = stripControlBytes(verdict.base);
-	const remote = stripControlBytes(verdict.remote);
+	const base = plainText(verdict.base);
+	const remote = plainText(verdict.remote);
 	// The suggested command is meant to be copied and pasted, and its words
 	// came from git config and ref names — both attacker-influenced in a
 	// cloned repository. Quote them so a name containing `;`, `$` or a space
