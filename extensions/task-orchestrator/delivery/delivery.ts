@@ -73,6 +73,11 @@ export type PendingEntry = {
 	// hangs on them, rc=124). Absent = dispatched without delay (or old
 	// blob, degrades to waiter path like any pre-delay dispatch).
 	delay?: string;
+	// Per-run control-inbox path (#98): the directory the runner opened via
+	// PI_AGENT_INBOX. Recorded at dispatch so the steer/queue actions can
+	// find it by task id after a /reload; absent on shell tasks and old
+	// blobs (not steerable).
+	controlInbox?: string;
 	output?: string;
 	result?: string;
 	claimedAt?: number;

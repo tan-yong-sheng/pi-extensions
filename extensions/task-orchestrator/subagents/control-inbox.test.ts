@@ -12,6 +12,7 @@ import {
 	createControlInbox,
 	createControlInboxAt,
 	listControlInbox,
+	mintRunControlInbox,
 	submitControlRequest,
 	type ControlRequest,
 } from "./control-inbox.ts";
@@ -366,6 +367,71 @@ describe("listControlInbox", () => {
 			expect(consumed.requests).toHaveLength(2);
 		} finally {
 			cleanup();
+		}
+	});
+});
+
+describe("mintRunControlInbox", () => {
+	test("mints a usable inbox under bgTasksTmpDir and returns its path", () => {
+		const previous = process.env.TMPDIR;
+		const root = mkdtempSync(join(tmpdir(), "control-inbox-mint-"));
+		process.env.TMPDIR = root;
+		try {
+			const dir = mintRunControlInbox("agent-deadbeef-42");
+			expect(dir.startsWith(join(root, "pi-bg-tasks"))).toBe(true);
+			expect(dir.endsWith("agent-deadbeef-42.inbox")).toBe(true);
+			const stat = lstatSync(dir);
+			expect(stat.isDirectory()).toBe(true);
+			expect(stat.isSymbolicLink()).toBe(false);
+			// Immediately usable: a request submitted through the minted path lands.
+			const result = submitControlRequest(dir, { kind: "steer", message: "hi", id: "mint-1", timestamp: 1 });
+			expect(result.ok).toBe(true);
+			expect(laneFiles(dir, "steer")).toHaveLength(1);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("two mints of the same label produce distinct directories", () => {
+		const previous = process.env.TMPDIR;
+		const root = mkdtempSync(join(tmpdir(), "control-inbox-mint-"));
+		process.env.TMPDIR = root;
+		try {
+			const first = mintRunControlInbox("agent-cafe-7");
+			const second = mintRunControlInbox("agent-cafe-7");
+			expect(second).not.toBe(first);
+			expect(existsSync(first)).toBe(true);
+			expect(existsSync(second)).toBe(true);
+			// Both remain independent inboxes.
+			submitControlRequest(first, { kind: "steer", message: "a", id: "m-1", timestamp: 1 });
+			submitControlRequest(second, { kind: "steer", message: "b", id: "m-2", timestamp: 1 });
+			expect(laneFiles(first, "steer")).toHaveLength(1);
+			expect(laneFiles(second, "steer")).toHaveLength(1);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("sanitizes the label to a single path segment and rejects empty ones", () => {
+		const previous = process.env.TMPDIR;
+		const root = mkdtempSync(join(tmpdir(), "control-inbox-mint-"));
+		process.env.TMPDIR = root;
+		try {
+			const dir = mintRunControlInbox("agent hash/with bad chars:99");
+			expect(dir.startsWith(join(root, "pi-bg-tasks"))).toBe(true);
+			const base = dir.slice(dir.lastIndexOf("/") + 1);
+			expect(base).not.toContain("..");
+			for (const bad of ["", ".", ".."]) {
+				expect(() => mintRunControlInbox(bad)).toThrow();
+			}
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

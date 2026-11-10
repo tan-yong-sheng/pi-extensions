@@ -25,16 +25,21 @@
 // stays mechanical: parse the same argv, build services + runtime, prompt
 // once, project events, dispose. No rendering, no delivery, no daemon logic.
 //
-// Control-channel seam (#96): the inbox watch loop is NOT here yet. The
-// runner's session object is the thing #96's watcher will drive
-// (`session.steer` / `session.followUp`); `RunnerSession` below already
-// carries those members so the watcher attaches without reshaping this
-// module. `PI_AGENT_INBOX` handling lands with #96/#98 — until then the
-// runner behaves exactly like today's child.
+// Control-channel seam (#98): when the parent dispatches this runner it
+// injects PI_AGENT_INBOX — the path of a per-run control inbox it minted.
+// The runner REFUSES to start without it: a silently unsteerable child is
+// worse than a visible dispatch failure. #98's watch is deliberately a
+// no-op beyond confirming the inbox is usable (open + close-on-exit): the
+// steer/follow-up consume loop lands in #99/#100. What this proves is the
+// parent/runner path agreement — the directory the parent minted is the
+// directory the runner opens — and the startup race is already won by the
+// file inbox itself: a request written before the runner starts sits in
+// the lanes and is still there when the watch attaches.
 
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
+import { closeControlInbox, createControlInboxAt } from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	AgentSessionRuntime,
@@ -428,7 +433,7 @@ async function attachSession(
  * binding, event subscription, one prompt per message, then disposal.
  * Returns the process exit code (0 on a completed run, 1 on failure) — the
  * same contract `pi --mode json -p` gives the daemon today. */
-export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: string[], io: RunnerIO): Promise<number> {
+export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: string[], io: RunnerIO, controlInboxDir?: string): Promise<number> {
 	let session = runtime.session as unknown as RunnerSession;
 	let unsubscribe: (() => void) | undefined;
 	const attach = async () => {
@@ -443,6 +448,14 @@ export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: stri
 		const header = session.sessionManager.getHeader();
 		if (header) io.write(JSON.stringify(header));
 		await attach();
+		// #98: open (and verify) the parent-minted inbox before the first
+		// prompt. createControlInboxAt is idempotent on the minted dir and
+		// throws on an unsafe path — a bad PI_AGENT_INBOX fails the run
+		// loudly rather than starting unsteerable. The steer/follow-up
+		// consume loop attaches here in #99/#100.
+		if (controlInboxDir !== undefined) {
+			createControlInboxAt(controlInboxDir);
+		}
 		for (const message of prompts) {
 			if (!message) continue;
 			await session.prompt(message);
@@ -456,6 +469,13 @@ export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: stri
 		return 1;
 	} finally {
 		unsubscribe?.();
+		if (controlInboxDir !== undefined) {
+			try {
+				closeControlInbox(controlInboxDir);
+			} catch {
+				// Best-effort: a failed marker must never block disposal.
+			}
+		}
 		await runtime.dispose();
 	}
 }
@@ -493,6 +513,14 @@ export async function main(
 ): Promise<number> {
 	const io = stdioIO();
 	const cwd = process.cwd();
+	// The runner only runs as a dispatched subagent child: the parent mints
+	// the per-run inbox and injects its path. Without it the child could
+	// never be steered, so refuse loudly instead of running unsteerable.
+	const controlInboxDir = process.env.PI_AGENT_INBOX;
+	if (!controlInboxDir) {
+		io.error("PI_AGENT_INBOX is not set — refusing to start an unsteerable runner. Dispatch through task-orchestrator so the parent injects the control-inbox path.");
+		return 1;
+	}
 	let plan: RunnerPlan;
 	try {
 		plan = buildRunnerPlan(argv, cwd);
@@ -514,7 +542,7 @@ export async function main(
 		return 1;
 	}
 	const prompts = [plan.initialMessage, ...plan.messages].filter((m): m is string => typeof m === "string" && m.length > 0);
-	const code = await runRunnerPrint(runtime, prompts, io);
+	const code = await runRunnerPrint(runtime, prompts, io, controlInboxDir);
 	onRuntime?.(undefined);
 	return code;
 }

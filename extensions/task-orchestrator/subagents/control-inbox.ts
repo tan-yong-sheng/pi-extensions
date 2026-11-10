@@ -185,6 +185,34 @@ export function createControlInbox(name: string): string {
 	return createControlInboxAt(join(bgTasksTmpDir(), `${safe}.inbox`));
 }
 
+/** Mint a fresh per-run inbox under the extension's single tmp root and
+ * return its path. `label` is single-segment sanitized (same rule as
+ * createControlInbox) and becomes `<label>.inbox/`; the spec's shape is
+ * `agent-<sessionHash>-<numericId>`, which the dispatch side composes —
+ * the numeric id is what makes concurrent dispatches collision-free in
+ * practice. The mkdir-without-recursive claim makes it exact: EEXIST
+ * means another mint already took the name, so a `-<n>` suffix is tried
+ * until a free slot exists. The directory is created and verified through
+ * createControlInboxAt, so it is immediately usable by submitControlRequest. */
+export function mintRunControlInbox(label: string): string {
+	const safe = label.replace(/[^\w.-]+/g, "_");
+	if (safe === "" || safe === "." || safe === "..") {
+		throw new Error(`invalid control-inbox label: ${label}`);
+	}
+	for (let attempt = 0; attempt < 100; attempt++) {
+		const name = attempt === 0 ? safe : `${safe}-${attempt}`;
+		const dir = join(bgTasksTmpDir(), `${name}.inbox`);
+		try {
+			mkdirSync(dir, { mode: 0o700 });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+			throw error;
+		}
+		return createControlInboxAt(dir);
+	}
+	throw new Error(`could not mint a unique control-inbox name for label: ${label}`);
+}
+
 function laneDir(inboxDir: string, kind: ControlKind): string {
 	return join(inboxDir, kind);
 }

@@ -30,8 +30,10 @@ import { displayId } from "../model/task-state.ts";
 import type { CliResult } from "../backend/pueue-process.ts";
 import type { NoteDispatchEntry } from "../model/dispatch-entry.ts";
 import type { ExecutionConflict } from "./execution-policy.ts";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
+import { mintRunControlInbox } from "../subagents/control-inbox.ts";
 import { defaultPlacementProbe, validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
 import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement.ts";
 
@@ -374,6 +376,11 @@ export type DispatchRunners = {
 	 * split; prod wires `pueue start <id>`). Absent → ephemeral start
 	 * fails loud instead of running unisolated. */
 	pueueStart?: (taskId: number, signal?: AbortSignal) => Promise<CliResult>;
+	/** Inject one env var into a not-yet-started task (`pueue env set`).
+	 * Used by the control-channel dispatch (#98) to hand the runner its
+	 * PI_AGENT_INBOX path while the task is still Stashed. Optional like
+	 * pueueStart: a dispatch that needs it fails loud when it is absent. */
+	pueueEnvSet?: (taskId: number, key: string, value: string, signal?: AbortSignal) => Promise<CliResult>;
 	/** Remove a Stashed task by id (OCR review, high): post-add failures
 	 * (create/start) must not strand the Stashed task — the id is known,
 	 * so remove it. Absent → legacy loud error (manual cleanup). Best
@@ -615,6 +622,10 @@ export async function dispatchTask(
 		duplicateReason: (conflict: ExecutionConflict) => string;
 		commandPreview?: string;
 		subagentAgent?: string;
+		// #98: mint a per-run control inbox, inject PI_AGENT_INBOX while the
+		// task is Stashed, and record the path on the dispatch blob. Only the
+		// subagent path sets this — shell tasks have no model turn to steer.
+		controlInbox?: boolean;
 		signal?: AbortSignal;
 	},
 ): Promise<DispatchOutcome> {
@@ -644,6 +655,9 @@ export async function dispatchTask(
 	if (plan.silentError !== undefined) {
 		return { ok: false, duplicateReason: `bg_task refused: ${plan.silentError}` };
 	}
+	// #98: only the subagent path asks for a run inbox — a shell task has no
+	// model turn to steer, so minting one would be dead weight.
+	const wantsInbox = extra.controlInbox === true;
 	// U4b (ephemeral creation, stashed-shape): pueue pins
 	// --working-directory at spawn, so the task MUST be Stashed while
 	// slow git runs, then started explicitly. Full order: claim (lock,
@@ -699,7 +713,21 @@ export async function dispatchTask(
 	// OCR review (high, pre-existing U4b gap): post-add failures strand the
 	// Stashed task (add succeeded, start never ran). The numeric id is known
 	// here, so remove it — never leave user-facing cleanup as the only path.
+	// #98: the minted inbox path, set once the numeric id exists (post-add).
+	// removeStranded drops it on every post-add failure path so a rolled-back
+	// dispatch leaves no inbox behind; it stays undefined for shell tasks.
+	let controlInboxDir: string | undefined;
+	const dropControlInbox = () => {
+		if (controlInboxDir === undefined) return;
+		try {
+			rmSync(controlInboxDir, { recursive: true, force: true });
+		} catch {
+			// Inert leftover in the volatile tmp root; never mask the real error.
+		}
+		controlInboxDir = undefined;
+	};
 	const removeStranded = async (numericId: number): Promise<string> => {
+		dropControlInbox();
 		if (!runners.pueueRemove) return " (task pueue:" + numericId + " left Stashed — start it manually or remove it)";
 		try {
 			const removed = await runners.pueueRemove(numericId, extra.signal);
@@ -808,9 +836,12 @@ export async function dispatchTask(
 				"bg_task internal: managed dispatch reached add without a claimed worktree (refusing to run unisolated)",
 			);
 		}
-		const addArgs = claimedTree
-			? withStashed(withWorkingDirectory(plan.addArgs, claimedTree.path))
-			: plan.addArgs;
+		// Inbox dispatches ride the same Stashed window as worktree ones:
+		// the numeric id exists while the task cannot yet spawn, which is
+		// the only moment PI_AGENT_INBOX can be injected (#98).
+		let addArgs = plan.addArgs;
+		if (claimedTree) addArgs = withWorkingDirectory(addArgs, claimedTree.path);
+		if (claimedTree || wantsInbox) addArgs = withStashed(addArgs);
 		return { added: await runners.pueueAdd(addArgs, extra.signal) } as const;
 	}, extra.signal);
 	} catch (error) {
@@ -839,6 +870,43 @@ export async function dispatchTask(
 		throw new Error(`pueue add returned no task id: ${add.added.stdout.trim()}`);
 	}
 	const numericId = Number(match[0]);
+	// #98: mint the per-run control inbox and inject its path while the task
+	// is still Stashed. The runner refuses to start without PI_AGENT_INBOX,
+	// so a failed injection rolls the whole dispatch back — an unsteerable
+	// child running silently is worse than a visible dispatch failure.
+	// Cost: this `pueue env set` is one extra daemon round-trip per subagent
+	// dispatch, taken inside the existing Stashed window (spec "A known
+	// cost"); shell dispatches never pay it (wantsInbox is false).
+	if (wantsInbox) {
+		let minted: string;
+		try {
+			const sessionHash = createHash("sha256").update(sessionId ?? "").digest("hex").slice(0, 12);
+			minted = mintRunControlInbox(`agent-${sessionHash}-${numericId}`);
+		} catch (error) {
+			await rollbackEphemeral();
+			const tail = await removeStranded(numericId);
+			const detail = error instanceof Error ? error.message : String(error);
+			return { ok: false, duplicateReason: `bg_task refused: control inbox mint failed for pueue:${numericId}: ${detail}${tail}` };
+		}
+		controlInboxDir = minted;
+		let injected: CliResult;
+		try {
+			injected = runners.pueueEnvSet === undefined
+				? { code: 1, stdout: "", stderr: "pueueEnvSet runner is not wired" }
+				: await runners.pueueEnvSet(numericId, "PI_AGENT_INBOX", controlInboxDir, extra.signal);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			await rollbackEphemeral();
+			const tail = await removeStranded(numericId);
+			return { ok: false, duplicateReason: `bg_task refused: control inbox injection threw for pueue:${numericId}: ${detail}${tail}` };
+		}
+		if (injected.code !== 0) {
+			const detail = (injected.stderr || injected.stdout).trim() || "unknown Pueue error";
+			await rollbackEphemeral();
+			const tail = await removeStranded(numericId);
+			return { ok: false, duplicateReason: `bg_task refused: control inbox injection failed for pueue:${numericId}: ${detail}${tail}` };
+		}
+	}
 	// Post-add, pre-start: the task is Stashed (nothing can spawn), so
 	// slow git is safe here. Create fills the claimed dir, then start
 	// releases the task into the real tree. Any failure removes the
@@ -900,6 +968,29 @@ export async function dispatchTask(
 		runners.settleEphemeral?.(settleSlug, { path: claimedPath, branch: worktreeBranchName(createSlug), taskId: numericId, baseSha: created.baseSha });
 		ephemeralClaim = { slug: finalSlug, path: claimedPath, branch: worktreeBranchName(createSlug), taskId: numericId, baseSha: created.baseSha };
 	}
+	// #98: a non-worktree inbox dispatch was added --stashed for the
+	// injection window above; release it now. A delayed dispatch stays
+	// Stashed — the daemon starts it when the delay elapses, with
+	// PI_AGENT_INBOX already in its environment (same skip as the waiter).
+	if (wantsInbox && !managed && plan.delayExpr === undefined) {
+		if (!runners.pueueStart) {
+			const tail = await removeStranded(numericId);
+			return { ok: false, duplicateReason: `bg_task refused: control inbox dispatch needs pueue start support${tail}` };
+		}
+		let started: CliResult;
+		try {
+			started = await runners.pueueStart(numericId, extra.signal);
+		} catch (error) {
+			const tail = await removeStranded(numericId);
+			const detail = error instanceof Error ? error.message : String(error);
+			return { ok: false, duplicateReason: `bg_task refused: control inbox start threw: ${detail}${tail}` };
+		}
+		if (started.code !== 0) {
+			const tail = await removeStranded(numericId);
+			const detail = (started.stderr || started.stdout).trim() || "unknown Pueue error";
+			return { ok: false, duplicateReason: `bg_task refused: control inbox start failed: ${detail}${tail}` };
+		}
+	}
 	// Persist before the waiter: a /reload between dispatch and
 	// completion must not orphan the notify (waiters are in-memory).
 	runners.markQueued(sessionId ?? "", numericId);
@@ -915,6 +1006,7 @@ export async function dispatchTask(
 		completionInstruction: labelInput.completionInstruction,
 		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
 		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),
+		...(controlInboxDir !== undefined ? { controlInbox: controlInboxDir } : {}),
 	});
 	runners.stampCreatedAt(groupName, numericId);
 	// Approach B (Next §6): delayed tasks sit Stashed — `pueue wait -q`

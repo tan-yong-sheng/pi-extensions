@@ -8,10 +8,12 @@ import {
 	projectEvent,
 	resolveRunnerProjectTrust,
 	runRunnerPrint,
+	main as runnerMain,
 	RunnerUsageError,
 	type RunnerIO,
 	type RunnerSession,
 } from "./runner.ts";
+import { controlInboxClosed, listControlInbox, submitControlRequest } from "./control-inbox.ts";
 import { extractLogActivity, extractLogError, extractSubagentFinalOutput } from "../delivery/subagent-output.ts";
 
 // The runner's whole reason to exist is that the stream it writes is the
@@ -325,5 +327,95 @@ describe("runRunnerPrint", () => {
 		const code = await runRunnerPrint(runtime as never, ["x"], io);
 		expect(code).toBe(1);
 		expect(io.errors.join("\n")).toContain("model unavailable");
+	});
+});
+
+describe("control inbox", () => {
+	function inboxDir(): { dir: string; cleanup: () => void } {
+		const dir = mkdtempSync(join(tmpdir(), "runner-inbox-"));
+		return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+	}
+
+	test("runRunnerPrint opens the injected inbox and closes it on exit", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			const io = collectIO();
+			const session = fakeSession(representativeEvents(), ["do it"]);
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			// The runner opened the exact path the parent minted (lanes exist)
+			// and marked it closed on exit.
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a request written before the runner starts is still listable after it opens (startup race)", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The parent can submit while the child is still booting: the
+			// file inbox — not a handshake — is what carries it.
+			submitControlRequest(dir, { kind: "steer", message: "early steer", id: "s-1", timestamp: 1 });
+			const io = collectIO();
+			const session = fakeSession([], ["do it"]);
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			// #98 consumes nothing, so the request is still pending in its
+			// lane; #99's watcher is what will claim it.
+			const listed = listControlInbox(dir);
+			expect(listed.requests.map((r) => r.id)).toContain("s-1");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("an unsafe inbox path fails the run loudly", async () => {
+		const io = collectIO();
+		const session = fakeSession([], ["x"]);
+		const runtime = fakeRuntime(session);
+		// A file (not a directory) at the inbox path: createControlInboxAt
+		// must refuse rather than start unsteerable.
+		const bad = join(tmpdir(), `runner-inbox-bad-${Date.now()}`);
+		writeFileSync(bad, "not a dir");
+		try {
+			const code = await runRunnerPrint(runtime as never, ["x"], io, bad);
+			expect(code).toBe(1);
+			expect(session.prompted).toEqual([]);
+		} finally {
+			rmSync(bad, { force: true });
+		}
+	});
+
+	test("a throwing prompt still closes the inbox", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			const io = collectIO();
+			const session = fakeSession([], []);
+			session.prompt = async () => {
+				throw new Error("boom");
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["x"], io, dir);
+			expect(code).toBe(1);
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("main refuses to start without PI_AGENT_INBOX", async () => {
+		const previous = process.env.PI_AGENT_INBOX;
+		delete process.env.PI_AGENT_INBOX;
+		try {
+			// Exits before any runtime work: no session, no model call.
+			const code = await runnerMain(["--mode", "json", "-p", "hi"]);
+			expect(code).toBe(1);
+		} finally {
+			if (previous === undefined) delete process.env.PI_AGENT_INBOX;
+			else process.env.PI_AGENT_INBOX = previous;
+		}
 	});
 });
