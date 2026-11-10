@@ -41,12 +41,12 @@ import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
 import {
 	closeControlInbox,
+	closeControlInboxIfEmpty,
 	consumeControlInbox,
 	controlInboxClosed,
 	createControlInboxAt,
 	followUpLogLine,
 	steerLogLine,
-	withInboxLockAsync,
 } from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
@@ -642,35 +642,52 @@ export async function runRunnerPrint(
 				watch = undefined;
 			}
 			await drainInFlight;
-			const drained = await withInboxLockAsync(controlInboxDir, async () => {
-				let passes = 0;
-				for (;;) {
-					const steered = await applySteerRequests(session, controlInboxDir, io);
-					const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
-					const queued = session.agent.hasQueuedMessages();
-					if (applied === 0 && !queued) break;
-					if (!queued) continue;
-					if (++passes > MAX_QUEUE_DRAIN_PASSES) {
-						throw new Error(`control drain did not finish after ${MAX_QUEUE_DRAIN_PASSES} passes; queued work was not run`);
-					}
-					// continue() drains exactly one queued message, so the
-					// queue must move per pass; if what would run next is
-					// byte-identical afterwards, nothing was consumed and this
-					// loop would spin. peekQueuedMessages() returns a fresh
-					// array each call, so compare serialized content.
-					const before = JSON.stringify(session.agent.peekQueuedMessages());
-					await session.agent.continue();
-					if (session.agent.hasQueuedMessages() && JSON.stringify(session.agent.peekQueuedMessages()) === before) {
-						throw new Error("control drain made no progress: agent.continue() left the queue unchanged, so queued work was not run");
-					}
+			// THE DRAIN IS LOCK-FREE; THE CLOSE IS ATOMIC.
+			//
+			// The drain awaits agent.continue(), which runs a model turn —
+			// seconds to minutes. The inbox lock breaks a holder that has
+			// held it for longer than LOCK_STALE_MS (1s), so a drain inside
+			// the lock would look stale and the lock would be torn down
+			// under this live holder, letting a writer into the critical
+			// section. (That is exactly what an earlier implementation did:
+			// it held the lock across the whole drain, and a writer
+			// arriving after 1s broke it and entered the critical section
+			// while the runner was still draining.)
+			//
+			// So the drain runs without the lock, and the shutdown decision
+			// is made by closeControlInboxIfEmpty: it re-checks the lanes
+			// and publishes the CLOSED marker as one atomic step under the
+			// lock. A submit either committed before that step (the re-check
+			// sees it, the close is refused, and this loop drains it and
+			// tries again) or commits after (the marker is there and the
+			// submit is refused). No interleaving strands an accepted
+			// request.
+			let passes = 0;
+			for (;;) {
+				const steered = await applySteerRequests(session, controlInboxDir, io);
+				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
+				const queued = session.agent.hasQueuedMessages();
+				if (applied === 0 && !queued) {
+					// Nothing pending and nothing queued: try to close. The
+					// close is refused if a request landed after the last
+					// apply — in which case the next pass delivers it.
+					if (closeControlInboxIfEmpty(controlInboxDir)) break;
+					continue;
 				}
-				// Publish the close marker only after the final pass, still
-				// under the lock: from here on every writer is refused.
-				closeControlInbox(controlInboxDir);
-				return true;
-			});
-			if (drained === undefined) {
-				throw new Error("control inbox is busy: could not acquire the write lock for the final drain");
+				if (!queued) continue;
+				if (++passes > MAX_QUEUE_DRAIN_PASSES) {
+					throw new Error(`control drain did not finish after ${MAX_QUEUE_DRAIN_PASSES} passes; queued work was not run`);
+				}
+				// continue() drains exactly one queued message, so the
+				// queue must move per pass; if what would run next is
+				// byte-identical afterwards, nothing was consumed and this
+				// loop would spin. peekQueuedMessages() returns a fresh
+				// array each call, so compare serialized content.
+				const before = JSON.stringify(session.agent.peekQueuedMessages());
+				await session.agent.continue();
+				if (session.agent.hasQueuedMessages() && JSON.stringify(session.agent.peekQueuedMessages()) === before) {
+					throw new Error("control drain made no progress: agent.continue() left the queue unchanged, so queued work was not run");
+				}
 			}
 		}
 		// JSON print mode exits 0 once the prompt resolves, including when the

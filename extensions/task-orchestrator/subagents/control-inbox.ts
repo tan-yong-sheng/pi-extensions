@@ -104,8 +104,16 @@ const CLOSED_MARKER = "CLOSED";
  *
  * mkdir(2) is the primitive: it is atomic and exclusive on every filesystem
  * this inbox runs on, and needs no extra dependency. A lock left behind by a
- * killed process is broken after LOCK_STALE_MS — both critical sections are a
- * few small writes, so a longer hold means the holder is gone. */
+ * killed process is broken after LOCK_STALE_MS.
+ *
+ * The stale-break is only safe because EVERY critical section that holds
+ * this lock is a handful of sub-millisecond filesystem writes. A holder
+ * that lasts longer than LOCK_STALE_MS is genuinely gone. That invariant
+ * is why the runner must NOT hold the lock across an await that runs a
+ * model turn: `agent.continue()` takes seconds to minutes, so a long hold
+ * would look stale and the lock would be broken under a live holder. The
+ * runner therefore publishes the close marker FIRST and drains after, so
+ * the set of requests to drain is fixed before the drain begins. */
 const LOCK_DIR = ".lock";
 const LOCK_STALE_MS = 1_000;
 const LOCK_TIMEOUT_MS = 4_000;
@@ -128,7 +136,14 @@ function sleepSync(ms: number): void {
  * refusal the caller reports, never a hang. A lock older than
  * LOCK_STALE_MS is broken first, so a killed holder cannot wedge the inbox
  * forever (LOCK_TIMEOUT_MS must exceed LOCK_STALE_MS for that to happen
- * before the timeout fires). */
+ * before the timeout fires).
+ *
+ * REENTRANCY: this is NOT reentrant. Calling it while the same process
+ * already holds the lock will find its own lock dir, treat it as stale
+ * after LOCK_STALE_MS, break it, and take it — silently destroying the
+ * outer holder's exclusion. Never nest these calls; the lock is only
+ * meant for the two publication steps (write a request, write the marker),
+ * and those never nest. */
 function withInboxLock<T>(inboxDir: string, body: () => T): T | undefined {
 	const lock = lockPath(inboxDir);
 	const deadline = Date.now() + LOCK_TIMEOUT_MS;
@@ -153,41 +168,6 @@ function withInboxLock<T>(inboxDir: string, body: () => T): T | undefined {
 	}
 	try {
 		return body();
-	} finally {
-		try {
-			rmdirSync(lock);
-		} catch {
-			// Best-effort: a failed unlock must not mask the body's result.
-		}
-	}
-}
-
-/** The async twin of withInboxLock. The runner holds the lock across its
- * FINAL drain — which awaits the session — so it cannot use the sync form.
- * Same lock directory, so the two exclude each other across processes. */
-export async function withInboxLockAsync<T>(inboxDir: string, body: () => Promise<T>): Promise<T | undefined> {
-	const lock = lockPath(inboxDir);
-	const deadline = Date.now() + LOCK_TIMEOUT_MS;
-	for (;;) {
-		try {
-			mkdirSync(lock, { mode: 0o700 });
-			break;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			try {
-				if (Date.now() - lstatSync(lock).mtimeMs > LOCK_STALE_MS) {
-					rmdirSync(lock);
-					continue;
-				}
-			} catch {
-				continue;
-			}
-			if (Date.now() >= deadline) return undefined;
-			await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
-		}
-	}
-	try {
-		return await body();
 	} finally {
 		try {
 			rmdirSync(lock);
@@ -565,14 +545,49 @@ export function listControlInbox(inboxDir: string): ControlInboxResult {
 /** Mark the inbox closed: the runner calls this while shutting down so a
  * request written into the exit race is refused with a reason instead of
  * being silently dropped. Already-accepted requests still drain through
- * consumeControlInbox. */
+ * consumeControlInbox.
+ *
+ * Takes the inbox lock, so the marker is published as one ordered step
+ * against in-flight writers: a writer whose check-and-rename already
+ * committed is in a lane the runner drains, and a writer that takes the
+ * lock afterwards sees the marker and is refused. */
 export function closeControlInbox(inboxDir: string): void {
 	ensureOwnedDir(inboxDir);
-	// Hold the same lock submitControlRequest uses, so the marker is published
-	// as one ordered step against in-flight writers: any request whose check
-	// and rename already committed is in a lane the runner's final pass drains,
-	// and any writer that takes the lock afterwards sees the marker and refuses.
 	withInboxLock(inboxDir, () => {
 		writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
 	});
+}
+
+/** Close the inbox ONLY IF no request is pending, and do the check and the
+ * marker publication as one atomic step under the inbox lock.
+ *
+ * This is what the runner's final drain needs. The drain itself runs
+ * lock-free (a model turn takes seconds to minutes, and the lock's
+ * stale-break would tear it down under a live holder). But the drain must
+ * not leave a window between "the lane is empty" and "the inbox is closed"
+ * — a request landing in that window would be accepted into a lane nobody
+ * will ever read again, and the user was told it was accepted.
+ *
+ * So the last step re-checks the lanes and publishes the marker while
+ * holding the lock: a submit either committed before (the re-check sees it
+ * and the close is refused, so the runner drains it and tries again) or it
+ * commits after (the marker is already there and the submit is refused).
+ * There is no interleaving that strands an accepted request.
+ *
+ * Returns true when the inbox is now closed, false when a pending request
+ * was found (the caller must drain it and call again). */
+export function closeControlInboxIfEmpty(inboxDir: string): boolean {
+	if (!existsSync(inboxDir)) return false;
+	const closed = withInboxLock(inboxDir, (): boolean => {
+		// Re-check the lanes under the lock. A submit that committed before
+		// the lock is visible here; one that commits after is refused by the
+		// marker published below.
+		const { requests } = listControlInbox(inboxDir);
+		if (requests.length > 0) return false;
+		writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+		return true;
+	});
+	// undefined means the lock could not be taken: not closed, and the
+	// caller retries rather than assuming the inbox is safe.
+	return closed === true;
 }
