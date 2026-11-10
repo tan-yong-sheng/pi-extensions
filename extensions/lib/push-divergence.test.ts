@@ -407,6 +407,19 @@ describe("mergeConflicts", () => {
     }));
     expect(await mergeConflicts(runner, "/repo", "aaa", "bbb")).toBeNull();
   });
+
+  it("reports unknown when the call was killed, even though a signal reports code 1", async () => {
+    // A timed-out `merge-tree` dies on a signal, which the runner reports as
+    // `code: 1` — the same code a real conflict produces. Reading that as a
+    // conflict would warn about a merge that never happened.
+    const runner = recordingRunner(async () => ({
+      stdout: "",
+      stderr: "",
+      code: 1,
+      killed: true,
+    }));
+    expect(await mergeConflicts(runner, "/repo", "aaa", "bbb")).toBeNull();
+  });
 });
 
 describe("countBehind", () => {

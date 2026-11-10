@@ -36,6 +36,7 @@ import { statSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { runGitIn } from "./lib/git-env.ts";
+import { resolveExecutable } from "./lib/resolve-bin.ts";
 import {
   evaluateBranch,
   formatWarning,
@@ -44,7 +45,7 @@ import {
   type GitRunner,
   type PushedBranch,
 } from "./lib/push-divergence.ts";
-import { pushTargets } from "./pr-size-guard.ts";
+import { pushArguments, pushTargets } from "./pr-size-guard.ts";
 
 const PREFIX = "push divergence:";
 
@@ -59,10 +60,14 @@ export interface GuardDeps {
     stdout: string;
     stderr: string;
     code: number;
+    killed?: boolean;
   }>;
   /** Whether a path is a directory. Injected so a test can drive the guard
    * with paths that are not on this machine. */
   isDirectory?: (path: string) => boolean;
+  /** Whether `git` resolves on this machine. Injected so a test can drive the
+   * startup notice without a real PATH. */
+  gitAvailable?: () => boolean;
   /** Where a headless warning goes. Injected so a test can observe it. */
   writeWarning?: (message: string) => void;
   /** The pi API surface the guard needs. Injected so a test can observe the
@@ -91,7 +96,12 @@ function makeGitRunner(
 ): GitRunner {
   return async (cwd, args, timeoutMs) => {
     const result = await runGit(cwd, args, timeoutMs);
-    return { stdout: result.stdout, stderr: result.stderr, code: result.code };
+    return {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      code: result.code,
+      killed: result.killed,
+    };
   };
 }
 
@@ -132,6 +142,9 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
   const sendMessage = deps.sendMessage ?? ((message, options) => {
     pi.sendMessage(message, options);
   });
+  const gitAvailable = deps.gitAvailable ?? (() =>
+    resolveExecutable({ envVar: "GIT_BIN", names: "git" }) !== null
+  );
 
   /** One warning, on whichever surface the mode actually has: `ctx.ui.notify`
    * in the TUI/RPC, stderr in print/json, where the UI is a no-op. */
@@ -163,6 +176,18 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
       const targets = pushTargets(command, cwd);
       if (targets.length === 0) return;
 
+      // `pushTargets` says where each push runs; `pushArguments` says what it
+      // sends. The dry run below reproduces the push, so it needs the same
+      // arguments the command carries — a bare `git push --dry-run` measures
+      // the *default* push, which is a different push as soon as the command
+      // names a remote or a refspec (`git push upstream feature:release`).
+      // The two walks iterate the same matches in the same order, so they
+      // line up by index; if they ever disagree the guard cannot tell which
+      // arguments belong to which target and stays silent rather than
+      // measuring the wrong push.
+      const argLists = pushArguments(command);
+      if (argLists.length !== targets.length) return;
+
       const gitRunner = makeGitRunner(runGit);
       const deadline = Date.now() + OVERALL_BUDGET_MS;
       const bounded: GitRunner = async (callCwd, args) => {
@@ -171,7 +196,10 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
         return gitRunner(callCwd, args, Math.min(remaining, GIT_TIMEOUT_MS));
       };
 
-      for (const target of targets) {
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i]!;
+        const pushArgs = argLists[i]!;
+        if (pushArgs === null) continue;
         if (!target.confident) {
           warn(
             ctx,
@@ -200,9 +228,12 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
         // Ask git what the push would send. `git push --dry-run --porcelain`
         // prints the same ref lines a pre-push hook receives on stdin,
         // without pushing. The `--porcelain` flag gives machine-readable
-        // output; without it git prints human-readable progress.
-        const dryRun = await runGit(target.cwd, ["push", "--dry-run", "--porcelain"], GIT_TIMEOUT_MS);
-        if (dryRun.code !== 0) continue;
+        // output; without it git prints human-readable progress. The push's
+        // own arguments follow so the dry run measures the push that will
+        // actually run, not the default one.
+        if (Date.now() >= deadline) break;
+        const dryRun = await bounded(target.cwd, ["push", "--dry-run", "--porcelain", ...pushArgs]);
+        if (dryRun.killed || dryRun.code !== 0) continue;
 
         const refs = parseDryRunRefs(dryRun.stdout);
         if (refs.length === 0) continue;
@@ -212,8 +243,8 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
 
           // Resolve the local ref/rev to a SHA. `from` may be a full ref,
           // a branch name, or a rev expression like `HEAD~1`.
-          const shaResult = await runGit(target.cwd, ["rev-parse", "--verify", ref.from], GIT_TIMEOUT_MS);
-          if (shaResult.code !== 0) continue;
+          const shaResult = await bounded(target.cwd, ["rev-parse", "--verify", ref.from]);
+          if (shaResult.killed || shaResult.code !== 0) continue;
           const localSha = shaResult.stdout.trim();
           if (!localSha || /^0+$/.test(localSha)) continue;
 
@@ -239,6 +270,18 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
       warn(ctx, `${PREFIX} check failed (${detail}); push is allowed.`);
     }
   }
+
+  // Report a missing `git` once at startup rather than letting every later
+  // check fail open in silence (CODING_STANDARDS §3). The guard degrades by
+  // staying quiet — a push is never blocked — but the reader should know the
+  // warning is off until `git` is on PATH.
+  pi.on("session_start", (_event, ctx) => {
+    if (gitAvailable()) return;
+    warn(
+      ctx,
+      `${PREFIX} \`git\` was not found, so pushes cannot be checked for divergence; push is allowed. Install git: https://github.com/git/git`,
+    );
+  });
 
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;

@@ -128,7 +128,7 @@ export type GitRunner = (
 	 * honours it.
 	 */
 	timeoutMs?: number,
-) => Promise<{ stdout: string; stderr: string; code: number }>;
+) => Promise<{ stdout: string; stderr: string; code: number; killed?: boolean }>;
 
 /**
  * How long any single git call may take.
@@ -178,7 +178,16 @@ export const defaultRunner: GitRunner = async (cwd, args, timeoutMs) => {
 	const result = await runGitIn(cwd, args, {
 		timeout: Math.min(timeoutMs ?? GIT_TIMEOUT_MS, GIT_TIMEOUT_MS),
 	});
-	return { stdout: result.stdout, stderr: result.stderr, code: result.code };
+	// `killed` is carried through, not folded into `code`: a timed-out child
+	// reports `code: 1` (it died on a signal), which `mergeConflicts` would
+	// otherwise read as a genuine conflict and warn about a merge that never
+	// happened.
+	return {
+		stdout: result.stdout,
+		stderr: result.stderr,
+		code: result.code,
+		killed: result.killed,
+	};
 };
 
 /**
@@ -320,6 +329,11 @@ export async function mergeConflicts(
 		baseTip,
 		pushedSha,
 	]);
+	// A killed `merge-tree` exits on a signal, which the runner reports as
+	// `code: 1` — the same code a real conflict produces. Without this check a
+	// timeout would be reported to the pusher as a conflict that never
+	// happened, which is the one wrong answer this guard must not give.
+	if (merged.killed) return null;
 	if (merged.code === 0) return false;
 	if (merged.code === 1) return true;
 	return null;

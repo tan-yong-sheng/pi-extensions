@@ -30,6 +30,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { runIn } from "./lib/git-env.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
+import { splitTokens } from "./lib/shell-tokenize.ts";
 
 const MAX_CHANGED_LINES = 800;
 const MAX_CHANGED_FILES = 20;
@@ -1103,6 +1104,42 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     });
   }
   return targets;
+}
+
+/**
+ * The arguments each push in `command` carries, in the same order and count
+ * as `pushTargets` returns targets. `pushTargets` answers *where* a push
+ * runs; this answers *what* it sends, which a caller reproducing the push
+ * (a `git push --dry-run`) needs and the target grammar deliberately does
+ * not carry.
+ *
+ * The argument text runs from the end of the `push` keyword to the next
+ * unquoted command separator, read in the syntax view so a quoted or escaped
+ * `;` does not end it early. A redirection (`>log`, `2>&1`) is not an
+ * argument and cannot be split into one, so a push carrying one is `null`:
+ * the caller declines it rather than guessing at git's argv. Everything else
+ * — flags, a remote, refspecs, quotes, escapes — is tokenized as written and
+ * handed to git verbatim; an argument the shell would expand (`$VAR`, a
+ * glob, a substitution) reaches git literally and git rejects it, which the
+ * caller reads as "cannot tell" and stays silent on. Nothing here executes
+ * the arguments, so reproducing them cannot run anything the push itself
+ * would not.
+ */
+export function pushArguments(command: string): Array<string[] | null> {
+  const { syntax } = maskQuotedOperators(command);
+  const out: Array<string[] | null> = [];
+  for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
+    const end = push.index! + push[0].length;
+    let stop = end;
+    while (stop < syntax.length && !";|&\n".includes(syntax[stop]!)) stop += 1;
+    const segment = syntax.slice(end, stop);
+    if (segment.includes("<") || segment.includes(">")) {
+      out.push(null);
+      continue;
+    }
+    out.push(splitTokens(command.slice(end, stop)));
+  }
+  return out;
 }
 
 /**

@@ -3,35 +3,38 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import guard, {
   type GuardDeps,
 } from "../push-divergence-guard.ts";
-import type { DivergenceVerdict } from "../lib/push-divergence.ts";
+import { pushArguments } from "../pr-size-guard.ts";
 
 // A fixture that exercises the extension's decision logic without spawning git.
 // `runGit` answers from a table keyed by `cwd|argv`, `sendMessage` captures what
 // the guard would deliver to the LLM, `writeWarning` captures headless output.
 
-type GitResult = { stdout: string; stderr: string; code: number };
+type GitResult = { stdout: string; stderr: string; code: number; killed?: boolean };
 type GitKey = string; // `${cwd}|${args.join(" ")}`
 
 interface Captured {
   messages: Array<{ customType: string; content: string; display: boolean }>;
   headless: string[];
-  notifications: string[];
+  /** Every git invocation the guard made, as `cwd|argv`, in order. */
+  calls: string[];
 }
 
 function makeDeps(
   table: Record<GitKey, GitResult>,
   opts: {
     isDirectory?: (path: string) => boolean;
-    verdict?: DivergenceVerdict | null;
+    gitAvailable?: () => boolean;
   } = {},
 ): { deps: GuardDeps; captured: Captured } {
-  const captured: Captured = { messages: [], headless: [], notifications: [] };
+  const captured: Captured = { messages: [], headless: [], calls: [] };
   const deps: GuardDeps = {
     runGit: async (cwd, args) => {
       const key = `${cwd}|${args.join(" ")}`;
+      captured.calls.push(key);
       return table[key] ?? { stdout: "", stderr: "", code: 1 };
     },
     isDirectory: opts.isDirectory ?? (() => true),
+    gitAvailable: opts.gitAvailable ?? (() => true),
     writeWarning: (m) => captured.headless.push(m),
     sendMessage: (message) => {
       captured.messages.push(message);
@@ -40,13 +43,31 @@ function makeDeps(
   return { deps, captured };
 }
 
-// The evaluateBranch function is the heavy hitter — it spawns several git calls.
-// For unit tests we want to control its verdict without simulating every call.
-// The extension calls it directly, so we need a way to inject a verdict.
-// The simplest approach: mock `evaluateBranch` is not possible since it's a
-// module import. Instead, we test the extension's plumbing: does it call
-// evaluateBranch? Does it format the warning? Does it send the message?
-// For that we need a git fixture that produces a verdict.
+/** Wire the guard to a fake pi and hand back its handlers plus the capture. */
+function setupGuard(
+  table: Record<GitKey, GitResult>,
+  opts: Parameters<typeof makeDeps>[1] = {},
+): {
+  handlers: Map<string, (e: unknown, c: unknown) => Promise<unknown>>;
+  captured: Captured;
+} {
+  const { deps, captured } = makeDeps(table, opts);
+  const handlers = new Map<string, (e: unknown, c: unknown) => Promise<unknown>>();
+  const pi = {
+    on(event: string, handler: (e: unknown, c: unknown) => Promise<unknown>) {
+      handlers.set(event, handler);
+      return () => {};
+    },
+    sendMessage: () => {},
+  } as unknown as ExtensionAPI;
+  guard(pi, deps);
+  return { handlers, captured };
+}
+
+// evaluateBranch is the heavy hitter — it spawns several git calls. It cannot
+// be mocked (a module import), so the fixture answers each of those calls from
+// a table keyed by `cwd|argv`; the test then observes the extension's
+// plumbing: does it call evaluateBranch, format the warning, and deliver it.
 //
 // A verdict requires: behind > 0 AND mergeConflicts === true.
 // The git calls evaluateBranch makes (in order):
@@ -336,9 +357,116 @@ describe("push-divergence-guard extension", () => {
       { toolName: "bash", input: { command: "git push" } },
       ctx,
     );
-    // In headless mode, ui.notify is a no-op, so writeWarning should fire.
-    // But the message also goes to sendMessage for the LLM.
+    // In headless mode `hasUI` is false, so `ctx.ui.notify` is a no-op and the
+    // warning must reach stderr instead — the only surface a CI or `-p` run
+    // can see. The LLM still gets its copy through `sendMessage`.
     expect(captured.messages).toHaveLength(1);
-    // headless may or may not have been called depending on hasUI check
+    expect(captured.headless).toHaveLength(1);
+    expect(captured.headless[0]).toContain("push divergence:");
+    expect(captured.headless[0]).toContain("behind origin/main");
+  });
+
+  it("dry-runs the push with the command's own arguments, not the default push", async () => {
+    const cwd = "/repo";
+    const table = verdictTable(cwd);
+    const noArgsKey = `${cwd}|push --dry-run --porcelain`;
+    const argsKey = `${cwd}|push --dry-run --porcelain origin feature`;
+    // Only the args-carrying dry run answers. If the guard dropped the
+    // command's arguments it would ask the no-args key, get the default
+    // failure, and stay silent — so a warning here proves the arguments
+    // reached git.
+    table[argsKey] = table[noArgsKey]!;
+    delete table[noArgsKey];
+    const { handlers, captured } = setupGuard(table);
+
+    const ctx = { cwd, hasUI: true, ui: { notify: () => {} } } as unknown as ExtensionContext;
+    await handlers.get("tool_call")!(
+      { toolName: "bash", input: { command: "git push origin feature" } },
+      ctx,
+    );
+
+    expect(captured.calls).toContain(argsKey);
+    expect(captured.calls).not.toContain(noArgsKey);
+    expect(captured.messages).toHaveLength(1);
+  });
+
+  it("stays silent when the merge-tree call is killed — a timeout is not a conflict", async () => {
+    const cwd = "/repo";
+    const table = verdictTable(cwd);
+    // A killed `merge-tree` reports code 1 (it died on a signal), the same code
+    // a real conflict produces. Without the `killed` check this warns about a
+    // conflict that never happened.
+    table[`${cwd}|merge-tree --write-tree ${TIP} ${PUSHED}`] = {
+      stdout: "",
+      stderr: "",
+      code: 1,
+      killed: true,
+    };
+    const { handlers, captured } = setupGuard(table);
+
+    const ctx = { cwd, hasUI: true, ui: { notify: () => {} } } as unknown as ExtensionContext;
+    await handlers.get("tool_call")!(
+      { toolName: "bash", input: { command: "git push" } },
+      ctx,
+    );
+    expect(captured.messages).toHaveLength(0);
+  });
+
+  it("stays silent when the push carries a redirection the guard cannot reproduce", async () => {
+    const cwd = "/repo";
+    const { handlers, captured } = setupGuard(verdictTable(cwd));
+
+    const ctx = { cwd, hasUI: true, ui: { notify: () => {} } } as unknown as ExtensionContext;
+    await handlers.get("tool_call")!(
+      { toolName: "bash", input: { command: "git push origin feature > /tmp/push.log" } },
+      ctx,
+    );
+    // `pushArguments` declines a push with a redirection, so no dry run runs
+    // and nothing is measured against the wrong push.
+    expect(captured.calls.filter((c) => c.includes("push --dry-run"))).toHaveLength(0);
+    expect(captured.messages).toHaveLength(0);
+  });
+
+  it("warns once at session_start when git is missing, and stays quiet when it is present", async () => {
+    const missing = setupGuard({}, { gitAvailable: () => false });
+    const present = setupGuard({}, { gitAvailable: () => true });
+
+    const headless = { hasUI: false, ui: { notify: () => {} } } as unknown as ExtensionContext;
+    await missing.handlers.get("session_start")!({}, headless);
+    await present.handlers.get("session_start")!({}, headless);
+
+    expect(missing.captured.headless).toHaveLength(1);
+    expect(missing.captured.headless[0]).toContain("git");
+    expect(present.captured.headless).toHaveLength(0);
+  });
+});
+
+describe("pushArguments", () => {
+  it("returns no arguments for a bare push", () => {
+    expect(pushArguments("git push")).toEqual([[]]);
+  });
+
+  it("returns the remote and refspec for an explicit push", () => {
+    expect(pushArguments("git push origin feature")).toEqual([["origin", "feature"]]);
+  });
+
+  it("keeps a quoted argument with a space as one token", () => {
+    expect(pushArguments("git push origin 'feature x'")).toEqual([["origin", "feature x"]]);
+  });
+
+  it("splits one argument list per push, in order", () => {
+    expect(pushArguments("git push origin main; git push upstream dev")).toEqual([
+      ["origin", "main"],
+      ["upstream", "dev"],
+    ]);
+  });
+
+  it("does not end the argument list at a quoted separator", () => {
+    expect(pushArguments('git push origin "a;b"')).toEqual([["origin", "a;b"]]);
+  });
+
+  it("declines a push that carries a redirection", () => {
+    expect(pushArguments("git push origin feature > /tmp/push.log")).toEqual([null]);
+    expect(pushArguments("git push origin feature 2>&1")).toEqual([null]);
   });
 });
