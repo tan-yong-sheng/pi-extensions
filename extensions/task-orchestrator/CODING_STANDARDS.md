@@ -18,8 +18,12 @@ design. On conflict, shared rules win — then update this file.
 ## 2. SDK seam
 
 - SDK touch stays in `index.ts` + `subagents/subagent.ts` +
-  `ui/background-task-inspector.ts` (`Component` only). Everything else is
-  SDK-free. Budget rationale lives in ADR-0001.
+  `subagents/runner.ts` + `ui/background-task-inspector.ts` (`Component`
+  only). Everything else is SDK-free. Budget rationale lives in ADR-0001
+  and its amendment ADR-0004. The gate counts `ui/overlay-details.ts`,
+  `ui/overlay-frame.ts`, and `ui/task-row-format.ts` as SDK-touching
+  because each has `import type { Theme }` — type-only, erased at
+  runtime, but they match the gate's import-specifier rule.
 - Host seams here: `HostGateway`, `Sender`, `TaskBackend`, dispatch
   runners. Test fakes serve as the second adapter where they exist.
 

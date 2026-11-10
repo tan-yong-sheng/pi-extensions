@@ -51,11 +51,13 @@ seams that already exist:
 
 ## Consequences
 
-- SDK touch stays confined to `index.ts` + `subagent.ts` +
-  `background-task-inspector.ts` (`Component` only) — 3/22 prod, 19
-  FREE (86%), verified by `rg 'from "@earendil-works/' bg-tasks/*.ts`
-  ignoring `//` comments. `Theme` is type-only (erased); the 4 pure
-  `pi-tui` helpers are parked per addendum below.
+- SDK touch stays confined to `index.ts` + `subagents/subagent.ts` +
+  `subagents/runner.ts` + `ui/background-task-inspector.ts` (`Component`
+  only) — the runner joined the seam in ADR-0004 (2026-11-10). Verified by
+  `bun run gate` (Tier 1 reports `PASS: 0 - 38 SDK-touching files clean,
+  seam intact`). `Theme` is type-only (erased); the 4 pure `pi-tui`
+  helpers are parked per addendum below. See ADR-0004 for the amended
+  file list and the gate's actual rule.
 - `HostGateway` must not be widened without a second adapter.
   Footer / notify / session / idle cross their own host paths.
 - The `Sender` holds no delivery truth (ledger is trace-only; truth
@@ -92,7 +94,11 @@ Grill settled 2026-09-27 on `file:///tmp/architecture-grill-20260927-1530.html`
   edge cases). `Component` stays — overlay host contract.
 - **Q3 C — Doc-only guard (private repo).** No CI `rg` gate. Budget
   lives as this ADR + a comment in `index.ts`. Revisit to CI if the
-  repo is published or SDK drift is observed.
+  repo is published or SDK drift is observed. **Superseded by the
+  `sdk-gate.ts` gate** (`extensions/lib/sdk-gate.ts`), which now
+  enforces Tier 1 (zero new errors in SDK-touching files) and Tier 2
+  (per-file ratchet) on every `bun run gate`. The doc-only guard was
+  correct for 2026-09-27; the gate exists now and is the real ratchet.
 - **Q4 A — Keep `subagent.ts` whole.** FS layout is Pi's agent
   contract; split would be 2 hypothetical seams (one adapter each).
 - **Q5 A — Deepen FREE seams next.** Next leverage is inside
@@ -111,3 +117,11 @@ addendum". No code change this round; frontier empty.
   when 2nd impl exists" — the 2nd impl is the test fake, which now
   exists for Sender, dispatch runners, chain-inputs backend, and
   TaskBackend).
+- ADR-0002 (`/subtask` forks the live session) and ADR-0003
+  (`/subtask` blank fallback) are unaffected: they operate inside
+  `subagent.ts`, which was already on the seam.
+- ADR-0004 (`runner.ts` joins the SDK seam) amends this ADR's
+  Consequences section — the file-list budget moves from three files
+  to four because the background-subagent child must create its own
+  session inside a separate process. The Decision and Rationale
+  above are unchanged.
