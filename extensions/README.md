@@ -220,8 +220,13 @@ bun run sync-sdk       # after `pi update`: align node_modules to the running Pi
 bun run watch-sdk      # contract drift check (read-only unless --accept)
 bun test
 bun run validate       # all of the above, the pre-push chain
-lefthook install       # pre-commit secret scan + pre-push validation (once)
+lefthook install       # pre-commit secret scan + pre-push validation (once, from the repo root)
 ```
+
+`lefthook install` must run from the repository root: the hook config lives in
+`lefthook.yml` there, because lefthook looks for that filename at the git root
+and nowhere else. A copy under `extensions/` is never loaded, and the hook then
+exits 0 without running anything — it reads as "the gate ran and passed".
 
 Those prove the predicates. To prove an extension still works inside a real Pi
 session — after an SDK bump, or before shipping anything that hooks the tool

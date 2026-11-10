@@ -275,8 +275,20 @@ describe("LOCAL_REPO_ENV_VARS", () => {
     // hook's list equal to this one is what makes that true, and the only way to
     // notice the two drifting apart is to read the file. GIT_OBJECT_DIRECTORY is
     // the sharp one: alone it redirects a write without naming another repo.
-    const hook = readFileSync(join(import.meta.dir, "..", "lefthook.yml"), "utf8");
-    const line = hook.split("\n").find((row) => row.includes("bun run validate"));
+    //
+    // The hook file lives at the REPOSITORY ROOT, not in `extensions/`: lefthook
+    // looks for `lefthook.yml` at the git root and nowhere else, so a copy under
+    // `extensions/` is never loaded and the scrub below would never run. This
+    // path is the thing that pins that location, so it fails loudly if the file
+    // moves back.
+    const hook = readFileSync(join(import.meta.dir, "..", "..", "lefthook.yml"), "utf8");
+    // The `run:` line, not any line that merely mentions the command: a comment
+    // in the same file also contains "bun run validate", and matching that one
+    // would read a prose sentence as the command and report every variable as
+    // missing. The `run:` prefix is what makes the line the command.
+    const line = hook
+      .split("\n")
+      .find((row) => row.includes("run:") && row.includes("bun run validate"));
     expect(line).toBeDefined();
     for (const key of LOCAL_REPO_ENV_VARS) {
       expect({ [key]: line!.includes(`-u ${key}`) }).toEqual({ [key]: true });

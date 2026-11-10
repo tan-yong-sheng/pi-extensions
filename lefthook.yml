@@ -1,12 +1,28 @@
-# Lefthook configuration for ~/.pi/agent/extensions.
+# Lefthook configuration for ~/.pi/agent.
 #
 # Install once:  lefthook install
 # Deliberately NOT a `prepare` script — installing a blocking hook as a side
 # effect of `npm install` is surprising.
 #
-# Why lefthook at all: the hook *logic* lives here, versioned and reviewable in
-# a diff, while the generated .git/hooks layer stays untracked — which is the
-# convention for this repo. Same pattern as vision-proxy/lefthook.yml.
+# WHY THIS FILE LIVES AT THE REPOSITORY ROOT
+#
+# Lefthook looks for `lefthook.yml` at the git root and nowhere else. This
+# file used to live at `extensions/lefthook.yml`, and after PR #73 moved the
+# repository root above `extensions/`, lefthook stopped finding it:
+#
+#   $ lefthook dump
+#   Error: couldn't load config: No config files with names
+#   ["lefthook" ".lefthook" ".config/lefthook"] have been found in
+#   "[REDACTED-HOME]/.pi/agent"
+#
+# The hook stayed installed, so every push ran it — and it found no config and
+# exited 0. The pre-push validation chain below therefore did not run. A hook
+# that finds no config is a hook that silently does nothing, which is worse
+# than no hook: it reads as "the gate ran and passed".
+#
+# The git root is the ONLY place lefthook will look, so the file lives here
+# and the commands below carry their own `root:` to keep their working
+# directory inside `extensions/`.
 #
 # Docs: https://lefthook.dev
 min_version: "2.0.0"
@@ -17,6 +33,11 @@ pre-commit:
   commands:
     # Secrets in staged changes, caught before they reach history.
     betterleaks:
+      # `root:` is relative to the git root and independent of the shell's
+      # working directory. Staged changes live in the repository index, so
+      # this one scans from the root; the working-tree sweep below is the
+      # one that must stay inside `extensions/`.
+      root: "."
       run: betterleaks git --staged --no-banner
       # No glob, deliberately. The command takes no {staged_files} template,
       # so a glob here would not filter what gets scanned — it would only
@@ -47,6 +68,20 @@ pre-push:
     # history would re-flag the pre-annotation blobs forever, which is why this
     # is `dir` and not `git` — same choice as vision-proxy.
     betterleaks:
+      # `root: "extensions/"` is load-bearing, not tidiness.
+      #
+      # `betterleaks dir` with no path argument scans the whole working
+      # directory. At the git root that is `~/.pi/agent` — a LIVE AGENT
+      # DIRECTORY holding auth.json, mcp-auth.json, peers/, and 3 GB of
+      # session transcripts, plus a 607 MB package store. Measured at the
+      # root: 3.67 GB scanned in 48s, 4990 leaks reported, every push
+      # blocked. Measured inside `extensions/`: 25 MB in 0.4s, no leaks.
+      #
+      # The repository's own `.gitignore` is an allowlist (nothing tracked
+      # unless explicitly opted in), and betterleaks does not honour it, so
+      # the root sweep is not merely slow — it scans credentials that are
+      # not supposed to be scanned and reports them as leaks.
+      root: "extensions/"
       run: betterleaks dir --no-banner
       fail_text: >-
         Secrets detected in the working tree — remove before pushing. If a
@@ -89,6 +124,12 @@ pre-push:
       # is kept equal to `LOCAL_REPO_ENV_VARS` by lib/git-env.test.ts, so a git
       # upgrade that adds a name fails that test rather than silently reopening
       # the hole.
+      # `root: "extensions/"` because `validate` is `extensions/package.json`'s
+      # script, and the root `package.json` has no scripts at all. Without it
+      # `bun run validate` resolves against the wrong package.json and fails
+      # with "Script not found" — which would look like a real validation
+      # failure rather than a misconfigured path.
+      root: "extensions/"
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
       fail_text: >-
         Working-tree validation failed before the push. Re-run
