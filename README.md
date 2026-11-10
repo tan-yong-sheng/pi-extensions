@@ -63,6 +63,37 @@ overwritten on their next install. [`extensions/lib/managed.ts`](extensions/lib/
 is the single source of truth for which ones; its header explains why that list
 exists and what breaks when a copy of it drifts.
 
+## Installing external binaries on your laptop
+
+Some extensions need CLI binaries that Pi does not ship (`pueue`, `dcg`,
+`gh`, …). Two install paths exist:
+
+**Homebrew (preferred on macOS)**
+
+```sh
+brew install pueue               # task-orchestrator/
+brew install dicklesworthstone/tap/dcg   # dcg-guard.ts
+```
+
+**Direct install (no Homebrew required)** — on Linux servers, CI, Docker, or
+any machine without Homebrew, use the scripts in `extensions/lib/`. Run them
+from the `extensions/` directory:
+
+```sh
+cd extensions
+bun run install-deps      # install every required binary
+bun run install-deps --dry-run   # preview first
+bun run doctor            # confirm everything is present
+```
+
+If you have copied the extensions to your own Pi extensions directory
+instead, run the script directly from there: `bun lib/install-deps.ts`.
+
+Downloads are SHA-256-verified before being written, and binaries land in
+`~/.local/bin/`. Full details, flags, and per-binary tables are in
+**[extensions/GUIDE.md](extensions/GUIDE.md)**; the human-readable dependency
+map is **[extensions/DEPENDENCIES.md](extensions/DEPENDENCIES.md)**.
+
 ## Working in this repo
 
 - **Docs map.** `extensions/README.md` (features, install, licensing),
