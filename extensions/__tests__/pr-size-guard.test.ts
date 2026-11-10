@@ -1066,6 +1066,12 @@ describe("gitRunner", () => {
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 
+/** What the guard handed to `pi.sendMessage`, as the test saw it. */
+type CapturedMessage = {
+  message: { customType: string; content: string; display: boolean };
+  options: { deliverAs: "steer" | "followUp" | "nextTurn"; triggerTurn: boolean };
+};
+
 /**
  * Builds a fake `pi` whose `exec` answers from `respond`, then runs the real
  * factory against it. `resolveGh` is injected so no test depends on whether the
@@ -1078,6 +1084,7 @@ function wire(
   git: string | null = "git",
   isDirectory: ((path: string) => boolean) | null = () => true,
   useProductionRunner = false,
+  streaming = false,
 ) {
   const previousBase = process.env.PI_PR_SIZE_BASE;
   delete process.env.PI_PR_SIZE_BASE;
@@ -1086,6 +1093,7 @@ function wire(
   const calls: { name: string; args: string[]; cwd?: string; timeout?: number; signal?: unknown }[] = [];
   const notifications: string[] = [];
   const headless: string[] = [];
+  const llmMessages: CapturedMessage[] = [];
   const pi = {
     on(event: string, handler: Handler) {
       handlers.set(event, handler);
@@ -1107,7 +1115,10 @@ function wire(
     cwd: "/repo",
     mode: hasUI ? "tui" : "json",
     hasUI,
-    signal: undefined as AbortSignal | undefined,
+    // The SDK documents `signal` as "the current abort signal, or undefined
+    // when the agent is not streaming" — the guard reads it to tell a run in
+    // flight from an idle session.
+    signal: (streaming ? new AbortController().signal : undefined) as AbortSignal | undefined,
     ui: {
       notify(message: string) {
         notifications.push(message);
@@ -1120,6 +1131,9 @@ function wire(
     resolveGit: () => git,
     ...(isDirectory ? { isDirectory } : {}),
     writeWarning: (message) => headless.push(message),
+    sendMessage: (message, options) => {
+      llmMessages.push({ message, options });
+    },
     // Omitting `run` leaves the guard's production default (`runIn`) in place.
     ...(useProductionRunner
       ? {}
@@ -1135,7 +1149,7 @@ function wire(
     if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
     else process.env.PI_PR_SIZE_BASE = previousBase;
   };
-  return { handlers, calls, notifications, headless, ctx, restore };
+  return { handlers, calls, notifications, headless, llmMessages, ctx, restore };
 }
 
 const bashPush = { toolName: "bash", input: { command: "git push" } };
@@ -1334,26 +1348,98 @@ describe("wiring", () => {
     }
   });
 
+  // A warning the model cannot see is a warning nobody acts on. The oversized
+  // verdict is the one warning worth the model's attention: it is the only one
+  // the model can still do something about.
+  it("delivers the oversized warning to the model", async () => {
+    const { handlers, ctx, llmMessages, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.customType).toBe("pr-size");
+      expect(llmMessages[0].message.display).toBe(true);
+      expect(llmMessages[0].message.content).toContain("900 changed lines (limit 800)");
+      expect(llmMessages[0].message.content).toContain("origin/main");
+    } finally {
+      restore();
+    }
+  });
+
+  // The model's copy must read as a notice, not as the user speaking. A custom
+  // message arrives as a USER-role turn, so an imperative here reads like the
+  // user interjected and pulls the run off whatever it was doing.
+  it("words the model's copy as a notice, not an instruction", async () => {
+    const { handlers, ctx, llmMessages, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      const content = llmMessages[0].message.content;
+      expect(content).toContain("notice, not an instruction");
+      // It says the current task still stands, and leaves the decision to the
+      // model rather than ordering an action.
+      expect(content).toContain("still the task");
+      expect(content).toContain("your call");
+      // The actionable options stay available, but as an offer.
+      expect(content).toContain("gh stack");
+    } finally {
+      restore();
+    }
+  });
+
+  // While a run is in flight the warning has to reach the model in the CURRENT
+  // turn — it can still act on it (split the change, explain it) before it does
+  // anything else. `steer` with `triggerTurn: true` is the only mode that
+  // does that; `followUp` would wait for the agent to have nothing left to do,
+  // and `triggerTurn: false` would defer the message past the turn boundary.
+  it("steers the warning into the current turn while a run is in flight", async () => {
+    const { handlers, ctx, llmMessages, restore } = wire(oversizedRepo, "/bin/true", true, "git", () => true, false, true);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    } finally {
+      restore();
+    }
+  });
+
+  // An idle `steer` would open a fresh turn to deliver a notice about a push
+  // the user ran themselves: tokens spent on a turn nobody asked for. So an
+  // idle warning waits for the next user prompt. `nextTurn` is the only
+  // `deliverAs` the SDK honours together with `triggerTurn: false` — it is
+  // checked first, because a `triggerTurn: false` message is otherwise
+  // appended at the end of the turn whatever the mode named.
+  it("queues the warning for the next prompt when the agent is idle", async () => {
+    const { handlers, ctx, llmMessages, restore } = wire(oversizedRepo);
+    try {
+      await handlers.get("tool_call")!(bashPush, ctx);
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+    } finally {
+      restore();
+    }
+  });
+
   it("stays silent for a diff under the limits", async () => {
-    const { handlers, ctx, notifications, restore } = wire((name, args) =>
+    const { handlers, ctx, notifications, llmMessages, restore } = wire((name, args) =>
       args.join(" ").includes("--numstat") ? ok("10\t5\tsmall.ts\n") : oversizedRepo(name, args),
     );
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
       expect(notifications).toEqual([]);
+      expect(llmMessages).toEqual([]);
     } finally {
       restore();
     }
   });
 
   it("watches `!` commands too, without claiming them", async () => {
-    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    const { handlers, ctx, notifications, llmMessages, restore } = wire(oversizedRepo);
     try {
       const result = await handlers.get("user_bash")!(
         { type: "user_bash", command: "git push", cwd: "/repo", excludeFromContext: false },
         ctx,
       );
       expect(notifications[0]).toContain("oversized");
+      expect(llmMessages).toHaveLength(1);
       // Returning nothing hands the command back to local execution unchanged.
       expect(result).toBeUndefined();
     } finally {
@@ -1362,12 +1448,14 @@ describe("wiring", () => {
   });
 
   it("allows the push when no base can be resolved, and says how to set one", async () => {
-    const { handlers, ctx, notifications, restore } = wire(() => failed());
+    const { handlers, ctx, notifications, llmMessages, restore } = wire(() => failed());
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
       expect(notifications).toHaveLength(1);
       expect(notifications[0]).toContain("could not determine the comparison base");
       expect(notifications[0]).toContain("PI_PR_SIZE_BASE");
+      // A diagnostic the model cannot act on stays on the UI/stderr surface.
+      expect(llmMessages).toEqual([]);
     } finally {
       restore();
     }
@@ -1463,6 +1551,50 @@ describe("wiring", () => {
       await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
     } finally {
       restore();
+    }
+  });
+
+  // A throwing message sink is the same hazard class as a throwing notify
+  // sink, and it sits on the same `tool_call` path. The warning-only contract
+  // covers the reporting path too, so the guard must swallow it rather than
+  // let it escape as a blocked push.
+  it("stays fail-open when the model message sink throws", async () => {
+    const previousBase = process.env.PI_PR_SIZE_BASE;
+    delete process.env.PI_PR_SIZE_BASE;
+    const handlers = new Map<string, Handler>();
+    const notifications: string[] = [];
+    const pi = {
+      on(event: string, handler: Handler) {
+        handlers.set(event, handler);
+        return () => {};
+      },
+      // The default `sendMessage` forwards here, so a throwing default is the
+      // real failure mode — no injection needed.
+      sendMessage() {
+        throw new Error("sendMessage exploded");
+      },
+    } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd: "/repo",
+      mode: "tui",
+      hasUI: true,
+      signal: new AbortController().signal,
+      ui: { notify(message: string) { notifications.push(message); } },
+    };
+    guard(pi, {
+      resolveGh: () => "/bin/true",
+      isDirectory: () => true,
+      run: (name, _cwd, args) => Promise.resolve(oversizedRepo(name, args)),
+    });
+    try {
+      // The push is allowed and the user still sees the warning: only the
+      // model-facing copy was lost.
+      await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toContain("oversized");
+    } finally {
+      if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
+      else process.env.PI_PR_SIZE_BASE = previousBase;
     }
   });
 
