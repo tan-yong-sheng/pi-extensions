@@ -257,6 +257,30 @@ describe("resolveWorktreePlacement — volatile storage is never durable", () =>
 		expect(isVolatilePath("/my/tmp/x")).toBe(false);
 	});
 
+	test("the macOS spellings behind the /tmp and /var symlinks are volatile", () => {
+		// Path comparison does not resolve symlinks, so both spellings have to
+		// be named: /tmp and /private/tmp are the same place on macOS.
+		expect(isVolatilePath("/private/tmp/trees")).toBe(true);
+		expect(isVolatilePath("/private/var/tmp/trees")).toBe(true);
+		expect(isVolatilePath("/var/folders/xy/trees")).toBe(true);
+		expect(isVolatilePath("/private/var/folders/xy/trees")).toBe(true);
+	});
+
+	test("a custom TMPDIR is volatile, whatever it points at", () => {
+		// The whole point of a durable tree is that it survives a reboot, so a
+		// tree under the OS temp dir is not durable wherever TMPDIR points.
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = "/mnt/custom-tmp";
+		try {
+			expect(isVolatilePath("/mnt/custom-tmp/trees")).toBe(true);
+			expect(isVolatilePath("/mnt/custom-tmp")).toBe(true);
+			expect(isVolatilePath("/mnt/other/trees")).toBe(false);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+		}
+	});
+
 	test("the ladder never returns a volatile path for any step", () => {
 		const cases = [
 			probeWith({ dirs: ["/repo/.worktrees"] }),
