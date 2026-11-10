@@ -813,6 +813,8 @@ export async function runSingleAgentBackground(
 		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
 		pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
 		pueueRemove: (id, sig) => runPueue(["remove", String(id)], sig),
+		// #98: inject PI_AGENT_INBOX while the task is Stashed, before start.
+		pueueEnvSet: (id, key, value, sig) => runPueue(["env", "set", String(id), key, value], sig),
 		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
 		// U6 (Phase 2c, R6): the subagent path reads the same live daemon
 		// snapshot the bg_task path reads — via task-ops/task-state/pueue
@@ -859,6 +861,7 @@ export async function runSingleAgentBackground(
 			duplicateReason: () => "",
 			commandPreview: taskPreview,
 			subagentAgent: agentName,
+			controlInbox: true,
 			signal,
 		});
 	} catch (e) {

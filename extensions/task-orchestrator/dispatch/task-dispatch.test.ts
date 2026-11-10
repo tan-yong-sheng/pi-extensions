@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { dispatchTask, planDispatch, rejectedForegroundOptions, validateDispatchParams, formatDispatchRejection, composeSilentNote, guardDispatch, resolveWorktreePathSelector, resolveWorktreeSelector, type DispatchRunners } from "./task-dispatch.ts";
-import { runningHoldersIn, type PueueTask } from "../model/task-state.ts";
+import { bgTasksTmpDir, runningHoldersIn, type PueueTask } from "../model/task-state.ts";
+import type { NoteDispatchEntry } from "../model/dispatch-entry.ts";
 
 const SID = "test-session";
 
@@ -337,6 +339,116 @@ describe("dispatchTask", () => {
 		await expect(dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
 			duplicateReason: () => "dup",
 		})).rejects.toThrow("boom");
+	});
+
+	describe("control inbox injection (#98)", () => {
+		const subLabel = { ...label, extra: ["subagent:scout"] };
+		const inboxExtra = { duplicateReason: () => "dup", controlInbox: true, subagentAgent: "scout" };
+
+		test("mints an inbox, injects PI_AGENT_INBOX between stashed add and start, records it on the blob", async () => {
+			const r = runners();
+			const entries: NoteDispatchEntry[] = [];
+			let minted = "";
+			r.pueueEnvSet = async (id, key, value) => {
+				r.calls.push("envset");
+				minted = value;
+				expect(id).toBe(41);
+				expect(key).toBe("PI_AGENT_INBOX");
+				return { code: 0, stdout: "", stderr: "" };
+			};
+			r.noteDispatch = (_sid, _id, entry) => { entries.push(entry); };
+			const outcome = await dispatchTask("pi --mode json -p x", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(outcome.ok).toBe(true);
+			// The add is stashed: --stashed sits before the "--" separator so
+			// it can never leak into the task argv.
+			const args = r.addArgs[0]!;
+			expect(args.indexOf("--stashed")).toBeGreaterThan(-1);
+			expect(args.indexOf("--stashed")).toBeLessThan(args.indexOf("--"));
+			// Path shape: <bgTasksTmpDir()>/agent-<hash>-<id>.inbox
+			expect(minted.endsWith(".inbox")).toBe(true);
+			expect(minted.startsWith(bgTasksTmpDir())).toBe(true);
+			expect(minted).toContain("agent-");
+			expect(minted).toContain("-41");
+			// Order: add → env set → start (the injection window).
+			expect(r.calls.indexOf("add")).toBeLessThan(r.calls.indexOf("envset"));
+			expect(r.calls.indexOf("envset")).toBeLessThan(r.calls.indexOf("start:41"));
+			// The dispatch record carries the path for later steer/queue.
+			expect(entries).toHaveLength(1);
+			expect(entries[0]?.controlInbox).toBe(minted);
+			rmSync(minted, { recursive: true, force: true });
+		});
+
+		test("two inbox dispatches mint distinct paths", async () => {
+			const minted: string[] = [];
+			const r = runners({
+				pueueEnvSet: async (_id, _key, value) => {
+					minted.push(value);
+					return { code: 0, stdout: "", stderr: "" };
+				},
+			});
+			// Same fake id (41) twice — the -<n> suffix must still separate them.
+			await dispatchTask("pi a", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			await dispatchTask("pi b", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(minted).toHaveLength(2);
+			expect(minted[0]).not.toBe(minted[1]);
+			for (const dir of minted) rmSync(dir, { recursive: true, force: true });
+		});
+
+		test("a failed env injection reports the reason, never starts, and removes the minted inbox", async () => {
+			let minted = "";
+			const r = runners({
+				pueueEnvSet: async (_id, _key, value) => {
+					minted = value;
+					return { code: 1, stdout: "", stderr: "env set denied" };
+				},
+			});
+			const outcome = await dispatchTask("pi x", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(outcome.ok).toBe(false);
+			if (outcome.ok) return;
+			expect(outcome.duplicateReason).toContain("control inbox injection failed");
+			expect(outcome.duplicateReason).toContain("env set denied");
+			expect(r.calls).not.toContain("start:41");
+			// The minted dir is rolled back — no orphan inbox left behind.
+			expect(minted).not.toBe("");
+			expect(existsSync(minted)).toBe(false);
+		});
+
+		test("a dispatch needing injection fails loud when the runner is not wired", async () => {
+			const r = runners(); // no pueueEnvSet — same shape as a stale host
+			const outcome = await dispatchTask("pi x", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(outcome.ok).toBe(false);
+			if (outcome.ok) return;
+			expect(outcome.duplicateReason).toContain("pueueEnvSet runner is not wired");
+			expect(r.calls).not.toContain("start:41");
+		});
+
+		test("a delayed inbox dispatch injects the env but stays Stashed for the daemon", async () => {
+			let minted = "";
+			const r = runners({
+				pueueEnvSet: async (_id, _key, value) => {
+					minted = value;
+					return { code: 0, stdout: "", stderr: "" };
+				},
+			});
+			const outcome = await dispatchTask("pi x", SID, ["g"], "/tmp", r, { ...subLabel, delay: "10 seconds" }, inboxExtra);
+			expect(outcome.ok).toBe(true);
+			// No manual start: `pueue wait` would hang on a Stashed task and
+			// the daemon releases it when the delay elapses — env already set.
+			expect(r.calls).not.toContain("start:41");
+			expect(r.waiters).toEqual([]);
+			if (minted !== "") rmSync(minted, { recursive: true, force: true });
+		});
+
+		test("a shell dispatch mints nothing: no stash, no env set, no start", async () => {
+			const r = runners();
+			const outcome = await dispatchTask("echo hi", SID, ["g"], "/tmp", r, label, {
+				duplicateReason: () => "dup",
+			});
+			expect(outcome.ok).toBe(true);
+			expect(r.addArgs[0]).not.toContain("--stashed");
+			expect(r.calls).not.toContain("start:41");
+			expect(r.calls).not.toContain("envset");
+		});
 	});
 });
 
