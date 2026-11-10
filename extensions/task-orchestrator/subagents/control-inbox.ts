@@ -1,0 +1,402 @@
+// control-inbox.ts
+//
+// The control-inbox protocol for task-orchestrator: ONE owner of what a
+// steering/follow-up request looks like, how it is validated at the
+// boundary, how it is written so a reader never sees a half-written file,
+// and how it is consumed exactly once. The parent side (tool actions,
+// tickets #99-#101) and the child runner (ticket #97) are the same
+// protocol viewed from two ends — they cannot drift because there is one
+// definition (spec: docs/specs/subagent-control-channel.md).
+//
+// Seam: callers learn createControlInbox / submitControlRequest /
+// consumeControlInbox / listControlInbox / closeControlInbox. Everything
+// else — the lane layout, the request grammar, the temp+rename write,
+// the (timestamp, id) ordering, the consumed/rejected bookkeeping, the
+// closed marker — stays inside. Pure filesystem work: no Pi SDK, no
+// daemon, no model. The inbox lives under bgTasksTmpDir() so it inherits
+// that root's ownership/permission hardening (0700, uid check, symlink
+// rejection) instead of adding a second state root.
+//
+// Layout per run (path minted by the parent, injected via PI_AGENT_INBOX):
+//   <inbox>/steer/<ts>-<id>.json        mid-run corrections
+//   <inbox>/follow-up/<ts>-<id>.json    end-of-run queued work
+//   <inbox>/consumed/<kind>/<file>      claimed requests (diagnosis)
+//   <inbox>/rejected/<kind>/<file>      refused payloads (diagnosis)
+//   <inbox>/CLOSED                      authoritative closed marker
+//
+// Exactly-once: consumption claims a file by hard-linking it into
+// consumed/ then unlinking the lane copy — link(2) fails EEXIST if
+// another consumer already claimed it (rename() fallback where
+// hardlinks are unsupported; one runner per inbox makes the residual
+// race unreachable in practice). A request id is additionally
+// deduplicated across pending files: the first in (timestamp, id)
+// order wins, later duplicates are rejected. A rejected request never
+// reaches a session.
+
+import { randomUUID } from "node:crypto";
+import {
+	existsSync,
+	linkSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { bgTasksTmpDir } from "../model/task-state.ts";
+import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
+
+export const CONTROL_KINDS = ["steer", "follow-up"] as const;
+export type ControlKind = (typeof CONTROL_KINDS)[number];
+
+/** Declared bound on the stored (escape-stripped) message body, in UTF-8
+ * bytes. Matches the 128 KiB cap recorded in the control-channel research
+ * (docs/research/subagent-control-channel.md §4a). */
+export const MAX_CONTROL_MESSAGE_BYTES = 128 * 1024;
+
+/** Bound on pending follow-ups per inbox (spec story 21): a misbehaving
+ * caller cannot fill a child's queue without limit. The steer lane is
+ * unbounded — corrections are not queued work. */
+export const MAX_PENDING_FOLLOW_UPS = 20;
+
+/** Request ids double as filename components and dedupe keys, so the
+ * alphabet is restricted to filename-safe characters. */
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+const CLOSED_MARKER = "CLOSED";
+
+export function controlInboxClosed(inboxDir: string): boolean {
+	return existsSync(join(inboxDir, CLOSED_MARKER));
+}
+
+export type ControlRequest = {
+	kind: ControlKind;
+	id: string;
+	timestamp: number;
+	/** Escape-stripped body — the only form ever stored or delivered. */
+	message: string;
+};
+
+export type ControlSubmitInput = {
+	kind?: unknown;
+	message?: unknown;
+	id?: unknown;
+	timestamp?: unknown;
+};
+
+export type ControlSubmitResult =
+	| { ok: true; request: ControlRequest }
+	| { ok: false; reason: string };
+
+export type ControlRejection = {
+	/** Lane the refused file was found in. */
+	kind: ControlKind;
+	/** File name inside the lane directory. */
+	name: string;
+	reason: string;
+};
+
+export type ControlInboxResult = {
+	/** Valid requests in consumption order: (timestamp, then id). */
+	requests: ControlRequest[];
+	/** Payloads refused at the boundary, each with a stated reason. */
+	rejected: ControlRejection[];
+};
+
+type ScanEntry = {
+	kind: ControlKind;
+	name: string;
+	path: string;
+	request?: ControlRequest;
+	reason?: string;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Validate an unknown payload against the request grammar. `lane`, when
+ * given, additionally requires the declared kind to match the directory
+ * the file was found in — a request is never ambiguous about its lane. */
+function parseRequest(value: unknown, lane?: ControlKind): { ok: true; request: ControlRequest } | { ok: false; reason: string } {
+	if (!isRecord(value)) return { ok: false, reason: "request payload is not an object" };
+	const kind = value.kind;
+	if (typeof kind !== "string" || !(CONTROL_KINDS as readonly string[]).includes(kind)) {
+		return { ok: false, reason: `unknown request kind: ${String(kind)}` };
+	}
+	if (lane !== undefined && kind !== lane) {
+		return { ok: false, reason: `request kind does not match inbox lane: ${kind} in ${lane}` };
+	}
+	const rawMessage = value.message;
+	if (typeof rawMessage !== "string") return { ok: false, reason: "message is not a string" };
+	const message = stripTerminalEscapes(rawMessage);
+	if (message.trim() === "") return { ok: false, reason: "message is empty" };
+	if (new TextEncoder().encode(message).length > MAX_CONTROL_MESSAGE_BYTES) {
+		return { ok: false, reason: `message exceeds ${MAX_CONTROL_MESSAGE_BYTES} byte limit` };
+	}
+	const id = value.id;
+	if (typeof id !== "string" || !REQUEST_ID_PATTERN.test(id)) {
+		return { ok: false, reason: "malformed request id" };
+	}
+	const timestamp = value.timestamp;
+	if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
+		return { ok: false, reason: "invalid timestamp" };
+	}
+	return { ok: true, request: { kind: kind as ControlKind, id, timestamp, message } };
+}
+
+function ensureOwnedDir(dir: string): void {
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const stat = lstatSync(dir);
+	if (!stat.isDirectory() || stat.isSymbolicLink()) {
+		throw new Error(`unsafe control-inbox directory (not a real directory): ${dir}`);
+	}
+	const uid = process.getuid?.();
+	if (typeof uid === "number" && stat.uid !== uid) {
+		throw new Error(`unsafe control-inbox directory (not owned by uid ${uid}): ${dir}`);
+	}
+}
+
+/** Create (or verify) an inbox at an explicit path — the form the dispatch
+ * side uses once it has minted and recorded the path, and the runner uses
+ * when PI_AGENT_INBOX points at an already-created inbox. Throws on an
+ * unsafe path (symlink, foreign owner, non-directory). */
+export function createControlInboxAt(inboxDir: string): string {
+	ensureOwnedDir(inboxDir);
+	for (const kind of CONTROL_KINDS) ensureOwnedDir(join(inboxDir, kind));
+	ensureOwnedDir(join(inboxDir, "consumed"));
+	ensureOwnedDir(join(inboxDir, "rejected"));
+	return inboxDir;
+}
+
+/** Mint and create the per-run inbox under the extension's single tmp
+ * root: `<bgTasksTmpDir()>/<name>.inbox/`. `name` is single-segment
+ * sanitized (same rule as prompt temp files) so it cannot escape the
+ * root. The spec's path shape is `agent-<sessionHash>-<numericId>`; the
+ * caller owns that naming. */
+export function createControlInbox(name: string): string {
+	const safe = name.replace(/[^\w.-]+/g, "_");
+	if (safe === "" || safe === "." || safe === "..") {
+		throw new Error(`invalid control-inbox name: ${name}`);
+	}
+	return createControlInboxAt(join(bgTasksTmpDir(), `${safe}.inbox`));
+}
+
+function laneDir(inboxDir: string, kind: ControlKind): string {
+	return join(inboxDir, kind);
+}
+
+function pendingFileCount(dir: string): number {
+	try {
+		return readdirSync(dir, { withFileTypes: true }).filter(
+			(entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("."),
+		).length;
+	} catch {
+		return 0;
+	}
+}
+
+/** Validate and atomically store one request. Returns the accepted request
+ * (with minted id/timestamp when absent and the escape-stripped message)
+ * or a refusal with a stated reason. A refused request never reaches a
+ * session. */
+export function submitControlRequest(inboxDir: string, input: ControlSubmitInput): ControlSubmitResult {
+	if (!isRecord(input)) return { ok: false, reason: "request payload is not an object" };
+	if (controlInboxClosed(inboxDir)) return { ok: false, reason: "inbox is closed" };
+	const candidate = {
+		kind: input.kind,
+		message: input.message,
+		id: input.id === undefined ? `req-${randomUUID()}` : input.id,
+		timestamp: input.timestamp === undefined ? Date.now() : input.timestamp,
+	};
+	const parsed = parseRequest(candidate);
+	if (!parsed.ok) return { ok: false, reason: parsed.reason };
+	const { request } = parsed;
+	// The lane directory is created lazily so submit works on an inbox path
+	// that was minted but not yet opened; ensureOwnedDir keeps the same
+	// symlink/ownership checks as the root — applied to the inbox itself
+	// too, so a swapped-in symlink cannot redirect writes outside the tmp
+	// root.
+	ensureOwnedDir(inboxDir);
+	const lane = laneDir(inboxDir, request.kind);
+	ensureOwnedDir(lane);
+	if (request.kind === "follow-up" && pendingFileCount(lane) >= MAX_PENDING_FOLLOW_UPS) {
+		return { ok: false, reason: `follow-up queue is full (${MAX_PENDING_FOLLOW_UPS} pending requests)` };
+	}
+	const fileName = `${request.timestamp}-${request.id}.json`;
+	const finalPath = join(lane, fileName);
+	// Same id + same timestamp resolves to the same file name: refuse
+	// rather than let a retry silently overwrite a different message.
+	if (existsSync(finalPath)) return { ok: false, reason: `duplicate request id: ${request.id}` };
+	// Atomic write: uniquely-named temp file in the SAME directory, then
+	// rename() into place. A reader scanning the lane sees either nothing
+	// or the complete file — never a partial one — and dot-prefixed temp
+	// names are invisible to the scanner.
+	const tempPath = join(lane, `.${fileName}.tmp-${randomUUID()}`);
+	try {
+		writeFileSync(tempPath, JSON.stringify(request), { encoding: "utf8", mode: 0o600 });
+		renameSync(tempPath, finalPath);
+	} catch (error) {
+		try {
+			unlinkSync(tempPath);
+		} catch {
+			// Temp cleanup is best-effort; the write already failed.
+		}
+		throw error;
+	}
+	return { ok: true, request };
+}
+
+/** Scan both lane directories without touching anything: valid requests
+ * in consumption order plus every refused payload with its reason. Shared
+ * by consumeControlInbox (which then claims the files) and
+ * listControlInbox (read-only, for the status surface). */
+function scanInbox(inboxDir: string): { ordered: ScanEntry[]; rejected: ScanEntry[] } {
+	const entries: ScanEntry[] = [];
+	for (const kind of CONTROL_KINDS) {
+		const dir = laneDir(inboxDir, kind);
+		let dirents;
+		try {
+			dirents = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			continue; // Lane absent: nothing pending there.
+		}
+		for (const dirent of dirents) {
+			if (!dirent.isFile() || !dirent.name.endsWith(".json") || dirent.name.startsWith(".")) continue;
+			const path = join(dir, dirent.name);
+			const entry: ScanEntry = { kind, name: dirent.name, path };
+			let raw: string;
+			try {
+				raw = readFileSync(path, "utf8");
+			} catch {
+				entry.reason = "request file is unreadable or vanished";
+				entries.push(entry);
+				continue;
+			}
+			try {
+				const parsed = parseRequest(JSON.parse(raw), kind);
+				if (parsed.ok) entry.request = parsed.request;
+				else entry.reason = parsed.reason;
+			} catch {
+				entry.reason = "request file is not valid JSON";
+			}
+			entries.push(entry);
+		}
+	}
+	const rejected = entries.filter((entry) => entry.reason !== undefined);
+	const valid = entries
+		.filter((entry) => entry.request !== undefined)
+		.sort((a, b) => {
+			const ra = a.request!;
+			const rb = b.request!;
+			return ra.timestamp - rb.timestamp || (ra.id < rb.id ? -1 : ra.id > rb.id ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+		});
+	// Exactly-once per request id across pending files: the first in
+	// consumption order wins; later duplicates are refused, never applied.
+	const seen = new Set<string>();
+	const ordered: ScanEntry[] = [];
+	for (const entry of valid) {
+		const id = entry.request!.id;
+		if (seen.has(id)) {
+			rejected.push({ ...entry, request: undefined, reason: `duplicate request id: ${id}` });
+			continue;
+		}
+		seen.add(id);
+		ordered.push(entry);
+	}
+	rejected.sort((a, b) => {
+		const ka = `${a.kind}/${a.name}`;
+		const kb = `${b.kind}/${b.name}`;
+		return ka < kb ? -1 : ka > kb ? 1 : 0;
+	});
+	return { ordered, rejected };
+}
+
+type ClaimResult = "moved" | "exists" | "error";
+
+/** Atomically claim `src` into `destDir` via hard-link + unlink: link(2)
+ * fails EEXIST when another consumer already claimed the same name, which
+ * is what makes consumption exactly-once even with two readers. Returns
+ * "exists" for an already-claimed name and "error" for any other failure
+ * (the source is left in place either way). */
+function claimFile(src: string, destDir: string, name: string): ClaimResult {
+	mkdirSync(destDir, { recursive: true, mode: 0o700 });
+	const dest = join(destDir, name);
+	try {
+		linkSync(src, dest);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "EEXIST") return "exists";
+		// link(2) is unavailable on some filesystems (network mounts, exotic
+		// perms). Fall back to rename: still atomic for readers (never a
+		// partial file), and the single-runner-per-inbox design means the
+		// EEXIST claim race cannot occur in practice.
+		try {
+			renameSync(src, dest);
+			return "moved";
+		} catch {
+			return "error";
+		}
+	}
+	try {
+		unlinkSync(src);
+		return "moved";
+	} catch {
+		// Never leave the request in two places: drop the claim copy so the
+		// lane file remains the single pending truth and is retried later.
+		try {
+			unlinkSync(dest);
+		} catch {
+			// Best-effort; a stray consumed/ copy is inert (never re-read).
+		}
+		return "error";
+	}
+}
+
+/** Consume every pending request: valid ones are claimed into
+ * consumed/<kind>/ and returned in (timestamp, id) order; refused
+ * payloads are moved into rejected/<kind>/ and reported with reasons.
+ * Reading the same inbox twice never yields the same request twice. */
+export function consumeControlInbox(inboxDir: string): ControlInboxResult {
+	if (!existsSync(inboxDir)) return { requests: [], rejected: [] };
+	const { ordered, rejected } = scanInbox(inboxDir);
+	const requests: ControlRequest[] = [];
+	for (const entry of ordered) {
+		if (claimFile(entry.path, join(inboxDir, "consumed", entry.kind), entry.name) === "moved") {
+			requests.push(entry.request!);
+		}
+		// "exists"/"error": another consumer claimed it, or the move failed
+		// and the file stays pending for the next pass. Either way this
+		// consume does not deliver it — at-most-once holds.
+	}
+	const rejections: ControlRejection[] = [];
+	for (const entry of rejected) {
+		rejections.push({ kind: entry.kind, name: entry.name, reason: entry.reason! });
+		claimFile(entry.path, join(inboxDir, "rejected", entry.kind), entry.name);
+	}
+	return { requests, rejected: rejections };
+}
+
+/** Read-only view of the inbox for the status surface: same ordering and
+ * same rejection reasons as consumeControlInbox, but nothing is claimed
+ * or moved, so a later consume still yields every pending request. */
+export function listControlInbox(inboxDir: string): ControlInboxResult {
+	if (!existsSync(inboxDir)) return { requests: [], rejected: [] };
+	const { ordered, rejected } = scanInbox(inboxDir);
+	return {
+		requests: ordered.map((entry) => entry.request!),
+		rejected: rejected.map((entry) => ({ kind: entry.kind, name: entry.name, reason: entry.reason! })),
+	};
+}
+
+/** Mark the inbox closed: the runner calls this while shutting down so a
+ * request written into the exit race is refused with a reason instead of
+ * being silently dropped. Already-accepted requests still drain through
+ * consumeControlInbox. */
+export function closeControlInbox(inboxDir: string): void {
+	ensureOwnedDir(inboxDir);
+	writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+}
