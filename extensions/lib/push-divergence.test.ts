@@ -775,7 +775,7 @@ describe.skipIf(!hasGit)("against a real repository", () => {
     expect(warnings.join("")).toContain("Push is not blocked.");
   });
 
-  it("never runs a command a malicious remote hides in its HEAD ref", () => {
+  it("never runs a command a malicious remote hides in its HEAD ref", async () => {
     // End-to-end reproduction of the argument-injection hole: a remote whose
     // HEAD points at `refs/heads/--upload-pack=<script>`. `git clone` records
     // that as `refs/remotes/origin/HEAD`, and before the fix the base name was
@@ -829,7 +829,12 @@ describe.skipIf(!hasGit)("against a real repository", () => {
     execFileSync("git", ["commit", "-qm", "feature"], { cwd: victim, env: fixtureEnv() });
     const sha = git(victim, "rev-parse", "HEAD");
 
-    expect(main(victim, `refs/heads/feature ${sha} refs/heads/feature ${sha}`)).resolves.toBe(0);
+    // Await before checking the marker: an unawaited promise lets the
+    // assertion run before the fetch (and any injected command) has finished,
+    // which would pass even with the vulnerability present.
+    await expect(
+      main(victim, `refs/heads/feature ${sha} refs/heads/feature ${sha}`),
+    ).resolves.toBe(0);
     expect(existsSync(marker)).toBe(false);
   });
 
