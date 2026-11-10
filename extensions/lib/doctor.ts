@@ -28,9 +28,24 @@ interface Report {
 	consumers: string[];
 	purpose: string;
 	degradeMode: string | null;
+	/** Whether this machine can install the binary: an install method AND a
+	 * release asset for the current platform. herdr and nono ship Linux-only
+	 * assets, so "installable" is false on macOS even though a recipe
+	 * exists. */
 	installable: boolean;
 	version: string | null;
 }
+
+/** The platform token the contract's asset maps are keyed by. Bun and Node
+ * report `x64` where the assets say `x86_64`, and `arm64` where some say
+ * `aarch64`. */
+function normalizeArch(arch: string): string {
+	if (arch === "x64") return "x86_64";
+	if (arch === "arm64") return "aarch64";
+	return arch;
+}
+
+const PLATFORM = `${process.platform}-${normalizeArch(process.arch)}`;
 
 function detectVersion(dep: BinaryDependency, resolved: string | null): string | null {
 	if (!resolved) return null;
@@ -59,7 +74,7 @@ function buildReport(): Report[] {
 			consumers: [...dep.consumers],
 			purpose: dep.purpose,
 			degradeMode: dep.degradeMode ?? null,
-			installable: dep.install !== "none",
+			installable: dep.install !== "none" && Boolean(dep.assets?.[PLATFORM]),
 			version: detectVersion(dep, resolved),
 		});
 	}

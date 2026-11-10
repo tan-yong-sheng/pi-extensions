@@ -19,13 +19,14 @@
 import {
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
 	renameSync,
 	writeFileSync,
 	chmodSync,
 	rmSync,
 	readFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveExecutable } from "./resolve-bin.ts";
 import {
@@ -55,7 +56,7 @@ if (args.includes("--help") || args.includes("-h")) {
 // a real install — including the sudo dpkg path. A malformed invocation must
 // stop here, not halfway through.
 const KNOWN_FLAGS = new Set(["--dry-run", "--include-managed", "--only", "--help", "-h"]);
-const unknown = args.filter((a) => a.startsWith("--") && !KNOWN_FLAGS.has(a));
+const unknown = args.filter((a) => a.startsWith("-") && !KNOWN_FLAGS.has(a));
 if (unknown.length > 0) {
 	console.error(`Unknown option: ${unknown.join(", ")}`);
 	console.error("Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>]");
@@ -142,19 +143,26 @@ async function installGithubRelease(dep: BinaryDependency, asset: string): Promi
 	// this contract ships the raw executable.
 	let payload = data;
 	if (asset.endsWith(".tar.xz")) {
-		const tmp = join("/tmp", `install-deps-${dep.name}-${Date.now()}.tar.xz`);
-		writeFileSync(tmp, data);
-		const out = Bun.spawnSync(["tar", "-xJf", tmp, "-C", "/tmp"], { stderr: "pipe" });
-		rmSync(tmp, { force: true });
-		if (out.exitCode !== 0) {
-			return { name: dep.name, status: "failed", detail: `tar failed: ${out.stderr.toString()}` };
+		// The archive is staged in a private directory, not in a predictable
+		// path in shared /tmp: another local user could otherwise swap the
+		// archive between the checksum above and the extraction below, and
+		// the payload would no longer be the payload that was verified.
+		const tmpDir = mkdtempSync(join(tmpdir(), "install-deps-"));
+		try {
+			const tmp = join(tmpDir, `${dep.name}.tar.xz`);
+			writeFileSync(tmp, data, { mode: 0o600 });
+			const out = Bun.spawnSync(["tar", "-xJf", tmp, "-C", tmpDir], { stderr: "pipe" });
+			if (out.exitCode !== 0) {
+				return { name: dep.name, status: "failed", detail: `tar failed: ${out.stderr.toString()}` };
+			}
+			const extracted = join(tmpDir, dep.name);
+			if (!existsSync(extracted)) {
+				return { name: dep.name, status: "failed", detail: `archive did not contain ${dep.name}` };
+			}
+			payload = new Uint8Array(readFileSync(extracted));
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true });
 		}
-		const extracted = join("/tmp", dep.name);
-		if (!existsSync(extracted)) {
-			return { name: dep.name, status: "failed", detail: `archive did not contain ${dep.name}` };
-		}
-		payload = new Uint8Array(readFileSync(extracted));
-		rmSync(extracted, { force: true });
 	}
 
 	mkdirSync(BIN_DIR, { recursive: true });
@@ -186,34 +194,42 @@ async function installGithubReleaseDeb(dep: BinaryDependency, asset: string): Pr
 		};
 	}
 
-	const tmp = join("/tmp", `install-deps-${asset}`);
-	writeFileSync(tmp, data);
+	const tmpDir = mkdtempSync(join(tmpdir(), "install-deps-"));
+	const tmp = join(tmpDir, asset);
+	writeFileSync(tmp, data, { mode: 0o600 });
 	// The .deb installs a system-wide binary; dpkg-deb needs no root for the
 	// extract step, but the install does. Report clearly instead of failing
 	// silently if sudo is unavailable.
-	const extractDir = join("/tmp", `install-deps-extract-${Date.now()}`);
+	//
+	// The staging directory is owner-only and uniquely named, and it stays
+	// private for the whole sudo dpkg -i: a predictable path in shared /tmp
+	// could be replaced by another local user between the checksum check and
+	// the moment root opens the package.
+	const extractDir = join(tmpDir, "extract");
 	mkdirSync(extractDir, { recursive: true });
-	const ex = Bun.spawnSync(["dpkg-deb", "-x", tmp, extractDir], { stderr: "pipe" });
-	if (ex.exitCode !== 0) {
-		return {
-			name: dep.name,
-			status: "failed",
-			detail: `dpkg-deb extract failed: ${ex.stderr.toString().trim() || "dpkg-deb missing"}`,
-		};
-	}
-	const binary = join(extractDir, "usr", "bin", dep.name);
-	if (!existsSync(binary)) {
-		return { name: dep.name, status: "failed", detail: `deb did not contain usr/bin/${dep.name}` };
-	}
-	const install = Bun.spawnSync(["sudo", "dpkg", "-i", tmp], { stderr: "pipe", stdout: "pipe" });
-	rmSync(tmp, { force: true });
-	rmSync(extractDir, { recursive: true, force: true });
-	if (install.exitCode !== 0) {
-		return {
-			name: dep.name,
-			status: "failed",
-			detail: `dpkg -i failed (needs sudo): ${install.stderr.toString().trim().slice(0, 120)}`,
-		};
+	try {
+		const ex = Bun.spawnSync(["dpkg-deb", "-x", tmp, extractDir], { stderr: "pipe" });
+		if (ex.exitCode !== 0) {
+			return {
+				name: dep.name,
+				status: "failed",
+				detail: `dpkg-deb extract failed: ${ex.stderr.toString().trim() || "dpkg-deb missing"}`,
+			};
+		}
+		const binary = join(extractDir, "usr", "bin", dep.name);
+		if (!existsSync(binary)) {
+			return { name: dep.name, status: "failed", detail: `deb did not contain usr/bin/${dep.name}` };
+		}
+		const install = Bun.spawnSync(["sudo", "dpkg", "-i", tmp], { stderr: "pipe", stdout: "pipe" });
+		if (install.exitCode !== 0) {
+			return {
+				name: dep.name,
+				status: "failed",
+				detail: `dpkg -i failed (needs sudo): ${install.stderr.toString().trim().slice(0, 120)}`,
+			};
+		}
+	} finally {
+		rmSync(tmpDir, { recursive: true, force: true });
 	}
 	return { name: dep.name, status: "installed", detail: `/usr/bin/${dep.name}` };
 }
