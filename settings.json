@@ -23,12 +23,12 @@
     "autoResize": true,
     "blockImages": false
   },
-  "lastChangelogVersion": "1.5.0",
+  "lastChangelogVersion": "1.5.1",
   "markdown": {
     "mermaid": "streaming"
   },
   "npmCommand": [
-    "pnpm"
+    "bun"
   ],
   "packages": [
     "npm:pi-cross-session",
