@@ -37,11 +37,13 @@ There is no single install script in this repo. Apply what you need, per-file:
 
 ```sh
 # Symlink approach (one edit in the tree updates $HOME)
+mkdir -p ~/.config/dcg ~/.config/nono/profiles
 ln -sf ~/.pi/agent/dotfiles/.config/dcg/config.toml ~/.config/dcg/config.toml
 ln -sf ~/.pi/agent/dotfiles/.config/nono/profiles/pi.json ~/.config/nono/profiles/pi.json
 
 # Or copy the whole dcg tree
-cp -r ~/.pi/agent/dotfiles/.config/dcg ~/.config/dcg
+mkdir -p ~/.config/dcg
+cp -r ~/.pi/agent/dotfiles/.config/dcg/. ~/.config/dcg/
 ```
 
 Or deploy selectively with a loop from `~/.pi/agent/dotfiles`:
@@ -55,4 +57,4 @@ find . -type f ! -path './.config/dcg/pending_exceptions.jsonl' \
 done
 ```
 
-Review each file before linking — `dcg/packs/` and `nono/profiles/` encode real safety policy for this machine.
+Review each file before linking — `.config/dcg/packs/` and `.config/nono/profiles/` encode real safety policy for this machine.
