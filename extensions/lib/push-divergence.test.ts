@@ -132,7 +132,24 @@ describe("resolveBaseBranch", () => {
       }
       return { stdout: "", stderr: "", code: 1 };
     };
-    expect(await resolveBaseBranch(git_, "/repo")).toBe("trunk");
+    expect(await resolveBaseBranch(git_, "/repo", "origin")).toBe("trunk");
+  });
+
+  it("asks about the remote it was given, not always origin", async () => {
+    // The base name and the base tip must come from the same remote. Deriving
+    // the name from origin while reading the tip from a fork would compare two
+    // unrelated repositories.
+    const asked: string[] = [];
+    const git_: GitRunner = async (_cwd, args) => {
+      asked.push(args.join(" "));
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "upstream/develop\n", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    expect(await resolveBaseBranch(git_, "/repo", "upstream")).toBe("develop");
+    expect(asked[0]).toContain("refs/remotes/upstream/HEAD");
+    expect(asked[0]).not.toContain("origin");
   });
 
   it("falls back to main, then master", async () => {
@@ -146,12 +163,28 @@ describe("resolveBaseBranch", () => {
         code: args.includes("refs/remotes/origin/main") ? 0 : 1,
       };
     };
-    expect(await resolveBaseBranch(git_, "/repo")).toBe("main");
+    expect(await resolveBaseBranch(git_, "/repo", "origin")).toBe("main");
+  });
+
+  it("falls back to master when main is absent", async () => {
+    // Only the `main` fallback was covered before; dropping `master` would
+    // have gone unnoticed.
+    const git_: GitRunner = async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "", stderr: "", code: 1 };
+      }
+      return {
+        stdout: "",
+        stderr: "",
+        code: args.includes("refs/remotes/origin/master") ? 0 : 1,
+      };
+    };
+    expect(await resolveBaseBranch(git_, "/repo", "origin")).toBe("master");
   });
 
   it("returns null when no base can be found", async () => {
     const git_: GitRunner = async () => ({ stdout: "", stderr: "", code: 1 });
-    expect(await resolveBaseBranch(git_, "/repo")).toBeNull();
+    expect(await resolveBaseBranch(git_, "/repo", "origin")).toBeNull();
   });
 });
 
@@ -280,8 +313,24 @@ describe("formatWarning", () => {
       base: "main",
       remote: "origin",
     });
-    // eslint-disable-next-line no-control-regex
-    expect(/[]/.test(text)).toBe(false);
+    expect(/[\u001B\u009B]/.test(text)).toBe(false);
+  });
+
+  it("strips control bytes a hostile remote name could inject", () => {
+    // `branch.<name>.remote` is repository configuration, which a cloned
+    // repository controls. A newline there would let it forge extra output
+    // lines in the warning; an escape byte would let it restyle the terminal.
+    const text = formatWarning({
+      conflicts: true,
+      behind: 2,
+      base: "main",
+      remote: "origin\nFAKE LINE\u001B[31m",
+    });
+    expect(text).not.toContain("\nFAKE LINE");
+    expect(text).not.toContain("\u001B");
+    // The bytes are gone; what remains is inert text on one line.
+    expect(text).toContain("behind originFAKE LINE[31m/main");
+    expect(text.split("\n")).toHaveLength(4);
   });
 });
 
@@ -464,8 +513,9 @@ describe.skipIf(!hasGit)("against a real repository", () => {
       warnings.push(String(chunk));
       return true;
     };
+    let exitCode = -1;
     try {
-      await main(
+      exitCode = await main(
         repo,
         `refs/heads/feature ${branchSha} refs/heads/feature ${branchSha}`,
       );
@@ -473,6 +523,10 @@ describe.skipIf(!hasGit)("against a real repository", () => {
       (process.stderr as unknown as { write: unknown }).write = original;
     }
 
+    // The warning must not only be printed, it must not change the exit code.
+    // A regression returning nonzero here would make the hook reject a push,
+    // which is the one thing this check exists never to do.
+    expect(exitCode).toBe(0);
     expect(warnings.join("")).toContain("origin/main");
     expect(warnings.join("")).toContain("Push is not blocked.");
   });

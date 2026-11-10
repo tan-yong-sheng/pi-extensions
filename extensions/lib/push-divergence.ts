@@ -105,22 +105,32 @@ export const defaultRunner: GitRunner = async (cwd, args) => {
 /**
  * The base branch a pushed branch should be compared against.
  *
- * `origin/HEAD` gives the remote's default branch, whose *name* never goes
- * stale — only the ref it points at does, and that is what §5 of the spec
+ * Takes the remote the branch is actually pushed to, because the base name and
+ * the base tip must come from the same place. Deriving the name from `origin`
+ * while reading the tip from a fork would compare two unrelated repositories
+ * and produce a warning that means nothing.
+ *
+ * `<remote>/HEAD` gives that remote's default branch, whose *name* never goes
+ * stale — only the ref it points at does, and that is what the caller
  * re-fetches. `main` and `master` are the fallbacks.
+ *
+ * Returns null when the remote has no default branch and neither `main` nor
+ * `master` exists there. That is a question with no answer, and the caller
+ * stays silent rather than guessing.
  */
 export async function resolveBaseBranch(
 	git: GitRunner,
 	cwd: string,
+	remote: string,
 ): Promise<string | null> {
 	const head = await git(cwd, [
 		"symbolic-ref",
 		"--quiet",
 		"--short",
-		"refs/remotes/origin/HEAD",
+		`refs/remotes/${remote}/HEAD`,
 	]);
 	if (head.code === 0) {
-		const name = head.stdout.trim().replace(/^origin\//, "");
+		const name = head.stdout.trim().replace(new RegExp(`^${remote}/`), "");
 		if (name) return name;
 	}
 	for (const candidate of ["main", "master"]) {
@@ -128,7 +138,7 @@ export async function resolveBaseBranch(
 			"show-ref",
 			"--verify",
 			"--quiet",
-			`refs/remotes/origin/${candidate}`,
+			`refs/remotes/${remote}/${candidate}`,
 		]);
 		if (exists.code === 0) return candidate;
 	}
@@ -256,10 +266,10 @@ export async function evaluateBranch(
 	cwd: string,
 	branch: PushedBranch,
 ): Promise<DivergenceVerdict | null> {
-	const base = await resolveBaseBranch(git, cwd);
+	const remote = await resolveRemote(git, cwd, branch.branch);
+	const base = await resolveBaseBranch(git, cwd, remote);
 	if (!base) return null;
 
-	const remote = await resolveRemote(git, cwd, branch.branch);
 	const baseTip = await resolveBaseTip(git, cwd, remote, base);
 	if (!baseTip) return null;
 
@@ -272,9 +282,29 @@ export async function evaluateBranch(
 	return { conflicts: true, behind, base, remote };
 }
 
+/**
+ * Strip terminal control bytes from a value that came from git config.
+ *
+ * `branch.<name>.remote` is repository configuration, which is not a trusted
+ * source: a cloned repository can carry any string there. Interpolated raw into
+ * the warning it could inject a newline and forge extra output lines, or carry
+ * an escape sequence. The warning is read by a human in a terminal, so the
+ * safe move is to remove the bytes rather than trust the config.
+ *
+ * C0 controls, DEL, and C1 controls are all dropped; everything else is left
+ * alone so a legitimate remote name survives. Newline is a C0 control, so it
+ * goes too — that is the byte that would let a config value forge an extra
+ * output line.
+ */
+function stripControlBytes(value: string): string {
+	return value.replace(/[\x00-\x1F\x7F-\x9F]/g, "");
+}
+
 /** The warning text. Plain text: no ANSI, no control bytes. */
 export function formatWarning(verdict: DivergenceVerdict): string {
-	const { base, remote, behind } = verdict;
+	const behind = verdict.behind;
+	const base = stripControlBytes(verdict.base);
+	const remote = stripControlBytes(verdict.remote);
 	return [
 		`push divergence: this branch is ${behind} commit(s) behind ${remote}/${base} and the merge conflicts.`,
 		"Rebase before opening the PR:",
