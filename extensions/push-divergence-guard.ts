@@ -48,7 +48,7 @@ import {
   type GitRunner,
   type PushedBranch,
 } from "./lib/push-divergence.ts";
-import { pushArguments, pushTargets } from "./pr-size-guard.ts";
+import { pushArguments, pushTargets } from "./lib/push-command.ts";
 
 const PREFIX = "push divergence:";
 
