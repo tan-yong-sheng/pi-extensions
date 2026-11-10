@@ -1,0 +1,1 @@
+This dir intentionally has NO .pi/settings.json -> controlChannel defaults OFF.
