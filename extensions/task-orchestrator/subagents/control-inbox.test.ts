@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -383,8 +383,8 @@ describe("closeControlInbox", () => {
 			// lane nobody will read.
 			const accepted = submitControlRequest(dir, { kind: "follow-up", message: "raced", id: "race-1", timestamp: 1 });
 			expect(accepted.ok).toBe(true);
-			// The runner drains under the same lock and publishes the marker
-			// inside that critical section, so this request is delivered.
+			// The runner publishes the close marker BEFORE it drains, so this
+			// request is already in the fixed set the drain will deliver.
 			closeControlInbox(dir);
 			expect(consumeControlInbox(dir).requests.map((r) => r.id)).toEqual(["race-1"]);
 			// Anything arriving after the close is refused, with nothing left
@@ -395,6 +395,83 @@ describe("closeControlInbox", () => {
 			expect(consumeControlInbox(dir).requests).toEqual([]);
 			const lane = join(dir, "follow-up");
 			expect(readdirSync(lane).filter((f) => f.includes("race-2"))).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a submit that arrives after the close is refused, so the drained set is fixed", () => {
+		const { dir, cleanup } = inbox();
+		try {
+			// The invariant the runner depends on: once the close marker is
+			// published, NO new request can be accepted. That is what makes
+			// "close first, then drain" safe — the set of requests to deliver
+			// is known before the drain starts, so a request can never land
+			// in a lane the drain has already passed.
+			//
+			// Regression: an earlier implementation closed the inbox AFTER
+			// draining, so a submit in that window was accepted into a lane
+			// nobody would ever read again. The user was told it was
+			// accepted; the instruction was silently dropped.
+			const accepted = submitControlRequest(dir, { kind: "steer", message: "before close", id: "pre-1", timestamp: 1 });
+			expect(accepted.ok).toBe(true);
+			closeControlInbox(dir);
+			// After the close, a submit is refused — so the runner's drain
+			// cannot miss it.
+			const late = submitControlRequest(dir, { kind: "steer", message: "after close", id: "post-1", timestamp: 2 });
+			expect(late.ok).toBe(false);
+			if (!late.ok) expect(late.reason).toContain("closed");
+			// The drain therefore sees exactly the pre-close request.
+			expect(consumeControlInbox(dir).requests.map((r) => r.id)).toEqual(["pre-1"]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a stale lock is broken, so a killed holder cannot wedge the inbox", async () => {
+		const { dir, cleanup } = inbox();
+		try {
+			// The inbox lock breaks a holder that has held it for longer than
+			// LOCK_STALE_MS, on the assumption that such a holder is dead.
+			// That assumption is only safe because every critical section is
+			// a handful of sub-millisecond writes — so the lock must never
+			// be held across something slow. The runner's final drain
+			// therefore runs OUTSIDE the lock (asserted in runner.test.ts);
+			// this test pins the safety valve that keeps a killed holder
+			// from wedging the inbox forever.
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			// Age the lock past the stale threshold.
+			const stale = Date.now() / 1000 - 5;
+			utimesSync(lock, stale, stale);
+			let writerDone = false;
+			let submitOk = false;
+			const writer = new Worker(
+				`
+				const { parentPort, workerData } = require("node:worker_threads");
+				const { submitControlRequest } = require(workerData.modulePath);
+				const r = submitControlRequest(workerData.dir, { kind: "steer", message: "x", id: "w-1", timestamp: 1 });
+				parentPort.postMessage(r.ok);
+				`,
+				{
+					eval: true,
+					workerData: { dir, modulePath: new URL("./control-inbox.ts", import.meta.url).href },
+				},
+			);
+			const done = new Promise((resolve) => {
+				writer.on("message", (m) => {
+					writerDone = true;
+					submitOk = m;
+					resolve(m);
+				});
+				writer.on("error", () => resolve("error"));
+			});
+			// The stale lock is broken, so the writer proceeds without waiting
+			// for the timeout.
+			expect(await done).toBe(true);
+			expect(submitOk).toBe(true);
+			expect(writerDone).toBe(true);
+			writer.terminate();
 		} finally {
 			cleanup();
 		}

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
@@ -959,6 +959,104 @@ describe("control watch (follow-up lane, #100)", () => {
 			const steerIdx = session.calls.indexOf("steer:late correction");
 			const fuIdx = session.calls.indexOf("followUp:queued work");
 			expect(steerIdx).toBeGreaterThan(fuIdx);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("the final drain does not hold the inbox lock", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The drain awaits agent.continue(), which runs a model turn —
+			// seconds to minutes. The inbox lock breaks a holder that has
+			// held it for longer than LOCK_STALE_MS (1s), so a drain inside
+			// the lock would look stale and the lock would be torn down
+			// under this live holder.
+			//
+			// Regression: an earlier implementation held the lock across the
+			// whole final drain. A writer arriving after 1s broke the lock
+			// and entered the critical section while the runner was still
+			// draining — mutual exclusion void for the whole drain.
+			//
+			// Here the drain's continue() takes longer than the stale
+			// threshold. While it runs, the lock directory must NOT exist:
+			// no critical section is held across the slow call.
+			submitControlRequest(dir, { kind: "follow-up", message: "slow work", id: "slow-1", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			let lockHeldDuringDrain = false;
+			session.agent = {
+				async continue() {
+					// Model a model turn: longer than LOCK_STALE_MS (1s).
+					await new Promise((resolve) => setTimeout(resolve, 1400));
+					// If the lock directory exists while the drain runs, a
+					// critical section is spanning this await.
+					lockHeldDuringDrain = existsSync(join(dir, ".lock"));
+				},
+				hasQueuedMessages() {
+					return false;
+				},
+				peekQueuedMessages() {
+					return [];
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			expect(lockHeldDuringDrain).toBe(false);
+			// The inbox is still closed at the end.
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a request that lands after the drain passes is never stranded", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// THE STRANDING WINDOW: the runner's drain has just passed the
+			// lanes and found nothing, a submit lands, and the runner then
+			// closes the inbox. With an unconditional close the submit was
+			// ACCEPTED (the user was told so) but nothing would ever read
+			// it.
+			//
+			// With closeControlInboxIfEmpty the close is refused while a
+			// request is pending, so the runner drains it and only closes
+			// once the lanes are truly empty.
+			//
+			// The request is submitted from inside the LAST apply pass, so
+			// it is committed after the runner has already read the lane.
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// Seed the queue so a pass actually runs and applies something.
+			submitControlRequest(dir, { kind: "follow-up", message: "seed work", id: "seed-1", timestamp: 1 });
+			let landed = false;
+			// The hook is hasQueuedMessages(): the runner calls it AFTER the
+			// apply pass and BEFORE it decides to break out of the drain
+			// loop. Submitting here is exactly the stranding window — the
+			// lanes have been read, but the runner has not yet closed the
+			// inbox.
+			session.agent = {
+				async continue() {},
+				hasQueuedMessages() {
+					if (!landed) {
+						landed = true;
+						submitControlRequest(dir, { kind: "follow-up", message: "late arrival", id: "late-1", timestamp: 2 });
+					}
+					return false;
+				},
+				peekQueuedMessages() {
+					return [];
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(0);
+			// The late request was DELIVERED, not left in the lane.
+			expect(session.followed).toContain("late arrival");
+			// And nothing remains pending in the inbox.
+			expect(listControlInbox(dir).requests).toEqual([]);
+			expect(controlInboxClosed(dir)).toBe(true);
 		} finally {
 			cleanup();
 		}
