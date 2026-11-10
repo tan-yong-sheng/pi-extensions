@@ -1,0 +1,555 @@
+// runner.ts — the background-subagent child process.
+//
+// Seam: this module is the child half of the dispatch contract. The parent
+// (subagents/subagent.ts, switched over by the dispatch ticket) spawns this
+// file with the SAME argv the current `pi --mode json -p` child gets, so the
+// PTY wrapper, the prompt file, and every flag keep their meaning. What the
+// runner adds over a bare CLI call is ownership of the session: it builds the
+// session through Pi's documented SDK surface, subscribes to its events, and
+// writes the JSON event stream the extension's log readers already parse.
+//
+// The compatibility contract (docs/specs/subagent-control-channel.md, "The
+// child's log stays byte-compatible"): the three readers in
+// delivery/subagent-output.ts consume only `tool_execution_start` and
+// `message_end`, and both pass through Pi's own JSON-mode projection
+// unchanged. Pi's `toJsonEvent` is NOT importable (not a root export, and
+// `./modes/json-event.js` is outside the package `exports` map), so this file
+// carries a narrow port of that projection: every event passes through
+// unchanged except `message_update`, which is rewritten with the `partial`
+// field dropped — exactly what the projection does. `message_update` is never
+// read by the log readers; emitting it projected keeps `pueue log` streaming
+// live deltas like the real child does.
+//
+// SDK touch: this file is one of the runner-side SDK seams the control-channel
+// work adds (the ADR-0001 amendment ticket records the budget). The surface
+// stays mechanical: parse the same argv, build services + runtime, prompt
+// once, project events, dispose. No rendering, no delivery, no daemon logic.
+//
+// Control-channel seam (#96): the inbox watch loop is NOT here yet. The
+// runner's session object is the thing #96's watcher will drive
+// (`session.steer` / `session.followUp`); `RunnerSession` below already
+// carries those members so the watcher attaches without reshaping this
+// module. `PI_AGENT_INBOX` handling lands with #96/#98 — until then the
+// runner behaves exactly like today's child.
+
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { isAbsolute, resolve } from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import {
+	AgentSessionRuntime,
+	createAgentSessionRuntime,
+	createAgentSessionServices,
+	createAgentSessionFromServices,
+	getAgentDir,
+	hasTrustRequiringProjectResources,
+	parseArgs,
+	ProjectTrustStore,
+	resolveCliModel,
+	SessionManager,
+	SettingsManager,
+	type AgentSessionEvent,
+	type AgentSession,
+	type AgentSessionRuntimeDiagnostic,
+	type CreateAgentSessionRuntimeFactory,
+	type CreateAgentSessionRuntimeResult,
+	type ExtensionCommandContextActions,
+} from "@earendil-works/pi-coding-agent";
+
+// ── Event projection (the toJsonEvent port) ────────────────────────────────
+//
+// Faithful to dist/modes/json-event.js for every well-formed event. The one
+// deliberate difference: the original THROWS on a `message_update` whose
+// message is not an assistant message or whose toolcall_start content is not
+// a tool call. A throw inside a session subscriber propagates through
+// AgentSession._emit and can kill the run; the log readers never consume
+// `message_update`, so a malformed one is dropped here instead of crashing
+// the child. Every other event type passes through byte-identically.
+
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The `assistantMessageEvent` half of the projection: drop `partial`, and for
+ * `toolcall_start` lift the tool call's id/name onto the event. */
+function projectAssistantMessageEvent(event: JsonRecord): JsonRecord {
+	if (event.type === "toolcall_start") {
+		const partial = event.partial;
+		const contentIndex = event.contentIndex;
+		const content = isRecord(partial) && Array.isArray(partial.content) ? partial.content : undefined;
+		const toolCall = typeof contentIndex === "number" ? content?.[contentIndex] : undefined;
+		if (!isRecord(toolCall) || toolCall.type !== "toolCall") {
+			// Malformed delta: emit the event with `partial` dropped rather than
+			// throwing (see the module header for why this diverges from the
+			// original's throw).
+			const { partial: _partial, ...rest } = event;
+			return rest;
+		}
+		const { partial: _partial, ...deltaEvent } = event;
+		return { ...deltaEvent, id: toolCall.id, toolName: toolCall.name };
+	}
+	if (!("partial" in event)) return event;
+	const { partial: _partial, ...deltaEvent } = event;
+	return deltaEvent;
+}
+
+/** Project one session event into the JSON-mode wire shape. Returns undefined
+ * for a `message_update` that cannot be projected (non-assistant message) —
+ * the readers do not consume it, and dropping beats emitting a wrong shape. */
+export function projectEvent(event: unknown): unknown {
+	if (!isRecord(event) || event.type !== "message_update") return event;
+	const message = event.message;
+	if (!isRecord(message) || message.role !== "assistant") return undefined;
+	return {
+		type: "message_update",
+		usage: message.usage,
+		assistantMessageEvent: projectAssistantMessageEvent(
+			isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : {},
+		),
+	};
+}
+
+// ── Runner plan (parsed argv → session inputs) ─────────────────────────────
+
+export type RunnerSessionSpec =
+	| { kind: "memory" } // --no-session: in-memory, nothing persisted
+	| { kind: "open"; path: string } // --session <path>: resume/append that file
+	| { kind: "create" }; // default: new session file under the cwd's session dir
+
+export interface RunnerPlan {
+	cwd: string;
+	/** First positional message — the prompt the child runs once. */
+	initialMessage: string | undefined;
+	/** Remaining positional messages, prompted in order after the first. */
+	messages: string[];
+	session: RunnerSessionSpec;
+	/** Caller-chosen session id (--session-id); applied to in-memory and new
+	 * sessions, and used to detect an existing local session like the CLI. */
+	sessionId?: string;
+	model?: string;
+	provider?: string;
+	thinking?: ThinkingLevel;
+	tools?: string[];
+	excludeTools?: string[];
+	noTools?: "all" | "builtin";
+	systemPrompt?: string;
+	appendSystemPrompt?: string[];
+	sessionDir?: string;
+	agentDir: string;
+	/** --approve / --no-approve: explicit project-trust override. */
+	trustOverride?: boolean;
+	/** Unknown flags, forwarded to extensions as flag values (parity with the
+	 * CLI's `extensionFlagValues`). */
+	extensionFlagValues?: Map<string, boolean | string>;
+}
+
+/** `pi -p` semantics for the session flags the dispatch actually emits:
+ * `--no-session` → in-memory, `--session <path>` → open that file, otherwise
+ * a fresh session file (the CLI default). `--session` args from this
+ * extension are always absolute fork paths; a bare id resolves through
+ * SessionManager's exact-id lookup (the prefix/global search the CLI does is
+ * interactive-adjacent and never produced by the dispatch). */
+function resolveSessionSpec(
+	parsed: ReturnType<typeof parseArgs>,
+	cwd: string,
+	sessionDir: string | undefined,
+): RunnerSessionSpec {
+	if (parsed.noSession) return { kind: "memory" };
+	if (parsed.session) {
+		const arg = parsed.session;
+		// Path-like args resolve against the cwd exactly like the CLI; bare ids
+		// go through SessionManager's id lookup. Global cross-project prefix
+		// search is deliberately not replicated (headless child, absolute paths
+		// in practice).
+		if (arg.includes("/") || arg.includes("\\") || arg.endsWith(".jsonl")) {
+			return { kind: "open", path: resolveRunnerPath(arg, cwd) };
+		}
+		const found = SessionManager.findById(cwd, arg, sessionDir);
+		if (found) return { kind: "open", path: found };
+		throw new RunnerUsageError(`No session found matching '${arg}'`);
+	}
+	return { kind: "create" };
+}
+
+export class RunnerUsageError extends Error {}
+
+/** Resolve a CLI path argument against the runner cwd — the same semantics
+ * the SDK's internal resolvePath gives the CLI (absolute stays, relative
+ * joins the cwd). Kept local because the SDK helper is not a root export and
+ * node:path.resolve's right-to-left order is a footgun here. */
+function resolveRunnerPath(input: string, cwd: string): string {
+	return isAbsolute(input) ? resolve(input) : resolve(cwd, input);
+}
+
+/** The CLI's session-dir precedence: --session-dir, then
+ * PI_CODING_AGENT_SESSION_DIR, then the settings manager's configured dir.
+ * Undefined falls through to SessionManager's per-cwd default. */
+function resolveSessionDir(parsed: ReturnType<typeof parseArgs>, cwd: string): string | undefined {
+	if (parsed.sessionDir) return resolveRunnerPath(parsed.sessionDir, cwd);
+	const envDir = process.env.PI_CODING_AGENT_SESSION_DIR;
+	if (envDir) return envDir;
+	return SettingsManager.create(cwd).getSessionDir();
+}
+
+export function buildRunnerPlan(argv: string[], cwd: string): RunnerPlan {
+	const parsed = parseArgs(argv);
+	for (const d of parsed.diagnostics) {
+		if (d.type === "error") throw new RunnerUsageError(d.message);
+	}
+	if (parsed.fileArgs.length > 0) {
+		// @file expansion lives in the CLI's file processor, which is not part
+		// of the public SDK surface. The dispatch never emits @file args (the
+		// task is a single positional message); refuse loudly rather than
+		// silently dropping content the caller meant to send.
+		throw new RunnerUsageError("runner does not support @file arguments");
+	}
+	// Session selectors that need the interactive picker or a TUI have no
+	// headless meaning; the dispatch never emits them.
+	if (parsed.fork || parsed.continue || parsed.resume) {
+		throw new RunnerUsageError("runner supports only --session <path> and --no-session");
+	}
+	const agentDir = getAgentDir();
+	const sessionDir = resolveSessionDir(parsed, cwd);
+	const [initialMessage, ...messages] = parsed.messages;
+	return {
+		cwd,
+		initialMessage,
+		messages,
+		session: resolveSessionSpec(parsed, cwd, sessionDir),
+		sessionId: parsed.sessionId,
+		model: parsed.model,
+		provider: parsed.provider,
+		thinking: parsed.thinking,
+		tools: parsed.tools,
+		excludeTools: parsed.excludeTools,
+		noTools: parsed.noTools ? "all" : parsed.noBuiltinTools ? "builtin" : undefined,
+		systemPrompt: parsed.systemPrompt,
+		appendSystemPrompt: parsed.appendSystemPrompt,
+		sessionDir,
+		agentDir,
+		trustOverride: parsed.projectTrustOverride,
+		extensionFlagValues: parsed.unknownFlags.size > 0 ? parsed.unknownFlags : undefined,
+	};
+}
+
+// ── Project trust (headless resolution) ─────────────────n───────────────────
+//
+// Mirrors resolveProjectTrusted's no-UI path (dist/core/project-trust.js):
+// stored decision wins; without trust-requiring resources the project is
+// trusted by default; otherwise the global defaultProjectTrust decides, and
+// "ask" cannot be answered without a UI so it resolves untrusted. The one
+// case not replicated is an extension's `project_trust` event vote — that
+// needs the loaded extensions result, which only exists after services are
+// built. A subagent child cwd with trust-requiring resources AND a
+// trust-voting extension is the residual gap; it resolves untrusted, which
+// is the safe direction (project resources simply don't load).
+
+export function resolveRunnerProjectTrust(cwd: string, agentDir: string, trustOverride?: boolean): boolean {
+	if (trustOverride !== undefined) return trustOverride;
+	const store = new ProjectTrustStore(agentDir);
+	if (!hasTrustRequiringProjectResources(cwd)) return store.get(cwd) ?? true;
+	const decision = store.get(cwd);
+	if (decision !== null) return decision;
+	const probe = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+	return probe.getDefaultProjectTrust() === "always";
+}
+
+// ── Session construction (the SDK seam) ────────────────────────────────────
+
+function buildSessionManager(plan: RunnerPlan): SessionManager {
+	const newSessionOptions = plan.sessionId !== undefined ? { id: plan.sessionId } : undefined;
+	switch (plan.session.kind) {
+		case "memory":
+			return SessionManager.inMemory(plan.cwd, newSessionOptions);
+		case "open":
+			return SessionManager.open(plan.session.path, plan.sessionDir);
+		case "create": {
+			// CLI parity: an explicit --session-id that already exists locally
+			// opens that session instead of failing the create.
+			if (plan.sessionId !== undefined) {
+				const existing = SessionManager.findById(plan.cwd, plan.sessionId, plan.sessionDir);
+				if (existing) return SessionManager.open(existing, plan.sessionDir);
+			}
+			return SessionManager.create(plan.cwd, plan.sessionDir, newSessionOptions);
+		}
+	}
+}
+
+/** Session options resolved against created services — the same fields the
+ * CLI's buildSessionOptions produces for the flags the dispatch emits. */
+async function resolveSessionOptions(
+	plan: RunnerPlan,
+	services: Awaited<ReturnType<typeof createAgentSessionServices>>,
+): Promise<{
+	model?: Parameters<typeof createAgentSessionFromServices>[0]["model"];
+	thinkingLevel?: ThinkingLevel;
+	tools?: string[];
+	excludeTools?: string[];
+	noTools?: "all" | "builtin";
+	diagnostics: { type: "info" | "warning" | "error"; message: string }[];
+}> {
+	const diagnostics: { type: "info" | "warning" | "error"; message: string }[] = [];
+	let model: Parameters<typeof createAgentSessionFromServices>[0]["model"];
+	let thinkingLevel: ThinkingLevel | undefined;
+	if (plan.model) {
+		const resolved = resolveCliModel({
+			cliProvider: plan.provider,
+			cliModel: plan.model,
+			cliThinking: plan.thinking,
+			modelRuntime: services.modelRuntime,
+		});
+		if (resolved.warning) diagnostics.push({ type: "warning", message: resolved.warning });
+		if (resolved.error) {
+			diagnostics.push({ type: "error", message: resolved.error });
+			return { thinkingLevel: plan.thinking, tools: plan.tools, excludeTools: plan.excludeTools, noTools: plan.noTools, diagnostics };
+		}
+		model = resolved.model;
+		// "<pattern>:<thinking>" shorthand; explicit --thinking still wins.
+		if (!plan.thinking && resolved.thinkingLevel) thinkingLevel = resolved.thinkingLevel;
+	}
+	if (plan.thinking) thinkingLevel = plan.thinking;
+	return { model, thinkingLevel, tools: plan.tools, excludeTools: plan.excludeTools, noTools: plan.noTools, diagnostics };
+}
+
+/** Build the full agent-session runtime for this plan — the runner-side
+ * equivalent of the CLI's createRuntime closure in main.js, minus the
+ * interactive-only pieces (scoped-model cycling, --api-key, session picker). */
+export async function createRunnerRuntime(plan: RunnerPlan): Promise<AgentSessionRuntime> {
+	const sessionManager = buildSessionManager(plan);
+	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager: sm, sessionStartEvent }) => {
+		const projectTrusted = resolveRunnerProjectTrust(cwd, agentDir, plan.trustOverride);
+		const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+		const services = await createAgentSessionServices({
+			cwd,
+			agentDir,
+			settingsManager,
+			modelRuntimeSignal: AbortSignal.timeout(15_000),
+			extensionFlagValues: plan.extensionFlagValues,
+			resourceLoaderOptions: {
+				systemPrompt: plan.systemPrompt,
+				appendSystemPrompt: plan.appendSystemPrompt,
+			},
+		});
+		const { resourceLoader } = services;
+		const diagnostics: AgentSessionRuntimeDiagnostic[] = [...services.diagnostics];
+		// Same extension-load surfacing the CLI does in main.js: a failed
+		// extension is an error diagnostic, a package warning a warning.
+		const extensionsResult = resourceLoader.getExtensions();
+		for (const { path, error } of extensionsResult.errors) {
+			diagnostics.push({ type: "error", message: `Failed to load extension "${path}": ${error}` });
+		}
+		for (const { path, warning } of extensionsResult.warnings ?? []) {
+			diagnostics.push({ type: "warning", message: `Extension package "${path}": ${warning}` });
+		}
+		const sessionOptions = await resolveSessionOptions(plan, services);
+		diagnostics.push(...sessionOptions.diagnostics);
+		const created = await createAgentSessionFromServices({
+			services,
+			sessionManager: sm,
+			sessionStartEvent,
+			model: sessionOptions.model,
+			thinkingLevel: sessionOptions.thinkingLevel,
+			tools: sessionOptions.tools,
+			excludeTools: sessionOptions.excludeTools,
+			noTools: sessionOptions.noTools,
+		});
+		const result: CreateAgentSessionRuntimeResult = { ...created, services, diagnostics };
+		return result;
+	};
+	return createAgentSessionRuntime(createRuntime, {
+		cwd: plan.cwd,
+		agentDir: plan.agentDir,
+		sessionManager,
+	});
+}
+
+// ── The print-mode loop (events → stdout) ──────────────────────────────────
+
+/** The narrow session surface the print loop needs. AgentSession satisfies
+ * it structurally; tests substitute a fake that emits known events. */
+export interface RunnerSession {
+	subscribe(listener: (event: AgentSessionEvent) => void): () => void;
+	prompt(text: string): Promise<void>;
+	bindExtensions(bindings: Parameters<AgentSession["bindExtensions"]>[0]): Promise<void>;
+	readonly sessionManager: { getHeader(): unknown };
+	// Control-channel surface (#96+): present on AgentSession; declared here so
+	// the inbox watcher can attach without reshaping this module.
+	steer(text: string): Promise<unknown>;
+	followUp(text: string): Promise<unknown>;
+}
+
+export interface RunnerIO {
+	/** One stdout line, without the trailing newline. */
+	write(line: string): void;
+	/** One stderr line, without the trailing newline. */
+	error(line: string): void;
+}
+
+/** Bind extensions and subscribe the event projector for one session —
+ * the same two steps print-mode's rebindSession performs, so a session
+ * replacement (extension command) re-arms both. Returns the unsubscribe. */
+async function attachSession(
+	session: RunnerSession,
+	runtime: AgentSessionRuntime,
+	io: RunnerIO,
+): Promise<() => void> {
+	const agentSession = session as unknown as AgentSession;
+	const commandContextActions: ExtensionCommandContextActions = {
+		waitForIdle: () => agentSession.waitForIdle(),
+		newSession: (options) => runtime.newSession(options),
+		fork: async (entryId, options) => {
+			const result = await runtime.fork(entryId, options);
+			return { cancelled: result.cancelled };
+		},
+		navigateTree: async (targetId, options) => {
+			const result = await agentSession.navigateTree(targetId, options);
+			return { cancelled: result.cancelled };
+		},
+		switchSession: (sessionPath, options) => runtime.switchSession(sessionPath, options),
+		reload: () => agentSession.reload(),
+	};
+	await agentSession.bindExtensions({
+		mode: "json",
+		commandContextActions,
+		onError: (err) => {
+			io.error(`Extension error (${err.extensionPath}): ${String(err.error)}`);
+		},
+	});
+	return agentSession.subscribe((event) => {
+		const projected = projectEvent(event);
+		if (projected === undefined) return;
+		io.write(JSON.stringify(projected));
+	});
+}
+
+/** Run the print-mode loop against a live runtime: header line, extension
+ * binding, event subscription, one prompt per message, then disposal.
+ * Returns the process exit code (0 on a completed run, 1 on failure) — the
+ * same contract `pi --mode json -p` gives the daemon today. */
+export async function runRunnerPrint(runtime: AgentSessionRuntime, prompts: string[], io: RunnerIO): Promise<number> {
+	let session = runtime.session as unknown as RunnerSession;
+	let unsubscribe: (() => void) | undefined;
+	const attach = async () => {
+		unsubscribe?.();
+		unsubscribe = await attachSession(session, runtime, io);
+	};
+	runtime.setRebindSession(async () => {
+		session = runtime.session as unknown as RunnerSession;
+		await attach();
+	});
+	try {
+		const header = session.sessionManager.getHeader();
+		if (header) io.write(JSON.stringify(header));
+		await attach();
+		for (const message of prompts) {
+			if (!message) continue;
+			await session.prompt(message);
+		}
+		// JSON print mode exits 0 once the prompt resolves, including when the
+		// assistant ended on an error stopReason — same contract as
+		// `pi --mode json -p` today (only text mode inspects stopReason).
+		return 0;
+	} catch (error) {
+		io.error(error instanceof Error ? error.message : String(error));
+		return 1;
+	} finally {
+		unsubscribe?.();
+		await runtime.dispose();
+	}
+}
+
+// ── CLI entry ──────────────────────────────────────────────────────────────
+
+function stdioIO(): RunnerIO {
+	return {
+		write: (line) => {
+			process.stdout.write(`${line}\n`);
+		},
+		error: (line) => {
+			process.stderr.write(`${line}\n`);
+		},
+	};
+}
+
+/** Diagnostics from runtime creation, printed like the CLI's
+ * reportDiagnostics: warnings to stderr, errors abort before prompting. */
+function reportRunnerDiagnostics(
+	diagnostics: readonly { type: "info" | "warning" | "error"; message: string }[],
+	io: RunnerIO,
+): boolean {
+	let hasError = false;
+	for (const d of diagnostics) {
+		if (d.type === "error") hasError = true;
+		io.error(`${d.type === "error" ? "Error" : d.type === "warning" ? "Warning" : "Info"}: ${d.message}`);
+	}
+	return hasError;
+}
+
+export async function main(
+	argv: string[],
+	onRuntime?: (runtime: AgentSessionRuntime | undefined) => void,
+): Promise<number> {
+	const io = stdioIO();
+	const cwd = process.cwd();
+	let plan: RunnerPlan;
+	try {
+		plan = buildRunnerPlan(argv, cwd);
+	} catch (error) {
+		io.error(error instanceof Error ? error.message : String(error));
+		return 1;
+	}
+	let runtime: AgentSessionRuntime;
+	try {
+		runtime = await createRunnerRuntime(plan);
+	} catch (error) {
+		io.error(error instanceof Error ? error.message : String(error));
+		return 1;
+	}
+	onRuntime?.(runtime);
+	if (reportRunnerDiagnostics(runtime.diagnostics, io)) {
+		await runtime.dispose();
+		onRuntime?.(undefined);
+		return 1;
+	}
+	const prompts = [plan.initialMessage, ...plan.messages].filter((m): m is string => typeof m === "string" && m.length > 0);
+	const code = await runRunnerPrint(runtime, prompts, io);
+	onRuntime?.(undefined);
+	return code;
+}
+
+// Auto-run only when this file is the process entry — importing it for tests
+// or from another module must not start a session. argv[1] is the script
+// path under node, bun, and jiti alike.
+function isMainModule(): boolean {
+	const entry = process.argv[1];
+	if (!entry) return false;
+	try {
+		return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+}
+
+if (isMainModule()) {
+	// SIGTERM/SIGHUP get the same graceful-dispose-then-exit treatment
+	// print-mode gives them, so `pueue kill` still lands cleanly. The default
+	// disposition would already terminate the process; this only makes the
+	// teardown deterministic (session file flushed, extensions shut down).
+	// A repeated signal forces exit mid-dispose, matching print-mode.
+	let runtime: AgentSessionRuntime | undefined;
+	const onSignal = (code: number) => {
+		const dispose = runtime?.dispose().catch(() => {}) ?? Promise.resolve();
+		void dispose.finally(() => process.exit(code));
+	};
+	process.on("SIGTERM", () => onSignal(143));
+	if (process.platform !== "win32") {
+		process.on("SIGHUP", () => onSignal(129));
+	}
+	void main(process.argv.slice(2), (r) => {
+		runtime = r;
+	}).then((code) => {
+		process.exitCode = code;
+	});
+}
