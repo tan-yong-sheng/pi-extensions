@@ -31,6 +31,7 @@ import {
 	getMarkdownTheme,
 	parseFrontmatter,
 	SessionManager,
+	SettingsManager,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -41,6 +42,7 @@ import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
 import { getRunnerInvocation } from "./runner-invocation.ts";
+import { controlChannelEnabled } from "./control-channel-flag.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, type DispatchWake } from "../model/task-label.ts";
 import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "../dispatch/task-dispatch.ts";
 
@@ -419,6 +421,48 @@ export async function writePromptToTempFilePersistent(agentName: string, prompt:
 	await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
 	return { dir: tmpDir, filePath };
 }
+/** Read the settings that decide whether the control channel is on, FRESH
+ * from disk at dispatch time.
+ *
+ * Why not `pi.getSettings()`: that returns the settings as of session
+ * start, and the SDK has NO settings.json watcher (the only fs.watch
+ * users are utils/fs-watch.js, the theme controller and the git state
+ * provider). So flipping the flag in settings.json would only take effect
+ * after a `/reload` — the acceptance criterion is that switching the flag
+ * does not require a restart of the parent session, and a fresh read is
+ * the only version of that which cannot be argued with.
+ *
+ * `SettingsManager.create(cwd, agentDir, ...)` reads from storage at
+ * construction time, so this sees the file as it is right now. Project
+ * scope (`<cwd>/.pi/settings.json`) wins over global scope
+ * (`<agentDir>/settings.json`), so the feature can be switched per
+ * project without touching the global file.
+ *
+ * A read failure (unreadable file, unavailable storage) must not break
+ * dispatch: the flag defaults to OFF, so an error means "off", which is
+ * the safe direction — the pre-control-channel behaviour. */
+export function readControlChannelSettings(cwd: string): unknown {
+	try {
+		return SettingsManager.create(cwd, getAgentDir(), { projectTrusted: true }).getSettings();
+	} catch {
+		// Unreadable settings -> the flag is OFF -> pre-control-channel
+		// behaviour. Never fail a dispatch over a settings read.
+		return undefined;
+	}
+}
+
+/** Choose the child invocation for a dispatched background subagent.
+ *
+ * OFF (the default): the plain `pi --mode json -p` invocation — the
+ * behaviour before the control channel existed. ON: the runner
+ * invocation, which gives the child a live control inbox.
+ *
+ * Exported so the choice can be pinned by a test without dispatching
+ * anything. The flag itself is read by readControlChannelSettings. */
+export function selectSubagentInvocation(args: string[], controlChannel: boolean): { command: string; args: string[] } {
+	return controlChannel ? getRunnerInvocation(args) : getPiInvocation(args);
+}
+
 export function getPiInvocation(args: string[]): { command: string; args: string[] } {
 	const currentScript = process.argv[1];
 	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
@@ -797,11 +841,23 @@ export async function runSingleAgentBackground(
 	// convention) — the tail push still delivers full ancestry at
 	// completion. The task passes through unprefixed.
 	args.push(`Task: ${task}`);
+	// #101: the control channel is OFF by default. With the flag off the
+	// dispatched child is a plain `pi --mode json -p` — identical to the
+	// behaviour before the control channel existed — and no inbox is minted
+	// or injected. With the flag on the child runs through the runner, so
+	// it can be steered.
+	//
+	// The flag is read FRESH at dispatch time, not from the session's
+	// settings snapshot: pi.getSettings() returns the settings as of
+	// session start, and the SDK has no settings.json watcher, so flipping
+	// the file would need a /reload. Reading the file here means flipping
+	// the flag takes effect on the NEXT dispatch with no parent restart.
+	const controlChannel = controlChannelEnabled(readControlChannelSettings(defaultCwd));
 	// #105: the dispatched child is the runner, not a `pi --mode json -p`
 	// CLI call — identical argv, runner script under the same runtime,
 	// unchanged PTY wrapper. #101's off-by-default flag switches this one
 	// call back to getPiInvocation(args); keep the choice in this spot only.
-	const invocation = getRunnerInvocation(args);
+	const invocation = selectSubagentInvocation(args, controlChannel);
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
 	const groupNames = sessionGroups(sessionId);
@@ -866,7 +922,7 @@ export async function runSingleAgentBackground(
 			duplicateReason: () => "",
 			commandPreview: taskPreview,
 			subagentAgent: agentName,
-			controlInbox: true,
+			controlInbox: controlChannel,
 			signal,
 		});
 	} catch (e) {
