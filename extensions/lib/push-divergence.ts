@@ -78,6 +78,13 @@ export function parsePushedRefs(input: string): PushedBranch[] {
 export type GitRunner = (
 	cwd: string,
 	args: string[],
+	/**
+	 * Optional per-call timeout in milliseconds. `main` passes the time
+	 * remaining in the overall budget, so a slow remote cannot push the check
+	 * past its deadline. Runners that ignore it still work; `defaultRunner`
+	 * honours it.
+	 */
+	timeoutMs?: number,
 ) => Promise<{ stdout: string; stderr: string; code: number }>;
 
 /**
@@ -112,8 +119,10 @@ export const MAX_REFS_CHECKED = 20;
 export const OVERALL_BUDGET_MS = 10_000;
 
 /** The default runner: git in the repository, with the narrowed environment. */
-export const defaultRunner: GitRunner = async (cwd, args) => {
-	const result = await runGitIn(cwd, args, { timeout: GIT_TIMEOUT_MS });
+export const defaultRunner: GitRunner = async (cwd, args, timeoutMs) => {
+	const result = await runGitIn(cwd, args, {
+		timeout: timeoutMs ?? GIT_TIMEOUT_MS,
+	});
 	return { stdout: result.stdout, stderr: result.stderr, code: result.code };
 };
 
@@ -149,9 +158,19 @@ export async function resolveBaseBranch(
 		// Strip the `<remote>/` prefix by position, not by regex: a remote name
 		// may contain regex metacharacters (dots are common), and building a
 		// pattern from it would match more than the literal prefix.
+		//
+		// Only accept a value that actually carries the prefix. `refs/remotes/
+		// <remote>/HEAD` is a symbolic ref whose target is repository
+		// configuration, so it can point anywhere — `refs/heads/topic`, or
+		// `upstream/main`. Using such a value as a branch name would query the
+		// remote for `refs/heads/refs/heads/topic` and silently pick the wrong
+		// base, or suppress the warning entirely. Anything unexpected falls
+		// through to the `main`/`master` candidates.
 		const prefix = `${remote}/`;
-		const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
-		if (name) return name;
+		if (raw.startsWith(prefix)) {
+			const name = raw.slice(prefix.length);
+			if (name) return name;
+		}
 	}
 	for (const candidate of ["main", "master"]) {
 		const exists = await git(cwd, [
@@ -380,10 +399,20 @@ export async function main(
 		// large push could hold the hook for minutes even though every
 		// individual call times out. Past the cap the check stops and stays
 		// silent — a warning is worth having, a slow push is not.
+		//
+		// The deadline is enforced twice: before each branch, and by clamping
+		// every git call's timeout to the time remaining. Checking only
+		// between branches would let one branch's several sequential calls
+		// overrun the budget by tens of seconds.
 		const deadline = Date.now() + OVERALL_BUDGET_MS;
+		const bounded: GitRunner = async (callCwd, args) => {
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) return { stdout: "", stderr: "", code: 1 };
+			return git(callCwd, args, remaining);
+		};
 		for (const branch of branches.slice(0, MAX_REFS_CHECKED)) {
 			if (Date.now() >= deadline) break;
-			const verdict = await evaluateBranch(git, cwd, branch);
+			const verdict = await evaluateBranch(bounded, cwd, branch);
 			if (verdict) process.stderr.write(`${formatWarning(verdict)}\n`);
 		}
 	} catch {

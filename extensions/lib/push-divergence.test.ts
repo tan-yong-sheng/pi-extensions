@@ -170,6 +170,24 @@ describe("resolveBaseBranch", () => {
     );
   });
 
+  it("falls back when the symbolic ref does not point at this remote", async () => {
+    // `refs/remotes/<remote>/HEAD` is a symbolic ref whose target is repository
+    // configuration, so it can point anywhere. Accepting a value without the
+    // `<remote>/` prefix would query the remote for
+    // `refs/heads/refs/heads/topic` and silently pick the wrong base.
+    const git_: GitRunner = async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "refs/heads/topic\n", stderr: "", code: 0 };
+      }
+      return {
+        stdout: "",
+        stderr: "",
+        code: args.includes("refs/remotes/origin/main") ? 0 : 1,
+      };
+    };
+    expect(await resolveBaseBranch(git_, "/repo", "origin")).toBe("main");
+  });
+
   it("falls back to main, then master", async () => {
     const git_: GitRunner = async (_cwd, args) => {
       if (args[0] === "symbolic-ref") {
@@ -496,7 +514,8 @@ describe("main", () => {
   it("defaultRunner applies the production timeout", async () => {
     // The test above proves the mechanism; this proves the wiring. If
     // `defaultRunner` stopped passing `GIT_TIMEOUT_MS`, the call below would
-    // hang for the sleeper's full 30 s and blow the test timeout.
+    // hang for the sleeper's full 30 s. Race it against a short timer so the
+    // test fails promptly instead of stalling the suite.
     const dir = tempDir("pd-sleeper-");
     const sleeper = join(dir, "git");
     writeFileSync(sleeper, "#!/bin/sh\nsleep 30\n");
@@ -508,14 +527,19 @@ describe("main", () => {
     process.env.GIT_BIN = sleeper;
     const started = Date.now();
     try {
-      await defaultRunner(dir, ["ls-remote", "origin", "main"]);
+      const result = await Promise.race([
+        defaultRunner(dir, ["ls-remote", "origin", "main"]).then(() => "done"),
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve("timed-out"), GIT_TIMEOUT_MS + 3_000),
+        ),
+      ]);
+      const elapsed = Date.now() - started;
+      expect(result).toBe("done");
+      expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
     } finally {
       if (original === undefined) delete process.env.GIT_BIN;
       else process.env.GIT_BIN = original;
     }
-    const elapsed = Date.now() - started;
-
-    expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
   });
 
   it("uses a production timeout that is finite and short enough to be worth waiting for", () => {
@@ -563,10 +587,12 @@ describe("main", () => {
   });
 
   it("stops once the overall budget is spent", async () => {
-    // Each git call here burns real time, so the deadline is what ends the
-    // loop rather than the ref cap.
+    // Each git call burns real time, so the deadline — not the ref cap — is
+    // what ends the loop. The calls must be slow enough that a single branch
+    // (which makes several of them) crosses the budget, otherwise removing
+    // the deadline check would still pass.
     const runner: GitRunner = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, OVERALL_BUDGET_MS / 4));
       return { stdout: "", stderr: "", code: 1 };
     };
     const input = Array.from(
@@ -577,9 +603,11 @@ describe("main", () => {
     const code = await main("/repo", input, runner);
     const elapsed = Date.now() - started;
     expect(code).toBe(0);
-    // 200 refs at ~4 calls each would be far past this without the budget.
-    expect(elapsed).toBeLessThan(OVERALL_BUDGET_MS + 5_000);
-  });
+    // Without the deadline this would run for every ref; with it, the check
+    // stops shortly after the budget. The margin covers the last in-flight
+    // call, which the per-call timeout bounds.
+    expect(elapsed).toBeLessThan(OVERALL_BUDGET_MS + GIT_TIMEOUT_MS + 2_000);
+  }, 20_000);
 });
 
 describe.skipIf(!hasGit)("against a real repository", () => {
