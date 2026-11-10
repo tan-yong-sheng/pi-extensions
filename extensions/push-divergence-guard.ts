@@ -1,0 +1,252 @@
+/**
+ * Push divergence guard: warns when a `git push` publishes a branch that is
+ * behind its base branch AND would conflict with it.
+ *
+ * This is the extension version of the `pre-push` hook. The hook ran inside
+ * git's own process and printed to stderr — the TUI saw it, the LLM never
+ * did. The extension runs inside Pi, so the warning goes through
+ * `pi.sendMessage` and lands in the LLM's context as a real message. That is
+ * the whole point: a warning the model cannot see is a warning nobody reads.
+ *
+ * Both `bash` tool calls and `!` commands are watched, because either can
+ * push. The push target is resolved by `pushTargets` — the same grammar
+ * `pr-size-guard` uses — so a `git -C /repo push` measures /repo, not the
+ * session cwd.
+ *
+ * Wiring decisions worth keeping:
+ *   - `git` runs through `runGitIn` (argv arrays, no shell), which strips the
+ *     repository-local variables git exports to hooks. Deliberately not
+ *     `pi.exec`: its options carry no `env`, so the child inherits an
+ *     ambient `GIT_DIR` and reads the repository that variable names
+ *     instead of the one the push runs in (issue #49).
+ *   - The check is warning-only by contract. A `tool_call` handler that
+ *     throws blocks the tool, so every path — including a crash — resolves
+ *     to "push is allowed". `pi.sendMessage` is synchronous in practice but
+ *     a throw there is caught for the same reason.
+ *   - `deliverAs: "followUp"` not `"steer"`: the warning describes the push
+ *     that just ran, not the command in flight, so it waits until the agent
+ *     has nothing left to do rather than interrupting mid-turn.
+ *   - `ctx.ui.notify` is a no-op in print/json modes, so a warning there
+ *     would be lost. Headless runs get the same message on stderr instead —
+ *     the only surface a CI or `-p` run can see. Never both: stderr would
+ *     corrupt the TUI.
+ */
+import { writeSync } from "node:fs";
+import { statSync } from "node:fs";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { runGitIn } from "./lib/git-env.ts";
+import {
+  evaluateBranch,
+  formatWarning,
+  MAX_REFS_CHECKED,
+  OVERALL_BUDGET_MS,
+  type GitRunner,
+  type PushedBranch,
+} from "./lib/push-divergence.ts";
+import { pushTargets } from "./pr-size-guard.ts";
+
+const PREFIX = "push divergence:";
+
+/** The timeout for each individual git call inside the check. */
+const GIT_TIMEOUT_MS = 4_000;
+
+export interface GuardDeps {
+  /** The process seam for git. Defaults to `runGitIn`, which spawns with the
+   * repository-local environment removed; injected so tests can drive the
+   * decision logic without spawning anything. */
+  runGit?: (cwd: string, args: string[], timeoutMs?: number) => Promise<{
+    stdout: string;
+    stderr: string;
+    code: number;
+  }>;
+  /** Whether a path is a directory. Injected so a test can drive the guard
+   * with paths that are not on this machine. */
+  isDirectory?: (path: string) => boolean;
+  /** Where a headless warning goes. Injected so a test can observe it. */
+  writeWarning?: (message: string) => void;
+  /** The pi API surface the guard needs. Injected so a test can observe the
+   * message without a real Pi session. */
+  sendMessage?: (
+    message: { customType: string; content: string; display: boolean },
+    options: { deliverAs: "steer" | "followUp" | "nextTurn"; triggerTurn: boolean },
+  ) => void;
+}
+
+/** Prints one line to stderr. No ANSI, no control bytes — a CI log is the
+ * consumer. `writeSync` rather than `process.stderr.write`: the latter
+ * reports a closed pipe as an async 'error' event, which no try/catch can
+ * see. See `stderrWarning` in pr-size-guard.ts for the full reasoning. */
+function stderrWarning(message: string): void {
+  writeSync(2, `${message}\n`);
+}
+
+/**
+ * The git runner the check uses: `runGitIn` with the per-call timeout the
+ * budget hands it, clamped to the per-call bound. Mirrors `defaultRunner`
+ * in push-divergence.ts but takes the timeout from the caller.
+ */
+function makeGitRunner(
+  runGit: NonNullable<GuardDeps["runGit"]>,
+): GitRunner {
+  return async (cwd, args, timeoutMs) => {
+    const result = await runGit(cwd, args, timeoutMs);
+    return { stdout: result.stdout, stderr: result.stderr, code: result.code };
+  };
+}
+
+/**
+ * Parse `git push --dry-run --porcelain` output into the branches being
+ * pushed. The porcelain format is `<flag>\t<from>:<to>\t<summary>` where
+ * flag is `*` (new), `+` (forced), `-` (delete), `=` (up to date), or ` `
+ * (fast-forward). Only branch-to-branch pushes are returned; tags,
+ * deletions, and non-branch refs are skipped.
+ *
+ * `from` may be a full ref (`refs/heads/feature`), a rev expression
+ * (`HEAD~1`), or a branch name (`feature`). `to` is always a full ref.
+ */
+function parseDryRunRefs(output: string): Array<{ from: string; to: string }> {
+  const refs: Array<{ from: string; to: string }> = [];
+  for (const line of output.split("\n")) {
+    const match = /^[ *+=-]\t([^:]+):([^\t]+)/.exec(line);
+    if (!match) continue;
+    const [, from, to] = match;
+    if (!to.startsWith("refs/heads/")) continue;
+    refs.push({ from, to });
+  }
+  return refs;
+}
+
+export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
+  const runGit = deps.runGit ?? (async (cwd: string, args: string[], timeoutMs?: number) => {
+    return runGitIn(cwd, args, { timeout: timeoutMs ?? GIT_TIMEOUT_MS });
+  });
+  const isDirectory = deps.isDirectory ?? ((path: string) => {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  const writeWarning = deps.writeWarning ?? stderrWarning;
+  const sendMessage = deps.sendMessage ?? ((message, options) => {
+    pi.sendMessage(message, options);
+  });
+
+  /** One warning, on whichever surface the mode actually has: `ctx.ui.notify`
+   * in the TUI/RPC, stderr in print/json, where the UI is a no-op. */
+  const warn = (ctx: ExtensionContext, message: string): void => {
+    try {
+      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      else writeWarning(message);
+    } catch {
+      // Best effort only. A warning that cannot be delivered is not an error
+      // this guard may convert into a blocked `git push`.
+    }
+  };
+
+  /** The warning reaches the LLM as a real message, not just the TUI. */
+  const warnLLM = (ctx: ExtensionContext, message: string): void => {
+    try {
+      sendMessage(
+        { customType: "push-divergence", content: message, display: true },
+        { deliverAs: "followUp", triggerTurn: false },
+      );
+    } catch {
+      // Best effort only. A warning that cannot be delivered is not an error
+      // this guard may convert into a blocked `git push`.
+    }
+  };
+
+  async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
+    try {
+      const targets = pushTargets(command, cwd);
+      if (targets.length === 0) return;
+
+      const gitRunner = makeGitRunner(runGit);
+      const deadline = Date.now() + OVERALL_BUDGET_MS;
+      const bounded: GitRunner = async (callCwd, args) => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { stdout: "", stderr: "", code: 1 };
+        return gitRunner(callCwd, args, Math.min(remaining, GIT_TIMEOUT_MS));
+      };
+
+      for (const target of targets) {
+        if (!target.confident) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable, a \`--git-dir\`/\`--work-tree\` option, a \`nice\`/\`time\` wrapper or \`cd -\` is involved; push is allowed.`,
+          );
+          continue;
+        }
+
+        const missing = target.dependsOn.find((path) => !isDirectory(path));
+        if (missing !== undefined) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets — ${missing} is not a directory; push is allowed.`,
+          );
+          continue;
+        }
+
+        if (!isDirectory(target.cwd)) {
+          warn(
+            ctx,
+            `${PREFIX} could not determine which repository this push targets — ${target.cwd} is not a directory; push is allowed.`,
+          );
+          continue;
+        }
+
+        // Ask git what the push would send. `git push --dry-run --porcelain`
+        // prints the same ref lines a pre-push hook receives on stdin,
+        // without pushing. The `--porcelain` flag gives machine-readable
+        // output; without it git prints human-readable progress.
+        const dryRun = await runGit(target.cwd, ["push", "--dry-run", "--porcelain"], GIT_TIMEOUT_MS);
+        if (dryRun.code !== 0) continue;
+
+        const refs = parseDryRunRefs(dryRun.stdout);
+        if (refs.length === 0) continue;
+
+        for (const ref of refs.slice(0, MAX_REFS_CHECKED)) {
+          if (Date.now() >= deadline) break;
+
+          // Resolve the local ref/rev to a SHA. `from` may be a full ref,
+          // a branch name, or a rev expression like `HEAD~1`.
+          const shaResult = await runGit(target.cwd, ["rev-parse", "--verify", ref.from], GIT_TIMEOUT_MS);
+          if (shaResult.code !== 0) continue;
+          const localSha = shaResult.stdout.trim();
+          if (!localSha || /^0+$/.test(localSha)) continue;
+
+          // The branch name is the remote ref without `refs/heads/`.
+          const branch = ref.to.slice("refs/heads/".length);
+
+          const verdict = await evaluateBranch(bounded, target.cwd, {
+            branch,
+            localSha,
+          });
+          if (verdict) {
+            const message = formatWarning(verdict);
+            warn(ctx, message);
+            warnLLM(ctx, message);
+          }
+        }
+      }
+    } catch (error) {
+      // Never let this guard be the reason a push fails: a throw from a
+      // `tool_call` handler blocks the tool, and a `user_bash` handler failure
+      // blocks the command.
+      const detail = error instanceof Error ? error.message : String(error);
+      warn(ctx, `${PREFIX} check failed (${detail}); push is allowed.`);
+    }
+  }
+
+  pi.on("tool_call", async (event, ctx) => {
+    if (!isBashToolCall(event)) return;
+    await check(event.input.command, ctx.cwd, ctx);
+  });
+
+  pi.on("user_bash", async (event, ctx) => {
+    // Returning nothing hands the command back to local execution unchanged.
+    await check(event.command, event.cwd, ctx);
+  });
+}

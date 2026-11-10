@@ -144,40 +144,11 @@ pre-push:
         the gate is clean), `test`. Fix the cause rather than skipping the push;
         `LEFTHOOK=0 git push` is the escape hatch.
 
-    # Warn when the pushed branch is behind its base AND the merge conflicts.
-    #
-    # The warning only — it never blocks. A hook that fails aborts the push,
-    # so this step must exit 0 on every path, including a crash inside it.
-    #
-    # `|| true` is what guarantees that, and it is the only thing that does.
-    # The script returns 0 unconditionally and catches its own errors, but a
-    # `bun` that cannot start, a missing file, or an unhandled rejection
-    # would exit non-zero and abort the push. A warning that can refuse a
-    # push is not a warning. The cost is that a genuinely broken check is
-    # silent; the check reports nothing it cannot prove, so silence is its
-    # normal state anyway.
-    #
-    # Being behind the base is the normal state of a feature branch (measured
-    # on this repository: 17 of 35 branches were behind origin/main), so
-    # warning on "behind" alone would fire on roughly half of all pushes and
-    # almost always harmlessly. It warns only when the merge would actually
-    # conflict — i.e. when the rebase will require resolving something.
-    #
-    # `use_stdin: true` is load-bearing. Git hands a pre-push hook the refs
-    # being pushed on stdin; without this flag lefthook consumes stdin itself
-    # (it wants it for `{push_files}`) and the command receives nothing.
-    # Verified on a real push:
-    #   refs/heads/feature <sha> refs/heads/brandnew 0000...0
-    #
-    # `root: "extensions/"` because the script lives under `extensions/`, and
-    # the git root is `~/.pi/agent` — a live agent directory whose contents
-    # this step has no business touching. Note the difference from the two
-    # steps above: this one reads the repository, not the working tree, and
-    # git finds the repository from any subdirectory.
-    #
-    # The `env -u` prefix mirrors the `validate` step above: git exports
-    # repository-local variables to this hook, and they outrank `cwd`.
-    divergence:
-      root: "extensions/"
-      use_stdin: true
-      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run lib/push-divergence.ts || true
+    # The divergence warning moved to extensions/push-divergence-guard.ts.
+    # The hook version printed to stderr, which the TUI saw but the LLM
+    # never did — a warning the model cannot see is a warning nobody reads.
+    # The extension runs inside Pi and delivers the warning via
+    # `pi.sendMessage`, so it lands in the LLM's context as a real message.
+    # It also works on every repository regardless of whether lefthook or
+    # husky is installed, because it hooks `tool_call`/`user_bash` instead
+    # of git's hook chain.

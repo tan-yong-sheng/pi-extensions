@@ -88,10 +88,10 @@ Rules (per [Pi docs](https://pi.dev)):
   Example: copy the whole `task-orchestrator/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
-> **Most extensions need `lib/` too.** Eight of the ten copyable extensions
+> **Most extensions need `lib/` too.** Nine of the fourteen copyable extensions
 > import a helper from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
 > `git-branch-move-guard.ts`,
-> `protected-paths.ts`, `task-orchestrator/`, `web-browser/`. Copy the
+> `protected-paths.ts`, `pr-size-guard.ts`, `push-divergence-guard.ts`, `task-orchestrator/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
 > nothing.
@@ -124,6 +124,7 @@ binary either degrades or blocks.
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+ | a refusal explaining the alternatives | nothing | — |
 | `pr-size-guard.ts` | Warns before `git push` when the PR diff exceeds 800 changed lines or 20 files; never blocks | a warning naming the size and the base | `git`; `gh` for a stacked PR's base | warns once at startup, falls back to the remote default branch |
+| `push-divergence-guard.ts` | Warns before `git push` when the pushed branch is behind its base AND would conflict; never blocks; warning reaches the LLM via `pi.sendMessage` | a warning in the LLM's context and on the TUI/stderr | `git` | stays silent on any failure — push is never blocked |
 | `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | nothing | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |

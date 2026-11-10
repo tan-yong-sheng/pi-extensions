@@ -2,18 +2,29 @@
  * Warn before a push publishes a branch that is behind its base branch AND
  * would conflict with it.
  *
- * A `pre-push` hook, not an extension: the hook is handed the exact ref and
- * sha being published, so there is no command line to parse and no
- * approximation of which branch is being pushed. It also fires for pushes the
- * agent did not make.
+ * The decision logic shared by two surfaces:
+ *
+ * 1. `extensions/push-divergence-guard.ts` — the Pi extension. It watches
+ *    `tool_call`/`user_bash` for `git push`, runs `git push --dry-run
+ *    --porcelain` to learn which refs would be sent, and delivers the
+ *    warning through `pi.sendMessage` so it lands in the LLM's context.
+ *    This is the primary path: it works on every repository regardless of
+ *    whether lefthook or husky is installed, and the warning reaches the
+ *    model, not just the TUI.
+ *
+ * 2. The `pre-push` hook entry point (`main`/`readStdin` at the bottom).
+ *    Kept for pushes the agent did not make through Pi — a human running
+ *    `git push` in a terminal, or a CI job. The hook is handed the exact
+ *    ref and sha on stdin, so there is no command line to parse.
  *
  * Two properties this module exists to guarantee:
  *
  * 1. The base tip is the remote's, never a stale `refs/remotes/origin/<base>`.
  *    A divergence answer computed against a stale tracking ref says "up to
  *    date" when the branch is not, and a wrong warning is worse than none.
- * 2. Nothing here can block a push. Git aborts the push when a hook exits
- *    non-zero, so every path — including a crash in this code — exits 0.
+ * 2. Nothing here can block a push. The hook path exits 0 on every path,
+ *    including a crash; the extension path catches every error and lets
+ *    the push proceed.
  *
  * The warning is also narrow on purpose. Being behind the base branch is the
  * normal state of a feature branch (measured: 17 of 35 branches on this
