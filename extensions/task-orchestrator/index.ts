@@ -1469,12 +1469,18 @@ async function handleAction({
 		const report = await deliver(
 			{
 				readLog: async (id) => {
-					const logResult = await runPueue(["log", "--json", "--lines", String(SUBAGENT_LOG_LINES), String(id)], signal);
-					if (logResult.code !== 0 || !logResult.stdout.trim()) return "";
 					try {
+						const logResult = await runPueue(["log", "--json", "--lines", String(SUBAGENT_LOG_LINES), String(id)], signal);
+						if (logResult.code !== 0 || !logResult.stdout.trim()) return "";
 						const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
 						return logs[String(id)]?.output ?? "";
 					} catch {
+						// C3: runPueue throws on timeout / binary-missing / non-zero
+						// exit, and parseJson throws on malformed output. A log-read
+						// failure must not escape after submitControlRequest has
+						// already committed the request — the poll loop treats ""
+						// as "no outcome line yet" and keeps polling until the
+						// deadline, then reports "pending".
 						return "";
 					}
 				},

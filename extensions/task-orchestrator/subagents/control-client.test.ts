@@ -172,6 +172,29 @@ describe("steerTask delivery", () => {
 		}
 	});
 
+	test("C3: a throwing readLog dep degrades to pending, never escapes after submit", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const report = await steerTask(
+				deps({
+					readLog: async () => { throw new Error("pueue log timed out"); },
+				}),
+				target({ controlInbox: dir }),
+			);
+			// The request was committed to the inbox before the poll; a throwing
+			// log read must not escape and make the caller retry with a fresh id
+			// (the duplicate guard misses it) — one user action becomes two.
+			expect(report.ok).toBe(true);
+			if (report.ok) expect(report.outcome).toBe("pending");
+			// The request actually landed — it was not silently dropped.
+			const { readdirSync } = await import("node:fs");
+			const files = readdirSync(join(dir, "steer")).filter((n) => n.endsWith(".json"));
+			expect(files).toHaveLength(1);
+		} finally {
+			cleanup();
+		}
+	});
+
 	test("the request actually lands in the steer lane", async () => {
 		const { dir, cleanup } = tmpDir();
 		try {

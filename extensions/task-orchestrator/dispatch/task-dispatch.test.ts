@@ -378,6 +378,28 @@ describe("dispatchTask", () => {
 			rmSync(minted, { recursive: true, force: true });
 		});
 
+		test("C1: the dispatch record (with controlInbox) is persisted BEFORE pueue start", async () => {
+			const r = runners();
+			const entries: NoteDispatchEntry[] = [];
+			let minted = "";
+			r.pueueEnvSet = async (_id, _key, value) => {
+				r.calls.push("envset");
+				minted = value;
+				return { code: 0, stdout: "", stderr: "" };
+			};
+			r.noteDispatch = (_sid, _id, entry) => { entries.push(entry); r.calls.push("noteDispatch"); };
+			const outcome = await dispatchTask("pi --mode json -p x", SID, ["g"], "/tmp", r, subLabel, inboxExtra);
+			expect(outcome.ok).toBe(true);
+			// C1: noteDispatch (which records controlInbox) must precede pueue
+			// start, so a /reload in the start→persist window cannot lose the
+			// record and leave the task permanently unsteerable.
+			expect(r.calls.indexOf("noteDispatch")).toBeGreaterThan(-1);
+			expect(r.calls.indexOf("noteDispatch")).toBeLessThan(r.calls.indexOf("start:41"));
+			expect(entries).toHaveLength(1);
+			expect(entries[0]?.controlInbox).toBe(minted);
+			rmSync(minted, { recursive: true, force: true });
+		});
+
 		test("two inbox dispatches mint distinct paths", async () => {
 			const minted: string[] = [];
 			const r = runners({

@@ -968,6 +968,29 @@ export async function dispatchTask(
 		runners.settleEphemeral?.(settleSlug, { path: claimedPath, branch: worktreeBranchName(createSlug), taskId: numericId, baseSha: created.baseSha });
 		ephemeralClaim = { slug: finalSlug, path: claimedPath, branch: worktreeBranchName(createSlug), taskId: numericId, baseSha: created.baseSha };
 	}
+	// The dispatch record's fields are all known while the task is still
+	// Stashed (the numeric id and the minted inbox path exist before any
+	// start call). Built once here so the non-managed inbox path can persist
+	// it BEFORE releasing the task (C1) and every other path persists it in
+	// the usual post-start sequence below.
+	const dispatchEntry: NoteDispatchEntry = {
+		group: groupName,
+		onCompletion: plan.effectiveOnCompletion,
+		command: (extra.commandPreview ?? command).slice(0, 200),
+		queuedAt: Date.now(),
+		chainAfter: plan.afterList,
+		// chains++: no chainId/isTail written (compat fields stay on the
+		// entry type for legacy blob reads).
+		completionInstruction: labelInput.completionInstruction,
+		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
+		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),
+		...(controlInboxDir !== undefined ? { controlInbox: controlInboxDir } : {}),
+	};
+	// Set once the dispatch record is persisted. The non-managed inbox path
+	// persists it BEFORE pueue start (below) so a /reload in the start→persist
+	// window cannot lose the record and leave the task permanently
+	// unsteerable; every other path persists it post-start.
+	let dispatchRecorded = false;
 	// #98: a non-worktree inbox dispatch was added --stashed for the
 	// injection window above; release it now. A delayed dispatch stays
 	// Stashed — the daemon starts it when the delay elapses, with
@@ -977,6 +1000,14 @@ export async function dispatchTask(
 			const tail = await removeStranded(numericId);
 			return { ok: false, duplicateReason: `bg_task refused: control inbox dispatch needs pueue start support${tail}` };
 		}
+		// C1: persist the dispatch record (with controlInbox) BEFORE releasing
+		// the task from Stashed. A /reload between start and persist would
+		// otherwise lose the record and leave the task permanently
+		// unsteerable. The waiter/footer/catchUp still run after start (they
+		// assume a running task). removeStranded on a failed start drops the
+		// task and inbox as before.
+		runners.noteDispatch(sessionId, numericId, dispatchEntry);
+		dispatchRecorded = true;
 		let started: CliResult;
 		try {
 			started = await runners.pueueStart(numericId, extra.signal);
@@ -992,22 +1023,12 @@ export async function dispatchTask(
 		}
 	}
 	// Persist before the waiter: a /reload between dispatch and
-	// completion must not orphan the notify (waiters are in-memory).
+	// completion must not orphan the notify (waiters are in-memory). The
+	// non-managed inbox path already persisted the record before start (C1);
+	// every other path persists it here, post-start.
 	runners.markQueued(sessionId ?? "", numericId);
 	runners.noteDispatched();
-	runners.noteDispatch(sessionId, numericId, {
-		group: groupName,
-		onCompletion: plan.effectiveOnCompletion,
-		command: (extra.commandPreview ?? command).slice(0, 200),
-		queuedAt: Date.now(),
-		chainAfter: plan.afterList,
-		// chains++: no chainId/isTail written (compat fields stay on the
-		// entry type for legacy blob reads).
-		completionInstruction: labelInput.completionInstruction,
-		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
-		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),
-		...(controlInboxDir !== undefined ? { controlInbox: controlInboxDir } : {}),
-	});
+	if (!dispatchRecorded) runners.noteDispatch(sessionId, numericId, dispatchEntry);
 	runners.stampCreatedAt(groupName, numericId);
 	// Approach B (Next §6): delayed tasks sit Stashed — `pueue wait -q`
 	// blocks forever on them (rc=124), so skip the waiter; the poll /

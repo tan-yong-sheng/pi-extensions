@@ -7,6 +7,7 @@ import {
 	applyFollowUpRequests,
 	applySteerRequests,
 	buildRunnerPlan,
+	createSignalHandler,
 	projectEvent,
 	resolveRunnerProjectTrust,
 	runRunnerPrint,
@@ -628,6 +629,52 @@ describe("control inbox", () => {
 			if (previous === undefined) delete process.env.PI_AGENT_INBOX;
 			else process.env.PI_AGENT_INBOX = previous;
 		}
+	});
+});
+
+describe("signal handling (#107 B3)", () => {
+	test("the first signal starts dispose and exits when it settles", async () => {
+		let exitCode: number | undefined;
+		let resolveDispose!: () => void;
+		const dispose = new Promise<void>((resolve) => {
+			resolveDispose = resolve;
+		});
+		const handler = createSignalHandler(() => dispose, (code) => {
+			exitCode = code;
+		});
+		handler(143);
+		// Dispose is still pending: no exit yet.
+		expect(exitCode).toBeUndefined();
+		resolveDispose();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(exitCode).toBe(143);
+	});
+
+	test("a second signal forces exit even when dispose never resolves", () => {
+		const exits: number[] = [];
+		const handler = createSignalHandler(
+			() => new Promise<void>(() => {}), // never resolves
+			(code) => {
+				exits.push(code);
+			},
+		);
+		handler(143); // first signal: starts the never-resolving dispose
+		expect(exits).toEqual([]);
+		handler(143); // second signal: forces exit immediately
+		expect(exits).toEqual([143]);
+	});
+
+	test("a second signal uses its own exit code", () => {
+		const exits: number[] = [];
+		const handler = createSignalHandler(
+			() => new Promise<void>(() => {}),
+			(code) => {
+				exits.push(code);
+			},
+		);
+		handler(143);
+		handler(129); // SIGHUP
+		expect(exits).toEqual([129]);
 	});
 });
 

@@ -795,6 +795,28 @@ function isMainModule(): boolean {
 	}
 }
 
+/** Build the SIGTERM/SIGHUP handler the runner installs at startup. The
+ * first signal starts a graceful dispose and exits when it settles; a
+ * second signal while that dispose is still pending forces an immediate
+ * exit, so a hung dispose cannot keep the runner alive against a repeated
+ * `pueue kill`. Exported so the two-signal contract is testable without
+ * spawning a process. */
+export function createSignalHandler(
+	getDispose: () => Promise<void> | undefined,
+	exit: (code: number) => void,
+): (code: number) => void {
+	let shuttingDown = false;
+	return (code: number) => {
+		if (shuttingDown) {
+			exit(code);
+			return;
+		}
+		shuttingDown = true;
+		const dispose = getDispose();
+		void (dispose ?? Promise.resolve()).finally(() => exit(code));
+	};
+}
+
 if (isMainModule()) {
 	// SIGTERM/SIGHUP get the same graceful-dispose-then-exit treatment
 	// print-mode gives them, so `pueue kill` still lands cleanly. The default
@@ -802,10 +824,10 @@ if (isMainModule()) {
 	// teardown deterministic (session file flushed, extensions shut down).
 	// A repeated signal forces exit mid-dispose, matching print-mode.
 	let runtime: AgentSessionRuntime | undefined;
-	const onSignal = (code: number) => {
-		const dispose = runtime?.dispose().catch(() => {}) ?? Promise.resolve();
-		void dispose.finally(() => process.exit(code));
-	};
+	const onSignal = createSignalHandler(
+		() => runtime?.dispose().catch(() => {}),
+		(code) => process.exit(code),
+	);
 	process.on("SIGTERM", () => onSignal(143));
 	if (process.platform !== "win32") {
 		process.on("SIGHUP", () => onSignal(129));
