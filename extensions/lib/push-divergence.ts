@@ -120,8 +120,12 @@ export const OVERALL_BUDGET_MS = 10_000;
 
 /** The default runner: git in the repository, with the narrowed environment. */
 export const defaultRunner: GitRunner = async (cwd, args, timeoutMs) => {
+	// `timeoutMs` is the time left in the overall budget, which starts larger
+	// than the per-call bound. Taking it verbatim would let one call run for
+	// the whole budget and defeat the per-call cap, so the smaller of the two
+	// wins.
 	const result = await runGitIn(cwd, args, {
-		timeout: timeoutMs ?? GIT_TIMEOUT_MS,
+		timeout: Math.min(timeoutMs ?? GIT_TIMEOUT_MS, GIT_TIMEOUT_MS),
 	});
 	return { stdout: result.stdout, stderr: result.stderr, code: result.code };
 };
