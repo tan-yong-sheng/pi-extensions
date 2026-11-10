@@ -32,28 +32,35 @@ binary resolution. This is an **alternative**, not a replacement.
 
 ## Quick start
 
-Copy the extensions you want into your Pi extensions directory, then run
-these commands **from that directory** — the one containing `lib/`:
+Copy the extensions you want into your Pi extensions directory. The scripts
+live in `lib/` alongside them, so run them **from that directory** — the one
+containing `lib/`:
 
 ```sh
 # See what would be installed without changing anything
-bun run install-deps --dry-run
+bun lib/install-deps.ts --dry-run
 
 # Install every required binary
-bun run install-deps
+bun lib/install-deps.ts
 
 # Also install managed binaries herdr / nono (owned by third-party tools)
-bun run install-deps --include-managed
+bun lib/install-deps.ts --include-managed
 
 # Install just one binary
-bun run install-deps --only dcg
+bun lib/install-deps.ts --only dcg
 ```
 
 Then run the doctor to confirm everything is present:
 
 ```sh
-bun run doctor
+bun lib/doctor.ts
 ```
+
+Inside this repository the same scripts are also registered as `package.json`
+scripts, so `bun run install-deps` and `bun run doctor` work when you are in
+this repository's `extensions/` directory. Use the `bun lib/...` form above
+when you have copied the files to your own Pi extensions directory, where
+there is no `package.json`.
 
 Expected output looks like:
 
@@ -83,7 +90,7 @@ degrade.
 | (none) | Install all **required** binaries that are missing. |
 | `--dry-run` | Print the install plan (URLs) without downloading or writing anything. |
 | `--include-managed` | Also try to install managed binaries (`herdr`, `nono`). Normally these are skipped because a third-party tool owns them. |
-| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. Note that a name with no automated install recipe (`gh`, `git`, `rtk`) is reported as skipped — the installer cannot fetch those. |
+| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. A **non-required** name with no automated install recipe (`gh`, `rtk`) is reported as skipped — the installer cannot fetch those. A missing **required** dependency such as `git` is reported as failed, because the contract promises the required set is present. |
 | `--help`, `-h` | Print usage. |
 
 Unknown flags exit with code `2` before anything is installed.
@@ -126,7 +133,7 @@ Docker, or any machine where installing Homebrew itself is undesired.
 
 ## Verifying after install
 
-1. `bun run doctor` — required binaries all `OK`.
+1. `bun lib/doctor.ts` — required binaries all `OK`.
 2. Copy the extension files into `~/.pi/agent/extensions/` (see
    [extensions/README.md](README.md#install)).
 3. Start Pi and run `/reload`.

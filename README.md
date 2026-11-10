@@ -86,6 +86,9 @@ bun run install-deps --dry-run   # preview first
 bun run doctor            # confirm everything is present
 ```
 
+If you have copied the extensions to your own Pi extensions directory
+instead, run the script directly from there: `bun lib/install-deps.ts`.
+
 Downloads are SHA-256-verified before being written, and binaries land in
 `~/.local/bin/`. Full details, flags, and per-binary tables are in
 **[extensions/GUIDE.md](extensions/GUIDE.md)**; the human-readable dependency
