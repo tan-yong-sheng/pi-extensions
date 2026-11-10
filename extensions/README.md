@@ -123,8 +123,8 @@ binary either degrades or blocks.
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+ | a refusal explaining the alternatives | nothing | — |
-| `pr-size-guard.ts` | Warns before `git push` when the PR diff exceeds 800 changed lines or 20 files; never blocks; warning reaches the LLM via `pi.sendMessage` | a warning in the LLM's context and on the TUI/stderr | `git`; `gh` for a stacked PR's base | warns once at startup, falls back to the remote default branch |
-| `push-divergence-guard.ts` | Warns before `git push` when the pushed branch is behind its base AND would conflict; never blocks; warning reaches the LLM via `pi.sendMessage` | a warning in the LLM's context and on the TUI/stderr | `git` | stays silent on any failure — push is never blocked |
+| `pr-size-guard.ts` | Warns before `git push` when the PR diff exceeds 800 changed lines or 20 files; never blocks | a warning in the TUI/stderr | `git`; `gh` for a stacked PR's base | warns once at startup, falls back to the remote default branch |
+| `push-divergence-guard.ts` | Warns before `git push` when the pushed branch is behind its base AND would conflict; never blocks; warning reaches the LLM via `pi.sendMessage` | a warning in the LLM's context and on the TUI/stderr | `git` | stays silent on check failures — push is never blocked; warns once at startup if `git` is missing |
 | `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | nothing | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |

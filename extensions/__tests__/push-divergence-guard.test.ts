@@ -469,4 +469,36 @@ describe("pushArguments", () => {
     expect(pushArguments("git push origin feature > /tmp/push.log")).toEqual([null]);
     expect(pushArguments("git push origin feature 2>&1")).toEqual([null]);
   });
+
+  it("declines a push whose arguments contain a variable expansion", () => {
+    expect(pushArguments("git push origin $branch")).toEqual([null]);
+    expect(pushArguments("git push origin ${branch}")).toEqual([null]);
+    expect(pushArguments('git push origin "$branch"')).toEqual([null]);
+  });
+
+  it("declines a push whose arguments contain a glob", () => {
+    expect(pushArguments("git push origin feature*")).toEqual([null]);
+    expect(pushArguments("git push origin 'feature*'")).toEqual([["origin", "feature*"]]);
+  });
+
+  it("declines a push whose arguments contain a command substitution", () => {
+    expect(pushArguments("git push origin $(git branch --show-current)")).toEqual([null]);
+    expect(pushArguments("git push origin `git branch --show-current`")).toEqual([null]);
+  });
+
+  it("does not end the argument list at a separator inside a substitution", () => {
+    // The `;` inside `$(printf 'a;b')` is inside the substitution, not a
+    // command separator. The whole substitution is one argument span, which
+    // contains `$(` and is declined.
+    expect(pushArguments("git push origin $(printf 'a;b')")).toEqual([null]);
+  });
+
+  it("declines a push with a behavior-changing git global option", () => {
+    expect(pushArguments("git -c remote.pushDefault=upstream push")).toEqual([null]);
+    expect(pushArguments("git --exec-path=/tmp push")).toEqual([null]);
+  });
+
+  it("does not decline a push with a harmless global option", () => {
+    expect(pushArguments("git --no-pager push origin feature")).toEqual([["origin", "feature"]]);
+  });
 });

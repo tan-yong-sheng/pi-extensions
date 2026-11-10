@@ -616,11 +616,13 @@ describe("main", () => {
     expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
   });
 
-  it("defaultRunner applies the production timeout", async () => {
+  it("defaultRunner applies the production timeout and forwards killed", async () => {
     // The test above proves the mechanism; this proves the wiring. If
     // `defaultRunner` stopped passing `GIT_TIMEOUT_MS`, the call below would
     // hang for the sleeper's full 30 s. Race it against a short timer so the
-    // test fails promptly instead of stalling the suite.
+    // test fails promptly instead of stalling the suite. The `killed` field
+    // must also reach the caller: `mergeConflicts` reads it to avoid
+    // misreading a signal death as a conflict.
     const dir = tempDir("pd-sleeper-");
     const sleeper = join(dir, "git");
     writeFileSync(sleeper, "#!/bin/sh\nsleep 30\n");
@@ -634,13 +636,14 @@ describe("main", () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const result = await Promise.race([
-        defaultRunner(dir, ["ls-remote", "origin", "main"]).then(() => "done"),
-        new Promise<string>((resolve) => {
-          timer = setTimeout(() => resolve("timed-out"), GIT_TIMEOUT_MS + 3_000);
+        defaultRunner(dir, ["ls-remote", "origin", "main"]),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), GIT_TIMEOUT_MS + 3_000);
         }),
       ]);
       const elapsed = Date.now() - started;
-      expect(result).toBe("done");
+      expect(result).not.toBeNull();
+      expect(result!.killed).toBe(true);
       expect(elapsed).toBeLessThan(GIT_TIMEOUT_MS + 2_000);
     } finally {
       // Clear the losing timer so it cannot keep the test process alive.
