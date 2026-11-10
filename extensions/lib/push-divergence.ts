@@ -130,7 +130,12 @@ export async function resolveBaseBranch(
 		`refs/remotes/${remote}/HEAD`,
 	]);
 	if (head.code === 0) {
-		const name = head.stdout.trim().replace(new RegExp(`^${remote}/`), "");
+		const raw = head.stdout.trim();
+		// Strip the `<remote>/` prefix by position, not by regex: a remote name
+		// may contain regex metacharacters (dots are common), and building a
+		// pattern from it would match more than the literal prefix.
+		const prefix = `${remote}/`;
+		const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
 		if (name) return name;
 	}
 	for (const candidate of ["main", "master"]) {

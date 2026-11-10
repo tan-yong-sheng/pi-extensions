@@ -152,6 +152,21 @@ describe("resolveBaseBranch", () => {
     expect(asked[0]).not.toContain("origin");
   });
 
+  it("strips a remote prefix containing regex metacharacters literally", async () => {
+    // Remote names may contain dots. Building a RegExp from the name would let
+    // `.` match any character, so `my.remote/HEAD` could be stripped as
+    // `myXremote/`. The prefix must be removed by position.
+    const git_: GitRunner = async (_cwd, args) => {
+      if (args[0] === "symbolic-ref") {
+        return { stdout: "my.remote/release/1.2\n", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    expect(await resolveBaseBranch(git_, "/repo", "my.remote")).toBe(
+      "release/1.2",
+    );
+  });
+
   it("falls back to main, then master", async () => {
     const git_: GitRunner = async (_cwd, args) => {
       if (args[0] === "symbolic-ref") {
