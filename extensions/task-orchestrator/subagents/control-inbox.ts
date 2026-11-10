@@ -292,6 +292,15 @@ export function submitControlRequest(inboxDir: string, input: ControlSubmitInput
 	const tempPath = join(lane, `.${fileName}.tmp-${randomUUID()}`);
 	try {
 		writeFileSync(tempPath, JSON.stringify(request), { encoding: "utf8", mode: 0o600 });
+		// Re-check before the rename: closeControlInbox may have run while
+		// this request was being written. Without this the file lands in
+		// a lane the runner has already finished draining, and the
+		// request is accepted-but-never-applied. The runner closes the
+		// inbox in its `finally`, so a lost race is final, not temporary.
+		if (controlInboxClosed(inboxDir)) {
+			unlinkSync(tempPath);
+			return { ok: false, reason: "inbox is closed" };
+		}
 		renameSync(tempPath, finalPath);
 	} catch (error) {
 		try {

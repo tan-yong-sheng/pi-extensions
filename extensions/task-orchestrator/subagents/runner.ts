@@ -392,6 +392,10 @@ export interface RunnerSession {
 	agent: {
 		continue(): Promise<void>;
 		hasQueuedMessages(): boolean;
+		/** The messages the next continue() would run. Used only to detect
+		 * a queue that did not move — it returns a fresh array each call,
+		 * so compare content, never identity. */
+		peekQueuedMessages(): readonly unknown[];
 	};
 }
 
@@ -453,6 +457,13 @@ async function attachSession(
 /** Default steer-watch poll interval. Overridable in tests via
  * RunOptions.controlPollMs — production callers never set it. */
 export const STEER_WATCH_POLL_MS = 250;
+
+/** Hard bound on the exit drain's continue() passes. Each pass runs one
+ * queued message, and the follow-up lane already caps pending requests at
+ * MAX_PENDING_FOLLOW_UPS (20), so a legitimate drain needs far fewer. The
+ * bound only stops a wedged queue from hanging the child until the daemon
+ * timeout; hitting it fails the run instead of exiting 0. */
+export const MAX_QUEUE_DRAIN_PASSES = 64;
 
 /** Apply every pending steer request to the session, exactly once each
  * (consumeControlInbox claims files atomically). Returns the number of
@@ -603,23 +614,38 @@ export async function runRunnerPrint(
 		// BOTH lanes are empty AND nothing is queued — a request arriving
 		// mid-drain is applied on the next pass. Only then does the run
 		// end.
+		//
+		// A drain that cannot make progress must never spin: if
+		// agent.continue() resolves without moving the queue (or throws),
+		// the requested turn did NOT run, so the run fails rather than
+		// exiting 0 over delivered-but-unapplied work. MAX_QUEUE_DRAIN_PASSES
+		// bounds the pass count; the unchanged-queue check catches a
+		// continue() that returns without consuming.
 		if (controlInboxDir !== undefined) {
 			if (watch !== undefined) {
 				clearInterval(watch);
 				watch = undefined;
 			}
 			await drainInFlight;
+			let passes = 0;
 			for (;;) {
 				const steered = await applySteerRequests(session, controlInboxDir, io);
 				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
 				const queued = session.agent.hasQueuedMessages();
 				if (applied === 0 && !queued) break;
 				if (!queued) continue;
-				try {
-					await session.agent.continue();
-				} catch (error) {
-					io.error(`control drain failed: ${error instanceof Error ? error.message : String(error)}`);
-					break;
+				if (++passes > MAX_QUEUE_DRAIN_PASSES) {
+					throw new Error(`control drain did not finish after ${MAX_QUEUE_DRAIN_PASSES} passes; queued work was not run`);
+				}
+				// continue() drains exactly one queued message, so the
+				// queue must move per pass; if what would run next is
+				// byte-identical afterwards, nothing was consumed and this
+				// loop would spin. peekQueuedMessages() returns a fresh
+				// array each call, so compare serialized content.
+				const before = JSON.stringify(session.agent.peekQueuedMessages());
+				await session.agent.continue();
+				if (session.agent.hasQueuedMessages() && JSON.stringify(session.agent.peekQueuedMessages()) === before) {
+					throw new Error("control drain made no progress: agent.continue() left the queue unchanged, so queued work was not run");
 				}
 			}
 		}

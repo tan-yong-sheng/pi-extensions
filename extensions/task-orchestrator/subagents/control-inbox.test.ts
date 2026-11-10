@@ -371,6 +371,24 @@ describe("closeControlInbox", () => {
 			cleanup();
 		}
 	});
+
+	test("a request refused because the inbox closed leaves nothing behind in either lane", () => {
+		const { dir, cleanup } = inbox();
+		try {
+			// The submit path re-checks the close marker after writing its
+			// temp file, so a close that lands mid-write cannot leave an
+			// accepted-but-unapplied request in a lane the runner has
+			// already drained. Whatever the interleaving, the invariant is
+			// the same: a refused submit writes no file.
+			closeControlInbox(dir);
+			const result = submitControlRequest(dir, { kind: "follow-up", message: "raced", id: "race-1", timestamp: 1 });
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.reason).toContain("closed");
+			expect(consumeControlInbox(dir).requests).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
 });
 
 describe("listControlInbox", () => {

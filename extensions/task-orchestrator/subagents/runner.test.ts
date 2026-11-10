@@ -63,6 +63,9 @@ function fakeSession(events: AgentSessionEvent[], prompts: string[]): RunnerSess
 			hasQueuedMessages() {
 				return false;
 			},
+			peekQueuedMessages() {
+				return [];
+			},
 		},
 	};
 }
@@ -366,6 +369,9 @@ describe("control watch (steer lane, #99)", () => {
 				hasQueuedMessages() {
 					return false;
 				},
+				peekQueuedMessages() {
+					return [];
+				},
 			},
 		};
 	}
@@ -665,6 +671,9 @@ describe("control watch (follow-up lane, #100)", () => {
 				hasQueuedMessages() {
 					return queued;
 				},
+				peekQueuedMessages() {
+					return queued ? ["queued"] : [];
+				},
 			},
 		};
 		return session;
@@ -771,20 +780,36 @@ describe("control watch (follow-up lane, #100)", () => {
 			const gate = new Promise<void>((resolve) => {
 				release = resolve;
 			});
+			// Resolves when the watch has actually consumed the request — an
+			// observable signal, so the test never races the poll interval.
+			let onApplied!: () => void;
+			const applied = new Promise<void>((resolve) => {
+				onApplied = resolve;
+			});
+			const originalFollowUp = session.followUp.bind(session);
+			session.followUp = async (text: string) => {
+				const result = await originalFollowUp(text);
+				onApplied();
+				return result;
+			};
 			let appliedDuringRun = false;
 			session.prompt = async () => {
 				submitControlRequest(dir, { kind: "follow-up", message: "mid-run follow-up", id: "fu-mid", timestamp: 1 });
-				await gate;
+				// Wait for the watch tick to deliver, with a bound so a real
+				// regression fails the assertion instead of hanging.
+				const arrived = await Promise.race([
+					applied.then(() => true),
+					new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+				]);
 				// The watch ticked while the prompt was parked: the request
 				// was consumed and queued via session.followUp mid-run —
 				// the parent can already see the "handled" marker.
-				appliedDuringRun = session.followed.length === 1;
+				appliedDuringRun = arrived && session.followed.length === 1;
+				release();
+				await gate;
 			};
 			const runtime = fakeRuntime(session);
-			const running = runRunnerPrint(runtime as never, ["do it"], io, dir, { controlPollMs: 10 });
-			await new Promise((resolve) => setTimeout(resolve, 80));
-			release();
-			const code = await running;
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { controlPollMs: 10 });
 			expect(code).toBe(0);
 			expect(appliedDuringRun).toBe(true);
 			expect(session.followed).toEqual(["mid-run follow-up"]);
@@ -858,6 +883,9 @@ describe("control watch (follow-up lane, #100)", () => {
 				hasQueuedMessages() {
 					return parked;
 				},
+				peekQueuedMessages() {
+					return parked ? ["parked"] : [];
+				},
 			};
 			const runtime = fakeRuntime(session);
 			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
@@ -909,6 +937,10 @@ describe("control watch (follow-up lane, #100)", () => {
 				},
 				hasQueuedMessages() {
 					return fuParked || steerParked;
+				},
+				peekQueuedMessages() {
+					if (steerParked) return ["steer"];
+					return fuParked ? ["follow-up"] : [];
 				},
 			};
 			const runtime = fakeRuntime(session);
@@ -965,12 +997,71 @@ describe("control watch (follow-up lane, #100)", () => {
 				hasQueuedMessages() {
 					return queue.length > 0;
 				},
+				peekQueuedMessages() {
+					return [...queue];
+				},
 			};
 			const runtime = fakeRuntime(session);
 			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
 			expect(code).toBe(0);
 			expect(ran).toEqual(["first", "second"]);
 			expect(continues).toBe(2);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a queue that stops moving fails the run instead of spinning forever", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "stuck", id: "fu-stuck", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			// A wedged agent: continue() resolves but never consumes the
+			// queued message. Before the no-progress guard this loop spun
+			// forever, hanging the child until the daemon timeout — and
+			// produced no output while it did. It must fail loudly instead.
+			session.agent = {
+				async continue() {},
+				hasQueuedMessages() {
+					return true;
+				},
+				peekQueuedMessages() {
+					return ["stuck"];
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(1);
+			expect(io.errors.join("\n")).toContain("made no progress");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a throwing continue() fails the run rather than exiting 0 over unrun work", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "unrun", id: "fu-unrun", timestamp: 1 });
+			const io = collectIO();
+			const session = followUpSession("queued");
+			session.agent = {
+				async continue() {
+					throw new Error("Cannot continue from message role: assistant");
+				},
+				hasQueuedMessages() {
+					return true;
+				},
+				peekQueuedMessages() {
+					return ["unrun"];
+				},
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			// The follow-up was accepted and never ran: reporting success
+			// would tell the parent its queued work completed.
+			expect(code).toBe(1);
+			expect(io.errors.join("\n")).toContain("Cannot continue from message role");
 		} finally {
 			cleanup();
 		}
@@ -992,8 +1083,7 @@ describe("control watch (follow-up lane, #100)", () => {
 		}
 	});
 
-	test("the final answer on the wire is the last applied turn's", async () => {
-		const { dir, cleanup } = inboxDir();
+	test("the final answer on the wire is the last applied turn's", async () => {		const { dir, cleanup } = inboxDir();
 		try {
 			submitControlRequest(dir, { kind: "follow-up", message: "what is 2+2?", id: "fu-ans", timestamp: 1 });
 			const io = collectIO();
@@ -1032,12 +1122,82 @@ describe("control watch (follow-up lane, #100)", () => {
 					hasQueuedMessages() {
 						return queued;
 					},
+					peekQueuedMessages() {
+						return queued ? ["follow-up"] : [];
+					},
 				},
 			};
 			const runtime = fakeRuntime(session);
 			const code = await runRunnerPrint(runtime as never, ["original prompt"], io, dir);
 			expect(code).toBe(0);
 			expect(extractSubagentFinalOutput(io.lines.join("\n"))).toBe("follow-up answer");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("stdout stays one JSON object per line across a follow-up turn — no extra bytes", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			submitControlRequest(dir, { kind: "follow-up", message: "more", id: "fu-bytes", timestamp: 1 });
+			const io = collectIO();
+			const listeners = new Set<(event: AgentSessionEvent) => void>();
+			const emit = (events: AgentSessionEvent[]) => {
+				for (const event of events) for (const l of [...listeners]) l(event);
+			};
+			const assistantEnd = (text: string) =>
+				({
+					type: "message_end",
+					message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] },
+				}) as AgentSessionEvent;
+			let queued = false;
+			const session: RunnerSession = {
+				subscribe(listener) {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+				async prompt() {
+					emit([assistantEnd("first")]);
+				},
+				async bindExtensions() {},
+				sessionManager: { getHeader: () => null },
+				async steer() {
+					return "handled";
+				},
+				async followUp() {
+					queued = true;
+					return "queued";
+				},
+				agent: {
+					async continue() {
+						queued = false;
+						emit([assistantEnd("second")]);
+					},
+					hasQueuedMessages() {
+						return queued;
+					},
+					peekQueuedMessages() {
+						return queued ? ["more"] : [];
+					},
+				},
+			};
+			const runtime = fakeRuntime(session);
+			expect(await runRunnerPrint(runtime as never, ["go"], io, dir)).toBe(0);
+			// The control channel reports on stderr only: every stdout line
+			// is exactly one parseable JSON object, and the follow-up turn
+			// contributes its own events rather than rewriting or breaking
+			// the stream the existing log readers consume.
+			for (const line of io.lines) {
+				expect(line).not.toBe("");
+				expect(line).not.toContain("\n");
+				const parsed = JSON.parse(line);
+				expect(typeof parsed).toBe("object");
+			}
+			expect(io.lines.filter((l) => l.includes("second"))).toHaveLength(1);
+			expect(io.lines.filter((l) => l.includes("first"))).toHaveLength(1);
+			// Lane markers never leak onto stdout.
+			expect(io.lines.join("\n")).not.toContain("@@task-orchestrator");
+			expect(io.errors.join("\n")).toContain("@@task-orchestrator-follow-up");
 		} finally {
 			cleanup();
 		}
