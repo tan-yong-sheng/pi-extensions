@@ -467,6 +467,7 @@ bindHostShims({
 	spawnCompletionWaiter,
 	stampDaemonCreatedAt,
 	noteDispatch: (sessionId, numericId, entry) => deliveryHost().noteDispatch(sessionId, numericId, entry),
+	removeDispatch: (numericId) => deliveryHost().removeBlob(numericId),
 });
 
 // Seen-tracking for finished tasks removed: Delivery is the single
@@ -1184,6 +1185,7 @@ async function handleAction({
 			markQueued: (sid, id) => deliveryHost().markQueued(sid, id, "queued"),
 			noteDispatched: () => { lastDispatchAt = Date.now(); },
 			noteDispatch: (sid, id, entry) => deliveryHost().noteDispatch(sid, id, entry),
+			removeDispatch: (id) => deliveryHost().removeBlob(id),
 			stampCreatedAt: (group, id) => { void stampDaemonCreatedAt(group, id); },
 			spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
 			catchUp: (sid) => { void catchUpTransitions(sid); },

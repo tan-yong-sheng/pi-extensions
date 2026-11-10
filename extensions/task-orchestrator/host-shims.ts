@@ -23,6 +23,11 @@ export type HostShims = {
 		numericId: number,
 		entry: NoteDispatchEntry,
 	) => void;
+	/** Drop a dispatch record written by noteDispatch. The record is now
+	 * persisted BEFORE the task starts (C1), so a failed start must take
+	 * the record with it — a surviving blob would later vanish-note a
+	 * task that never ran. */
+	removeDispatch: (numericId: number) => void;
 };
 
 let bound: HostShims | null = null;
@@ -71,6 +76,10 @@ export function noteDispatch(
 	entry: Parameters<HostShims["noteDispatch"]>[2],
 ): void {
 	shims().noteDispatch(sessionId, numericId, entry);
+}
+
+export function removeDispatch(numericId: number): void {
+	shims().removeDispatch(numericId);
 }
 
 

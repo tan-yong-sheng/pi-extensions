@@ -46,7 +46,7 @@ import { controlChannelEnabled } from "./control-channel-flag.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, type DispatchWake } from "../model/task-label.ts";
 import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "../dispatch/task-dispatch.ts";
 
-import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "../host-shims.ts";
+import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch, removeDispatch } from "../host-shims.ts";
 import { statusSnapshot } from "../backend/pueue-process.ts";
 import { scopedTasks } from "../model/task-state.ts";
 import { makeWorktreeRunners } from "../dispatch/worktree-lifecycle.ts";
@@ -896,6 +896,7 @@ export async function runSingleAgentBackground(
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),
 		noteDispatch: (sid, id, entry) => noteDispatch(sid, id, entry),
+		removeDispatch: (id) => removeDispatch(id),
 		stampCreatedAt: (groupName, id) => { void stampDaemonCreatedAt(groupName, id); },
 		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
 		catchUp: (sid) => { void catchUpTransitions(sid); },

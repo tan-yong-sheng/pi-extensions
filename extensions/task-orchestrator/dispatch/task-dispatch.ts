@@ -412,6 +412,14 @@ export type DispatchRunners = {
 		numericId: number,
 		entry: NoteDispatchEntry,
 	) => void;
+	/** Drop a dispatch record persisted by noteDispatch. Needed because
+	 * the record is now written BEFORE the task starts (C1): if the start
+	 * then fails, the rollback removes the task and its inbox, and the
+	 * record must go with them — otherwise the blob outlives the task it
+	 * describes and later vanish-notes a task that never ran. Absent →
+	 * the record stays (the pre-C1 behavior: a stale blob that vanishes
+	 * loudly, which is noisy but not wrong). */
+	removeDispatch?: (numericId: number) => void;
 	stampCreatedAt: (groupName: string, numericId: number) => void;
 	spawnWaiter: (sessionId: string | undefined, numericId: number) => void;
 	catchUp: (sessionId: string | undefined) => void;
@@ -728,6 +736,11 @@ export async function dispatchTask(
 	};
 	const removeStranded = async (numericId: number): Promise<string> => {
 		dropControlInbox();
+		// The dispatch record (with controlInbox) may already be persisted
+		// by the pre-start noteDispatch. It describes a task that this
+		// rollback is about to remove, so it goes with it — a surviving
+		// blob would later vanish-note a task that never ran.
+		runners.removeDispatch?.(numericId);
 		if (!runners.pueueRemove) return " (task pueue:" + numericId + " left Stashed — start it manually or remove it)";
 		try {
 			const removed = await runners.pueueRemove(numericId, extra.signal);
@@ -912,6 +925,29 @@ export async function dispatchTask(
 	// releases the task into the real tree. Any failure removes the
 	// Stashed task is impossible (no id to kill) — instead the claimed
 	// dir + placeholder are rolled back and nothing is queued.
+	// The dispatch record's fields are all known while the task is still
+	// Stashed (the numeric id and the minted inbox path exist before any
+	// start call). Built once here so every inbox dispatch can persist it
+	// BEFORE releasing the task (C1) and every other path persists it in
+	// the usual post-start sequence below.
+	const dispatchEntry: NoteDispatchEntry = {
+		group: groupName,
+		onCompletion: plan.effectiveOnCompletion,
+		command: (extra.commandPreview ?? command).slice(0, 200),
+		queuedAt: Date.now(),
+		chainAfter: plan.afterList,
+		// chains++: no chainId/isTail written (compat fields stay on the
+		// entry type for legacy blob reads).
+		completionInstruction: labelInput.completionInstruction,
+		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
+		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),
+		...(controlInboxDir !== undefined ? { controlInbox: controlInboxDir } : {}),
+	};
+	// Set once the dispatch record is persisted. An inbox dispatch
+	// persists it BEFORE pueue start (so a /reload in the start→persist
+	// window cannot lose the record and leave the task permanently
+	// unsteerable); every other path persists it post-start.
+	let dispatchRecorded = false;
 	let ephemeralClaim: EphemeralClaim | undefined;
 	if (managed) {
 		// N1: ephemeral settles under pi-agent-<id> (pending slug is
@@ -948,6 +984,16 @@ export async function dispatchTask(
 			const tail = await removeStranded(numericId);
 			throw new Error(`worktree start unsupported${tail} — never run unisolated`);
 		}
+		// C1: a managed dispatch can carry a control inbox too (the
+		// subagent tool passes both `worktree` and `controlInbox`), so the
+		// record must be persisted before THIS start too — otherwise a
+		// /reload in the start→persist window leaves the task
+		// permanently unsteerable. The task is still Stashed, which
+		// counts as active, so the reconcile path adopts it normally.
+		if (wantsInbox) {
+			runners.noteDispatch(sessionId, numericId, dispatchEntry);
+			dispatchRecorded = true;
+		}
 		let started: Awaited<ReturnType<NonNullable<typeof runners.pueueStart>>>;
 		try {
 			started = await runners.pueueStart(numericId, extra.signal);
@@ -968,29 +1014,6 @@ export async function dispatchTask(
 		runners.settleEphemeral?.(settleSlug, { path: claimedPath, branch: worktreeBranchName(createSlug), taskId: numericId, baseSha: created.baseSha });
 		ephemeralClaim = { slug: finalSlug, path: claimedPath, branch: worktreeBranchName(createSlug), taskId: numericId, baseSha: created.baseSha };
 	}
-	// The dispatch record's fields are all known while the task is still
-	// Stashed (the numeric id and the minted inbox path exist before any
-	// start call). Built once here so the non-managed inbox path can persist
-	// it BEFORE releasing the task (C1) and every other path persists it in
-	// the usual post-start sequence below.
-	const dispatchEntry: NoteDispatchEntry = {
-		group: groupName,
-		onCompletion: plan.effectiveOnCompletion,
-		command: (extra.commandPreview ?? command).slice(0, 200),
-		queuedAt: Date.now(),
-		chainAfter: plan.afterList,
-		// chains++: no chainId/isTail written (compat fields stay on the
-		// entry type for legacy blob reads).
-		completionInstruction: labelInput.completionInstruction,
-		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
-		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),
-		...(controlInboxDir !== undefined ? { controlInbox: controlInboxDir } : {}),
-	};
-	// Set once the dispatch record is persisted. The non-managed inbox path
-	// persists it BEFORE pueue start (below) so a /reload in the start→persist
-	// window cannot lose the record and leave the task permanently
-	// unsteerable; every other path persists it post-start.
-	let dispatchRecorded = false;
 	// #98: a non-worktree inbox dispatch was added --stashed for the
 	// injection window above; release it now. A delayed dispatch stays
 	// Stashed — the daemon starts it when the delay elapses, with
