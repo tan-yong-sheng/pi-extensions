@@ -158,7 +158,7 @@ const CONFIG_KEY = String.raw`${CONFIG_SECTION}(?:\.[^\s;&|"'.]*)*\.${CONFIG_VAR
 const CONFIG_KEY_SQ = String.raw`${CONFIG_SECTION}(?:\.[^'.\n]*)*\.${CONFIG_VARIABLE}`;
 const CONFIG_KEY_DQ = String.raw`${CONFIG_SECTION}(?:\.[^".\n]*)*\.${CONFIG_VARIABLE}`;
 const CONFIG_ARG = String.raw`(?:${CONFIG_KEY}(?:=[^\s;&|"']*)?|"${CONFIG_KEY_DQ}(?:=[^"]*)?"|'${CONFIG_KEY_SQ}(?:=[^']*)?')`;
-const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG})`;
+const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG}|--config-env=${CONFIG_KEY}=[^\s;&|]*)`;
 
 /**
  * The options that name the repository directly. `--git-dir` and
@@ -1183,18 +1183,14 @@ export function pushArguments(command: string): Array<string[] | null> {
       out.push(null);
       continue;
     }
-    // A command substitution, backtick, or unquoted expansion/glob in the
-    // argument span means the shell rewrites the words before git sees them.
+    // An unquoted expansion, glob, or command substitution in the argument
+    // span means the shell rewrites the words before git sees them.
     // `$branch` may expand to a different ref than the literal text, and
     // `feature*` may match a different ref than the glob text. Passing the
     // raw token to git measures the wrong push, so the push is declined.
-    if (
-      segment.includes("$(") ||
-      segment.includes("`") ||
-      /\$\{/.test(segment) ||
-      hasUnquotedExpansion(segment) ||
-      hasUnquotedGlob(segment)
-    ) {
+    // `hasUnquotedExpansion` is quote-aware: `'$(literal)'` is a literal
+    // refspec and stays, while `$(cmd)` and `"$branch"` are declined.
+    if (hasUnquotedExpansion(segment) || hasUnquotedGlob(segment)) {
       out.push(null);
       continue;
     }

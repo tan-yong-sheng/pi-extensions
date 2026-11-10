@@ -496,6 +496,13 @@ describe("pushArguments", () => {
   it("declines a push with a behavior-changing git global option", () => {
     expect(pushArguments("git -c remote.pushDefault=upstream push")).toEqual([null]);
     expect(pushArguments("git --exec-path=/tmp push")).toEqual([null]);
+    expect(pushArguments("git --config-env=remote.pushDefault=FOO push")).toEqual([null]);
+  });
+
+  it("does not decline a push with a single-quoted literal substitution", () => {
+    // `'$(literal)'` is a literal refspec, not a command substitution. The
+    // guard must not decline it.
+    expect(pushArguments("git push origin '$(literal)'")).toEqual([["origin", "$(literal)"]]);
   });
 
   it("does not decline a push with a harmless global option", () => {
