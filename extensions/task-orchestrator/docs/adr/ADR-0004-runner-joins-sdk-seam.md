@@ -91,9 +91,11 @@ child sides cannot drift because there is one definition.
    prod, 19 FREE (86%)" was computed when the extension had 22 prod
    files. It now has 39 prod files (before this feature: 37; the
    control-channel spec added `control-inbox.ts`, the runner added
-   `runner.ts`). The FREE count is 35/39 (90%) — the ratio improved
-   because the new modules are mostly SDK-free. The absolute file
-   list is what matters; the ratio is informational.
+   `runner.ts`). Under the gate's rule, 7 of the 39 prod files import a
+   host package, so the FREE count is 32/39 (82%) — the ratio fell
+   because the two new prod files include one SDK-touching file
+   (`runner.ts`) and one SDK-free file (`control-inbox.ts`). The
+   absolute file list is what matters; the ratio is informational.
 
 ## Consequences
 
