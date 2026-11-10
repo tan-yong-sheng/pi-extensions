@@ -1,0 +1,62 @@
+# dcg external pack v2 (proposed fix): allow plain `git worktree remove`,
+# hard-DENY every force variant that real git accepts.
+#
+# v1 → v1.1 changes:
+#   - deny pattern now matches git's unique long-option abbreviations
+#     (--f, --fo, --for, --forc, --force) via --f\w* after the dash group
+#   - tolerates shell quoting/escaping noise the shell strips before git sees
+#     argv: \-f, -'f', "f" concat, $'-f' (ANSI-C quoting), --forc\e
+#   - safe pattern uses the identical token language so plain removes still pass
+#   - KNOWN LIMITATION (documented, not fixable by text regex): indirection
+#     through a shell variable (git worktree remove $F wt, F=-f) expands after
+#     dcg sees the text. Structural fix: set strict_git:worktree-remove to deny
+#     and rely on the safe pattern below to re-allow the plain form.
+#
+# Activate by adding to custom_paths in ~/.config/dcg/config.toml and removing
+# the v1 file from custom_paths (same pack id — do not load both):
+#   [packs]
+#   custom_paths = [ ".../git-worktree-remove.v2.yaml" ]
+#
+# Validate: dcg pack validate <this file>
+# Test:     dcg test 'git worktree remove --forc test1'   # -> deny
+
+schema_version: 1
+id: git_policy.git_guardrails
+name: Git worktree remove guard
+version: 1.1.0
+description: >
+  Allow plain `git worktree remove`; block every force form git actually
+  accepts (--force and unique long-option abbreviations --f..--forc, -f),
+  including shell-quoted and backslash-escaped spellings.
+keywords:
+  - worktree
+
+destructive_patterns:
+  - name: worktree-remove-force
+    # (?<!\S)  flag token must start at a word boundary (not inside a path like my-f-branch)
+    # \$?\\?['"]?   optional $ ' " \ noise the shell removes: $'-f', "-f", \-f
+    # -['"]?(?:-['"]?)?f\w*   -f, -"f", --f, --fo, --for, --forc, --force (git prefix-accepts)
+    # \\?['"]?   trailing escape/quote noise: --forc\e
+    pattern: \bgit\b.*?worktree\s+remove\b.*?(?<!\S)\$?\\?['"]?-['"]?(?:-['"]?)?f\w*\\?['"]?
+    severity: high
+    executables: [git]
+    description: force-remove of a linked worktree without confirmation
+    explanation: |
+      `git worktree remove --force` (or -f, or any unique abbreviation git
+      accepts such as --forc / --f) discards a linked working tree that may
+      contain uncommitted work. This includes quoted/escaped spellings
+      ('-f', \-f, $'-f') that the shell turns into -f before git runs.
+
+      Before removing: run `git status` in that worktree. A plain
+      `git worktree remove` is allowed and git itself refuses dirty trees.
+
+      KNOWN LIMITATION: `git worktree remove $VAR wt` (where VAR holds -f)
+      cannot be caught by text matching because the hook sees the
+      unexpanded command. If that matters, set strict_git:worktree-remove
+      to deny and keep this pack's safe pattern to re-allow plain removes.
+
+safe_patterns:
+  - name: worktree-remove-plain
+    # identical force-token language as the deny rule, negated: no force flag anywhere
+    pattern: \bgit\b.*?worktree\s+remove\b(?!.*(?<!\S)\$?\\?['"]?-['"]?(?:-['"]?)?f\w*\\?['"]?)
+    description: plain `git worktree remove` of a clean worktree is allowed
