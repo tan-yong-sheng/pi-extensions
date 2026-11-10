@@ -22,6 +22,7 @@ import {
   isToolCallEventType,
   type BashToolCallEvent,
   type ExecResult,
+  type ExtensionAPI,
   type ExtensionContext,
   type ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
@@ -30,6 +31,30 @@ import { runGitIn } from "./git-env.ts";
 /** Narrow a tool-call event to a bash call. */
 export function isBashToolCall(event: ToolCallEvent): event is BashToolCallEvent {
   return isToolCallEventType("bash", event);
+}
+
+/**
+ * Run `check` for every bash command, whether it came from the `bash` tool or
+ * from a `!` command the user typed.
+ *
+ * Both push guards watch both surfaces: a `! git push` and a `bash` tool call
+ * can push the same commit, so a guard watching only one would silently miss
+ * half the pushes. Registering the pair here keeps the two surfaces from
+ * drifting apart.
+ */
+export function onBashCommand(
+  pi: ExtensionAPI,
+  check: (command: string, cwd: string, ctx: ExtensionContext) => Promise<void>,
+): void {
+  pi.on("tool_call", async (event, ctx) => {
+    if (!isBashToolCall(event)) return;
+    await check(event.input.command, ctx.cwd, ctx);
+  });
+
+  pi.on("user_bash", async (event, ctx) => {
+    // Returning nothing hands the command back to local execution unchanged.
+    await check(event.command, event.cwd, ctx);
+  });
 }
 
 export type GitCommandRunner = (

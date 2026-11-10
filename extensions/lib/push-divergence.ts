@@ -158,6 +158,27 @@ export const GIT_TIMEOUT_MS = 4_000;
 export const MAX_REFS_CHECKED = 20;
 export const OVERALL_BUDGET_MS = 10_000;
 
+/**
+ * Wrap a runner so no call starts after `deadline`, and every call is told
+ * how much time is left before it.
+ *
+ * The deadline is enforced twice by the caller: before each unit of work, and
+ * here, by refusing calls made once it has passed. Checking only between units
+ * would let one unit's several sequential calls overrun the budget by tens of
+ * seconds.
+ *
+ * The value handed to the runner is the time remaining, not a per-call cap:
+ * `defaultRunner` already takes the smaller of that and `GIT_TIMEOUT_MS`, so a
+ * runner that honours the timeout cannot spend the whole budget on one call.
+ */
+export function boundedRunner(runner: GitRunner, deadline: number): GitRunner {
+	return async (callCwd, args) => {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return { stdout: "", stderr: "", code: 1 };
+		return runner(callCwd, args, remaining);
+	};
+}
+
 /** The default runner: git in the repository, with the narrowed environment. */
 export const defaultRunner: GitRunner = async (cwd, args, timeoutMs) => {
 	// `timeoutMs` is the time left in the overall budget, which starts larger
@@ -453,11 +474,7 @@ export async function main(
 		// between branches would let one branch's several sequential calls
 		// overrun the budget by tens of seconds.
 		const deadline = Date.now() + OVERALL_BUDGET_MS;
-		const bounded: GitRunner = async (callCwd, args) => {
-			const remaining = deadline - Date.now();
-			if (remaining <= 0) return { stdout: "", stderr: "", code: 1 };
-			return git(callCwd, args, remaining);
-		};
+		const bounded = boundedRunner(git, deadline);
 		for (const branch of branches.slice(0, MAX_REFS_CHECKED)) {
 			if (Date.now() >= deadline) break;
 			const verdict = await evaluateBranch(bounded, cwd, branch);

@@ -31,10 +31,15 @@
  */
 import { statSync, writeSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { onBashCommand } from "./lib/bash-tool-call.ts";
 import { runIn } from "./lib/git-env.ts";
 import { plainText } from "./lib/output-limits.ts";
 import { pushTargets } from "./lib/push-command.ts";
+import {
+  createWarner,
+  unresolvableTargetWarning,
+  type SendMessage,
+} from "./lib/push-guard-warnings.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 
 const MAX_CHANGED_LINES = 800;
@@ -202,10 +207,7 @@ export interface GuardDeps {
   /** The pi API surface used to put the oversized warning into the model's
    * context. Injected so a test can observe the message without a real Pi
    * session. */
-  sendMessage?: (
-    message: { customType: string; content: string; display: boolean },
-    options: { deliverAs: "steer" | "followUp" | "nextTurn"; triggerTurn: boolean },
-  ) => void;
+  sendMessage?: SendMessage;
   /**
    * The process seam for `git`/`gh`. Defaults to `runIn`, which spawns with the
    * repository-local environment removed; injected so the decision logic can be
@@ -256,7 +258,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   const resolveGh = deps.resolveGh ?? (() => resolveExecutable({ envVar: "GH_BIN", names: "gh" }));
   const resolveGit = deps.resolveGit ?? (() => resolveExecutable({ envVar: "GIT_BIN", names: "git" }));
   const writeWarning = deps.writeWarning ?? stderrWarning;
-  const sendMessage = deps.sendMessage ?? ((message, options) => {
+  const sendMessage: SendMessage = deps.sendMessage ?? ((message, options) => {
     pi.sendMessage(message, options);
   });
   const isDirectory =
@@ -282,60 +284,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
     return gitBin;
   };
 
-  /**
-   * One warning, on whichever surface the mode actually has: `ctx.ui.notify` in
-   * the TUI/RPC, stderr in print/json, where the UI is a no-op.
-   */
-  const warn = (ctx: ExtensionContext, message: string): void => {
-    // A sink that throws must never become the reason a push fails: the catch
-    // arm in `check` reports through this same function, so an EPIPE on stderr
-    // (CI) or a throwing `ctx.ui.notify` would otherwise escape the handler and
-    // `tool_call` rejects there. Losing the message beats blocking the push,
-    // and the second surface is not tried — stderr next to a live TUI corrupts
-    // it, which is why the split is exclusive in the first place.
-    try {
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      else writeWarning(message);
-    } catch {
-      // Best effort only. A warning that cannot be delivered is not an error
-      // this guard may convert into a blocked `git push`.
-    }
-  };
-
-  /**
-   * The oversized warning also reaches the model, not just the TUI.
-   *
-   * `deliverAs: "steer"` with `triggerTurn: true` while a run is in flight:
-   * the warning describes the push that just ran, and the model can still act
-   * on it — open the PR, split it, explain it — before it does anything else.
-   * Steering delivers it in the next provider request of the CURRENT turn.
-   *
-   * When the agent is idle, `steer` would open a fresh turn to deliver a
-   * notice about a `!` push the user ran themselves: tokens spent on a turn
-   * nobody asked for. So an idle warning is queued with `deliverAs:
-   * "nextTurn"` and `triggerTurn: false` — it waits for the next user prompt.
-   *
-   * `nextTurn` is the only `deliverAs` that is honoured together with
-   * `triggerTurn: false`: the SDK checks it first, because a
-   * `triggerTurn: false` message is otherwise appended at the end of the turn
-   * regardless of the mode named. `ctx.signal` is the discriminator — the SDK
-   * defines it as "the current abort signal, or undefined when the agent is
-   * not streaming".
-   */
-  const warnLLM = (ctx: ExtensionContext, message: string): void => {
-    const streaming = ctx.signal !== undefined;
-    try {
-      sendMessage(
-        { customType: "pr-size", content: message, display: true },
-        streaming
-          ? { deliverAs: "steer", triggerTurn: true }
-          : { deliverAs: "nextTurn", triggerTurn: false },
-      );
-    } catch {
-      // Best effort only. A warning that cannot be delivered is not an error
-      // this guard may convert into a blocked `git push`.
-    }
-  };
+  const { warn, warnLLM } = createWarner({ writeWarning, sendMessage }, "pr-size");
 
   // An availability fact is a fact about the machine, not about the push: a
   // missing `git` does not become present because another push was attempted.
@@ -382,37 +331,9 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
       const gh = ghExecutable();
 
       for (const target of targets) {
-        if (!target.confident) {
-          warn(
-            ctx,
-            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable, a \`--git-dir\`/\`--work-tree\` option, a \`nice\`/\`time\` wrapper or \`cd -\` is involved; push is allowed.`,
-          );
-          continue;
-        }
-
-        // A `cd` that did not run leaves the shell where it was, so every
-        // later relative name is resolved against the wrong directory. The
-        // directories the answer was derived from have to be directories for
-        // the answer to hold.
-        const missing = target.dependsOn.find((path) => !isDirectory(path));
-        if (missing !== undefined) {
-          warn(
-            ctx,
-            `${PREFIX} could not determine which repository this push targets — ${missing} is not a directory; push is allowed.`,
-          );
-          continue;
-        }
-
-        // A path that is not a directory is not the directory the push runs
-        // in. That does not prove the `cd` failed — an earlier command in the
-        // same list may create it (`mkdir sub && cd sub && git push`) — but it
-        // does mean the repository the push would target cannot be named, and
-        // naming one that is not there would measure the wrong repository.
-        if (!isDirectory(target.cwd)) {
-          warn(
-            ctx,
-            `${PREFIX} could not determine which repository this push targets — ${target.cwd} is not a directory; push is allowed.`,
-          );
+        const refusal = unresolvableTargetWarning(PREFIX, target, isDirectory);
+        if (refusal !== null) {
+          warn(ctx, refusal);
           continue;
         }
 
@@ -480,13 +401,5 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
     }
   }
 
-  pi.on("tool_call", async (event, ctx) => {
-    if (!isBashToolCall(event)) return;
-    await check(event.input.command, ctx.cwd, ctx);
-  });
-
-  pi.on("user_bash", async (event, ctx) => {
-    // Returning nothing hands the command back to local execution unchanged.
-    await check(event.command, event.cwd, ctx);
-  });
+  onBashCommand(pi, check);
 }
