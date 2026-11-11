@@ -17,23 +17,9 @@
 //   BG_TASKS_LOG_LINES        default log lines returned by status (default: 15; per-call override via the logLines param)
 //   BG_TASKS_POLL_MS          footer and inspector polling interval (default: 3000)
 //
-// Settings (settings.json):
-//   taskOrchestrator.controlChannel
-//                             the subagent control channel switch (default:
-//                             OFF). OFF: a dispatched background subagent runs
-//                             as a plain `pi --mode json -p` child, exactly as
-//                             it did before the control channel existed — no
-//                             inbox is minted and no PI_AGENT_INBOX is
-//                             injected. ON: the child runs through the
-//                             runner and its control inbox is live, so
-//                             action=inbox op=steer / op=followup can reach it.
-//                             Only a literal `true` turns it on. Read FRESH
-//                             from disk at dispatch time, so flipping it
-//                             takes effect on the next dispatch with no
-//                             parent-session restart. Project scope
-//                             (<cwd>/.pi/settings.json) wins over global
-//                             scope (<agentDir>/settings.json), so the
-//                             feature can be switched per project.
+// Control channel: every dispatched background subagent runs through the
+// runner, so its control inbox is always live and action=inbox op=steer /
+// op=followup can always reach it. There is no settings switch.
 //
 // Per-session groups: each Pi session gets its own pueue group so that parallel
 // coding agents do not compete for the same concurrency pool.  Groups use a

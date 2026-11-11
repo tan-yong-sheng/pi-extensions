@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, readControlChannelSettings, resolveCallMode, resolveExecutionMode, selectSubagentInvocation, type SingleResult, type UsageStats } from "./subagent.ts";
-import { controlChannelEnabled } from "./control-channel-flag.ts";
+import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
+import { getRunnerInvocation } from "./runner-invocation.ts";
 
 // SCOPE — read this before trusting a coverage number.
 //
@@ -249,76 +249,14 @@ describe("foreground guard wording (stays in subagent.test.ts)", () => {
 	});
 });
 
-describe("selectSubagentInvocation (#101 feature flag)", () => {
-	test("OFF dispatches a plain `pi --mode json -p` child, not the runner", () => {
+describe("background subagent invocation (always runner)", () => {
+	test("the dispatched child is the runner with the SAME argv the plain CLI received", () => {
+		// #105: the control channel is always on — no settings.json flag.
+		// Every background subagent runs through runner.ts so its control
+		// inbox is live and action=steer / action=followup can reach it.
 		const args = ["--mode", "json", "-p", "--no-session", "Task: hello"];
-		const off = selectSubagentInvocation(args, false);
-		// The OFF path is the pre-control-channel behaviour: the plain CLI
-		// invocation. The runner script must NOT appear.
-		expect(off.args.some((a) => a.endsWith("runner.ts"))).toBe(false);
-		// The original argv is preserved, with the CLI entry script in front
-		// of it (getPiInvocation resolves the running pi CLI).
-		expect(off.args.slice(-args.length)).toEqual(args);
-	});
-
-	test("ON dispatches the runner with the SAME argv", () => {
-		const args = ["--mode", "json", "-p", "--no-session", "Task: hello"];
-		const on = selectSubagentInvocation(args, true);
+		const on = getRunnerInvocation(args);
 		expect(on.args[0]).toEndWith("runner.ts");
-		// The argv after the runner script is identical to the plain CLI's.
 		expect(on.args.slice(1)).toEqual(args);
-	});
-
-	test("the two paths differ, so the flag actually switches behaviour", () => {
-		const args = ["--mode", "json", "-p"];
-		const off = selectSubagentInvocation(args, false);
-		const on = selectSubagentInvocation(args, true);
-		// Same runtime, different entry: the plain CLI vs the runner script.
-		expect(on.args[0]).not.toBe(off.args[0]);
-		expect(on.args[0]).toEndWith("runner.ts");
-	});
-});
-
-describe("readControlChannelSettings (#101 fresh read)", () => {
-	test("it reads the file as it is NOW, not a session-start snapshot", () => {
-		// The acceptance criterion is "switching the flag does not require a
-		// restart of the parent session". pi.getSettings() returns the
-		// settings as of session start and the SDK has no settings.json
-		// watcher, so a fresh read is the only version of that which holds
-		// without a /reload.
-		//
-		// Pin it directly: write a project settings file, read, rewrite it,
-		// read again — the second read must see the NEW value.
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-settings-"));
-		try {
-			const piDir = path.join(dir, ".pi");
-			fs.mkdirSync(piDir, { recursive: true });
-			const file = path.join(piDir, "settings.json");
-			fs.writeFileSync(file, JSON.stringify({ taskOrchestrator: { controlChannel: false } }));
-			expect(controlChannelEnabled(readControlChannelSettings(dir))).toBe(false);
-			// Flip it on disk. No restart, no /reload.
-			fs.writeFileSync(file, JSON.stringify({ taskOrchestrator: { controlChannel: true } }));
-			expect(controlChannelEnabled(readControlChannelSettings(dir))).toBe(true);
-			// And back off again.
-			fs.writeFileSync(file, JSON.stringify({ taskOrchestrator: { controlChannel: false } }));
-			expect(controlChannelEnabled(readControlChannelSettings(dir))).toBe(false);
-		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test("an unreadable or absent settings file leaves the channel OFF", () => {
-		// A read failure must never break a dispatch, and the safe
-		// direction is OFF (the pre-control-channel behaviour).
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-settings-"));
-		try {
-			expect(controlChannelEnabled(readControlChannelSettings(dir))).toBe(false);
-			// A settings file that is not valid JSON must not throw.
-			fs.mkdirSync(path.join(dir, ".pi"), { recursive: true });
-			fs.writeFileSync(path.join(dir, ".pi", "settings.json"), "{not json");
-			expect(controlChannelEnabled(readControlChannelSettings(dir))).toBe(false);
-		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
 	});
 });

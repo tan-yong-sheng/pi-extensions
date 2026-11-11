@@ -8,10 +8,6 @@
 // Why a sibling module: this is pure node:path/fs resolution with no SDK
 // touch, so it stays outside the ADR-0001 seam count and is unit-testable
 // without loading the dispatch graph. subagent.ts stays the only importer.
-//
-// #101 seam: the off-by-default feature flag lands at the single call site
-// in subagent.ts (runSingleAgentBackground), which chooses between this
-// invocation and getPiInvocation — not here.
 
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";

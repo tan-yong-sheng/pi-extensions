@@ -89,14 +89,13 @@ child sides cannot drift because there is one definition.
    seam, not its *size*.
 4. **The denominator moved for unrelated reasons.** ADR-0001's "3/22
    prod, 19 FREE (86%)" was computed when the extension had 22 prod
-   files. It now has 42 prod files (before this feature: 37; the
-   control-channel spec added `control-inbox.ts`,
-   `control-client.ts`, `control-channel-flag.ts`, and
-   `runner-invocation.ts`, and the runner added `runner.ts`).
-   Under the gate's rule, 7 of the 42 prod files import a
-   host package, so the FREE count is 35/42 (83%) — the ratio fell
-   because the five new prod files include one SDK-touching file
-   (`runner.ts`) and four SDK-free files. The
+   files. It now has 41 prod files (before this feature: 37; the
+   control-channel spec added `control-inbox.ts`, `control-client.ts`,
+   and `runner-invocation.ts`, and the runner added `runner.ts`).
+   Under the gate's rule, 7 of the 41 prod files import a
+   host package, so the FREE count is 34/41 (83%) — the ratio fell
+   because the four new prod files include one SDK-touching file
+   (`runner.ts`) and three SDK-free files. The
    absolute file list is what matters; the ratio is informational.
 
 ## Consequences
@@ -130,8 +129,8 @@ child sides cannot drift because there is one definition.
 ## Evidence
 
 - Gate output: `bun run gate` → `PASS: 0 - 38 SDK-touching files clean, seam intact`
-- File count derivation: `find . -name '*.ts' ! -name '*.test.ts' ! -path './node_modules/*' | wc -l` → 42 prod files; SDK-touching prod files → 7 (see Consequences).
-- Before/after: `git ls-tree -r --name-only f0abe72^ -- extensions/task-orchestrator | grep '\.ts$' | grep -v '\.test\.ts' | wc -l` → 37; `git ls-tree -r --name-only 7c20608 -- extensions/task-orchestrator | grep '\.ts$' | grep -v '\.test\.ts' | wc -l` → 39; the full control channel (adding `control-client.ts`, `control-channel-flag.ts`, `runner-invocation.ts`) → 42.
+- File count derivation: `find . -name '*.ts' ! -name '*.test.ts' ! -path './node_modules/*' | wc -l` → 41 prod files; SDK-touching prod files → 7 (see Consequences).
+- Before/after: `git ls-tree -r --name-only f0abe72^ -- extensions/task-orchestrator | grep '\.ts$' | grep -v '\.test\.ts' | wc -l` → 37; `git ls-tree -r --name-only 7c20608 -- extensions/task-orchestrator | grep '\.ts$' | grep -v '\.test\.ts' | wc -l` → 39; the full control channel (adding `control-client.ts`, `runner-invocation.ts`) → 41.
 - SDK-touching files before #97: `index.ts`, `subagents/subagent.ts`, `ui/background-task-inspector.ts`, `ui/overlay-details.ts`, `ui/overlay-frame.ts`, `ui/task-row-format.ts` — 6 prod files (the three `Theme`-only imports were already present).
 - SDK-touching files after #97: same 6 + `subagents/runner.ts` = 7 prod files.
 - Test files: `subagents/runner.test.ts` imports `AgentSessionEvent` type and `AgentSessionRuntime` type — matches the gate's rule.
