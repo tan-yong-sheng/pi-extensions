@@ -40,7 +40,6 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
 import {
-	closeControlInbox,
 	closeControlInboxIfEmpty,
 	consumeControlInbox,
 	controlInboxClosed,
@@ -473,6 +472,30 @@ export const STEER_WATCH_POLL_MS = 250;
  * timeout; hitting it fails the run instead of exiting 0. */
 export const MAX_QUEUE_DRAIN_PASSES = 64;
 
+/** Wall-clock budget for the exit drain's close attempts. Each attempt
+ * blocks inside withInboxLock for up to CLOSE_LOCK_TIMEOUT_MS waiting for
+ * the inbox lock, so the budget must exceed one attempt's wait, otherwise
+ * the first attempt could not even complete. One attempt plus a small
+ * margin: a lock that is held once is waited out, and a lock that stays
+ * held fails the run on the second attempt rather than stretching the
+ * child's shutdown into an unbounded tail. */
+export const MAX_CLOSE_BUDGET_MS = 3_000;
+
+/** How long a single close attempt waits for the inbox lock. Shorter than
+ * the module default (4s) because this runs on the child's shutdown path,
+ * where a long wait is a long shutdown. */
+export const CLOSE_LOCK_TIMEOUT_MS = 1_000;
+
+/** Delay between those retries. Short enough that a transient lock holder
+ * is waited out, long enough not to busy-wait. */
+export const CLOSE_RETRY_MS = 250;
+
+/** Await a delay. The drain's retry path is async (the drain itself runs
+ * outside the inbox lock), so a plain timer is enough. */
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** Apply every pending steer request to the session, exactly once each
  * (consumeControlInbox claims files atomically). Returns the number of
  * requests session.steer accepted. Every outcome is reported on stderr as
@@ -663,6 +686,7 @@ export async function runRunnerPrint(
 			// submit is refused). No interleaving strands an accepted
 			// request.
 			let passes = 0;
+			const closeDeadline = Date.now() + MAX_CLOSE_BUDGET_MS;
 			for (;;) {
 				const steered = await applySteerRequests(session, controlInboxDir, io);
 				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
@@ -671,7 +695,20 @@ export async function runRunnerPrint(
 					// Nothing pending and nothing queued: try to close. The
 					// close is refused if a request landed after the last
 					// apply — in which case the next pass delivers it.
-					if (closeControlInboxIfEmpty(controlInboxDir)) break;
+					const closed = closeControlInboxIfEmpty(controlInboxDir, CLOSE_LOCK_TIMEOUT_MS);
+					if (closed === true) break;
+					if (closed === undefined) {
+						// The inbox lock could not be taken: nothing is known
+						// about the lanes, so closing now could strand a
+						// request. The budget bounds the retries, then the
+						// run fails loudly rather than spinning forever on a
+						// lock that never frees.
+						if (Date.now() >= closeDeadline) {
+							throw new Error(`control inbox could not be closed within ${MAX_CLOSE_BUDGET_MS}ms: the inbox lock stayed held by another process`);
+						}
+						await sleep(CLOSE_RETRY_MS);
+						continue;
+					}
 					continue;
 				}
 				if (!queued) continue;
@@ -702,11 +739,18 @@ export async function runRunnerPrint(
 		unsubscribe?.();
 		// The close marker is published inside the final drain's critical
 		// section (see above), so the inbox is already closed by the time the
-		// run ends. Closing again is a no-op that keeps the marker present
-		// even when the run failed before the drain.
+		// run ends.
+		//
+		// When the run FAILED before the drain finished, the lanes may still
+		// hold an accepted request — one the parent was told was queued.
+		// Closing the inbox then would strand it: the request is refused by
+		// every later submit, and no drain will read it. So the fallback
+		// close is conditional on the lanes actually being empty, and a
+		// pending request leaves the inbox open (and its close refused) so
+		// a later drain can still deliver it.
 		if (controlInboxDir !== undefined && !controlInboxClosed(controlInboxDir)) {
 			try {
-				closeControlInbox(controlInboxDir);
+				closeControlInboxIfEmpty(controlInboxDir, CLOSE_LOCK_TIMEOUT_MS);
 			} catch {
 				// Best-effort: a failed marker must never block disposal.
 			}

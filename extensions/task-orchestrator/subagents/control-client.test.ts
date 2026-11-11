@@ -302,14 +302,30 @@ describe("followUpTask (#100)", () => {
 	test("a steer marker line never confirms a follow-up", async () => {
 		const { dir, cleanup } = tmpDir();
 		try {
-			const id = await (async () => {
+			const { readdirSync, readFileSync } = await import("node:fs");
+			// The steer marker must carry the SECOND call's follow-up id.
+			// Using an earlier id would make the poll miss on the id alone,
+			// so the test would pass even if the parser wrongly accepted
+			// steer markers — it would no longer prove lane isolation.
+			const firstId = await (async () => {
 				await followUpTask(deps(), target({ controlInbox: dir }));
 				return laneRequestId(dir);
 			})();
-			// The child's STEER marker for the same id must not satisfy the
-			// follow-up poll — the lanes are distinct protocols.
+			const secondCallId = async (): Promise<string> => {
+				const files = readdirSync(join(dir, "follow-up"))
+					.filter((n) => n.endsWith(".json"))
+					.map((n) => {
+						const req = JSON.parse(readFileSync(join(dir, "follow-up", n), "utf8")) as { id: string };
+						return req.id;
+					});
+				// The second call's request is the one that was not there
+				// before it.
+				return files.find((id) => id !== firstId) ?? "";
+			};
 			const report = await followUpTask(
-				deps({ readLog: async () => `${STEER_LOG_MARKER} steer ${id} disposition=queued :: x` }),
+				deps({
+					readLog: async () => `${STEER_LOG_MARKER} steer ${await secondCallId()} disposition=queued :: x`,
+				}),
 				target({ controlInbox: dir }),
 			);
 			expect(report.ok).toBe(true);

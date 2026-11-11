@@ -237,8 +237,13 @@ async function deliverControlRequest(
 	target: SteerTarget,
 	lane: (typeof LANE)[keyof typeof LANE],
 ): Promise<ControlReport> {
-	const message = target.message.trim();
-	if (message === "") return { ok: false, reason: `${lane.noun} message is empty` };
+	// The message is delivered verbatim: SteerTarget.message is documented
+	// as verbatim, and the inbox protocol preserves the body. Only the
+	// emptiness CHECK looks at the trimmed form — trimming the delivered
+	// text would silently change an instruction that starts or ends with
+	// whitespace the user meant.
+	const message = target.message;
+	if (message.trim() === "") return { ok: false, reason: `${lane.noun} message is empty` };
 
 	if (target.state === "done") {
 		return {

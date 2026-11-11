@@ -146,10 +146,14 @@ function sleepSync(ms: number): void {
  * after LOCK_STALE_MS, break it, and take it — silently destroying the
  * outer holder's exclusion. Never nest these calls; the lock is only
  * meant for the two publication steps (write a request, write the marker),
- * and those never nest. */
-function withInboxLock<T>(inboxDir: string, body: () => T): T | undefined {
+ * and those never nest.
+ *
+ * `timeoutMs` overrides the default wait. A caller that is on the child's
+ * shutdown path passes a short one, so a lock held by another process
+ * cannot stretch the shutdown: it fails fast instead. */
+function withInboxLock<T>(inboxDir: string, body: () => T, timeoutMs: number = LOCK_TIMEOUT_MS): T | undefined {
 	const lock = lockPath(inboxDir);
-	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		try {
 			mkdirSync(lock, { mode: 0o700 });
@@ -162,8 +166,20 @@ function withInboxLock<T>(inboxDir: string, body: () => T): T | undefined {
 					rmdirSync(lock);
 					continue;
 				}
-			} catch {
-				continue; // Vanished between stat and rmdir: retry immediately.
+			} catch (staleError) {
+				// ENOENT: the lock vanished between the stat and the rmdir, so
+				// retry immediately and try to take it.
+				//
+				// Any other failure (a non-empty lock dir, a permission
+				// problem) means the stale lock CANNOT be broken. Retrying
+				// immediately would spin forever without ever reaching the
+				// deadline check, so fall through to it instead: the lock
+				// times out and the caller is told the lock was unavailable.
+				if ((staleError as NodeJS.ErrnoException).code !== "ENOENT") {
+					if (Date.now() >= deadline) return undefined;
+					sleepSync(LOCK_RETRY_MS);
+				}
+				continue;
 			}
 			if (Date.now() >= deadline) return undefined;
 			sleepSync(LOCK_RETRY_MS);
@@ -569,9 +585,17 @@ export function listControlInbox(inboxDir: string): ControlInboxResult {
  * lock afterwards sees the marker and is refused. */
 export function closeControlInbox(inboxDir: string): void {
 	ensureOwnedDir(inboxDir);
-	withInboxLock(inboxDir, () => {
+	const published = withInboxLock(inboxDir, (): boolean => {
 		writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+		return true;
 	});
+	// undefined means the lock could not be taken within LOCK_TIMEOUT_MS: the
+	// marker was NOT written. Reporting a close that never happened would let
+	// a later submit be accepted into a lane nobody drains, so the failure is
+	// reported to the caller instead of being swallowed.
+	if (published !== true) {
+		throw new Error(`control inbox could not be closed: the inbox lock was held by another process for more than ${LOCK_TIMEOUT_MS}ms`);
+	}
 }
 
 /** Close the inbox ONLY IF no request is pending, and do the check and the
@@ -591,19 +615,27 @@ export function closeControlInbox(inboxDir: string): void {
  * There is no interleaving that strands an accepted request.
  *
  * Returns true when the inbox is now closed, false when a pending request
- * was found (the caller must drain it and call again). */
-export function closeControlInboxIfEmpty(inboxDir: string): boolean {
+ * was found (the caller must drain it and call again), and undefined when
+ * the inbox lock could not be taken at all. The third case is distinct on
+ * purpose: a pending request means "drain and retry", but a busy lock means
+ * "nothing is known yet" — retrying that in a tight loop would spin
+ * forever, so the caller must treat it as a failure to close. */
+export function closeControlInboxIfEmpty(inboxDir: string, lockTimeoutMs?: number): boolean | undefined {
 	if (!existsSync(inboxDir)) return false;
-	const closed = withInboxLock(inboxDir, (): boolean => {
-		// Re-check the lanes under the lock. A submit that committed before
-		// the lock is visible here; one that commits after is refused by the
-		// marker published below.
-		const { requests } = listControlInbox(inboxDir);
-		if (requests.length > 0) return false;
-		writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
-		return true;
-	});
+	const closed = withInboxLock(
+		inboxDir,
+		(): boolean => {
+			// Re-check the lanes under the lock. A submit that committed before
+			// the lock is visible here; one that commits after is refused by
+			// the marker published below.
+			const { requests } = listControlInbox(inboxDir);
+			if (requests.length > 0) return false;
+			writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+			return true;
+		},
+		lockTimeoutMs,
+	);
 	// undefined means the lock could not be taken: not closed, and the
 	// caller retries rather than assuming the inbox is safe.
-	return closed === true;
+	return closed;
 }

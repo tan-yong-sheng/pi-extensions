@@ -8,6 +8,7 @@ import {
 	MAX_CONTROL_MESSAGE_BYTES,
 	MAX_PENDING_FOLLOW_UPS,
 	closeControlInbox,
+	closeControlInboxIfEmpty,
 	consumeControlInbox,
 	controlInboxClosed,
 	createControlInbox,
@@ -455,6 +456,35 @@ describe("consumeControlInbox", () => {
 });
 
 describe("closeControlInbox", () => {
+	test("a close that cannot take the lock fails loudly instead of reporting a close that never happened", async () => {		const { dir, cleanup } = inbox();
+		try {
+			// Hold the lock with a directory that cannot be removed: the
+			// stale-break does rmdir(2), which fails on a non-empty
+			// directory, so the lock stays held past LOCK_TIMEOUT_MS and
+			// withInboxLock gives up.
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			writeFileSync(join(lock, "holder"), "held");
+			// The lock is fresh, so the stale-break does not fire until
+			// LOCK_STALE_MS; wait past it so the attempt is made and fails.
+			await new Promise((resolve) => setTimeout(resolve, 1_100));
+			expect(() => closeControlInbox(dir)).toThrow(/could not be closed/);
+			// The marker must NOT be published: a close that never happened
+			// must not look like a close, or later submits would be refused
+			// against a marker nobody wrote.
+			expect(controlInboxClosed(dir)).toBe(false);
+			// A submit that cannot take the lock is refused with a stated
+			// reason, and nothing is left behind — the request is neither
+			// accepted nor silently dropped.
+			const refused = submitControlRequest(dir, { kind: "follow-up", message: "during held lock", id: "afc-1", timestamp: 1 });
+			expect(refused.ok).toBe(false);
+			if (!refused.ok) expect(refused.reason).toContain("busy");
+			expect(consumeControlInbox(dir).requests).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
 	test("a closed inbox refuses new requests with a stated reason but still drains pending ones", () => {
 		const { dir, cleanup } = inbox();
 		try {
@@ -633,6 +663,34 @@ describe("closeControlInbox", () => {
 			expect(refused.ok).toBe(false);
 			if (!refused.ok) expect(refused.reason).toContain("closed");
 			expect(consumeControlInbox(dir).requests).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("closeControlInboxIfEmpty distinguishes a pending request from an unavailable lock", async () => {
+		const { dir, cleanup } = inbox();
+		try {
+			// A pending request: the close is REFUSED, and the caller must
+			// drain and retry. This is the ordinary case.
+			submitControlRequest(dir, { kind: "follow-up", message: "pending", id: "tri-1", timestamp: 1 });
+			expect(closeControlInboxIfEmpty(dir)).toBe(false);
+			expect(controlInboxClosed(dir)).toBe(false);
+
+			// An unavailable lock: neither closed nor "a request is pending".
+			// The caller must not treat this as "retry forever" — the drain
+			// would spin on a lock that never frees.
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			writeFileSync(join(lock, "holder"), "held");
+			await new Promise((resolve) => setTimeout(resolve, 1_100));
+			expect(closeControlInboxIfEmpty(dir)).toBeUndefined();
+
+			// With the lock released, the close succeeds once the lane is empty.
+			rmSync(lock, { recursive: true, force: true });
+			consumeControlInbox(dir);
+			expect(closeControlInboxIfEmpty(dir)).toBe(true);
+			expect(controlInboxClosed(dir)).toBe(true);
 		} finally {
 			cleanup();
 		}

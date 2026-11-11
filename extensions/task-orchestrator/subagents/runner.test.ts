@@ -16,7 +16,7 @@ import {
 	type RunnerIO,
 	type RunnerSession,
 } from "./runner.ts";
-import { controlInboxClosed, listControlInbox, submitControlRequest } from "./control-inbox.ts";
+import { controlInboxClosed, consumeControlInbox, listControlInbox, submitControlRequest } from "./control-inbox.ts";
 import { extractLogActivity, extractLogError, extractSubagentFinalOutput } from "../delivery/subagent-output.ts";
 
 // The runner's whole reason to exist is that the stream it writes is the
@@ -1212,8 +1212,59 @@ describe("control watch (follow-up lane, #100)", () => {
 		}
 	});
 
-	test("an empty follow-up lane costs nothing — no followUp, no continue", async () => {
+	test("a lock that never frees fails the run instead of spinning forever", async () => {
 		const { dir, cleanup } = inboxDir();
+		try {
+			// Hold the inbox lock with a directory that cannot be removed:
+			// the stale-break does rmdir(2), which fails on a non-empty
+			// directory, so the lock can never be taken and never be broken.
+			// The drain's close attempt must give up after its budget instead
+			// of retrying forever.
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			writeFileSync(join(lock, "holder"), "held");
+			const io = collectIO();
+			const session = followUpSession();
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(1);
+			expect(io.errors.join("\n")).toContain("could not be closed");
+		} finally {
+			cleanup();
+		}
+	}, 30_000);
+
+	test("a request still in a lane when the run fails is not closed over by the shutdown fallback", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The shutdown fallback used to close the inbox UNCONDITIONALLY.
+			// When the run FAILED before the drain read a lane, a request
+			// still sitting there was stranded: the inbox was closed, the
+			// request was refused by every later submit, and no drain would
+			// ever read it.
+			//
+			// The fallback is now conditional on the lanes being empty, so a
+			// pending request leaves the inbox open.
+			const io = collectIO();
+			const session = followUpSession();
+			// Land a request and then fail: the drain never runs, so the
+			// request is still in its lane when the run ends.
+			session.prompt = async () => {
+				submitControlRequest(dir, { kind: "follow-up", message: "landed then failed", id: "late-1", timestamp: 1 });
+				throw new Error("the turn failed");
+			};
+			const runtime = fakeRuntime(session);
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			expect(code).toBe(1);
+			// The request is still pending and the inbox is still open.
+			expect(listControlInbox(dir).requests.map((r) => r.id)).toEqual(["late-1"]);
+			expect(controlInboxClosed(dir)).toBe(false);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("an empty follow-up lane costs nothing — no followUp, no continue", async () => {		const { dir, cleanup } = inboxDir();
 		try {
 			const io = collectIO();
 			const session = followUpSession();
