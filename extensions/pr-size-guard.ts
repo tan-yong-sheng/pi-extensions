@@ -23,12 +23,18 @@
  *   - `ctx.ui.notify` is a no-op in print/json modes, so a warning there would be
  *     lost. Headless runs get the same message on stderr instead — the only
  *     surface a CI or `-p` run can see. Never both: stderr would corrupt the TUI.
+ *   - The oversized warning also reaches the model, through `pi.sendMessage`. A
+ *     warning the model cannot see is a warning nobody acts on. It is worded as
+ *     a notice rather than an instruction: a custom message arrives as a
+ *     USER-role turn, so an imperative reads like the user interjected and
+ *     pulls the run off its task.
  */
 import { statSync, writeSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { runIn } from "./lib/git-env.ts";
+import { plainText } from "./lib/output-limits.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 import { splitTokens } from "./lib/shell-tokenize.ts";
 
@@ -1522,6 +1528,13 @@ export interface GuardDeps {
   isDirectory?: (path: string) => boolean;
   /** Where a headless warning goes. Injected so a test can observe it. */
   writeWarning?: (message: string) => void;
+  /** The pi API surface used to put the oversized warning into the model's
+   * context. Injected so a test can observe the message without a real Pi
+   * session. */
+  sendMessage?: (
+    message: { customType: string; content: string; display: boolean },
+    options: { deliverAs: "steer" | "followUp" | "nextTurn"; triggerTurn: boolean },
+  ) => void;
   /**
    * The process seam for `git`/`gh`. Defaults to `runIn`, which spawns with the
    * repository-local environment removed; injected so the decision logic can be
@@ -1572,6 +1585,9 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   const resolveGh = deps.resolveGh ?? (() => resolveExecutable({ envVar: "GH_BIN", names: "gh" }));
   const resolveGit = deps.resolveGit ?? (() => resolveExecutable({ envVar: "GIT_BIN", names: "git" }));
   const writeWarning = deps.writeWarning ?? stderrWarning;
+  const sendMessage = deps.sendMessage ?? ((message, options) => {
+    pi.sendMessage(message, options);
+  });
   const isDirectory =
     deps.isDirectory ??
     ((path: string) => {
@@ -1609,6 +1625,41 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
     try {
       if (ctx.hasUI) ctx.ui.notify(message, "warning");
       else writeWarning(message);
+    } catch {
+      // Best effort only. A warning that cannot be delivered is not an error
+      // this guard may convert into a blocked `git push`.
+    }
+  };
+
+  /**
+   * The oversized warning also reaches the model, not just the TUI.
+   *
+   * `deliverAs: "steer"` with `triggerTurn: true` while a run is in flight:
+   * the warning describes the push that just ran, and the model can still act
+   * on it — open the PR, split it, explain it — before it does anything else.
+   * Steering delivers it in the next provider request of the CURRENT turn.
+   *
+   * When the agent is idle, `steer` would open a fresh turn to deliver a
+   * notice about a `!` push the user ran themselves: tokens spent on a turn
+   * nobody asked for. So an idle warning is queued with `deliverAs:
+   * "nextTurn"` and `triggerTurn: false` — it waits for the next user prompt.
+   *
+   * `nextTurn` is the only `deliverAs` that is honoured together with
+   * `triggerTurn: false`: the SDK checks it first, because a
+   * `triggerTurn: false` message is otherwise appended at the end of the turn
+   * regardless of the mode named. `ctx.signal` is the discriminator — the SDK
+   * defines it as "the current abort signal, or undefined when the agent is
+   * not streaming".
+   */
+  const warnLLM = (ctx: ExtensionContext, message: string): void => {
+    const streaming = ctx.signal !== undefined;
+    try {
+      sendMessage(
+        { customType: "pr-size", content: message, display: true },
+        streaming
+          ? { deliverAs: "steer", triggerTurn: true }
+          : { deliverAs: "nextTurn", triggerTurn: false },
+      );
     } catch {
       // Best effort only. A warning that cannot be delivered is not an error
       // this guard may convert into a blocked `git push`.
@@ -1719,9 +1770,29 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         if (warned.has(key)) continue;
         warned.add(key);
 
+        // The base name reaches the warning from `git config`, from `gh`, or
+        // from the remote HEAD symref — repository state a cloned repository
+        // controls. It is stripped of control bytes before it goes into the
+        // message, because this copy is read as text by the model.
+        const safeBase = plainText(base);
+        const summary = oversizeSummary(diff);
         warn(
           ctx,
-          `${PREFIX} this push is oversized: ${oversizeSummary(diff)}, compared with ${base}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
+          `${PREFIX} this push is oversized: ${summary}, compared with ${safeBase}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
+        );
+        // The model's copy is worded as a notice, not an instruction. A custom
+        // message reaches the model as a USER-role turn, so an imperative here
+        // reads like the user interjected and can pull the run off its task.
+        // The repo's position is the same one `sleep-guard` takes: prose is
+        // advisory, and the model decides whether a cheaper action exists.
+        warnLLM(
+          ctx,
+          [
+            `${PREFIX} notice, not an instruction: the push that just ran is oversized (${summary}, compared with ${safeBase}).`,
+            "The push was not blocked, and whatever you were doing before it is still the task — finish that first.",
+            "If it is worth acting on: the change could be split by verification seam (`gh stack` when the layers depend on each other, separate PRs to trunk when they do not), or explained as-is in the PR body if it genuinely cannot be split.",
+            "Whether to act on this is your call; ignore it if it does not apply.",
+          ].join(" "),
         );
         // One warning per repository per command: `warned` dedupes a repeat of
         // the same cwd/HEAD/base, while a second push into a different repo is
