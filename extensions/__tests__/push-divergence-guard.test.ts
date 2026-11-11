@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import guard, {
   type GuardDeps,
 } from "../push-divergence-guard.ts";
-import { pushArguments } from "../pr-size-guard.ts";
+import { pushArguments } from "../lib/push-command.ts";
 
 // A fixture that exercises the extension's decision logic without spawning git.
 // `runGit` answers from a table keyed by `cwd|argv`, `sendMessage` captures what

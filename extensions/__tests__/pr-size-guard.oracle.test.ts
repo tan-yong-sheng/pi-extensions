@@ -27,7 +27,7 @@ import { join } from "node:path";
 // can be scored against a previous head:
 //   PSG_GUARD=/tmp/old/pr-size-guard.ts bun test __tests__/pr-size-guard.oracle.test.ts
 const { pushTargets } = (await import(
-  process.env.PSG_GUARD ?? "../pr-size-guard.ts"
+  process.env.PSG_GUARD ?? "../lib/push-command.ts"
 )) as {
   pushTargets: (command: string, cwd: string) => {
     cwd: string;

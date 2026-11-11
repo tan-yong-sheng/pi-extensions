@@ -37,10 +37,11 @@
 import { writeSync } from "node:fs";
 import { statSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { onBashCommand } from "./lib/bash-tool-call.ts";
 import { runGitIn } from "./lib/git-env.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 import {
+  boundedRunner,
   evaluateBranch,
   formatWarning,
   MAX_REFS_CHECKED,
@@ -48,7 +49,12 @@ import {
   type GitRunner,
   type PushedBranch,
 } from "./lib/push-divergence.ts";
-import { pushArguments, pushTargets } from "./pr-size-guard.ts";
+import { pushArguments, pushTargets } from "./lib/push-command.ts";
+import {
+  createWarner,
+  unresolvableTargetWarning,
+  type SendMessage,
+} from "./lib/push-guard-warnings.ts";
 
 const PREFIX = "push divergence:";
 
@@ -75,10 +81,7 @@ export interface GuardDeps {
   writeWarning?: (message: string) => void;
   /** The pi API surface the guard needs. Injected so a test can observe the
    * message without a real Pi session. */
-  sendMessage?: (
-    message: { customType: string; content: string; display: boolean },
-    options: { deliverAs: "steer" | "followUp" | "nextTurn"; triggerTurn: boolean },
-  ) => void;
+  sendMessage?: SendMessage;
 }
 
 /** Prints one line to stderr. No ANSI, no control bytes — a CI log is the
@@ -132,7 +135,10 @@ function parseDryRunRefs(output: string): Array<{ from: string; to: string }> {
 
 export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   const runGit = deps.runGit ?? (async (cwd: string, args: string[], timeoutMs?: number) => {
-    return runGitIn(cwd, args, { timeout: timeoutMs ?? GIT_TIMEOUT_MS });
+    // `boundedRunner` hands over the time left in the overall budget, which
+    // starts larger than the per-call bound. The smaller of the two wins, as
+    // in `defaultRunner`, so one call cannot spend the whole budget.
+    return runGitIn(cwd, args, { timeout: Math.min(timeoutMs ?? GIT_TIMEOUT_MS, GIT_TIMEOUT_MS) });
   });
   const isDirectory = deps.isDirectory ?? ((path: string) => {
     try {
@@ -142,53 +148,14 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
     }
   });
   const writeWarning = deps.writeWarning ?? stderrWarning;
-  const sendMessage = deps.sendMessage ?? ((message, options) => {
+  const sendMessage: SendMessage = deps.sendMessage ?? ((message, options) => {
     pi.sendMessage(message, options);
   });
   const gitAvailable = deps.gitAvailable ?? (() =>
     resolveExecutable({ envVar: "GIT_BIN", names: "git" }) !== null
   );
 
-  /** One warning, on whichever surface the mode actually has: `ctx.ui.notify`
-   * in the TUI/RPC, stderr in print/json, where the UI is a no-op. */
-  const warn = (ctx: ExtensionContext, message: string): void => {
-    try {
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      else writeWarning(message);
-    } catch {
-      // Best effort only. A warning that cannot be delivered is not an error
-      // this guard may convert into a blocked `git push`.
-    }
-  };
-
-  /** The warning reaches the model as a real message, not just the TUI.
-   *
-   * While a run is in flight, `steer` with `triggerTurn: true` delivers it in
-   * the next provider request of the current turn, so the model can still act
-   * on it (rebase, then push again) before it does anything else. While idle,
-   * `steer` would open a fresh turn to deliver a notice about a push the user
-   * ran themselves, so the warning is queued with `deliverAs: "nextTurn"` and
-   * `triggerTurn: false` instead — it waits for the next user prompt.
-   *
-   * `nextTurn` is the only `deliverAs` honoured together with
-   * `triggerTurn: false`: the SDK checks it first, because a
-   * `triggerTurn: false` message is otherwise appended at the end of the turn
-   * regardless of the mode named.
-   */
-  const warnLLM = (ctx: ExtensionContext, message: string): void => {
-    const streaming = ctx.signal !== undefined;
-    try {
-      sendMessage(
-        { customType: "push-divergence", content: message, display: true },
-        streaming
-          ? { deliverAs: "steer", triggerTurn: true }
-          : { deliverAs: "nextTurn", triggerTurn: false },
-      );
-    } catch {
-      // Best effort only. A warning that cannot be delivered is not an error
-      // this guard may convert into a blocked `git push`.
-    }
-  };
+  const { warn, warnLLM } = createWarner({ writeWarning, sendMessage }, "push-divergence");
 
   async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
     try {
@@ -209,38 +176,15 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
 
       const gitRunner = makeGitRunner(runGit);
       const deadline = Date.now() + OVERALL_BUDGET_MS;
-      const bounded: GitRunner = async (callCwd, args) => {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) return { stdout: "", stderr: "", code: 1 };
-        return gitRunner(callCwd, args, Math.min(remaining, GIT_TIMEOUT_MS));
-      };
+      const bounded = boundedRunner(gitRunner, deadline);
 
       for (let i = 0; i < targets.length; i++) {
         const target = targets[i]!;
         const pushArgs = argLists[i]!;
         if (pushArgs === null) continue;
-        if (!target.confident) {
-          warn(
-            ctx,
-            `${PREFIX} could not determine which repository this push targets from the command — grouping, a subshell, an \`eval\`, a repository environment variable, a \`--git-dir\`/\`--work-tree\` option, a \`nice\`/\`time\` wrapper or \`cd -\` is involved; push is allowed.`,
-          );
-          continue;
-        }
-
-        const missing = target.dependsOn.find((path) => !isDirectory(path));
-        if (missing !== undefined) {
-          warn(
-            ctx,
-            `${PREFIX} could not determine which repository this push targets — ${missing} is not a directory; push is allowed.`,
-          );
-          continue;
-        }
-
-        if (!isDirectory(target.cwd)) {
-          warn(
-            ctx,
-            `${PREFIX} could not determine which repository this push targets — ${target.cwd} is not a directory; push is allowed.`,
-          );
+        const refusal = unresolvableTargetWarning(PREFIX, target, isDirectory);
+        if (refusal !== null) {
+          warn(ctx, refusal);
           continue;
         }
 
@@ -302,13 +246,5 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
     );
   });
 
-  pi.on("tool_call", async (event, ctx) => {
-    if (!isBashToolCall(event)) return;
-    await check(event.input.command, ctx.cwd, ctx);
-  });
-
-  pi.on("user_bash", async (event, ctx) => {
-    // Returning nothing hands the command back to local execution unchanged.
-    await check(event.command, event.cwd, ctx);
-  });
+  onBashCommand(pi, check);
 }

@@ -5,18 +5,20 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import guard, {
-  commandWorkingDirectory,
   countChangedLines,
   gitRunner,
   inspectDiff,
   isOversized,
-  looksLikeGitPush,
   oversizeSummary,
-  pushTargets,
   resolveBase,
   type CommandResult,
   type GitRunner,
 } from "../pr-size-guard.ts";
+import {
+  commandWorkingDirectory,
+  looksLikeGitPush,
+  pushTargets,
+} from "../lib/push-command.ts";
 import { fixtureEnv, runIn } from "../lib/git-env.ts";
 
 const cleanEnv = fixtureEnv();
