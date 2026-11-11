@@ -113,7 +113,7 @@ export function controlInboxStatus(target: ControlInboxTarget): ControlInboxStat
 	if (target.controlInbox === undefined) {
 		return {
 			ok: false,
-			reason: `pueue:${target.numericId} has no recorded control inbox (dispatched with the control channel off, before the control channel, or the record was lost).`,
+			reason: `pueue:${target.numericId} has no recorded control inbox — it was dispatched before the control channel existed, the record was lost, or the task has already finished and its delivery record was purged.`,
 		};
 	}
 	const inbox = target.controlInbox;
@@ -142,7 +142,7 @@ export function cancelControlInbox(target: ControlInboxTarget): ControlInboxCanc
 	if (target.controlInbox === undefined) {
 		return {
 			ok: false,
-			reason: `pueue:${target.numericId} has no recorded control inbox (dispatched with the control channel off, before the control channel, or the record was lost).`,
+			reason: `pueue:${target.numericId} has no recorded control inbox — it was dispatched before the control channel existed, the record was lost, or the task has already finished and its delivery record was purged.`,
 		};
 	}
 	const inbox = target.controlInbox;
