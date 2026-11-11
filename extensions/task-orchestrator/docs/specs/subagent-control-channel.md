@@ -70,11 +70,14 @@ are platform-independent — the same reason the `pi-subagents` project
 abandoned `SIGUSR2`-based interrupts, which Windows cannot deliver across
 processes.
 
-**The user surface.** Two new tool actions on the existing `subagent` tool:
-`action: "steer"` delivers a message to a running subagent's next turn
-boundary; `action: "queue"` delivers a message to be processed after its
-current work finishes. Both report the delivery disposition, so the caller
-knows whether the message was queued or actually accepted.
+**The user surface.** One new tool action on the existing `subagent` tool:
+`action: "inbox"` is the single control-channel surface, with an `op`
+parameter selecting the operation. `op: "steer"` delivers a message to a
+running subagent's next turn boundary; `op: "followup"` delivers a message
+to be processed after its current work finishes; `op: "read"` (the
+default) reports the inbox state; `op: "close"` closes the inbox. All
+report the delivery disposition, so the caller knows whether the message
+was queued or actually accepted.
 
 **What stays the same.** The child still writes a JSON event stream to
 stdout. The activity pane, the error row, the `<subagent-result>` block and

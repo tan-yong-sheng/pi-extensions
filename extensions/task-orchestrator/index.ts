@@ -26,7 +26,7 @@
 //                             inbox is minted and no PI_AGENT_INBOX is
 //                             injected. ON: the child runs through the
 //                             runner and its control inbox is live, so
-//                             action=steer / action=followup can reach it.
+//                             action=inbox op=steer / op=followup can reach it.
 //                             Only a literal `true` turns it on. Read FRESH
 //                             from disk at dispatch time, so flipping it
 //                             takes effect on the next dispatch with no
@@ -157,7 +157,8 @@ const LIGHT_BLUE_BG = "\x1b[48;2;183;223;255m";
 const LIGHT_BLUE_FG = "\x1b[38;2;11;70;110m";
 const ANSI_RESET = "\x1b[0m";
 
-type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart" | "wait" | "steer" | "followup" | "inbox";
+type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart" | "wait" | "inbox";
+type InboxOp = "read" | "steer" | "followup" | "close";
 type ToolResult = {
 	content: Array<{ type: "text"; text: string }>;
 	details: unknown;
@@ -1121,12 +1122,14 @@ export type ActionRequest = {
 	worktree: string | undefined;
 	logLines: LogLinesRequest;
 	timeout: number | undefined;
-	/** action=steer/followup only: the message delivered to the subagent's
-	 * control inbox — a mid-run correction for steer, end-of-run queued
-	 * work for followup. */
+	/** action=inbox only: the message delivered to the subagent's control
+	 * inbox — a mid-run correction for op=steer, end-of-run queued work
+	 * for op=followup. */
 	message: string | undefined;
-	/** action=inbox only: "close" closes the control inbox; omitted reads
-	 * the inbox state. */
+	/** action=inbox only: which inbox operation to perform. "read" (the
+	 * default) reports the inbox state; "steer" delivers a mid-run
+	 * correction; "followup" queues end-of-run work; "close" closes the
+	 * inbox. */
 	op: string | undefined;
 };
 
@@ -1433,18 +1436,22 @@ async function handleAction({
 	const task = tasks.find((item) => item.id === numericId);
 	if (!task) return resultText(`Unknown task id: ${idText}. Use action=list to see tasks in the ${groupName} group.`);
 	if (action === "inbox") {
-		// #101: report or close a subagent's control inbox. All the
+		// #101/#99/#100: the single control-channel surface. One action,
+		// four ops: read (default), steer, followup, close. All the
 		// refusal logic lives in control-client.ts — this arm only assembles
 		// the target from daemon + delivery state.
+		const inboxOp: InboxOp = op === "steer" || op === "followup" || op === "close" ? op : "read";
+		if (op !== undefined && op !== "read" && inboxOp === "read") {
+			return resultText(`Unknown inbox op "${op}". Use op=read, op=steer, op=followup, or op=close.`, { task: normalizeTask(task, sessionId) });
+		}
 		const target = {
 			numericId,
 			subagentAgent: taskMetadata(task).subagentAgent,
 			controlInbox: deliveryHost().blob(numericId)?.controlInbox,
 		};
-		if (op !== "close") {
+		if (inboxOp === "read") {
 			const status = controlInboxStatus(target);
 			if (!status.ok) return resultText(`Control-inbox status for ${displayId(numericId)}: ${status.reason}`, { task: normalizeTask(task, sessionId) });
-			const pending = status.pendingSteer + status.pendingFollowUp;
 			const parts = [
 				`inbox ${status.exists ? "exists" : "is missing"}`,
 				status.closed ? "closed" : "open",
@@ -1457,21 +1464,23 @@ async function handleAction({
 				controlInbox: status,
 			});
 		}
-		const cancelled = cancelControlInbox(target);
-		if (!cancelled.ok) return resultText(`Control-inbox cancel for ${displayId(numericId)}: ${cancelled.reason}`, { task: normalizeTask(task, sessionId) });
-		const how = cancelled.alreadyClosed ? "was already closed" : "is now closed — further requests are refused";
-		return resultText(`Control-inbox cancel for ${displayId(numericId)}: ${how}. Requests already accepted still drain; use action=kill to stop the process.`, {
-			task: normalizeTask(task, sessionId),
-			controlInbox: cancelled,
-		});
+		if (inboxOp === "close") {
+			const cancelled = cancelControlInbox(target);
+			if (!cancelled.ok) return resultText(`Control-inbox cancel for ${displayId(numericId)}: ${cancelled.reason}`, { task: normalizeTask(task, sessionId) });
+			const how = cancelled.alreadyClosed ? "was already closed" : "is now closed — further requests are refused";
+			return resultText(`Control-inbox cancel for ${displayId(numericId)}: ${how}. Requests already accepted still drain; use action=kill to stop the process.`, {
+				task: normalizeTask(task, sessionId),
+				controlInbox: cancelled,
+			});
+		}
 	}
-	if (action === "steer" || action === "followup") {
-		// #99/#100: deliver a mid-run correction (steer) or queue end-of-run
-		// work (followup) through the subagent's control inbox. All
+	if (action === "inbox" && (op === "steer" || op === "followup")) {
+		// #99/#100: deliver a mid-run correction (op=steer) or queue end-of-run
+		// work (op=followup) through the subagent's control inbox. All
 		// refusal/outcome logic lives in control-client.ts — this arm only
 		// assembles the target from daemon + delivery state and adapts the
 		// deps to runPueue.
-		const deliver = action === "steer" ? steerTask : followUpTask;
+		const deliver = op === "steer" ? steerTask : followUpTask;
 		const report = await deliver(
 			{
 				readLog: async (id) => {
@@ -1508,15 +1517,15 @@ async function handleAction({
 		);
 		await refreshFooter();
 		if (!report.ok) {
-			return resultText(`${action === "steer" ? "Steer" : "Follow-up"} refused for ${displayId(numericId)}: ${report.reason}`, { task: normalizeTask(task, sessionId) });
+			return resultText(`${op === "steer" ? "Steer" : "Follow-up"} refused for ${displayId(numericId)}: ${report.reason}`, { task: normalizeTask(task, sessionId) });
 		}
 		const outcomeText =
 			report.outcome === "pending"
-				? action === "steer"
+				? op === "steer"
 					? "queued — the runner has not reported an outcome yet; it will be applied on its next watch tick"
 					: "queued — the runner has not reported an outcome yet; it will be applied on its next watch tick and run when the current work ends"
 				: `${report.outcome} by the runner (request ${report.requestId})`;
-		return resultText(`${action === "steer" ? "Steer" : "Follow-up"} ${outcomeText} for ${displayId(numericId)}.`, { task: normalizeTask(task, sessionId) });
+		return resultText(`${op === "steer" ? "Steer" : "Follow-up"} ${outcomeText} for ${displayId(numericId)}.`, { task: normalizeTask(task, sessionId) });
 	}
 	if (action === "kill") {
 		const current = taskState(task);
@@ -1871,7 +1880,7 @@ export default function (pi: ExtensionAPI) {
 			"One owner per command: the tool blocks duplicate foreground and background runs of the same command in the same session. If a command is already running in the foreground or as a background task, start a different command or inspect the existing one first.",
 			"onCompletion controls the wake-up, not the task itself. Two modes only: \"follow-up\" (default) starts a follow-up agent turn on completion; \"silent\" never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable via bg_task status. Default follow-up on every standalone bash/subagent dispatch — if the task's result matters to your current work, leave the default. Pass silent explicitly on middle links of an ordered sequence; the last follow-up link wakes once with full ancestry. completionInstruction appends direction to the completion notification for both tools.",
 			CHAIN_GUIDELINE + " Aggregate recipe: N follow-up scouts in one block (first stage — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\"; any dep failure fails the gated links (daemon FailedDependency). Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after:. A silent standalone dispatch whose result you actually needed is a caller mistake, not a system default — silent dispatch always means silent, never auto-converted.",
-			"Use bg_task action=list, action=status, action=kill, action=wait, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task; action=steer sends a mid-run correction to a running subagent through its control inbox (message= required; refused for shell tasks and finished tasks); action=followup queues a message applied with the session's follow-up operation when the subagent's run ends (message= required; refused for shell tasks and finished tasks); action=inbox reads a subagent's control-inbox state — pending steer and follow-up counts, whether the inbox exists, whether it is closed (use it when a steer seems to have had no effect, to tell \"never arrived\" from \"never read\" from \"refused\"); action=inbox op=close closes a subagent's control inbox so further requests are refused, without stopping the process (use action=kill for that); action=wait blocks until a set of tasks settles and returns all tails at once — prefer it over polling status in a loop when you need every result.",
+			"Use bg_task action=list, action=status, action=kill, action=wait, or action=cleanup to manage tasks and inactive groups, not repeated starts. action=list lists the current session's tasks (scope=\"directory\" or scope=\"all\" broadens it); action=status returns state and recent output; action=kill cancels a queued or running task; action=inbox is the single control channel surface for a background subagent — action=inbox reads the control-inbox state (pending steer and follow-up counts, whether the inbox exists, whether it is closed; use it when a steer seems to have had no effect, to tell \"never arrived\" from \"never read\" from \"refused\"); action=inbox op=steer sends a mid-run correction to a running subagent through its control inbox (message= required; refused for shell tasks and finished tasks); action=inbox op=followup queues a message applied with the session's follow-up operation when the subagent's run ends (message= required; refused for shell tasks and finished tasks); action=inbox op=close closes a subagent's control inbox so further requests are refused, without stopping the process (use action=kill for that); action=wait blocks until a set of tasks settles and returns all tails at once — prefer it over polling status in a loop when you need every result.",
 			"Commands run via /bin/sh (dash on Debian/Ubuntu), not bash. Bash-specific syntax like process substitution <( ), arrays arr=(a b), [[ ]], declare, or coproc will fail silently. Use bash -c \"...\" to wrap bash-specific commands.",
 			"Failure convention (docs only; pueue stays fail-fast): commands continue past failure INSIDE one task via shell — `cmd1; cmd2` or `cmd1 || true; cmd2`. Agents stop on failure via bare after: (daemon FailedDependency fails the gated links); diagnose from the tail notification, then re-dispatch with pasted logs. Retry a flaky link with `pueue restart --in-place`.",
 			"Python stdout is line-buffered when run through pueue (stdout is a pipe, not a TTY). Use python3 -u or set PYTHONUNBUFFERED=1 for reliable output capture in status and log output.",
@@ -1879,15 +1888,15 @@ export default function (pi: ExtensionAPI) {
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
-			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart", wait: "wait", steer: "steer", followup: "followup", inbox: "inbox" } as const),
+			action: Type.Enum({ start: "start", status: "status", kill: "kill", list: "list", cleanup: "cleanup", restart: "restart", wait: "wait", inbox: "inbox" } as const),
 			bulk: Type.Optional(Type.Boolean({ description: "Bulk restart: with action=restart on a failed chain root, also restart the failed downstream closure upstream-first (default false: root only)." })),
 			priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Queue priority 0-100 (higher runs sooner when slots free). Default 0." })),
 			delay: Type.Optional(Type.String({ description: "One-shot delay before enqueue (pueue date expression: \"10 seconds\", \"3h\", \"2026-04-01T18:30:00\"). Task sits Stashed until the delay elapses, then runs. Completion wakes on the next idle flush." })),
 			worktree: Type.Optional(Type.String({ description: "Phase 1: absolute path to run the task in (validated: must exist, be a directory inside a git repo, no symlink/.. escape; omitted means session cwd). Named/ephemeral selectors are Phase 2." })),
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
-			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill/wait/steer/followup/inbox)" })),
-			op: Type.Optional(Type.Enum({ close: "close" } as const, { description: "action=inbox only: omit for read (default), 'close' to close the control inbox so further requests are refused. Other actions ignore this." })),
-			message: Type.Optional(Type.String({ description: "action=steer/followup only: for steer, the correction text delivered mid-run; for followup, the message queued and applied with the session's follow-up operation when the run ends. Refused for shell tasks, finished tasks, and tasks without a control inbox." })),
+			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill/wait/inbox)" })),
+			op: Type.Optional(Type.Enum({ read: "read", steer: "steer", followup: "followup", close: "close" } as const, { description: "action=inbox only: which inbox operation to perform. \"read\" (the default) reports the inbox state; \"steer\" delivers a mid-run correction (message= required); \"followup\" queues end-of-run work (message= required); \"close\" closes the inbox so further requests are refused. Other actions ignore this." })),
+			message: Type.Optional(Type.String({ description: "action=inbox op=steer/op=followup only: for steer, the correction text delivered mid-run; for followup, the message queued and applied with the session's follow-up operation when the run ends. Refused for shell tasks, finished tasks, and tasks without a control inbox." })),
 			onCompletion: Type.Optional(Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. When in doubt, omit it. The last follow-up link wakes once with full ancestry." })),
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
@@ -1937,7 +1946,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const action = params.action as Action;
 			const sessionId = ctx.sessionManager.getSessionId();
-			if (!["start", "status", "kill", "list", "cleanup", "restart", "wait", "steer", "followup", "inbox"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
+			if (!["start", "status", "kill", "list", "cleanup", "restart", "wait", "inbox"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
 			try {
 				return await handleAction({
 					action,
