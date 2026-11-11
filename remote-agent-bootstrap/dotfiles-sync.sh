@@ -101,9 +101,32 @@ fi
 
 # Only dotfiles/ is synced. The repo root also tracks extensions/, README.md,
 # settings.json, etc. — those have their own sync paths and must not leak here.
-# core.quotePath is pinned so a path containing a newline is emitted C-quoted
-# (one line) instead of being split into two fake entries by the readers below.
-TRACKED_LIST="$(git -C "$PI_AGENT_DIR" -c core.quotePath=true ls-files -- dotfiles/ | sed 's|^dotfiles/||')"
+# Read the list NUL-delimited via a temp file: bash variables cannot hold NUL
+# bytes, and a process substitution would hide a git failure from `set -e`.
+# The manifest and apply script are newline delimited, so a path containing a
+# newline cannot be represented; reject it loudly instead of letting it split
+# into two fake entries. Raw bytes are kept (no core.quotePath), so non-ASCII
+# paths survive intact.
+TRACKED_RAW_FILE="$(mktemp)"
+if ! git -C "$PI_AGENT_DIR" ls-files -z -- dotfiles/ > "$TRACKED_RAW_FILE"; then
+  rm -f "$TRACKED_RAW_FILE"
+  echo "[!] git ls-files failed for $PI_AGENT_DIR" >&2
+  exit 1
+fi
+TRACKED_LIST=""
+while IFS= read -r -d '' entry; do
+  rel="${entry#dotfiles/}"
+  case "$rel" in
+    *$'\n'*|*$'\r'*)
+      rm -f "$TRACKED_RAW_FILE"
+      echo "[!] tracked path contains a newline; unsupported by the sync manifest: $rel" >&2
+      exit 1
+      ;;
+  esac
+  TRACKED_LIST+="${rel}"$'\n'
+done < "$TRACKED_RAW_FILE"
+rm -f "$TRACKED_RAW_FILE"
+TRACKED_LIST="${TRACKED_LIST%$'\n'}"
 
 if [ -z "$TRACKED_LIST" ]; then
   echo "[!] No tracked files under dotfiles/. Nothing to sync." >&2
@@ -177,10 +200,18 @@ while IFS= read -r rel; do
 done <<< "$TRACKED_LIST"
 
 if [ "${#MISSING_SOURCES[@]}" -gt 0 ]; then
-  echo "[!] ${#MISSING_SOURCES[@]} tracked file(s) are absent from the working tree:" >&2
-  printf '    %s\n' "${MISSING_SOURCES[@]}" >&2
-  echo "    Restore or commit the deletion before syncing." >&2
-  exit 1
+  if [ "$PRUNE" = true ]; then
+    # --prune exists for exactly this case: the file is still tracked but gone
+    # from the working tree, so the remote copy is stale and must be removed.
+    # Keep it in the manifest (it is not copied) so apply.sh prunes it there.
+    echo "[!] ${#MISSING_SOURCES[@]} tracked file(s) are absent locally; they will be pruned on the remote:" >&2
+    printf '    %s\n' "${MISSING_SOURCES[@]}" >&2
+  else
+    echo "[!] ${#MISSING_SOURCES[@]} tracked file(s) are absent from the working tree:" >&2
+    printf '    %s\n' "${MISSING_SOURCES[@]}" >&2
+    echo "    Restore or commit the deletion before syncing (or pass --prune)." >&2
+    exit 1
+  fi
 fi
 
 # Safety: the payload must never contain .git.
@@ -192,6 +223,12 @@ fi
 MANIFEST="$STAGE/manifest.txt"
 printf '%s\n' "$TRACKED_LIST" > "$MANIFEST"
 
+# Quote the remote home as ONE shell word. printf %q escapes a leading ~ as
+# \~, which stays literal inside the remote double quotes, so the default ~
+# would be written to a directory named '\~'. Single-quoting keeps ~ literal
+# for apply.sh to expand itself.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 APPLY_SCRIPT="$STAGE/apply.sh"
 cat > "$APPLY_SCRIPT" <<'APPLY_EOF'
 #!/usr/bin/env bash
@@ -202,6 +239,30 @@ STAGE="$1"
 REMOTE_HOME="$2"
 PRUNE="$3"
 MANIFEST="$STAGE/manifest.txt"
+
+# Refuse to write through a symlink anywhere below the target root: mkdir/cp
+# follow symlinked parents, and the leaf check below treats a symlink to a
+# regular file as a file, so either could redirect an overwrite outside $HOME.
+path_contains_symlink() {
+  local target="$1" root="$2"
+  local rest="${target#"$root"/}"
+  if [ "$rest" = "$target" ]; then
+    return 1
+  fi
+  local cur="$root"
+  local part
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    rest="${rest#"$part"}"
+    rest="${rest#/}"
+    [ -z "$part" ] && continue
+    cur="$cur/$part"
+    if [ -L "$cur" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
 
 # Resolve a leading ~ (the dir arrives quoted, so ~ is still literal).
 # Strip positionally — do NOT write "~/" inside ${var#...} (bash tilde-expands
@@ -230,7 +291,16 @@ while IFS= read -r rel; do
   [ -z "$rel" ] && continue
   src="$STAGE/$rel"
   dst="$REMOTE_HOME/$rel"
+  if path_contains_symlink "$dst" "$REMOTE_HOME"; then
+    echo "  [!] refusing to write through a symlink: $dst" >&2
+    exit 1
+  fi
   if [ ! -f "$src" ]; then
+    # With --prune a manifest entry may legitimately be absent from the
+    # payload: that is the file to remove on the remote.
+    if [ "$PRUNE" = true ]; then
+      continue
+    fi
     echo "  [!] payload missing: $rel" >&2
     missing_in_payload=$((missing_in_payload+1))
     continue
@@ -300,7 +370,7 @@ cat "$TARBALL" | ssh "${SSH_CM[@]}" -o BatchMode=yes "$HOST" "
   set -e
   S=\$(mktemp -d)
   tar -xzf - -C \"\$S\"
-  bash \"\$S/apply.sh\" \"\$S\" $(printf '%q' "$REMOTE_HOME") '$PRUNE'
+  bash \"\$S/apply.sh\" \"\$S\" $(shell_quote "$REMOTE_HOME") '$PRUNE'
 "
 
 echo ""

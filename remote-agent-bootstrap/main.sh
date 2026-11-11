@@ -74,7 +74,9 @@ get_ssh_config_hosts() {
   awk '
     /^[[:space:]]*Host[[:space:]]+/ {
       for (i=2; i<=NF; i++) {
-        if ($i !~ /\*/) {
+        # Wildcards are not connectable destinations, and neither is a
+        # negated pattern (!host): both are match rules, not hosts.
+        if ($i !~ /\*/ && $i !~ /^!/) {
           print $i
         }
       }
@@ -609,7 +611,7 @@ if [ -f "$DIR/dotfiles-sync.sh" ]; then
 fi
 
 echo "[4/5] Cleaning up remote temporary files..."
-ssh -n -o BatchMode=yes "$t" "rm -f /tmp/magpie-library-bundle.tar.gz /tmp/bootstrap-vm.sh /tmp/agents-setup.sh /tmp/verify-agent-routing.py /tmp/magpie-library-import.sh /tmp/magpie-web-launcher /tmp/.magpie_gw_key /tmp/.magpie_gw_url /tmp/.magpie_ts_key" 2>/dev/null || true
+ssh -n -o BatchMode=yes "$t" "rm -rf /tmp/deps; rm -f /tmp/magpie-library-bundle.tar.gz /tmp/bootstrap-vm.sh /tmp/agents-setup.sh /tmp/verify-agent-routing.py /tmp/magpie-library-import.sh /tmp/magpie-web-launcher /tmp/.magpie_gw_key /tmp/.magpie_gw_url /tmp/.magpie_ts_key" 2>/dev/null || true
 
 echo "[5/5] Target $t finished."
 echo ""
@@ -668,6 +670,7 @@ deploy_targets() {
     echo ""
   fi
 
+  local failed=0
   while IFS= read -r t; do
     [ -z "$t" ] && continue
     echo "=========================================================="
@@ -727,17 +730,34 @@ deploy_targets() {
 
     if [ "$need_upload" = 1 ]; then
       echo "  [+] transferring library bundle ($(du -h "$bundle" | cut -f1))..."
-      scp -o BatchMode=yes "${SSH_CM[@]}" "$bundle" "$t:/tmp/magpie-library-bundle.tar.gz"
-      ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" "mkdir -p \"\$HOME/.cache/magpie-deploy\" && cp /tmp/magpie-library-bundle.tar.gz \"\$HOME/.cache/magpie-deploy/\" && printf '%s' '$bundle_sha' > \"\$HOME/.cache/magpie-deploy/bundle.sha256\""
+      if ! scp -o BatchMode=yes "${SSH_CM[@]}" "$bundle" "$t:/tmp/magpie-library-bundle.tar.gz"; then
+        echo "  [!] could not transfer the library bundle to $t; skipping target."
+        failed=$((failed + 1))
+        continue
+      fi
+      # A cache-update failure is not fatal: the bundle is already staged in
+      # /tmp for this run, it only means the next deploy re-transfers.
+      if ! ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" "mkdir -p \"\$HOME/.cache/magpie-deploy\" && cp /tmp/magpie-library-bundle.tar.gz \"\$HOME/.cache/magpie-deploy/\" && printf '%s' '$bundle_sha' > \"\$HOME/.cache/magpie-deploy/bundle.sha256\""; then
+        echo "  [!] bundle transferred but the target cache was not updated; the next deploy will re-transfer"
+      fi
     fi
 
     # Write the gateway key to a 0600 file on the target instead of putting it in
     # the ssh command line, where it would be visible in the target's `ps` output.
-    printf '%s' "$gw_key" | ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'umask 077; cat > /tmp/.magpie_gw_key'
-    printf '%s' "$gw_url"  | ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'umask 077; cat > /tmp/.magpie_gw_url'
-    # Tailscale auth key, if any, likewise.
+    # These are required: without them the remote bootstrap cannot configure the
+    # provider, so skip the target rather than deploy a half-configured machine.
+    if ! { printf '%s' "$gw_key" | ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'umask 077; cat > /tmp/.magpie_gw_key' \
+        && printf '%s' "$gw_url" | ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'umask 077; cat > /tmp/.magpie_gw_url'; }; then
+      echo "  [!] could not stage the gateway credentials on $t; skipping target."
+      failed=$((failed + 1))
+      continue
+    fi
+    # Tailscale auth key, if any, likewise. Optional: a failure here only means
+    # the target falls back to interactive Tailscale login.
     if [ -n "$ts_key" ]; then
-      printf '%s' "$ts_key" | ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'umask 077; cat > /tmp/.magpie_ts_key'
+      if ! printf '%s' "$ts_key" | ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'umask 077; cat > /tmp/.magpie_ts_key'; then
+        echo "  [!] could not stage the Tailscale key on $t; the target will need interactive login"
+      fi
     else
       ssh -n -o BatchMode=yes "${SSH_CM[@]}" "$t" 'rm -f /tmp/.magpie_ts_key' 2>/dev/null || true
     fi
@@ -780,6 +800,7 @@ deploy_targets() {
 
   echo "=========================================================="
   echo "               Fleet Deployment Complete                  "
+  echo "  Targets skipped/failed: $failed"
   echo "=========================================================="
 }
 

@@ -30,12 +30,25 @@ json="$(curl -fsS -m 20 "$BASE/v1/models")" || {
 printf '%s' "$json" | python3 -c '
 import json, sys
 try:
-    data = json.load(sys.stdin).get("data", [])
+    payload = json.load(sys.stdin)
 except ValueError:
     sys.exit("ERROR: gateway did not return a JSON model list")
-ids = sorted({m["id"] for m in data if isinstance(m, dict) and m.get("id")})
+# A top-level list/scalar or a missing/non-list "data" must not reach the
+# attribute access below: it would raise and leave a stale catalog in place.
+if not isinstance(payload, dict):
+    sys.exit("ERROR: gateway returned a JSON list/scalar, not a model list object")
+data = payload.get("data")
+if not isinstance(data, list):
+    sys.exit("ERROR: gateway response has no list under \"data\"")
+ids = set()
+for m in data:
+    if not isinstance(m, dict):
+        continue
+    mid = m.get("id")
+    if isinstance(mid, str) and mid.strip():
+        ids.add(mid.strip())
 if not ids:
     sys.exit("ERROR: gateway returned an empty model list")
-open(sys.argv[1], "w").write("\n".join(ids) + "\n")
+open(sys.argv[1], "w").write("\n".join(sorted(ids)) + "\n")
 print(f"wrote {sys.argv[1]}: {len(ids)} models")
 ' "$OUT"

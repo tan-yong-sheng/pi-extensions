@@ -299,11 +299,12 @@ not model slots, so the exporter's model-catalog check does not apply to
 them.
 
 **Handled.** `agents-export.sh` now separates sub-profile assignments
-(`<agent>.profile:<name>`) from model slots. They are still validated
-against the catalog, but the generated setup script applies them
-best-effort: a `has no field` response is a version difference, reported as
-`SKIP` and counted, while any other failure is an `ERROR` and aborts the
-replay. Verified live on `target-vm`: the five sub-profile assignments
+(`<agent>.profile:<name>`) from model slots. They are catalog-validated when
+provider-qualified; bare model names (as in the `gemini-3.1-flash-lite`
+examples above) are passed through for the agent's own local resolution. The
+generated setup script applies them best-effort: a `has no field` response is
+a version difference, reported as `SKIP` and counted, while any other failure
+is an `ERROR` and aborts the replay. Verified live on `target-vm`: the five sub-profile assignments
 reported `SKIP`, and the five genuine model failures still reported `ERROR`
 with `replay_exit=1`.
 

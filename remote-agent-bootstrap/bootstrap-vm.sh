@@ -14,8 +14,12 @@ DO_TAILSCALE=false
 DO_T3=false
 T3_MODE="headless"     # headless | gui
 T3_DAEMON=true
+# Set when the operator passed an explicit daemon flag, so the interactive
+# prompt does not silently override it with its own default.
+T3_DAEMON_SET=false
 DO_MAGPIE=false
 MAGPIE_DAEMON=true
+MAGPIE_DAEMON_SET=false
 
 # Provider config
 DO_PROVIDER=false
@@ -77,6 +81,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-t3-daemon)
       T3_DAEMON=false
+      T3_DAEMON_SET=true
       shift
       ;;
     --magpie)
@@ -86,6 +91,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-magpie-daemon)
       MAGPIE_DAEMON=false
+      MAGPIE_DAEMON_SET=true
       shift
       ;;
     --provider)
@@ -236,16 +242,20 @@ if [ "$MODE_INTERACTIVE" = true ] && [ "$DRY_RUN" = false ]; then
     DO_T3=true
     read -r -p "Install mode (1: headless, 2: gui) [default: 1]: " ans_t3_mode
     [ "$ans_t3_mode" = "2" ] && T3_MODE="gui" || T3_MODE="headless"
-    read -r -p "Enable background service (t3 serve)? [Y/n]: " ans_t3_daemon
-    [[ "$ans_t3_daemon" =~ ^[Nn]$ ]] && T3_DAEMON=false || T3_DAEMON=true
+    if [ "$T3_DAEMON_SET" = false ]; then
+      read -r -p "Enable background service (t3 serve)? [Y/n]: " ans_t3_daemon
+      [[ "$ans_t3_daemon" =~ ^[Nn]$ ]] && T3_DAEMON=false || T3_DAEMON=true
+    fi
   fi
 
   # Component 3: Magpie
   read -r -p "Install Magpie binary (headless/TUI)? [y/N]: " ans_magpie
   if [[ "$ans_magpie" =~ ^[Yy]$ ]]; then
     DO_MAGPIE=true
-    read -r -p "Enable Magpie web background service? [Y/n]: " ans_magpie_daemon
-    [[ "$ans_magpie_daemon" =~ ^[Nn]$ ]] && MAGPIE_DAEMON=false || MAGPIE_DAEMON=true
+    if [ "$MAGPIE_DAEMON_SET" = false ]; then
+      read -r -p "Enable Magpie web background service? [Y/n]: " ans_magpie_daemon
+      [[ "$ans_magpie_daemon" =~ ^[Nn]$ ]] && MAGPIE_DAEMON=false || MAGPIE_DAEMON=true
+    fi
   fi
 
   # Component 4: Remote Magpie Provider

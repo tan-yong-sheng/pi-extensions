@@ -14,10 +14,13 @@ Install Magpie using:
 ```
 curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --tui
 ```
-Then enable the web daemon. This is the **default** whenever Magpie is selected:
+Then enable the web daemon. This is the **default on a fresh install**:
 `MAGPIE_DAEMON=true`, which runs `magpie daemon install --web` and
 `loginctl enable-linger $USER` for background operation without an active login
-session. Disable it with `--no-magpie-daemon` (or answer no in interactive mode).
+session. Disable it with `--no-magpie-daemon`; an explicit flag is honored in
+interactive mode too (the daemon prompt is skipped when the flag was given).
+When Magpie is **already installed**, the daemon step is skipped entirely: the
+existing install is left as-is rather than being reconfigured.
 
 ## Alternatives Considered
 
@@ -33,6 +36,7 @@ session. Disable it with `--no-magpie-daemon` (or answer no in interactive mode)
 
 ## Consequences
 - Magpie binary lands in `~/.local/bin/magpie` without sudo
-- Web daemon (port 3425/3430) runs as a user systemd service via linger
+- Web daemon (port 3425/3430) runs as a user systemd service via linger on
+  fresh installs; pre-existing Magpie installs are not reconfigured
 - No GUI/WebKit dependencies pulled onto VMs
 - Version on VMs may differ from the hub machine; version drift is warned but not auto-upgraded

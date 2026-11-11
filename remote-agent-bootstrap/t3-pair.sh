@@ -80,6 +80,18 @@ if [[ ! "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
   exit 1
 fi
 
+# The access mode is echoed into a command the operator copies into a shell.
+# Restrict it to the values `t3 environment link` accepts so a crafted value
+# cannot become shell syntax.
+case "$ACCESS" in
+  read-only|approval-required|auto-accept-edits|auto|full-access) ;;
+  *)
+    echo "[!] Invalid --access '$ACCESS'." >&2
+    echo "    Expected one of: read-only, approval-required, auto-accept-edits, auto, full-access" >&2
+    exit 1
+    ;;
+esac
+
 if [ -z "$LABEL" ]; then
   LABEL="from-$(hostname -s 2>/dev/null || echo control)"
 fi
@@ -199,9 +211,12 @@ fi
 echo ""
 echo "  1) Link it from the machine you want to drive it from:"
 echo ""
-echo "     t3 environment link ${BASE_URL} \\"
-echo "       --pairing-code $TOKEN \\"
-echo "       --access $ACCESS"
+# Quote every value that lands in the copy-paste command: the token and URL
+# come from remote output, and a metacharacter there would run on the
+# operator's machine when the line is pasted.
+echo "     t3 environment link $(printf '%q' "$BASE_URL") \\"
+echo "       --pairing-code $(printf '%q' "$TOKEN") \\"
+echo "       --access $(printf '%q' "$ACCESS")"
 echo ""
 echo "  2) Confirm the link:"
 echo ""

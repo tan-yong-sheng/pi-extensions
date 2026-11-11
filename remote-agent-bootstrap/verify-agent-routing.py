@@ -61,6 +61,13 @@ AGENTS = {
         ".config/opencode/opencode.json",
         lambda c: c.get("model"),
     ),
+    # Open Code Review keeps a single top-level `model` in its own config; the
+    # provider prefix lives in a sibling `provider` field, so the bare id is
+    # what matches() compares after hub_model_id() normalization.
+    "opencodereview": (
+        ".opencodereview/config.json",
+        lambda c: c.get("model"),
+    ),
     "pi": (
         ".pi/agent/settings.json",
         lambda c: c.get("defaultModel"),
@@ -97,6 +104,7 @@ CLI_BINARIES = {
     "claude": "claude",
     "codex": "codex",
     "opencode": "opencode",
+    "opencodereview": "ocr",
     "pi": "pi",
     "dsh": "dsh",
     "hermes": "hermes",
@@ -127,14 +135,20 @@ def parse_setup(path):
         with open(path) as f:
             lines = f.readlines()
     except OSError:
-        return {}, {}
+        return {}, {}, set()
     return parse_setup_lines(lines)
 
 
 def parse_setup_lines(lines):
-    """Extract expected agent -> (model, config path, extractor) from setup lines."""
+    """Extract expected agent -> (model, config path, extractor) from setup lines.
+
+    Also returns the set of agents that carry a model assignment this verifier
+    has no config mapping for, so the gap is reported instead of silently
+    omitting the agent from the check.
+    """
     expected = {}
     named = {}
+    unknown = set()
 
     for line in lines:
         line = line.strip()
@@ -159,10 +173,14 @@ def parse_setup_lines(lines):
         if m2:
             agent, value = m2.group(1), m2.group(2)
             # 2-arg form sets the agent's model slot.
-            if agent in AGENTS and "/" in value:
+            if "/" not in value:
+                continue
+            if agent in AGENTS:
                 rel, extractor = AGENTS[agent]
                 expected[agent] = (value, rel, extractor)
-    return expected, named
+            else:
+                unknown.add(agent)
+    return expected, named, unknown
 
 
 def read_selected(rel_path, extractor):
@@ -201,18 +219,23 @@ def has_cli(agent):
 def load_catalog(path=None):
     """Load the set of model ids the hub serves.
 
-    The catalog is the hub's /v1/models list. It may be supplied as a file
-    (one id per line) or read from the remote's cached magpie provider state.
-    Returns an empty set when no catalog is available, in which case
-    resolvability is not checked.
+    Returns (catalog, error). `error` is None when no catalog was requested or
+    the file was usable. A REQUESTED but missing/unreadable/empty catalog is
+    reported as an error: treating it as "no catalog" would let every profile
+    pass as resolvable when the caller explicitly asked for that check.
     """
-    if path and os.path.exists(path):
-        try:
-            with open(path) as f:
-                return {ln.strip() for ln in f if ln.strip()}
-        except OSError:
-            return set()
-    return set()
+    if not path:
+        return set(), None
+    if not os.path.isfile(path):
+        return set(), f"{path} is not a file"
+    try:
+        with open(path) as f:
+            catalog = {ln.strip() for ln in f if ln.strip()}
+    except OSError as exc:
+        return set(), f"{path} is unreadable ({exc})"
+    if not catalog:
+        return set(), f"{path} is empty"
+    return catalog, None
 
 
 def hub_model_id(model):
@@ -285,15 +308,24 @@ def main():
     catalog_path = sys.argv[2] if len(sys.argv) > 2 else None
     if setup_path == "-":
         # Read the setup script from stdin so the caller need not write a file.
-        expected, named = parse_setup_lines(sys.stdin.read().splitlines())
+        expected, named, unknown = parse_setup_lines(sys.stdin.read().splitlines())
     else:
-        expected, named = parse_setup(setup_path)
+        expected, named, unknown = parse_setup(setup_path)
+    if unknown:
+        print(
+            f"[warn]   {len(unknown)} agent(s) have a model assignment this "
+            f"verifier cannot read: {', '.join(sorted(unknown))}"
+        )
+        print("        their routing is NOT checked by this run")
     if not expected and not named:
         print("[warn]  no agent model expectations found in " + setup_path)
         return 0
 
-    catalog = load_catalog(catalog_path)
-    if catalog:
+    catalog, catalog_error = load_catalog(catalog_path)
+    if catalog_error:
+        print(f"[warn]   catalog requested but unusable: {catalog_error}")
+        print("        model resolvability was NOT checked for this run")
+    elif catalog:
         print(f"[info]   catalog: {len(catalog)} models "
               f"(resolvability checked)")
     else:

@@ -64,9 +64,12 @@ is the user's own laptop, which the toolkit cannot assume it can reach.
 
 ## Consequences
 - Pairing URLs are always Tailscale HTTPS (`https://*.ts.net`), reachable from
-  any tailnet device.
-- Tailscale Serve persists across restarts; removal is documented in the script
-  output (`tailscale serve --https=443 --set-path=/ off`).
+  tailnet devices that the tailnet's access control policy permits (Serve does
+  not bypass ACLs).
+- Tailscale Serve persists across restarts. Removing it is a Tailscale Serve
+  operation on the target (`tailscale serve status` to inspect, then the
+  matching `tailscale serve ... off` form); this script does not print or
+  perform that removal.
 - The operator must run one command on their own machine per target. For a fleet
   this is a deliberate, visible step rather than hidden automation.
 - First use after enabling Serve can take a moment while Tailscale provisions

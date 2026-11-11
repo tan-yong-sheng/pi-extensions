@@ -41,15 +41,18 @@ Ship `pi-extensions-sync.sh` on the control machine. It:
    newly Magpie-owned extension is covered automatically, with no list to
    maintain. `--include-owned` overrides the exclusion; `--exclude <path>` adds
    further ad-hoc skips. Skipped files are listed in the run output.
-4. Creates a gzipped tarball and `scp`s it to the remote `/tmp`.
+4. Creates a gzipped tarball and streams it over a single `ssh` connection to
+   the remote, where it is extracted and applied (no `scp`, no `/tmp` archive).
 5. Runs a generated apply script on the remote that, for each tracked file:
+   - refuses to write through a symlink anywhere below the target directory,
    - backs up an existing differing file to `<file>.bak-sync`,
    - creates missing parent directories,
    - copies the new content,
    - counts `created` / `changed` / `unchanged`.
-6. With `--prune`, additionally deletes remote files that correspond to tracked
-   paths missing from the staged payload (opt-in; default off). It never scans
-   the remote `extensions/` tree, so untracked remote files are untouched.
+6. A tracked file that is absent from the local working tree is fatal **unless**
+   `--prune` is given: with `--prune` it stays in the manifest, is not copied,
+   and the remote copy is deleted. It never scans the remote `extensions/`
+   tree, so untracked remote files are untouched.
 7. Cleans up all remote temporaries.
 
 The remote never receives a GitHub token. The control machine's `gh` auth is

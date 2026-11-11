@@ -97,6 +97,11 @@ failure modes that a CLI-presence check cannot.
 
 - The dry-run now reports the number of agent routing profiles **verified on the
   target**, up from an incorrect 4.
+- `agents-setup.sh` no longer swallows every Magpie failure: model assignments
+  use `|| { ...; fail=1; }` guards and the replay exits non-zero, so a failed
+  *write* is loud. What this check still covers is the gap a successful replay
+  leaves: a profile that was written but points at a model the hub does not
+  serve (see ADR-013).
 - See ADR-013 for what the first version of this check still missed.
 
 ## Verification

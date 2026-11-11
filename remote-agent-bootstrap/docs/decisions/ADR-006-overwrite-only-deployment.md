@@ -7,12 +7,12 @@ Accepted
 2026-11-09
 
 ## Context
-Deployments must bring every target machine into an exact 1:1 replica of the source machine's Library, provider, and agent configuration. Re-running must be safe and idempotent. The target machine's local `projects` metadata must be preserved; only bundle-controlled data is overwritten.
+Deployments must bring every target machine into an exact 1:1 replica of the source machine's Library, provider, and agent configuration. Re-running must be safe and idempotent. The bundle replaces the target's `library.json` wholesale, including its `projects` metadata; the pre-deploy copy is kept as `library.json.bak-<timestamp>` for recovery.
 
 ## Decision
 On every Library import:
 1. Back up existing `~/.config/magpie/library.json` to `library.json.bak-<timestamp>`.
-2. Overwrite `library.json` and `~/.config/magpie/library/` from the bundle.
+2. Overwrite `library.json` and `~/.config/magpie/library/` from the bundle (the previous `library.json` is retained as `library.json.bak-<timestamp>`).
 3. Run `magpie library sync` so agents reload.
 4. Re-install and enable RTK hooks for Claude Code, Codex, and Pi.
 
@@ -32,10 +32,10 @@ On every agent setup:
 ### Delete everything then recreate
 - Pros: Guaranteed clean state
 - Cons: Destroys target-local `projects` metadata and any non-bundle data
-- Rejected: `projects` metadata must be preserved per constraints
+- Rejected: the bundle is authoritative; the timestamped backup is the recovery path
 
 ## Consequences
 - Every deployment is overwrite-only for bundle-controlled data
 - Target-local custom skills not in the bundle are purged (they are not part of the replica)
 - Backups provide rollback path if a deployment introduces bad configuration
-- `projects` metadata is never touched by Library import
+- `projects` metadata is replaced by the bundle, not preserved; recover it from `library.json.bak-<timestamp>` if needed

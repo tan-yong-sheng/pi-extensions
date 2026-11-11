@@ -139,7 +139,11 @@ to configure.
 **Consequence:** `magpie-library-import.sh` now detects installed agent CLIs
 gracefully and skips RTK setup for missing agents instead of failing.
 
-## Dry-run output (current, after path normalization fix)
+## Dry-run output (historical snapshot — before ADR-013 catalog validation)
+
+This sample predates ADR-013: its `EXACT MATCH` agent-routing rows were later
+shown to include models the hub does not serve. Treat it as a record of the
+path-normalization fix, not as current routing state.
 
 ```text
 --- [1] CORE SYSTEM SOFTWARE (Installed Status) ---
@@ -240,11 +244,14 @@ See `docs/decisions/ADR-009-pi-agent-installation.md`.
 
 `main.sh --deploy` and the generated `remote-agent-plan.sh` now run, per target:
 
-1. Upload library bundle + bootstrap scripts to `/tmp`.
+1. Upload library bundle + bootstrap scripts to `/tmp` (and stage the
+   dependency installer under `/tmp/deps/lib` when present).
 2. `bootstrap-vm.sh` — Tailscale, T3 Code, Magpie, provider `hub`, agent routing,
    library + RTK, **Pi agent binary**.
 3. `pi-extensions-sync.sh` — replicate the host's tracked `~/.pi/agent/extensions/`.
-4. Cleanup staged bundles, scripts, and keys from `/tmp`.
+4. `dotfiles-sync.sh` — replicate the host's tracked `dotfiles/` tree into the
+   target's `$HOME`.
+5. Cleanup staged bundles, scripts, keys, and `/tmp/deps` from `/tmp`.
 
 Both the plan generation and the live deploy were re-verified after the change:
 the emitted plan contains the Pi extension sync step and the `--pi` flag.

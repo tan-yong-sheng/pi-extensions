@@ -28,7 +28,9 @@ Fleet deployment and configuration toolkit for Tailscale, T3 Code, and Magpie ac
   - **Library & RTK**: Extracts skill, MCP, subagent, instruction bundles, and sets up RTK.
   - **Pi Agent**: Installs `@earendil-works/pi-coding-agent` using the package manager
     resolved from `~/.pi/agent/settings.json` `npmCommand` (falling back to
-    `bun` → `pnpm` → `npm`), and links the binary into `~/.local/bin`.
+    `bun` → `pnpm` → `npm`). Only the `bun` branch links the binary into
+    `~/.local/bin`; `pnpm`/`npm` rely on their own global bin directory being
+    on `PATH`.
 - **Secret-Free Plan Generation**: Emits `remote-agent-plan.sh` that relies strictly on environment variables without hardcoded credentials or IP addresses.
 
 ## Deployment Pipeline
@@ -39,8 +41,9 @@ A single `--deploy` (or the generated plan) runs these steps per target, in orde
 |---|---|---|
 | 1 | Upload | Library bundle + bootstrap scripts are `scp`'d to `/tmp` |
 | 2 | Bootstrap | `bootstrap-vm.sh` installs Tailscale, T3 Code, Magpie, provider `hub`, agent routing, library, RTK, and the **Pi agent binary** |
-| 3 | Pi extensions | `pi-extensions-sync.sh` replicates the host's git-tracked `~/.pi/agent/extensions/` (177 files, no `node_modules`, no GitHub token on the target) |
-| 4 | Cleanup | Removes staged bundles, scripts, and staged keys from `/tmp` |
+| 3 | Pi extensions | `pi-extensions-sync.sh` replicates the host's git-tracked `~/.pi/agent/extensions/` (tracked files only, no `node_modules`, no GitHub token on the target) |
+| 4 | Dotfiles | `dotfiles-sync.sh` replicates the tracked `dotfiles/` tree into the target's `$HOME` |
+| 5 | Cleanup | Removes staged bundles, scripts, staged keys, and `/tmp/deps` from `/tmp` |
 
 ## Quick Start
 
@@ -162,7 +165,10 @@ magpie-web-launcher
 ```
 
 The launcher detects the remote session and prints:
-1. The exact `ssh -L` tunnel command to run on your **local** machine (using the IP you connected from).
+1. The exact `ssh -L` tunnel command to run on your **local** machine. The host
+   in that command is the **server-side** address from `SSH_CONNECTION`
+   (field 3), which on a NAT or private interface may not be reachable from
+   your machine; set `MAGPIE_WEB_SSH_HOST=<host>` and rerun to override it.
 2. The full authenticated URL to open in your browser.
 
 Example output:
@@ -192,7 +198,8 @@ Useful flags:
 ## Pi Extension Sync
 
 The host's Pi agent extensions live in a git-tracked repo at `~/.pi/agent`
-(`extensions/`, 185 tracked files). `pi-extensions-sync.sh` replicates the **tracked**
+(`extensions/`; the synced count is whatever `git ls-files extensions/` reports).
+`pi-extensions-sync.sh` replicates the **tracked**
 files to a remote machine without ever sending GitHub credentials:
 
 ```bash
@@ -330,4 +337,5 @@ ssh <host> 'bash -s -- --all' < ./uninstall-vm.sh
 ```
 
 Options: `--all`, `--magpie`, `--t3`, `--rtk`, `--pi`, `--agents-config`, `--purge`, `--dry-run`.
-Tailscale is preserved by default (use `--purge` to remove it too).
+Tailscale is always preserved: `--purge` only removes staged `/tmp` files
+(bundles, scripts, temporary keys), not Tailscale itself.

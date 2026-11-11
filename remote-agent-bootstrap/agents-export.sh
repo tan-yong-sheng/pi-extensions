@@ -29,8 +29,10 @@ export PATH="$HOME/.local/bin:$PATH"
 # The live catalog is the source of truth for which models a remote can use.
 CATALOG="$(mktemp)"
 trap 'rm -f "$CATALOG"' EXIT
+# Accept IDs at column 1 as well as indented table output: the column layout
+# is a magpie version detail, and a catalog parsed as empty aborts the export.
 magpie models 2>/dev/null \
-  | grep -oE '^[[:space:]]+[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:/-]+' \
+  | grep -oE '^[[:space:]]*[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:/-]+' \
   | sed 's/^[[:space:]]*//' \
   | sort -u > "$CATALOG"
 
@@ -46,6 +48,17 @@ import json, sys, re, shlex
 
 src, out, hub, profile, catalog_path = sys.argv[1:6]
 catalog = set(open(catalog_path).read().split())
+
+
+def comment_safe(s):
+    """Make a value safe to embed in a generated shell comment.
+
+    src/profile come from the operator and from profiles.json; a newline in
+    either would end the comment and turn the remainder into executable code
+    when agents-setup.sh is replayed. Applied only at write time: the original
+    values are still needed to open the files above.
+    """
+    return re.sub(r'[\x00-\x1f\x7f]', ' ', str(s))
 
 d = json.load(open(src))
 fields = d.get(profile)
@@ -208,7 +221,7 @@ with open(out, 'w') as f:
     f.write('# not have the field, which is a version difference and not a routing fault.\n')
     f.write('set -uo pipefail\n')
     f.write('export PATH="$HOME/.local/bin:$PATH"\n')
-    f.write(f'# {len(cmds) + len(subprofile_cmds)} agent settings from {src} (profile: {profile})\n')
+    f.write(f'# {len(cmds) + len(subprofile_cmds)} agent settings from {comment_safe(src)} (profile: {comment_safe(profile)})\n')
     f.write('\n')
     f.write('fail=0\n')
     for c in cmds:
