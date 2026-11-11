@@ -30,6 +30,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { runIn } from "./lib/git-env.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
+import { splitTokens } from "./lib/shell-tokenize.ts";
 
 const MAX_CHANGED_LINES = 800;
 const MAX_CHANGED_FILES = 20;
@@ -157,7 +158,7 @@ const CONFIG_KEY = String.raw`${CONFIG_SECTION}(?:\.[^\s;&|"'.]*)*\.${CONFIG_VAR
 const CONFIG_KEY_SQ = String.raw`${CONFIG_SECTION}(?:\.[^'.\n]*)*\.${CONFIG_VARIABLE}`;
 const CONFIG_KEY_DQ = String.raw`${CONFIG_SECTION}(?:\.[^".\n]*)*\.${CONFIG_VARIABLE}`;
 const CONFIG_ARG = String.raw`(?:${CONFIG_KEY}(?:=[^\s;&|"']*)?|"${CONFIG_KEY_DQ}(?:=[^"]*)?"|'${CONFIG_KEY_SQ}(?:=[^']*)?')`;
-const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG})`;
+const GIT_OPTION = String.raw`(?:--no-pager|--exec-path=[^\s;&|]*|-c[ \t]+${CONFIG_ARG}|--config-env=${CONFIG_KEY}=[^\s;&|]*)`;
 
 /**
  * The options that name the repository directly. `--git-dir` and
@@ -1103,6 +1104,138 @@ export function pushTargets(command: string, cwd: string): PushTarget[] {
     });
   }
   return targets;
+}
+
+/**
+ * The arguments each push in `command` carries, in the same order and count
+ * as `pushTargets` returns targets. `pushTargets` answers *where* a push
+ * runs; this answers *what* it sends, which a caller reproducing the push
+ * (a `git push --dry-run`) needs and the target grammar deliberately does
+ * not carry.
+ *
+ * The argument text runs from the end of the `push` keyword to the next
+ * unquoted command separator, read in the syntax view so a quoted or escaped
+ * `;` does not end it early. A redirection (`>log`, `2>&1`) is not an
+ * argument and cannot be split into one, so a push carrying one is `null`:
+ * the caller declines it rather than guessing at git's argv. A command
+ * substitution, backtick, unquoted expansion (`$VAR`, `${VAR}`), or glob in
+ * the argument span is also `null`: the shell rewrites those words before
+ * git sees them, so the dry run would measure a different push. Git global
+ * options before `push` (`-c`, `--config-env`, `--exec-path`) that can
+ * change the remote or refspec are likewise `null`. Everything else —
+ * flags, a remote, refspecs, quotes, escapes — is tokenized as written and
+ * handed to git verbatim. Nothing here executes the arguments, so
+ * reproducing them cannot run anything the push itself would not.
+ */
+export function pushArguments(command: string): Array<string[] | null> {
+  const { syntax } = maskQuotedOperators(command);
+  const out: Array<string[] | null> = [];
+  for (const push of syntax.matchAll(new RegExp(GIT_PUSH.source, "gmd"))) {
+    // Git global options before the `push` subcommand can change which remote
+    // or refspec the push uses (`-c remote.pushDefault=…`, `--config-env`,
+    // `--exec-path`). The dry run reproduces only the arguments after `push`,
+    // so a push carrying one of these is measured against a different push
+    // than the one the shell sends. Decline it.
+    const prePush = push[0].slice(0, push[0].lastIndexOf("push"));
+    if (/(?:^|[ \t])(?:-c|--config-env|--exec-path)(?=[ \t=]|$)/.test(prePush)) {
+      out.push(null);
+      continue;
+    }
+    const end = push.index! + push[0].length;
+    // Scan for the next unquoted command separator, respecting shell
+    // substitutions so a `;` inside `$(...)` or backticks does not end the
+    // argument span early. An unclosed substitution is treated as running to
+    // end of line: the push is malformed and git will reject it, so the
+    // guard stays silent either way.
+    let stop = end;
+    let depth = 0;
+    let inSubst = false;
+    while (stop < syntax.length) {
+      const ch = syntax[stop]!;
+      if (inSubst) {
+        if (ch === "`") {
+          inSubst = false;
+        } else if (ch === "(") {
+          depth += 1;
+        } else if (ch === ")") {
+          if (depth === 0) inSubst = false;
+          else depth -= 1;
+        }
+        stop += 1;
+        continue;
+      }
+      if (ch === "`") {
+        inSubst = true;
+        stop += 1;
+        continue;
+      }
+      if (ch === "$" && syntax[stop + 1] === "(") {
+        inSubst = true;
+        depth = 0;
+        stop += 2;
+        continue;
+      }
+      if (";|&\n".includes(ch)) break;
+      stop += 1;
+    }
+    const segment = syntax.slice(end, stop);
+    if (segment.includes("<") || segment.includes(">")) {
+      out.push(null);
+      continue;
+    }
+    // An unquoted expansion, glob, or command substitution in the argument
+    // span means the shell rewrites the words before git sees them.
+    // `$branch` may expand to a different ref than the literal text, and
+    // `feature*` may match a different ref than the glob text. Passing the
+    // raw token to git measures the wrong push, so the push is declined.
+    // `hasUnquotedExpansion` is quote-aware: `'$(literal)'` is a literal
+    // refspec and stays, while `$(cmd)` and `"$branch"` are declined.
+    if (hasUnquotedExpansion(segment) || hasUnquotedGlob(segment)) {
+      out.push(null);
+      continue;
+    }
+    out.push(splitTokens(command.slice(end, stop)));
+  }
+  return out;
+}
+
+/**
+ * Whether a raw argument span contains a `$` or backtick outside single or
+ * double quotes. Single quotes suppress all expansion; double quotes suppress
+ * `$` only when escaped, but `$` inside double quotes IS still expanded by
+ * the shell, so both quote types are checked for `$`/backtick. A `\$` is
+ * literal and does not count.
+ */
+function hasUnquotedExpansion(segment: string): boolean {
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      // Single quotes suppress everything until the closing quote.
+      const end = segment.indexOf("'", i + 1);
+      i = end === -1 ? segment.length : end;
+      continue;
+    }
+    if (ch === '"') {
+      // Double quotes suppress some expansion but NOT `$`, backtick, or `!`.
+      // Scan inside for those.
+      i++;
+      while (i < segment.length && segment[i] !== '"') {
+        if (segment[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (segment[i] === "$" || segment[i] === "`") return true;
+        i++;
+      }
+      continue;
+    }
+    if (ch === "$" || ch === "`") return true;
+  }
+  return false;
 }
 
 /**

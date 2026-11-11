@@ -16,6 +16,7 @@
     "pi-perf.ts",
     "pr-size-guard.ts",
     "protected-paths.ts",
+    "push-divergence-guard.ts",
     "rtk.ts",
     "scheduler.ts",
     "sdk-presence.ts",
