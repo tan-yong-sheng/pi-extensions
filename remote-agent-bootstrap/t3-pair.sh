@@ -72,9 +72,11 @@ fi
 # The host goes to ssh as a bare argument and into the saved filename below.
 # Reject anything that is not a host spec: a leading '-' would be parsed by ssh
 # as an option, and path separators or quotes would corrupt the output path.
-if [[ ! "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._@:-]*$ ]]; then
+# A port suffix is not accepted either: ssh reads "host:port" as a hostname,
+# so ports belong in ~/.ssh/config.
+if [[ ! "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
   echo "[!] Invalid host '$HOST'." >&2
-  echo "    Expected a host, user@host or user@host:port." >&2
+  echo "    Expected a host or user@host (use ~/.ssh/config for ports)." >&2
   exit 1
 fi
 
@@ -216,11 +218,12 @@ DOWNLOADS_DIR="$HOME/Downloads"
 mkdir -p "$DOWNLOADS_DIR"
 
 TIMESTAMP="$(date +'%Y%m%d-%H%M%S')"
-SAVE_FILE="$DOWNLOADS_DIR/t3-pair-${HOST}-${TIMESTAMP}.txt"
+# The file holds a live pairing code. mktemp creates it exclusively with 0600,
+# so a pre-existing permissive file (or a symlink) at a predictable path cannot
+# capture the credential.
+SAVE_FILE="$(mktemp "$DOWNLOADS_DIR/t3-pair-${HOST}-${TIMESTAMP}.XXXXXX.txt")"
 
-# The file holds a live pairing code, so it must not be world-readable on a
-# host with a permissive umask.
-( umask 077; cat <<EOF > "$SAVE_FILE"
+cat <<EOF > "$SAVE_FILE"
 ==========================================================
              T3 CODE PAIRING CREDENTIALS
 ==========================================================
@@ -245,7 +248,6 @@ t3 environment list
 $REMOTE_OUT
 ==========================================================
 EOF
-)
 
 echo ""
 echo "[+] Saved pairing details to: $SAVE_FILE"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild ~/magpie-library-bundle.tar.gz from the live magpie library.
-# Run this whenever the Library changes here, then ./ship-to-vms.sh to push.
+# Run this whenever the Library changes here, then ./main.sh --deploy to push.
 set -euo pipefail
 
 SRC="$HOME/.config/magpie"
@@ -28,4 +28,4 @@ PY
 echo "==> Writing $OUT"
 tar -czf "$OUT" -C "$TMP" library.json library
 ls -lh "$OUT"
-echo "==> Done. Next: cd <repo>/ship-magpie-library && ./ship-to-vms.sh"
+echo "==> Done. Next: ./main.sh --deploy (or ./main.sh --emit-plan for a reviewable plan file)"

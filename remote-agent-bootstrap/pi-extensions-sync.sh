@@ -96,7 +96,9 @@ fi
 # Only extensions/ is synced. The repo root also tracks .gitignore, README.md
 # and settings.json — settings.json in particular is Magpie-managed on the
 # remote and must not be overwritten by this tool.
-TRACKED_LIST="$(git -C "$PI_AGENT_DIR" ls-files -- extensions/ | sed 's|^extensions/||')"
+# core.quotePath is pinned so a path containing a newline is emitted C-quoted
+# (one line) instead of being split into two fake entries by the readers below.
+TRACKED_LIST="$(git -C "$PI_AGENT_DIR" -c core.quotePath=true ls-files -- extensions/ | sed 's|^extensions/||')"
 
 if [ -z "$TRACKED_LIST" ]; then
   echo "[!] No tracked files under extensions/. Nothing to sync." >&2
@@ -183,21 +185,48 @@ mkdir -p "$STAGE/extensions"
 
 # Copy exactly the tracked files. node_modules and other untracked build
 # artifacts are never referenced by the tracked list, so they cannot leak in.
+# A tracked path must exist as a regular file: silently skipping it would ship a
+# payload that does not match manifest.txt, and the remote would then report
+# files missing while the run still ended as a success.
+MISSING_SOURCES=()
 while IFS= read -r rel; do
   [ -z "$rel" ] && continue
   src="$PI_AGENT_DIR/extensions/$rel"
-  [ -f "$src" ] || continue
+  if [ -L "$src" ]; then
+    echo "[!] tracked symlink not supported in the payload: $rel" >&2
+    echo "    Replace it with the real file or untrack it." >&2
+    exit 1
+  fi
+  if [ ! -f "$src" ]; then
+    MISSING_SOURCES+=("$rel")
+    continue
+  fi
   mkdir -p "$STAGE/extensions/$(dirname "$rel")"
   cp -p "$src" "$STAGE/extensions/$rel"
 done <<< "$TRACKED_LIST"
 
-tar -czf "$TARBALL" -C "$STAGE" extensions
-
-# Safety: the payload must never contain node_modules.
-if tar -tzf "$TARBALL" | grep -q "node_modules"; then
-  echo "[!] Payload unexpectedly contains node_modules; aborting." >&2
+if [ "${#MISSING_SOURCES[@]}" -gt 0 ]; then
+  echo "[!] ${#MISSING_SOURCES[@]} tracked file(s) are absent from the working tree:" >&2
+  printf '    %s\n' "${MISSING_SOURCES[@]}" >&2
+  echo "    Restore or commit the deletion before syncing." >&2
   exit 1
 fi
+
+tar -czf "$TARBALL" -C "$STAGE" extensions
+
+# Safety: the payload must never contain node_modules. The listing is read in
+# full because `tar | grep -q` lets an early match SIGPIPE tar, which pipefail
+# would then report as a failure and hide the hit.
+if ! PAYLOAD_LIST="$(tar -tzf "$TARBALL")"; then
+  echo "[!] could not list the payload archive; aborting." >&2
+  exit 1
+fi
+case "$PAYLOAD_LIST" in
+  *node_modules*)
+    echo "[!] Payload unexpectedly contains node_modules; aborting." >&2
+    exit 1
+    ;;
+esac
 
 PAYLOAD_SIZE="$(du -h "$TARBALL" | cut -f1)"
 
@@ -312,6 +341,12 @@ if [ "$PRUNE" = true ]; then
 fi
 
 echo "  created=$created changed=$changed unchanged=$unchanged pruned=$pruned"
+# Report the incomplete payload as a failure so the caller does not print a
+# success banner over a partial sync.
+if [ "$missing_in_payload" -gt 0 ]; then
+  echo "  [!] $missing_in_payload payload file(s) missing" >&2
+  exit 1
+fi
 APPLY_EOF
 
 # Repack so the payload also carries manifest.txt and apply.sh.

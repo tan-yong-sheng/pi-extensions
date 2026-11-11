@@ -44,14 +44,13 @@ automatically. Adding `dotfiles/.config/folder-A/` requires no script change.
 
 The separate `dotfiles-config` repo and the first version of `dotfiles-sync.sh`
 (reading from `~/.config`) are retired. The pi-extensions `dotfiles/` tree now
-carries the full nono profile set (10 profiles + project file) copied from the
-live `~/.config/nono/`.
+carries only the nono profiles that are actually shared (`base`, `pi`).
 
 ## Consequences
 
-- `target-vm` has the hub's `dcg` config (7 pack files + `config.toml`
-  with custom rules) and 10 `nono` profiles at the correct `$HOME/.config/`
-  paths.
+- `target-vm` has the hub's `dcg` config (4 rule packs + `config.toml` with
+  custom rules, plus the `.gitignore`/`.kopiaignore` bookkeeping files) and the
+  2 `nono` profiles at the correct `$HOME/.config/` paths — 10 tracked files.
 - Verified: `dcg --robot test "git push --force origin main"` → `decision: deny`
   with `rule_id: core.git:push-force-long` — custom packs are live.
 - Idempotent: second run reports `created=0 changed=0 unchanged=10`.

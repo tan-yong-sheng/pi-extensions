@@ -208,7 +208,7 @@ with open(out, 'w') as f:
     f.write('# not have the field, which is a version difference and not a routing fault.\n')
     f.write('set -uo pipefail\n')
     f.write('export PATH="$HOME/.local/bin:$PATH"\n')
-    f.write(f'# {len(cmds)} agent settings from {src} (profile: {profile})\n')
+    f.write(f'# {len(cmds) + len(subprofile_cmds)} agent settings from {src} (profile: {profile})\n')
     f.write('\n')
     f.write('fail=0\n')
     for c in cmds:

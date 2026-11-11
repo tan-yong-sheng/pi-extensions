@@ -73,8 +73,12 @@ replay exited 0.
 ### 1. Validate at export time — `agents-export.sh`
 
 The exporter now reads the **live** Magpie catalog (`magpie models`) and
-refuses to write a setup script that references a model the catalog does not
-contain. An unknown model is a hard error with a ranked suggestion:
+refuses to write a setup script that references a provider-qualified model the
+catalog does not contain. "Provider-qualified" means the value carries a
+`provider/...` form (`group/router-coding`, `cliproxyapi/agnes/x`). A bare
+model name such as `claude-opus-4-6` has no provider and is resolved locally by
+the agent, so it is passed through unvalidated rather than rejected. An unknown
+qualified model is a hard error with a ranked suggestion:
 
 ```
 ==> live catalog: 64 models

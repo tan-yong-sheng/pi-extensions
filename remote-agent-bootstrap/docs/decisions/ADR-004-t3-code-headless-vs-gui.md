@@ -16,7 +16,7 @@ These are not interchangeable. The preflight must detect both independently, and
 ## Decision
 - Headless: `curl -fsSL https://t3.codes/install.sh | bash`, optional `systemctl --user` service for `t3 serve`.
 - GUI: Download latest `T3-Code-*-<arch>.deb` from GitHub releases, install via `sudo apt-get install -y`.
-- Preflight detects: `command -v t3`, `command -v t3code`, `/usr/bin/t3code`, and active systemd service.
+- Preflight detects: `command -v t3`, otherwise `command -v t3code` or `/usr/bin/t3code` (it reports the first match, preferring the headless CLI), plus the system and user `t3code` systemd units, which are checked independently of the binary.
 
 ## Alternatives Considered
 

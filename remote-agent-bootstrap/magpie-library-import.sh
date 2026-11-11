@@ -28,17 +28,14 @@ command -v magpie >/dev/null 2>&1 || { echo "ERROR: magpie not found on PATH or 
 echo "    magpie: $(command -v magpie) ($(magpie --version 2>&1 | head -1))"
 [ -f "$BUNDLE" ] || { echo "ERROR: bundle not found: $BUNDLE"; exit 1; }
 
-echo "==> Backing up existing library state"
-mkdir -p "$MAGPIE_DIR"
-[ -f "$MAGPIE_DIR/library.json" ] && cp "$MAGPIE_DIR/library.json" "$MAGPIE_DIR/library.json.bak-$STAMP" && echo "    saved library.json.bak-$STAMP"
-[ -d "$MAGPIE_DIR/library" ] && mv "$MAGPIE_DIR/library" "$MAGPIE_DIR/library.bak-$STAMP" && echo "    moved library/ -> library.bak-$STAMP"
-
-echo "==> Extracting bundle"
+echo "==> Validating bundle"
 # The bundle is normally generated here, so anything that could write outside
 # ~/.config/magpie is a bug or tampering and must not be extracted: absolute
 # member paths, '..' traversal, or link entries a later member could escape
 # through. The listing is read in full first: piping it into `grep -q` would
-# let an early match SIGPIPE tar and mask the hit under pipefail.
+# let an early match SIGPIPE tar and mask the hit under pipefail. Validation
+# runs before anything is moved aside, so a rejected bundle leaves the current
+# library untouched.
 if ! BUNDLE_MEMBERS="$(tar -tzf "$BUNDLE")"; then
   echo "ERROR: cannot read bundle: $BUNDLE" >&2
   exit 1
@@ -59,6 +56,13 @@ case "$BUNDLE_LIST" in
     exit 1
     ;;
 esac
+
+echo "==> Backing up existing library state"
+mkdir -p "$MAGPIE_DIR"
+[ -f "$MAGPIE_DIR/library.json" ] && cp "$MAGPIE_DIR/library.json" "$MAGPIE_DIR/library.json.bak-$STAMP" && echo "    saved library.json.bak-$STAMP"
+[ -d "$MAGPIE_DIR/library" ] && mv "$MAGPIE_DIR/library" "$MAGPIE_DIR/library.bak-$STAMP" && echo "    moved library/ -> library.bak-$STAMP"
+
+echo "==> Extracting bundle"
 tar -xzf "$BUNDLE" -C "$MAGPIE_DIR/"
 python3 - "$MAGPIE_DIR/library.json" <<'PY'
 import json,sys

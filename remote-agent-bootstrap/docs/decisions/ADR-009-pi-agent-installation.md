@@ -41,11 +41,13 @@ install, the script:
 - symlinks `~/.bun/bin/pi` → `~/.local/bin/pi` when bun was used, so the binary
   lands on the fleet-wide `PATH` that Step 7 already establishes;
 - writes `npmCommand: ["<manager>"]` into the target's `~/.pi/agent/settings.json`
-  if the field is absent, so Pi's own runtime package operations use the same
+  when that file already exists and the field is absent (a target without the
+  file keeps Pi's default), so Pi's own runtime package operations use the same
   package manager on the target as on the host.
 
 `uninstall-vm.sh` gained a matching `--pi` flag that removes the symlink and the
-global package via whichever package managers are present.
+global package through every package manager it finds installed (bun, pnpm, npm)
+— it does not know which one installed Pi, so it attempts all of them.
 
 ## Alternatives Considered
 

@@ -42,19 +42,23 @@ for arg in "$@"; do
   esac
 done
 
+# Helper: A target is a bare ssh destination. A leading '-' would be parsed by
+# ssh as an option and quotes or metacharacters would corrupt the generated plan.
+# A port suffix is not accepted: ssh and scp read "host:port" as a hostname, so
+# operators route ports through ~/.ssh/config instead.
+valid_target() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]
+}
+
 # Helper: Read target list from vms.txt (ignoring comments and blank lines)
 get_targets() {
   local targets=()
   while IFS= read -r line || [ -n "$line" ]; do
     line="$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" || "$line" =~ ^# ]] && continue
-    # Every consumer passes the target to ssh/scp as a bare argument, and
-    # emit_plan splices it into generated shell. Restrict it to the characters
-    # a host spec actually uses: a leading '-' would be parsed by ssh as an
-    # option, and quotes or metacharacters would corrupt the generated plan.
-    if [[ ! "$line" =~ ^[A-Za-z0-9][A-Za-z0-9._@:-]*$ ]]; then
+    if ! valid_target "$line"; then
       echo "[!] Ignoring invalid target '$line' in $VMS_FILE" >&2
-      echo "    Expected a host, user@host or user@host:port." >&2
+      echo "    Expected a host or user@host (use ~/.ssh/config for ports)." >&2
       continue
     fi
     targets+=("$line")
@@ -109,7 +113,7 @@ manage_targets() {
     echo "Options:"
     echo "  [1] Load host from ~/.ssh/config"
     echo "  [2] Enter SSH host or alias manually"
-    echo "  [3] Enter target with user & port (user@host:port)"
+    echo "  [3] Enter target with user (user@host)"
     echo "  [4] Remove a target by index"
     echo "  [5] Back to main menu"
     echo "=========================================================="
@@ -142,13 +146,21 @@ manage_targets() {
       2)
         read -r -p "Enter SSH alias or host/IP: " h
         if [ -n "$h" ]; then
+          if ! valid_target "$h"; then
+            echo "[!] Invalid target '$h'. Use a host or user@host (ports go in ~/.ssh/config)." >&2
+            continue
+          fi
           echo "$h" >> "$VMS_FILE"
           echo "[+] Added '$h' to $VMS_FILE"
         fi
         ;;
       3)
-        read -r -p "Enter target (e.g. user@host or user@host:port): " h
+        read -r -p "Enter target (user@host; set ports in ~/.ssh/config): " h
         if [ -n "$h" ]; then
+          if ! valid_target "$h"; then
+            echo "[!] Invalid target '$h'. Use a host or user@host (ports go in ~/.ssh/config)." >&2
+            continue
+          fi
           echo "$h" >> "$VMS_FILE"
           echo "[+] Added '$h' to $VMS_FILE"
         fi
@@ -358,9 +370,10 @@ else:
 
     # A matching hash only proves agents-setup.sh ran here before. It does not
     # prove every profile landed: the verifier still reports [missing] and
-    # [unresolvable] for settings that were written but cannot work. Only call
-    # it an exact match when those counts are zero.
-    if [ -n "$local_agents_hash" ] && [ "$remote_agents_hash" = "$local_agents_hash" ] && [ -z "$missing_agents" ]; then
+    # [unresolvable] for settings that were written but cannot work, and it
+    # prints nothing at all when the copy or the run failed. Accept an exact
+    # match only when the verifier actually produced output and flagged nothing.
+    if [ -n "$local_agents_hash" ] && [ "$remote_agents_hash" = "$local_agents_hash" ] && [ -n "${verify_out:-}" ] && [ -z "$missing_agents" ]; then
       agents_st="EXACT MATCH ($route_count on hub)"
     elif [ "$route_count" -gt 0 ]; then
       agents_st="MODIFIED ($route_count on hub)"
@@ -486,8 +499,9 @@ else:
   echo "                 'NEEDS IMPORT'= Magpie is installed, but library has not yet been imported."
   echo "                 'NO MAGPIE'   = Magpie binary is not yet installed."
   echo "     - Overwrite: Deployment backs up ~/.config/magpie/library.json to library.json.bak-*, then"
-  echo "                 overwrites ~/.config/magpie/library.json and ~/.config/magpie/library/."
-  echo "                 Target machine-local 'projects' metadata is PRESERVED."
+  echo "                 replaces ~/.config/magpie/library.json and ~/.config/magpie/library/."
+  echo "                 Target machine-local 'projects' metadata is REPLACED (the bundle is"
+  echo "                 authoritative); the pre-deploy copy stays in library.json.bak-<stamp>."
   echo "                 Any unbundled/extra skills on the target not in the bundle will be removed."
   echo "                 RTK hooks for claude, codex, and pi are installed and enabled."
   echo "=========================================================================================="
@@ -543,6 +557,18 @@ echo "[1/5] Uploading bootstrap scripts and library bundle..."
 UPLOAD=("\$BUNDLE" "$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py" "$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher")
 [ -f "$DIR/hub-catalog.txt" ] && UPLOAD+=("$DIR/hub-catalog.txt")
 scp -o BatchMode=yes "\${UPLOAD[@]}" "$t:/tmp/"
+
+# bootstrap-vm.sh --deps below looks for /tmp/deps/lib/install-deps.ts, so the
+# installer has to be staged here too; otherwise every plan-based deploy skips
+# pueue and dcg. Mirrors the staging in --deploy.
+DEPS_SRC_DIR="\$HOME/.pi/agent/extensions/lib"
+if [ -f "\$DEPS_SRC_DIR/install-deps.ts" ]; then
+  ssh -o BatchMode=yes "$t" 'mkdir -p /tmp/deps/lib'
+  scp -o BatchMode=yes "\$DEPS_SRC_DIR/install-deps.ts" "\$DEPS_SRC_DIR/binary-deps.ts" "\$DEPS_SRC_DIR/resolve-bin.ts" "\$DEPS_SRC_DIR/doctor.ts" "$t:/tmp/deps/lib/" \
+    || echo "  [!] could not stage dependency installer; target will report deps missing"
+else
+  echo "  [!] \$DEPS_SRC_DIR/install-deps.ts not found; skipping dependency install"
+fi
 
 echo "[2/5] Running remote bootstrap (Tailscale, T3 Code, Magpie, Provider, Agents, Library, Pi Agent)..."
 # The gateway key is staged in a 0600 file on the target rather than passed in

@@ -14,7 +14,10 @@ Install Magpie using:
 ```
 curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --tui
 ```
-Then optionally enable the web daemon with `magpie daemon install --web` and `loginctl enable-linger $USER` for background operation without an active login session.
+Then enable the web daemon. This is the **default** whenever Magpie is selected:
+`MAGPIE_DAEMON=true`, which runs `magpie daemon install --web` and
+`loginctl enable-linger $USER` for background operation without an active login
+session. Disable it with `--no-magpie-daemon` (or answer no in interactive mode).
 
 ## Alternatives Considered
 

@@ -83,9 +83,12 @@ URL_PORT=$(echo "$URL" | sed -n 's|https\?://[^:/]*:\([0-9]*\)/.*|\1|p')
 
 CURRENT_USER=$(whoami)
 
-# Determine SSH connection target if in remote session
-SSH_TARGET=""
-if [ -n "${SSH_CONNECTION:-}" ]; then
+# Determine SSH connection target if in remote session.
+# MAGPIE_WEB_SSH_HOST overrides it: SSH_CONNECTION reports the address the
+# server side of this session is bound to, which on a NAT/private interface
+# may not be reachable from the operator's machine.
+SSH_TARGET="${MAGPIE_WEB_SSH_HOST:-}"
+if [ -z "$SSH_TARGET" ] && [ -n "${SSH_CONNECTION:-}" ]; then
   # SSH_CONNECTION format: <client_ip> <client_port> <server_ip> <server_port>
   SSH_TARGET=$(echo "$SSH_CONNECTION" | awk '{print $3}')
 fi
@@ -131,6 +134,10 @@ if [ "$IS_HEADLESS" = true ] && [ "$NO_OPEN" = false ]; then
 
   (Tip: To keep the tunnel open in the background, add -f -N:
    ${TUNNEL_CMD} -f -N)
+
+  (The host above is this session's server-side address. If it is a private
+   or NAT address your machine cannot reach, set MAGPIE_WEB_SSH_HOST=<host>
+   and rerun.)
 ============================================================
 EOF
   exit 0

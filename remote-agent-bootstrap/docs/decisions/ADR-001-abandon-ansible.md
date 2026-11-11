@@ -10,7 +10,7 @@ Accepted
 The project needs to deploy Magpie Library, provider, and agent configuration to 7 cloud Linux VMs plus `laptop-vm`. Ansible was initially considered but would require installing Python and Ansible on every target VM. The VMs are headless Linux without Homebrew. Direct SSH/SCP looping was preferred to avoid extra dependency surface.
 
 ## Decision
-Use pure bash scripts orchestrated by `deploy.sh`/`main.sh` with `bootstrap-vm.sh` running on each remote VM. No Ansible, no Python dependency on targets.
+Use pure bash scripts orchestrated by `deploy.sh`/`main.sh` with `bootstrap-vm.sh` running on each remote VM. No Ansible, and no Python needed for the core bootstrap; the fleet dry-run and `verify-agent-routing.py` do call `python3` on the control machine and the target.
 
 ## Alternatives Considered
 

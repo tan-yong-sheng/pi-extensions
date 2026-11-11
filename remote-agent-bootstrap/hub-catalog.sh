@@ -20,7 +20,9 @@ else
   BASE="http://127.0.0.1:$PORT"
 fi
 
-json="$(curl -s -m 20 "$BASE/v1/models")" || {
+# --fail so an HTTP 404/500 body is not mistaken for a catalog: without it a
+# JSON error payload would be written out as the model list.
+json="$(curl -fsS -m 20 "$BASE/v1/models")" || {
   echo "ERROR: could not reach $BASE/v1/models" >&2
   exit 1
 }

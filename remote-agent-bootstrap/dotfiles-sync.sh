@@ -101,7 +101,9 @@ fi
 
 # Only dotfiles/ is synced. The repo root also tracks extensions/, README.md,
 # settings.json, etc. — those have their own sync paths and must not leak here.
-TRACKED_LIST="$(git -C "$PI_AGENT_DIR" ls-files -- dotfiles/ | sed 's|^dotfiles/||')"
+# core.quotePath is pinned so a path containing a newline is emitted C-quoted
+# (one line) instead of being split into two fake entries by the readers below.
+TRACKED_LIST="$(git -C "$PI_AGENT_DIR" -c core.quotePath=true ls-files -- dotfiles/ | sed 's|^dotfiles/||')"
 
 if [ -z "$TRACKED_LIST" ]; then
   echo "[!] No tracked files under dotfiles/. Nothing to sync." >&2
@@ -156,14 +158,30 @@ trap cleanup EXIT
 
 STAGE="$BUILD_DIR/stage"
 mkdir -p "$STAGE"
+MISSING_SOURCES=()
 
 while IFS= read -r rel; do
   [ -z "$rel" ] && continue
   src="$DOTFILES_DIR/$rel"
-  [ -f "$src" ] || continue
+  if [ -L "$src" ]; then
+    echo "[!] tracked symlink not supported in the payload: $rel" >&2
+    echo "    Replace it with the real file or untrack it." >&2
+    exit 1
+  fi
+  if [ ! -f "$src" ]; then
+    MISSING_SOURCES+=("$rel")
+    continue
+  fi
   mkdir -p "$STAGE/$(dirname "$rel")"
   cp -p "$src" "$STAGE/$rel"
 done <<< "$TRACKED_LIST"
+
+if [ "${#MISSING_SOURCES[@]}" -gt 0 ]; then
+  echo "[!] ${#MISSING_SOURCES[@]} tracked file(s) are absent from the working tree:" >&2
+  printf '    %s\n' "${MISSING_SOURCES[@]}" >&2
+  echo "    Restore or commit the deletion before syncing." >&2
+  exit 1
+fi
 
 # Safety: the payload must never contain .git.
 if [ -d "$STAGE/.git" ]; then
@@ -248,6 +266,12 @@ if [ "$PRUNE" = true ]; then
 fi
 
 echo "  created=$created changed=$changed unchanged=$unchanged pruned=$pruned"
+# Report the incomplete payload as a failure so the caller does not print a
+# success banner over a partial sync.
+if [ "$missing_in_payload" -gt 0 ]; then
+  echo "  [!] $missing_in_payload payload file(s) missing" >&2
+  exit 1
+fi
 APPLY_EOF
 
 tar -czf "$TARBALL" -C "$STAGE" .

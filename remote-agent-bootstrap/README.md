@@ -118,7 +118,7 @@ laptop-vm          MATCHED (id: hub)      MODIFIED (3 on hub)      DIFFERENT (19
    - `NEEDS IMPORT` = Magpie is installed, but library has not yet been imported.
    - `NO MAGPIE` = Magpie binary is not yet installed.
    - **Overwrite**: Backs up existing `~/.config/magpie/library.json` to `library.json.bak-<timestamp>`. Overwrites `library.json` and syncs instructions, MCP servers, subagents, and dereferenced skills.
-   - **Target machine-local `projects` metadata is preserved** (not wiped).
+   - **Target machine-local `projects` metadata is replaced**, because `refresh-bundle.sh` strips `projects` from the bundle and the import overwrites `library.json` wholesale. The pre-deploy file is kept as `library.json.bak-<timestamp>` if you need to recover entries.
    - Any custom unbundled skills created solely on the target machine that do not exist in the bundle will be replaced by the source bundle.
    - RTK hooks for Claude Code, Codex, and Pi are installed and enabled.
 
@@ -192,14 +192,14 @@ Useful flags:
 ## Pi Extension Sync
 
 The host's Pi agent extensions live in a git-tracked repo at `~/.pi/agent`
-(`extensions/`, 177 files). `pi-extensions-sync.sh` replicates the **tracked**
+(`extensions/`, 185 tracked files). `pi-extensions-sync.sh` replicates the **tracked**
 files to a remote machine without ever sending GitHub credentials:
 
 ```bash
 ./pi-extensions-sync.sh --host target-vm          # sync
 ./pi-extensions-sync.sh --host target-vm --dry-run # preview
 ./pi-extensions-sync.sh --host target-vm --list    # show file list
-./pi-extensions-sync.sh --host target-vm --prune   # also delete remote-only files
+./pi-extensions-sync.sh --host target-vm --prune   # also drop remote copies of tracked files gone locally
 ```
 
 Behaviour:
@@ -211,9 +211,11 @@ Behaviour:
   target. Detection is by content marker, not filename, so newly Magpie-owned
   extensions are covered automatically. Override with `--include-owned`.
 - Remote files that differ are backed up to `<file>.bak-sync` before overwrite.
-- Remote-only files (e.g. Magpie-managed `models.json`) are preserved unless
-  `--prune` is given.
-- Idempotent: a second run reports `created=0 changed=0 unchanged=177`.
+- Remote-only files (e.g. Magpie-managed `models.json`) are always preserved.
+  `--prune` only removes the remote copy of a path that is still tracked but no
+  longer exists locally; it never scans the remote tree for extras.
+- Idempotent: a second run reports `created=0 changed=0`, with `unchanged` equal to
+  the number of synced files for that tree (tracked minus Magpie-owned).
 - The remote never sees a GitHub token; only file contents cross the wire.
 
 Extra flags: `--exclude <path>` (repeatable) to skip additional tracked paths.
@@ -230,7 +232,7 @@ pi-extensions repo to a remote's `$HOME`:
 ./dotfiles-sync.sh --host target-vm          # sync
 ./dotfiles-sync.sh --host target-vm --dry-run # preview
 ./dotfiles-sync.sh --host target-vm --list    # show file list
-./dotfiles-sync.sh --host target-vm --prune   # also delete remote-only files
+./dotfiles-sync.sh --host target-vm --prune   # also drop remote copies of tracked files gone locally
 ```
 
 The `dotfiles/` tree is a **$HOME mirror**: `dotfiles/.config/dcg/config.toml`
