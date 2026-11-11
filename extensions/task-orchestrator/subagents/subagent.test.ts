@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, type SingleResult, type UsageStats } from "./subagent.ts";
+import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, resolveInboxTargetId, type SingleResult, type UsageStats } from "./subagent.ts";
 import { getRunnerInvocation } from "./runner-invocation.ts";
+import { encode } from "../model/task-label.ts";
+import type { PueueTask } from "../model/task-state.ts";
 
 // SCOPE — read this before trusting a coverage number.
 //
@@ -258,5 +260,34 @@ describe("background subagent invocation (always runner)", () => {
 		const on = getRunnerInvocation(args);
 		expect(on.args[0]).toEndWith("runner.ts");
 		expect(on.args.slice(1)).toEqual(args);
+	});
+});
+
+describe("resolveInboxTargetId (control-channel target)", () => {
+	const scout = { id: 7, label: encode({ sessionId: "s1", subagentAgent: "scout" }) } as PueueTask;
+	const other = { id: 9, label: encode({ sessionId: "s1", subagentAgent: "explore" }) } as PueueTask;
+	const tasks = [scout, other];
+
+	test("a bare numeric id resolves to that task", () => {
+		expect(resolveInboxTargetId("7", tasks)).toBe(7);
+		expect(resolveInboxTargetId("pueue:7", tasks)).toBe(7);
+		expect(resolveInboxTargetId("  pueue:9 ", tasks)).toBe(9);
+	});
+
+	test("an agent-name stem resolves when it is unambiguous", () => {
+		expect(resolveInboxTargetId("scout", tasks)).toBe(7);
+		expect(resolveInboxTargetId("pueue:scout", tasks)).toBe(7);
+	});
+
+	test("an unknown id resolves to null so the caller reports the miss", () => {
+		expect(resolveInboxTargetId("pueue:404", tasks)).toBeNull();
+		expect(resolveInboxTargetId("nosuchagent", tasks)).toBeNull();
+		expect(resolveInboxTargetId("", tasks)).toBeNull();
+	});
+
+	test("a numeric id that matches no task does NOT fall through to a name", () => {
+		// A wrong pueue id must report "unknown task", not silently steer
+		// some other subagent whose name happens to look numeric.
+		expect(resolveInboxTargetId("pueue:404", tasks)).toBeNull();
 	});
 });
