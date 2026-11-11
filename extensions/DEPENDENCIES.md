@@ -30,7 +30,7 @@ destructive command runs unguarded and the user is never told. That is why
 |---|---|---|---|---|
 | `task-orchestrator/` | `pueue` + `pueued` (plus `git` for worktree paths) | `required` / `required` | https://github.com/Nukesor/pueue | `brew install pueue` on the hub; on a target without Homebrew, `bun run install-deps` (pinned GitHub release, sha256-verified) |
 | `dcg-guard.ts` | `dcg` CLI | `required` | https://github.com/Dicklesworthstone/destructive_command_guard | `brew install dicklesworthstone/tap/dcg` on the hub; on a target, `bun run install-deps` |
-| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `pr-size-guard.ts` | `git` | `required` | https://github.com/git/git | System tool; already present |
+| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `pr-size-guard.ts`, `push-divergence-guard.ts` | `git` | `required` | https://github.com/git/git | System tool; already present. `push-divergence-guard.ts` reports a missing `git` once at `session_start` (CODING_STANDARDS §3); the other guards in this row degrade by staying quiet. |
 | `pr-size-guard.ts` | `gh` (optional — resolves an existing PR's base) | `optional` | https://github.com/cli/cli | Optional. `brew install gh`; without it a stacked PR's real base is undiscoverable, so set `PI_PR_SIZE_BASE` or `git config branch.<branch>.piPrBase <parent>`. |
 | `__tests__/pr-size-guard.oracle.test.ts` | `bash` (test-only — the oracle asks the shell which directory a push runs in) | test-only | https://www.gnu.org/software/bash/ | System tool; the test skips itself when `bash` is absent. |
 | `herdr-agent-state.ts` | `herdr` CLI | `managed` | https://github.com/herdrdev/herdr | Managed by `herdr` (reinstall/update of the integration overwrites this file). Binary installable via `bun run install-deps --include-managed`, but the extension is inert without `HERDR_ENV=1` and `HERDR_SOCKET_PATH` — which only a herdr-hosted session sets. |
@@ -76,6 +76,7 @@ existing one alone.
 - `pr-size-guard.ts` treats `gh` as optional and never blocks a push. With no `gh` it warns once at `session_start` and falls back to the remote default branch, which is wrong for a stacked PR — that is what `PI_PR_SIZE_BASE` and `branch.<branch>.piPrBase` are for. Warnings go through `ctx.ui.notify` in the TUI/RPC and to stderr in print/json (where the UI is a no-op), so a headless push still reports an oversized diff.
 
 - `pr-size-guard.ts` resolves `git` through the same policy as every other CLI (`resolveExecutable`, so `GIT_BIN` wins over the known bin directories and `PATH`). A missing `git` is reported once at `session_start` — the guard cannot measure a diff without it — and the push is allowed either way.
+- `push-divergence-guard.ts` resolves `git` the same way and likewise reports a missing `git` once at `session_start`. Without it every check fails open in silence; with it the guard stays quiet and the push is always allowed.
 
 - The `pr-size-guard` oracle test (`__tests__/pr-size-guard.oracle.test.ts`) compares the guard against a real `bash`, because the shell's own rules are the contract. It is a test-only dependency: the test skips itself when `bash` is absent, and the extension itself needs no shell.
 
