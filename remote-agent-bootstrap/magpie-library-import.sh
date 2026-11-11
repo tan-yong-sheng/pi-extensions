@@ -34,6 +34,31 @@ mkdir -p "$MAGPIE_DIR"
 [ -d "$MAGPIE_DIR/library" ] && mv "$MAGPIE_DIR/library" "$MAGPIE_DIR/library.bak-$STAMP" && echo "    moved library/ -> library.bak-$STAMP"
 
 echo "==> Extracting bundle"
+# The bundle is normally generated here, so anything that could write outside
+# ~/.config/magpie is a bug or tampering and must not be extracted: absolute
+# member paths, '..' traversal, or link entries a later member could escape
+# through. The listing is read in full first: piping it into `grep -q` would
+# let an early match SIGPIPE tar and mask the hit under pipefail.
+if ! BUNDLE_MEMBERS="$(tar -tzf "$BUNDLE")"; then
+  echo "ERROR: cannot read bundle: $BUNDLE" >&2
+  exit 1
+fi
+case "$BUNDLE_MEMBERS" in
+  /*|*$'\n'/*|*../*)
+    echo "ERROR: bundle contains absolute or traversal paths; refusing to extract" >&2
+    exit 1
+    ;;
+esac
+if ! BUNDLE_LIST="$(tar -tvzf "$BUNDLE")"; then
+  echo "ERROR: cannot list bundle: $BUNDLE" >&2
+  exit 1
+fi
+case "$BUNDLE_LIST" in
+  l*|*$'\n'l*|h*|*$'\n'h*)
+    echo "ERROR: bundle contains link entries; refusing to extract" >&2
+    exit 1
+    ;;
+esac
 tar -xzf "$BUNDLE" -C "$MAGPIE_DIR/"
 python3 - "$MAGPIE_DIR/library.json" <<'PY'
 import json,sys

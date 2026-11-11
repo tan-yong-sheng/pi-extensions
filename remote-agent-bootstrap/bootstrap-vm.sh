@@ -761,7 +761,9 @@ if [ "$DO_DEPS" = true ]; then
         cp "$SCRIPT_DIR/lib/$helper" "$DEPS_DIR/$helper" 2>/dev/null || true
       fi
     done
-    if bun run "$DEPS_SRC" 2>&1 | sed 's/^/    /'; then
+    # pipefail: without it the `if` would see only sed's status, so a failing
+    # installer would be recorded as OK and the guard would be left inactive.
+    if ( set -o pipefail; bun run "$DEPS_SRC" 2>&1 | sed 's/^/    /' ); then
       RESULTS+=("Extension Deps: OK")
     else
       # Not fatal: the target is still usable, but dcg's absence means the

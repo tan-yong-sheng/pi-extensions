@@ -18,7 +18,13 @@ sandbox denies those paths).
 | `cloud-vm-b` | `203.0.113.30` | ubuntu | **logged out** |
 | `laptop-vm` | `100.64.0.50` | laptop-vm | logged in, `100.64.0.50` |
 
-## Current state
+## State on 2026-11-09
+
+> Superseded in part: ADR-013 re-measured agent routing on `target-vm` on
+> 2026-11-10 and found **1 of 7** agents actually usable, because the
+> `EXACT MATCH` below counted configs that were written but pointed at models
+> the hub cannot serve. Treat the routing and library columns as a historical
+> snapshot; re-run `./main.sh --dry-run` for current state.
 
 | Target | Tailscale | T3 Code | Magpie | Provider `hub` | Agent routing | Library | Pi Agent |
 |---|---|---|---|---|---|---|---|

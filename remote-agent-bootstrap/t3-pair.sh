@@ -30,6 +30,10 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VMS_FILE="$DIR/vms.txt"
 
+# Bounded so an unreachable host or a stalled remote command cannot leave the
+# pairing session hanging forever.
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
+
 TTL="15m"
 ACCESS="full-access"
 LABEL=""
@@ -65,6 +69,15 @@ if [ -z "$HOST" ]; then
   exit 1
 fi
 
+# The host goes to ssh as a bare argument and into the saved filename below.
+# Reject anything that is not a host spec: a leading '-' would be parsed by ssh
+# as an option, and path separators or quotes would corrupt the output path.
+if [[ ! "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._@:-]*$ ]]; then
+  echo "[!] Invalid host '$HOST'." >&2
+  echo "    Expected a host, user@host or user@host:port." >&2
+  exit 1
+fi
+
 if [ -z "$LABEL" ]; then
   LABEL="from-$(hostname -s 2>/dev/null || echo control)"
 fi
@@ -90,7 +103,7 @@ fi
 # 1. Ensure the remote's T3 server is running.
 # ---------------------------------------------------------------------------
 echo "[1/3] Checking t3 serve on $HOST..."
-SERVE_STATE="$(ssh -n -o BatchMode=yes "$HOST" '
+SERVE_STATE="$(ssh -n "${SSH_OPTS[@]}" "$HOST" '
   export PATH="$HOME/.local/bin:$PATH"
   if ! command -v t3 >/dev/null 2>&1; then echo "NO_T3"; exit 0; fi
   if systemctl --user is-active --quiet t3code 2>/dev/null; then echo "ACTIVE"; else echo "INACTIVE"; fi
@@ -102,7 +115,7 @@ case "$SERVE_STATE" in
     ;;
   INACTIVE)
     echo "      t3 serve is inactive — starting it..."
-    ssh -n -o BatchMode=yes "$HOST" 'systemctl --user start t3code && sleep 2 && systemctl --user is-active t3code'
+    ssh -n "${SSH_OPTS[@]}" "$HOST" 'systemctl --user start t3code && sleep 2 && systemctl --user is-active t3code'
     ;;
   NO_T3)
     echo "[!] t3 is not installed on $HOST. Run the bootstrap with --t3 first." >&2
@@ -130,9 +143,9 @@ PAIR_CMD="t3 pair --tailscale"
 echo "[3/3] Minting pairing token on $HOST (TTL $TTL)..."
 echo ""
 
-REMOTE_OUT="$(ssh -n -o BatchMode=yes "$HOST" "
+REMOTE_OUT="$(ssh -n "${SSH_OPTS[@]}" "$HOST" "
   export PATH=\"\$HOME/.local/bin:\$PATH\"
-  timeout 60 $PAIR_CMD --ttl '$TTL' --label '$LABEL' 2>&1
+  timeout 60 $PAIR_CMD --ttl $(printf '%q' "$TTL") --label $(printf '%q' "$LABEL") 2>&1
 " 2>&1 || true)"
 
 # Print the full remote output including its native QR code.
@@ -205,7 +218,9 @@ mkdir -p "$DOWNLOADS_DIR"
 TIMESTAMP="$(date +'%Y%m%d-%H%M%S')"
 SAVE_FILE="$DOWNLOADS_DIR/t3-pair-${HOST}-${TIMESTAMP}.txt"
 
-cat <<EOF > "$SAVE_FILE"
+# The file holds a live pairing code, so it must not be world-readable on a
+# host with a permissive umask.
+( umask 077; cat <<EOF > "$SAVE_FILE"
 ==========================================================
              T3 CODE PAIRING CREDENTIALS
 ==========================================================
@@ -230,6 +245,7 @@ t3 environment list
 $REMOTE_OUT
 ==========================================================
 EOF
+)
 
 echo ""
 echo "[+] Saved pairing details to: $SAVE_FILE"

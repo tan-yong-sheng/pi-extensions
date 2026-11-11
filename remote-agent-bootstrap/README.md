@@ -323,8 +323,8 @@ To remove all Magpie, T3 Code, RTK, and agent configuration from a target:
 
 ```bash
 ./main.sh --uninstall
-# or for a single host:
-./uninstall-vm.sh --all <host>
+# or for a single host (the script runs on the target, so pipe it in):
+ssh <host> 'bash -s -- --all' < ./uninstall-vm.sh
 ```
 
 Options: `--all`, `--magpie`, `--t3`, `--rtk`, `--pi`, `--agents-config`, `--purge`, `--dry-run`.

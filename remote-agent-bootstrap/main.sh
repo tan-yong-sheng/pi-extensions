@@ -48,6 +48,15 @@ get_targets() {
   while IFS= read -r line || [ -n "$line" ]; do
     line="$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$line" || "$line" =~ ^# ]] && continue
+    # Every consumer passes the target to ssh/scp as a bare argument, and
+    # emit_plan splices it into generated shell. Restrict it to the characters
+    # a host spec actually uses: a leading '-' would be parsed by ssh as an
+    # option, and quotes or metacharacters would corrupt the generated plan.
+    if [[ ! "$line" =~ ^[A-Za-z0-9][A-Za-z0-9._@:-]*$ ]]; then
+      echo "[!] Ignoring invalid target '$line' in $VMS_FILE" >&2
+      echo "    Expected a host, user@host or user@host:port." >&2
+      continue
+    fi
     targets+=("$line")
   done < "$VMS_FILE"
   printf '%s\n' "${targets[@]}"
@@ -347,7 +356,11 @@ else:
       route_count=0
     fi
 
-    if [ -n "$local_agents_hash" ] && [ "$remote_agents_hash" = "$local_agents_hash" ]; then
+    # A matching hash only proves agents-setup.sh ran here before. It does not
+    # prove every profile landed: the verifier still reports [missing] and
+    # [unresolvable] for settings that were written but cannot work. Only call
+    # it an exact match when those counts are zero.
+    if [ -n "$local_agents_hash" ] && [ "$remote_agents_hash" = "$local_agents_hash" ] && [ -z "$missing_agents" ]; then
       agents_st="EXACT MATCH ($route_count on hub)"
     elif [ "$route_count" -gt 0 ]; then
       agents_st="MODIFIED ($route_count on hub)"
@@ -408,7 +421,7 @@ if os.path.exists(p):
     }
     clean = norm(clean)
     h = hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest()[:12]
-    print(f\"{h} {len(clean[\"skills\"])} {len(clean[\"mcp\"])} {len(clean[\"subagents\"])}\")
+    print(f\"{h} {len(clean['skills'])} {len(clean['mcp'])} {len(clean['subagents'])}\")
 else:
     print(\"missing 0 0 0\")
 ' 2>/dev/null" || echo "missing 0 0 0")"
@@ -525,7 +538,11 @@ echo "=========================================================="
 echo ">>> Target: $t"
 echo "=========================================================="
 echo "[1/5] Uploading bootstrap scripts and library bundle..."
-scp -o BatchMode=yes "\$BUNDLE" "$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py" "$DIR/hub-catalog.txt" "$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher" "$t:/tmp/"
+# hub-catalog.txt is generated state that may be absent; include it only when
+# it exists so a missing catalog does not abort the plan at the first scp.
+UPLOAD=("\$BUNDLE" "$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py" "$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher")
+[ -f "$DIR/hub-catalog.txt" ] && UPLOAD+=("$DIR/hub-catalog.txt")
+scp -o BatchMode=yes "\${UPLOAD[@]}" "$t:/tmp/"
 
 echo "[2/5] Running remote bootstrap (Tailscale, T3 Code, Magpie, Provider, Agents, Library, Pi Agent)..."
 # The gateway key is staged in a 0600 file on the target rather than passed in
@@ -640,7 +657,17 @@ deploy_targets() {
     remote_sha="$(ssh -o BatchMode=yes "${SSH_CM[@]}" "$t" 'cat "$HOME/.cache/magpie-deploy/bundle.sha256" 2>/dev/null || echo none')"
 
     echo "[1/5] Uploading scripts and bundle..."
-    if ! scp -o BatchMode=yes "${SSH_CM[@]}" "$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py" "$DIR/hub-catalog.txt" "$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher" "$t:/tmp/"; then
+    # hub-catalog.txt is generated state and may be absent when hub-catalog.sh
+    # could not refresh it. Uploading it unconditionally would fail the whole
+    # scp and skip the target; the verifier already copes without a catalog.
+    local -a upload=("$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py")
+    if [ -f "$DIR/hub-catalog.txt" ]; then
+      upload+=("$DIR/hub-catalog.txt")
+    else
+      echo "  [!] hub-catalog.txt missing; target verifies config only, not model resolvability"
+    fi
+    upload+=("$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher")
+    if ! scp -o BatchMode=yes "${SSH_CM[@]}" "${upload[@]}" "$t:/tmp/"; then
       echo "[!] Failed to upload files to $t. Skipping target."
       continue
     fi

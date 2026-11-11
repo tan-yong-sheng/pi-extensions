@@ -80,10 +80,15 @@ if [ "$t" = "y" ] || [ "$t" = "Y" ]; then magpie provider test "$PID" 2>&1 | tai
   echo '# Contains a gateway key: keep local, do NOT commit.'
   echo 'set -euo pipefail'
   echo "export PATH=\"\$HOME/.local/bin:\$PATH\""
-  echo "magpie provider rm $PID 2>/dev/null || true"
-  echo "magpie provider add remote-magpie \"$KEY\" url=$URL id=$PID name=\"$PNAME\" | tail -3"
-  echo "magpie provider refresh $PID >/dev/null 2>&1 || true"
-  echo "magpie provider models $PID $SELECTED | tail -3"
+  # Values come from interactive input (key, URL, display name). Emit them as
+  # shell literals so a quote or $(...) cannot turn the replay into code.
+  printf 'magpie provider rm %q 2>/dev/null || true\n' "$PID"
+  printf 'magpie provider add remote-magpie %q url=%q id=%q name=%q | tail -3\n' \
+    "$KEY" "$URL" "$PID" "$PNAME"
+  printf 'magpie provider refresh %q >/dev/null 2>&1 || true\n' "$PID"
+  # SELECTED is a space-separated list of model ids read back from magpie, so
+  # it is split into separate arguments deliberately.
+  printf 'magpie provider models %q %s | tail -3\n' "$PID" "$SELECTED"
 } > "$OUT"
 chmod +x "$OUT"
 

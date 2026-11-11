@@ -47,8 +47,9 @@ Ship `pi-extensions-sync.sh` on the control machine. It:
    - creates missing parent directories,
    - copies the new content,
    - counts `created` / `changed` / `unchanged`.
-6. With `--prune`, additionally deletes remote files under `extensions/` that
-   are not in the synced set (opt-in; default off).
+6. With `--prune`, additionally deletes remote files that correspond to tracked
+   paths missing from the staged payload (opt-in; default off). It never scans
+   the remote `extensions/` tree, so untracked remote files are untouched.
 7. Cleans up all remote temporaries.
 
 The remote never receives a GitHub token. The control machine's `gh` auth is

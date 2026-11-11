@@ -42,7 +42,7 @@ fi
 echo "==> live catalog: $(wc -l < "$CATALOG") models"
 
 python3 - "$PROFILES" "$OUT" "$HUB" "$PROFILE" "$CATALOG" <<'PY'
-import json, sys, re
+import json, sys, re, shlex
 
 src, out, hub, profile, catalog_path = sys.argv[1:6]
 catalog = set(open(catalog_path).read().split())
@@ -138,6 +138,15 @@ def remap(field, val):
     return f'{hub}/{v}', None
 
 
+def cmd(*parts):
+    """Render one generated command with every argument shell-quoted.
+
+    Field names and values come from profiles.json; emitting them raw would let
+    a crafted key or value execute on every target during replay.
+    """
+    return ' '.join(shlex.quote(p) for p in parts)
+
+
 cmds = []
 problems = []
 # Agent sub-profile assignments (e.g. hermes "profile:qa-tester") are not model
@@ -156,7 +165,7 @@ for key, val in sorted(fields.items()):
         # Other provider fields (e.g. gemini.provider=custom) name provider
         # configs that only exist on the host, so they stay skipped.
         if field == 'provider' and agent == 't3code' and val == 'magpie':
-            cmds.append(f'magpie {agent} {field} {val}')
+            cmds.append(cmd('magpie', agent, field, val))
         continue
     ref, problem = remap(field, val)
     if problem:
@@ -165,11 +174,11 @@ for key, val in sorted(fields.items()):
     if ref is None:
         continue
     if field.startswith('profile:'):
-        subprofile_cmds.append(f'magpie {agent} {field} {ref}')
+        subprofile_cmds.append(cmd('magpie', agent, field, ref))
     elif field == 'model':
-        cmds.append(f'magpie {agent} {ref}')
+        cmds.append(cmd('magpie', agent, ref))
     else:
-        cmds.append(f'magpie {agent} {field} {ref}')
+        cmds.append(cmd('magpie', agent, field, ref))
 
 if problems:
     print(f"ERROR: {len(problems)} setting(s) reference models that a remote "
@@ -203,18 +212,20 @@ with open(out, 'w') as f:
     f.write('\n')
     f.write('fail=0\n')
     for c in cmds:
-        f.write(f'{c} || {{ echo "ERROR: failed to apply: {c}" >&2; fail=1; }}\n')
+        q = shlex.quote(c)
+        f.write(f"{c} || {{ printf 'ERROR: failed to apply: %s\\n' {q} >&2; fail=1; }}\n")
     f.write('\n')
     f.write('# Sub-profile assignments: tolerate an unsupported field, report the rest.\n')
     f.write('skip=0\n')
+    subprofile_tmpl = (
+        'out=$({c} 2>&1) || {{ '
+        'case "$out" in *"has no field"*) '
+        "printf 'SKIP: %s (field not supported by this magpie build)\\n' {q} >&2; "
+        'skip=$((skip+1));; '
+        "*) printf 'ERROR: failed to apply: %s\\n' {q} >&2; fail=1;; esac; }}\n"
+    )
     for c in subprofile_cmds:
-        f.write(
-            f'out=$({c} 2>&1) || {{ '
-            f'case "$out" in *"has no field"*) '
-            f'echo "SKIP: {c} (field not supported by this magpie build)" >&2; '
-            f'skip=$((skip+1));; '
-            f'*) echo "ERROR: failed to apply: {c}" >&2; fail=1;; esac; }}\n'
-        )
+        f.write(subprofile_tmpl.format(c=c, q=shlex.quote(c)))
     f.write('\n')
     f.write('if [ "$fail" -ne 0 ]; then\n')
     f.write('  echo "ERROR: one or more agent settings could not be applied." >&2\n')

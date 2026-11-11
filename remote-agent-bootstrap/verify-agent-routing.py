@@ -188,7 +188,12 @@ def has_cli(agent):
     if not binary:
         return False
     for d in os.environ.get("PATH", "").split(os.pathsep):
-        if d and os.path.exists(os.path.join(d, binary)):
+        if not d:
+            continue
+        candidate = os.path.join(d, binary)
+        # A directory or a non-executable file with the CLI's name is not an
+        # installed CLI; reporting it as present would overstate the check.
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return True
     return False
 
@@ -211,11 +216,10 @@ def load_catalog(path=None):
 
 
 def hub_model_id(model):
-    """Strip the remote provider prefix: 'hub/group/x' -> 'group/x'."""
-    if model.startswith("hub/"):
-        return model[len("hub/"):]
-    if model.startswith("magpie/hub/"):
-        return model[len("magpie/hub/"):]
+    """Strip the known optional provider prefix: 'hub/x' or 'magpie/hub/x' -> 'x'."""
+    for prefix in ("magpie/hub/", "hub/"):
+        if model.startswith(prefix):
+            return model[len(prefix):]
     return model
 
 
@@ -231,13 +235,15 @@ def is_resolvable(model, catalog):
 
 
 def matches(want, got):
+    """True when the configured model is the expected one.
+
+    Only the known optional provider prefix is normalized away, then the ids
+    must agree exactly. A suffix comparison would accept a different model id
+    whose tail happens to match, hiding routing drift.
+    """
     if got is None:
         return False
-    if got == want:
-        return True
-    # The remote may store the model with an extra provider prefix
-    # (e.g. magpie/hub/group/x vs hub/group/x).
-    return got.rstrip("/").endswith(want.rstrip("/")) or want.endswith(got)
+    return hub_model_id(got).rstrip("/") == hub_model_id(want).rstrip("/")
 
 
 def check(label, want, rel_path, extractor, agent, ok, warned, missing, catalog=None,

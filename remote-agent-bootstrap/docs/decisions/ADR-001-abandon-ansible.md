@@ -25,7 +25,9 @@ Use pure bash scripts orchestrated by `deploy.sh`/`main.sh` with `bootstrap-vm.s
 - Rejected: Far too heavy for this scope
 
 ## Consequences
-- VMs only need `curl`, `ssh`, and standard POSIX tools (already present on stock Linux)
+- Deployment/bootstrap needs only `curl`, `ssh`, and standard POSIX tools
+  (already present on stock Linux). The fleet dry-run and the agent-routing
+  verification additionally need `python3` on each target they inspect.
 - Deployment logic lives in bash scripts instead of YAML playbooks
 - Less idempotency guarantees than Ansible modules; mitigated by per-app preflight checks (skip if already installed)
 - Simpler to debug on headless boxes (run scripts directly via SSH)
