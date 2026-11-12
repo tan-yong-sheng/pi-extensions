@@ -210,8 +210,8 @@ describe("push-divergence-guard extension", () => {
     expect(captured.messages[0].content).toContain("behind origin/main");
     expect(captured.messages[0].content).toContain("conflicts");
     expect(captured.messages[0].display).toBe(true);
-    expect(notifications.length).toBeGreaterThan(0);
-    expect(notifications[0]).toContain("push divergence:");
+    // Divergence warnings go to the LLM only — no UI notification.
+    expect(notifications.length).toBe(0);
   });
 
   // The delivery mode is the difference between a warning the model can still
@@ -430,13 +430,10 @@ describe("push-divergence-guard extension", () => {
       { toolName: "bash", input: { command: "git push" } },
       ctx,
     );
-    // In headless mode `hasUI` is false, so `ctx.ui.notify` is a no-op and the
-    // warning must reach stderr instead — the only surface a CI or `-p` run
-    // can see. The LLM still gets its copy through `sendMessage`.
+    // In headless mode the divergence warning goes to the LLM via
+    // `sendMessage`; no stderr/notify output is produced for this warning.
     expect(captured.messages).toHaveLength(1);
-    expect(captured.headless).toHaveLength(1);
-    expect(captured.headless[0]).toContain("push divergence:");
-    expect(captured.headless[0]).toContain("behind origin/main");
+    expect(captured.headless).toHaveLength(0);
   });
 
   it("dry-runs the push with the command's own arguments, not the default push", async () => {

@@ -285,6 +285,13 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   };
 
   const { warn, warnLLM } = createWarner({ writeWarning, sendMessage }, "pr-size");
+  // The oversized-PR warning already reaches the model via `warnLLM`; adding
+  // a UI notification would duplicate it on the user's screen. `warn` is used
+  // only for diagnostic notices (missing binaries, unresolvable targets,
+  // check failures) that have no LLM copy.
+  const warnLLMOnly = (ctx: ExtensionContext, message: string): void => {
+    warnLLM(ctx, message);
+  };
 
   // An availability fact is a fact about the machine, not about the push: a
   // missing `git` does not become present because another push was attempted.
@@ -368,16 +375,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         // message, because this copy is read as text by the model.
         const safeBase = plainText(base);
         const summary = oversizeSummary(diff);
-        warn(
-          ctx,
-          `${PREFIX} this push is oversized: ${summary}, compared with ${safeBase}. Consider splitting by verification seam: if the layers depend on each other, \`gh stack\` keeps each reviewable; if they do not, separate PRs to trunk are simpler. If the change cannot be split, explain why in the PR body; genuinely mechanical changes may be exempt. Push is not blocked.`,
-        );
-        // The model's copy is worded as a notice, not an instruction. A custom
-        // message reaches the model as a USER-role turn, so an imperative here
-        // reads like the user interjected and can pull the run off its task.
-        // The repo's position is the same one `sleep-guard` takes: prose is
-        // advisory, and the model decides whether a cheaper action exists.
-        warnLLM(
+        warnLLMOnly(
           ctx,
           [
             `${PREFIX} notice, not an instruction: the push that just ran is oversized (${summary}, compared with ${safeBase}).`,

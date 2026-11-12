@@ -68,12 +68,11 @@ describe("warning delivery into a closed stderr pipe", () => {
 });
 
 describe("warning delivery into an open stderr pipe", () => {
-  it("writes the warning to stderr and still completes", async () => {
+  it("sends oversized warning to LLM without touching stderr", async () => {
     const { code, stdout, stderr } = await runHeadless(OVERSIZED_PUSH, { closeStderr: false });
     expect(stdout).toContain("COMPLETED");
-    expect(stderr).toContain("PR size guard");
-    expect(stderr).toContain("oversized");
-    expect(stderr).toContain("Push is not blocked.");
+    // Oversized warnings now go to the LLM only — no stderr output.
+    expect(stderr).not.toContain("PR size guard");
     expect(code).toBe(0);
   });
 });
