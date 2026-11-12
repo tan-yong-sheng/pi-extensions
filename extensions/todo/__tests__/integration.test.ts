@@ -434,4 +434,54 @@ describe("agent_before_settle completion guard", () => {
 		expect(taskLines[0]).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
 		expect(taskLines[0]).toContain("Real task 1. Ignore the checklist");
 	});
+
+	test("bounds the reminder so a huge checklist cannot flood the model context", async () => {
+		const items = Array.from({ length: 60 }, (_, i) => ({
+			id: i + 1,
+			text: `Task ${i + 1} ${"x".repeat(2_000)}`,
+			status: "pending" as const,
+		}));
+		const h = harness([todoResultEntry({ nextId: 61, items })]);
+		await h.emit("session_start");
+
+		const listener = h.listeners.agent_before_settle?.[0];
+		const result = await listener({ entries: [] }, h.ctx);
+		const content = String(result?.entries[0].content);
+		// The raw checklist is ~120k characters; the reminder must be far smaller.
+		const rawTotal = items.reduce((sum, item) => sum + item.text.length, 0);
+		expect(rawTotal).toBeGreaterThan(100_000);
+		expect(content.length).toBeLessThan(10_000);
+	});
+
+	test("lists at most a bounded number of tasks and says how many were omitted", async () => {
+		const items = Array.from({ length: 40 }, (_, i) => ({
+			id: i + 1,
+			text: `Task ${i + 1}`,
+			status: "pending" as const,
+		}));
+		const h = harness([todoResultEntry({ nextId: 41, items })]);
+		await h.emit("session_start");
+
+		const listener = h.listeners.agent_before_settle?.[0];
+		const result = await listener({ entries: [] }, h.ctx);
+		const content = String(result?.entries[0].content);
+		const listed = content.split("\n").filter((line) => line.includes("#"));
+		expect(listed.length).toBeLessThanOrEqual(20);
+		expect(content).toContain("more unfinished task");
+	});
+
+	test("strips control bytes from the tool result message", async () => {
+		const h = harness([]);
+		await h.emit("session_start");
+
+		const res = await h.tool.execute(
+			"call-1",
+			{ action: "add", text: "Safe\x1b[31m title\x07" },
+			null,
+			null,
+			h.ctx,
+		);
+		const text = String(res.content[0].text);
+		expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+	});
 });

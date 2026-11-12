@@ -80,6 +80,25 @@ describe("dock view formatting", () => {
 		expect(rendered).toContain("reason");
 	});
 
+	test("keeps the cancellation reason visible when the task label is long", () => {
+		const width = 60;
+		const state: TodoState = {
+			nextId: 2,
+			items: [
+				{
+					id: 1,
+					text: "Explore the architecture of the entire codebase before touching anything",
+					status: "cancelled",
+					note: "blocked upstream",
+				},
+			],
+		};
+		const lines = renderDockLines(state, fakeTheme, width, { collapsed: false }) ?? [];
+		const itemLine = lines[1] ?? "";
+		expect(itemLine).toContain("blocked upstream");
+		expect(visibleWidth(itemLine)).toBeLessThanOrEqual(width);
+	});
+
 	test("truncates every line to the requested width", () => {
 		const width = 24;
 		const wideState: TodoState = {

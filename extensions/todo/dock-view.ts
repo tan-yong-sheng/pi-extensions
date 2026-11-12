@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
+import { replaceControlCharacters, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { TodoItem, TodoState } from "./types.ts";
 
 export interface DockFormatOptions {
@@ -27,26 +27,39 @@ export function formatDockHeader(state: TodoState, theme: Theme, collapsed: bool
 export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
 	// Task text and cancel reasons are caller-controlled; strip terminal control
 	// bytes before they reach the TUI renderer.
-	const label = replaceControlCharacters(item.text);
+	const rawLabel = replaceControlCharacters(item.text);
 	let glyph = "";
 	let text = "";
 
 	switch (item.status) {
 		case "completed":
 			glyph = theme.fg("success", "✓ ");
-			text = theme.fg("dim", theme.strikethrough(label));
+			text = theme.fg("dim", theme.strikethrough(rawLabel));
 			break;
 		case "in_progress":
 			glyph = theme.fg("warning", "◐ ");
-			text = theme.fg("text", theme.bold(label));
+			text = theme.fg("text", theme.bold(rawLabel));
 			break;
 		case "pending":
 			glyph = theme.fg("dim", "○ ");
-			text = theme.fg("muted", label);
+			text = theme.fg("muted", rawLabel);
 			break;
 		case "cancelled": {
 			glyph = theme.fg("error", "✕ ");
-			const noteText = item.note ? ` [${replaceControlCharacters(item.note)}]` : "";
+			const note = item.note ? replaceControlCharacters(item.note) : "";
+			if (!note) {
+				text = theme.fg("dim", theme.strikethrough(rawLabel));
+				break;
+			}
+			// The reason is the point of a cancelled task, so reserve room for it
+			// and shorten the label instead of letting the line truncation drop it.
+			const idWidth = visibleWidth(`#${item.id} `);
+			const prefixWidth = visibleWidth("  ") + visibleWidth("✕ ") + idWidth;
+			const available = width - prefixWidth;
+			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 1))}]`;
+			const noteWidth = visibleWidth(noteText);
+			const labelWidth = available - noteWidth;
+			const label = labelWidth > 0 ? truncateToWidth(rawLabel, labelWidth) : "";
 			text = theme.fg("dim", theme.strikethrough(label) + noteText);
 			break;
 		}

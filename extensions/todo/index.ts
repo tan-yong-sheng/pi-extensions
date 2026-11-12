@@ -2,6 +2,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { boundedText, plainText } from "../lib/output-limits.ts";
 import { renderDockLines } from "./dock-view.ts";
 import { reduceTodo } from "./reducer.ts";
 import { isTodoState } from "./state.ts";
@@ -14,6 +15,28 @@ const STATUS_KEY = "todo";
 const TOGGLE_SHORTCUT = "alt+t";
 /** Custom entry type carrying a checklist reset that has no tool result of its own. */
 const CLEAR_ENTRY_TYPE = "todo-clear";
+
+/**
+ * Cap on the model-visible task summary in the completion reminder.
+ *
+ * The reminder is re-sent on every nudge, so an unbounded summary would spend
+ * the context budget twice per stuck turn. A task description is a short
+ * imperative line, so a few hundred characters each is already generous, and
+ * only the first few tasks are listed.
+ */
+const MAX_REMINDER_TASK_CHARS = 200;
+const MAX_REMINDER_TASKS = 20;
+
+/**
+ * Bound one task description for the reminder, on a single line.
+ *
+ * `boundedText` marks a cut with newlines, which would break the rule that
+ * each task occupies exactly one line — a task line that carries a newline
+ * could forge a second reminder line. Fold the marker back into the line.
+ */
+function summarizeTaskText(text: string): string {
+	return boundedText(text, MAX_REMINDER_TASK_CHARS, "task text").replace(/\s+/g, " ").trim();
+}
 
 const EMPTY_STATE: TodoState = { items: [], nextId: 1 };
 
@@ -94,7 +117,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 	});
 	pi.on("session_tree", async (_event, ctx) => reconstructState(ctx));
 
-	// The nudge budget is per user turn. `agent_settled` fires once when a run
+	// The nudge budget is per run. `agent_settled` fires once when a run
 	// finishes, so a continuation nudge cannot reset its own budget, while a new
 	// turn (typed prompt, follow-up, steer, or a branch replay that aborted the
 	// run) always starts from zero.
@@ -130,14 +153,22 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		completionNudges++;
 
 		// Task text is model-supplied and can carry newlines or control bytes; keep each
-		// entry on one line so it cannot forge extra reminder lines.
-		const taskSummary = unfinished
-			.map((item) => `  - [#${item.id}] ${replaceControlCharacters(item.text).trim()} (${item.status})`)
+		// entry on one line so it cannot forge extra reminder lines, and bound each
+		// entry so a large checklist cannot flood the model's context on every nudge.
+		const listed = unfinished.slice(0, MAX_REMINDER_TASKS);
+		const taskSummary = listed
+			.map(
+				(item) =>
+					`  - [#${item.id}] ${summarizeTaskText(replaceControlCharacters(item.text).trim())} (${item.status})`,
+			)
 			.join("\n");
+		const omitted = unfinished.length - listed.length;
 
 		const reminder =
 			`[Todo Completion Guard] You still have unfinished task(s) in your todo plan checklist:\n` +
-			`${taskSummary}\n\n` +
+			`${taskSummary}\n` +
+			(omitted > 0 ? `  ... and ${omitted} more unfinished task(s).\n` : "") +
+			`\n` +
 			`Please double check your task progress:\n` +
 			`1. If the work is complete, mark it with todo(action="complete", id=...).\n` +
 			`2. If work was blocked or cannot proceed, explicitly mark it with todo(action="cancel", id=..., note="reason").\n` +
@@ -188,7 +219,10 @@ export default function todoExtension(pi: ExtensionAPI): void {
 				state = result.state;
 				updateUI(ctx);
 				return {
-					content: [{ type: "text", text: result.message }],
+					// The message quotes caller-controlled task text and cancel
+					// reasons; it is both model-visible and rendered by renderResult,
+					// so control bytes are stripped at this boundary.
+					content: [{ type: "text", text: plainText(result.message) }],
 					details: { state },
 				};
 			}
@@ -196,7 +230,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			// Report failure (e.g. invalid transition attempt)
 			return {
 				isError: true,
-				content: [{ type: "text", text: `Error: ${result.error ?? result.message}` }],
+				content: [{ type: "text", text: plainText(`Error: ${result.error ?? result.message}`) }],
 				details: { state, error: result.error },
 			};
 		},
