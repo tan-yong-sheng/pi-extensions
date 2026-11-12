@@ -102,17 +102,14 @@ design. On conflict, shared rules win — then update this file.
 
 ## 8. Tool-parameter placement
 
-- A new management or control parameter goes on the tool whose task
-  kinds it can legitimately act on. If it applies to every task kind
-  (shell and subagent) it goes on `bg_task`; if it applies to only one
-  kind it goes on that kind's tool (`subagent`). If it applies to none,
-  do not add it.
+- A management or control parameter goes on the tool whose task kinds
+  it can legitimately act on. If it applies to every task kind a tool
+  covers, it goes on that tool; if it applies to only some kinds, it
+  goes on the tool that owns those kinds — and only that tool. If it
+  applies to none, do not add it.
 - A general tool may expose a **read-only** view of a narrower tool's
-  capability, never the mutating operations. `bg_task action=inbox
-  op=read` is the sanctioned example; `bg_task action=inbox` refuses
-  `steer`/`followup`/`close` and names the `subagent` call to use.
-- A mutating operation has exactly one home. Do not expose it on both
-  tools: two schema entries and two refusal paths drift.
+  capability, never the mutating operations. Mutating operations have
+  exactly one home: do not expose them on both tools.
 - Reason and rationale live in ADR-0005.
 
 ## 9. Style
