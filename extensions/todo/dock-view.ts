@@ -1,12 +1,14 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { replaceControlCharacters, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { TodoItem, TodoState } from "./types.ts";
 
 export interface DockFormatOptions {
 	collapsed?: boolean;
+	/** Key hint appended to the header, e.g. the shortcut that toggles collapse. */
+	toggleHint?: string;
 }
 
-export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean): string {
+export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean, toggleHint?: string): string {
 	const total = state.items.length;
 	const done = state.items.filter((t) => t.status === "completed").length;
 	const active = state.items.filter((t) => t.status === "in_progress").length;
@@ -18,30 +20,49 @@ export function formatDockHeader(state: TodoState, theme: Theme, collapsed: bool
 		(left > 0 ? ` · ${theme.fg("dim", `${left} left`)}` : "");
 
 	const chevron = theme.fg("dim", collapsed ? "[+ expand]" : "[- collapse]");
-	return `${title}  ${counts}  ${chevron}`;
+	const hint = toggleHint ? `  ${theme.fg("dim", toggleHint)}` : "";
+	return `${title}  ${counts}  ${chevron}${hint}`;
 }
 
 export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
+	// Task text and cancel reasons are caller-controlled; strip terminal control
+	// bytes before they reach the TUI renderer.
+	const rawLabel = replaceControlCharacters(item.text);
 	let glyph = "";
 	let text = "";
 
 	switch (item.status) {
 		case "completed":
 			glyph = theme.fg("success", "✓ ");
-			text = theme.fg("dim", theme.strikethrough(item.text));
+			text = theme.fg("dim", theme.strikethrough(rawLabel));
 			break;
 		case "in_progress":
 			glyph = theme.fg("warning", "◐ ");
-			text = theme.fg("text", theme.bold(item.text));
+			text = theme.fg("text", theme.bold(rawLabel));
 			break;
 		case "pending":
 			glyph = theme.fg("dim", "○ ");
-			text = theme.fg("muted", item.text);
+			text = theme.fg("muted", rawLabel);
 			break;
-		case "cancelled":
+		case "cancelled": {
 			glyph = theme.fg("error", "✕ ");
-			text = theme.fg("dim", theme.strikethrough(item.text));
+			const note = item.note ? replaceControlCharacters(item.note) : "";
+			if (!note) {
+				text = theme.fg("dim", theme.strikethrough(rawLabel));
+				break;
+			}
+			// The reason is the point of a cancelled task, so reserve room for it
+			// and shorten the label instead of letting the line truncation drop it.
+			const idWidth = visibleWidth(`#${item.id} `);
+			const prefixWidth = visibleWidth("  ") + visibleWidth("✕ ") + idWidth;
+			const available = width - prefixWidth;
+			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 1))}]`;
+			const noteWidth = visibleWidth(noteText);
+			const labelWidth = available - noteWidth;
+			const label = labelWidth > 0 ? truncateToWidth(rawLabel, labelWidth) : "";
+			text = theme.fg("dim", theme.strikethrough(label) + noteText);
 			break;
+		}
 	}
 
 	const idStr = theme.fg("accent", `#${item.id} `);
@@ -67,7 +88,7 @@ export function renderDockLines(
 	const collapsed = options.collapsed ?? false;
 
 	// Header line
-	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed), width));
+	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed, options.toggleHint), width));
 
 	// If collapsed, don't show the individual tasks
 	if (collapsed) {

@@ -30,10 +30,24 @@ describe("isTodoState", () => {
 			{ ...base, items: [{ id: 1, text: "", status: "pending" }] },
 			{ ...base, items: [{ id: 1, status: "pending" }] },
 			{ ...base, items: [{ id: 1.5, text: "Step", status: "pending" }] },
+			{ ...base, items: [{ id: 1, text: "Step", status: "pending", note: 42 }] },
+			{ ...base, items: [{ id: 1, text: "Step", status: "pending", note: null }] },
 		];
 		for (const value of cases) {
 			expect(isTodoState(value)).toBe(false);
 		}
+	});
+
+	test("accepts a string cancellation note and an absent note", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "Step", status: "cancelled", note: "blocked upstream" },
+					{ id: 2, text: "Other", status: "pending" },
+				],
+			}),
+		).toBe(true);
 	});
 
 	test("rejects duplicate ids and a non-integer nextId", () => {

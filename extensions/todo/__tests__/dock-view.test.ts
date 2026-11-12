@@ -33,6 +33,12 @@ describe("dock view formatting", () => {
 		expect(header).toContain("[- collapse]");
 	});
 
+	test("appends the toggle shortcut hint to the header", () => {
+		const header = formatDockHeader(sampleState, fakeTheme, false, "alt+t");
+		expect(header).toContain("[- collapse]");
+		expect(header).toContain("alt+t");
+	});
+
 	test("renders items when expanded", () => {
 		const lines = renderDockLines(sampleState, fakeTheme, 80, { collapsed: false });
 		expect(lines).toBeDefined();
@@ -50,6 +56,47 @@ describe("dock view formatting", () => {
 		expect(lines).toBeDefined();
 		expect(lines?.length).toBe(1);
 		expect(lines?.[0]).toContain("[+ expand]");
+	});
+
+	test("strips terminal control bytes from task text and cancellation notes", () => {
+		const hostile: TodoState = {
+			nextId: 5,
+			items: [
+				{ id: 1, text: "Pending\x1b[2J\x9b text", status: "pending" },
+				{ id: 2, text: "Active\x07 text", status: "in_progress" },
+				{ id: 3, text: "Done text", status: "completed" },
+				{ id: 4, text: "Abandoned", status: "cancelled", note: "bad\x1b[31m reason\x07\x9b" },
+			],
+		};
+		const lines = renderDockLines(hostile, fakeTheme, 80, { collapsed: false }) ?? [];
+		expect(lines).toHaveLength(5);
+		for (const line of lines) {
+			expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+		}
+		const rendered = lines.join("\n");
+		expect(rendered).toContain("Pending");
+		expect(rendered).toContain("Active");
+		expect(rendered).toContain("bad");
+		expect(rendered).toContain("reason");
+	});
+
+	test("keeps the cancellation reason visible when the task label is long", () => {
+		const width = 60;
+		const state: TodoState = {
+			nextId: 2,
+			items: [
+				{
+					id: 1,
+					text: "Explore the architecture of the entire codebase before touching anything",
+					status: "cancelled",
+					note: "blocked upstream",
+				},
+			],
+		};
+		const lines = renderDockLines(state, fakeTheme, width, { collapsed: false }) ?? [];
+		const itemLine = lines[1] ?? "";
+		expect(itemLine).toContain("blocked upstream");
+		expect(visibleWidth(itemLine)).toBeLessThanOrEqual(width);
 	});
 
 	test("truncates every line to the requested width", () => {

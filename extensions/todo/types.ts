@@ -17,6 +17,8 @@ export interface TodoItem {
 	text: string;
 	/** Current lifecycle status */
 	status: TodoStatus;
+	/** Optional rationale or note when cancelled */
+	note?: string;
 }
 
 export type TodoAction = "add" | "start" | "complete" | "cancel" | "clear";

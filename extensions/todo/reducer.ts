@@ -48,6 +48,7 @@ export function reduceTodo(
 		text?: string;
 		id?: number;
 		ids?: number[];
+		note?: string;
 	},
 	options: ReducerOptions = {},
 ): TodoActionResult {
@@ -256,10 +257,24 @@ export function reduceTodo(
 			}
 
 			if (item.status === "cancelled") {
+				// A repeated cancel may be the completion guard supplying the rationale it
+				// asked for; keep the state honest instead of silently discarding the note.
+				const note = action.note?.trim();
+				if (!note || item.note?.trim()) {
+					return {
+						success: true,
+						message: `Task #${action.id} is already cancelled`,
+						state,
+					};
+				}
+				const noted: TodoState = {
+					...state,
+					items: state.items.map((t) => (t.id === action.id ? { ...t, note } : t)),
+				};
 				return {
 					success: true,
-					message: `Task #${action.id} is already cancelled`,
-					state,
+					message: `Task #${action.id} is already cancelled (reason: ${note})`,
+					state: noted,
 				};
 			}
 
@@ -272,16 +287,26 @@ export function reduceTodo(
 				};
 			}
 
-			const nextItems = state.items.map((t) => (t.id === action.id ? { ...t, status: "cancelled" as const } : t));
+			const nextItems = state.items.map((t) => {
+				if (t.id === action.id) {
+					const updated: TodoItem = { ...t, status: "cancelled" as const };
+					if (action.note?.trim()) {
+						updated.note = action.note.trim();
+					}
+					return updated;
+				}
+				return t;
+			});
 
 			const nextState: TodoState = {
 				...state,
 				items: nextItems,
 			};
 
+			const noteSuffix = action.note?.trim() ? ` (reason: ${action.note.trim()})` : "";
 			return {
 				success: true,
-				message: `Cancelled task #${action.id}: "${item.text}"`,
+				message: `Cancelled task #${action.id}: "${item.text}"${noteSuffix}`,
 				state: nextState,
 			};
 		}
