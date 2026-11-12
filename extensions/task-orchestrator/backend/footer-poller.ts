@@ -131,6 +131,7 @@ export class FooterPoller {
 		}
 		// No further pass will run, so nobody may keep waiting for one.
 		this.release(this.waitingForNext);
+		this.waitingForNext = [];
 	}
 
 	private release(waiters: Waiter[]): void {

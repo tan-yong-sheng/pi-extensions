@@ -46,6 +46,17 @@ function controllablePass() {
 /** Let queued microtasks run, so a resolved promise is observable. */
 const settleMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+/** Race `promise` against a short sentinel, so a test can tell "resolved
+ * now" from "would resolve at the deadline". A promise that only the
+ * deadline can resolve loses the race. */
+async function resolvedPromptly(promise: Promise<void>, budgetMs = 100): Promise<boolean> {
+	const outcome = await Promise.race([
+		promise.then(() => "resolved" as const),
+		new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), budgetMs)),
+	]);
+	return outcome === "resolved";
+}
+
 describe("FooterPoller", () => {
 	test("a refresh that starts a pass waits for that pass", async () => {
 		const p = controllablePass();
@@ -87,13 +98,21 @@ describe("FooterPoller", () => {
 
 	test("refresh() resolves immediately for a request made during a pass", async () => {
 		// The historical contract every poll call site relies on: a
-		// mid-pass request does not wait for the extra pass.
+		// mid-pass request does not wait for the extra pass. Assert the
+		// resolution explicitly — `await` alone would only fail through
+		// the runner's timeout if this regressed.
 		const p = controllablePass();
 		const poller = new FooterPoller(p.pass);
 		const first = poller.refresh();
 
-		await poller.refresh();
-		// The pass that was running did not change.
+		let settled = false;
+		void poller.refresh().then(() => {
+			settled = true;
+		});
+		await settleMicrotasks();
+		expect(settled).toBe(true);
+		// The pass that was running did not change, and the extra pass
+		// has not started yet.
 		expect(p.started).toBe(1);
 
 		p.complete();
@@ -132,7 +151,7 @@ describe("FooterPoller", () => {
 		// whole CLI timeout. The deadline is what makes the await safe.
 		const p = controllablePass();
 		const poller = new FooterPoller(p.pass);
-		await poller.refreshWithin(20);
+		await poller.refreshWithin(200);
 		// The pass is still running — the deadline released the waiter, it
 		// did not cancel the work.
 		expect(p.started).toBe(1);
@@ -151,7 +170,7 @@ describe("FooterPoller", () => {
 		expect(p.started).toBe(1);
 
 		let settled = false;
-		const bounded = poller.refreshWithin(20).then(() => {
+		const bounded = poller.refreshWithin(200).then(() => {
 			settled = true;
 		});
 		await settleMicrotasks();
@@ -159,11 +178,15 @@ describe("FooterPoller", () => {
 
 		await bounded;
 		expect(settled).toBe(true);
-		// No second pass started — the stalled pass is still the only one.
+		// No second pass started yet — the stalled pass is still the only one.
 		expect(p.started).toBe(1);
 
 		p.complete();
 		await first;
+		// The deadline released the waiter but did NOT cancel the queued
+		// pass; completing the stalled pass starts it.
+		expect(p.started).toBe(2);
+		p.complete();
 	});
 
 	test("refreshWithin resolves within the deadline when no pass is running", async () => {
@@ -177,17 +200,40 @@ describe("FooterPoller", () => {
 
 	test("reset releases a waiter parked on the queue", async () => {
 		// Session shutdown: a hook awaiting a pass that will never run
-		// must not hang.
+		// must not hang. The waiter is in `waitingForNext` here (pass A
+		// still running), so this covers that array.
 		const p = controllablePass();
 		const poller = new FooterPoller(p.pass);
 		const first = poller.refresh();
-		const waiter = poller.refreshWithin(10_000);
+		const waiter = poller.refreshWithin(60_000);
 		poller.reset();
-		await waiter;
+		expect(await resolvedPromptly(waiter)).toBe(true);
 		// The pass itself was not cancelled by reset.
 		expect(p.started).toBe(1);
 		p.complete();
 		await first;
+	});
+
+	test("reset releases a waiter the coalesced pass has already picked up", async () => {
+		// The other array: the waiter was parked during pass A, pass B
+		// started and promoted it into `currentWaiters`, and reset()
+		// fires while B is still running. A regression here also leaves
+		// a hook hanging.
+		const p = controllablePass();
+		const poller = new FooterPoller(p.pass);
+		const first = poller.refresh();
+		expect(p.started).toBe(1);
+
+		const waiter = poller.refreshWithin(60_000);
+		p.complete();
+		await first;
+		// Pass B has started and taken the waiter.
+		expect(p.started).toBe(2);
+
+		poller.reset();
+		expect(await resolvedPromptly(waiter)).toBe(true);
+
+		p.complete();
 	});
 
 	test("a refresh after reset is not wedged behind the stale pass", async () => {
@@ -235,6 +281,10 @@ describe("FooterPoller", () => {
 		p.complete();
 		await newer;
 		await queued;
+		// The queued refresh coalesces into one more pass for the newer
+		// session. Drain it so the test leaves no pass in flight.
+		expect(p.started).toBe(3);
+		p.complete();
 	});
 
 	test("a failing pass does not wedge the poller", async () => {
@@ -256,10 +306,36 @@ describe("FooterPoller", () => {
 		// spawn a `pueue status` against a daemon nobody will read. The
 		// guard covers the INITIAL pass too, not just the coalesced one.
 		const p = controllablePass();
-		let allowed = false;
-		const poller = new FooterPoller(p.pass, () => allowed);
+		const poller = new FooterPoller(p.pass, () => false);
 		await poller.refresh();
 		expect(p.started).toBe(0);
+	});
+
+	test("refreshWithin does not start a pass when the poller may not run", async () => {
+		// The settle hook hits this path when it fires during shutdown.
+		// Without the guard a `pueue status` would be spawned against a
+		// daemon nobody reads.
+		const p = controllablePass();
+		const poller = new FooterPoller(p.pass, () => false);
+		await poller.refreshWithin(10_000);
+		expect(p.started).toBe(0);
+	});
+
+	test("refreshWithin does not queue when the poller may not run any more", async () => {
+		// A pass is running, shutdown begins, and the hook asks for a
+		// bounded refresh. The guard must refuse BEFORE queueing, or the
+		// running pass would run an extra pass against a dead daemon.
+		const p = controllablePass();
+		let allowed = true;
+		const poller = new FooterPoller(p.pass, () => allowed);
+		const first = poller.refresh();
+		allowed = false;
+
+		await poller.refreshWithin(10_000);
+		p.complete();
+		await first;
+		await settleMicrotasks();
+		expect(p.started).toBe(1);
 	});
 
 	test("no extra pass runs when the poller may not run any more", async () => {
@@ -278,15 +354,16 @@ describe("FooterPoller", () => {
 	});
 
 	test("a waiter is released when no further pass can run", async () => {
-		// Otherwise a hook awaiting a pass that will never run hangs.
+		// Otherwise a hook awaiting a pass that will never run hangs. The
+		// deadline is far off, so only the shutdown path can resolve it.
 		const p = controllablePass();
 		let allowed = true;
 		const poller = new FooterPoller(p.pass, () => allowed);
 		const first = poller.refresh();
-		const waiter = poller.refreshWithin(10_000);
+		const waiter = poller.refreshWithin(60_000);
 		allowed = false;
 		p.complete();
 		await first;
-		await waiter;
+		expect(await resolvedPromptly(waiter)).toBe(true);
 	});
 });
