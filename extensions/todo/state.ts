@@ -1,0 +1,35 @@
+import type { TodoState, TodoStatus } from "./types.ts";
+
+const STATUSES: ReadonlySet<string> = new Set<TodoStatus>([
+	"pending",
+	"in_progress",
+	"completed",
+	"cancelled",
+]);
+
+/**
+ * Narrow a persisted `details.state` back to a {@link TodoState}.
+ *
+ * Replayed entries are untrusted input: a snapshot written by an older build, a
+ * hand-edited session file, or a different tool's `details` can carry any shape.
+ * Accept only a fully valid list so a malformed snapshot is ignored instead of
+ * crashing the widget or the next action.
+ */
+export function isTodoState(value: unknown): value is TodoState {
+	if (typeof value !== "object" || value === null) return false;
+	const candidate = value as { items?: unknown; nextId?: unknown };
+	if (!Array.isArray(candidate.items)) return false;
+	if (typeof candidate.nextId !== "number" || !Number.isInteger(candidate.nextId)) return false;
+
+	const seen = new Set<number>();
+	for (const item of candidate.items) {
+		if (typeof item !== "object" || item === null) return false;
+		const { id, text, status } = item as { id?: unknown; text?: unknown; status?: unknown };
+		if (typeof id !== "number" || !Number.isInteger(id) || seen.has(id)) return false;
+		if (typeof text !== "string" || text.length === 0) return false;
+		if (typeof status !== "string" || !STATUSES.has(status)) return false;
+		seen.add(id);
+	}
+
+	return true;
+}
