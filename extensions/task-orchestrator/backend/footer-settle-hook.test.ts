@@ -21,12 +21,23 @@ import { createHash } from "node:crypto";
 // DIFFERENT footer: the footer text changing is proof that the pass
 // under test was the one that rendered it. The daemon also stalls on
 // demand, so the test can assert how long the hook took.
+//
+// The discriminating scenario is "a pass is already running when the
+// hook fires": that is the case the old coalescing dropped on the floor.
+// A hook that merely awaited the idle path would still pass the other
+// tests, so only this one fails against the pre-fix behaviour.
 
 const EXTENSION_DIR = path.resolve(import.meta.dir, "..");
 const EXTENSION_PATH = path.join(EXTENSION_DIR, "index.ts");
 const SESSION_ID = "session-under-test";
 // The session's preferred group: `pi-bg-tasks-s-<sha256(sessionId)[0..16]>`.
 const GROUP_NAME = `pi-bg-tasks-s-${createHash("sha256").update(SESSION_ID).digest("hex").slice(0, 16)}`;
+
+// The footer poll interval. `pueue-process.ts` reads it at module load,
+// and that module is cached for the whole test file, so it must be set
+// before the first import of the extension. A short interval lets a test
+// keep a poll pass in flight on demand.
+process.env.BG_TASKS_POLL_MS = "150";
 
 type FakePueue = {
 	bin: string;
@@ -36,6 +47,40 @@ type FakePueue = {
 	/** How many `status` calls the fake daemon has answered. */
 	statusCalls: () => number;
 };
+
+function makeFakePueue(): FakePueue {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "footer-settle-"));
+	const counterFile = path.join(dir, "status-calls");
+	// The daemon reports one Running task PER status call it has
+	// answered, so the footer count grows with every poll pass.
+	const tasksFor = (count: number) => {
+		const tasks: Record<string, unknown> = {};
+		for (let id = 7; id < 7 + count; id += 1) {
+			tasks[String(id)] = {
+				id,
+				group: GROUP_NAME,
+				label: `pi-session:${SESSION_ID};completion:follow-up`,
+				status: { Running: { pid: 1000 + id } },
+				command: "sleep 600",
+				path: os.tmpdir(),
+				created_at: new Date().toISOString(),
+			};
+		}
+		return { tasks, groups: {} };
+	};
+	// The task JSON is pre-rendered for a generous range of counts; the
+	// script picks the file matching the current count.
+	for (let count = 0; count <= 40; count += 1) {
+		fs.writeFileSync(path.join(dir, `tasks-${count}.json`), JSON.stringify(tasksFor(count)));
+	}
+	fs.writeFileSync(counterFile, "0");
+	return {
+		bin: fakeBin(),
+		dir,
+		stallMs: 0,
+		statusCalls: () => Number(fs.readFileSync(counterFile, "utf8").trim() || "0"),
+	};
+}
 
 // The fake `pueue` binary is SHARED across tests. `pueue-process.ts`
 // caches the resolved bin path at module scope, and `?case=` busts the
@@ -76,46 +121,13 @@ function fakeBin(): string {
 	return bin;
 }
 
-function makeFakePueue(): FakePueue {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "footer-settle-"));
-	const bin = fakeBin();
-	const counterFile = path.join(dir, "status-calls");
-	// The daemon reports one Running task PER status call it has
-	// answered, so the footer count grows with every poll pass.
-	const tasksFor = (count: number) => {
-		const tasks: Record<string, unknown> = {};
-		for (let id = 7; id < 7 + count; id += 1) {
-			tasks[String(id)] = {
-				id,
-				group: GROUP_NAME,
-				label: `pi-session:${SESSION_ID};completion:follow-up`,
-				status: { Running: { pid: 1000 + id } },
-				command: "sleep 600",
-				path: os.tmpdir(),
-				created_at: new Date().toISOString(),
-			};
-		}
-		return { tasks, groups: {} };
-	};
-	// The task JSON is pre-rendered for a generous range of counts; the
-	// script picks the file matching the current count.
-	for (let count = 0; count <= 40; count += 1) {
-		fs.writeFileSync(path.join(dir, `tasks-${count}.json`), JSON.stringify(tasksFor(count)));
-	}
-	fs.writeFileSync(counterFile, "0");
-	return {
-		bin,
-		dir,
-		stallMs: 0,
-		statusCalls: () => Number(fs.readFileSync(counterFile, "utf8").trim() || "0"),
-	};
-}
-
 type Harness = {
 	emit: (event: string) => Promise<void>;
 	statuses: Array<{ key: string; value: unknown }>;
 	/** The last footer text the extension rendered. */
 	lastFooter: () => string | undefined;
+	/** Run the `bg_task` tool. `action=list` triggers a footer refresh. */
+	bgTask: (params: Record<string, unknown>) => Promise<unknown>;
 };
 
 /** Drive the extension through a fake Pi host. */
@@ -123,20 +135,30 @@ async function withExtension<T>(fake: FakePueue, body: (ctx: Harness) => Promise
 	const previousBin = process.env.BG_TASKS_PUEUE_BIN;
 	const previousPueued = process.env.BG_TASKS_PUEUED_BIN;
 	const previousStall = process.env.FAKE_PUEUE_STALL_MS;
+	const previousSettle = process.env.BG_TASKS_SETTLE_FOOTER_MS;
+	const previousTmp = process.env.TMPDIR;
+	// The extension's delivery stores live under `<tmpdir>/pi-bg-tasks`.
+	// A live Pi session uses the same files, and session_start purges
+	// foreign settled rows, so the harness MUST NOT touch the
+	// developer's real state dir.
+	const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "footer-settle-state-"));
+	process.env.TMPDIR = stateDir;
 	process.env.BG_TASKS_PUEUE_BIN = fake.bin;
 	process.env.BG_TASKS_PUEUED_BIN = fake.bin;
 	process.env.FAKE_PUEUE_DIR = fake.dir;
 	process.env.FAKE_PUEUE_STALL_MS = String(fake.stallMs);
 
-	const mod = await import(`${EXTENSION_PATH}?case=${Math.random()}`);
 	const statuses: Array<{ key: string; value: unknown }> = [];
 	const listeners: Record<string, Function[]> = {};
+	const tools: Record<string, { execute: Function }> = {};
 	const mockPi = {
 		on(event: string, fn: Function) {
 			(listeners[event] = listeners[event] || []).push(fn);
 			return () => {};
 		},
-		registerTool() {},
+		registerTool(tool: { name: string; execute: Function }) {
+			tools[tool.name] = tool;
+		},
 		registerCommand() {},
 		sendMessage() {},
 		appendEntry() {},
@@ -157,6 +179,10 @@ async function withExtension<T>(fake: FakePueue, body: (ctx: Harness) => Promise
 		isIdle: () => true,
 	};
 	try {
+		// The import is inside the try: a throw here must still restore
+		// the environment, or the fake env leaks into later tests and
+		// masks the real failure.
+		const mod = await import(`${EXTENSION_PATH}?case=${Math.random()}`);
 		mod.default(mockPi as never);
 		return await body({
 			emit: async (event: string) => {
@@ -167,6 +193,11 @@ async function withExtension<T>(fake: FakePueue, body: (ctx: Harness) => Promise
 				const rendered = statuses.filter((entry) => entry.key === "bg-tasks");
 				const last = rendered.at(-1);
 				return last === undefined ? undefined : String(last.value);
+			},
+			bgTask: async (params: Record<string, unknown>) => {
+				const tool = tools["bg_task"];
+				if (!tool) throw new Error("bg_task tool was not registered");
+				return tool.execute("call-1", params, undefined, undefined, ctx);
 			},
 		});
 	} finally {
@@ -185,8 +216,13 @@ async function withExtension<T>(fake: FakePueue, body: (ctx: Harness) => Promise
 		else process.env.BG_TASKS_PUEUED_BIN = previousPueued;
 		if (previousStall === undefined) delete process.env.FAKE_PUEUE_STALL_MS;
 		else process.env.FAKE_PUEUE_STALL_MS = previousStall;
+		if (previousSettle === undefined) delete process.env.BG_TASKS_SETTLE_FOOTER_MS;
+		else process.env.BG_TASKS_SETTLE_FOOTER_MS = previousSettle;
+		if (previousTmp === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = previousTmp;
 		delete process.env.FAKE_PUEUE_DIR;
 		fs.rmSync(fake.dir, { recursive: true, force: true });
+		fs.rmSync(stateDir, { recursive: true, force: true });
 	}
 }
 
@@ -220,6 +256,47 @@ describe("agent_before_settle footer refresh", () => {
 			expect(after).toContain("running");
 		});
 	}, 15_000);
+
+	test("the hook renders a fresh footer even when a poll pass is already running", async () => {
+		// The discriminating case. The old coalescing dropped a refresh
+		// requested while a pass was running: the hook resolved at once
+		// and the footer kept the pre-hook rendering.
+		//
+		// The fake daemon reports one more running task per `status`
+		// call, so the footer text changes on EVERY pass. The hook must
+		// therefore render a footer that is DIFFERENT from the one it
+		// found — which it can only do by waiting for a pass that
+		// started after it asked.
+		const fake = makeFakePueue();
+		// A long stall keeps a poll pass permanently in flight: the
+		// footer timer keeps asking for passes, each one takes 3s, so
+		// there is always a pass running when the hook fires.
+		fake.stallMs = 3_000;
+		process.env.BG_TASKS_SETTLE_FOOTER_MS = "15000";
+		await withExtension(fake, async (h) => {
+			await h.emit("session_start");
+			const before = await waitForFooter(h, 20_000);
+			expect(before).toBeDefined();
+
+			// Let the timer start another pass, so one is running when
+			// the hook fires.
+			await new Promise<void>((resolve) => setTimeout(resolve, 500));
+
+			// The footer as it stands RIGHT NOW — before the hook runs.
+			// The in-flight pass has not completed yet, so this is the
+			// pre-hook rendering.
+			const atHookTime = h.lastFooter();
+			expect(atHookTime).toBeDefined();
+
+			await h.emit("agent_before_settle");
+
+			// The footer after the hook returned. The hook waited for a
+			// pass that started after it asked, so the count grew.
+			const after = h.lastFooter();
+			expect(after).toBeDefined();
+			expect(after).not.toBe(atHookTime);
+		});
+	}, 40_000);
 
 	test("the hook gives up at its deadline instead of waiting for a stalled daemon", async () => {
 		// The daemon is optional. A stalled `pueue status` must not hold

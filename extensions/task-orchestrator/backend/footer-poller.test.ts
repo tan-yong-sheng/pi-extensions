@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { FooterPoller } from "./footer-poller.ts";
 
-// The footer poll's coalescing protocol. Three properties the host
+// The footer poll's coalescing protocol. Four properties the host
 // depends on, all of which broke before:
 //
 // 1. A refresh requested while a pass is running is never dropped. The
@@ -16,30 +16,29 @@ import { FooterPoller } from "./footer-poller.ts";
 //    the footer it renders comes from a snapshot taken after the ask.
 //    The deadline is what makes awaiting safe: the daemon is optional,
 //    so a stalled pass must not hold up agent completion.
+// 4. reset() (session shutdown) must not leave the poller wedged: the
+//    next session's refresh starts its own pass instead of queueing
+//    behind a stale pass that may sit on the daemon's whole CLI timeout.
 
-/** A pass body whose completion the test controls. */
+/** A pass body whose completion the test controls. Several passes can
+ * be in flight at once, so each gets its own release handle. */
 function controllablePass() {
-	const calls: number[] = [];
-	let release: (() => void) | null = null;
+	const releases: Array<() => void> = [];
 	let started = 0;
 	const pass = async () => {
 		started += 1;
-		calls.push(started);
 		await new Promise<void>((resolve) => {
-			release = resolve;
+			releases.push(resolve);
 		});
 	};
 	return {
 		pass,
-		calls,
 		get started() {
 			return started;
 		},
 		/** Let the current pass finish. */
 		complete() {
-			const r = release;
-			release = null;
-			r?.();
+			releases.shift()?.();
 		},
 	};
 }
@@ -53,8 +52,20 @@ describe("FooterPoller", () => {
 		const poller = new FooterPoller(p.pass);
 		const pending = poller.refresh();
 		expect(p.started).toBe(1);
+
+		// The promise must still be pending: the caller (catchUpTransitions
+		// and friends) depends on refresh() resolving only once the pass
+		// it started has finished.
+		let settled = false;
+		void pending.then(() => {
+			settled = true;
+		});
+		await settleMicrotasks();
+		expect(settled).toBe(false);
+
 		p.complete();
 		await pending;
+		expect(settled).toBe(true);
 		expect(p.started).toBe(1);
 	});
 
@@ -81,12 +92,7 @@ describe("FooterPoller", () => {
 		const poller = new FooterPoller(p.pass);
 		const first = poller.refresh();
 
-		let secondResolved = false;
-		const second = poller.refresh().then(() => {
-			secondResolved = true;
-		});
-		await second;
-		expect(secondResolved).toBe(true);
+		await poller.refresh();
 		// The pass that was running did not change.
 		expect(p.started).toBe(1);
 
@@ -133,6 +139,33 @@ describe("FooterPoller", () => {
 		p.complete();
 	});
 
+	test("refreshWithin gives up at the deadline while PARKED on a running pass", async () => {
+		// The other branch: the request arrives while a pass is running,
+		// so it waits for the NEXT pass. That next pass never comes
+		// (the daemon is stalled), so the deadline must release the
+		// waiter — otherwise the settle hook hangs on the stalled pass
+		// for the daemon's whole CLI timeout.
+		const p = controllablePass();
+		const poller = new FooterPoller(p.pass);
+		const first = poller.refresh();
+		expect(p.started).toBe(1);
+
+		let settled = false;
+		const bounded = poller.refreshWithin(20).then(() => {
+			settled = true;
+		});
+		await settleMicrotasks();
+		expect(settled).toBe(false);
+
+		await bounded;
+		expect(settled).toBe(true);
+		// No second pass started — the stalled pass is still the only one.
+		expect(p.started).toBe(1);
+
+		p.complete();
+		await first;
+	});
+
 	test("refreshWithin resolves within the deadline when no pass is running", async () => {
 		const p = controllablePass();
 		const poller = new FooterPoller(p.pass);
@@ -157,6 +190,53 @@ describe("FooterPoller", () => {
 		await first;
 	});
 
+	test("a refresh after reset is not wedged behind the stale pass", async () => {
+		// The stale pass may sit on the daemon's whole CLI timeout. The
+		// next session's refresh must start its own pass, not queue
+		// behind it.
+		const p = controllablePass();
+		const poller = new FooterPoller(p.pass);
+		const stale = poller.refresh();
+		expect(p.started).toBe(1);
+
+		poller.reset();
+
+		const fresh = poller.refresh();
+		expect(p.started).toBe(2);
+
+		p.complete();
+		await stale;
+		p.complete();
+		await fresh;
+	});
+
+	test("an orphaned pass does not clear the lock of a newer pass", async () => {
+		// reset() orphans the in-flight pass. When it finally settles it
+		// must not clear `running` — a pass started after the reset owns
+		// the lock by then, and clearing it would let two passes run at
+		// once.
+		const p = controllablePass();
+		const poller = new FooterPoller(p.pass);
+		const stale = poller.refresh();
+		poller.reset();
+
+		const newer = poller.refresh();
+		expect(p.started).toBe(2);
+
+		// The stale pass settles while the newer one is still running.
+		p.complete();
+		await stale;
+
+		// The lock still belongs to the newer pass: a third request
+		// queues instead of starting a concurrent pass.
+		const queued = poller.refresh();
+		expect(p.started).toBe(2);
+
+		p.complete();
+		await newer;
+		await queued;
+	});
+
 	test("a failing pass does not wedge the poller", async () => {
 		// The pass body owns its own error handling, but the poller must
 		// still release its lock: a wedged poller would drop every later
@@ -169,6 +249,17 @@ describe("FooterPoller", () => {
 		await poller.refresh();
 		await poller.refresh();
 		expect(attempts).toBe(2);
+	});
+
+	test("no pass runs at all when the poller may not run any more", async () => {
+		// Session shutdown: the daemon is going away, and a pass would
+		// spawn a `pueue status` against a daemon nobody will read. The
+		// guard covers the INITIAL pass too, not just the coalesced one.
+		const p = controllablePass();
+		let allowed = false;
+		const poller = new FooterPoller(p.pass, () => allowed);
+		await poller.refresh();
+		expect(p.started).toBe(0);
 	});
 
 	test("no extra pass runs when the poller may not run any more", async () => {
