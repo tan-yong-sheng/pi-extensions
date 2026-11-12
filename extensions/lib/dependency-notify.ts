@@ -82,6 +82,22 @@ export interface DependencyReporter {
 	report(ctx: ExtensionContext, dependency: MissingDependency): void;
 }
 
+/**
+ * The session the report belongs to.
+ *
+ * `ExtensionContext` carries the session manager, but a caller may hand in a
+ * partial context (a test does), so the lookup is optional. Without a session
+ * id every report shares one key: the dedup still holds for the lifetime of
+ * the reporter, which is the weaker but safe rule.
+ */
+function sessionKey(ctx: ExtensionContext): string {
+	const manager = (
+		ctx as { sessionManager?: { getSessionId?: () => string | undefined } } | undefined
+	)?.sessionManager;
+	const id = manager?.getSessionId?.();
+	return id ?? "";
+}
+
 /** One clause as a sentence: trimmed, with exactly one trailing period. */
 function sentence(text: string): string {
 	const trimmed = text.trim().replace(/\.+$/, "");
@@ -130,6 +146,11 @@ export function missingDependencyMessage(
 /**
  * A reporter scoped to one consumer. Create one per extension activation:
  * the dedup set lives on the returned object, so a reload starts clean.
+ *
+ * The dedup is keyed by session, not by extension load: `session_start`
+ * runs again for every `/new`, and a binary that is still missing has to be
+ * announced again to whoever is now looking at the screen. A reload keeps
+ * the session, but the reporter is rebuilt, so it reports again too.
  */
 export function createDependencyReporter(
 	options: DependencyReporterOptions,
@@ -137,8 +158,9 @@ export function createDependencyReporter(
 	const reported = new Set<string>();
 
 	function report(ctx: ExtensionContext, dependency: MissingDependency): void {
-		if (reported.has(dependency.name)) return;
-		reported.add(dependency.name);
+		const key = sessionKey(ctx) + "::" + dependency.name;
+		if (reported.has(key)) return;
+		reported.add(key);
 		options.deliver(ctx, missingDependencyMessage(options.consumer, dependency));
 	}
 

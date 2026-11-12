@@ -61,7 +61,9 @@ Two things deliberately stay with the caller:
 2. **The dedup rule is the same everywhere.** "A missing binary is a fact
    about the machine, not about the push" was already the guards' rule; it
    is now written once. A session that pushes repeatedly does not repeat
-   the line, and a reload starts clean because the set lives on the reporter.
+   the line, and the key is scoped to the session, so a `/new` announces a
+   still-missing binary to the new session while a reload does not repeat
+   it inside the same session.
 3. **No new abstraction over the SDK.** The reporter takes `ExtensionContext`
    and a delivery callback; it holds no Pi state and no process state. It is
    a plain module, consistent with ADR-0001's "narrow seams" rule.
@@ -74,10 +76,13 @@ Two things deliberately stay with the caller:
 - `task-orchestrator` reports `pueue` and `pueued` separately instead of one
   combined string. Two precise lines replace one vague one; each names the
   binary, its impact, and its install source.
-- The dedup set lives on the reporter, which is created once per extension
-  load. A `/new` therefore does not re-report a binary that is still
-  missing; a reload does. `task-orchestrator` previously reported on every
-  `session_start`, so this is a deliberate narrowing, not an accident.
+- The dedup key is the session id plus the binary name, so the "once" is
+  once per session rather than once per extension load. `session_start` runs
+  again on every `/new`; a binary that is still missing has to be announced
+  to the session that is now looking at the screen. `task-orchestrator`
+  reported on every `session_start` before this change, so the new key
+  restores that behavior rather than narrowing it. A reload keeps the
+  session, so a reload does not re-announce inside that session.
 - A new consumer gets the contract's impact and install guidance for free by
   passing `{ name }` alone.
 - The message wording changed slightly: the install line now ends with a
@@ -86,7 +91,7 @@ Two things deliberately stay with the caller:
 
 ## Evidence
 
-- `lib/dependency-notify.ts`, `lib/dependency-notify.test.ts` (11 tests).
+- `lib/dependency-notify.ts`, `lib/dependency-notify.test.ts` (12 tests).
 - Migrated consumers: `pr-size-guard.ts`, `push-divergence-guard.ts`,
   `task-orchestrator/index.ts`.
 - `bun test lib` 235 pass, `bun test task-orchestrator` 928 pass,

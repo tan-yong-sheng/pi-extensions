@@ -10,12 +10,15 @@ import {
 } from "./dependency-notify.ts";
 import { findBinaryDependency } from "./binary-deps.ts";
 
-function ctx(): ExtensionContext {
+function ctx(sessionId?: string): ExtensionContext {
 	return {
 		cwd: "/repo",
 		hasUI: true,
 		signal: undefined,
 		ui: { notify: () => {} },
+		...(sessionId === undefined
+			? {}
+			: { sessionManager: { getSessionId: () => sessionId } }),
 	} as unknown as ExtensionContext;
 }
 
@@ -109,6 +112,20 @@ describe("createDependencyReporter", () => {
 		const first = reporter((message) => delivered.push(message));
 		first.report(ctx(), GIT);
 		reporter((message) => delivered.push(message)).report(ctx(), GIT);
+		expect(delivered).toHaveLength(2);
+	});
+
+	it("reports again in a new session, so /new does not hide a missing binary", () => {
+		const delivered: string[] = [];
+		const deps = reporter((message) => delivered.push(message));
+
+		deps.report(ctx("session-1"), GIT);
+		deps.report(ctx("session-1"), GIT);
+		expect(delivered).toHaveLength(1);
+
+		// `/new` starts a new session with the same extension loaded: the
+		// binary is still missing, so the new session has to be told.
+		deps.report(ctx("session-2"), GIT);
 		expect(delivered).toHaveLength(2);
 	});
 });
