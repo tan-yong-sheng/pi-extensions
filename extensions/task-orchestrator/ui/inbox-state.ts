@@ -1,6 +1,5 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { CONTROL_KINDS, controlInboxClosed, listControlInbox, type ControlKind } from "../subagents/control-inbox.ts";
+import { existsSync } from "node:fs";
+import { CONTROL_KINDS, controlInboxClosed, countConsumedFiles, listControlInbox, type ControlKind } from "../subagents/control-inbox.ts";
 
 /**
  * Control-inbox state for the `/tasks` Details pane.
@@ -26,8 +25,9 @@ import { CONTROL_KINDS, controlInboxClosed, listControlInbox, type ControlKind }
  *
  * The pending scan and the rejected count come from `control-inbox.ts` —
  * the module that OWNS the inbox protocol — so the pane and the tool
- * actions cannot disagree about what is pending. Only the `consumed/`
- * count is read here, because the protocol module has no use for it.
+ * actions cannot disagree about what is pending. The `consumed/` count
+ * comes from there too: the directory's name and the file rule that
+ * defines "a claimed request" are the protocol's, not the pane's.
  *
  * Deliberately NOT here: the SDK. This module touches the filesystem only,
  * so it stays out of the ADR-0004 seam budget. The overlay reaches it
@@ -55,18 +55,6 @@ export type InboxState = {
 	rejected: number;
 };
 
-const CLOSED_MARKER = "CLOSED";
-
-function countFiles(dir: string): number {
-	try {
-		return readdirSync(dir, { withFileTypes: true }).filter(
-			(entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("."),
-		).length;
-	} catch {
-		return 0;
-	}
-}
-
 /**
  * Read the control-inbox state for one run.
  *
@@ -92,7 +80,7 @@ export function readInboxState(inboxDir: string | undefined): InboxState | undef
 
 	let delivered = 0;
 	for (const kind of CONTROL_KINDS) {
-		delivered += countFiles(join(inboxDir, "consumed", kind));
+		delivered += countConsumedFiles(inboxDir, kind);
 	}
 
 	return {

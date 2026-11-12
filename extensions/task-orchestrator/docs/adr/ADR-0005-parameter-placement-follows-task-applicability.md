@@ -74,4 +74,5 @@ A third location is **planned, not yet in place**: a mechanical check — a test
 - `extensions/task-orchestrator/CODING_STANDARDS.md` — carries the rule in the form future authors will read.
 - `extensions/task-orchestrator/subagents/inbox-action.ts` — the shared implementation both surfaces call.
 - `extensions/task-orchestrator/subagents/control-inbox.ts` — the protocol; one owner for request shape, validation, atomic write, and consumption.
+- ADR-0006 — one owner per protocol fact. It decides *which module* owns the facts the mutating operations use; this ADR decides *which tool* owns the operations.
 - ADR-0001 through ADR-0004 are unaffected: none of them decide where a management parameter lives.
