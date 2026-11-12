@@ -92,7 +92,11 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		completionNudges = 0;
 		reconstructState(ctx);
 	});
-	pi.on("session_tree", async (_event, ctx) => reconstructState(ctx));
+	pi.on("session_tree", async (_event, ctx) => {
+		reconstructState(ctx);
+		// The nudge budget belongs to the active turn; a reconstructed branch starts a new one.
+		completionNudges = 0;
+	});
 
 	// On new user input: reset the completion-guard budget and retire a
 	// checklist whose items are all settled (completed or cancelled).

@@ -58,6 +58,19 @@ describe("dock view formatting", () => {
 		expect(lines?.[0]).toContain("[+ expand]");
 	});
 
+	test("strips terminal control bytes from a cancellation note", () => {
+		const hostile: TodoState = {
+			nextId: 2,
+			items: [{ id: 1, text: "Abandoned", status: "cancelled", note: "bad\x1b[31m reason\x07\x9b" }],
+		};
+		const lines = renderDockLines(hostile, fakeTheme, 80, { collapsed: false }) ?? [];
+		for (const line of lines) {
+			expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+		}
+		expect(lines.join("\n")).toContain("bad");
+		expect(lines.join("\n")).toContain("reason");
+	});
+
 	test("truncates every line to the requested width", () => {
 		const width = 24;
 		const wideState: TodoState = {

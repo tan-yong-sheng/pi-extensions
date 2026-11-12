@@ -282,6 +282,30 @@ describe("input auto-clear", () => {
 		await h.emit("session_tree");
 		expect(h.lastWidget()?.factory).toBeUndefined();
 		expect(h.lastStatus()?.value).toBeUndefined();
+
+		// The cleared tasks stay cleared: their ids are no longer actionable.
+		const res = await h.tool.execute("call-1", { action: "complete", id: 1 }, null, null, h.ctx);
+		expect(res.isError).toBe(true);
+		expect(res.content[0].text).toContain("not found");
+	});
+
+	test("resets the completion-guard nudge budget on branch replay", async () => {
+		const unfinished: TodoState = {
+			nextId: 2,
+			items: [{ id: 1, text: "Stuck task", status: "pending" }],
+		};
+		const h = harness([todoResultEntry(unfinished)]);
+		await h.emit("session_start");
+		const listener = h.listeners.agent_before_settle?.[0];
+
+		// Exhaust the two-nudge budget for this turn.
+		expect((await listener({ entries: [] }, h.ctx))?.continue).toBe(true);
+		expect((await listener({ entries: [] }, h.ctx))?.continue).toBe(true);
+		expect(await listener({ entries: [] }, h.ctx)).toBeUndefined();
+
+		// Replaying the tree must not inherit the exhausted budget.
+		await h.emit("session_tree");
+		expect((await listener({ entries: [] }, h.ctx))?.continue).toBe(true);
 	});
 });
 
@@ -321,6 +345,12 @@ describe("agent_before_settle completion guard", () => {
 	});
 
 	test("does not intercept when tasks are empty or cancelled", async () => {
+		const emptyHarness = harness([]);
+		await emptyHarness.emit("session_start");
+		const emptyListener = emptyHarness.listeners.agent_before_settle?.[0];
+		const emptyResult = await emptyListener({ entries: [] }, emptyHarness.ctx);
+		expect(emptyResult).toBeUndefined();
+
 		const cancelledState: TodoState = {
 			nextId: 2,
 			items: [{ id: 1, text: "Cancelled task", status: "cancelled", note: "Not viable" }],

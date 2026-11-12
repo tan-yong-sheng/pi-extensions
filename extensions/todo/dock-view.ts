@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
 import type { TodoItem, TodoState } from "./types.ts";
 
 export interface DockFormatOptions {
@@ -43,7 +43,9 @@ export function formatDockItem(item: TodoItem, theme: Theme, width: number): str
 			break;
 		case "cancelled":
 			glyph = theme.fg("error", "✕ ");
-			const noteText = item.note ? ` [${item.note}]` : "";
+			// Cancel reasons are caller-controlled; strip terminal control bytes before
+			// they reach the TUI renderer.
+			const noteText = item.note ? ` [${replaceControlCharacters(item.note)}]` : "";
 			text = theme.fg("dim", theme.strikethrough(item.text) + noteText);
 			break;
 	}

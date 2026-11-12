@@ -107,6 +107,37 @@ describe("todo reducer", () => {
 		expect(cleared.state.nextId).toBe(1);
 	});
 
+	test("attaches a cancellation reason to a task cancelled without one", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1 }).state;
+		expect(state.items[0].note).toBeUndefined();
+
+		const result = reduceTodo(state, { type: "cancel", id: 1, note: "Superseded by the rewrite" });
+		expect(result.success).toBe(true);
+		expect(result.state.items[0].note).toBe("Superseded by the rewrite");
+		expect(result.message).toContain("Superseded by the rewrite");
+	});
+
+	test("keeps the existing cancellation reason on a repeat cancel", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1, note: "first reason" }).state;
+
+		const result = reduceTodo(state, { type: "cancel", id: 1, note: "second reason" });
+		expect(result.success).toBe(true);
+		expect(result.state.items[0].note).toBe("first reason");
+		expect(result.state).toBe(state);
+	});
+
+	test("ignores an empty cancellation reason on an already-cancelled task", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1 }).state;
+
+		const result = reduceTodo(state, { type: "cancel", id: 1, note: "   " });
+		expect(result.success).toBe(true);
+		expect(result.state.items[0].note).toBeUndefined();
+		expect(result.state).toBe(state);
+	});
+
 	test("rejects unknown ids without mutating state", () => {
 		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
 		state = reduceTodo(state, { type: "start", id: 1 }).state;

@@ -257,10 +257,24 @@ export function reduceTodo(
 			}
 
 			if (item.status === "cancelled") {
+				// A repeated cancel may be the completion guard supplying the rationale it
+				// asked for; keep the state honest instead of silently discarding the note.
+				const note = action.note?.trim();
+				if (!note || item.note?.trim()) {
+					return {
+						success: true,
+						message: `Task #${action.id} is already cancelled`,
+						state,
+					};
+				}
+				const noted: TodoState = {
+					...state,
+					items: state.items.map((t) => (t.id === action.id ? { ...t, note } : t)),
+				};
 				return {
 					success: true,
-					message: `Task #${action.id} is already cancelled`,
-					state,
+					message: `Task #${action.id} is already cancelled (reason: ${note})`,
+					state: noted,
 				};
 			}
 
