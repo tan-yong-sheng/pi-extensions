@@ -46,6 +46,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
 import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
 import { bindHostShims } from "./host-shims.ts";
@@ -1528,10 +1529,24 @@ const TOOL_DESCRIPTION =
 	"Pueue owns persistence; no Pi task files are created. " +
 	DISPATCH_GUIDANCE;
 
+/** What a missing `pueue` costs the background-task surface. */
+const PUEUE_DEPENDENCY: MissingDependency = { name: "pueue" };
+
+/** What a missing `pueued` costs the background-task surface. */
+const PUEUED_DEPENDENCY: MissingDependency = { name: "pueued" };
+
 export default function (pi: ExtensionAPI) {
 	registerSubagent(pi);
 	registerSubtaskCommand(pi);
 	configureCompletionNotifier();
+
+	// Missing binaries are reported through the shared reporter: it owns the
+	// sentence (built from the dependency contract) and the once-per-session
+	// rule. Delivery stays with this surface — a TUI notification.
+	const dependencies = createDependencyReporter({
+		consumer: "bg-tasks",
+		deliver: (context, message) => context.ui.notify(message, "warning"),
+	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		const command = executionCommand(event.toolName, event.input);
@@ -1631,12 +1646,11 @@ export default function (pi: ExtensionAPI) {
 		bindHostGateway(pi);
 		footerContext = { ...(ctx as unknown as FooterContext), isIdle: () => ctx.isIdle() };
 		footerSessionId = sessionId;
-		const missing: string[] = [];
-		if (!getPueueBin()) missing.push("pueue");
-		if (!getPueuedBin()) missing.push("pueued");
-		if (missing.length) {
-			ctx.ui.notify(`bg-tasks: missing ${missing.join(" and ")}. Install Pueue and ensure both binaries are on PATH.`, "warning");
-		} else {
+		const missingPueue = !getPueueBin();
+		const missingPueued = !getPueuedBin();
+		if (missingPueue) dependencies.report(ctx, PUEUE_DEPENDENCY);
+		if (missingPueued) dependencies.report(ctx, PUEUED_DEPENDENCY);
+		if (!missingPueue && !missingPueued) {
 			void reconcileSession(ctx as FooterContext, sessionId, event.reason !== "reload");
 			// Age-TTL janitor (plan: "Stale session cleanup"): close session
 			// groups that are provably idle — no rows, or no active task and

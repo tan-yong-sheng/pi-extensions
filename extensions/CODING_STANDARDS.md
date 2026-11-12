@@ -35,6 +35,11 @@ upstream config disagree, the config wins — then update this file.
   process lazily. A missing binary gets actionable install guidance plus a
   declared degrade mode (fail-open vs fail-closed), recorded in
   `DEPENDENCIES.md` in the same change and pruned on removal.
+- Report the miss through `createDependencyReporter` in
+  `lib/dependency-notify.ts`, which owns the sentence (built from
+  `lib/binary-deps.ts`) and the once-per-session rule. Keep resolution in
+  `resolveExecutable` and delivery in the caller; see
+  `docs/adr/ADR-0001-centralized-dependency-notification.md`.
 
 ## 4. SDK seam (jiti never typechecks)
 
@@ -95,3 +100,19 @@ A type error is erased at load and arrives in a live session as `undefined`.
   or symbol first (path second for the stable address) — roles locate the
   seam, paths name conventions and stable addresses
   only.
+
+## 8. Nothing personal or secret is hard-coded
+
+- Never commit a personal path, username, repository name, host, or token.
+  Configuration carries those; code reads them from the contract, the
+  environment, or `pi-app` state.
+- The **binary-path override** names live in `lib/binary-deps.ts` (the
+  contract's `envVar` field). A consumer that resolves a binary reads the
+  override name from the contract — do not repeat a literal such as
+  `process.env.GIT_BIN` in a test or a helper.
+- A **feature configuration** variable is a different thing: it configures a
+  guard's behaviour (`PI_PR_SIZE_BASE` names the branch a diff is measured
+  against), not the path of a binary. The contract describes binaries, so
+  such a name belongs to the guard that reads it and has no contract field.
+- Secrets are never written to a file, a log, a test fixture, or a commit
+  message. If one is found, rotate it before removing it.
