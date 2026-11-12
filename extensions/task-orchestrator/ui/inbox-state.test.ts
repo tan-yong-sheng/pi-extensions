@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { inboxSummary, readInboxState } from "./inbox-state.ts";
+import { inboxCounts, inboxPendingRows, readInboxState } from "./inbox-state.ts";
 
-// The Details pane's Inbox row. These tests pin the two things a reader
+// The Details pane's Inbox section. These tests pin the two things a reader
 // depends on: that PENDING messages carry their TEXT (a count cannot say
 // whether the queued correction is the one they sent), and that a missing
-// or empty inbox produces NO row rather than a misleading one.
+// or empty inbox produces NO section rather than a misleading one.
 
 function makeInbox(): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-state-"));
@@ -80,56 +80,64 @@ describe("readInboxState", () => {
 	});
 });
 
-describe("inboxSummary", () => {
-	test("an idle inbox produces no summary, so no row is rendered", () => {
+describe("inboxCounts", () => {
+	test("an idle inbox produces no counts, so no section is rendered", () => {
 		const dir = makeInbox();
-		expect(inboxSummary(readInboxState(dir))).toBeUndefined();
+		expect(inboxCounts(readInboxState(dir))).toBeUndefined();
 	});
 
-	test("an undefined state produces no summary", () => {
-		expect(inboxSummary(undefined)).toBeUndefined();
+	test("an undefined state produces no counts", () => {
+		expect(inboxCounts(undefined)).toBeUndefined();
 	});
 
-	test("a pending message is summarized WITH ITS TEXT", () => {
+	test("the pending count is reported", () => {
 		const dir = makeInbox();
 		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "stop doing X" });
-		const summary = inboxSummary(readInboxState(dir))!;
-		expect(summary).toContain("1 pending");
-		expect(summary).toContain("stop doing X");
-		expect(summary).toContain("steer");
+		expect(inboxCounts(readInboxState(dir))).toContain("1 pending");
 	});
 
 	test("the delivered count is reported so 'never arrived' is distinguishable", () => {
 		const dir = makeInbox();
 		fs.writeFileSync(path.join(dir, "consumed", "steer", "a.json"), "{}", "utf8");
-		const summary = inboxSummary(readInboxState(dir))!;
-		expect(summary).toContain("1 delivered");
+		expect(inboxCounts(readInboxState(dir))).toContain("1 delivered");
+	});
+
+	test("a closed inbox says so", () => {
+		const dir = makeInbox();
+		fs.writeFileSync(path.join(dir, "consumed", "steer", "a.json"), "{}", "utf8");
+		fs.writeFileSync(path.join(dir, "CLOSED"), "", "utf8");
+		expect(inboxCounts(readInboxState(dir))).toContain("closed");
+	});
+});
+
+describe("inboxPendingRows", () => {
+	test("an undefined state produces no rows", () => {
+		expect(inboxPendingRows(undefined)).toEqual([]);
+	});
+
+	test("each pending message becomes a lane-labelled row, oldest first", () => {
+		const dir = makeInbox();
+		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "stop doing X" });
+		writeRequest(dir, "follow-up", "b.json", { kind: "follow-up", id: "r2", timestamp: 20, message: "then do Y" });
+
+		const rows = inboxPendingRows(readInboxState(dir));
+		expect(rows.length).toBe(2);
+		expect(rows[0]!.lane).toBe("steer");
+		expect(rows[0]!.text).toBe("stop doing X");
+		expect(rows[1]!.lane).toBe("follow-up");
+		expect(rows[1]!.text).toBe("then do Y");
 	});
 
 	test("whitespace in a message is collapsed so the row stays one line", () => {
 		const dir = makeInbox();
 		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "a\n\n  b" });
-		const summary = inboxSummary(readInboxState(dir))!;
-		expect(summary).toContain('"a b"');
+		expect(inboxPendingRows(readInboxState(dir))[0]!.text).toBe("a b");
 	});
 
-	test("a long message is previewed, not shown in full", () => {
-		// The Details pane shares its vertical budget with the log, so a
-		// full-length message must not eat the rows the reader came for.
+	test("a long message is NOT truncated here — the pane bounds the rows, not the text", () => {
 		const dir = makeInbox();
 		const long = "x".repeat(400);
 		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: long });
-		const summary = inboxSummary(readInboxState(dir))!;
-		expect(summary).toContain("…");
-		expect(summary).not.toContain(long);
-		expect(summary.length).toBeLessThan(200);
-	});
-
-	test("a short message is shown in full, with no ellipsis", () => {
-		const dir = makeInbox();
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "short one" });
-		const summary = inboxSummary(readInboxState(dir))!;
-		expect(summary).toContain('"short one"');
-		expect(summary).not.toContain("…");
+		expect(inboxPendingRows(readInboxState(dir))[0]!.text).toBe(long);
 	});
 });

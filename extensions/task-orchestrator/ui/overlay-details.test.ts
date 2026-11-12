@@ -282,10 +282,35 @@ describe("buildDetailsRows: width discipline", () => {
 	});
 });
 
-describe("buildDetailsRows: the Inbox row", () => {
-	test("a task with no inbox gets no Inbox row", () => {
+describe("buildDetailsRows: the Inbox section", () => {
+	test("a task with no inbox gets no Inbox section", () => {
 		const rows = text(buildDetailsRows(input()));
 		expect(rows).not.toContain("Inbox");
+	});
+
+	test("an idle inbox gets no section — a section that says nothing happened is noise", () => {
+		const rows = text(
+			buildDetailsRows(input({ inbox: { closed: false, delivered: 0, rejected: 0, pending: [] } })),
+		);
+		expect(rows).not.toContain("Inbox");
+	});
+
+	test("the section is a section, not a field row", () => {
+		const rows = buildDetailsRows(
+			input({
+				inbox: {
+					closed: false,
+					delivered: 0,
+					rejected: 0,
+					pending: [{ kind: "steer", id: "r1", message: "stop doing X", timestamp: 10 }],
+				},
+			}),
+		);
+		// A field row would be "Inbox        1 pending"; the section names
+		// itself on its own line and carries the counts beneath it.
+		const label = rows.findIndex((r) => r.trim() === "Inbox");
+		expect(label).toBeGreaterThan(0);
+		expect(rows[label + 1]).toContain("1 pending");
 	});
 
 	test("a pending message is shown WITH ITS TEXT, not just a count", () => {
@@ -306,6 +331,23 @@ describe("buildDetailsRows: the Inbox row", () => {
 		expect(rows).toContain("stop doing X");
 	});
 
+	test("the lane is on the message row, so the reader knows when it lands", () => {
+		const rows = text(
+			buildDetailsRows(
+				input({
+					inbox: {
+						closed: false,
+						delivered: 0,
+						rejected: 0,
+						pending: [{ kind: "follow-up", id: "r1", message: "then do Y", timestamp: 10 }],
+					},
+				}),
+			),
+		);
+		expect(rows).toContain("follow-up");
+		expect(rows).toContain("then do Y");
+	});
+
 	test("the delivered count is shown, so 'never arrived' is distinguishable", () => {
 		const rows = text(
 			buildDetailsRows(
@@ -316,5 +358,53 @@ describe("buildDetailsRows: the Inbox row", () => {
 		);
 		expect(rows).toContain("2 delivered");
 		expect(rows).toContain("closed");
+	});
+
+	test("the Inbox section sits ABOVE the log, so a pending instruction explains it", () => {
+		const rows = buildDetailsRows(
+			input({
+				output: "log line",
+				inbox: {
+					closed: false,
+					delivered: 0,
+					rejected: 0,
+					pending: [{ kind: "steer", id: "r1", message: "stop doing X", timestamp: 10 }],
+				},
+			}),
+		);
+		const inboxAt = rows.findIndex((r) => r.trim() === "Inbox");
+		const logsAt = rows.findIndex((r) => r.trim() === "Recent Logs");
+		expect(inboxAt).toBeGreaterThan(0);
+		expect(logsAt).toBeGreaterThan(inboxAt);
+	});
+
+	test("a message cut off by the row cap says so — the cut is never silent", () => {
+		const pending = Array.from({ length: 7 }, (_, i) => ({
+			kind: "steer" as const,
+			id: `r${i}`,
+			message: `message ${i}`,
+			timestamp: 10 + i,
+		}));
+		const rows = text(
+			buildDetailsRows(input({ inbox: { closed: false, delivered: 0, rejected: 0, pending } })),
+		);
+		expect(rows).toContain("3 more pending");
+		expect(rows).toContain("message 0");
+		expect(rows).not.toContain("message 6");
+	});
+
+	test("every Inbox row fits the pane width", () => {
+		const rows = buildDetailsRows(
+			input({
+				width: 40,
+				inbox: {
+					closed: false,
+					delivered: 0,
+					rejected: 0,
+					pending: [{ kind: "steer", id: "r1", message: "x".repeat(120), timestamp: 10 }],
+				},
+			}),
+		);
+		for (const row of rows) expect(metrics.visibleWidth(row)).toBeLessThanOrEqual(40);
 	});
 });
