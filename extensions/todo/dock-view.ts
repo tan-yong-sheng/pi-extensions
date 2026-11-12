@@ -4,9 +4,11 @@ import type { TodoItem, TodoState } from "./types.ts";
 
 export interface DockFormatOptions {
 	collapsed?: boolean;
+	/** Key hint appended to the header, e.g. the shortcut that toggles collapse. */
+	toggleHint?: string;
 }
 
-export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean): string {
+export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean, toggleHint?: string): string {
 	const total = state.items.length;
 	const done = state.items.filter((t) => t.status === "completed").length;
 	const active = state.items.filter((t) => t.status === "in_progress").length;
@@ -18,7 +20,8 @@ export function formatDockHeader(state: TodoState, theme: Theme, collapsed: bool
 		(left > 0 ? ` · ${theme.fg("dim", `${left} left`)}` : "");
 
 	const chevron = theme.fg("dim", collapsed ? "[+ expand]" : "[- collapse]");
-	return `${title}  ${counts}  ${chevron}`;
+	const hint = toggleHint ? `  ${theme.fg("dim", toggleHint)}` : "";
+	return `${title}  ${counts}  ${chevron}${hint}`;
 }
 
 export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
@@ -40,7 +43,8 @@ export function formatDockItem(item: TodoItem, theme: Theme, width: number): str
 			break;
 		case "cancelled":
 			glyph = theme.fg("error", "✕ ");
-			text = theme.fg("dim", theme.strikethrough(item.text));
+			const noteText = item.note ? ` [${item.note}]` : "";
+			text = theme.fg("dim", theme.strikethrough(item.text) + noteText);
 			break;
 	}
 
@@ -67,7 +71,7 @@ export function renderDockLines(
 	const collapsed = options.collapsed ?? false;
 
 	// Header line
-	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed), width));
+	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed, options.toggleHint), width));
 
 	// If collapsed, don't show the individual tasks
 	if (collapsed) {

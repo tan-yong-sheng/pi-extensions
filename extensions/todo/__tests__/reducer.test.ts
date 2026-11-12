@@ -90,10 +90,11 @@ describe("todo reducer", () => {
 		expect(res.state.items[1].status).toBe("in_progress");
 	});
 
-	test("handles cancel and clear", () => {
+	test("handles cancel with optional note and clear", () => {
 		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
-		state = reduceTodo(state, { type: "cancel", id: 1 }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1, note: "Blocked by dependency" }).state;
 		expect(state.items[0].status).toBe("cancelled");
+		expect(state.items[0].note).toBe("Blocked by dependency");
 
 		// Cannot complete a cancelled task
 		const badComp = reduceTodo(state, { type: "complete", id: 1 });

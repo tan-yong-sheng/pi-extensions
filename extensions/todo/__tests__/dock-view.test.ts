@@ -33,6 +33,12 @@ describe("dock view formatting", () => {
 		expect(header).toContain("[- collapse]");
 	});
 
+	test("appends the toggle shortcut hint to the header", () => {
+		const header = formatDockHeader(sampleState, fakeTheme, false, "alt+t");
+		expect(header).toContain("[- collapse]");
+		expect(header).toContain("alt+t");
+	});
+
 	test("renders items when expanded", () => {
 		const lines = renderDockLines(sampleState, fakeTheme, 80, { collapsed: false });
 		expect(lines).toBeDefined();

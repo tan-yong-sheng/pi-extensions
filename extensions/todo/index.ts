@@ -3,7 +3,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { renderDockLines } from "./dock-view.ts";
-import { TodoOverlayComponent } from "./overlay.ts";
 import { reduceTodo } from "./reducer.ts";
 import { isTodoState } from "./state.ts";
 import type { TodoAction, TodoState } from "./types.ts";
@@ -11,6 +10,8 @@ import type { TodoAction, TodoState } from "./types.ts";
 const TODO_TOOL_NAME = "todo";
 const WIDGET_KEY = "todo-dock";
 const STATUS_KEY = "todo";
+/** Keyboard shortcut that collapses/expands the dock; also shown in the dock header. */
+const TOGGLE_SHORTCUT = "alt+t";
 /** Custom entry type carrying a checklist reset that has no tool result of its own. */
 const CLEAR_ENTRY_TYPE = "todo-clear";
 
@@ -21,11 +22,13 @@ const TodoParams = Type.Object({
 	text: Type.Optional(Type.String({ description: "Task description (required for 'add')" })),
 	id: Type.Optional(Type.Number({ description: "Target task ID (for 'start', 'complete', 'cancel')" })),
 	ids: Type.Optional(Type.Array(Type.Number(), { description: "Optional batch of task IDs for 'start'" })),
+	note: Type.Optional(Type.String({ description: "Optional rationale/reason when cancelling a task" })),
 });
 
 export default function todoExtension(pi: ExtensionAPI): void {
 	let state: TodoState = { items: [], nextId: 1 };
 	let dockCollapsed = false;
+	let completionNudges = 0;
 
 	const updateUI = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
@@ -38,7 +41,10 @@ export default function todoExtension(pi: ExtensionAPI): void {
 				// Render against the width the widget actually gets, not a fixed 80.
 				return {
 					render: (width: number) =>
-						renderDockLines(state, theme, width, { collapsed: dockCollapsed }) ?? [],
+						renderDockLines(state, theme, width, {
+							collapsed: dockCollapsed,
+							toggleHint: TOGGLE_SHORTCUT,
+						}) ?? [],
 					invalidate: () => {},
 				};
 			});
@@ -82,12 +88,18 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		updateUI(ctx);
 	};
 
-	pi.on("session_start", async (_event, ctx) => reconstructState(ctx));
+	pi.on("session_start", async (_event, ctx) => {
+		completionNudges = 0;
+		reconstructState(ctx);
+	});
 	pi.on("session_tree", async (_event, ctx) => reconstructState(ctx));
 
-	// Auto-clear checklist when all items are completed before starting a new user turn
+	// On new user input: reset the completion-guard budget and retire a
+	// checklist whose items are all settled (completed or cancelled).
 	pi.on("input", async (_event, ctx) => {
-		if (state.items.length > 0 && state.items.every((item) => item.status === "completed")) {
+		completionNudges = 0;
+		const allSettled = state.items.every((item) => item.status === "completed" || item.status === "cancelled");
+		if (state.items.length > 0 && allSettled) {
 			state = EMPTY_STATE;
 			// Persist the reset so a later session_tree replay cannot resurrect it.
 			pi.appendEntry(CLEAR_ENTRY_TYPE, {});
@@ -96,12 +108,52 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		return { action: "continue" };
 	});
 
+	// Completion guard: verify all tasks are settled before ending the turn
+	pi.on("agent_before_settle", async (event, _ctx) => {
+		const unfinished = state.items.filter((item) => item.status === "pending" || item.status === "in_progress");
+		if (unfinished.length === 0) {
+			return;
+		}
+
+		// Cap consecutive nudges per user turn to prevent infinite loops if the agent is stuck
+		const MAX_NUDGES = 2;
+		if (completionNudges >= MAX_NUDGES) {
+			return;
+		}
+		completionNudges++;
+
+		const taskSummary = unfinished
+			.map((item) => `  - [#${item.id}] ${item.text} (${item.status})`)
+			.join("\n");
+
+		const reminder =
+			`[Todo Completion Guard] You still have unfinished task(s) in your todo plan checklist:\n` +
+			`${taskSummary}\n\n` +
+			`Please double check your task progress:\n` +
+			`1. If the work is complete, mark it with todo(action="complete", id=...).\n` +
+			`2. If work was blocked or cannot proceed, explicitly mark it with todo(action="cancel", id=..., note="reason").\n` +
+			`3. If remaining steps need execution, start and complete them before finishing.`;
+
+		return {
+			entries: [
+				...event.entries,
+				{
+					type: "custom_message",
+					customType: "todo-completion-guard",
+					content: reminder,
+					display: false,
+				},
+			],
+			continue: true,
+		};
+	});
+
 	pi.registerTool({
 		name: TODO_TOOL_NAME,
 		label: "Plan Todo",
 		description:
 			"Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. " +
-			"Add one todo per concrete step before you start. Actions: add(text), start(id or ids), complete(id), cancel(id), clear(). " +
+			"Add one todo per concrete step before you start. Actions: add(text), start(id or ids), complete(id), cancel(id, note?), clear(). " +
 			"IMPORTANT ANTI-BATCHING RULE: You cannot mark a task as 'complete' while it is still 'pending'. " +
 			"You MUST start the task first via 'start', perform the concrete work, and only then call 'complete'.",
 		promptSnippet: "Manage and update multi-step plan checklist with progress tracking",
@@ -110,6 +162,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			"Add one todo per concrete step before you start working on it.",
 			"Mark a task 'in_progress' when beginning it, and 'completed' as soon as it is verified.",
 			"Never mark multiple pending tasks 'completed' in one turn without starting and executing them first.",
+			"Never leave tasks unfinished or unaddressed before settling; if a task cannot proceed, mark it 'cancel' with a note.",
 		],
 		parameters: TodoParams,
 
@@ -119,6 +172,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 				text: params.text,
 				id: params.id,
 				ids: params.ids,
+				note: params.note,
 			});
 
 			if (result.success) {
@@ -143,6 +197,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			if (args.text) line += ` "${String(args.text)}"`;
 			if (args.id !== undefined) line += ` ${theme.fg("accent", `#${args.id}`)}`;
 			if (Array.isArray(args.ids) && args.ids.length > 0) line += ` [${args.ids.map((id: number) => `#${id}`).join(", ")}]`;
+			if (args.note) line += ` ${theme.fg("dim", `(${String(args.note)})`)}`;
 			return new Text(line, 0, 0);
 		},
 
@@ -155,35 +210,15 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	// Toggle dock panel expansion via shortcut or command
-	pi.registerCommand("todos", {
-		description: "View or manage plan checklist overlay (/todos toggle to collapse/expand dock)",
-		handler: async (args, ctx) => {
-			if (args.trim() === "toggle") {
-				dockCollapsed = !dockCollapsed;
-				updateUI(ctx);
-				ctx.ui.notify(dockCollapsed ? "Todo dock collapsed" : "Todo dock expanded", "info");
-				return;
-			}
-
-			if (args.trim() === "clear") {
-				state = EMPTY_STATE;
-				// Persist the reset: without this, the next session_tree replay would
-				// resurrect the tasks from the last tool result on the branch.
-				pi.appendEntry(CLEAR_ENTRY_TYPE, {});
-				updateUI(ctx);
-				ctx.ui.notify("Todo list cleared", "info");
-				return;
-			}
-
-			if (ctx.mode !== "tui") {
-				ctx.ui.notify("/todos requires interactive TUI mode", "error");
-				return;
-			}
-
-			await ctx.ui.custom<void>((_tui, theme, _kb, done) => {
-				return new TodoOverlayComponent(state, theme, () => done());
-			});
+	// The dock is the single todo UI, so collapse/expand lives on a shortcut
+	// (listed by /hotkeys) rather than a slash command.
+	pi.registerShortcut(TOGGLE_SHORTCUT, {
+		description: "Collapse or expand the todo dock",
+		handler: async (ctx) => {
+			if (!ctx.hasUI) return;
+			dockCollapsed = !dockCollapsed;
+			updateUI(ctx);
+			ctx.ui.notify(dockCollapsed ? "Todo dock collapsed" : "Todo dock expanded", "info");
 		},
 	});
 }

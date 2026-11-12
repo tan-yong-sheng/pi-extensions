@@ -48,6 +48,7 @@ export function reduceTodo(
 		text?: string;
 		id?: number;
 		ids?: number[];
+		note?: string;
 	},
 	options: ReducerOptions = {},
 ): TodoActionResult {
@@ -272,16 +273,26 @@ export function reduceTodo(
 				};
 			}
 
-			const nextItems = state.items.map((t) => (t.id === action.id ? { ...t, status: "cancelled" as const } : t));
+			const nextItems = state.items.map((t) => {
+				if (t.id === action.id) {
+					const updated: TodoItem = { ...t, status: "cancelled" as const };
+					if (action.note?.trim()) {
+						updated.note = action.note.trim();
+					}
+					return updated;
+				}
+				return t;
+			});
 
 			const nextState: TodoState = {
 				...state,
 				items: nextItems,
 			};
 
+			const noteSuffix = action.note?.trim() ? ` (reason: ${action.note.trim()})` : "";
 			return {
 				success: true,
-				message: `Cancelled task #${action.id}: "${item.text}"`,
+				message: `Cancelled task #${action.id}: "${item.text}"${noteSuffix}`,
 				state: nextState,
 			};
 		}
