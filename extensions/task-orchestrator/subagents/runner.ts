@@ -596,7 +596,18 @@ export async function runRunnerPrint(
 	// would let the fallback wait a fresh half-budget after the drain had
 	// already exhausted the budget, so the total shutdown could exceed the
 	// budget the error message promises.
-	const closeDeadline = Date.now() + closeBudgetMs;
+	// One deadline for the WHOLE close phase, shared by the final drain and
+	// the fallback close in the finally block. Scoping it to the drain alone
+	// would let the fallback wait a fresh half-budget after the drain had
+	// already exhausted the budget, so the total shutdown could exceed the
+	// budget the error message promises.
+	//
+	// It is set when the close phase BEGINS, not when the runner starts:
+	// the drain runs after the model turn, which takes seconds to minutes,
+	// and the budget bounds the CLOSE, not the turn. Started at function
+	// entry the budget would already be spent by the time the drain ran,
+	// and every close would fail immediately.
+	let closeDeadline = 0;
 	// The retry delay is bounded the same way: a delay longer than the
 	// remaining budget would overshoot the deadline, so the failure would
 	// land after the budget rather than within it.
@@ -712,6 +723,10 @@ export async function runRunnerPrint(
 			// submit is refused). No interleaving strands an accepted
 			// request.
 			let passes = 0;
+			// The close phase starts here: the drain is the first thing that
+			// waits on the inbox lock, so the budget covers the drain and the
+			// fallback close that follows it.
+			closeDeadline = Date.now() + closeBudgetMs;
 			// The remaining budget, floored at zero. Every close attempt is
 			// bounded by what is LEFT of the budget, not by a share of the
 			// whole: an attempt started just before the deadline could
@@ -794,7 +809,11 @@ export async function runRunnerPrint(
 				// already have spent the budget before it threw, and a
 				// fallback that waits a fresh half-budget would push the
 				// total shutdown past the budget the error message promises.
-				const remaining = Math.max(0, closeDeadline - Date.now());
+				//
+				// A deadline of 0 means the close phase never began — the run
+				// failed before the drain. There is no budget spent, so the
+				// fallback gets a fresh one.
+				const remaining = closeDeadline === 0 ? closeBudgetMs : Math.max(0, closeDeadline - Date.now());
 				if (remaining > 0) closeControlInboxIfEmpty(controlInboxDir, Math.min(closeLockTimeoutMs, remaining));
 			} catch {
 				// Best-effort: a failed marker must never block disposal.

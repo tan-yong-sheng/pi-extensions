@@ -1272,6 +1272,35 @@ describe("control watch (follow-up lane, #100)", () => {
 		}
 	}, 30_000);
 
+	test("the close budget covers the close phase, not the model turn", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The budget bounds the CLOSE, not the turn that precedes it. A
+			// model turn takes seconds to minutes in production, so a
+			// deadline started when the runner STARTS would already be spent
+			// by the time the drain ran, and every close would fail
+			// immediately — the run would fail with "could not be closed"
+			// even though the inbox was free.
+			//
+			// This test makes the turn take longer than the close budget and
+			// asserts the close still succeeds.
+			const io = collectIO();
+			const session = followUpSession();
+			session.prompt = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+			};
+			const runtime = fakeRuntime(session);
+			// A budget well under the simulated turn length.
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: 50 });
+			expect(code).toBe(0);
+			expect(io.errors.join("\n")).not.toContain("could not be closed");
+			// The inbox was closed normally.
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	}, 30_000);
+
 	test("the shutdown fallback close does not wait out a fresh lock timeout after the drain exhausted the budget", async () => {
 		const { dir, cleanup } = inboxDir();
 		try {

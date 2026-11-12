@@ -59,6 +59,11 @@ export type ControlKind = (typeof CONTROL_KINDS)[number];
 /** The directory claimed requests are moved into, for diagnosis. */
 export const CONSUMED_DIR = "consumed";
 
+/** The directory rejected requests are moved into, for diagnosis. A request
+ * the protocol refuses (a malformed body, a rejected kind) is moved aside
+ * here rather than deleted, so it can be diagnosed after the fact. */
+export const REJECTED_DIR = "rejected";
+
 // ── Steer outcome wire format (#99) ────────────────────────────────────────
 //
 // The runner reports each steer it applied (or refused) as ONE stderr line
@@ -326,7 +331,7 @@ export function createControlInboxAt(inboxDir: string): string {
 	ensureOwnedDir(inboxDir);
 	for (const kind of CONTROL_KINDS) ensureOwnedDir(join(inboxDir, kind));
 	ensureOwnedDir(join(inboxDir, CONSUMED_DIR));
-	ensureOwnedDir(join(inboxDir, "rejected"));
+	ensureOwnedDir(join(inboxDir, REJECTED_DIR));
 	return inboxDir;
 }
 
@@ -587,7 +592,7 @@ export function consumeControlInbox(inboxDir: string, kinds?: readonly ControlKi
 	const moveFailed: ControlRejection[] = [];
 	for (const entry of rejected) {
 		const rejection: ControlRejection = { kind: entry.kind, name: entry.name, reason: entry.reason! };
-		if (claimFile(entry.path, join(inboxDir, "rejected", entry.kind), entry.name) === "moved") {
+		if (claimFile(entry.path, join(inboxDir, REJECTED_DIR, entry.kind), entry.name) === "moved") {
 			rejections.push(rejection);
 		} else {
 			// The payload could not be moved aside: it stays in the live lane.

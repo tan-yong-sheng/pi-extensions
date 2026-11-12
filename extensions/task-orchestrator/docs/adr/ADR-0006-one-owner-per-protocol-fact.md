@@ -124,7 +124,8 @@ same protocol.
 ## Evidence
 
 - `subagents/control-inbox.ts` — the lane table (`CONTROL_LANES`), the
-  directory name (`CONSUMED_DIR`), the shared file-counting rule
+  directory names (`CONSUMED_DIR`, `REJECTED_DIR`), the shared
+  file-counting rule
   (`countConsumedFiles`), and the optional lock timeout on
   `submitControlRequest` / `closeControlInbox`.
 - `subagents/control-client.ts` — `resolveControlInbox` and
@@ -154,5 +155,5 @@ same protocol.
 - `subagents/runner.ts` — the child side; one lane-apply implementation.
 - `ui/inbox-state.ts` — the overlay side; reads the protocol, does not
   restate it.
-- `CODING_STANDARDS.md` §10 — the short form of this rule, for future
+- `CODING_STANDARDS.md` §9 — the short form of this rule, for future
   authors who will not read this ADR first.
