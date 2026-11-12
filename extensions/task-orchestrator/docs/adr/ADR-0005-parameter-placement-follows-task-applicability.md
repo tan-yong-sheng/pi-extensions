@@ -35,11 +35,12 @@ The rule is about **applicability**, not convenience. A parameter that works for
 
 ### Where the rule is recorded
 
-The rule lives in three places:
+The rule is currently recorded in two places:
 
 1. **This ADR** — the decision and its rationale.
 2. **`CODING_STANDARDS.md`** — a short section stating the rule for future authors who will not read this ADR first.
-3. **A mechanical check** — a test that fails when two tools' surfaces overlap in a mutating operation. Without this the rule is prose, and prose does not survive the next feature.
+
+A third location is **planned, not yet in place**: a mechanical check — a test that fails when two tools' surfaces overlap in a mutating operation. Without it the rule is prose, and prose does not survive the next feature. That check lands as a separate change; until it does, this ADR and the standards section are the whole of the rule's enforcement.
 
 ## Rationale
 
