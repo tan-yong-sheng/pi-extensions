@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import todoExtension from "../index.ts";
 import type { TodoState } from "../types.ts";
 
-type RegistrationSurface = Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on">;
+type RegistrationSurface = Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on" | "appendEntry">;
 
-function harness(branch: unknown[] = []) {
+function harness(initialBranch: unknown[] = []) {
 	const registeredTools: any[] = [];
 	const registeredCommands: Record<string, any> = {};
 	const listeners: Record<string, Function[]> = {};
 	const widgetCalls: unknown[] = [];
 	const statusCalls: unknown[] = [];
+	const entries: { type: "custom"; customType: string; data: unknown }[] = [];
+	let branch = initialBranch;
 
 	const mockPi: RegistrationSurface = {
 		registerTool(def: any) {
@@ -25,6 +28,12 @@ function harness(branch: unknown[] = []) {
 			return () => {
 				listeners[event] = (listeners[event] ?? []).filter((h) => h !== fn);
 			};
+		},
+		appendEntry(customType: string, data?: unknown) {
+			const entry = { type: "custom" as const, customType, data };
+			entries.push(entry);
+			// A persisted entry becomes part of the branch, as it does live.
+			branch = [...branch, entry];
 		},
 	};
 
@@ -54,6 +63,10 @@ function harness(branch: unknown[] = []) {
 		ctx,
 		tool: registeredTools[0],
 		command: registeredCommands.todos,
+		entries,
+		setBranch: (next: unknown[]) => {
+			branch = next;
+		},
 		emit: async (event: string) => {
 			for (const fn of listeners[event] ?? []) {
 				await fn({}, ctx);
@@ -80,6 +93,30 @@ const allCompleted: TodoState = {
 		{ id: 2, text: "Step 2", status: "completed" },
 	],
 };
+
+describe("dock widget", () => {
+	test("renders to the width the TUI supplies, not a fixed 80", async () => {
+		const longState: TodoState = {
+			nextId: 2,
+			items: [
+				{ id: 1, text: "Explore the architecture of the entire system before editing", status: "in_progress" },
+			],
+		};
+		const h = harness([todoResultEntry(longState)]);
+		await h.emit("session_start");
+
+		const factory = h.lastWidget()?.factory as (tui: unknown, theme: unknown) => { render(width: number): string[] };
+		const theme = h.ctx.ui.theme;
+
+		const narrow = factory({}, theme).render(20);
+		expect(narrow.length).toBe(2);
+		for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20);
+
+		const wide = factory({}, theme).render(120);
+		// Same content, more room: the narrow render must have truncated the item.
+		expect(visibleWidth(wide[1])).toBeGreaterThan(visibleWidth(narrow[1]));
+	});
+});
 
 describe("todo extension registration", () => {
 	test("registers tool, command, and lifecycle listeners", () => {
@@ -146,20 +183,38 @@ describe("state reconstruction", () => {
 		expect(res.details.state.items[1].status).toBe("completed");
 	});
 
-	test("session_tree restores state from the new branch, not the old one", async () => {
+	test("session_tree drops state that only existed on the abandoned branch", async () => {
 		const h = harness([todoResultEntry(allCompleted)]);
 		await h.emit("session_start");
 
-		// Completing a task that only existed on the abandoned branch must fail.
+		// The state really is restored before the switch: #2 is completable.
 		const res = await h.tool.execute("call-1", { action: "complete", id: 2 }, null, null, h.ctx);
 		expect(res.isError).toBeUndefined();
 		expect(res.details.state.items.length).toBe(2);
 
-		const fresh = harness([]);
-		await fresh.emit("session_tree");
-		const missing = await fresh.tool.execute("call-2", { action: "complete", id: 2 }, null, null, fresh.ctx);
+		// Switching to an empty branch on the SAME extension instance must drop it.
+		h.setBranch([]);
+		await h.emit("session_tree");
+		const missing = await h.tool.execute("call-2", { action: "complete", id: 2 }, null, null, h.ctx);
 		expect(missing.isError).toBe(true);
 		expect(missing.content[0].text).toContain("not found");
+	});
+
+	test("ignores a malformed snapshot instead of adopting it", async () => {
+		const malformed = [
+			{ type: "message", message: { role: "toolResult", toolName: "todo", details: { state: { items: "nope" } } } },
+			{ type: "message", message: { role: "toolResult", toolName: "todo", details: { state: { items: [{ id: 1, text: "x", status: "bogus" }], nextId: 2 } } } },
+			{ type: "message", message: { role: "toolResult", toolName: "todo", details: undefined } },
+		];
+		const h = harness(malformed);
+
+		// Replay must neither throw nor adopt the invalid state.
+		await h.emit("session_start");
+		expect(h.lastWidget()?.factory).toBeUndefined();
+
+		const res = await h.tool.execute("call-1", { action: "add", text: "Step 1" }, null, null, h.ctx);
+		expect(res.isError).toBeUndefined();
+		expect(res.details.state.items).toEqual([{ id: 1, text: "Step 1", status: "pending" }]);
 	});
 });
 
@@ -194,8 +249,38 @@ describe("input auto-clear", () => {
 		await h.emit("input");
 
 		expect(h.lastWidget()?.factory).toBeDefined();
+		expect(h.entries).toEqual([]);
 		const res = await h.tool.execute("call-1", { action: "complete", id: 2 }, null, null, h.ctx);
 		expect(res.isError).toBeUndefined();
 		expect(res.details.state.items[1].status).toBe("completed");
+	});
+
+	test("auto-clear survives a later branch replay", async () => {
+		const h = harness([todoResultEntry(allCompleted)]);
+		await h.emit("session_start");
+		await h.emit("input");
+
+		// The reset is persisted, so replaying the branch must not restore it.
+		expect(h.entries.map((e) => e.customType)).toEqual(["todo-clear"]);
+		await h.emit("session_tree");
+		expect(h.lastWidget()?.factory).toBeUndefined();
+		expect(h.lastStatus()?.value).toBeUndefined();
+	});
+});
+
+describe("/todos clear", () => {
+	test("persists the reset so replay cannot resurrect cleared tasks", async () => {
+		const h = harness([todoResultEntry(allCompleted)]);
+		await h.emit("session_start");
+		expect(h.lastWidget()?.factory).toBeDefined();
+
+		await h.command.handler("clear", h.ctx);
+		expect(h.lastWidget()?.factory).toBeUndefined();
+
+		await h.emit("session_tree");
+		expect(h.lastWidget()?.factory).toBeUndefined();
+		const res = await h.tool.execute("call-1", { action: "complete", id: 1 }, null, null, h.ctx);
+		expect(res.isError).toBe(true);
+		expect(res.content[0].text).toContain("not found");
 	});
 });

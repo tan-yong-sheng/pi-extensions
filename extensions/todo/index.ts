@@ -5,11 +5,16 @@ import { Type } from "typebox";
 import { renderDockLines } from "./dock-view.ts";
 import { TodoOverlayComponent } from "./overlay.ts";
 import { reduceTodo } from "./reducer.ts";
-import type { TodoAction, TodoActionResult, TodoState } from "./types.ts";
+import { isTodoState } from "./state.ts";
+import type { TodoAction, TodoState } from "./types.ts";
 
 const TODO_TOOL_NAME = "todo";
 const WIDGET_KEY = "todo-dock";
 const STATUS_KEY = "todo";
+/** Custom entry type carrying a checklist reset that has no tool result of its own. */
+const CLEAR_ENTRY_TYPE = "todo-clear";
+
+const EMPTY_STATE: TodoState = { items: [], nextId: 1 };
 
 const TodoParams = Type.Object({
 	action: StringEnum(["add", "start", "complete", "cancel", "clear"] as const),
@@ -30,8 +35,12 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			ctx.ui.setWidget(WIDGET_KEY, undefined);
 		} else {
 			ctx.ui.setWidget(WIDGET_KEY, (_tui, theme) => {
-				const lines = renderDockLines(state, theme, 80, { collapsed: dockCollapsed }) ?? [];
-				return new Text(lines.join("\n"), 0, 0);
+				// Render against the width the widget actually gets, not a fixed 80.
+				return {
+					render: (width: number) =>
+						renderDockLines(state, theme, width, { collapsed: dockCollapsed }) ?? [],
+					invalidate: () => {},
+				};
 			});
 		}
 
@@ -47,18 +56,26 @@ export default function todoExtension(pi: ExtensionAPI): void {
 
 	/**
 	 * Reconstruct state from session entries on the current branch.
+	 *
+	 * Both sources are untrusted: a persisted snapshot may predate a schema
+	 * change or be malformed, so each one is validated before it is applied.
 	 */
 	const reconstructState = (ctx: ExtensionContext) => {
-		state = { items: [], nextId: 1 };
+		state = EMPTY_STATE;
 
 		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type === "custom") {
+				if (entry.customType === CLEAR_ENTRY_TYPE) state = EMPTY_STATE;
+				continue;
+			}
 			if (entry.type !== "message") continue;
+
 			const msg = entry.message;
 			if (msg.role !== "toolResult" || msg.toolName !== TODO_TOOL_NAME) continue;
 
-			const details = msg.details as { state?: TodoState } | undefined;
-			if (details?.state) {
-				state = details.state;
+			const snapshot = (msg.details as { state?: unknown } | undefined)?.state;
+			if (isTodoState(snapshot)) {
+				state = snapshot;
 			}
 		}
 
@@ -71,7 +88,9 @@ export default function todoExtension(pi: ExtensionAPI): void {
 	// Auto-clear checklist when all items are completed before starting a new user turn
 	pi.on("input", async (_event, ctx) => {
 		if (state.items.length > 0 && state.items.every((item) => item.status === "completed")) {
-			state = { items: [], nextId: 1 };
+			state = EMPTY_STATE;
+			// Persist the reset so a later session_tree replay cannot resurrect it.
+			pi.appendEntry(CLEAR_ENTRY_TYPE, {});
 			updateUI(ctx);
 		}
 		return { action: "continue" };
@@ -128,7 +147,6 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		},
 
 		renderResult(result, _options, theme) {
-			const details = result.details as { state?: TodoState; error?: string } | undefined;
 			if (result.isError) {
 				return new Text(theme.fg("error", result.content[0]?.type === "text" ? result.content[0].text : "Error"), 0, 0);
 			}
@@ -149,7 +167,10 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			}
 
 			if (args.trim() === "clear") {
-				state = { items: [], nextId: 1 };
+				state = EMPTY_STATE;
+				// Persist the reset: without this, the next session_tree replay would
+				// resurrect the tasks from the last tool result on the branch.
+				pi.appendEntry(CLEAR_ENTRY_TYPE, {});
 				updateUI(ctx);
 				ctx.ui.notify("Todo list cleared", "info");
 				return;
