@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Remote Agent Bootstrap — Operator Console</title>
+<style>
+  :root {
+    --bg-term: #0b0f17;
+    --bg-header: #151d2c;
+    --bg-item: #111722;
+    --bg-item-hover: #1c2638;
+    --border: #233044;
+    --text-primary: #e2e8f0;
+    --text-muted: #8492a6;
+    --cyan: #38bdf8;
+    --green: #4ade80;
+    --yellow: #fbbf24;
+    --red: #f87171;
+    --magenta: #c084fc;
+    --blue: #60a5fa;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+
+  body {
+    background: #06090e;
+    color: var(--text-primary);
+    min-height: 100vh;
+    padding: 24px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .title-bar {
+    text-align: center;
+    margin-bottom: 20px;
+  }
+  .title-bar h1 {
+    font-size: 20px;
+    color: var(--cyan);
+    margin-bottom: 6px;
+    letter-spacing: 0.5px;
+  }
+  .title-bar p {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  .terminal-frame {
+    width: 100%;
+    max-width: 960px;
+    background: var(--bg-term);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.7);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .term-header {
+    background: var(--bg-header);
+    padding: 10px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+  }
+  .term-dots { display: flex; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .dot-red { background: #ef4444; }
+  .dot-yellow { background: #eab308; }
+  .dot-green { background: #22c55e; }
+  .term-title { font-size: 12px; color: var(--text-muted); }
+
+  .term-viewport {
+    padding: 24px;
+    min-height: 600px;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .ascii-banner {
+    color: var(--cyan);
+    font-size: 10px;
+    line-height: 1.25;
+    white-space: pre;
+    font-weight: bold;
+    user-select: none;
+    margin-bottom: 12px;
+  }
+
+  .meta-status-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #0f172a;
+    padding: 10px 14px;
+    border-radius: 4px;
+    border: 1px solid #1e293b;
+    font-size: 12.5px;
+    margin-bottom: 14px;
+  }
+
+  .status-tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-weight: bold;
+    font-size: 11px;
+  }
+  .tag-green { background: rgba(74, 222, 128, 0.15); color: var(--green); border: 1px solid rgba(74, 222, 128, 0.3); }
+  .tag-yellow { background: rgba(251, 191, 36, 0.15); color: var(--yellow); border: 1px solid rgba(251, 191, 36, 0.3); }
+  .tag-blue { background: rgba(56, 189, 248, 0.15); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.3); }
+
+  .divider {
+    color: #94a3b8;
+    margin: 8px 0;
+    user-select: none;
+  }
+
+  .menu-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 16px;
+    margin: 14px 0;
+  }
+
+  .menu-row {
+    background: var(--bg-item);
+    border: 1px solid #1e293b;
+    padding: 9px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    transition: all 0.15s ease;
+    user-select: none;
+  }
+  .menu-row:hover {
+    background: var(--bg-item-hover);
+    border-color: var(--cyan);
+    transform: translateX(3px);
+  }
+  .menu-idx {
+    color: var(--cyan);
+    font-weight: bold;
+    min-width: 22px;
+    font-size: 13px;
+  }
+  .menu-title {
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+  .menu-badge {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .prompt-container {
+    margin-top: auto;
+    padding-top: 16px;
+    border-top: 1px dashed #263345;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .prompt-label {
+    color: var(--green);
+    font-size: 13px;
+    font-weight: bold;
+    white-space: nowrap;
+  }
+  .prompt-input {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--yellow);
+    font-size: 15px;
+    font-weight: bold;
+    width: 140px;
+    caret-color: var(--yellow);
+  }
+  /* Keyboard focus must be visible (WCAG 2.4.7). The inputs above hide the
+     native outline, so every focusable control gets an explicit ring. */
+  :focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+  .prompt-input:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 3px;
+    background: rgba(56, 189, 248, 0.08);
+  }
+  .prompt-help {
+    color: #94a3b8;
+    font-size: 12px;
+    margin-left: auto;
+  }
+
+  /* Screens */
+  .screen {
+    display: none;
+    flex-direction: column;
+    flex: 1;
+  }
+  .screen.active {
+    display: flex;
+  }
+
+  /* Submenu lists */
+  .sub-card {
+    background: var(--bg-item);
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+
+  .interactive-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    margin-bottom: 4px;
+  }
+  .interactive-item:hover {
+    background: #182232;
+    border-color: #2b394e;
+  }
+
+  /* VM Batch Grid Table */
+  /* Tables are wider than a phone viewport. Scroll them inside their own box
+     rather than letting .sub-card's overflow:hidden clip columns off-screen. */
+  .fleet-table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 0 -14px;
+    padding: 0 14px 6px;
+  }
+  .fleet-table {
+    width: 100%;
+    min-width: 640px;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  .fleet-table th, .fleet-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid #1e293b;
+    text-align: left;
+  }
+  .fleet-table th {
+    color: var(--cyan);
+    font-size: 11px;
+    text-transform: uppercase;
+    background: #0f172a;
+  }
+  .fleet-row:hover {
+    background: #131c2a;
+    cursor: pointer;
+  }
+
+  .btn {
+    background: #1e293b;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    padding: 8px 16px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: bold;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s;
+  }
+  .btn:hover { background: #334155; }
+  .btn-primary { background: #0369a1; border-color: #38bdf8; }
+  .btn-primary:hover { background: #075985; }
+  .btn-danger { background: #991b1b; border-color: #ef4444; }
+  .btn-danger:hover { background: #7f1d1d; }
+
+  /* Multi-host progress display */
+  .host-progress-box {
+    background: #0b111a;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 12px;
+    margin-bottom: 8px;
+  }
+  .host-pheader {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    margin-bottom: 6px;
+  }
+  .pbar-track {
+    height: 6px;
+    background: #1e293b;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .pbar-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--cyan);
+    transition: width 0.3s ease;
+  }
+
+  /* Log Box */
+  .log-panel {
+    background: #070a0f;
+    border: 1px solid #1e293b;
+    border-radius: 4px;
+    padding: 10px;
+    font-size: 11.5px;
+    height: 180px;
+    overflow-y: auto;
+    line-height: 1.5;
+    margin-top: 8px;
+  }
+  .log-line { margin-bottom: 2px; }
+  .log-time { color: #94a3b8; margin-right: 6px; }
+  .log-cmd { color: var(--cyan); font-weight: bold; }
+  .log-ok { color: var(--green); }
+</style>
+
+<body>
+
+<div class="title-bar">
+  <h1>🦁 Remote Agent Bootstrap — Operator Console</h1>
+  <p>Live fleet status and real action output from <code>main.sh</code>. No simulated state.</p>
+</div>
+
+<div class="terminal-frame">
+  <div class="term-header">
+    <div class="term-dots">
+      <span class="dot dot-red"></span>
+      <span class="dot dot-yellow"></span>
+      <span class="dot dot-green"></span>
+    </div>
+    <div class="term-title" id="term-title">remote-agent-bootstrap</div>
+    <div style="font-size: 11px; color: var(--cyan);" id="header-active-count">Fleet: not loaded</div>
+  </div>
+
+  <div class="term-viewport">
+
+    <!-- ========================================== -->
+    <!-- SCREEN: MAIN MENU                          -->
+    <!-- ========================================== -->
+    <div id="screen-main" class="screen active">
+      <div class="ascii-banner">
+╦═╗╔═╗╔╦╗╔═╗╔╦╗╔═╗  ╔═╗╔═╗╔═╗╔╗╔╔╦╗  ╔╗ ╔═╗╔═╗╔╦╗╔═╗╔╦╗╦═╗╔═╗╔═╗
+╠╦╝║╣ ║║║║ ║ ║ ║╣   ╠═╣║ ╦║╣ ║║║ ║   ╠╩╗║ ║║ ║ ║ ╚═╗ ║ ╠╦╝╠═╣╠═╝
+╩╚═╚═╝╩ ╩╚═╝ ╩ ╚═╝  ╩ ╩╚═╝╚═╝╝╚╝ ╩   ╚═╝╚═╝╚═╝ ╩ ╚═╝ ╩ ╩╚═╩ ╩╩
+      </div>
+
+      <div id="conn-banner" class="sub-card" style="margin-bottom:16px;">
+        <div id="conn-text" style="color:var(--text-muted);">Connecting to the local API…</div>
+      </div>
+
+      <div class="menu-grid">
+        <div class="menu-row" onclick="goTo('screen-fleet')">
+          <span class="menu-idx">01</span>
+          <span class="menu-title">Fleet Status</span>
+          <span class="menu-badge">measured live</span>
+        </div>
+        <div class="menu-row" onclick="runAction('dry-run')">
+          <span class="menu-idx">02</span>
+          <span class="menu-title">Dry-Run Inspection</span>
+          <span class="menu-badge">read-only</span>
+        </div>
+        <div class="menu-row" onclick="runAction('emit-plan')">
+          <span class="menu-idx">03</span>
+          <span class="menu-title">Generate Deploy Plan</span>
+          <span class="menu-badge">writes remote-agent-plan.sh</span>
+        </div>
+        <div class="menu-row" onclick="goTo('screen-terminal')">
+          <span class="menu-idx">04</span>
+          <span class="menu-title">Terminal-Only Actions</span>
+          <span class="menu-badge">needs credentials</span>
+        </div>
+      </div>
+
+      <div class="prompt-help" style="margin-top:14px;">
+        Actions run the real <code>main.sh</code> flags. Their output appears in the log panel below.
+      </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- SCREEN: FLEET STATUS                       -->
+    <!-- ========================================== -->
+    <div id="screen-fleet" class="screen">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap;">
+        <h2 style="font-size:15px;color:var(--cyan);">Fleet Status</h2>
+        <div>
+          <button class="btn btn-primary" onclick="refreshFleet()">Refresh</button>
+          <button class="btn" onclick="goTo('screen-main')">← Back</button>
+        </div>
+      </div>
+
+      <div id="fleet-status-note" class="prompt-help" style="margin-bottom:10px;"></div>
+
+      <div class="fleet-table-scroll">
+        <table class="fleet-table">
+          <thead>
+            <tr>
+              <th style="width:34px;">#</th>
+              <th>Host</th>
+              <th>Reachable</th>
+              <th>OS</th>
+              <th>Arch</th>
+              <th>Tailscale</th>
+              <th>T3</th>
+              <th>Magpie</th>
+            </tr>
+          </thead>
+          <tbody id="fleet-tbody">
+            <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px;">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prompt-help" style="margin-top:10px;">
+        Every value above is measured over SSH. A “—” means the value could not be
+        measured (the host was unreachable); it is never a guess.
+      </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- SCREEN: TERMINAL-ONLY ACTIONS              -->
+    <!-- ========================================== -->
+    <div id="screen-terminal" class="screen">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;">
+        <h2 style="font-size:15px;color:var(--cyan);">Terminal-Only Actions</h2>
+        <button class="btn" onclick="goTo('screen-main')">← Back</button>
+      </div>
+
+      <div class="sub-card" style="margin-bottom:12px;">
+        <p style="color:var(--text-muted);line-height:1.65;">
+          These actions need secrets typed at a terminal (a gateway URL, an API key, a
+          Tailscale auth key) or an interactive confirmation. They are deliberately
+          not reachable from the browser, so a web page never holds fleet
+          credentials. Run them in a terminal on this machine:
+        </p>
+      </div>
+
+      <div class="menu-grid">
+        <div class="menu-row" onclick="showCommand('deploy')">
+          <span class="menu-idx">01</span>
+          <span class="menu-title">Deploy to fleet</span>
+          <span class="menu-badge">prompts for credentials</span>
+        </div>
+        <div class="menu-row" onclick="showCommand('uninstall')">
+          <span class="menu-idx">02</span>
+          <span class="menu-title">Uninstall from fleet</span>
+          <span class="menu-badge">asks for confirmation</span>
+        </div>
+        <div class="menu-row" onclick="showCommand('manage')">
+          <span class="menu-idx">03</span>
+          <span class="menu-title">Manage SSH targets</span>
+          <span class="menu-badge">edits vms.txt</span>
+        </div>
+        <div class="menu-row" onclick="showCommand('refresh-bundle')">
+          <span class="menu-idx">04</span>
+          <span class="menu-title">Refresh Magpie bundle</span>
+          <span class="menu-badge">local only</span>
+        </div>
+        <div class="menu-row" onclick="showCommand('sync-extensions')">
+          <span class="menu-idx">05</span>
+          <span class="menu-title">Sync Pi extensions</span>
+          <span class="menu-badge">runs over SSH</span>
+        </div>
+        <div class="menu-row" onclick="showCommand('pair-t3')">
+          <span class="menu-idx">06</span>
+          <span class="menu-title">Pair a T3 environment</span>
+          <span class="menu-badge">prints a link command</span>
+        </div>
+      </div>
+
+      <div id="terminal-command" class="sub-card" style="margin-top:14px;display:none;">
+        <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">Run this in a terminal:</div>
+        <code id="terminal-command-text" style="color:var(--cyan);font-size:13px;word-break:break-all;"></code>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ========================================== -->
+  <!-- LIVE OUTPUT PANEL                          -->
+  <!-- ========================================== -->
+  <div class="log-panel" id="log-panel" style="margin-top:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span style="color:var(--text-muted);font-size:11px;">Live output</span>
+      <div>
+        <span id="log-status" style="color:var(--text-muted);font-size:11px;margin-right:10px;">idle</span>
+        <button id="log-clear" class="btn" style="padding:2px 8px;font-size:10px;">clear</button>
+      </div>
+    </div>
+    <div id="log-body" style="min-height:90px;max-height:340px;overflow-y:auto;">
+      <div class="log-line"><span class="log-time">[--:--:--]</span> Waiting for output…</div>
+    </div>
+  </div>
+
+</div>
+
+
+<script>
+/* ============================================================
+   Remote Agent Bootstrap — Operator Console
+   Every value rendered here comes from the local API, which in
+   turn runs the real main.sh flags. There is no mock data and
+   no simulated state in this file.
+   ============================================================ */
+(function () {
+  'use strict';
+
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('token');
+  if (!token) {
+    // Without a token there is no API to talk to. Say so plainly rather
+    // than showing an empty console that looks broken.
+    document.getElementById('conn-text').innerHTML =
+      '<span style="color:var(--yellow);">No API token in this URL.</span> ' +
+      'Start the console with <code>python3 app.py</code> and open the URL it prints.';
+    document.getElementById('conn-banner').style.display = 'none';
+    return;
+  }
+
+  let state = null;
+  let fleet = null;
+  let es = null;
+
+  // ---- api helpers --------------------------------------------------------
+  function apiFetch(path, opts) {
+    const sep = path.includes('?') ? '&' : '?';
+    return fetch(path + sep + 'token=' + encodeURIComponent(token), opts);
+  }
+
+  async function fetchState() {
+    try {
+      const r = await apiFetch('/api/state');
+      if (!r.ok) return null;
+      state = await r.json();
+      return state;
+    } catch (e) {
+      console.warn('[api] state fetch failed', e);
+      return null;
+    }
+  }
+
+  async function fetchFleet() {
+    const r = await apiFetch('/api/fleet');
+    if (!r.ok) {
+      const b = await r.json().catch(() => ({}));
+      throw new Error(b.error || ('HTTP ' + r.status));
+    }
+    fleet = await r.json();
+    return fleet;
+  }
+
+  // ---- toast --------------------------------------------------------------
+  let toastEl = null;
+  function toast(msg, kind) {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.id = 'api-toast';
+      toastEl.style.cssText = [
+        'position:fixed', 'top:16px', 'right:16px', 'z-index:9999',
+        'max-width:420px', 'padding:12px 16px', 'border-radius:6px',
+        'font:12.5px/1.5 ui-monospace,Menlo,monospace',
+        'box-shadow:0 8px 24px rgba(0,0,0,.45)',
+        'display:none', 'white-space:pre-wrap',
+      ].join(';');
+      document.body.appendChild(toastEl);
+    }
+    const colors = {
+      info:  ['#0c4a6e', '#e0f2fe'],
+      ok:    ['#14532d', '#dcfce7'],
+      warn:  ['#713f12', '#fef9c3'],
+      error: ['#7f1d1d', '#fee2e2'],
+    };
+    const c = colors[kind] || colors.info;
+    toastEl.style.background = c[0];
+    toastEl.style.color = c[1];
+    toastEl.textContent = msg;
+    toastEl.style.display = 'block';
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(() => { toastEl.style.display = 'none'; }, 7000);
+  }
+  window.alert = function (msg) { toast(String(msg), 'info'); };
+
+  // ---- log panel ----------------------------------------------------------
+  function setLogStatus(text, kind) {
+    const el = document.getElementById('log-status');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = kind === 'ok' ? 'var(--green)'
+      : kind === 'error' ? 'var(--red)'
+      : kind === 'busy' ? 'var(--cyan)'
+      : 'var(--text-muted)';
+  }
+
+  function appendLogLine(line) {
+    const body = document.getElementById('log-body');
+    if (!body) return;
+    // The placeholder line is replaced by the first real output.
+    const placeholder = body.querySelector('.log-line');
+    if (placeholder && placeholder.textContent.indexOf('Waiting for output') !== -1) {
+      body.innerHTML = '';
+    }
+    const div = document.createElement('div');
+    div.className = 'log-line';
+    div.textContent = String(line).replace(/\x1b\[[0-9;]*m/g, '');
+    body.appendChild(div);
+    body.scrollTop = body.scrollHeight;
+    while (body.children.length > 2000) body.removeChild(body.firstChild);
+  }
+
+  document.getElementById('log-clear').addEventListener('click', () => {
+    document.getElementById('log-body').innerHTML = '';
+  });
+
+  // ---- SSE log stream -----------------------------------------------------
+  function startLogStream() {
+    if (es) return;
+    es = new EventSource('/api/log?token=' + encodeURIComponent(token));
+    es.onmessage = (ev) => appendLogLine(ev.data);
+    es.onerror = () => { /* EventSource reconnects on its own */ };
+  }
+
+  // ---- actions ------------------------------------------------------------
+  window.runAction = async function (action) {
+    const r = await apiFetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    if (r.status === 409) {
+      toast('An action is already running. Wait for it to finish.', 'warn');
+      return false;
+    }
+    if (!r.ok) {
+      const b = await r.json().catch(() => ({}));
+      toast('Action failed: ' + (b.error || r.status), 'error');
+      return false;
+    }
+    toast('Started: ' + action, 'ok');
+    setLogStatus('running ' + action, 'busy');
+    startLogStream();
+    pollRun(action);
+    return true;
+  };
+
+  // The server owns the run. Poll for completion so the UI can report the
+  // exit status; the output itself arrives over the SSE stream.
+  async function pollRun(action) {
+    for (let i = 0; i < 600; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const s = await fetchState();
+      if (!s) continue;
+      if (!s.run.running) {
+        const rc = s.run.returncode;
+        setLogStatus(rc === 0 ? action + ' finished (exit 0)' : action + ' finished (exit ' + rc + ')', rc === 0 ? 'ok' : 'error');
+        if (action === 'emit-plan' && rc === 0) {
+          toast('Plan written to remote-agent-plan.sh', 'ok');
+        }
+        if (action === 'dry-run' || action === 'fleet-status') {
+          refreshFleet();
+        }
+        return;
+      }
+    }
+    setLogStatus('still running', 'busy');
+  }
+
+  // ---- fleet rendering ----------------------------------------------------
+  function cell(value, cls) {
+    if (value === null || value === undefined || value === '') {
+      return '<td style="color:var(--text-muted);">—</td>';
+    }
+    return '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + escapeHtml(String(value)) + '</td>';
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  function renderFleet() {
+    const tbody = document.getElementById('fleet-tbody');
+    const note = document.getElementById('fleet-status-note');
+    if (!fleet) return;
+
+    const targets = fleet.targets || [];
+    if (fleet.error) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--red);padding:18px;">' +
+        escapeHtml(fleet.error) + '</td></tr>';
+      note.textContent = 'The fleet probe failed. The log panel may hold the reason.';
+      return;
+    }
+
+    if (!targets.length) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px;">' +
+        'No targets configured. Add hosts with “Manage SSH targets” in a terminal.</td></tr>';
+      note.textContent = '';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    targets.forEach((t, i) => {
+      const tr = document.createElement('tr');
+      tr.className = 'fleet-row';
+      const reach = t.reachable
+        ? '<td><span class="status-tag tag-green">reachable</span></td>'
+        : '<td><span class="status-tag tag-yellow">unreachable</span></td>';
+      tr.innerHTML =
+        '<td style="text-align:center;color:var(--cyan);font-weight:bold;">' + (i + 1) + '</td>' +
+        '<td><strong>' + escapeHtml(t.host) + '</strong></td>' +
+        reach +
+        cell(t.os) + cell(t.arch) + cell(t.tailscale) + cell(t.t3) + cell(t.magpie);
+      tbody.appendChild(tr);
+    });
+
+    const online = targets.filter((t) => t.reachable).length;
+    note.textContent = targets.length + ' target' + (targets.length === 1 ? '' : 's') +
+      ' in vms.txt — ' + online + ' reachable, ' + (targets.length - online) + ' unreachable.';
+  }
+
+  window.refreshFleet = async function () {
+    try {
+      await fetchFleet();
+      renderFleet();
+      const n = (fleet.targets || []).length;
+      document.getElementById('header-active-count').textContent = 'Fleet: ' + n + ' target' + (n === 1 ? '' : 's');
+    } catch (e) {
+      toast('Could not read fleet status: ' + e.message, 'error');
+    }
+  };
+
+  // ---- terminal-only command hints ---------------------------------------
+  const TERMINAL_COMMANDS = {
+    deploy: './main.sh --deploy',
+    uninstall: './main.sh --uninstall',
+    manage: './main.sh',
+    'refresh-bundle': './refresh-bundle.sh',
+    'sync-extensions': './main.sh   # then choose [8] Sync Pi agent extensions',
+    'pair-t3': './main.sh   # then choose [9] Pair a T3 environment',
+  };
+
+  window.showCommand = function (key) {
+    const box = document.getElementById('terminal-command');
+    const text = document.getElementById('terminal-command-text');
+    const cmd = TERMINAL_COMMANDS[key];
+    if (!cmd) return;
+    text.textContent = cmd;
+    box.style.display = 'block';
+  };
+
+  // ---- navigation ---------------------------------------------------------
+  window.goTo = function (screenId) {
+    document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
+    const el = document.getElementById(screenId);
+    if (el) el.classList.add('active');
+    if (screenId === 'screen-fleet') {
+      renderFleet();
+    }
+  };
+
+  // ---- boot ---------------------------------------------------------------
+  (async function boot() {
+    const s = await fetchState();
+    if (!s) {
+      document.getElementById('conn-text').innerHTML =
+        '<span style="color:var(--red);">Could not reach the local API.</span> ' +
+        'Is the console server still running?';
+      return;
+    }
+    const n = s.targets.length;
+    document.getElementById('conn-text').innerHTML =
+      'Connected. <strong>' + n + '</strong> target' + (n === 1 ? '' : 's') +
+      ' configured in <code>vms.txt</code>. Available actions: <code>' +
+      (s.actions || []).join('</code>, <code>') + '</code>.';
+    document.getElementById('header-active-count').textContent = 'Fleet: ' + n + ' target' + (n === 1 ? '' : 's');
+    startLogStream();
+    await window.refreshFleet();
+  })();
+})();
+</script>
+
+</html>

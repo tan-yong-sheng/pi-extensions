@@ -22,25 +22,62 @@ fi
 
 # Parse CLI flags
 CLI_ACTION=""
-for arg in "$@"; do
-  case "$arg" in
+CLI_UI=0
+UI_ARGS=()
+# Shift-based parsing so options that take a value can consume the next
+# argument. A flat "for arg in $@" would see the value as an unknown flag.
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --dry-run) CLI_ACTION="dry-run" ;;
     --emit-plan) CLI_ACTION="emit-plan" ;;
+    --fleet-status) CLI_ACTION="fleet-status" ;;
     --deploy) CLI_ACTION="deploy" ;;
     --uninstall) CLI_ACTION="uninstall" ;;
+    --ui) CLI_UI=1 ;;
+    # Options the web server understands. Collected here and forwarded to
+    # app.py; main.sh's own flags are not valid server flags. Only the
+    # prefixed forms are accepted, so a future main.sh --port/--host cannot
+    # collide with the server's.
+    --ui-port|--ui-host|--ui-html)
+      CLI_UI=1
+      if [ "$#" -lt 2 ]; then
+        echo "[!] $1 requires a value" >&2
+        exit 2
+      fi
+      UI_ARGS+=("$1" "$2")
+      shift
+      ;;
+    --ui-no-open) CLI_UI=1; UI_ARGS+=("$1") ;;
     --help|-h)
       echo "Usage: ./main.sh [OPTIONS]"
       echo ""
       echo "Options:"
       echo "  --dry-run       Probe targets and inspect install/config status without changes"
       echo "  --emit-plan     Generate '$PLAN_FILE' with non-interactive commands"
+      echo "  --fleet-status  Print fleet status as JSON (measured, no placeholders)"
       echo "  --deploy        Deploy non-interactively to all targets in vms.txt"
       echo "  --uninstall     Uninstall Magpie, T3 Code, and configs from targets"
+      echo "  --ui            Start the local web UI (loopback only) and open a browser"
+      echo ""
+      echo "  Equivalent: python3 app.py   (no environment variables needed)"
+      echo ""
+      echo "Web UI options:"
+      echo "  --ui-port N     Serve on a fixed port (default: a free port)"
+      echo "  --ui-html FILE  Serve a different UI file"
       echo "  --help, -h      Show this help message"
       exit 0
       ;;
   esac
+  shift
 done
+
+# Web UI: additive skin over the same CLI actions. Hands off to app.py, which
+# serves the operator page on 127.0.0.1 and runs main.sh flags on demand.
+# "python3 app.py" is the preferred entry point; this keeps the flag working
+# for anyone who expects it on main.sh.
+if [ "$CLI_UI" -eq 1 ]; then
+  exec python3 "$DIR/app.py" ${UI_ARGS+"${UI_ARGS[@]}"}
+fi
 
 # Helper: A target is a bare ssh destination. A leading '-' would be parsed by
 # ssh as an option and quotes or metacharacters would corrupt the generated plan.
@@ -194,6 +231,83 @@ manage_targets() {
         ;;
     esac
   done
+}
+
+# Action: Emit machine-readable fleet status as JSON.
+#
+# The web UI needs per-host facts (reachability, OS, arch, installed software)
+# to render its fleet table. The human-readable dry-run already collects these
+# by SSH, but only as fixed-width text. This action collects the same facts and
+# emits JSON so a UI never has to parse terminal output or guess values.
+#
+# Values are always measured. A field with no source is emitted as null, never
+# as an invented placeholder.
+fleet_status_json() {
+  local targets
+  targets="$(get_targets)"
+
+  printf '{"targets":['
+  local first=true
+  while IFS= read -r t; do
+    [ -z "$t" ] && continue
+    [ "$first" = false ] && printf ','
+    first=false
+
+    local reachable=false os="" arch=""
+    if ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$t" "true" 2>/dev/null; then
+      reachable=true
+      os="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$t" "uname -s" 2>/dev/null || true)"
+      arch="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$t" "uname -m" 2>/dev/null || true)"
+    fi
+
+    # Empty means "not measured" and is emitted as JSON null. A literal
+    # "null" string would make the field a string on some hosts and null on
+    # others, so consumers would need two branches for one meaning.
+    local tailscale="" t3="" magpie=""
+    if [ "$reachable" = true ]; then
+      if ssh -n -o BatchMode=yes "$t" "command -v tailscale >/dev/null 2>&1"; then
+        tailscale="$(ssh -n -o BatchMode=yes "$t" "tailscale version 2>/dev/null | head -1" 2>/dev/null || echo installed)"
+      else
+        tailscale="not-installed"
+      fi
+
+      if ssh -n -o BatchMode=yes "$t" "export PATH=\$HOME/.local/bin:\$PATH; command -v t3 >/dev/null 2>&1"; then
+        t3="cli"
+      else
+        t3="not-installed"
+      fi
+
+      if ssh -n -o BatchMode=yes "$t" "export PATH=\$HOME/.local/bin:\$PATH; command -v magpie >/dev/null 2>&1"; then
+        magpie="$(ssh -n -o BatchMode=yes "$t" "export PATH=\$HOME/.local/bin:\$PATH; magpie --version 2>/dev/null | head -1" 2>/dev/null || echo installed)"
+      else
+        magpie="not-installed"
+      fi
+    fi
+
+    # json_escape keeps a host name with a quote or backslash from breaking
+    # the document. Only characters that cannot appear in a validated target
+    # need escaping here, but escaping is cheap and makes the output safe for
+    # any target that later comes from a different source.
+    json_escape() {
+      local s="$1"
+      s="${s//\\/\\\\}"
+      s="${s//\"/\\\"}"
+      s="${s//$'\n'/\\n}"
+      s="${s//$'\r'/\\r}"
+      s="${s//$'\t'/\\t}"
+      printf '%s' "$s"
+    }
+
+    printf '{"host":"%s","reachable":%s,"os":%s,"arch":%s,"tailscale":%s,"t3":%s,"magpie":%s}' \
+      "$(json_escape "$t")" \
+      "$reachable" \
+      "$(if [ -n "$os" ]; then printf '"%s"' "$(json_escape "$os")"; else printf 'null'; fi)" \
+      "$(if [ -n "$arch" ]; then printf '"%s"' "$(json_escape "$arch")"; else printf 'null'; fi)" \
+      "$(if [ -n "$tailscale" ]; then printf '"%s"' "$(json_escape "$tailscale")"; else printf 'null'; fi)" \
+      "$(if [ -n "$t3" ]; then printf '"%s"' "$(json_escape "$t3")"; else printf 'null'; fi)" \
+      "$(if [ -n "$magpie" ]; then printf '"%s"' "$(json_escape "$magpie")"; else printf 'null'; fi)"
+  done <<< "$targets"
+  printf ']}\n'
 }
 
 # Action: Probe targets
@@ -934,6 +1048,7 @@ if [ -n "$CLI_ACTION" ]; then
   case "$CLI_ACTION" in
     dry-run) run_dry_run ;;
     emit-plan) emit_plan ;;
+    fleet-status) fleet_status_json ;;
     deploy) deploy_targets ;;
     uninstall) uninstall_targets ;;
   esac

@@ -12,6 +12,8 @@ Fleet deployment and configuration toolkit for Tailscale, T3 Code, and Magpie ac
 ## Features
 
 - **Unified Entry Point**: `./main.sh` provides interactive menu and CLI flags.
+- **Web UI (`python3 app.py`)**: Serves a browser-based operator console on
+  loopback with one command, no configuration. See [Web UI](#web-ui) below.
 - **SSH Target Discovery**: Loads target aliases directly from `~/.ssh/config` or allows manual input.
 - **Clear Two-Section Dry-Run Inspection**:
   - **Section [1] Core System Software**: Clearly differentiates between T3 Code GUI (`/usr/bin/t3code`), Headless CLI (`~/.local/bin/t3`), and active background daemons.
@@ -44,6 +46,67 @@ A single `--deploy` (or the generated plan) runs these steps per target, in orde
 | 3 | Pi extensions | `pi-extensions-sync.sh` replicates the host's git-tracked `~/.pi/agent/extensions/` (tracked files only, no `node_modules`, no GitHub token on the target) |
 | 4 | Dotfiles | `dotfiles-sync.sh` replicates the tracked `dotfiles/` tree into the target's `$HOME` |
 | 5 | Cleanup | Removes staged bundles, scripts, staged keys, and `/tmp/deps` from `/tmp` |
+
+## Web UI
+
+The operator console runs in a browser on the control machine. One command,
+nothing to configure:
+
+```bash
+cd ~/.pi/agent/remote-agent-bootstrap
+python3 app.py
+```
+
+That picks a free port, serves the bundled UI (`ui/index.html`), and opens it
+in your default browser. The URL carries a one-time token that is printed at
+startup, so another local process cannot drive the API by guessing the port.
+
+```bash
+python3 app.py --no-open      # serve only; the URL is printed at startup
+python3 app.py --port 9000    # pin a port instead of taking a free one
+python3 app.py --html FILE    # serve a different UI file
+```
+
+`./main.sh --ui` is an equivalent entry point for anyone who expects the flag
+on the shell script:
+
+```bash
+./main.sh --ui                        # same as python3 app.py
+./main.sh --ui --ui-port 9000         # same as python3 app.py --port 9000
+```
+
+### What the web UI can and cannot do
+
+The console shows only measured facts. Every value it renders comes from
+`main.sh` probing the real hosts over SSH; nothing is simulated, and a value
+that could not be measured is shown as `—` rather than guessed.
+
+| Action | In the web UI | Why |
+|---|---|---|
+| Fleet status | yes | Live probe of each target: reachability, OS, arch, installed software |
+| Fleet dry-run inspection | yes | Read-only; probes each target and reports state |
+| Generate a deployment plan | yes | Writes a local file; changes nothing remote |
+| Deploy | **no** | Prompts for the gateway URL, gateway API key, and Tailscale auth key. Those are fleet credentials, and a browser must never hold them. Run `./main.sh --deploy` in a terminal. |
+| Uninstall | **no** | Prompts for an interactive yes/no confirmation. Run `./main.sh --uninstall` in a terminal. |
+
+The API exposes exactly three actions: `dry-run`, `emit-plan`, and
+`fleet-status`. Every request must carry the startup token, and the server
+binds to `127.0.0.1` only — it is never reachable from the network.
+
+Fleet status comes from `main.sh --fleet-status`, which emits JSON built from
+live SSH probes. That keeps the web layer a thin wrapper: the measurement
+lives in the Bash code that already owns target parsing and probing, so the
+browser cannot report anything the CLI would not.
+
+```bash
+./main.sh --fleet-status    # the same JSON the UI renders
+```
+
+### Tests
+
+```bash
+python3 test_web_ui.py
+```
 
 ## Quick Start
 
