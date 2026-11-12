@@ -156,13 +156,10 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
   );
 
   const { warn, warnLLM } = createWarner({ writeWarning, sendMessage }, "push-divergence");
-  // The divergence warning already reaches the model via `warnLLM`; adding a
-  // UI notification would duplicate it on the user's screen. `warn` is used
-  // only for diagnostic notices (missing git, unresolvable targets, check
+  // The divergence warning goes to the model only (`warnLLM`): adding a UI
+  // notification would duplicate it on the user's screen. `warn` is used only
+  // for diagnostic notices (missing git, unresolvable targets, check
   // failures) that have no LLM copy.
-  const warnLLMOnly = (ctx: ExtensionContext, message: string): void => {
-    warnLLM(ctx, message);
-  };
 
   async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
     try {
@@ -227,7 +224,7 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
           });
           if (verdict) {
             const message = formatWarning(verdict);
-            warnLLMOnly(ctx, message);
+            warnLLM(ctx, message);
           }
         }
       }

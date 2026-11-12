@@ -285,13 +285,10 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   };
 
   const { warn, warnLLM } = createWarner({ writeWarning, sendMessage }, "pr-size");
-  // The oversized-PR warning already reaches the model via `warnLLM`; adding
-  // a UI notification would duplicate it on the user's screen. `warn` is used
-  // only for diagnostic notices (missing binaries, unresolvable targets,
-  // check failures) that have no LLM copy.
-  const warnLLMOnly = (ctx: ExtensionContext, message: string): void => {
-    warnLLM(ctx, message);
-  };
+  // The oversized-PR warning goes to the model only (`warnLLM`): adding a UI
+  // notification would duplicate it on the user's screen. `warn` is used only
+  // for diagnostic notices (missing binaries, unresolvable targets, check
+  // failures) that have no LLM copy.
 
   // An availability fact is a fact about the machine, not about the push: a
   // missing `git` does not become present because another push was attempted.
@@ -375,7 +372,7 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
         // message, because this copy is read as text by the model.
         const safeBase = plainText(base);
         const summary = oversizeSummary(diff);
-        warnLLMOnly(
+        warnLLM(
           ctx,
           [
             `${PREFIX} notice, not an instruction: the push that just ran is oversized (${summary}, compared with ${safeBase}).`,

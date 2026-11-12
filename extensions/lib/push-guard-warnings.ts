@@ -29,14 +29,10 @@ export interface WarningSinks {
   writeWarning: (message: string) => void;
   /** Puts the warning into the model's context. */
   sendMessage: SendMessage;
-  /** When false, `warn` becomes a no-op — use when the LLM message is the
-   * only desired surface (e.g. oversized PR / divergent push warnings). */
-  notifyUI?: boolean;
 }
 
 export interface Warner {
-  /** One warning, on whichever surface the mode actually has. No-op when
-   * `notifyUI` is false. */
+  /** One warning, on whichever surface the mode actually has. */
   warn: (ctx: ExtensionContext, message: string) => void;
   /** The same warning, as a message the model reads. */
   warnLLM: (ctx: ExtensionContext, message: string) => void;
@@ -53,11 +49,10 @@ export interface Warner {
  * failure must never become the reason a push fails. Losing one warning beats
  * blocking a push.
  */
-export function createWarner(sinks: WarningSinks & { notifyUI?: boolean }, customType: string): Warner {
-  const { writeWarning, sendMessage, notifyUI = true } = sinks;
+export function createWarner(sinks: WarningSinks, customType: string): Warner {
+  const { writeWarning, sendMessage } = sinks;
 
   const warn = (ctx: ExtensionContext, message: string): void => {
-    if (!notifyUI) return;
     // `ctx.ui.notify` is a no-op in print/json modes, so stderr carries the
     // warning there — the only surface a CI or `-p` run can see. Never both:
     // stderr next to a live TUI corrupts it, which is why the split is
