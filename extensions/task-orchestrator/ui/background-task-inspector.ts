@@ -17,6 +17,7 @@ import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
 import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
+import type { InboxState } from "./inbox-state.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
@@ -75,6 +76,12 @@ export class TaskInspector implements Component {
 	private selected = 0;
 	private expanded = false;
 	private output = "";
+	// Control-inbox state for the SELECTED task, for the Details pane's
+	// `Inbox` row. Refreshed on the same poll tick as the log, so a steer
+	// sent while the overlay is open shows up without a manual refresh.
+	// Undefined when the task has no inbox, or the inbox has nothing to
+	// report — then no row is rendered.
+	private inbox: InboxState | undefined;
 	// Pre-start reason when the expanded task never ran (queued / stashed /
 	// paused): the log call is skipped and Details shows this instead of
 	// the ambiguous `No output yet`. Null once the task started.
@@ -409,6 +416,9 @@ export class TaskInspector implements Component {
 		this.pendingReason = null;
 		this.detailsScroll = 0;
 		this.deep = false;
+		// The inbox is selection-scoped state, exactly like the log: keeping
+		// it would show one task's queued steers under another task's header.
+		this.inbox = undefined;
 	}
 
 	private moveSelection(delta: number): void {
@@ -474,6 +484,7 @@ export class TaskInspector implements Component {
 		this.pendingReason = null;
 		this.detailsScroll = 0;
 		this.deep = false;
+		this.inbox = undefined;
 		this.requestRender();
 	}
 
@@ -509,6 +520,7 @@ export class TaskInspector implements Component {
 					this.pendingReason = null;
 					this.detailsScroll = 0;
 					this.deep = false;
+					this.inbox = undefined;
 				}
 				// Selection moved under an live follow stream (task
 				// vanished or index shifted): kill the stale stream so
@@ -550,6 +562,22 @@ export class TaskInspector implements Component {
 				// healed or failed since arming.
 				else if (live.kind === "restart" && live.bulkOffer !== null) {
 					this.modal = { kind: "restart", taskId: live.taskId, bulkOffer: this.downstreamOffer(live.taskId) };
+				}
+			}
+			// The inbox is read on every poll tick, next to the log, because
+			// both answer the same question ("what is this task doing right
+			// now?") and both must refresh together. It is OUTSIDE the
+			// expanded gate: the row belongs to the selected task, and
+			// selection is known whether or not the pane is open.
+			//
+			// Best-effort: a backend without the optional `inbox` accessor, or
+			// a throw, leaves the row absent rather than breaking the pane.
+			const inboxTarget = this.selectedTask();
+			if (inboxTarget) {
+				try {
+					this.inbox = this.backend.inbox?.(inboxTarget);
+				} catch {
+					this.inbox = undefined;
 				}
 			}
 			if (this.expanded && this.selectedTask() && !this.following) {
@@ -1126,6 +1154,7 @@ export class TaskInspector implements Component {
 				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
 				nowIso: this.nowIso,
 				deep: this.deep,
+				inbox: this.inbox,
 			})
 			: [];
 

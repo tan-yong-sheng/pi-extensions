@@ -23,4 +23,8 @@ export type NoteDispatchEntry = {
 	completionInstruction?: string;
 	subagentAgent?: string;
 	delay?: string;
+	// Per-run control-inbox path (#98): minted by the parent at dispatch and
+	// injected into the child as PI_AGENT_INBOX. Persisted on the blob so a
+	// later steer/queue action reads the path instead of re-deriving it.
+	controlInbox?: string;
 };

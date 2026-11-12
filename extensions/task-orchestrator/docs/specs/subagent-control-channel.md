@@ -70,11 +70,14 @@ are platform-independent — the same reason the `pi-subagents` project
 abandoned `SIGUSR2`-based interrupts, which Windows cannot deliver across
 processes.
 
-**The user surface.** Two new tool actions on the existing `subagent` tool:
-`action: "steer"` delivers a message to a running subagent's next turn
-boundary; `action: "queue"` delivers a message to be processed after its
-current work finishes. Both report the delivery disposition, so the caller
-knows whether the message was queued or actually accepted.
+**The user surface.** One new tool action on the existing `subagent` tool:
+`action: "inbox"` is the single control-channel surface, with an `op`
+parameter selecting the operation. `op: "steer"` delivers a message to a
+running subagent's next turn boundary; `op: "followup"` delivers a message
+to be processed after its current work finishes; `op: "read"` (the
+default) reports the inbox state; `op: "close"` closes the inbox. All
+report the delivery disposition, so the caller knows whether the message
+was queued or actually accepted.
 
 **What stays the same.** The child still writes a JSON event stream to
 stdout. The activity pane, the error row, the `<subagent-result>` block and
@@ -120,8 +123,8 @@ runner reproduces Pi's own event projection rather than inventing a format.
 35. As a user, I want the control inbox cleaned up when the subagent finishes, so that the filesystem does not accumulate per-run directories.
 36. As a user, I want the subagent's transcript and session file written as before, so that resume and export keep working.
 37. As a user, I want a background subagent to still be killable and restartable through the existing `bg_task` actions, so that steering does not introduce a second lifecycle.
-38. As a user, I want the whole feature to be off by default until it is proven, so that existing behaviour is unchanged for anyone who does not use it.
-39. As a user, I want the feature to be switchable per project, so that a repo that forbids it can say so.
+38. As a user, I want the whole feature to work without any configuration step, so that I do not have to enable a switch before steering works.
+39. As a user, I want the feature to need no settings.json change, so that it works the same in every project and container.
 40. As a user, I want a steering failure to be visible in the parent session's footer or a notification, so that a request that never landed is not silent.
 41. As a user, I want the two lanes to have separate policies (a steer interrupts, a follow-up waits), so that "correct it now" and "and then also do this" stay distinguishable.
 42. As a user, I want a steer message to be delivered before the next model call rather than after it, so that the correction actually changes the next step.
@@ -300,8 +303,9 @@ runner reproduces Pi's own event projection rather than inventing a format.
 - A **status action for pending messages** is included: the caller can read
   the pending steer and follow-up lists without sending anything.
 - A **cancel action** for a pending message is included.
-- The feature is **off by default** and switchable per project, so existing
-  behaviour is unchanged for anyone who does not opt in.
+- The feature is **always on**: every dispatched background subagent runs
+  through the runner, so its control inbox is live. There is no
+  settings.json switch and no opt-in step.
 - The capability is a property of the **subagent**, not of one dispatch
   path: a subagent dispatched from a chain link or by another extension is
   steerable on the same terms.

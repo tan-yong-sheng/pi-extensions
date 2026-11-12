@@ -5,6 +5,7 @@ import { taskMetadata } from "../model/task-label.ts";
 import { formatToolCall, type DisplayItem } from "../model/tool-call-format.ts";
 import { formatDuration, isStoppedResult, taskActivity, taskState, taskTiming, type PueueTask } from "../model/task-state.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
+import { inboxSummary, type InboxState } from "./inbox-state.ts";
 import { fitBody, fitField, fitStyledBody, type OverlayTextMetrics } from "./overlay-layout.ts";
 import {
 	commandFor,
@@ -57,6 +58,10 @@ export type DetailsInput = {
 	/** Full-output mode (`o`): the deep log is already in `output`, so this only
 	 * lifts the display bounds and the activity cap. */
 	deep?: boolean;
+	/** Control-inbox state for the task, for the `Inbox` row. Undefined when
+	 * the task has no control inbox, or when the inbox has nothing to report
+	 * (no pending, delivered, or rejected requests) — then no row is shown. */
+	inbox?: InboxState | undefined;
 };
 
 /** Activity rows kept in the default view. Ten matches the inline card's
@@ -192,6 +197,13 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 
 	addField("Completion  ", completionText(task));
 	addField("Wake        ", wakeText(task, theme));
+	// The control inbox: what is queued to interrupt this subagent, and how
+	// much already landed. A steered task is doing something its row does not
+	// say, so this is the field that makes the steering visible. It carries
+	// the pending messages' TEXT, not just a count — "1 pending" cannot tell
+	// a reader whether the queued correction is the one they sent.
+	const inbox = inboxSummary(input.inbox);
+	if (inbox) addField("Inbox       ", inbox);
 	// Activity recency (last-log-output time). Missing/stale → no row.
 	try {
 		const activity = taskActivity(task, nowMs, input.activityMtime);
