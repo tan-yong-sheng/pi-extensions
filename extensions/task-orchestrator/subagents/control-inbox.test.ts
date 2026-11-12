@@ -460,15 +460,13 @@ describe("closeControlInbox", () => {
 		try {
 			// Hold the lock with a directory that cannot be removed: the
 			// stale-break does rmdir(2), which fails on a non-empty
-			// directory, so the lock stays held past LOCK_TIMEOUT_MS and
-			// withInboxLock gives up.
+			// directory, so the lock stays held and withInboxLock gives up.
+			// The short timeout keeps the test fast; the production default
+			// (4s) exercises the same path.
 			const lock = join(dir, ".lock");
 			mkdirSync(lock, { mode: 0o700 });
 			writeFileSync(join(lock, "holder"), "held");
-			// The lock is fresh, so the stale-break does not fire until
-			// LOCK_STALE_MS; wait past it so the attempt is made and fails.
-			await new Promise((resolve) => setTimeout(resolve, 1_100));
-			expect(() => closeControlInbox(dir)).toThrow(/could not be closed/);
+			expect(() => closeControlInbox(dir, 200)).toThrow(/could not be closed/);
 			// The marker must NOT be published: a close that never happened
 			// must not look like a close, or later submits would be refused
 			// against a marker nobody wrote.
@@ -476,7 +474,7 @@ describe("closeControlInbox", () => {
 			// A submit that cannot take the lock is refused with a stated
 			// reason, and nothing is left behind — the request is neither
 			// accepted nor silently dropped.
-			const refused = submitControlRequest(dir, { kind: "follow-up", message: "during held lock", id: "afc-1", timestamp: 1 });
+			const refused = submitControlRequest(dir, { kind: "follow-up", message: "during held lock", id: "afc-1", timestamp: 1 }, 200);
 			expect(refused.ok).toBe(false);
 			if (!refused.ok) expect(refused.reason).toContain("busy");
 			expect(consumeControlInbox(dir).requests).toEqual([]);
@@ -683,8 +681,7 @@ describe("closeControlInbox", () => {
 			const lock = join(dir, ".lock");
 			mkdirSync(lock, { mode: 0o700 });
 			writeFileSync(join(lock, "holder"), "held");
-			await new Promise((resolve) => setTimeout(resolve, 1_100));
-			expect(closeControlInboxIfEmpty(dir)).toBeUndefined();
+			expect(closeControlInboxIfEmpty(dir, 200)).toBeUndefined();
 
 			// With the lock released, the close succeeds once the lane is empty.
 			rmSync(lock, { recursive: true, force: true });

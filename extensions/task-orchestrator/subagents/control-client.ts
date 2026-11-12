@@ -19,6 +19,7 @@ import { existsSync } from "node:fs";
 import {
 	closeControlInbox,
 	controlInboxClosed,
+	CONTROL_LANES,
 	FOLLOW_UP_LOG_MARKER,
 	listControlInbox,
 	STEER_LOG_MARKER,
@@ -54,7 +55,7 @@ export type ControlClientDeps = {
 	/** Injectable delay so tests do not wait on real time. */
 	sleep: (ms: number) => Promise<void>;
 	/** How long to wait for the child's outcome line before reporting
-	 * "pending". Default 30s — long enough for a watch tick plus a
+	 * "pending". Default 10s — long enough for a watch tick plus a
 	 * `pueue log` round trip, short enough that a wedged child does not
 	 * hang the tool call. */
 	deadlineMs?: number;
@@ -101,22 +102,51 @@ export type ControlInboxCancel =
 	| { ok: true; inbox: string; alreadyClosed: boolean }
 	| { ok: false; reason: string };
 
+/** The causes a control action can be refused for. Each has a different
+ * fix, so they are distinguished rather than merged into one "cannot
+ * act" — a caller who cannot tell them apart cannot act on the
+ * refusal. */
+type ControlRefusalCause = "not-a-subagent" | "no-inbox-recorded";
+
+/** Shared refusal wording. One definition because the same cause must
+ * read the same way on every surface: two texts for one cause force the
+ * caller to guess whether they mean the same thing. Each surface appends
+ * its own clause for what it was trying to do. */
+const REFUSAL_TEXT: Record<ControlRefusalCause, (numericId: number) => string> = {
+	"not-a-subagent": (id) => `pueue:${id} is a shell task, not a subagent`,
+	"no-inbox-recorded": (id) =>
+		`pueue:${id} has no recorded control inbox — it was dispatched before the control channel existed, the record was lost, or the task has already finished and its delivery record was purged.`,
+};
+
+/** Resolve the inbox a control action should act on, or the cause it
+ * cannot.
+ *
+ * One place, because every control surface (the status report, the
+ * cancel, and the delivery) has to answer the same two questions first:
+ * is this task a subagent, and does it have a recorded inbox? Deciding
+ * them per surface is how the three copies drifted apart. */
+function resolveControlInbox(
+	target: ControlInboxTarget,
+): { ok: true; inbox: string } | { ok: false; cause: ControlRefusalCause } {
+	if (target.subagentAgent === undefined) return { ok: false, cause: "not-a-subagent" };
+	if (target.controlInbox === undefined) return { ok: false, cause: "no-inbox-recorded" };
+	return { ok: true, inbox: target.controlInbox };
+}
+
 /** Read-only inbox report (#101): pending request counts per lane, whether
  * the inbox directory exists, and whether it is closed. Uses
  * listControlInbox — it claims nothing, so a later consume still yields
  * every pending request. A non-subagent or an unrecorded inbox is
  * reported as a fact (ok:false + reason), not thrown. */
 export function controlInboxStatus(target: ControlInboxTarget): ControlInboxStatus {
-	if (target.subagentAgent === undefined) {
-		return { ok: false, reason: `pueue:${target.numericId} is a shell task, not a subagent — it has no control inbox.` };
+	const resolved = resolveControlInbox(target);
+	if (!resolved.ok) {
+		if (resolved.cause === "not-a-subagent") {
+			return { ok: false, reason: `${REFUSAL_TEXT[resolved.cause](target.numericId)} — it has no control inbox.` };
+		}
+		return { ok: false, reason: REFUSAL_TEXT[resolved.cause](target.numericId) };
 	}
-	if (target.controlInbox === undefined) {
-		return {
-			ok: false,
-			reason: `pueue:${target.numericId} has no recorded control inbox — it was dispatched before the control channel existed, the record was lost, or the task has already finished and its delivery record was purged.`,
-		};
-	}
-	const inbox = target.controlInbox;
+	const inbox = resolved.inbox;
 	const exists = existsSync(inbox);
 	const listed = listControlInbox(inbox);
 	return {
@@ -136,16 +166,14 @@ export function controlInboxStatus(target: ControlInboxTarget): ControlInboxStat
  * still drain through consumeControlInbox and are not retracted. A missing
  * inbox directory is reported rather than created. */
 export function cancelControlInbox(target: ControlInboxTarget): ControlInboxCancel {
-	if (target.subagentAgent === undefined) {
-		return { ok: false, reason: `pueue:${target.numericId} is a shell task, not a subagent — it has no control inbox to cancel.` };
+	const resolved = resolveControlInbox(target);
+	if (!resolved.ok) {
+		if (resolved.cause === "not-a-subagent") {
+			return { ok: false, reason: `${REFUSAL_TEXT[resolved.cause](target.numericId)} — it has no control inbox to cancel.` };
+		}
+		return { ok: false, reason: REFUSAL_TEXT[resolved.cause](target.numericId) };
 	}
-	if (target.controlInbox === undefined) {
-		return {
-			ok: false,
-			reason: `pueue:${target.numericId} has no recorded control inbox — it was dispatched before the control channel existed, the record was lost, or the task has already finished and its delivery record was purged.`,
-		};
-	}
-	const inbox = target.controlInbox;
+	const inbox = resolved.inbox;
 	if (!existsSync(inbox)) {
 		return { ok: false, reason: `control inbox for pueue:${target.numericId} is missing: ${inbox}` };
 	}
@@ -163,7 +191,16 @@ export function cancelControlInbox(target: ControlInboxTarget): ControlInboxCanc
 	return { ok: true, inbox, alreadyClosed };
 }
 
-const DEFAULT_DEADLINE_MS = 30_000;
+/** How long the client waits for the child's outcome line before
+ * reporting "pending". The watch ticks every 250ms, so a healthy child
+ * reports well inside this; past it the request is still queued and
+ * "pending" is the honest answer.
+ *
+ * One definition: the client module owns the deadline, so the tool
+ * action and the client can never disagree about how long a steer
+ * waits before it is reported as "pending". */
+export const CONTROL_DEADLINE_MS = 10_000;
+
 const DEFAULT_POLL_MS = 1_000;
 
 /** One marker line carries `<marker> <lane-word> <id> <outcome>`; the lane
@@ -214,15 +251,43 @@ export function parseFollowUpLogLine(
 	return parseControlLogLine(log, requestId, FOLLOW_UP_LOG_MARKER, "follow-up");
 }
 
+/** The lane's protocol identity, plus the words this module uses when it
+ * refuses an action on it. The phrases live with the lane so a lane's
+ * wording cannot drift from its marker.
+ *
+ * The protocol facts (kind, marker, lane word) come from the protocol
+ * module, which owns them: this module adds only the wording. */
+type Lane = {
+	kind: ControlKind;
+	marker: string;
+	laneWord: string;
+	/** The noun for the request itself ("steer", "follow-up"). */
+	noun: string;
+	/** How the request reaches the child ("to steer", "for a follow-up"). */
+	verb: string;
+	/** How the request is described in a refusal ("steered", "sent a
+	 * follow-up"). */
+	pastParticiple: string;
+	/** What the request would do if the task were live. */
+	purpose: string;
+};
+
 const LANE = {
-	steer: { kind: "steer" as ControlKind, marker: STEER_LOG_MARKER, laneWord: "steer", noun: "steer" },
-	"follow-up": {
-		kind: "follow-up" as ControlKind,
-		marker: FOLLOW_UP_LOG_MARKER,
-		laneWord: "follow-up",
-		noun: "follow-up",
+	steer: {
+		...CONTROL_LANES.steer,
+		noun: "steer",
+		verb: "to steer",
+		pastParticiple: "steered",
+		purpose: "there is no live turn to steer",
 	},
-} as const;
+	"follow-up": {
+		...CONTROL_LANES["follow-up"],
+		noun: "follow-up",
+		verb: "for a follow-up",
+		pastParticiple: "sent a follow-up",
+		purpose: "there is no live turn to queue a follow-up on",
+	},
+} as const satisfies Record<string, Lane>;
 
 /** Deliver a control-inbox request (steer or follow-up) to a subagent and
  * report what happened. Refusals are distinguished by cause — finished
@@ -248,31 +313,33 @@ async function deliverControlRequest(
 	if (target.state === "done") {
 		return {
 			ok: false,
-			reason: `pueue:${target.numericId} is no longer running (state: done) — there is no live turn to ${lane.noun === "steer" ? "steer" : "queue a follow-up on"}. Dispatch a new task instead.`,
+			reason: `pueue:${target.numericId} is no longer running (state: done) — ${lane.purpose}. Dispatch a new task instead.`,
 		};
 	}
-	if (target.subagentAgent === undefined) {
+	const resolved = resolveControlInbox(target);
+	if (!resolved.ok) {
+		if (resolved.cause === "not-a-subagent") {
+			return {
+				ok: false,
+				reason: `${REFUSAL_TEXT[resolved.cause](target.numericId)} — it has no model turn ${lane.verb}.`,
+			};
+		}
 		return {
 			ok: false,
-			reason: `pueue:${target.numericId} is a shell task, not a subagent — it has no model turn ${lane.noun === "steer" ? "to steer" : "for a follow-up"}.`,
+			reason: `${REFUSAL_TEXT[resolved.cause](target.numericId)} — it cannot be ${lane.pastParticiple}.`,
 		};
 	}
-	if (target.controlInbox === undefined) {
-		return {
-			ok: false,
-			reason: `pueue:${target.numericId} has no recorded control inbox (dispatched before the control channel or the record was lost) — it cannot be ${lane.noun === "steer" ? "steered" : "sent a follow-up"}.`,
-		};
+	const inbox = resolved.inbox;
+	if (!existsSync(inbox)) {
+		return { ok: false, reason: `control inbox for pueue:${target.numericId} is missing: ${inbox}` };
 	}
-	if (!existsSync(target.controlInbox)) {
-		return { ok: false, reason: `control inbox for pueue:${target.numericId} is missing: ${target.controlInbox}` };
-	}
-	if (controlInboxClosed(target.controlInbox)) {
+	if (controlInboxClosed(inbox)) {
 		return { ok: false, reason: `control inbox for pueue:${target.numericId} is closed — the runner already exited.` };
 	}
 
 	let submitted: ReturnType<typeof submitControlRequest>;
 	try {
-		submitted = submitControlRequest(target.controlInbox, {
+		submitted = submitControlRequest(inbox, {
 			kind: lane.kind,
 			message,
 		});
@@ -286,7 +353,7 @@ async function deliverControlRequest(
 	}
 	const requestId = submitted.request.id;
 
-	const deadlineMs = deps.deadlineMs ?? DEFAULT_DEADLINE_MS;
+	const deadlineMs = deps.deadlineMs ?? CONTROL_DEADLINE_MS;
 	const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
 	const deadline = Date.now() + deadlineMs;
 	for (;;) {

@@ -16,7 +16,7 @@
 // lookup and the pueue log reader as inputs and returns plain text plus
 // a details object. Both callers own their own tool-result shape.
 
-import { cancelControlInbox, controlInboxStatus, followUpTask, steerTask, type ControlClientDeps } from "./control-client.ts";
+import { cancelControlInbox, controlInboxStatus, CONTROL_DEADLINE_MS, followUpTask, steerTask, type ControlClientDeps } from "./control-client.ts";
 import { displayId, taskState, type PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
 
@@ -64,14 +64,17 @@ export function parseInboxOp(op: string | undefined): { op: InboxOp } | { error:
 
 /** Build the pueue log reader the control client needs. The caller
  * supplies the raw read so this module stays free of the pueue backend. */
-export function controlClientDeps(readLog: (numericId: number) => Promise<string>, signal?: AbortSignal): ControlClientDeps {
+export function controlClientDeps(readLog: (numericId: number) => Promise<string>): ControlClientDeps {
 	return {
 		readLog,
 		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 		// Bounded wait for the child's outcome line: the watch ticks every
 		// 250ms, so a healthy child reports well inside this; past it the
 		// request is still queued and "pending" is the honest answer.
-		deadlineMs: 10_000,
+		// This is the effective deadline for every caller — the client
+		// module's own default is only a fallback for a caller that
+		// builds its own deps.
+		deadlineMs: CONTROL_DEADLINE_MS,
 		pollMs: 500,
 	};
 }
@@ -118,6 +121,10 @@ export async function runInboxAction(request: InboxActionRequest): Promise<Inbox
 	// outcome logic lives in control-client.ts — this arm only assembles
 	// the target from daemon + delivery state.
 	const deliver = op === "steer" ? steerTask : followUpTask;
+	// The label the user reads the outcome under. One table so the
+	// refusal, the outcome, and the action name cannot disagree about
+	// which operation ran.
+	const label = op === "steer" ? "Steer" : "Follow-up";
 	const report = await deliver(controlClientDeps(request.readLog), {
 		numericId,
 		state: taskState(task).state,
@@ -128,7 +135,7 @@ export async function runInboxAction(request: InboxActionRequest): Promise<Inbox
 	await request.refresh?.();
 	if (!report.ok) {
 		return {
-			text: `${op === "steer" ? "Steer" : "Follow-up"} refused for ${displayId(numericId)}: ${report.reason}`,
+			text: `${label} refused for ${displayId(numericId)}: ${report.reason}`,
 			details,
 			refused: true,
 		};
@@ -140,7 +147,7 @@ export async function runInboxAction(request: InboxActionRequest): Promise<Inbox
 				: "queued — the runner has not reported an outcome yet; it will be applied on its next watch tick and run when the current work ends"
 			: `${report.outcome} by the runner (request ${report.requestId})`;
 	return {
-		text: `${op === "steer" ? "Steer" : "Follow-up"} ${outcomeText} for ${displayId(numericId)}.`,
+		text: `${label} ${outcomeText} for ${displayId(numericId)}.`,
 		details,
 		refused: false,
 	};

@@ -1226,7 +1226,9 @@ describe("control watch (follow-up lane, #100)", () => {
 			const io = collectIO();
 			const session = followUpSession();
 			const runtime = fakeRuntime(session);
-			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			// A short close budget: the production one is 3s, and this test
+			// only proves the drain GIVES UP on a lock that never frees.
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: 300 });
 			expect(code).toBe(1);
 			expect(io.errors.join("\n")).toContain("could not be closed");
 		} finally {

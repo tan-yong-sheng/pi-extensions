@@ -56,6 +56,9 @@ import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
 export const CONTROL_KINDS = ["steer", "follow-up"] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
 
+/** The directory claimed requests are moved into, for diagnosis. */
+export const CONSUMED_DIR = "consumed";
+
 // ── Steer outcome wire format (#99) ────────────────────────────────────────
 //
 // The runner reports each steer it applied (or refused) as ONE stderr line
@@ -81,6 +84,26 @@ export const FOLLOW_UP_LOG_MARKER = "@@task-orchestrator-follow-up";
 export function followUpLogLine(requestId: string, outcome: string): string {
 	return `${FOLLOW_UP_LOG_MARKER} follow-up ${requestId} ${outcome}`;
 }
+
+/** One lane's protocol identity: which directory it is, which marker its
+ * log lines carry, the lane word those lines use, and how to build one.
+ *
+ * One definition because the three facts must not drift: the parent polls
+ * for a marker, the runner writes lines under a lane word, and both sides
+ * read the kind out of the same table. A lane whose marker and lane word
+ * disagree would let a steer line satisfy a follow-up poll. */
+export type ControlLane = {
+	kind: ControlKind;
+	marker: string;
+	laneWord: string;
+	/** Build one outcome line for this lane. */
+	logLine: (requestId: string, outcome: string) => string;
+};
+
+export const CONTROL_LANES: { readonly [K in ControlKind]: ControlLane } = {
+	steer: { kind: "steer", marker: STEER_LOG_MARKER, laneWord: "steer", logLine: steerLogLine },
+	"follow-up": { kind: "follow-up", marker: FOLLOW_UP_LOG_MARKER, laneWord: "follow-up", logLine: followUpLogLine },
+};
 
 /** Declared bound on the stored (escape-stripped) message body, in UTF-8
  * bytes. Matches the 128 KiB cap recorded in the control-channel research
@@ -302,7 +325,7 @@ function ensureOwnedDir(dir: string): void {
 export function createControlInboxAt(inboxDir: string): string {
 	ensureOwnedDir(inboxDir);
 	for (const kind of CONTROL_KINDS) ensureOwnedDir(join(inboxDir, kind));
-	ensureOwnedDir(join(inboxDir, "consumed"));
+	ensureOwnedDir(join(inboxDir, CONSUMED_DIR));
 	ensureOwnedDir(join(inboxDir, "rejected"));
 	return inboxDir;
 }
@@ -362,11 +385,27 @@ function pendingFileCount(dir: string): number {
 	}
 }
 
+/** How many requests were claimed into the consumed directory of one
+ * lane. The protocol module owns that directory's name, so the count
+ * lives here too: a caller that counted it elsewhere would re-derive the
+ * layout and could drift from it.
+ *
+ * Counts the files, not the requests: a claimed request is one file, so
+ * the two agree. A missing directory counts as zero. */
+export function countConsumedFiles(inboxDir: string, kind: ControlKind): number {
+	return pendingFileCount(join(inboxDir, CONSUMED_DIR, kind));
+}
+
 /** Validate and atomically store one request. Returns the accepted request
  * (with minted id/timestamp when absent and the escape-stripped message)
  * or a refusal with a stated reason. A refused request never reaches a
- * session. */
-export function submitControlRequest(inboxDir: string, input: ControlSubmitInput): ControlSubmitResult {
+ * session.
+ *
+ * `lockTimeoutMs` overrides how long the write lock is awaited before the
+ * submit is refused as busy. It exists so a caller on a latency-sensitive
+ * path (and a test) does not pay the full default wait; production
+ * callers omit it and get the default. */
+export function submitControlRequest(inboxDir: string, input: ControlSubmitInput, lockTimeoutMs?: number): ControlSubmitResult {
 	if (!isRecord(input)) return { ok: false, reason: "request payload is not an object" };
 	if (!existsSync(inboxDir)) return { ok: false, reason: `inbox does not exist: ${inboxDir}` };
 	const candidate = {
@@ -419,7 +458,7 @@ export function submitControlRequest(inboxDir: string, input: ControlSubmitInput
 			throw error;
 		}
 		return { ok: true, request };
-	}) ?? { ok: false, reason: "control inbox is busy: could not acquire the write lock" };
+	}, lockTimeoutMs) ?? { ok: false, reason: "control inbox is busy: could not acquire the write lock" };
 }
 
 /** Scan both lane directories without touching anything: valid requests
@@ -537,7 +576,7 @@ export function consumeControlInbox(inboxDir: string, kinds?: readonly ControlKi
 	const { ordered, rejected } = scanInbox(inboxDir, kinds);
 	const requests: ControlRequest[] = [];
 	for (const entry of ordered) {
-		if (claimFile(entry.path, join(inboxDir, "consumed", entry.kind), entry.name) === "moved") {
+		if (claimFile(entry.path, join(inboxDir, CONSUMED_DIR, entry.kind), entry.name) === "moved") {
 			requests.push(entry.request!);
 		}
 		// "exists"/"error": another consumer claimed it, or the move failed
@@ -582,19 +621,27 @@ export function listControlInbox(inboxDir: string): ControlInboxResult {
  * Takes the inbox lock, so the marker is published as one ordered step
  * against in-flight writers: a writer whose check-and-rename already
  * committed is in a lane the runner drains, and a writer that takes the
- * lock afterwards sees the marker and is refused. */
-export function closeControlInbox(inboxDir: string): void {
+ * lock afterwards sees the marker and is refused.
+ *
+ * `lockTimeoutMs` overrides how long the lock is awaited before the close
+ * fails loudly; production callers omit it and get the default. */
+export function closeControlInbox(inboxDir: string, lockTimeoutMs?: number): void {
 	ensureOwnedDir(inboxDir);
-	const published = withInboxLock(inboxDir, (): boolean => {
-		writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
-		return true;
-	});
+	const effectiveTimeoutMs = lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+	const published = withInboxLock(
+		inboxDir,
+		(): boolean => {
+			writeFileSync(join(inboxDir, CLOSED_MARKER), "", { encoding: "utf8", mode: 0o600 });
+			return true;
+		},
+		lockTimeoutMs,
+	);
 	// undefined means the lock could not be taken within LOCK_TIMEOUT_MS: the
 	// marker was NOT written. Reporting a close that never happened would let
 	// a later submit be accepted into a lane nobody drains, so the failure is
 	// reported to the caller instead of being swallowed.
 	if (published !== true) {
-		throw new Error(`control inbox could not be closed: the inbox lock was held by another process for more than ${LOCK_TIMEOUT_MS}ms`);
+		throw new Error(`control inbox could not be closed: the inbox lock was held by another process for more than ${effectiveTimeoutMs}ms`);
 	}
 }
 
