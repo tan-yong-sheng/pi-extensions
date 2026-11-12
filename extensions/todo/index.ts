@@ -122,7 +122,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
-		// Cap consecutive nudges per user turn to prevent infinite loops if the agent is stuck
+		// Cap consecutive nudges per run to prevent infinite loops if the agent is stuck
 		const MAX_NUDGES = 2;
 		if (completionNudges >= MAX_NUDGES) {
 			return;
