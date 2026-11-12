@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import todoExtension from "../index.ts";
 import type { TodoState } from "../types.ts";
+
+type RegistrationSurface = Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on">;
 
 function harness(branch: unknown[] = []) {
 	const registeredTools: any[] = [];
@@ -9,7 +12,7 @@ function harness(branch: unknown[] = []) {
 	const widgetCalls: unknown[] = [];
 	const statusCalls: unknown[] = [];
 
-	const mockPi: any = {
+	const mockPi: RegistrationSurface = {
 		registerTool(def: any) {
 			registeredTools.push(def);
 		},
@@ -19,10 +22,15 @@ function harness(branch: unknown[] = []) {
 		on(event: string, fn: Function) {
 			listeners[event] = listeners[event] || [];
 			listeners[event].push(fn);
+			return () => {
+				listeners[event] = (listeners[event] ?? []).filter((h) => h !== fn);
+			};
 		},
 	};
 
-	todoExtension(mockPi);
+	// The extension only uses these three surfaces; the cast keeps them type-checked
+	// against the real SDK instead of accepting any shape.
+	todoExtension(mockPi as ExtensionAPI);
 
 	const ctx: any = {
 		hasUI: true,

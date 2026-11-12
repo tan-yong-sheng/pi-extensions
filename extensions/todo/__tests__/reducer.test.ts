@@ -27,14 +27,14 @@ describe("todo reducer", () => {
 	});
 
 	test("transitions pending -> in_progress on start", () => {
-		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		const state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
 		const res = reduceTodo(state, { type: "start", id: 1 });
 		expect(res.success).toBe(true);
 		expect(res.state.items[0].status).toBe("in_progress");
 	});
 
 	test("CRITICAL: rejects pending -> completed directly (anti-batching)", () => {
-		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		const state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
 		// Try to complete without starting:
 		const res = reduceTodo(state, { type: "complete", id: 1 });
 		expect(res.success).toBe(false);
@@ -124,7 +124,7 @@ describe("todo reducer", () => {
 	});
 
 	test("treats a duplicate id batch as one start", () => {
-		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		const state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
 
 		// Distinct-but-repeated ids must not look like parallel work to the guard.
 		const res = reduceTodo(state, { type: "start", ids: [1, 1] }, { allowParallelInProgress: false });
@@ -134,14 +134,14 @@ describe("todo reducer", () => {
 	});
 
 	test("falls back to id when ids is an empty array", () => {
-		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		const state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
 		const res = reduceTodo(state, { type: "start", id: 1, ids: [] });
 		expect(res.success).toBe(true);
 		expect(res.state.items[0].status).toBe("in_progress");
 	});
 
 	test("rejects start/complete/cancel with no id", () => {
-		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		const state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
 
 		for (const action of [
 			{ type: "start" as const },
