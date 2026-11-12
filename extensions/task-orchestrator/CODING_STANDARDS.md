@@ -100,7 +100,19 @@ design. On conflict, shared rules win — then update this file.
 - Threshold overrides for known-inherent complexity stay visible under
   higher ceilings, never hidden (see `.fallowrc.json`).
 
-## 8. Style
+## 8. Tool-parameter placement
+
+- A management or control parameter goes on the tool whose task kinds
+  it can legitimately act on. If it applies to every task kind a tool
+  covers, it goes on that tool; if it applies to only some kinds, it
+  goes on the tool that owns those kinds — and only that tool. If it
+  applies to none, do not add it.
+- A general tool may expose a **read-only** view of a narrower tool's
+  capability, never the mutating operations. Mutating operations have
+  exactly one home: do not expose them on both tools.
+- Reason and rationale live in ADR-0005.
+
+## 9. Style
 
 - Tabs, double quotes, semicolons, `*.ts` extensions on relative imports
   (jiti/bundler resolution).
