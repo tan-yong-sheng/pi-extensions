@@ -591,6 +591,12 @@ export async function runRunnerPrint(
 	// would stop the loop from ever reaching its deadline check.
 	const closeBudgetMs = options?.closeBudgetMs ?? MAX_CLOSE_BUDGET_MS;
 	const closeLockTimeoutMs = Math.min(CLOSE_LOCK_TIMEOUT_MS, Math.floor(closeBudgetMs / 2));
+	// One deadline for the WHOLE shutdown, shared by the final drain and the
+	// fallback close in the finally block. Scoping it to the drain alone
+	// would let the fallback wait a fresh half-budget after the drain had
+	// already exhausted the budget, so the total shutdown could exceed the
+	// budget the error message promises.
+	const closeDeadline = Date.now() + closeBudgetMs;
 	// The retry delay is bounded the same way: a delay longer than the
 	// remaining budget would overshoot the deadline, so the failure would
 	// land after the budget rather than within it.
@@ -706,7 +712,6 @@ export async function runRunnerPrint(
 			// submit is refused). No interleaving strands an accepted
 			// request.
 			let passes = 0;
-			const closeDeadline = Date.now() + closeBudgetMs;
 			// The remaining budget, floored at zero. Every close attempt is
 			// bounded by what is LEFT of the budget, not by a share of the
 			// whole: an attempt started just before the deadline could
@@ -784,7 +789,13 @@ export async function runRunnerPrint(
 		// a later drain can still deliver it.
 		if (controlInboxDir !== undefined && !controlInboxClosed(controlInboxDir)) {
 			try {
-				closeControlInboxIfEmpty(controlInboxDir, closeLockTimeoutMs);
+				// The fallback close is bounded by what is LEFT of the close
+				// budget, not by a fresh share of the whole. The drain may
+				// already have spent the budget before it threw, and a
+				// fallback that waits a fresh half-budget would push the
+				// total shutdown past the budget the error message promises.
+				const remaining = Math.max(0, closeDeadline - Date.now());
+				if (remaining > 0) closeControlInboxIfEmpty(controlInboxDir, Math.min(closeLockTimeoutMs, remaining));
 			} catch {
 				// Best-effort: a failed marker must never block disposal.
 			}
