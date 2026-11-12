@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { formatDockHeader, formatDockItem, renderDockLines } from "../dock-view.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { formatDockHeader, renderDockLines } from "../dock-view.ts";
 import type { TodoState } from "../types.ts";
 
 const fakeTheme: any = {
@@ -49,5 +50,22 @@ describe("dock view formatting", () => {
 		expect(lines).toBeDefined();
 		expect(lines?.length).toBe(1);
 		expect(lines?.[0]).toContain("[+ expand]");
+	});
+
+	test("truncates every line to the requested width", () => {
+		const width = 24;
+		const wideState: TodoState = {
+			nextId: 4,
+			items: [
+				{ id: 1, text: "Explore the architecture of the whole system", status: "in_progress" },
+				{ id: 2, text: "Write the reducer with exhaustive transition tests", status: "pending" },
+			],
+		};
+
+		const lines = renderDockLines(wideState, fakeTheme, width, { collapsed: false });
+		expect(lines).toBeDefined();
+		for (const line of lines ?? []) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
 	});
 });

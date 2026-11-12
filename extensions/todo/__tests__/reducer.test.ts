@@ -103,5 +103,56 @@ describe("todo reducer", () => {
 		const cleared = reduceTodo(state, { type: "clear" });
 		expect(cleared.success).toBe(true);
 		expect(cleared.state.items.length).toBe(0);
+		expect(cleared.state.nextId).toBe(1);
+	});
+
+	test("rejects unknown ids without mutating state", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		state = reduceTodo(state, { type: "start", id: 1 }).state;
+
+		for (const action of [
+			{ type: "start" as const, id: 99 },
+			{ type: "start" as const, ids: [1, 99] },
+			{ type: "complete" as const, id: 99 },
+			{ type: "cancel" as const, id: 99 },
+		]) {
+			const res = reduceTodo(state, action);
+			expect(res.success).toBe(false);
+			expect(res.error).toContain("not found");
+			expect(res.state).toEqual(state);
+		}
+	});
+
+	test("treats a duplicate id batch as one start", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+
+		// Distinct-but-repeated ids must not look like parallel work to the guard.
+		const res = reduceTodo(state, { type: "start", ids: [1, 1] }, { allowParallelInProgress: false });
+		expect(res.success).toBe(true);
+		expect(res.message).toBe("Started task(s): #1");
+		expect(res.state.items[0].status).toBe("in_progress");
+	});
+
+	test("falls back to id when ids is an empty array", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		const res = reduceTodo(state, { type: "start", id: 1, ids: [] });
+		expect(res.success).toBe(true);
+		expect(res.state.items[0].status).toBe("in_progress");
+	});
+
+	test("rejects start/complete/cancel with no id", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+
+		for (const action of [
+			{ type: "start" as const },
+			{ type: "start" as const, ids: [] },
+			{ type: "complete" as const },
+			{ type: "cancel" as const },
+		]) {
+			const res = reduceTodo(state, action);
+			expect(res.success).toBe(false);
+			expect(res.error).toContain("required");
+			expect(res.state).toEqual(state);
+		}
 	});
 });

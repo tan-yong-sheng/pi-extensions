@@ -84,9 +84,12 @@ export function reduceTodo(
 		}
 
 		case "start": {
-			const targetIds = action.ids && action.ids.length > 0
-				? action.ids
-				: (action.id !== undefined ? [action.id] : []);
+			// Dedupe so a repeated id cannot trip the parallel guard or double-report.
+			const targetIds = [
+				...new Set(
+					action.ids && action.ids.length > 0 ? action.ids : action.id !== undefined ? [action.id] : [],
+				),
+			];
 
 			if (targetIds.length === 0) {
 				return {
