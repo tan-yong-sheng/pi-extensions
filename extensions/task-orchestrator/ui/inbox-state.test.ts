@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { consumeControlInbox, createControlInboxAt, submitControlRequest } from "../subagents/control-inbox.ts";
+import { closeControlInbox, consumeControlInbox, createControlInboxAt, submitControlRequest } from "../subagents/control-inbox.ts";
 import { inboxCounts, inboxPendingRows, readInboxState } from "./inbox-state.ts";
 
 // The Details pane's Inbox section. These tests pin the two things a reader
@@ -73,7 +73,7 @@ describe("readInboxState", () => {
 	test("a CLOSED marker is reported", () => {
 		const dir = makeInbox();
 		expect(readInboxState(dir)!.closed).toBe(false);
-		fs.writeFileSync(path.join(dir, "CLOSED"), "", "utf8");
+		closeControlInbox(dir);
 		expect(readInboxState(dir)!.closed).toBe(true);
 	});
 
@@ -111,7 +111,7 @@ describe("inboxCounts", () => {
 		const dir = makeInbox();
 		writeRequest(dir, "steer", "r1", "old", 10);
 		consumeControlInbox(dir);
-		fs.writeFileSync(path.join(dir, "CLOSED"), "", "utf8");
+		closeControlInbox(dir);
 		expect(inboxCounts(readInboxState(dir))).toContain("closed");
 	});
 });

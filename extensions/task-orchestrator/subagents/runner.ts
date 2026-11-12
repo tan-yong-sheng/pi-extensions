@@ -707,6 +707,14 @@ export async function runRunnerPrint(
 			// request.
 			let passes = 0;
 			const closeDeadline = Date.now() + closeBudgetMs;
+			// The remaining budget, floored at zero. Every close attempt is
+			// bounded by what is LEFT of the budget, not by a share of the
+			// whole: an attempt started just before the deadline could
+			// otherwise block for the full per-attempt timeout and land
+			// after the budget the error message promises. The deadline is
+			// checked BEFORE each attempt as well as after it, so the last
+			// attempt cannot straddle it.
+			const remainingBudgetMs = () => Math.max(0, closeDeadline - Date.now());
 			for (;;) {
 				const steered = await applySteerRequests(session, controlInboxDir, io);
 				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
@@ -715,7 +723,12 @@ export async function runRunnerPrint(
 					// Nothing pending and nothing queued: try to close. The
 					// close is refused if a request landed after the last
 					// apply — in which case the next pass delivers it.
-					const closed = closeControlInboxIfEmpty(controlInboxDir, closeLockTimeoutMs);
+					const remaining = remainingBudgetMs();
+					if (remaining === 0) {
+						throw new Error(`control inbox could not be closed within ${closeBudgetMs}ms: the inbox lock stayed held by another process`);
+					}
+					const attemptTimeoutMs = Math.min(closeLockTimeoutMs, remaining);
+					const closed = closeControlInboxIfEmpty(controlInboxDir, attemptTimeoutMs);
 					if (closed === true) break;
 					if (closed === undefined) {
 						// The inbox lock could not be taken: nothing is known
@@ -723,10 +736,11 @@ export async function runRunnerPrint(
 						// request. The budget bounds the retries, then the
 						// run fails loudly rather than spinning forever on a
 						// lock that never frees.
-						if (Date.now() >= closeDeadline) {
+						const left = remainingBudgetMs();
+						if (left === 0) {
 							throw new Error(`control inbox could not be closed within ${closeBudgetMs}ms: the inbox lock stayed held by another process`);
 						}
-						await sleep(closeRetryMs);
+						await sleep(Math.min(closeRetryMs, left));
 						continue;
 					}
 					continue;

@@ -8,9 +8,10 @@ written down, and what a change that touches a protocol's fact list costs.
 
 ## Context
 
-The control channel is a protocol with facts that must agree across four
-places: the child that writes requests, the child that applies them, the
-parent that submits them, and the overlay that reports them.
+The control channel is a protocol with facts that must agree across the
+parent that submits requests, the child that consumes and applies them,
+the parent that polls for outcomes, and the overlay that reports inbox
+state.
 
 When the feature landed, those facts were written down more than once:
 
@@ -148,7 +149,8 @@ same protocol.
 - `subagents/control-inbox.ts` — the protocol; one owner for the
   request shape, the lane table, the layout, and the atomic write.
 - `subagents/control-client.ts` — the parent side; one wording per
-  refusal cause.
+  refusal cause, and the lane parse helpers read the marker and lane word
+  from the protocol module rather than restating them.
 - `subagents/runner.ts` — the child side; one lane-apply implementation.
 - `ui/inbox-state.ts` — the overlay side; reads the protocol, does not
   restate it.

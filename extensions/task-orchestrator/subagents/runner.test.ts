@@ -1236,6 +1236,39 @@ describe("control watch (follow-up lane, #100)", () => {
 		}
 	}, 30_000);
 
+	test("the close budget bounds the whole shutdown, not just the retry count", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The lock can never be taken (a non-empty directory survives the
+			// stale-break's rmdir). The close attempt waits for the lock, so
+			// each attempt's duration is the lock timeout. The budget has to
+			// bound the TOTAL time to give up: an attempt started just before
+			// the deadline must not run for a full per-attempt timeout past
+			// it, because the error message promises the give-up happens
+			// "within <budget>ms".
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			writeFileSync(join(lock, "holder"), "held");
+			const io = collectIO();
+			const session = followUpSession();
+			const runtime = fakeRuntime(session);
+			const budgetMs = 300;
+			const startedAt = Date.now();
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: budgetMs });
+			const elapsed = Date.now() - startedAt;
+			expect(code).toBe(1);
+			expect(io.errors.join("\n")).toContain("could not be closed");
+			// The give-up must land within the budget, plus a small margin
+			// for the drain work that precedes it and for scheduling. The
+			// unfixed code overshot by roughly one per-attempt timeout
+			// (budget/2 = 150ms) because the deadline was only checked AFTER
+			// the attempt returned.
+			expect(elapsed).toBeLessThanOrEqual(budgetMs + 200);
+		} finally {
+			cleanup();
+		}
+	}, 30_000);
+
 	test("a request still in a lane when the run fails is not closed over by the shutdown fallback", async () => {
 		const { dir, cleanup } = inboxDir();
 		try {

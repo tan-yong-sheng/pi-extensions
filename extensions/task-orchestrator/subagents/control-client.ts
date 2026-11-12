@@ -239,7 +239,7 @@ export function parseSteerLogLine(
 	log: string,
 	requestId: string,
 ): { kind: "disposition"; value: string } | { kind: "refused"; reason: string } | undefined {
-	return parseControlLogLine(log, requestId, STEER_LOG_MARKER, "steer");
+	return parseControlLogLine(log, requestId, CONTROL_LANES.steer.marker, CONTROL_LANES.steer.laneWord);
 }
 
 /** The follow-up lane's parse helper — same contract as
@@ -248,7 +248,7 @@ export function parseFollowUpLogLine(
 	log: string,
 	requestId: string,
 ): { kind: "disposition"; value: string } | { kind: "refused"; reason: string } | undefined {
-	return parseControlLogLine(log, requestId, FOLLOW_UP_LOG_MARKER, "follow-up");
+	return parseControlLogLine(log, requestId, CONTROL_LANES["follow-up"].marker, CONTROL_LANES["follow-up"].laneWord);
 }
 
 /** The lane's protocol identity, plus the words this module uses when it
