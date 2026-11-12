@@ -21,7 +21,8 @@
     "scheduler.ts",
     "sdk-presence.ts",
     "sleep-guard.ts",
-    "task-orchestrator/index.ts"
+    "task-orchestrator/index.ts",
+    "todo/index.ts"
   ],
   "ignorePatterns": [
     ".lavish/**",
@@ -53,6 +54,12 @@
         ]
       },
       {
+        "name": "todo",
+        "patterns": [
+          "todo/**"
+        ]
+      },
+      {
         "name": "root-entries",
         "patterns": [
           "*.ts"
@@ -62,6 +69,12 @@
     "rules": [
       {
         "from": "task-orchestrator",
+        "allow": [
+          "shared"
+        ]
+      },
+      {
+        "from": "todo",
         "allow": [
           "shared"
         ]

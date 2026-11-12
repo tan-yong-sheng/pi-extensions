@@ -1,0 +1,82 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { TodoItem, TodoState } from "./types.ts";
+
+export interface DockFormatOptions {
+	collapsed?: boolean;
+}
+
+export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean): string {
+	const total = state.items.length;
+	const done = state.items.filter((t) => t.status === "completed").length;
+	const active = state.items.filter((t) => t.status === "in_progress").length;
+	const left = state.items.filter((t) => t.status === "pending").length;
+
+	const title = theme.fg("accent", theme.bold("☑ Plan"));
+	const counts = `${done}/${total} done` +
+		(active > 0 ? ` · ${theme.fg("warning", `${active} active`)}` : "") +
+		(left > 0 ? ` · ${theme.fg("dim", `${left} left`)}` : "");
+
+	const chevron = theme.fg("dim", collapsed ? "[+ expand]" : "[- collapse]");
+	return `${title}  ${counts}  ${chevron}`;
+}
+
+export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
+	let glyph = "";
+	let text = "";
+
+	switch (item.status) {
+		case "completed":
+			glyph = theme.fg("success", "✓ ");
+			text = theme.fg("dim", theme.strikethrough(item.text));
+			break;
+		case "in_progress":
+			glyph = theme.fg("warning", "◐ ");
+			text = theme.fg("text", theme.bold(item.text));
+			break;
+		case "pending":
+			glyph = theme.fg("dim", "○ ");
+			text = theme.fg("muted", item.text);
+			break;
+		case "cancelled":
+			glyph = theme.fg("error", "✕ ");
+			text = theme.fg("dim", theme.strikethrough(item.text));
+			break;
+	}
+
+	const idStr = theme.fg("accent", `#${item.id} `);
+	const line = `  ${glyph}${idStr}${text}`;
+	return truncateToWidth(line, width);
+}
+
+/**
+ * Returns lines to pass to ctx.ui.setWidget().
+ * If state is empty, returns undefined (widget is hidden).
+ */
+export function renderDockLines(
+	state: TodoState,
+	theme: Theme,
+	width: number,
+	options: DockFormatOptions = {},
+): string[] | undefined {
+	if (state.items.length === 0) {
+		return undefined;
+	}
+
+	const lines: string[] = [];
+	const collapsed = options.collapsed ?? false;
+
+	// Header line
+	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed), width));
+
+	// If collapsed, don't show the individual tasks
+	if (collapsed) {
+		return lines;
+	}
+
+	for (const item of state.items) {
+		lines.push(formatDockItem(item, theme, width));
+	}
+
+	return lines;
+}
