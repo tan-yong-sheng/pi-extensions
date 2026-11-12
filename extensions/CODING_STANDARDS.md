@@ -106,8 +106,13 @@ A type error is erased at load and arrives in a live session as `undefined`.
 - Never commit a personal path, username, repository name, host, or token.
   Configuration carries those; code reads them from the contract, the
   environment, or `pi-app` state.
-- Env-var **names** live in `lib/binary-deps.ts` (the contract). Consumers
-  read the name from the contract — do not repeat a literal such as
+- The **binary-path override** names live in `lib/binary-deps.ts` (the
+  contract's `envVar` field). A consumer that resolves a binary reads the
+  override name from the contract — do not repeat a literal such as
   `process.env.GIT_BIN` in a test or a helper.
+- A **feature configuration** variable is a different thing: it configures a
+  guard's behaviour (`PI_PR_SIZE_BASE` names the branch a diff is measured
+  against), not the path of a binary. The contract describes binaries, so
+  such a name belongs to the guard that reads it and has no contract field.
 - Secrets are never written to a file, a log, a test fixture, or a commit
   message. If one is found, rotate it before removing it.
