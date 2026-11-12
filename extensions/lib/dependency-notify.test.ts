@@ -8,6 +8,7 @@ import {
 	missingDependencyMessage,
 	type MissingDependency,
 } from "./dependency-notify.ts";
+import { findBinaryDependency } from "./binary-deps.ts";
 
 function ctx(): ExtensionContext {
 	return {
@@ -113,12 +114,16 @@ describe("createDependencyReporter", () => {
 });
 
 describe("createDependencyReporter default resolution", () => {
-	const original = process.env.GIT_BIN;
+	// Read the override name from the contract instead of repeating it here:
+	// the contract is the one place an env-var name is allowed to live.
+	const envVar = findBinaryDependency("git")?.envVar;
+	if (!envVar) throw new Error("the git dependency has no env-var override");
+	const original = process.env[envVar];
 	const created: string[] = [];
 
 	afterEach(() => {
-		if (original === undefined) delete process.env.GIT_BIN;
-		else process.env.GIT_BIN = original;
+		if (original === undefined) delete process.env[envVar];
+		else process.env[envVar] = original;
 		for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 	});
 
@@ -132,11 +137,11 @@ describe("createDependencyReporter default resolution", () => {
 	}
 
 	it("honours the contract's env-var override when no resolver is injected", () => {
-		process.env.GIT_BIN = executable();
+		process.env[envVar] = executable();
 		const delivered: string[] = [];
 		const deps = reporter((message) => delivered.push(message));
 
-		expect(deps.resolve(ctx(), GIT)).toBe(process.env.GIT_BIN);
+		expect(deps.resolve(ctx(), GIT)).toBe(process.env[envVar]);
 		expect(delivered).toEqual([]);
 	});
 

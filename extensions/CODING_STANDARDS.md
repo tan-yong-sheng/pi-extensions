@@ -100,3 +100,14 @@ A type error is erased at load and arrives in a live session as `undefined`.
   or symbol first (path second for the stable address) — roles locate the
   seam, paths name conventions and stable addresses
   only.
+
+## 8. Nothing personal or secret is hard-coded
+
+- Never commit a personal path, username, repository name, host, or token.
+  Configuration carries those; code reads them from the contract, the
+  environment, or `pi-app` state.
+- Env-var **names** live in `lib/binary-deps.ts` (the contract). Consumers
+  read the name from the contract — do not repeat a literal such as
+  `process.env.GIT_BIN` in a test or a helper.
+- Secrets are never written to a file, a log, a test fixture, or a commit
+  message. If one is found, rotate it before removing it.
