@@ -246,6 +246,20 @@ fleet_status_json() {
   local targets
   targets="$(get_targets)"
 
+  # json_escape keeps a host name with a quote or backslash from breaking
+  # the document. Only characters that cannot appear in a validated target
+  # need escaping here, but escaping is cheap and makes the output safe for
+  # any target that later comes from a different source.
+  json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+  }
+
   printf '{"targets":['
   local first=true
   while IFS= read -r t; do
@@ -253,50 +267,45 @@ fleet_status_json() {
     [ "$first" = false ] && printf ','
     first=false
 
-    local reachable=false os="" arch=""
-    if ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$t" "true" 2>/dev/null; then
+    local reachable=false os="" arch="" tailscale="" t3="" magpie=""
+
+    # One SSH session per host collects every fact. Opening six sessions per
+    # host cost a full TCP+handshake each time and, without the control
+    # socket, made a ten-host fleet exceed the API timeout.
+    #
+    # The remote prints the five values in a fixed order, tab separated.
+    # Parsing them positionally avoids splitting on "=", which a version
+    # string may itself contain.
+    local probe_output
+    if probe_output="$(
+      ssh -n "${SSH_CM[@]}" -o BatchMode=yes -o ConnectTimeout=5 "$t" '
+        os=$(uname -s 2>/dev/null) || os=""
+        arch=$(uname -m 2>/dev/null) || arch=""
+        if command -v tailscale >/dev/null 2>&1; then
+          ts=$(tailscale version 2>/dev/null | head -1) || ts=""
+          [ -n "$ts" ] || ts=installed
+        else
+          ts=not-installed
+        fi
+        export PATH="$HOME/.local/bin:$PATH"
+        if command -v t3 >/dev/null 2>&1; then t3=cli; else t3=not-installed; fi
+        if command -v magpie >/dev/null 2>&1; then
+          mver=$(magpie --version 2>/dev/null | head -1) || mver=""
+          [ -n "$mver" ] || mver=installed
+          magpie=$mver
+        else
+          magpie=not-installed
+        fi
+        printf "%s\t%s\t%s\t%s\t%s\n" "$os" "$arch" "$ts" "$t3" "$magpie"
+      ' 2>/dev/null
+    )"; then
       reachable=true
-      os="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$t" "uname -s" 2>/dev/null || true)"
-      arch="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$t" "uname -m" 2>/dev/null || true)"
+      IFS=$'\t' read -r os arch tailscale t3 magpie <<< "$probe_output"
     fi
 
     # Empty means "not measured" and is emitted as JSON null. A literal
     # "null" string would make the field a string on some hosts and null on
     # others, so consumers would need two branches for one meaning.
-    local tailscale="" t3="" magpie=""
-    if [ "$reachable" = true ]; then
-      if ssh -n -o BatchMode=yes "$t" "command -v tailscale >/dev/null 2>&1"; then
-        tailscale="$(ssh -n -o BatchMode=yes "$t" "tailscale version 2>/dev/null | head -1" 2>/dev/null || echo installed)"
-      else
-        tailscale="not-installed"
-      fi
-
-      if ssh -n -o BatchMode=yes "$t" "export PATH=\$HOME/.local/bin:\$PATH; command -v t3 >/dev/null 2>&1"; then
-        t3="cli"
-      else
-        t3="not-installed"
-      fi
-
-      if ssh -n -o BatchMode=yes "$t" "export PATH=\$HOME/.local/bin:\$PATH; command -v magpie >/dev/null 2>&1"; then
-        magpie="$(ssh -n -o BatchMode=yes "$t" "export PATH=\$HOME/.local/bin:\$PATH; magpie --version 2>/dev/null | head -1" 2>/dev/null || echo installed)"
-      else
-        magpie="not-installed"
-      fi
-    fi
-
-    # json_escape keeps a host name with a quote or backslash from breaking
-    # the document. Only characters that cannot appear in a validated target
-    # need escaping here, but escaping is cheap and makes the output safe for
-    # any target that later comes from a different source.
-    json_escape() {
-      local s="$1"
-      s="${s//\\/\\\\}"
-      s="${s//\"/\\\"}"
-      s="${s//$'\n'/\\n}"
-      s="${s//$'\r'/\\r}"
-      s="${s//$'\t'/\\t}"
-      printf '%s' "$s"
-    }
 
     printf '{"host":"%s","reachable":%s,"os":%s,"arch":%s,"tailscale":%s,"t3":%s,"magpie":%s}' \
       "$(json_escape "$t")" \

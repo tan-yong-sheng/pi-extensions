@@ -15,7 +15,6 @@ short command with no environment variables and no port to remember.
     python3 app.py --no-open        # serve only; print the URL
     python3 app.py --port 9000      # pin a port
     python3 app.py --html FILE      # serve a different UI file
-    python3 app.py --print-url      # print the URL and exit (for scripting)
 
 Security notes:
   * The server binds to 127.0.0.1 only. It is never exposed to the network.
@@ -78,20 +77,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="UI file to serve (default: ui/index.html)")
     ap.add_argument("--no-open", action="store_true",
                     help="do not open a browser")
-    ap.add_argument("--print-url", action="store_true",
-                    help="print the URL and exit without serving")
     args = ap.parse_args(normalize_ui_flags(argv))
 
     html = args.html or str(DIR / "ui" / "index.html")
     if not Path(html).exists():
         print(f"[!] UI file not found: {html}", file=sys.stderr)
         return 1
-
-    if args.print_url:
-        # The token is generated per process, so this is only useful together
-        # with the server in the same run; kept for symmetry and debugging.
-        print(f"http://{args.host}:{args.port}/?token={web_api.TOKEN}")
-        return 0
 
     try:
         return web_api.serve(

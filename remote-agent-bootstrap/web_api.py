@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import secrets
 import subprocess
 import sys
@@ -83,7 +84,6 @@ class RunState:
         return True
 
     def append(self, line: str) -> None:
-        import queue
         with self.lock:
             self.lines.append(line)
             subs = list(self.subscribers)
@@ -182,7 +182,11 @@ def run_action(action: str) -> None:
         STATE.finish(1)
         return
 
-    assert proc.stdout is not None
+    if proc.stdout is None:
+        STATE.append("\x1b[31m[error] main.sh produced no output stream\x1b[0m")
+        STATE.finish(1)
+        return
+
     for line in proc.stdout:
         STATE.append(line.rstrip("\n"))
     rc = proc.wait()
@@ -219,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_ui()
             return
         if path == "/api/state":
+            if not self._authed():
+                self._json(403, {"error": "bad token"})
+                return
             self._json(200, self._state_payload())
             return
         if path == "/api/fleet":
@@ -278,7 +285,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _state_payload(self) -> dict:
         return {
-            "token": TOKEN,
             "actions": sorted(ACTIONS),
             "targets": read_targets(),
             "run": STATE.snapshot(),
@@ -286,8 +292,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _stream_log(self) -> None:
         """Server-Sent Events: replay buffer then follow live lines."""
-        import queue
-
         if not self._authed():
             self._json(403, {"error": "bad token"})
             return
@@ -338,6 +342,17 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[web-api] " + (fmt % args) + "\n")
 
 
+def is_loopback(host: str) -> bool:
+    """True when the host is a loopback address the console may bind.
+
+    The console holds fleet detail and drives fleet actions. Binding it to
+    anything routable would expose that to the network, so the host is
+    validated rather than trusted. "localhost" is accepted because it is a
+    loopback alias, not a routable address.
+    """
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def serve(
     host: str = "127.0.0.1",
     port: int = 0,
@@ -350,6 +365,14 @@ def serve(
     port=0 asks the OS for a free port, which avoids the "address already in
     use" failure that a fixed port hits whenever two sessions overlap.
     """
+    if not is_loopback(host):
+        print(
+            f"[!] Refusing to bind {host}: the console is loopback-only.",
+            file=sys.stderr,
+        )
+        print("    Use --host 127.0.0.1 (the default).", file=sys.stderr)
+        return 1
+
     if html_path:
         os.environ["WEB_UI_HTML"] = html_path
     elif not os.environ.get("WEB_UI_HTML"):

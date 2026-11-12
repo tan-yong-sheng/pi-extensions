@@ -140,11 +140,19 @@
     gap: 12px;
     transition: all 0.15s ease;
     user-select: none;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    color: inherit;
   }
   .menu-row:hover {
     background: var(--bg-item-hover);
     border-color: var(--cyan);
     transform: translateX(3px);
+  }
+  .menu-row:focus-visible {
+    outline: solid 2px var(--cyan);
+    outline-offset: 2px;
   }
   .menu-idx {
     color: var(--cyan);
@@ -369,26 +377,26 @@
       </div>
 
       <div class="menu-grid">
-        <div class="menu-row" onclick="goTo('screen-fleet')">
+        <button type="button" class="menu-row" onclick="goTo('screen-fleet')">
           <span class="menu-idx">01</span>
           <span class="menu-title">Fleet Status</span>
           <span class="menu-badge">measured live</span>
-        </div>
-        <div class="menu-row" onclick="runAction('dry-run')">
+        </button>
+        <button type="button" class="menu-row" onclick="runAction('dry-run')">
           <span class="menu-idx">02</span>
           <span class="menu-title">Dry-Run Inspection</span>
           <span class="menu-badge">read-only</span>
-        </div>
-        <div class="menu-row" onclick="runAction('emit-plan')">
+        </button>
+        <button type="button" class="menu-row" onclick="runAction('emit-plan')">
           <span class="menu-idx">03</span>
           <span class="menu-title">Generate Deploy Plan</span>
           <span class="menu-badge">writes remote-agent-plan.sh</span>
-        </div>
-        <div class="menu-row" onclick="goTo('screen-terminal')">
+        </button>
+        <button type="button" class="menu-row" onclick="goTo('screen-terminal')">
           <span class="menu-idx">04</span>
           <span class="menu-title">Terminal-Only Actions</span>
           <span class="menu-badge">needs credentials</span>
-        </div>
+        </button>
       </div>
 
       <div class="prompt-help" style="margin-top:14px;">
@@ -431,8 +439,9 @@
       </div>
 
       <div class="prompt-help" style="margin-top:10px;">
-        Every value above is measured over SSH. A “—” means the value could not be
-        measured (the host was unreachable); it is never a guess.
+        Every value above is measured over SSH. A “—” means that measurement was
+        unavailable — the host was unreachable, or the probe itself failed. It is
+        never a guess.
       </div>
     </div>
 
@@ -455,36 +464,36 @@
       </div>
 
       <div class="menu-grid">
-        <div class="menu-row" onclick="showCommand('deploy')">
+        <button type="button" class="menu-row" onclick="showCommand('deploy')">
           <span class="menu-idx">01</span>
           <span class="menu-title">Deploy to fleet</span>
           <span class="menu-badge">prompts for credentials</span>
-        </div>
-        <div class="menu-row" onclick="showCommand('uninstall')">
+        </button>
+        <button type="button" class="menu-row" onclick="showCommand('uninstall')">
           <span class="menu-idx">02</span>
           <span class="menu-title">Uninstall from fleet</span>
           <span class="menu-badge">asks for confirmation</span>
-        </div>
-        <div class="menu-row" onclick="showCommand('manage')">
+        </button>
+        <button type="button" class="menu-row" onclick="showCommand('manage')">
           <span class="menu-idx">03</span>
           <span class="menu-title">Manage SSH targets</span>
           <span class="menu-badge">edits vms.txt</span>
-        </div>
-        <div class="menu-row" onclick="showCommand('refresh-bundle')">
+        </button>
+        <button type="button" class="menu-row" onclick="showCommand('refresh-bundle')">
           <span class="menu-idx">04</span>
           <span class="menu-title">Refresh Magpie bundle</span>
           <span class="menu-badge">local only</span>
-        </div>
-        <div class="menu-row" onclick="showCommand('sync-extensions')">
+        </button>
+        <button type="button" class="menu-row" onclick="showCommand('sync-extensions')">
           <span class="menu-idx">05</span>
           <span class="menu-title">Sync Pi extensions</span>
           <span class="menu-badge">runs over SSH</span>
-        </div>
-        <div class="menu-row" onclick="showCommand('pair-t3')">
+        </button>
+        <button type="button" class="menu-row" onclick="showCommand('pair-t3')">
           <span class="menu-idx">06</span>
           <span class="menu-title">Pair a T3 environment</span>
           <span class="menu-badge">prints a link command</span>
-        </div>
+        </button>
       </div>
 
       <div id="terminal-command" class="sub-card" style="margin-top:14px;display:none;">
@@ -532,7 +541,6 @@
     document.getElementById('conn-text').innerHTML =
       '<span style="color:var(--yellow);">No API token in this URL.</span> ' +
       'Start the console with <code>python3 app.py</code> and open the URL it prints.';
-    document.getElementById('conn-banner').style.display = 'none';
     return;
   }
 
@@ -640,11 +648,20 @@
 
   // ---- actions ------------------------------------------------------------
   window.runAction = async function (action) {
-    const r = await apiFetch('/api/action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action }),
-    });
+    let r;
+    try {
+      r = await apiFetch('/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+    } catch (e) {
+      // The server went away or the request never completed. Without this the
+      // rejection escapes the click handler and the operator sees nothing.
+      toast('Could not reach the console server: ' + e.message, 'error');
+      setLogStatus('request failed', 'error');
+      return false;
+    }
     if (r.status === 409) {
       toast('An action is already running. Wait for it to finish.', 'warn');
       return false;
@@ -664,7 +681,9 @@
   // The server owns the run. Poll for completion so the UI can report the
   // exit status; the output itself arrives over the SSE stream.
   async function pollRun(action) {
-    for (let i = 0; i < 600; i++) {
+    // Poll until the run finishes. A fixed attempt count would leave the
+    // status stuck on "still running" for an action that takes longer.
+    for (;;) {
       await new Promise((r) => setTimeout(r, 500));
       const s = await fetchState();
       if (!s) continue;
@@ -680,7 +699,6 @@
         return;
       }
     }
-    setLogStatus('still running', 'busy');
   }
 
   // ---- fleet rendering ----------------------------------------------------

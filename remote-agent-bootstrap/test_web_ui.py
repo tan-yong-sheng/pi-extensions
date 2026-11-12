@@ -109,13 +109,47 @@ class TestServerBehaviour(unittest.TestCase):
     def url(self, path: str) -> str:
         return f"http://127.0.0.1:{self.port}{path}"
 
-    def test_state_is_readable_without_a_token(self):
-        """Reading state leaks nothing sensitive, so it needs no token."""
-        with urllib.request.urlopen(self.url("/api/state"), timeout=5) as r:
+    def test_state_requires_a_token(self):
+        """/api/state used to be open and leaked the token in its body.
+
+        The token is the only thing standing between a local process and the
+        fleet actions, so the endpoint that would hand it out must be gated.
+        """
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(self.url("/api/state"), timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
+
+    def test_state_does_not_return_the_token(self):
+        with urllib.request.urlopen(
+            self.url(f"/api/state?token={self.token}"), timeout=5
+        ) as r:
             data = json.loads(r.read())
+        self.assertNotIn("token", data)
         self.assertIn("actions", data)
         self.assertIn("targets", data)
         self.assertIn("fleet-status", data["actions"])
+
+    def test_state_payload_never_leaks_the_token(self):
+        """The token must not appear anywhere in the state body."""
+        with urllib.request.urlopen(
+            self.url(f"/api/state?token={self.token}"), timeout=5
+        ) as r:
+            raw = r.read().decode()
+        self.assertNotIn(web_api.TOKEN, raw)
+
+    def test_non_loopback_bind_is_refused(self):
+        """The console holds fleet detail; it must never bind beyond loopback."""
+        rc = web_api.serve(host="0.0.0.0", port=0, banner=False)
+        self.assertEqual(rc, 1)
+
+    def test_loopback_hosts_are_recognised(self):
+        for host in ("127.0.0.1", "localhost", "::1"):
+            self.assertTrue(web_api.is_loopback(host), host)
+
+    def test_routable_hosts_are_rejected(self):
+        for host in ("0.0.0.0", "::", "192.168.1.10", "10.0.0.5", "example.com"):
+            self.assertFalse(web_api.is_loopback(host), host)
 
     def test_action_without_token_is_forbidden(self):
         req = urllib.request.Request(
@@ -180,7 +214,7 @@ class TestServerBehaviour(unittest.TestCase):
 
     def test_fleet_returns_measured_targets(self):
         with urllib.request.urlopen(
-            self.url(f"/api/fleet?token={self.token}"), timeout=60
+            self.url(f"/api/fleet?token={self.token}"), timeout=190
         ) as r:
             data = json.loads(r.read())
         self.assertIn("targets", data)
@@ -189,14 +223,14 @@ class TestServerBehaviour(unittest.TestCase):
             self.assertIsInstance(t["reachable"], bool)
             for field in ("os", "arch", "tailscale", "t3", "magpie"):
                 self.assertIn(field, t)
-                if t["reachable"]:
-                    # A reachable host must have real measurements.
-                    self.assertIsNotNone(
-                        t[field], f"{field} must not be null for a reachable host"
-                    )
-                else:
-                    # An unreachable host has nothing measured. null is the
-                    # honest value; a placeholder string would be a lie.
+                # null means "not measured". A reachable host can still have
+                # null fields when a later probe fails, so null is allowed
+                # either way; what must never happen is a non-string value.
+                self.assertTrue(
+                    t[field] is None or isinstance(t[field], str),
+                    f"{field} must be a string or null",
+                )
+                if not t["reachable"]:
                     self.assertIsNone(t[field])
 
 
