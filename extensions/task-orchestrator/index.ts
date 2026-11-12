@@ -144,7 +144,6 @@ const LIGHT_BLUE_FG = "\x1b[38;2;11;70;110m";
 const ANSI_RESET = "\x1b[0m";
 
 type Action = "start" | "status" | "kill" | "list" | "cleanup" | "restart" | "wait" | "inbox";
-type InboxOp = "read" | "steer" | "followup" | "close";
 type ToolResult = {
 	content: Array<{ type: "text"; text: string }>;
 	details: unknown;
@@ -1108,14 +1107,10 @@ export type ActionRequest = {
 	worktree: string | undefined;
 	logLines: LogLinesRequest;
 	timeout: number | undefined;
-	/** action=inbox only: the message delivered to the subagent's control
-	 * inbox — a mid-run correction for op=steer, end-of-run queued work
-	 * for op=followup. */
-	message: string | undefined;
 	/** action=inbox only: which inbox operation to perform. "read" (the
-	 * default) reports the inbox state; "steer" delivers a mid-run
-	 * correction; "followup" queues end-of-run work; "close" closes the
-	 * inbox. */
+	 * default) reports the inbox state. bg_task's inbox arm is read-only,
+	 * so this is the only op it accepts — the mutating ops live on the
+	 * `subagent` tool. */
 	op: string | undefined;
 };
 
@@ -1136,7 +1131,6 @@ async function handleAction({
 	worktree,
 	logLines,
 	timeout,
-	message,
 	op,
 }: ActionRequest): Promise<ToolResult> {
 	const groupNames = sessionId ? await resolveSessionGroups(sessionId, signal) : [GROUP];
@@ -1817,7 +1811,6 @@ export default function (pi: ExtensionAPI) {
 			command: Type.Optional(Type.String({ description: "Shell command to submit (required for start)" })),
 			id: Type.Optional(Type.String({ description: "Task id such as pueue:42 (required for status/kill/wait/inbox)" })),
 			op: Type.Optional(Type.Enum({ read: "read" } as const, { description: "action=inbox only: read the control-inbox state (the default). Steering lives on the subagent tool — subagent id=pueue:42 op=steer message=\"...\"." })),
-			message: Type.Optional(Type.String({ description: "Unused by bg_task; steering messages go through the subagent tool (subagent id=... op=steer message=...)." })),
 			onCompletion: Type.Optional(Type.Enum({ silent: "silent", "follow-up": "follow-up" } as const, { description: "Wake mode: whether/how the agent wakes on completion. Two modes only: silent never wakes (chain middles with after:, only — standalone silent is refused) but still marks delivered and stays inspectable; follow-up (default) starts a follow-up turn. Default follow-up on standalone dispatches. When in doubt, omit it. The last follow-up link wakes once with full ancestry." })),
 			completionInstruction: Type.Optional(Type.String({ description: "Instruction appended to the completion notification (e.g. 'if failed, stop research'). The notification already carries status/result/exit-code; branch inside this instruction." })),
 			scope: Type.Optional(Type.Enum({ session: "session", directory: "directory", all: "all" } as const, { description: "List scope: current session (default), current directory, or all bg-tasks tasks" })),
@@ -1886,7 +1879,6 @@ export default function (pi: ExtensionAPI) {
 					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
 					logLines: parseLogLines(params.logLines),
 					timeout: parseWaitTimeout(params.timeout),
-					message: typeof params.message === "string" ? params.message : undefined,
 					op: typeof params.op === "string" ? params.op : undefined,
 				});
 			} catch (error) {

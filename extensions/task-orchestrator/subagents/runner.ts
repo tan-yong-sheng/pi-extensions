@@ -42,10 +42,10 @@ import { isAbsolute, resolve } from "node:path";
 import {
 	closeControlInboxIfEmpty,
 	consumeControlInbox,
+	CONTROL_LANES,
 	controlInboxClosed,
 	createControlInboxAt,
-	followUpLogLine,
-	steerLogLine,
+	type ControlLane,
 } from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
@@ -504,21 +504,7 @@ function sleep(ms: number): Promise<void> {
  * message) is surfaced, never swallowed. Rejected payloads are logged
  * with their boundary reason and never reach the session. */
 export async function applySteerRequests(session: RunnerSession, inboxDir: string, io: RunnerIO): Promise<number> {
-	const { requests, rejected } = consumeControlInbox(inboxDir, ["steer"]);
-	for (const rejection of rejected) {
-		io.error(steerLogLine(`rejected-${rejection.name}`, `refused: ${rejection.reason}`));
-	}
-	let applied = 0;
-	for (const request of requests) {
-		try {
-			const disposition = await session.steer(request.message);
-			applied++;
-			io.error(steerLogLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
-		} catch (error) {
-			io.error(steerLogLine(request.id, `refused: ${error instanceof Error ? error.message : String(error)}`));
-		}
-	}
-	return applied;
+	return applyLaneRequests(session, inboxDir, io, CONTROL_LANES.steer, (text) => session.steer(text));
 }
 
 /** Apply every pending follow-up request to the session, exactly once
@@ -535,18 +521,36 @@ export async function applySteerRequests(session: RunnerSession, inboxDir: strin
  * parent's follow-up call observable ("handled") instead of a blind
  * "pending". */
 export async function applyFollowUpRequests(session: RunnerSession, inboxDir: string, io: RunnerIO): Promise<number> {
-	const { requests, rejected } = consumeControlInbox(inboxDir, ["follow-up"]);
+	return applyLaneRequests(session, inboxDir, io, CONTROL_LANES["follow-up"], (text) => session.followUp(text));
+}
+
+/** Apply one lane's pending requests to the session.
+ *
+ * One implementation for both lanes: the lane decides which directory is
+ * drained, which marker the outcome lines carry, and which session method
+ * applies the message. The two lanes' contracts are identical apart from
+ * those three facts, so keeping one copy means a lane can never report
+ * an outcome under the other lane's marker — which would tell the parent
+ * a follow-up was applied when it was steered. */
+async function applyLaneRequests(
+	session: RunnerSession,
+	inboxDir: string,
+	io: RunnerIO,
+	lane: ControlLane,
+	deliver: (message: string) => Promise<unknown>,
+): Promise<number> {
+	const { requests, rejected } = consumeControlInbox(inboxDir, [lane.kind]);
 	for (const rejection of rejected) {
-		io.error(followUpLogLine(`rejected-${rejection.name}`, `refused: ${rejection.reason}`));
+		io.error(lane.logLine(`rejected-${rejection.name}`, `refused: ${rejection.reason}`));
 	}
 	let applied = 0;
 	for (const request of requests) {
 		try {
-			const disposition = await session.followUp(request.message);
+			const disposition = await deliver(request.message);
 			applied++;
-			io.error(followUpLogLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
+			io.error(lane.logLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
 		} catch (error) {
-			io.error(followUpLogLine(request.id, `refused: ${error instanceof Error ? error.message : String(error)}`));
+			io.error(lane.logLine(request.id, `refused: ${error instanceof Error ? error.message : String(error)}`));
 		}
 	}
 	return applied;
@@ -560,6 +564,11 @@ function firstLine(text: string): string {
 export interface RunOptions {
 	/** Steer-watch poll interval override — tests only. */
 	controlPollMs?: number;
+	/** Exit-drain close budget override — tests only. The budget bounds
+	 * how long the drain retries a close whose inbox lock never frees;
+	 * a test that holds the lock forever does not have to wait out the
+	 * production budget to prove the drain gives up. */
+	closeBudgetMs?: number;
 }
 
 /** Run the print-mode loop against a live runtime: header line, extension
@@ -575,6 +584,34 @@ export async function runRunnerPrint(
 ): Promise<number> {
 	let session = runtime.session as unknown as RunnerSession;
 	let unsubscribe: (() => void) | undefined;
+	// The exit drain's close timing. Derived from the budget rather than
+	// set independently, so the invariant "the budget exceeds one attempt's
+	// wait" holds by construction: a budget smaller than the production one
+	// cannot leave the budget shorter than a single attempt, which is what
+	// would stop the loop from ever reaching its deadline check.
+	const closeBudgetMs = options?.closeBudgetMs ?? MAX_CLOSE_BUDGET_MS;
+	const closeLockTimeoutMs = Math.min(CLOSE_LOCK_TIMEOUT_MS, Math.floor(closeBudgetMs / 2));
+	// One deadline for the WHOLE shutdown, shared by the final drain and the
+	// fallback close in the finally block. Scoping it to the drain alone
+	// would let the fallback wait a fresh half-budget after the drain had
+	// already exhausted the budget, so the total shutdown could exceed the
+	// budget the error message promises.
+	// One deadline for the WHOLE close phase, shared by the final drain and
+	// the fallback close in the finally block. Scoping it to the drain alone
+	// would let the fallback wait a fresh half-budget after the drain had
+	// already exhausted the budget, so the total shutdown could exceed the
+	// budget the error message promises.
+	//
+	// It is set when the close phase BEGINS, not when the runner starts:
+	// the drain runs after the model turn, which takes seconds to minutes,
+	// and the budget bounds the CLOSE, not the turn. Started at function
+	// entry the budget would already be spent by the time the drain ran,
+	// and every close would fail immediately.
+	let closeDeadline = 0;
+	// The retry delay is bounded the same way: a delay longer than the
+	// remaining budget would overshoot the deadline, so the failure would
+	// land after the budget rather than within it.
+	const closeRetryMs = Math.min(CLOSE_RETRY_MS, Math.floor(closeBudgetMs / 2));
 	const attach = async () => {
 		unsubscribe?.();
 		unsubscribe = await attachSession(session, runtime, io);
@@ -686,7 +723,18 @@ export async function runRunnerPrint(
 			// submit is refused). No interleaving strands an accepted
 			// request.
 			let passes = 0;
-			const closeDeadline = Date.now() + MAX_CLOSE_BUDGET_MS;
+			// The close phase starts here: the drain is the first thing that
+			// waits on the inbox lock, so the budget covers the drain and the
+			// fallback close that follows it.
+			closeDeadline = Date.now() + closeBudgetMs;
+			// The remaining budget, floored at zero. Every close attempt is
+			// bounded by what is LEFT of the budget, not by a share of the
+			// whole: an attempt started just before the deadline could
+			// otherwise block for the full per-attempt timeout and land
+			// after the budget the error message promises. The deadline is
+			// checked BEFORE each attempt as well as after it, so the last
+			// attempt cannot straddle it.
+			const remainingBudgetMs = () => Math.max(0, closeDeadline - Date.now());
 			for (;;) {
 				const steered = await applySteerRequests(session, controlInboxDir, io);
 				const applied = steered + (await applyFollowUpRequests(session, controlInboxDir, io));
@@ -695,7 +743,12 @@ export async function runRunnerPrint(
 					// Nothing pending and nothing queued: try to close. The
 					// close is refused if a request landed after the last
 					// apply — in which case the next pass delivers it.
-					const closed = closeControlInboxIfEmpty(controlInboxDir, CLOSE_LOCK_TIMEOUT_MS);
+					const remaining = remainingBudgetMs();
+					if (remaining === 0) {
+						throw new Error(`control inbox could not be closed within ${closeBudgetMs}ms: the inbox lock stayed held by another process`);
+					}
+					const attemptTimeoutMs = Math.min(closeLockTimeoutMs, remaining);
+					const closed = closeControlInboxIfEmpty(controlInboxDir, attemptTimeoutMs);
 					if (closed === true) break;
 					if (closed === undefined) {
 						// The inbox lock could not be taken: nothing is known
@@ -703,10 +756,11 @@ export async function runRunnerPrint(
 						// request. The budget bounds the retries, then the
 						// run fails loudly rather than spinning forever on a
 						// lock that never frees.
-						if (Date.now() >= closeDeadline) {
-							throw new Error(`control inbox could not be closed within ${MAX_CLOSE_BUDGET_MS}ms: the inbox lock stayed held by another process`);
+						const left = remainingBudgetMs();
+						if (left === 0) {
+							throw new Error(`control inbox could not be closed within ${closeBudgetMs}ms: the inbox lock stayed held by another process`);
 						}
-						await sleep(CLOSE_RETRY_MS);
+						await sleep(Math.min(closeRetryMs, left));
 						continue;
 					}
 					continue;
@@ -750,7 +804,17 @@ export async function runRunnerPrint(
 		// a later drain can still deliver it.
 		if (controlInboxDir !== undefined && !controlInboxClosed(controlInboxDir)) {
 			try {
-				closeControlInboxIfEmpty(controlInboxDir, CLOSE_LOCK_TIMEOUT_MS);
+				// The fallback close is bounded by what is LEFT of the close
+				// budget, not by a fresh share of the whole. The drain may
+				// already have spent the budget before it threw, and a
+				// fallback that waits a fresh half-budget would push the
+				// total shutdown past the budget the error message promises.
+				//
+				// A deadline of 0 means the close phase never began — the run
+				// failed before the drain. There is no budget spent, so the
+				// fallback gets a fresh one.
+				const remaining = closeDeadline === 0 ? closeBudgetMs : Math.max(0, closeDeadline - Date.now());
+				if (remaining > 0) closeControlInboxIfEmpty(controlInboxDir, Math.min(closeLockTimeoutMs, remaining));
 			} catch {
 				// Best-effort: a failed marker must never block disposal.
 			}

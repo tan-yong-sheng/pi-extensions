@@ -1226,9 +1226,105 @@ describe("control watch (follow-up lane, #100)", () => {
 			const io = collectIO();
 			const session = followUpSession();
 			const runtime = fakeRuntime(session);
-			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
+			// A short close budget: the production one is 3s, and this test
+			// only proves the drain GIVES UP on a lock that never frees.
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: 300 });
 			expect(code).toBe(1);
 			expect(io.errors.join("\n")).toContain("could not be closed");
+		} finally {
+			cleanup();
+		}
+	}, 30_000);
+
+	test("the close budget bounds the whole shutdown, not just the retry count", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The lock can never be taken (a non-empty directory survives the
+			// stale-break's rmdir). The close attempt waits for the lock, so
+			// each attempt's duration is the lock timeout. The budget has to
+			// bound the TOTAL time to give up: an attempt started just before
+			// the deadline must not run for a full per-attempt timeout past
+			// it, because the error message promises the give-up happens
+			// "within <budget>ms".
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			writeFileSync(join(lock, "holder"), "held");
+			const io = collectIO();
+			const session = followUpSession();
+			const runtime = fakeRuntime(session);
+			const budgetMs = 300;
+			const startedAt = Date.now();
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: budgetMs });
+			const elapsed = Date.now() - startedAt;
+			expect(code).toBe(1);
+			expect(io.errors.join("\n")).toContain("could not be closed");
+			// The give-up must land within the budget, plus a small margin
+			// for the drain work that precedes it and for scheduling. The
+			// bound is deliberately tight: the pre-fix code overshot by
+			// roughly one per-attempt timeout (budget/2 = 150ms) because
+			// the deadline was only checked AFTER the attempt returned,
+			// landing around 610ms. A loose bound would let that
+			// half-fixed behaviour through, so the margin is well under
+			// the per-attempt timeout rather than over it.
+			expect(elapsed).toBeLessThanOrEqual(budgetMs + 100);
+		} finally {
+			cleanup();
+		}
+	}, 30_000);
+
+	test("the close budget covers the close phase, not the model turn", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The budget bounds the CLOSE, not the turn that precedes it. A
+			// model turn takes seconds to minutes in production, so a
+			// deadline started when the runner STARTS would already be spent
+			// by the time the drain ran, and every close would fail
+			// immediately — the run would fail with "could not be closed"
+			// even though the inbox was free.
+			//
+			// This test makes the turn take longer than the close budget and
+			// asserts the close still succeeds.
+			const io = collectIO();
+			const session = followUpSession();
+			session.prompt = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+			};
+			const runtime = fakeRuntime(session);
+			// A budget well under the simulated turn length.
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: 50 });
+			expect(code).toBe(0);
+			expect(io.errors.join("\n")).not.toContain("could not be closed");
+			// The inbox was closed normally.
+			expect(controlInboxClosed(dir)).toBe(true);
+		} finally {
+			cleanup();
+		}
+	}, 30_000);
+
+	test("the shutdown fallback close does not wait out a fresh lock timeout after the drain exhausted the budget", async () => {
+		const { dir, cleanup } = inboxDir();
+		try {
+			// The lock can never be taken (a non-empty directory survives the
+			// stale-break's rmdir). The drain exhausts its budget and throws;
+			// the finally block then runs the fallback close. That fallback
+			// must not wait a FRESH per-attempt timeout, because the drain
+			// has already spent the budget — otherwise the total shutdown
+			// exceeds the budget the error message promises.
+			const lock = join(dir, ".lock");
+			mkdirSync(lock, { mode: 0o700 });
+			writeFileSync(join(lock, "holder"), "held");
+			const io = collectIO();
+			const session = followUpSession();
+			const runtime = fakeRuntime(session);
+			const budgetMs = 300;
+			const startedAt = Date.now();
+			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir, { closeBudgetMs: budgetMs });
+			const elapsed = Date.now() - startedAt;
+			expect(code).toBe(1);
+			// The whole shutdown — drain AND fallback — stays inside the
+			// budget plus a small margin. Pre-fix, the fallback added a
+			// fresh half-budget wait on top of the exhausted drain.
+			expect(elapsed).toBeLessThanOrEqual(budgetMs + 100);
 		} finally {
 			cleanup();
 		}

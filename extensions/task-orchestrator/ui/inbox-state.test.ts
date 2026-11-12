@@ -2,24 +2,29 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { closeControlInbox, consumeControlInbox, createControlInboxAt, submitControlRequest } from "../subagents/control-inbox.ts";
 import { inboxCounts, inboxPendingRows, readInboxState } from "./inbox-state.ts";
 
 // The Details pane's Inbox section. These tests pin the two things a reader
 // depends on: that PENDING messages carry their TEXT (a count cannot say
 // whether the queued correction is the one they sent), and that a missing
 // or empty inbox produces NO section rather than a misleading one.
+//
+// The fixtures go through the real protocol API — createControlInboxAt
+// and submitControlRequest — rather than hand-building the directory
+// layout. A hand-built fixture is a copy of the layout: when the layout
+// changes, the copy keeps passing against the OLD shape, and these tests
+// would certify a pane that reads a layout the protocol no longer uses.
 
 function makeInbox(): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-state-"));
-	fs.mkdirSync(path.join(dir, "steer"), { recursive: true });
-	fs.mkdirSync(path.join(dir, "follow-up"), { recursive: true });
-	fs.mkdirSync(path.join(dir, "consumed", "steer"), { recursive: true });
-	fs.mkdirSync(path.join(dir, "consumed", "follow-up"), { recursive: true });
+	createControlInboxAt(dir);
 	return dir;
 }
 
-function writeRequest(dir: string, lane: string, name: string, body: unknown): void {
-	fs.writeFileSync(path.join(dir, lane, name), JSON.stringify(body), "utf8");
+function writeRequest(dir: string, lane: "steer" | "follow-up", id: string, message: string, timestamp: number): void {
+	const result = submitControlRequest(dir, { kind: lane, id, message, timestamp });
+	if (!result.ok) throw new Error(`fixture submit failed: ${result.reason}`);
 }
 
 describe("readInboxState", () => {
@@ -33,8 +38,8 @@ describe("readInboxState", () => {
 
 	test("pending steer and follow-up messages are read with their text", () => {
 		const dir = makeInbox();
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "stop doing X" });
-		writeRequest(dir, "follow-up", "b.json", { kind: "follow-up", id: "r2", timestamp: 20, message: "then do Y" });
+		writeRequest(dir, "steer", "r1", "stop doing X", 10);
+		writeRequest(dir, "follow-up", "r2", "then do Y", 20);
 
 		const state = readInboxState(dir)!;
 		expect(state.pending.length).toBe(2);
@@ -46,8 +51,8 @@ describe("readInboxState", () => {
 
 	test("pending messages are ordered oldest first", () => {
 		const dir = makeInbox();
-		writeRequest(dir, "steer", "later.json", { kind: "steer", id: "r2", timestamp: 200, message: "later" });
-		writeRequest(dir, "steer", "earlier.json", { kind: "steer", id: "r1", timestamp: 100, message: "earlier" });
+		writeRequest(dir, "steer", "r2", "later", 200);
+		writeRequest(dir, "steer", "r1", "earlier", 100);
 
 		const state = readInboxState(dir)!;
 		expect(state.pending.map((m) => m.message)).toEqual(["earlier", "later"]);
@@ -55,11 +60,10 @@ describe("readInboxState", () => {
 
 	test("consumed requests count as delivered, not as pending", () => {
 		const dir = makeInbox();
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "old" });
-		fs.renameSync(
-			path.join(dir, "steer", "a.json"),
-			path.join(dir, "consumed", "steer", "a.json"),
-		);
+		writeRequest(dir, "steer", "r1", "old", 10);
+		// Claim it the way the runner does: the protocol moves the file into
+		// consumed/, and the pane counts it there.
+		consumeControlInbox(dir);
 
 		const state = readInboxState(dir)!;
 		expect(state.pending.length).toBe(0);
@@ -69,7 +73,7 @@ describe("readInboxState", () => {
 	test("a CLOSED marker is reported", () => {
 		const dir = makeInbox();
 		expect(readInboxState(dir)!.closed).toBe(false);
-		fs.writeFileSync(path.join(dir, "CLOSED"), "", "utf8");
+		closeControlInbox(dir);
 		expect(readInboxState(dir)!.closed).toBe(true);
 	});
 
@@ -92,20 +96,22 @@ describe("inboxCounts", () => {
 
 	test("the pending count is reported", () => {
 		const dir = makeInbox();
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "stop doing X" });
+		writeRequest(dir, "steer", "r1", "stop doing X", 10);
 		expect(inboxCounts(readInboxState(dir))).toContain("1 pending");
 	});
 
 	test("the delivered count is reported so 'never arrived' is distinguishable", () => {
 		const dir = makeInbox();
-		fs.writeFileSync(path.join(dir, "consumed", "steer", "a.json"), "{}", "utf8");
+		writeRequest(dir, "steer", "r1", "old", 10);
+		consumeControlInbox(dir);
 		expect(inboxCounts(readInboxState(dir))).toContain("1 delivered");
 	});
 
 	test("a closed inbox says so", () => {
 		const dir = makeInbox();
-		fs.writeFileSync(path.join(dir, "consumed", "steer", "a.json"), "{}", "utf8");
-		fs.writeFileSync(path.join(dir, "CLOSED"), "", "utf8");
+		writeRequest(dir, "steer", "r1", "old", 10);
+		consumeControlInbox(dir);
+		closeControlInbox(dir);
 		expect(inboxCounts(readInboxState(dir))).toContain("closed");
 	});
 });
@@ -117,8 +123,8 @@ describe("inboxPendingRows", () => {
 
 	test("each pending message becomes a lane-labelled row, oldest first", () => {
 		const dir = makeInbox();
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "stop doing X" });
-		writeRequest(dir, "follow-up", "b.json", { kind: "follow-up", id: "r2", timestamp: 20, message: "then do Y" });
+		writeRequest(dir, "steer", "r1", "stop doing X", 10);
+		writeRequest(dir, "follow-up", "r2", "then do Y", 20);
 
 		const rows = inboxPendingRows(readInboxState(dir));
 		expect(rows.length).toBe(2);
@@ -130,14 +136,14 @@ describe("inboxPendingRows", () => {
 
 	test("whitespace in a message is collapsed so the row stays one line", () => {
 		const dir = makeInbox();
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: "a\n\n  b" });
+		writeRequest(dir, "steer", "r1", "a\n\n  b", 10);
 		expect(inboxPendingRows(readInboxState(dir))[0]!.text).toBe("a b");
 	});
 
 	test("a long message is NOT truncated here — the pane bounds the rows, not the text", () => {
 		const dir = makeInbox();
 		const long = "x".repeat(400);
-		writeRequest(dir, "steer", "a.json", { kind: "steer", id: "r1", timestamp: 10, message: long });
+		writeRequest(dir, "steer", "r1", long, 10);
 		expect(inboxPendingRows(readInboxState(dir))[0]!.text).toBe(long);
 	});
 });

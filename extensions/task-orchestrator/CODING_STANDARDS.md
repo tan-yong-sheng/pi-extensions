@@ -112,7 +112,28 @@ design. On conflict, shared rules win — then update this file.
   exactly one home: do not expose them on both tools.
 - Reason and rationale live in ADR-0005.
 
-## 9. Style
+## 9. One owner per protocol fact
+
+- A fact that two modules must agree on has exactly one owner. The
+  control channel's owner is `subagents/control-inbox.ts`: the lane
+  table (kind, marker, lane word, log-line builder), the directory
+  names, the request grammar, and the file-counting rule. Callers read
+  them; they do not restate them.
+- A lane is a value, not a branch. Both request lanes are one
+  implementation parameterized by the lane, so a new lane is a new
+  table entry rather than a new copy of the logic.
+- A refusal has one wording per cause. Surfaces add their own clause
+  for what they were trying to do; they do not rewrite the cause.
+- A tunable has one value. Two numbers for one setting is a defect even
+  when only one of them is reachable.
+- A schema advertises only what the tool uses. A parameter the tool
+  ignores is a lie in the schema.
+- Test fixtures build protocol state through the protocol's own API, not
+  by hand-writing its directory layout. A hand-built fixture is a copy
+  of the layout.
+- Reason and rationale live in ADR-0006.
+
+## 10. Style
 
 - Tabs, double quotes, semicolons, `*.ts` extensions on relative imports
   (jiti/bundler resolution).
