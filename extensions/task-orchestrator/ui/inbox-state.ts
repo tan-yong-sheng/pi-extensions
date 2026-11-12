@@ -19,6 +19,11 @@ import { CONTROL_KINDS, controlInboxClosed, listControlInbox, type ControlKind }
  * - The DELIVERED count, so a reader can tell "never arrived" from
  *   "arrived and was applied".
  *
+ * The COUNTS and the MESSAGES are separate outputs on purpose: the counts
+ * are a one-line state ("2 pending · 5 delivered"), while the messages are
+ * a list the pane lays out one per row. A single formatter that produced
+ * both would force the pane to re-parse its own text to get the rows back.
+ *
  * The pending scan and the rejected count come from `control-inbox.ts` —
  * the module that OWNS the inbox protocol — so the pane and the tool
  * actions cannot disagree about what is pending. Only the `consumed/`
@@ -99,24 +104,19 @@ export function readInboxState(inboxDir: string | undefined): InboxState | undef
 }
 
 /**
- * The one-line summary for the Details pane.
+ * The counts line of the Inbox section.
  *
- * Shape: `N pending · N delivered`, then each pending message's TEXT. The
- * text is what makes the row actionable — "1 pending" cannot tell a reader
- * whether the queued correction is the one they sent — but it is shown as a
- * RECOGNIZABLE PREVIEW, not in full.
- *
- * Why a preview: the Details pane shares its vertical budget with the log,
- * and the full text of two pending messages wrapped to six rows, pushing
- * the output the reader actually came for off-screen. A prefix is enough
- * to recognise a message ("is this the one I sent?"); the full text lives
- * where it already lives — the inbox file and the agent's log.
+ * Shape: `N pending · N delivered · N rejected · closed` — only the parts
+ * that are true. The counts answer "how much of my message actually
+ * landed?", which the pending messages themselves cannot: a reader who
+ * sees two messages listed has no way to tell whether either was applied.
  *
  * Returns undefined when there is nothing to say — no inbox, or an inbox
  * with no pending, delivered, or rejected requests. The pane then renders
- * no row at all, because a row that says "nothing happened" is noise.
+ * no section at all, because a section that says "nothing happened" is
+ * noise.
  */
-export function inboxSummary(state: InboxState | undefined): string | undefined {
+export function inboxCounts(state: InboxState | undefined): string | undefined {
 	if (!state) return undefined;
 	if (state.pending.length === 0 && state.delivered === 0 && state.rejected === 0) return undefined;
 
@@ -125,21 +125,29 @@ export function inboxSummary(state: InboxState | undefined): string | undefined 
 	if (state.delivered > 0) parts.push(`${state.delivered} delivered`);
 	if (state.rejected > 0) parts.push(`${state.rejected} rejected`);
 	if (state.closed) parts.push("closed");
-
-	// The pending messages' text, one per message, labelled by lane. The
-	// label is what tells a reader which lane a message is in — "steer" and
-	// "follow-up" mean different things about when it lands.
-	for (const message of state.pending) {
-		const text = message.message.replace(/\s+/g, " ").trim();
-		parts.push(`${message.kind}: "${preview(text)}"`);
-	}
 	return parts.join(" · ");
 }
 
-/** How much of a pending message's text the row shows. Long enough to
- * recognise a message, short enough that two of them fit the pane. */
-const PREVIEW_CHARS = 72;
+/** A pending message as the section lays it out: its lane, and its text.
+ *
+ * The lane is what tells a reader when the message lands — a steer lands
+ * now and interrupts, a follow-up lands when the run ends — so it is part
+ * of the row, not decoration.
+ *
+ * The text is collapsed to one line: a message body with newlines in it
+ * would otherwise take several rows per message and crowd the log out of
+ * the pane. The full text stays where it already lives — the inbox file
+ * and the agent's log. */
+export type InboxMessageRow = {
+	lane: string;
+	text: string;
+};
 
-function preview(text: string): string {
-	return text.length <= PREVIEW_CHARS ? text : `${text.slice(0, PREVIEW_CHARS - 1).trimEnd()}…`;
+/** The pending messages, oldest first, ready for one row each. */
+export function inboxPendingRows(state: InboxState | undefined): InboxMessageRow[] {
+	if (!state) return [];
+	return state.pending.map((message) => ({
+		lane: message.kind,
+		text: message.message.replace(/\s+/g, " ").trim(),
+	}));
 }

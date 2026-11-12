@@ -5,7 +5,7 @@ import { taskMetadata } from "../model/task-label.ts";
 import { formatToolCall, type DisplayItem } from "../model/tool-call-format.ts";
 import { formatDuration, isStoppedResult, taskActivity, taskState, taskTiming, type PueueTask } from "../model/task-state.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
-import { inboxSummary, type InboxState } from "./inbox-state.ts";
+import { inboxCounts, inboxPendingRows, type InboxState } from "./inbox-state.ts";
 import { fitBody, fitField, fitStyledBody, type OverlayTextMetrics } from "./overlay-layout.ts";
 import {
 	commandFor,
@@ -90,6 +90,16 @@ export const ACTIVITY_MAX_CHARS = 4_000;
  * message). One name for one budget: the body and the error beside it are
  * the same kind of text and must be bounded the same way. */
 export const BODY_MAX_CHARS = 4_000;
+
+/** Pending control messages shown in the Inbox section. The section shares
+ * the Details window with the log, so the messages yield before the log
+ * does — but they cannot be unbounded either, or one busy inbox would push
+ * the output the reader came for off-screen. */
+export const INBOX_MESSAGE_CAP = 4;
+
+/** Rows one pending message may take. A message is usually one line; this
+ * bound is the escape hatch for a long instruction, not the target. */
+export const INBOX_MESSAGE_MAX_ROWS = 4;
 
 /** Body bound in full-output mode. The fetch already caps the line count, but a
  * single log line can be megabytes (a JSON event carrying a file read), and
@@ -197,13 +207,6 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 
 	addField("Completion  ", completionText(task));
 	addField("Wake        ", wakeText(task, theme));
-	// The control inbox: what is queued to interrupt this subagent, and how
-	// much already landed. A steered task is doing something its row does not
-	// say, so this is the field that makes the steering visible. It carries
-	// the pending messages' TEXT, not just a count — "1 pending" cannot tell
-	// a reader whether the queued correction is the one they sent.
-	const inbox = inboxSummary(input.inbox);
-	if (inbox) addField("Inbox       ", inbox);
 	// Activity recency (last-log-output time). Missing/stale → no row.
 	try {
 		const activity = taskActivity(task, nowMs, input.activityMtime);
@@ -283,6 +286,44 @@ export function buildDetailsRows(input: DetailsInput): string[] {
 		}
 		for (const line of fitStyledBody(rendered.join("\n"), width, metrics)) rows.push(line);
 	};
+
+	// The Inbox section: the control channel as its own body, not a field row.
+	//
+	// Why a section and not a field: the inbox is not an identity fact like
+	// `Agent` or `Command` — it is a LIVE channel that changes while the
+	// reader is looking at it (a message arrives, the runner consumes it,
+	// the inbox closes). It therefore belongs with the log, which is the
+	// other mutable thing in this pane.
+	//
+	// Why not a field: a field is one `Label + value` sentence, and this
+	// value is a state machine plus prose. `fitField` capped a field at 12
+	// rows — more than the whole Details floor in a stacked pane — and the
+	// 72-character preview cut exactly the part the reader needs ("is this
+	// the correction I sent?"). A section carries its own body instead.
+	//
+	// Placement: after the facts, before the log. A pending instruction is
+	// the REASON the log looks different from the task you dispatched.
+	const inboxCountsText = inboxCounts(input.inbox);
+	if (inboxCountsText) {
+		rows.push("");
+		rows.push(` ${theme.fg("accent", "Inbox")}`);
+		rows.push(` ${theme.fg("muted", inboxCountsText)}`);
+		// One row per pending message, lane-labelled. The lane says WHEN the
+		// message lands — a steer interrupts now, a follow-up lands when the
+		// run ends — so it is part of the row, not decoration.
+		const pendingRows = inboxPendingRows(input.inbox);
+		const shown = pendingRows.slice(0, INBOX_MESSAGE_CAP);
+		for (const message of shown) {
+			for (const line of fitField(`  ${message.lane}`, message.text, width, metrics, INBOX_MESSAGE_MAX_ROWS)) {
+				rows.push(line);
+			}
+		}
+		// The cut is never silent: a reader who sent three messages must be
+		// able to tell that only two are shown.
+		if (pendingRows.length > shown.length) {
+			rows.push(` ${theme.fg("dim", `… ${pendingRows.length - shown.length} more pending`)}`);
+		}
+	}
 
 	rows.push("");
 	// The label names the mode, because the header hint only names the key: a
