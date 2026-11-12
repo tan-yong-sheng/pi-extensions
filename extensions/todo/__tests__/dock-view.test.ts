@@ -1,0 +1,71 @@
+import { describe, expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { formatDockHeader, renderDockLines } from "../dock-view.ts";
+import type { TodoState } from "../types.ts";
+
+const fakeTheme: any = {
+	fg: (_col: string, val: string) => val,
+	bold: (val: string) => val,
+	strikethrough: (val: string) => val,
+};
+
+describe("dock view formatting", () => {
+	const sampleState: TodoState = {
+		nextId: 4,
+		items: [
+			{ id: 1, text: "Explore architecture", status: "completed" },
+			{ id: 2, text: "Write reducer", status: "in_progress" },
+			{ id: 3, text: "Ship unit tests", status: "pending" },
+		],
+	};
+
+	test("hides widget (returns undefined) when items list is empty", () => {
+		const empty: TodoState = { nextId: 1, items: [] };
+		expect(renderDockLines(empty, fakeTheme, 80)).toBeUndefined();
+	});
+
+	test("renders header with counts", () => {
+		const header = formatDockHeader(sampleState, fakeTheme, false);
+		expect(header).toContain("☑ Plan");
+		expect(header).toContain("1/3 done");
+		expect(header).toContain("1 active");
+		expect(header).toContain("1 left");
+		expect(header).toContain("[- collapse]");
+	});
+
+	test("renders items when expanded", () => {
+		const lines = renderDockLines(sampleState, fakeTheme, 80, { collapsed: false });
+		expect(lines).toBeDefined();
+		expect(lines?.length).toBe(4); // 1 header + 3 items
+		expect(lines?.[1]).toContain("#1");
+		expect(lines?.[1]).toContain("✓");
+		expect(lines?.[2]).toContain("#2");
+		expect(lines?.[2]).toContain("◐");
+		expect(lines?.[3]).toContain("#3");
+		expect(lines?.[3]).toContain("○");
+	});
+
+	test("renders only header when collapsed", () => {
+		const lines = renderDockLines(sampleState, fakeTheme, 80, { collapsed: true });
+		expect(lines).toBeDefined();
+		expect(lines?.length).toBe(1);
+		expect(lines?.[0]).toContain("[+ expand]");
+	});
+
+	test("truncates every line to the requested width", () => {
+		const width = 24;
+		const wideState: TodoState = {
+			nextId: 4,
+			items: [
+				{ id: 1, text: "Explore the architecture of the whole system", status: "in_progress" },
+				{ id: 2, text: "Write the reducer with exhaustive transition tests", status: "pending" },
+			],
+		};
+
+		const lines = renderDockLines(wideState, fakeTheme, width, { collapsed: false });
+		expect(lines).toBeDefined();
+		for (const line of lines ?? []) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+	});
+});
