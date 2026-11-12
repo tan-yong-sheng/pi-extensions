@@ -32,6 +32,10 @@
 import { statSync, writeSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onBashCommand } from "./lib/bash-tool-call.ts";
+import {
+  createDependencyReporter,
+  type MissingDependency,
+} from "./lib/dependency-notify.ts";
 import { runIn } from "./lib/git-env.ts";
 import { plainText } from "./lib/output-limits.ts";
 import { pushTargets } from "./lib/push-command.ts";
@@ -247,9 +251,19 @@ export function stderrWarning(message: string): void {
   writeSync(2, `${message}\n`);
 }
 
-/** One message for a missing `git`, so the startup notice and the per-push
- * notice state the same fact and the second is not repeated. */
-const GIT_MISSING_WARNING = `${PREFIX} \`git\` was not found, so the pull request size cannot be measured; push is allowed.`;
+/** What a missing `git` costs this guard, in the words the warning uses. */
+const GIT_DEPENDENCY: MissingDependency = {
+  name: "git",
+  impact: "the pull request size cannot be measured; push is allowed",
+};
+
+/** What a missing `gh` costs this guard, plus the workaround it implies. */
+const GH_DEPENDENCY: MissingDependency = {
+  name: "gh",
+  impact: "an existing PR's base cannot be discovered; the guard falls back to the remote default branch",
+  hint: "For a stacked PR set PI_PR_SIZE_BASE or `git config branch.<branch>.piPrBase <parent-branch>`.",
+  install: "https://github.com/cli/cli#installation",
+};
 
 export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   // Keyed by repo+HEAD+base: a push retried after an unrelated command must not
@@ -290,28 +304,21 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
   // for diagnostic notices (missing binaries, unresolvable targets, check
   // failures) that have no LLM copy.
 
-  // An availability fact is a fact about the machine, not about the push: a
-  // missing `git` does not become present because another push was attempted.
-  // The warning is delivered once, so a session that pushes repeatedly does
-  // not repeat the same line.
-  const warnedAvailability = new Set<string>();
-  const warnOnce = (ctx: ExtensionContext, message: string): void => {
-    if (warnedAvailability.has(message)) return;
-    warnedAvailability.add(message);
-    warn(ctx, message);
-  };
+  // Missing binaries are reported through the shared reporter: it owns the
+  // sentence (built from the dependency contract) and the once-per-session
+  // rule, so a session that pushes repeatedly does not repeat the same line.
+  // `warn` stays the delivery policy — TUI when there is one, stderr when
+  // there is not.
+  const dependencies = createDependencyReporter({
+    consumer: "PR size guard",
+    deliver: (context, message) => warn(context, message),
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     // `git` is reported first: without it the guard cannot measure anything at
     // all, while a missing `gh` only costs the base-branch discovery.
-    if (!gitExecutable()) {
-      warnOnce(ctx, GIT_MISSING_WARNING);
-    }
-    if (ghExecutable()) return;
-    warnOnce(
-      ctx,
-      `${PREFIX} \`gh\` was not found, so an existing PR's base cannot be discovered; the guard falls back to the remote default branch. For a stacked PR set PI_PR_SIZE_BASE or \`git config branch.<branch>.piPrBase <parent-branch>\`. Install gh: https://github.com/cli/cli#installation`,
-    );
+    dependencies.resolve(ctx, GIT_DEPENDENCY, { resolve: gitExecutable });
+    dependencies.resolve(ctx, GH_DEPENDENCY, { resolve: ghExecutable });
   });
 
   async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
@@ -319,11 +326,8 @@ export default function prSizeGuard(pi: ExtensionAPI, deps: GuardDeps = {}) {
       const targets = pushTargets(command, cwd);
       if (targets.length === 0) return;
 
-      const gitExe = gitExecutable();
-      if (!gitExe) {
-        warnOnce(ctx, GIT_MISSING_WARNING);
-        return;
-      }
+      const gitExe = dependencies.resolve(ctx, GIT_DEPENDENCY, { resolve: gitExecutable });
+      if (!gitExe) return;
       // Not `pi.exec`: its options carry no `env`, so the child inherits an
       // ambient `GIT_DIR` and every `git` — and `gh`, which shells out to it —
       // reads the repository that variable names instead of the target (issue

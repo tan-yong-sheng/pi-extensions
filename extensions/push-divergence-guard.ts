@@ -38,6 +38,10 @@ import { writeSync } from "node:fs";
 import { statSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onBashCommand } from "./lib/bash-tool-call.ts";
+import {
+  createDependencyReporter,
+  type MissingDependency,
+} from "./lib/dependency-notify.ts";
 import { runGitIn } from "./lib/git-env.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 import {
@@ -57,6 +61,12 @@ import {
 } from "./lib/push-guard-warnings.ts";
 
 const PREFIX = "push divergence:";
+
+/** What a missing `git` costs this guard, in the words the warning uses. */
+const GIT_DEPENDENCY: MissingDependency = {
+  name: "git",
+  impact: "pushes cannot be checked for divergence; push is allowed",
+};
 
 /** The timeout for each individual git call inside the check. */
 const GIT_TIMEOUT_MS = 4_000;
@@ -161,6 +171,15 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
   // for diagnostic notices (missing git, unresolvable targets, check
   // failures) that have no LLM copy.
 
+  // Missing binaries are reported through the shared reporter: it owns the
+  // sentence (built from the dependency contract) and the once-per-session
+  // rule. `warn` stays the delivery policy — TUI when there is one, stderr
+  // when there is not.
+  const dependencies = createDependencyReporter({
+    consumer: "push divergence",
+    deliver: (context, message) => warn(context, message),
+  });
+
   async function check(command: string, cwd: string, ctx: ExtensionContext): Promise<void> {
     try {
       const targets = pushTargets(command, cwd);
@@ -243,10 +262,7 @@ export default function pushDivergenceGuard(pi: ExtensionAPI, deps: GuardDeps = 
   // warning is off until `git` is on PATH.
   pi.on("session_start", (_event, ctx) => {
     if (gitAvailable()) return;
-    warn(
-      ctx,
-      `${PREFIX} \`git\` was not found, so pushes cannot be checked for divergence; push is allowed. Install git: https://github.com/git/git`,
-    );
+    dependencies.report(ctx, GIT_DEPENDENCY);
   });
 
   onBashCommand(pi, check);
