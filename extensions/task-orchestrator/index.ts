@@ -16,6 +16,7 @@
 //   BG_TASKS_MAX_OUTPUT_CHARS model-visible output cap (default: 100000)
 //   BG_TASKS_LOG_LINES        default log lines returned by status (default: 15; per-call override via the logLines param)
 //   BG_TASKS_POLL_MS          footer and inspector polling interval (default: 3000)
+//   BG_TASKS_SETTLE_FOOTER_MS deadline for the pre-settle footer refresh (default: 2000)
 //
 // Control channel: every dispatched background subagent runs through the
 // runner, so its control inbox is always live and action=inbox op=steer /
@@ -47,12 +48,14 @@ import type {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
+import { positiveLimit } from "../lib/output-limits.ts";
 import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./dispatch/danger-patterns.ts";
 import { TaskInspector } from "./ui/background-task-inspector.ts";
 import { PiTaskBackend } from "./backend/task-backend.ts";
+import { FooterPoller } from "./backend/footer-poller.ts";
 import { ExecutionPolicy, duplicateBackgroundReason, normalizeExecutionCommand } from "./dispatch/execution-policy.ts";
 import {
 	allStatusSnapshot,
@@ -163,13 +166,16 @@ type CompletionNotifier = (task: PueueTask, sessionId: string) => void;
 let footerTimer: ReturnType<typeof setInterval> | null = null;
 let footerContext: FooterContext | null = null;
 let footerSessionId: string | null = null;
-let footerPollInFlight = false;
 // A refresh requested while a poll is in flight is never dropped: the
-// in-flight poll sets this flag and runs one more pass in `finally`.
+// in-flight poll runs one more pass afterwards.
 // (Dropping it was the f8 hole — dispatch's refresh vanished while a stale
 // poll held the lock, the timer died on stale-empty data, and the tail's
-// queued→done edge was never observed.)
-let footerRefreshQueued = false;
+// queued→done edge was never observed.) The protocol lives in
+// backend/footer-poller.ts; `refreshFooter` below is its pass body.
+// The second argument stops the extra pass once the session is shutting
+// down: the daemon is going away, and a pass would spawn a `pueue status`
+// against a daemon nobody will read.
+const footerPoller = new FooterPoller(() => runFooterPass(), () => !shuttingDown);
 // Consecutive polls with zero active tasks. The timer only goes idle after
 // EMPTY_POLLS_BEFORE_IDLE confirmations, so a task queued between a snapshot
 // and the timer-clear still gets observed.
@@ -581,16 +587,28 @@ function deliverImmediate(task: PueueTask, sessionId: string, silenced: boolean)
 
 
 async function refreshFooter(): Promise<void> {
+	await footerPoller.refresh();
+}
+
+// Lifecycle refresh for a hook that must not block agent completion.
+// The daemon is optional and a stalled `pueue status` can take its full
+// CLI timeout, so the wait is bounded: past the deadline the hook
+// continues and the footer keeps whatever it last rendered. The pass
+// itself is NOT cancelled — a late pass still updates the footer.
+const SETTLE_FOOTER_DEADLINE_MS = positiveLimit(process.env.BG_TASKS_SETTLE_FOOTER_MS, 2_000);
+
+async function refreshFooterWithin(deadlineMs: number): Promise<void> {
+	await footerPoller.refreshWithin(deadlineMs);
+}
+
+// One poll pass: read the daemon snapshot and render it. The coalescing
+// protocol (one pass at a time, one extra pass for requests that arrive
+// mid-pass) belongs to the poller; this function only does the work.
+async function runFooterPass(): Promise<void> {
 	if (!footerContext) return;
-	if (footerPollInFlight) {
-		// Never drop: run one more pass when the in-flight poll finishes.
-		footerRefreshQueued = true;
-		return;
-	}
 	const sessionId = footerSessionId;
 	if (!sessionId) return;
 	const groupNames = sessionGroups(sessionId);
-	footerPollInFlight = true;
 	try {
 		const tasks = await sessionTasks(sessionId, groupNames);
 		if (shuttingDown || footerSessionId !== sessionId) return;
@@ -602,12 +620,6 @@ async function refreshFooter(): Promise<void> {
 	} catch {
 		// Tool calls report actionable errors. The footer stays quiet when the
 		// optional daemon is unavailable or has not been started yet.
-	} finally {
-		footerPollInFlight = false;
-		if (footerRefreshQueued && !shuttingDown && footerContext) {
-			footerRefreshQueued = false;
-			void refreshFooter();
-		}
 	}
 }
 
@@ -704,7 +716,6 @@ function stopFooter(): void {
 	if (followUpFlushTimer) clearTimeout(followUpFlushTimer);
 	followUpFlushTimer = null;
 	footerEmptyPolls = 0;
-	footerRefreshQueued = false;
 	lastDispatchAt = 0;
 	deliveryHost().shutdown();
 	if (settleTimer) clearTimeout(settleTimer);
@@ -713,7 +724,9 @@ function stopFooter(): void {
 	footerContext?.ui.setStatus("bg-tasks", undefined);
 	footerContext = null;
 	footerSessionId = null;
-	footerPollInFlight = false;
+	// Release any waiter parked on the queue: a hook awaiting a pass that
+	// will never run must not hang.
+	footerPoller.reset();
 }
 
 function resultText(text: string, details: unknown = {}): ToolResult {
@@ -1698,8 +1711,13 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	// The footer must be current before the run finalizes, so this hook
+	// WAITS for a poll pass — but a bounded one. The daemon is optional:
+	// a stalled `pueue status` would otherwise hold up agent completion
+	// for its whole CLI timeout. Past the deadline the hook continues and
+	// the footer keeps its last rendering; the pass still runs.
 	pi.on("agent_before_settle", async (_event) => {
-		await refreshFooter();
+		await refreshFooterWithin(SETTLE_FOOTER_DEADLINE_MS);
 	});
 
 	pi.on("agent_settled", async (_event) => {
