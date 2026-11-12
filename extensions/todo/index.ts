@@ -1,6 +1,6 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { renderDockLines } from "./dock-view.ts";
 import { reduceTodo } from "./reducer.ts";
@@ -92,16 +92,19 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		completionNudges = 0;
 		reconstructState(ctx);
 	});
-	pi.on("session_tree", async (_event, ctx) => {
-		reconstructState(ctx);
-		// The nudge budget belongs to the active turn; a reconstructed branch starts a new one.
+	pi.on("session_tree", async (_event, ctx) => reconstructState(ctx));
+
+	// The nudge budget is per user turn. `agent_settled` fires once when a run
+	// finishes, so a continuation nudge cannot reset its own budget, while a new
+	// turn (typed prompt, follow-up, steer, or a branch replay that aborted the
+	// run) always starts from zero.
+	pi.on("agent_settled", async () => {
 		completionNudges = 0;
 	});
 
-	// On new user input: reset the completion-guard budget and retire a
-	// checklist whose items are all settled (completed or cancelled).
+	// On new user input: retire a checklist whose items are all settled
+	// (completed or cancelled).
 	pi.on("input", async (_event, ctx) => {
-		completionNudges = 0;
 		const allSettled = state.items.every((item) => item.status === "completed" || item.status === "cancelled");
 		if (state.items.length > 0 && allSettled) {
 			state = EMPTY_STATE;
@@ -126,8 +129,10 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		}
 		completionNudges++;
 
+		// Task text is model-supplied and can carry newlines or control bytes; keep each
+		// entry on one line so it cannot forge extra reminder lines.
 		const taskSummary = unfinished
-			.map((item) => `  - [#${item.id}] ${item.text} (${item.status})`)
+			.map((item) => `  - [#${item.id}] ${replaceControlCharacters(item.text).trim()} (${item.status})`)
 			.join("\n");
 
 		const reminder =
@@ -197,11 +202,13 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		},
 
 		renderCall(args, theme) {
+			// Tool arguments are caller-controlled; strip terminal control bytes before
+			// they reach the renderer.
 			let line = theme.fg("toolTitle", theme.bold("todo ")) + theme.fg("muted", String(args.action));
-			if (args.text) line += ` "${String(args.text)}"`;
+			if (args.text) line += ` "${replaceControlCharacters(String(args.text))}"`;
 			if (args.id !== undefined) line += ` ${theme.fg("accent", `#${args.id}`)}`;
 			if (Array.isArray(args.ids) && args.ids.length > 0) line += ` [${args.ids.map((id: number) => `#${id}`).join(", ")}]`;
-			if (args.note) line += ` ${theme.fg("dim", `(${String(args.note)})`)}`;
+			if (args.note) line += ` ${theme.fg("dim", `(${replaceControlCharacters(String(args.note))})`)}`;
 			return new Text(line, 0, 0);
 		},
 

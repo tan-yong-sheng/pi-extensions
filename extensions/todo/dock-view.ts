@@ -25,29 +25,31 @@ export function formatDockHeader(state: TodoState, theme: Theme, collapsed: bool
 }
 
 export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
+	// Task text and cancel reasons are caller-controlled; strip terminal control
+	// bytes before they reach the TUI renderer.
+	const label = replaceControlCharacters(item.text);
 	let glyph = "";
 	let text = "";
 
 	switch (item.status) {
 		case "completed":
 			glyph = theme.fg("success", "✓ ");
-			text = theme.fg("dim", theme.strikethrough(item.text));
+			text = theme.fg("dim", theme.strikethrough(label));
 			break;
 		case "in_progress":
 			glyph = theme.fg("warning", "◐ ");
-			text = theme.fg("text", theme.bold(item.text));
+			text = theme.fg("text", theme.bold(label));
 			break;
 		case "pending":
 			glyph = theme.fg("dim", "○ ");
-			text = theme.fg("muted", item.text);
+			text = theme.fg("muted", label);
 			break;
-		case "cancelled":
+		case "cancelled": {
 			glyph = theme.fg("error", "✕ ");
-			// Cancel reasons are caller-controlled; strip terminal control bytes before
-			// they reach the TUI renderer.
 			const noteText = item.note ? ` [${replaceControlCharacters(item.note)}]` : "";
-			text = theme.fg("dim", theme.strikethrough(item.text) + noteText);
+			text = theme.fg("dim", theme.strikethrough(label) + noteText);
 			break;
+		}
 	}
 
 	const idStr = theme.fg("accent", `#${item.id} `);

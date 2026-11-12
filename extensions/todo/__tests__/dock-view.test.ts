@@ -58,17 +58,26 @@ describe("dock view formatting", () => {
 		expect(lines?.[0]).toContain("[+ expand]");
 	});
 
-	test("strips terminal control bytes from a cancellation note", () => {
+	test("strips terminal control bytes from task text and cancellation notes", () => {
 		const hostile: TodoState = {
-			nextId: 2,
-			items: [{ id: 1, text: "Abandoned", status: "cancelled", note: "bad\x1b[31m reason\x07\x9b" }],
+			nextId: 5,
+			items: [
+				{ id: 1, text: "Pending\x1b[2J\x9b text", status: "pending" },
+				{ id: 2, text: "Active\x07 text", status: "in_progress" },
+				{ id: 3, text: "Done text", status: "completed" },
+				{ id: 4, text: "Abandoned", status: "cancelled", note: "bad\x1b[31m reason\x07\x9b" },
+			],
 		};
 		const lines = renderDockLines(hostile, fakeTheme, 80, { collapsed: false }) ?? [];
+		expect(lines).toHaveLength(5);
 		for (const line of lines) {
 			expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
 		}
-		expect(lines.join("\n")).toContain("bad");
-		expect(lines.join("\n")).toContain("reason");
+		const rendered = lines.join("\n");
+		expect(rendered).toContain("Pending");
+		expect(rendered).toContain("Active");
+		expect(rendered).toContain("bad");
+		expect(rendered).toContain("reason");
 	});
 
 	test("truncates every line to the requested width", () => {

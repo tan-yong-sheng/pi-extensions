@@ -24,10 +24,16 @@ export function isTodoState(value: unknown): value is TodoState {
 	const seen = new Set<number>();
 	for (const item of candidate.items) {
 		if (typeof item !== "object" || item === null) return false;
-		const { id, text, status } = item as { id?: unknown; text?: unknown; status?: unknown };
+		const { id, text, status, note } = item as {
+			id?: unknown;
+			text?: unknown;
+			status?: unknown;
+			note?: unknown;
+		};
 		if (typeof id !== "number" || !Number.isInteger(id) || seen.has(id)) return false;
 		if (typeof text !== "string" || text.length === 0) return false;
 		if (typeof status !== "string" || !STATUSES.has(status)) return false;
+		if (note !== undefined && typeof note !== "string") return false;
 		seen.add(id);
 	}
 
