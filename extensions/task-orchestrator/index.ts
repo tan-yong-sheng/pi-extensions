@@ -1698,6 +1698,10 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	pi.on("agent_before_settle", async (_event) => {
+		await refreshFooter();
+	});
+
 	pi.on("agent_settled", async (_event) => {
 		if (shuttingDown || deliveryHost().flushable().length === 0) return;
 		flushSettledNotifies();
