@@ -35,6 +35,11 @@ upstream config disagree, the config wins — then update this file.
   process lazily. A missing binary gets actionable install guidance plus a
   declared degrade mode (fail-open vs fail-closed), recorded in
   `DEPENDENCIES.md` in the same change and pruned on removal.
+- Report the miss through `createDependencyReporter` in
+  `lib/dependency-notify.ts`, which owns the sentence (built from
+  `lib/binary-deps.ts`) and the once-per-session rule. Keep resolution in
+  `resolveExecutable` and delivery in the caller; see
+  `docs/adr/ADR-0001-centralized-dependency-notification.md`.
 
 ## 4. SDK seam (jiti never typechecks)
 
