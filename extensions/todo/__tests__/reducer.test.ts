@@ -90,10 +90,11 @@ describe("todo reducer", () => {
 		expect(res.state.items[1].status).toBe("in_progress");
 	});
 
-	test("handles cancel and clear", () => {
+	test("handles cancel with optional note and clear", () => {
 		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
-		state = reduceTodo(state, { type: "cancel", id: 1 }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1, note: "Blocked by dependency" }).state;
 		expect(state.items[0].status).toBe("cancelled");
+		expect(state.items[0].note).toBe("Blocked by dependency");
 
 		// Cannot complete a cancelled task
 		const badComp = reduceTodo(state, { type: "complete", id: 1 });
@@ -104,6 +105,37 @@ describe("todo reducer", () => {
 		expect(cleared.success).toBe(true);
 		expect(cleared.state.items.length).toBe(0);
 		expect(cleared.state.nextId).toBe(1);
+	});
+
+	test("attaches a cancellation reason to a task cancelled without one", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1 }).state;
+		expect(state.items[0].note).toBeUndefined();
+
+		const result = reduceTodo(state, { type: "cancel", id: 1, note: "Superseded by the rewrite" });
+		expect(result.success).toBe(true);
+		expect(result.state.items[0].note).toBe("Superseded by the rewrite");
+		expect(result.message).toContain("Superseded by the rewrite");
+	});
+
+	test("keeps the existing cancellation reason on a repeat cancel", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1, note: "first reason" }).state;
+
+		const result = reduceTodo(state, { type: "cancel", id: 1, note: "second reason" });
+		expect(result.success).toBe(true);
+		expect(result.state.items[0].note).toBe("first reason");
+		expect(result.state).toBe(state);
+	});
+
+	test("ignores an empty cancellation reason on an already-cancelled task", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1 }).state;
+
+		const result = reduceTodo(state, { type: "cancel", id: 1, note: "   " });
+		expect(result.success).toBe(true);
+		expect(result.state.items[0].note).toBeUndefined();
+		expect(result.state).toBe(state);
 	});
 
 	test("rejects unknown ids without mutating state", () => {
