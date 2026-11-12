@@ -432,3 +432,40 @@ recorded rather than silently inherited.
    A steer request written in that window is lost unless the runner drains
    its inbox at exit. `nicobailon` handles this with an explicit
    "inbox closed" marker file; we would need the same.
+
+### 8a. Answers from live verification (issue #102)
+
+Each question was answered on a real run through the real dispatch path
+(headless pi → `subagent` tool → pueue → runner) against
+`magpie/group/router-coding`. Full write-up and evidence paths:
+`extensions/task-orchestrator/verify-102/research-answers.md`; raw evidence
+under `extensions/task-orchestrator/verify-102/evidence/`.
+
+1. **Same event stream? — Yes.** Runner child and plain `pi --mode json -p`
+   child emit an identical top-level event-type set
+   (`session, agent_start, turn_start, message_start, message_update,
+   message_end, turn_end, agent_end, agent_settled`). Evidence:
+   `evidence/runner-session-events.jsonl` vs `evidence/plainpi-events.jsonl`
+   (set comparison identical).
+2. **`followUp` after run end keeps the process alive? — Yes.** A follow-up
+   queued while the run is live triggers a SECOND turn before exit via the
+   runner's `agent.continue()` drain. Observed two turns in one process:
+   `FIRST_ANSWER` then `SECOND_TURN_RAN`. Evidence:
+   `evidence/q2-followup-end-session.out`.
+3. **Parent `/reload` affects the child runner? — No.** The child is an
+   independent pueue-owned OS process; `session_shutdown` returns early on
+   `reason === "reload"` before `stopSessionTasks` (index.ts). Not observed
+   on a live reload (headless `-p` has no reload); answer rests on the
+   shutdown-handler code path + process isolation. Evidence:
+   `research-answers.md` Q3.
+4. **steer/followUp with no model/auth? — No crash, no hang.** A bad model
+   surfaces as `message_end` `stopReason:"error"` (404), the process still
+   exits 0, and the inbox is CLOSED; a later steer is refused
+   (`"inbox is closed"`). Evidence: `evidence/noauth-events.jsonl`,
+   `noauth-stderr.txt`.
+5. **Exit→pueue-record window? — Refused, never silently lost.** Two guards:
+   parent refuses once daemon state is `done` ("no longer running (state:
+   done)"); inbox refuses after the runner publishes `CLOSED`
+   (`"inbox is closed"`). A request committed before the close is drained by
+   the exit loop. Evidence: `evidence/q5-window-session.out` + direct
+   `submitControlRequest` probe against a CLOSED inbox.
