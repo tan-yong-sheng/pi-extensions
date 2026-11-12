@@ -40,10 +40,16 @@ import { shellQuote } from "../../lib/shell-quote.ts";
 import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
-import { parseCompletionMode, MAX_TASK_PREVIEW, type DispatchWake } from "../model/task-label.ts";
+import { getRunnerInvocation } from "./runner-invocation.ts";
+import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
+import { parseInboxOp, runInboxAction } from "./inbox-action.ts";
+import { processDelivery } from "../delivery/delivery.ts";
+import { resolveSessionGroups } from "../backend/session-groups.ts";
+import { sessionTasks } from "../backend/task-ops.ts";
+import { normalizeTask, type PueueTask } from "../model/task-state.ts";
 import { dispatchTask, planDispatch, guardDispatch, composeSilentNote, type DispatchRunners } from "../dispatch/task-dispatch.ts";
 
-import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch } from "../host-shims.ts";
+import { markTaskQueued, requestFooterRefresh, catchUpTransitions, noteTaskDispatched, spawnCompletionWaiter, stampDaemonCreatedAt, noteDispatch, removeDispatch } from "../host-shims.ts";
 import { statusSnapshot } from "../backend/pueue-process.ts";
 import { scopedTasks } from "../model/task-state.ts";
 import { makeWorktreeRunners } from "../dispatch/worktree-lifecycle.ts";
@@ -418,6 +424,52 @@ export async function writePromptToTempFilePersistent(agentName: string, prompt:
 	await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
 	return { dir: tmpDir, filePath };
 }
+
+/** The delivery host used by the control channel.
+ *
+ * The store is FILE-backed (delivery/delivery.ts writes pending-<hash>.json),
+ * so a second instance reads what the dispatch path wrote. That is why the
+ * `subagent` tool can resolve a task's controlInbox without sharing a
+ * singleton with index.ts. */
+const inboxDeliveryStore = processDelivery();
+function inboxDelivery() {
+	return inboxDeliveryStore;
+}
+
+/** Resolve the target of a control-channel call to a numeric task id.
+ *
+ * Accepts `pueue:42`, a bare `42`, or an agent-name stem. Returns null
+ * when nothing matches, so the caller can report the miss itself. */
+export function resolveInboxTargetId(value: string, tasks: PueueTask[]): number | null {
+	const raw = value.trim().replace(/^pueue:/i, "");
+	if (/^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))) {
+		const exact = tasks.find((task) => task.id === Number(raw));
+		if (exact) return exact.id;
+	}
+	const stem = raw.toLowerCase();
+	const matches = tasks.filter((task) => {
+		const agent = taskMetadata(task).subagentAgent;
+		return typeof agent === "string" && agent.toLowerCase().startsWith(stem);
+	});
+	if (matches.length === 1) return matches[0]!.id;
+	return null;
+}
+
+/** Read a task's pueue log lines. Used to wait for the runner's outcome
+ * line after a steer or follow-up request. */
+async function readSubagentLog(numericId: number): Promise<string> {
+	try {
+		const logResult = await runPueue(["log", "--json", "--lines", "200", String(numericId)], undefined);
+		if (logResult.code !== 0 || !logResult.stdout.trim()) return "";
+		const logs = JSON.parse(logResult.stdout) as Record<string, { output?: string }>;
+		return logs[String(numericId)]?.output ?? "";
+	} catch {
+		// A log-read failure must not escape after the request has already
+		// been committed — the poll loop treats "" as "no outcome line yet".
+		return "";
+	}
+}
+
 export function getPiInvocation(args: string[]): { command: string; args: string[] } {
 	const currentScript = process.argv[1];
 	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
@@ -693,7 +745,25 @@ const ThinkingLevelSchema = StringEnum(["off", "minimal", "low", "medium", "high
 });
 export const SubagentParams = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (omit when agentInline is present)" })),
-	task: Type.String({ description: "Task to delegate" }),
+	task: Type.Optional(Type.String({ description: "Task to delegate. Required when dispatching; ignored when id= is set with op=." })),
+	id: Type.Optional(
+		Type.String({
+			description:
+				"Control-channel target: the id of an ALREADY-DISPATCHED background subagent, such as pueue:42. Set this with op= to talk to a running subagent instead of dispatching a new one; task= is then ignored. Leave it unset to dispatch.",
+		}),
+	),
+	op: Type.Optional(
+		Type.Enum({ read: "read", steer: "steer", followup: "followup", close: "close" } as const, {
+			description:
+				'Control-channel operation on the subagent named by id=. "read" (the default) reports the inbox state — pending steer and follow-up counts, whether the inbox exists, whether it is closed. "steer" delivers a mid-run correction (message= required). "followup" queues a message applied when the run ends (message= required). "close" closes the inbox so further requests are refused, without stopping the process (use bg_task action=kill for that).',
+		}),
+	),
+	message: Type.Optional(
+		Type.String({
+			description:
+				'The message to deliver. Required for op=steer and op=followup: for steer, the correction text delivered mid-run; for followup, the message queued and applied when the run ends. Refused for shell tasks, finished tasks, and tasks without a control inbox.',
+		}),
+	),
 	agentScope: Type.Optional(AgentScopeSchema),
 	confirmProjectAgents: Type.Optional(
 		Type.Boolean({ description: "Prompt before running project-local agents in untrusted projects. Default: true. Ignored (always prompts) when the project is untrusted.", default: true }),
@@ -796,7 +866,11 @@ export async function runSingleAgentBackground(
 	// convention) — the tail push still delivers full ancestry at
 	// completion. The task passes through unprefixed.
 	args.push(`Task: ${task}`);
-	const invocation = getPiInvocation(args);
+	// #105: the dispatched child is the runner, not a `pi --mode json -p`
+	// CLI call — identical argv, runner script under the same runtime,
+	// unchanged PTY wrapper. The runner gives the child a live control
+	// inbox, so action=steer / action=followup can reach it mid-run.
+	const invocation = getRunnerInvocation(args);
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
 	const groupNames = sessionGroups(sessionId);
@@ -813,6 +887,8 @@ export async function runSingleAgentBackground(
 		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
 		pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
 		pueueRemove: (id, sig) => runPueue(["remove", String(id)], sig),
+		// #98: inject PI_AGENT_INBOX while the task is Stashed, before start.
+		pueueEnvSet: (id, key, value, sig) => runPueue(["env", "set", String(id), key, value], sig),
 		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
 		// U6 (Phase 2c, R6): the subagent path reads the same live daemon
 		// snapshot the bg_task path reads — via task-ops/task-state/pueue
@@ -833,6 +909,7 @@ export async function runSingleAgentBackground(
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),
 		noteDispatch: (sid, id, entry) => noteDispatch(sid, id, entry),
+		removeDispatch: (id) => removeDispatch(id),
 		stampCreatedAt: (groupName, id) => { void stampDaemonCreatedAt(groupName, id); },
 		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
 		catchUp: (sid) => { void catchUpTransitions(sid); },
@@ -859,6 +936,7 @@ export async function runSingleAgentBackground(
 			duplicateReason: () => "",
 			commandPreview: taskPreview,
 			subagentAgent: agentName,
+			controlInbox: true,
 			signal,
 		});
 	} catch (e) {
@@ -1071,6 +1149,7 @@ export function registerSubagent(pi: any) {
 			"If the user names a model vaguely (no provider or partial id), run bash `pi --list-models <query>` first, then set params.model to the exact provider/model match; omit model to inherit when unsure",
 			"Wake mode: omit onCompletion to follow up on completion (default) — do this on every standalone dispatch whose result matters to your current work. Set onCompletion silent explicitly on middle links of an ordered sequence (standalone silent is refused — long-runners that must not wake use follow-up and ignore the turn); the last follow-up link wakes once with full ancestry. A silent standalone dispatch whose result you actually needed is a caller mistake — silent dispatch always means silent, never auto-converted.",
 			"Completion instruction: set completionInstruction only when the completion notification needs extra direction (e.g. 'if failed, stop research' or 'if failed, trigger agent X with ...'); the notification already carries status/result/exit-code — branch inside it.",
+			"Control channel: to steer a running background subagent, set id= (the dispatched task's id, e.g. pueue:42) and op=steer with message=. op=followup queues work applied when the run ends; op=read (default) reports the inbox state; op=close closes the inbox. Only background subagents have an inbox — a foreground subagent or a shell task cannot be steered.",
 			"Failure convention (docs only; pueue stays fail-fast): agents stop on failure via bare after: (daemon FailedDependency fails the gated links) — diagnose from the tail notification, then re-dispatch with pasted logs. Commands continue past failure INSIDE one task via shell (`cmd1; cmd2`, `cmd1 || true; cmd2`). Retry a flaky link with `pueue restart --in-place`.",
 			CHAIN_GUIDELINE + " Aggregate recipe (parallel exploration + summary): dispatch N worker subagents in one block with background:true, onCompletion silent (chain middles — standalone silent is refused), then one follow-up summarizer with after:\"pueue:<all scout ids>\" reading their logs. No DAG, no piping — the LLM re-dispatches with logs pasted for anything dynamic. Mid-sequence context is pull-on-demand via bg_task log/status. Use after: only when order or aggregation is required; plain parallel work needs no after: at all.",
 		],
@@ -1089,6 +1168,62 @@ export function registerSubagent(pi: any) {
 				projectAgentsDir: discovery.projectAgentsDir,
 				results,
 			});
+			// Control channel. When id= is set, this call talks to an
+			// ALREADY-DISPATCHED background subagent instead of dispatching
+			// a new one. The inbox exists only for subagents, so this is
+			// where steering belongs — bg_task keeps only a read-only
+			// fallback for subagents dispatched elsewhere (spec req. 44).
+			const inboxId = typeof params.id === "string" ? params.id.trim() : "";
+			if (inboxId) {
+				const parsed = parseInboxOp(typeof params.op === "string" ? params.op : undefined);
+				if ("error" in parsed) {
+					return { content: [{ type: "text", text: parsed.error }], details: makeDetails([]), isError: true };
+				}
+				if ((parsed.op === "steer" || parsed.op === "followup") && !(typeof params.message === "string" && params.message.trim() !== "")) {
+					return {
+						content: [{ type: "text", text: `op=${parsed.op} requires a non-empty message= parameter.` }],
+						details: makeDetails([]),
+						isError: true,
+					};
+				}
+				const sessionId = ctx.sessionManager.getSessionId();
+				const groupNames = await resolveSessionGroups(sessionId, signal);
+				const groupName = groupNames[0]!;
+				const tasks = await sessionTasks(sessionId, groupNames, signal);
+				const numericId = resolveInboxTargetId(inboxId, tasks);
+				if (numericId === null) {
+					return {
+						content: [{ type: "text", text: `Unknown task id: ${inboxId}. Use bg_task action=list to see the tasks in the ${groupName} group.` }],
+						details: makeDetails([]),
+						isError: true,
+					};
+				}
+				const task = tasks.find((item) => item.id === numericId)!;
+				const outcome = await runInboxAction({
+					op: parsed.op,
+					task,
+					numericId,
+					sessionId,
+					message: typeof params.message === "string" ? params.message : undefined,
+					controlInboxOf: (id) => inboxDelivery().blob(id)?.controlInbox,
+					readLog: (id) => readSubagentLog(id),
+				});
+				return {
+					content: [{ type: "text", text: outcome.text }],
+					details: { ...makeDetails([]), task: normalizeTask(task, sessionId), ...outcome.details },
+					isError: outcome.refused,
+				};
+			}
+			if (params.op !== undefined) {
+				return {
+					content: [{ type: "text", text: "op= needs an id= naming a dispatched background subagent. Use bg_task action=inbox op=read to inspect one dispatched elsewhere." }],
+					details: makeDetails([]),
+					isError: true,
+				};
+			}
+			if (typeof params.task !== "string" || params.task.trim() === "") {
+				return { content: [{ type: "text", text: "task= is required when dispatching a subagent." }], details: makeDetails([]), isError: true };
+			}
 			// Phase 1 catalog: ephemeral inline agent JSON. Validated by the
 			// agent-inline.ts gate (single validator Phase 2 .md also maps
 			// through); no agent definition file needed. params.model overrides

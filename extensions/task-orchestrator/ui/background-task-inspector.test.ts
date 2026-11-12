@@ -1136,3 +1136,48 @@ describe("the `o` full-output toggle cannot label the wrong window", () => {
 		clearInterval(inspector.timer);
 	});
 });
+
+describe("details inbox row (control channel)", () => {
+	const running = {
+		id: 1, group: "g", status: { Running: { start: new Date().toISOString() } },
+		label: "pi-session:s;completion:follow-up;subagent:scout",
+		command: "sleep 999", path: "/tmp", created_at: new Date().toISOString(),
+	} as never;
+
+	test("a pending steer shows in the Details pane WITH ITS TEXT", async () => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const backend = new FakeTaskBackend([running]);
+		backend.inboxes[1] = {
+			closed: false, delivered: 0, rejected: 0,
+			pending: [{ kind: "steer", id: "r1", message: "stop doing X", timestamp: 10 }],
+		};
+		const inspector: any = new TaskInspector(theme, () => {}, backend, () => {});
+		clearInterval(inspector.timer);
+		await inspector.refresh();
+		inspector.loading = false;
+		inspector.selected = 0;
+		inspector.expanded = true;
+		const details = (inspector.render(100) as string[]).join("\n");
+		expect(details).toContain("Inbox");
+		expect(details).toContain("1 pending");
+		expect(details).toContain("stop doing X");
+		clearInterval(inspector.timer);
+	});
+
+	test("a task with no inbox shows no Inbox row", async () => {
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([running]), () => {});
+		clearInterval(inspector.timer);
+		await inspector.refresh();
+		inspector.loading = false;
+		inspector.selected = 0;
+		inspector.expanded = true;
+		const details = (inspector.render(100) as string[]).join("\n");
+		expect(details).not.toContain("Inbox");
+		clearInterval(inspector.timer);
+	});
+});

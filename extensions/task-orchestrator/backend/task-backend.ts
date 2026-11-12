@@ -20,6 +20,7 @@ import { cliError, parseJson, LOG_LINES, SUBAGENT_LOG_LINES, type CliResult } fr
 import { DEEP_READ_LINES } from "../delivery/status-log.ts";
 import { stopTask } from "./task-ops.ts";
 import { taskMetadata, type CompletionMode } from "../model/task-label.ts";
+import { readInboxState, type InboxState } from "../ui/inbox-state.ts";
 import {
 	isActiveTask,
 	isFailedTask,
@@ -47,6 +48,10 @@ export interface TaskBackend {
 	 * It deliberately does NOT map to `pueue log --full`: pueued would then
 	 * materialize the whole log as one non-streamable JSON blob. */
 	log(task: PueueTask, deep?: boolean): Promise<string>;
+	/** Control-inbox state for one task, for the Details pane's Inbox row.
+	 * Undefined when the task has no control inbox (a shell task, or a
+	 * subagent dispatched before the control channel existed). */
+	inbox?(task: PueueTask): InboxState | undefined;
 	kill(task: PueueTask, silent: boolean): Promise<void>;
 	restart(task: PueueTask): Promise<void>;
 	bulkRestart(task: PueueTask, mode: BulkRestartMode): Promise<number[]>;
@@ -93,6 +98,9 @@ export function logMtimeMs(taskId: number, dir: string = pueueLogDir()): number 
 export class FakeTaskBackend implements TaskBackend {
 	readonly calls: Array<{ op: string; id?: number; silent?: boolean; mode?: BulkRestartMode; successfulOnly?: boolean }> = [];
 	failOn: Partial<Record<"list" | "log" | "kill" | "restart" | "bulkRestart" | "clean", string>> = {};
+	/** Control-inbox state per task id, for the Details pane's Inbox row.
+	 * A task with no entry here has no inbox, so no row is rendered. */
+	inboxes: Record<number, InboxState> = {};
 
 	constructor(
 		private tasks: PueueTask[] = [],
@@ -101,6 +109,13 @@ export class FakeTaskBackend implements TaskBackend {
 
 	setTasks(tasks: PueueTask[]): void {
 		this.tasks = tasks;
+	}
+
+	/** Mirrors `PiTaskBackend.inbox`. Optional on the interface, so a
+	 * backend that cannot answer yields undefined rather than a fake
+	 * state the reader would trust. */
+	inbox(task: PueueTask): InboxState | undefined {
+		return this.inboxes[task.id];
 	}
 
 	async list(): Promise<PueueTask[]> {
@@ -163,7 +178,7 @@ export type PiBackendDeps = {
 	sendSupersededNote: (sessionId: string, numericId: number, reason: string, commandPreview: string) => void;
 	recreateWorktree?: RestartRecreateHook;
 	refreshFooter: () => void;
-	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string } | undefined;
+	blob: (numericId: number) => { sessionId?: string; command?: string; output?: string; result?: string; chainAfter?: number[]; completionInstruction?: string; onCompletion?: CompletionMode; delay?: string; controlInbox?: string } | undefined;
 	escapeXml: (value: unknown) => string;
 };
 
@@ -221,6 +236,19 @@ export class PiTaskBackend implements TaskBackend {
 		const operation = state.state === "queued" || state.state === "stashed" ? "remove" : "kill";
 		const result = await stopTask(task.id, state.state, undefined, task.group || this.deps.groupName);
 		if (result.code !== 0) throw cliError(result, `pueue ${operation}`);
+	}
+
+	/** Control-inbox state for the Details pane.
+	 *
+	 * The inbox path comes from the delivery blob, which is recorded at
+	 * dispatch and purged once the task's run is over — so this answers
+	 * "what is queued RIGHT NOW", not "what was ever queued". That is the
+	 * live question the pane should answer; the log is the audit trail.
+	 *
+	 * Best-effort: a blob without an inbox path yields undefined (no row),
+	 * and the reader is guarded so a vanished directory cannot throw. */
+	inbox(task: PueueTask): InboxState | undefined {
+		return readInboxState(this.deps.blob(task.id)?.controlInbox);
 	}
 
 	async restart(task: PueueTask): Promise<void> {

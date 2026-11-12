@@ -281,3 +281,40 @@ describe("buildDetailsRows: width discipline", () => {
 		expect(rows.filter((r) => r.includes("xxx")).length).toBeGreaterThan(1);
 	});
 });
+
+describe("buildDetailsRows: the Inbox row", () => {
+	test("a task with no inbox gets no Inbox row", () => {
+		const rows = text(buildDetailsRows(input()));
+		expect(rows).not.toContain("Inbox");
+	});
+
+	test("a pending message is shown WITH ITS TEXT, not just a count", () => {
+		const rows = text(
+			buildDetailsRows(
+				input({
+					inbox: {
+						closed: false,
+						delivered: 0,
+						rejected: 0,
+						pending: [{ kind: "steer", id: "r1", message: "stop doing X", timestamp: 10 }],
+					},
+				}),
+			),
+		);
+		expect(rows).toContain("Inbox");
+		expect(rows).toContain("1 pending");
+		expect(rows).toContain("stop doing X");
+	});
+
+	test("the delivered count is shown, so 'never arrived' is distinguishable", () => {
+		const rows = text(
+			buildDetailsRows(
+				input({
+					inbox: { closed: true, delivered: 2, rejected: 0, pending: [] },
+				}),
+			),
+		);
+		expect(rows).toContain("2 delivered");
+		expect(rows).toContain("closed");
+	});
+});
