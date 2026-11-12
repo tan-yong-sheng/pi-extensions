@@ -1259,7 +1259,7 @@ describe("wiring", () => {
     delete process.env.GIT_WORK_TREE;
     process.env.GIT_DIR = join(canary, ".git");
     try {
-      const { handlers, notifications, headless, restore } = wire(
+      const { handlers, notifications, headless, llmMessages, restore } = wire(
         () => failed(),
         "/bin/true",
         true,
@@ -1282,8 +1282,9 @@ describe("wiring", () => {
       } finally {
         restore();
       }
-      expect(notifications.join("\n")).toContain("oversized");
+      expect(llmMessages.map(m => m.message.content).join("\n")).toContain("oversized");
       expect(headless.join("\n")).not.toContain("oversized");
+      expect(notifications.join("\n")).not.toContain("oversized");
     } finally {
       if (savedGitDir === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = savedGitDir;
@@ -1331,20 +1332,20 @@ describe("wiring", () => {
   });
 
   it("warns once per repo+HEAD+base, naming the reason and the base", async () => {
-    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    const { handlers, ctx, llmMessages, restore } = wire(oversizedRepo);
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0]).toContain("oversized: 900 changed lines (limit 800)");
-      expect(notifications[0]).toContain("compared with origin/main");
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).toContain("oversized");
+      expect(llmMessages[0].message.content).toContain("900 changed lines (limit 800)");
+      expect(llmMessages[0].message.content).toContain("compared with origin/main");
       // The split advice names the condition that decides between a stack and
       // separate PRs, so it stays a decision prompt rather than a bare alarm.
-      expect(notifications[0]).toContain("gh stack");
-      expect(notifications[0]).toContain("Push is not blocked.");
+      expect(llmMessages[0].message.content).toContain("gh stack");
 
       // The same push retried is silent.
       await handlers.get("tool_call")!(bashPush, ctx);
-      expect(notifications).toHaveLength(1);
+      expect(llmMessages).toHaveLength(1);
     } finally {
       restore();
     }
@@ -1440,8 +1441,10 @@ describe("wiring", () => {
         { type: "user_bash", command: "git push", cwd: "/repo", excludeFromContext: false },
         ctx,
       );
-      expect(notifications[0]).toContain("oversized");
       expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).toContain("oversized");
+      // No UI notification for oversized warnings.
+      expect(notifications).toEqual([]);
       // Returning nothing hands the command back to local execution unchanged.
       expect(result).toBeUndefined();
     } finally {
@@ -1503,25 +1506,26 @@ describe("wiring", () => {
   });
 
   it("falls back to git alone when gh is missing, and still warns", async () => {
-    const { handlers, ctx, notifications, calls, restore } = wire(oversizedRepo, null);
+    const { handlers, ctx, llmMessages, calls, restore } = wire(oversizedRepo, null);
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
       expect(calls.every((c) => c.name === "git")).toBe(true);
-      expect(notifications[0]).toContain("oversized");
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).toContain("oversized");
     } finally {
       restore();
     }
   });
 
-  // print/json modes bind a no-op UI, so `ctx.ui.notify` alone would make the
-  // warning disappear exactly where a CI run needs it.
-  it("routes the warning to stderr when there is no UI", async () => {
-    const { handlers, ctx, notifications, headless, restore } = wire(oversizedRepo, "/bin/true", false);
+  // Oversized warnings go to the LLM only — no stderr or UI notification.
+  it("sends oversized warning to LLM only in headless mode", async () => {
+    const { handlers, ctx, notifications, headless, llmMessages, restore } = wire(oversizedRepo, "/bin/true", false);
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
       expect(notifications).toEqual([]);
-      expect(headless).toHaveLength(1);
-      expect(headless[0]).toContain("oversized");
+      expect(headless).toEqual([]);
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).toContain("oversized");
     } finally {
       restore();
     }
@@ -1589,11 +1593,10 @@ describe("wiring", () => {
       run: (name, _cwd, args) => Promise.resolve(oversizedRepo(name, args)),
     });
     try {
-      // The push is allowed and the user still sees the warning: only the
-      // model-facing copy was lost.
+      // The push is allowed and the model still gets the warning: the
+      // UI notification was removed for oversized warnings.
       await expect(handlers.get("tool_call")!(bashPush, ctx)).resolves.toBeUndefined();
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0]).toContain("oversized");
+      expect(notifications).toHaveLength(0);
     } finally {
       if (previousBase === undefined) delete process.env.PI_PR_SIZE_BASE;
       else process.env.PI_PR_SIZE_BASE = previousBase;
@@ -1727,15 +1730,15 @@ describe("wiring", () => {
       if (joined.startsWith("rev-parse --short HEAD")) return ok("deadbee\n");
       return failed();
     };
-    const { handlers, ctx, notifications, restore } = wire(respond);
+    const { handlers, ctx, notifications, llmMessages, restore } = wire(respond);
     try {
       await handlers.get("tool_call")!(
         { toolName: "bash", input: { command: "git push; cd /big && git push" } },
         ctx,
       );
       expect(numstatCalls).toBe(2);
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0]).toContain("oversized");
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).toContain("oversized");
     } finally {
       restore();
     }
@@ -1760,14 +1763,14 @@ describe("wiring", () => {
       if (joined.startsWith("rev-parse --short HEAD")) return ok("deadbee\n");
       return failed();
     };
-    const { handlers, ctx, notifications, restore } = wire(respond);
+    const { handlers, ctx, notifications, llmMessages, restore } = wire(respond);
     try {
       await handlers.get("tool_call")!(
         { toolName: "bash", input: { command: "git push; cd /big && git push" } },
         ctx,
       );
       expect(numstatCalls).toBe(2);
-      expect(notifications).toHaveLength(2);
+      expect(llmMessages).toHaveLength(2);
     } finally {
       restore();
     }
@@ -1829,7 +1832,7 @@ describe("wiring", () => {
   // RESOLVABLE here, or both versions fall through to origin/main and the
   // assertion passes without proving anything.
   it("ignores a gh result that failed, even when it printed a ref", async () => {
-    const { handlers, ctx, notifications, restore } = wire((name, args) => {
+    const { handlers, ctx, llmMessages, restore } = wire((name, args) => {
       if (name === "/bin/true") {
         return { stdout: "stale-base\n", stderr: "boom", code: 1, killed: false };
       }
@@ -1839,9 +1842,9 @@ describe("wiring", () => {
     });
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0]).toContain("compared with origin/main");
-      expect(notifications[0]).not.toContain("stale-base");
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).toContain("compared with origin/main");
+      expect(llmMessages[0].message.content).not.toContain("stale-base");
     } finally {
       restore();
     }
@@ -1851,7 +1854,7 @@ describe("wiring", () => {
   // `killed` half of the guard is load-bearing on its own: without it a
   // timed-out `gh pr view` supplies a truncated ref as the base.
   it("ignores a killed gh result that printed a partial ref", async () => {
-    const { handlers, ctx, notifications, restore } = wire((name, args) => {
+    const { handlers, ctx, llmMessages, restore } = wire((name, args) => {
       if (name === "/bin/true") {
         return { stdout: "partial-", stderr: "", code: 0, killed: true };
       }
@@ -1861,8 +1864,9 @@ describe("wiring", () => {
     });
     try {
       await handlers.get("tool_call")!(bashPush, ctx);
-      expect(notifications[0]).not.toContain("partial-");
-      expect(notifications[0]).toContain("compared with origin/main");
+      expect(llmMessages).toHaveLength(1);
+      expect(llmMessages[0].message.content).not.toContain("partial-");
+      expect(llmMessages[0].message.content).toContain("compared with origin/main");
     } finally {
       restore();
     }
@@ -1872,13 +1876,13 @@ describe("wiring", () => {
   // different diffs. Dropping `target` from the dedupe key collapses the second
   // into the first and silently skips its warning.
   it("warns separately for the same HEAD and base in two different repositories", async () => {
-    const { handlers, ctx, notifications, restore } = wire(oversizedRepo);
+    const { handlers, ctx, llmMessages, restore } = wire(oversizedRepo);
     try {
       await handlers
         .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-a push" } }, ctx);
       await handlers
         .get("tool_call")!({ toolName: "bash", input: { command: "git -C /repo-b push" } }, ctx);
-      expect(notifications).toHaveLength(2);
+      expect(llmMessages).toHaveLength(2);
     } finally {
       restore();
     }
