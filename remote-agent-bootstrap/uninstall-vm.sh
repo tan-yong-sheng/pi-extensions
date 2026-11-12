@@ -143,7 +143,6 @@ if [ "$DO_MAGPIE" = true ]; then
 
   # Remove binaries
   run_cmd "Removing ~/.local/bin/magpie" rm -f "$HOME/.local/bin/magpie"
-  run_cmd "Removing ~/.local/bin/magpie-web-launcher" rm -f "$HOME/.local/bin/magpie-web-launcher"
 
   # Remove configuration, library, and cache
   if [ -d "$HOME/.config/magpie" ]; then

@@ -144,57 +144,6 @@ ssh host 'export PATH="$HOME/.local/bin:$PATH"; magpie ls'
 
 For manual interactive use, simply `ssh host` and the tools are available.
 
-## Magpie Web Console Access
-
-When Magpie is deployed with the web daemon, a CLI launcher is installed automatically:
-
-| File | Purpose |
-|---|---|
-| `~/.local/bin/magpie-web-launcher` | Resolves the current token and opens the browser (local GUI) or prints SSH tunnel instructions (remote/headless) |
-
-### Local Desktop / Graphical Machines
-
-Run `magpie-web-launcher` in a terminal. It opens `http://127.0.0.1:3430/?k=<token>` in your default browser automatically.
-
-### Headless Servers & Cloud VMs (SSH)
-
-SSH into the machine and run:
-
-```bash
-magpie-web-launcher
-```
-
-The launcher detects the remote session and prints:
-1. The exact `ssh -L` tunnel command to run on your **local** machine. The host
-   in that command is the **server-side** address from `SSH_CONNECTION`
-   (field 3), which on a NAT or private interface may not be reachable from
-   your machine; set `MAGPIE_WEB_SSH_HOST=<host>` and rerun to override it.
-2. The full authenticated URL to open in your browser.
-
-Example output:
-
-```text
-============================================================
-  MAGPIE WEB CONSOLE (Remote Server Access)
-============================================================
-  Server Port : 127.0.0.1:3430
-  Auth URL    : http://127.0.0.1:3430/?k=<token>
-
-  To access from your local machine:
-
-  1. Open a terminal on YOUR LOCAL MACHINE and run:
-     ssh -L 3430:127.0.0.1:3430 user@100.64.0.10
-
-  2. Then open in your web browser:
-     http://127.0.0.1:3430/?k=<token>
-============================================================
-```
-
-Useful flags:
-- `--url` / `-u`: Print only the authenticated URL.
-- `--tunnel` / `-t`: Print only the SSH tunnel command.
-- `--no-open`: Do not attempt to open a browser (useful in scripts).
-
 ## Pi Extension Sync
 
 The host's Pi agent extensions live in a git-tracked repo at `~/.pi/agent`

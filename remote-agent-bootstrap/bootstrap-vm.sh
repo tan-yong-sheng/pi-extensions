@@ -643,29 +643,7 @@ fi
 
 RESULTS+=("PATH Setup: OK")
 
-# 8. Magpie Web Launcher
-if [ "$HAVE_MAGPIE" = true ]; then
-  echo "[+] Setting up Magpie Web Console launcher..."
-  LAUNCHER_SRC=""
-  if [ -f "$SCRIPT_DIR/magpie-web-launcher" ]; then
-    LAUNCHER_SRC="$SCRIPT_DIR/magpie-web-launcher"
-  elif [ -f "/tmp/magpie-web-launcher" ]; then
-    LAUNCHER_SRC="/tmp/magpie-web-launcher"
-  fi
-
-  if [ -n "$LAUNCHER_SRC" ]; then
-    install -m 755 "$LAUNCHER_SRC" "$HOME/.local/bin/magpie-web-launcher"
-    echo "    [+] Installed ~/.local/bin/magpie-web-launcher"
-    RESULTS+=("Magpie Web Launcher: OK")
-  else
-    echo "    [!] magpie-web-launcher script not found in bundle; skipped"
-    RESULTS+=("Magpie Web Launcher: SKIP (script not found)")
-  fi
-else
-  RESULTS+=("Magpie Web Launcher: SKIP (Magpie not installed)")
-fi
-
-# 9. Pi Agent Binary Installation
+# 8. Pi Agent Binary Installation
 if [ "$DO_PI" = true ]; then
   echo "[+] Installing Pi agent binary (@earendil-works/pi-coding-agent)..."
 

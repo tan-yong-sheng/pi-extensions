@@ -556,7 +556,7 @@ echo "=========================================================="
 echo "[1/5] Uploading bootstrap scripts and library bundle..."
 # hub-catalog.txt is generated state that may be absent; include it only when
 # it exists so a missing catalog does not abort the plan at the first scp.
-UPLOAD=("\$BUNDLE" "$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py" "$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher")
+UPLOAD=("\$BUNDLE" "$DIR/bootstrap-vm.sh" "$DIR/agents-setup.sh" "$DIR/verify-agent-routing.py" "$DIR/magpie-library-import.sh")
 [ -f "$DIR/hub-catalog.txt" ] && UPLOAD+=("$DIR/hub-catalog.txt")
 scp -o BatchMode=yes "\${UPLOAD[@]}" "$t:/tmp/"
 
@@ -611,7 +611,7 @@ if [ -f "$DIR/dotfiles-sync.sh" ]; then
 fi
 
 echo "[4/5] Cleaning up remote temporary files..."
-ssh -n -o BatchMode=yes "$t" "rm -rf /tmp/deps; rm -f /tmp/magpie-library-bundle.tar.gz /tmp/bootstrap-vm.sh /tmp/agents-setup.sh /tmp/verify-agent-routing.py /tmp/magpie-library-import.sh /tmp/magpie-web-launcher /tmp/.magpie_gw_key /tmp/.magpie_gw_url /tmp/.magpie_ts_key" 2>/dev/null || true
+ssh -n -o BatchMode=yes "$t" "rm -rf /tmp/deps; rm -f /tmp/magpie-library-bundle.tar.gz /tmp/bootstrap-vm.sh /tmp/agents-setup.sh /tmp/verify-agent-routing.py /tmp/magpie-library-import.sh /tmp/.magpie_gw_key /tmp/.magpie_gw_url /tmp/.magpie_ts_key" 2>/dev/null || true
 
 echo "[5/5] Target $t finished."
 echo ""
@@ -695,7 +695,7 @@ deploy_targets() {
     else
       echo "  [!] hub-catalog.txt missing; target verifies config only, not model resolvability"
     fi
-    upload+=("$DIR/magpie-library-import.sh" "$DIR/magpie-web-launcher")
+    upload+=("$DIR/magpie-library-import.sh")
     if ! scp -o BatchMode=yes "${SSH_CM[@]}" "${upload[@]}" "$t:/tmp/"; then
       echo "[!] Failed to upload files to $t. Skipping target."
       continue
@@ -792,7 +792,7 @@ deploy_targets() {
     fi
 
     echo "[4/5] Cleaning up remote temporary files..."
-    ssh -n -o BatchMode=yes "${SSH_CM[@]}" "$t" "rm -rf /tmp/deps; rm -f /tmp/magpie-library-bundle.tar.gz /tmp/bootstrap-vm.sh /tmp/agents-setup.sh /tmp/verify-agent-routing.py /tmp/hub-catalog.txt /tmp/magpie-library-import.sh /tmp/magpie-web-launcher /tmp/.magpie_gw_key /tmp/.magpie_gw_url /tmp/.magpie_ts_key" 2>/dev/null || true
+    ssh -n -o BatchMode=yes "${SSH_CM[@]}" "$t" "rm -rf /tmp/deps; rm -f /tmp/magpie-library-bundle.tar.gz /tmp/bootstrap-vm.sh /tmp/agents-setup.sh /tmp/verify-agent-routing.py /tmp/hub-catalog.txt /tmp/magpie-library-import.sh /tmp/.magpie_gw_key /tmp/.magpie_gw_url /tmp/.magpie_ts_key" 2>/dev/null || true
 
     echo "[5/5] Target $t completed."
     echo ""
