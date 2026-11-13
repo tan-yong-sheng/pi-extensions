@@ -1,5 +1,11 @@
 # PLAN: Extended `status.sh` reporting
 
+> **Status: superseded in part.** The grouped status surface landed in
+> ADR-005. The overview is now organised by top-level product group
+> (`tailscale`, `magpie`, `t3`, `pi`, `dotfiles`) rather than by component,
+> the narrow per-component drill-downs are gone, and the deploy has no
+> opt-out flags. What remains open below is marked as such.
+
 ## Goal
 
 Expand `status.sh` (and its remote probe) to report operational details that are currently missing but useful for fleet bootstrap and ongoing maintenance:
@@ -123,7 +129,7 @@ This document records the intended scope and design so implementation can procee
 
 ## Open questions (to resolve during implementation)
 
-- Should `overview` grow columns (`PI`, `DOTFILES`, `PROV`) or remain minimal with stronger drill-down hints?
+- ~~Should `overview` grow columns (`PI`, `DOTFILES`, `PROV`) or remain minimal with stronger drill-down hints?~~ Resolved: the overview has one column per group, and the `PROV` column is gone — provenance is not a group and the overview carries only the reachability fact.
 - Exact "IN_SYNC" definition when local-only files exist in `~/.config` outside the tracked mirror (ignore vs warn).
 - Whether `dotfiles-sync.sh` should emit/write a lightweight "last applied" marker/signature to improve status accuracy.
 - For InstaBox, can/should we distinguish "created by this toolkit via API" vs "adopted existing sandbox" purely from local evidence? (may require metadata at create/adopt time)

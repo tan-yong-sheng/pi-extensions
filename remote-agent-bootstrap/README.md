@@ -7,16 +7,21 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
-- Installs coding agent runtime (`@earendil-works/pi-coding-agent`, opt-out: `--no-coding-agent`)
-- Installs the external binaries the extensions need (`dcg`, `pueue`; opt-out: `--no-ext-deps`)
+- Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
+- Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`
 - Optionally runs `magpie library sync` for skills/MCP/instructions (`--library`)
 - Sets agent models to route through the hub gateway
 
+A deploy is deterministic: it installs every component in the registry.
+There are no opt-out flags.
+
 Every component it installs is reported by `status.sh`. The list lives in
 [`lib/components.tsv`](lib/components.tsv) and is enforced by
 [`scripts/check-components.sh`](scripts/check-components.sh) — see
-[ADR-003](docs/ADR-003-component-parity.md).
+[ADR-003](docs/ADR-003-component-parity.md). The user-facing surface is
+organised by top-level product group — see
+[ADR-005](docs/ADR-005-grouped-status-surface.md).
 
 Targets can be traditional SSH hosts or InstaBox sandboxes. See
 [InstaBox sandboxes](#instabox-sandboxes) below.
@@ -85,15 +90,8 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 # Dry run (show what would happen)
 ./deploy.sh --dry-run --host laptop-vm
 
-# Skip T3 Code installation
-./deploy.sh --no-t3
-
-# Skip the Magpie web daemon
-./deploy.sh --no-magpie-daemon
-
-# Custom coding agent or skip coding agent
+# Custom coding agent
 ./deploy.sh --coding-agent pi
-./deploy.sh --no-coding-agent
 
 # Also sync the Magpie library (skills, MCP, instructions)
 ./deploy.sh --library
@@ -101,10 +99,11 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 # Check fleet status
 ./status.sh
 ./status.sh laptop-vm cloud-vm-a
-./status.sh pi                  # coding agent drill-down (version, extensions, runtime)
-./status.sh magpie              # magpie drill-down
-./status.sh t3                  # t3 drill-down
-./status.sh tailscale           # tailscale drill-down
+./status.sh magpie              # magpie group drill-down
+./status.sh t3                  # t3 group drill-down
+./status.sh tailscale           # tailscale group drill-down
+./status.sh pi                  # coding agent group drill-down
+./status.sh dotfiles            # dotfiles group drill-down
 
 # Mint T3 pairing tokens for every host
 ./t3-pair.sh
@@ -118,12 +117,11 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 | `--all` | on (when no host is given) | Deploy to every host in `vms.txt` or `ssh_config` |
 | `--host <target>` | — | Deploy to one host |
 | `--dry-run` | off | Show what would run, change nothing |
-| `--no-t3` | off | Skip the T3 Code install and `t3 serve` service |
-| `--no-magpie-daemon` | off | Skip the Magpie web daemon service |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
-| `--no-coding-agent` | off | Skip installing any coding agent |
-| `--no-ext-deps` | off | Skip the extension binary dependencies (`dcg`, `pueue`) |
 | `--library` | off | Also run `magpie library sync` |
+
+There are no opt-out flags. A deploy installs every component in
+`lib/components.tsv`.
 
 ### `t3-pair.sh` flags
 
@@ -168,61 +166,59 @@ Gateway URL: hub's Tailscale IP + port, e.g. `http://100.94.91.88:3425`.
 
 `status.sh` runs on the control machine and checks each configured host.
 
+The surface is organised by **top-level product group**. Each group owns a
+set of components, and one wide table shows all of them at once.
+
 Default overview (quick scan):
 
 ```text
-HOST               PROV    SSH      TAILSCALE  MAGPIE   MGDM     HUB      ROUTING  T3       PI       EXT      DEPS     DOTREPO  DOTFILES
------------------- ------ -------- --------- --------- -------- -------- -------- -------- -------- -------- -------- --------
-instabox           manual  UP       OK         OK       OK       OK       OK       OK       OK       OK       OK       OK       DRIFT
+HOST               SSH      tailscale magpie   t3       pi       dotfiles
+------------------ -------- --------- --------- -------- -------- --------
+instabox           UP       OK        OK       OK       OK       DRIFT
 ```
 
-The columns come from [`lib/components.tsv`](lib/components.tsv), so the
-overview always shows every component the deploy installs. Run
-`./status.sh --list` for the current list.
+The groups come from [`lib/components.tsv`](lib/components.tsv), so the
+overview always shows every group the deploy installs. Run
+`./status.sh --list` for the current list and the components each group owns.
 
-Two leading columns are not components:
+One leading column is not a group:
 
-- **PROV** — where the host comes from: a provider name (`instabox`) for a
-  provider-managed target, `manual` for a host you run yourself.
 - **SSH** — can the host be reached.
 
-Component columns:
+Group columns:
 
-- **TAILSCALE** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
-- **MAGPIE** — overall Magpie health (`OK` = provider + daemon healthy, `FAIL` = installed but degraded, `MISSING`)
-- **MGDM** — the Magpie web daemon (`OK`, `DOWN`, `MISSING`)
-- **HUB** — the `remote-magpie` provider test (`OK`, `FAIL`, `MISSING`)
-- **ROUTING** — how many key agents point at the hub routing group
-- **T3** — T3 CLI installed
-- **PI** — Pi coding agent installed
-- **EXT** — the extensions tree synced into `~/.pi/agent/extensions`
-- **DEPS** — the external binaries the extensions need (`PARTIAL` when some are missing)
-- **DOTREPO** — the tracked dotfiles tree synced into `~/.pi/agent/dotfiles`
-- **DOTFILES** — whether the target's `~/.config` mirrors that tree (`DRIFT` when it does not)
+- **tailscale** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
+- **magpie** — the Magpie group: provider, daemon and agent routing. `OK`
+  only when all three are healthy; `PARTIAL` when the group is up but one
+  part is not; `FAIL` when the provider or the daemon is broken
+- **t3** — T3 CLI installed
+- **pi** — the coding agent group: runtime, extensions and binary
+  dependencies. `OK` only when all three are complete
+- **dotfiles** — the dotfiles group: the synced tree and the `~/.config`
+  mirror derived from it. `OK` when both hold, `DRIFT` when the mirror has
+  drifted
 
-Service drill-downs — one per component:
+Group drill-downs — one wide table per group:
 
 ```bash
-./status.sh magpie [host...]         # PROVIDER, DAEMON, AGENTS, VERSION, SYNC/MODEL
-./status.sh magpie-daemon [host...]  # PRESENT, SERVICE, VERSION
-./status.sh provider [host...]       # PRESENT, PROVIDER, SYNC/MODEL
-./status.sh agent-routing [host...]  # PRESENT, AGENTS ROUTED
-./status.sh tailscale [host...]      # PRESENT, TAILSCALE_IP, STATE, VERSION
-./status.sh t3 [host...]             # PRESENT, SERVICE, MODE, VERSION
-./status.sh pi [host...]             # PRESENT, EXTENSIONS, RUNTIME, VERSION
-./status.sh extensions [host...]     # PRESENT, EXTENSIONS, VERSION
-./status.sh ext-deps [host...]       # PRESENT, HAVE, TOTAL, MISSING
-./status.sh dotfiles-repo [host...]  # PRESENT, FILES, PATH
-./status.sh dotfiles [host...]       # PRESENT, MATCHED, TOTAL, DRIFTED PATHS
+./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, VERSION
+./status.sh magpie [host...]      # PRESENT, PROVIDER, DAEMON, ROUTING, VERSION, SYNC/MODEL
+./status.sh t3 [host...]          # PRESENT, SERVICE, MODE, VERSION
+./status.sh pi [host...]          # PRESENT, EXTENSIONS, DEPENDENCIES, MISSING, RUNTIME, VERSION
+./status.sh dotfiles [host...]    # REPO, SYNC, DRIFTED
 ```
+
+The narrow per-component drill-downs (`provider`, `magpie-daemon`,
+`agent-routing`, `extensions`, `ext-deps`, `dotfiles-repo`) are gone. Their
+detail sits in the wide table above, and passing one of those names says
+which group now owns it.
 
 The overview prints a hint for these commands.
 
-> **Without `dcg` the destructive-command guard fails open.** The `DEPS`
-> column reports whether it is present, and `deploy.sh` installs it by
-> default. Skipping it with `--no-ext-deps` is allowed, but the target then
-> runs every command unguarded and nothing warns.
-
+> **Without `dcg` the destructive-command guard fails open.** The `pi`
+> group's `DEPENDENCIES` column reports whether it is present, and
+> `deploy.sh` installs it by default. Without it the target runs every
+> command unguarded and nothing warns.
 ## Pairing a T3 environment
 
 `deploy.sh` installs the `t3 serve` service, but pairing is a separate,
@@ -319,7 +315,7 @@ Or check from the hub:
 ```
 
 ```
-instabox-1         UP       OK        OK        OK       OK        3
+instabox-1         UP       OK        OK       OK       OK       OK
 ```
 
 ## Re-deploying

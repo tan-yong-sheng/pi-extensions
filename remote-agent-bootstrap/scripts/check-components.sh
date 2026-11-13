@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # check-components.sh — enforce the deploy/status component parity.
 #
-# See docs/ADR-003-component-parity.md. The rule is that every component in
-# lib/components.tsv must be installed by deploy.sh and reported by
-# status.sh. A convention in a document drifts; this check does not.
+# See docs/ADR-003-component-parity.md and
+# docs/ADR-005-grouped-status-surface.md. The rule is that every component
+# in lib/components.tsv must be installed by deploy.sh and reported by
+# status.sh, and that every component belongs to a group that has a
+# drill-down. A convention in a document drifts; this check does not.
 #
 # What it verifies:
 #   1. every registry row has a probe mode in scripts/probe.sh
-#   2. every registry row has a drill-down case in status.sh
+#   2. every registry group has a group probe mode and a status.sh drill-down
 #   3. every "script:" install spec names a script that exists
 #   4. every "archive:" install spec names a path that is git-tracked
 #   5. every script under scripts/ that deploy.sh can install is registered
-#   6. deploy.sh and status.sh read the same registry
+#   6. every group probe mode is registered
+#   7. deploy.sh and status.sh read the same registry
+#   8. no install spec carries an opt-out flag
 #
 # Usage: scripts/check-components.sh
 set -euo pipefail
@@ -32,21 +36,36 @@ rows() {
   grep -v '^[[:space:]]*#' "$REGISTRY" | grep -v '^[[:space:]]*$'
 }
 
+groups() {
+  rows | cut -d'|' -f3 | awk '!seen[$0]++'
+}
+
 echo "=== component parity check ==="
 
 # --- 1. every registry row has a probe mode -------------------------------
-while IFS='|' read -r key label probe_mode kind install notes; do
+while IFS='|' read -r key label group probe_mode kind install notes; do
   [ -n "$key" ] || continue
   if ! grep -qE "^[[:space:]]*(${probe_mode}|${probe_mode}\|)" "$PROBE"; then
     fail "$key: probe.sh has no '$probe_mode' mode"
   fi
-  if ! grep -qE "^[[:space:]]*(${probe_mode}|${probe_mode}\|)" "$STATUS"; then
-    fail "$key: status.sh has no '$probe_mode' drill-down"
-  fi
 done < <(rows)
 
+# --- 2. every group has a group probe mode and a drill-down ----------------
+#
+# The user-facing surface is organised by group, so a group that has no
+# drill-down is a component the operator cannot inspect in one place.
+while IFS= read -r group; do
+  [ -n "$group" ] || continue
+  if ! grep -qE "^[[:space:]]*group:${group}\)" "$PROBE"; then
+    fail "group '$group': probe.sh has no 'group:$group' mode"
+  fi
+  if ! grep -qE "^[[:space:]]*${group}\)" "$STATUS"; then
+    fail "group '$group': status.sh has no '$group' drill-down"
+  fi
+done < <(groups)
+
 # --- 3 & 4. install specs point at things that exist ----------------------
-while IFS='|' read -r key label probe_mode kind install notes; do
+while IFS='|' read -r key label group probe_mode kind install notes; do
   [ -n "$key" ] || continue
   [ "$install" != "-" ] || continue
   old_ifs="$IFS"; IFS=','
@@ -95,27 +114,56 @@ while IFS= read -r script; do
   fi
 done < <(find "$DIR/scripts" -maxdepth 1 -type f -name '*.sh' | sort)
 
-# --- 5b. every probe mode is registered ------------------------------------
+# --- 6. every group probe mode is registered -------------------------------
 #
-# The reverse direction: a probe mode that no registry row names reports a
-# component the operator cannot see in the overview, and no deploy step can
-# install it. That is the same drift the ADR forbids, read from the other
-# end.
-probe_modes="$(grep -oE '^[[:space:]]+[a-z][a-z0-9|_-]*\)' "$PROBE" | tr -d ' )' | sort -u)"
+# The reverse direction: a group probe mode that no registry row names
+# reports a group the operator cannot see in the overview, and no deploy
+# step can install it. That is the same drift the ADR forbids, read from
+# the other end.
+probe_modes="$(grep -oE '^[[:space:]]+(group:)?[a-z][a-z0-9|_-]*\)' "$PROBE" | tr -d ' )' | sort -u)"
 for pm in $probe_modes; do
   [ "$pm" = "overview" ] && continue
-  if ! grep -q "|${pm}|" "$REGISTRY"; then
-    fail "probe mode '$pm' is not registered in lib/components.tsv"
-  fi
+  case "$pm" in
+    group:*)
+      g="${pm#group:}"
+      if ! groups | grep -qx "$g"; then
+        fail "group probe mode '$pm' has no registry group '$g'"
+      fi
+      ;;
+    *)
+      if ! grep -q "|${pm}|" "$REGISTRY"; then
+        fail "probe mode '$pm' is not registered in lib/components.tsv"
+      fi
+      ;;
+  esac
 done
 
-# --- 6. both scripts read the same registry -------------------------------
+# --- 7. both scripts read the same registry -------------------------------
 if ! grep -q 'lib/components.tsv' "$STATUS"; then
   fail "status.sh does not read lib/components.tsv"
 fi
 if ! grep -q 'lib/components.tsv' "$DEPLOY"; then
   fail "deploy.sh does not read lib/components.tsv"
 fi
+
+# --- 8. no install spec carries an opt-out flag ---------------------------
+#
+# A deploy is deterministic: it installs every component in the registry.
+# An opt-out in the registry would make the installed set depend on a flag
+# the operator may or may not remember to pass.
+while IFS='|' read -r key label group probe_mode kind install notes; do
+  [ -n "$key" ] || continue
+  [ "$install" != "-" ] || continue
+  old_ifs="$IFS"; IFS=','
+  for spec in $install; do
+    IFS="$old_ifs"
+    case "$spec" in
+      *--no-*) fail "$key: install spec '$spec' carries an opt-out flag" ;;
+    esac
+    IFS=','
+  done
+  IFS="$old_ifs"
+done < <(rows)
 
 # --- report ----------------------------------------------------------------
 if [ "$FAILED" -eq 0 ]; then
