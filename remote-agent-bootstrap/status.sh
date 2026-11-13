@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# status.sh — Check fleet health: SSH reachability, Magpie provider, agent routing.
+#
+# Runs on the CONTROL machine. Reads targets from vms.txt or arguments.
+#
+# Usage:
+#   ./status.sh                  # all hosts in vms.txt
+#   ./status.sh <ssh-host>...    # specific hosts
+#   ./status.sh --all            # same as no args
+#
+# Output: one line per host with status, plus a summary.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VMS_FILE="${VMS_FILE:-$DIR/vms.txt}"
+TARGETS=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all|-h|--help)
+      if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+        grep '^# ' "$0" | cut -c 3-
+        exit 0
+      fi
+      shift
+      ;;
+    *) TARGETS+=("$1"); shift ;;
+  esac
+done
+
+# Default: read vms.txt
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  if [ ! -f "$VMS_FILE" ]; then
+    echo "No targets. Create $VMS_FILE or pass hosts as arguments." >&2
+    exit 1
+  fi
+  while IFS= read -r line; do
+    line="${line%%#*}"; line="$(echo "$line" | xargs)"
+    [ -n "$line" ] && TARGETS+=("$line")
+  done < "$VMS_FILE"
+fi
+
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  echo "No targets configured." >&2
+  exit 1
+fi
+
+echo "============================================================"
+echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
+echo "============================================================"
+printf "%-20s %-10s %-10s %-10s %-10s\n" "HOST" "SSH" "MAGPIE" "PROVIDER" "AGENTS"
+printf "%-20s %-10s %-10s %-10s %-10s\n" "--------------------" "----------" "----------" "----------" "----------"
+
+ONLINE=0
+OFFLINE=0
+
+for host in "${TARGETS[@]}"; do
+  # SSH check
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" 'echo ok' >/dev/null 2>&1; then
+    printf "%-20s %-10s %-10s %-10s %-10s\n" "$host" "DOWN" "-" "-" "-"
+    OFFLINE=$((OFFLINE + 1))
+    continue
+  fi
+
+  # Magpie + provider check
+  remote_status="$(ssh -o BatchMode=yes "$host" '
+    command -v magpie >/dev/null 2>&1 || { echo "NO_MAGPIE"; exit 0; }
+    magpie provider test hub >/dev/null 2>&1 && echo "PROVIDER_OK" || echo "PROVIDER_FAIL"
+  ' 2>/dev/null || echo "SSH_FAIL")"
+
+  case "$remote_status" in
+    PROVIDER_OK)    magpie_st="OK"; prov_st="OK" ;;
+    PROVIDER_FAIL)  magpie_st="OK"; prov_st="FAIL" ;;
+    NO_MAGPIE)      magpie_st="MISSING"; prov_st="-" ;;
+    *)              magpie_st="?"; prov_st="?" ;;
+  esac
+
+  # Agent routing check (count agents with hub/ models)
+  agents_st="$(ssh -o BatchMode=yes "$host" '
+    magpie ls 2>/dev/null | grep -c "hub/" || echo "0"
+  ' 2>/dev/null | tr -d '[:space:]')"
+  agents_st="${agents_st:-0}"
+
+  printf "%-20s %-10s %-10s %-10s %-10s\n" "$host" "UP" "$magpie_st" "$prov_st" "$agents_st"
+  ONLINE=$((ONLINE + 1))
+done
+
+echo "============================================================"
+echo "  $ONLINE online, $OFFLINE offline, ${#TARGETS[@]} total"
+echo "============================================================"
