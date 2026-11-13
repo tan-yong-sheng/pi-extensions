@@ -22,6 +22,41 @@ AGENT_DIR = "/home/tys203831/.pi/agent/.scratch/cc-briefs/impl102/agent"
 MODEL = "magpie/group/router-coding"
 
 
+def kill_tree(p):
+    """Kill the whole process group p leads, not just p itself.
+
+    Popen(shell=True) makes p a shell whose descendants are script(1) and
+    pi. Signalling only p leaves those descendants running with the log
+    files open, so the harness would leak a tree on every failure path.
+    start_new_session=True gave p its own group, so the group kill takes
+    the whole tree down.
+
+    Never raises: a group that is already gone is the outcome we wanted.
+    """
+    try:
+        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            p.kill()
+        except (ProcessLookupError, OSError):
+            pass
+
+
+def reap(p, grace=5):
+    """Reap p, but never block forever.
+
+    p.wait() with no timeout can hang if the child is unkillable (an
+    uninterruptible sleep, or a kill that never landed), which would be
+    worse than the failure we are already handling. Give it a short grace
+    and then give up: the tree is killed either way, and the caller only
+    needs the exit status.
+    """
+    try:
+        return p.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def run_session(label, steps, timeout=600, thinking="off", cwd=None):
     """steps: list of instruction strings, each becomes a positional prompt.
     cwd overrides RUN_DIR (used for the flag-off run dir)."""
@@ -38,23 +73,26 @@ def run_session(label, steps, timeout=600, thinking="off", cwd=None):
     print(f"[{time.strftime('%H:%M:%S')}] session[{label}] starting ({len(steps)} steps)", flush=True)
     with open(out_path, "w") as fo, open(err_path, "w") as fe:
         # start_new_session puts the shell and everything it spawns
-        # (script(1), pi) into their own process group, so the timeout
-        # below can kill the whole tree. Without it, killing the shell
-        # leaves the pi child running and holding the log files open.
+        # (script(1), pi) into their own process group, so the tree can
+        # be killed as a unit. Without it, killing the shell leaves the pi
+        # child running and holding the log files open.
         p = subprocess.Popen(full, shell=True, stdout=fo, stderr=fe, env=env,
                              start_new_session=True)
         try:
             rc = p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            # Kill the group, not just the shell: p.kill() alone signals
-            # only the direct child, and the descendants that actually
-            # hold the pipes keep running.
-            try:
-                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                p.kill()
-            p.wait()
+            kill_tree(p)
+            reap(p)
             rc = -1
+        except BaseException:
+            # Any other exit — a KeyboardInterrupt from the operator, most
+            # of all — must kill the tree too. start_new_session took the
+            # child out of our foreground group, so Ctrl-C no longer
+            # reaches it: without this the tree is orphaned and keeps
+            # writing to log files this function is about to close.
+            kill_tree(p)
+            reap(p)
+            raise
     print(f"[{time.strftime('%H:%M:%S')}] session[{label}] done rc={rc}", flush=True)
     return rc, out_path, err_path
 
