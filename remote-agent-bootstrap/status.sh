@@ -8,11 +8,16 @@
 #   ./status.sh <ssh-host>...    # specific hosts
 #   ./status.sh --all            # same as no args
 #
+# Configuration:
+#   Host list: ~/.config/remote-agent-bootstrap/vms.txt
+#   Override: VMS_FILE=/path/to/vms.txt ./status.sh
+#
 # Output: one line per host with status, plus a summary.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VMS_FILE="${VMS_FILE:-$DIR/vms.txt}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
+VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 TARGETS=()
 
 while [ $# -gt 0 ]; do
