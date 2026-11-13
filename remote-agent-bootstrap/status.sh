@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # status.sh — Check fleet health from the control machine.
 #
-# The columns come from lib/components.tsv, the registry that deploy.sh also
-# reads. A component that deploy.sh installs is therefore always reported
-# here. See docs/ADR-003-component-parity.md.
+# The surface is organised by top-level product group, not by component.
+# The groups, and the components each one owns, live in lib/components.tsv,
+# the registry that deploy.sh also reads. A component that deploy.sh
+# installs is therefore always reported here. See
+# docs/ADR-003-component-parity.md and docs/ADR-005-grouped-status-surface.md.
 #
 # Usage:
 #   ./status.sh                         # compact overview for all hosts
 #   ./status.sh <host>...               # compact overview for specific hosts
-#   ./status.sh <component> [host...]   # component drill-down
+#   ./status.sh <group> [host...]       # group drill-down
 #   ./status.sh --all                   # all hosts in vms.txt or ssh_config
+#   ./status.sh --list                  # list the groups and their components
 #
-# Components: see lib/components.tsv, or run
-#   ./status.sh --list
+# Groups: tailscale, magpie, t3, pi, dotfiles
+# Run ./status.sh --list to see what each group owns.
 #
 # A target is a traditional SSH host, or a provider target written
 # "<transport>:<name>", for example "instabox:dev-box".
@@ -43,7 +46,7 @@ SCRIPTS_DIR="$DIR/scripts"
 REGISTRY="$DIR/lib/components.tsv"
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 MODE="overview"
-SERVICE=""
+GROUP=""
 TARGETS=()
 TARGET=""
 LIST_ONLY=false
@@ -75,11 +78,12 @@ registry_rows() {
 # registry_field KEY FIELD — print one field of the row whose key is KEY.
 registry_field() {
   local want_key="$1" want_field="$2" row
-  while IFS='|' read -r key label probe_mode kind install notes; do
+  while IFS='|' read -r key label group probe_mode kind install notes; do
     [ "$key" = "$want_key" ] || continue
     case "$want_field" in
       key) printf '%s' "$key" ;;
       label) printf '%s' "$label" ;;
+      group) printf '%s' "$group" ;;
       probe_mode) printf '%s' "$probe_mode" ;;
       kind) printf '%s' "$kind" ;;
       install) printf '%s' "$install" ;;
@@ -90,21 +94,42 @@ registry_field() {
   return 1
 }
 
-# registry_keys — print every component key, in registry order.
-registry_keys() {
-  registry_rows | cut -d'|' -f1
+# registry_groups — print every group, in registry order, without repeats.
+registry_groups() {
+  registry_rows | cut -d'|' -f3 | awk '!seen[$0]++'
 }
 
-# registry_mode KEY — the probe mode for a component, or the key itself.
-registry_mode() {
-  local m
-  m="$(registry_field "$1" probe_mode 2>/dev/null || true)"
-  printf '%s' "${m:-$1}"
+# group_components GROUP — print the component keys a group owns.
+group_components() {
+  registry_rows | awk -F'|' -v g="$1" '$3 == g { print $1 }'
 }
 
-# registry_is_key CANDIDATE — true when CANDIDATE names a component.
-registry_is_key() {
-  registry_field "$1" key >/dev/null 2>&1
+# registry_is_group CANDIDATE — true when CANDIDATE names a group.
+registry_is_group() {
+  registry_groups | grep -qx "$1"
+}
+
+# retired_component CANDIDATE — print the group that now owns a component
+# that used to have its own drill-down, or nothing when the name was never
+# a component.
+#
+# The narrow names are gone rather than aliased: a drill-down that only
+# shows one column of a group's wide table teaches the operator less than
+# the wide table does.
+retired_component() {
+  local cand="$1" key group
+  while IFS='|' read -r key label grp probe_mode kind install notes; do
+    [ -n "$key" ] || continue
+    if [ "$key" = "$cand" ]; then
+      # The component still exists, but it is not a drill-down on its own.
+      case "$cand" in
+        provider|magpie-daemon|agent-routing) printf '%s' "magpie"; return 0 ;;
+        extensions|ext-deps) printf '%s' "pi"; return 0 ;;
+        dotfiles-repo) printf '%s' "dotfiles"; return 0 ;;
+      esac
+    fi
+  done < "$REGISTRY"
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -129,11 +154,16 @@ while [ $# -gt 0 ]; do
       exit 1
       ;;
     *)
-      # The first bare word is a component if it names one; anything else
-      # is a host.
-      if [ "$MODE" = "overview" ] && registry_is_key "$1"; then
-        MODE="service"
-        SERVICE="$1"
+      # The first bare word is a group if it names one; anything else is
+      # a host.
+      if [ "$MODE" = "overview" ] && registry_is_group "$1"; then
+        MODE="group"
+        GROUP="$1"
+      elif [ "$MODE" = "overview" ] && retired_component "$1" >/dev/null; then
+        owner="$(retired_component "$1")"
+        echo "'$1' is no longer a drill-down; it is part of the '$owner' group." >&2
+        echo "Run './status.sh $owner' for the wide table that includes it." >&2
+        exit 2
       else
         TARGETS+=("$1")
       fi
@@ -143,11 +173,12 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$LIST_ONLY" = true ]; then
-  printf "%-18s %-12s %-10s %s\n" "KEY" "LABEL" "KIND" "PROBE MODE"
-  printf "%-18s %-12s %-10s %s\n" "------------------" "------------" "----------" "----------"
-  while IFS='|' read -r key label probe_mode kind install notes; do
-    printf "%-18s %-12s %-10s %s\n" "$key" "$label" "$kind" "$probe_mode"
-  done < <(registry_rows)
+  printf "%-12s %-12s %s\n" "GROUP" "COMPONENTS"
+  printf "%-12s %-12s %s\n" "------------" "------------------------------"
+  while IFS= read -r g; do
+    comps="$(group_components "$g" | tr '\n' ' ')"
+    printf "%-12s %-12s %s\n" "$g" "$comps"
+  done < <(registry_groups)
   exit 0
 fi
 
@@ -202,11 +233,11 @@ probe_remote() {
   transport_run_script "$TARGET" "$SCRIPTS_DIR/probe.sh" "$mode" "$@"
 }
 
-# overview_value KEY OUT — read one component's status out of the overview
+# overview_value KEY OUT — read one group's status out of the overview
 # probe output, which is "key:value|key:value|...".
 #
-# Reading by key rather than by position means a new component in the
-# registry cannot silently shift the columns of an existing one.
+# Reading by key rather than by position means a new group in the registry
+# cannot silently shift the columns of an existing one.
 overview_value() {
   local want_key="$1" out="$2" pair
   local IFS='|'
@@ -216,31 +247,6 @@ overview_value() {
     esac
   done
   return 1
-}
-
-# dotfiles_manifest DIR — build the manifest of tracked dotfiles with their
-# checksums, and print its path. The probe compares the target's copies
-# against it.
-#
-# The manifest is written under a private temp directory and removed by the
-# caller.
-dotfiles_manifest() {
-  local dir="$1"
-  mkdir -p "$dir"
-  local manifest="$dir/dotfiles.manifest"
-  : > "$manifest"
-  (
-    cd "$PI_AGENT_DIR" || exit 1
-    local rel sha
-    while IFS= read -r rel; do
-      [ -n "$rel" ] || continue
-      sha="$(sha256sum "$rel" 2>/dev/null | cut -d' ' -f1)"
-      [ -n "$sha" ] || continue
-      # dotfiles/.config/x -> .config/x, relative to $HOME on the target.
-      printf '%s  %s\n' "$sha" ".${rel#dotfiles}" >> "$manifest"
-    done < <(git ls-files 'dotfiles/.config/*' 2>/dev/null || true)
-  )
-  printf '%s' "$manifest"
 }
 
 print_summary() {
@@ -253,22 +259,21 @@ ONLINE=0
 OFFLINE=0
 
 if [ "$MODE" = "overview" ]; then
-  # The overview has one column per registry component, in registry order.
-  # The header is built from the registry so a new component shows up here
-  # without a second edit.
-  OVERVIEW_KEYS=()
-  while IFS= read -r k; do OVERVIEW_KEYS+=("$k"); done < <(registry_keys)
+  # The overview has one column per group, in registry order. The header is
+  # built from the registry so a new group shows up here without a second
+  # edit.
+  OVERVIEW_GROUPS=()
+  while IFS= read -r g; do OVERVIEW_GROUPS+=("$g"); done < <(registry_groups)
 
   echo "============================================================"
   echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
   echo "============================================================"
 
-  # HOST, PROV, SSH, then one column per component.
-  header="HOST PROV SSH"
-  sep="------------------ ------ --------"
-  for k in "${OVERVIEW_KEYS[@]}"; do
-    label="$(registry_field "$k" label)"
-    header="$header $label"
+  # HOST, SSH, then one column per group.
+  header="HOST SSH"
+  sep="------------------ --------"
+  for g in "${OVERVIEW_GROUPS[@]}"; do
+    header="$header $g"
     sep="$sep ---------"
   done
   printf "%s\n" "$header"
@@ -277,44 +282,38 @@ if [ "$MODE" = "overview" ]; then
   for host in "${TARGETS[@]}"; do
     TARGET="$host"
     DISPLAY_HOST="$host"
-    # Provenance: a provider target was created and managed by that
-    # provider; a bare name is a host the operator runs themselves.
-    prov="manual"
-    case "$host" in
-      *:*) prov="${host%%:*}" ;;
-    esac
 
     if ! transport_reachable "$TARGET"; then
-      row="$DISPLAY_HOST $prov DOWN"
-      for k in "${OVERVIEW_KEYS[@]}"; do row="$row -"; done
+      row="$DISPLAY_HOST DOWN"
+      for g in "${OVERVIEW_GROUPS[@]}"; do row="$row -"; done
       printf "%s\n" "$row"
       OFFLINE=$((OFFLINE + 1))
       continue
     fi
     out="$(probe_remote overview 2>/dev/null || echo '')"
-    row="$DISPLAY_HOST $prov UP"
-    for k in "${OVERVIEW_KEYS[@]}"; do
-      v="$(overview_value "$k" "$out" 2>/dev/null || true)"
+    row="$DISPLAY_HOST UP"
+    for g in "${OVERVIEW_GROUPS[@]}"; do
+      v="$(overview_value "$g" "$out" 2>/dev/null || true)"
       row="$row ${v:--}"
     done
     printf "%s\n" "$row"
     ONLINE=$((ONLINE + 1))
   done
   print_summary
-  echo "  Components: $(registry_keys | tr '\n' ' ')"
-  echo "  Hint: ./status.sh <component> [host...] for details"
+  echo "  Groups: $(registry_groups | tr '\n' ' ')"
+  echo "  Hint: ./status.sh <group> [host...] for details"
   echo "============================================================"
   exit 0
 fi
 
 echo "============================================================"
-echo "  Component Status: $SERVICE — $(date '+%Y-%m-%d %H:%M:%S')"
+echo "  $GROUP status — $(date '+%Y-%m-%d %H:%M:%S')"
 echo "============================================================"
 
-# The drill-down shape differs per component: a provider test and a daemon
-# are not the same kind of fact as a version string. Each case prints the
-# columns that say something about that component.
-case "$SERVICE" in
+# Each group owns one wide table. The narrow per-component tables are gone:
+# the detail they carried now sits in one row per host, so the operator
+# reads one table instead of four.
+case "$GROUP" in
   tailscale)
     printf "%-18s %-10s %-16s %-20s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "VERSION"
     printf "%-18s %-10s %-16s %-20s %s\n" "------------------" "----------" "----------------" "--------------------" "-------"
@@ -324,7 +323,7 @@ case "$SERVICE" in
         printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote tailscale 2>/dev/null || echo '0|||')"
+      out="$(probe_remote group:tailscale 2>/dev/null || echo '0|||')"
       IFS='|' read -r present state ip ver <<< "$out"
       if [ "${present:-0}" != "1" ]; then
         printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
@@ -335,58 +334,20 @@ case "$SERVICE" in
     done
     ;;
   magpie)
-    printf "%-18s %-9s %-9s %-8s %-24s %s\n" "HOST" "PROVIDER" "DAEMON" "AGENTS" "VERSION" "SYNC/MODEL"
-    printf "%-18s %-9s %-9s %-8s %-24s %s\n" "------------------" "---------" "---------" "--------" "------------------------" "----------"
+    printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "HOST" "PRESENT" "PROVIDER" "DAEMON" "ROUTING" "VERSION" "SYNC/MODEL"
+    printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "------------------" "----------" "----------" "----------" "---------" "------------------------" "----------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$host"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-9s %-9s %-8s %-24s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote magpie 2>/dev/null || echo '0|?|?|?|?|?')"
-      IFS='|' read -r present prov daemon agents ver sync_sig <<< "$out"
+      out="$(probe_remote group:magpie 2>/dev/null || echo '0|||||')"
+      IFS='|' read -r present prov daemon routing ver sync_sig <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-9s %-9s %-8s %-24s %s\n" "$DISPLAY_HOST" "MISSING" "MISSING" "-" "-" "-"
+        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "MISSING" "MISSING" "-" "-" "-" "-"
       else
-        printf "%-18s %-9s %-9s %-8s %-24s %s\n" "$DISPLAY_HOST" "${prov:--}" "${daemon:--}" "${agents:--}" "${ver:--}" "${sync_sig:--}"
-      fi
-      ONLINE=$((ONLINE + 1))
-    done
-    ;;
-  magpie-daemon)
-    printf "%-18s %-10s %-10s %s\n" "HOST" "PRESENT" "SERVICE" "VERSION"
-    printf "%-18s %-10s %-10s %s\n" "------------------" "----------" "----------" "-------"
-    for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
-      if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
-        OFFLINE=$((OFFLINE + 1)); continue
-      fi
-      out="$(probe_remote magpie-daemon 2>/dev/null || echo '0||')"
-      IFS='|' read -r present daemon ver <<< "$out"
-      if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
-      else
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "OK" "${daemon:--}" "${ver:--}"
-      fi
-      ONLINE=$((ONLINE + 1))
-    done
-    ;;
-  provider)
-    printf "%-18s %-10s %-10s %s\n" "HOST" "PRESENT" "PROVIDER" "SYNC/MODEL"
-    printf "%-18s %-10s %-10s %s\n" "------------------" "----------" "----------" "----------"
-    for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
-      if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
-        OFFLINE=$((OFFLINE + 1)); continue
-      fi
-      out="$(probe_remote provider 2>/dev/null || echo '0||')"
-      IFS='|' read -r present prov sync_sig <<< "$out"
-      if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
-      else
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "OK" "${prov:--}" "${sync_sig:--}"
+        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "OK" "${prov:--}" "${daemon:--}" "${routing:-0}" "${ver:--}" "${sync_sig:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
@@ -400,7 +361,7 @@ case "$SERVICE" in
         printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote t3 2>/dev/null || echo '0||||')"
+      out="$(probe_remote group:t3 2>/dev/null || echo '0||||')"
       IFS='|' read -r present ver svc mode <<< "$out"
       if [ "${present:-0}" != "1" ]; then
         printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
@@ -410,121 +371,50 @@ case "$SERVICE" in
       ONLINE=$((ONLINE + 1))
     done
     ;;
-  pi|coding-agent)
-    printf "%-18s %-10s %-12s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "RUNTIME" "VERSION"
-    printf "%-18s %-10s %-12s %-12s %s\n" "------------------" "----------" "------------" "------------" "-------"
+  pi)
+    printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "DEPENDENCIES" "MISSING" "RUNTIME" "VERSION"
+    printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "------------------" "----------" "--------------" "--------------" "----------------------" "------------" "-------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$host"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-12s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote pi 2>/dev/null || echo '0|||')"
-      IFS='|' read -r present ver ext_count runtime <<< "$out"
+      # The expected extension count is what the control machine tracks; the
+      # probe compares it with what the target holds.
+      expected="$(git -C "$PI_AGENT_DIR" ls-files 'extensions/*' 2>/dev/null | awk -F/ '{print $2}' | sort -u | wc -l | tr -d ' ')"
+      out="$(probe_remote group:pi "$expected" 2>/dev/null || echo '0||||||')"
+      IFS='|' read -r present ver ext_count exp runtime deps_have deps_total deps_missing <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-12s %-12s %s\n" "$DISPLAY_HOST" "MISSING" "${ext_count:-0}" "${runtime:--}" "-"
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "MISSING" "${ext_count:-0}" "-" "-" "-" "-"
       else
-        printf "%-18s %-10s %-12s %-12s %s\n" "$DISPLAY_HOST" "OK" "${ext_count:-0}" "${runtime:--}" "${ver:--}"
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "OK" "${ext_count:-0}/${exp:--}" "${deps_have:-0}/${deps_total:-0}" "${deps_missing:--}" "${runtime:--}" "${ver:--}"
       fi
-      ONLINE=$((ONLINE + 1))
-    done
-    ;;
-  extensions)
-    printf "%-18s %-10s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "VERSION"
-    printf "%-18s %-10s %-12s %s\n" "------------------" "----------" "------------" "-------"
-    for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
-      if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
-        OFFLINE=$((OFFLINE + 1)); continue
-      fi
-      out="$(probe_remote extensions 2>/dev/null || echo '0|0|-')"
-      IFS='|' read -r present count expected <<< "$out"
-      if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-12s %s\n" "$DISPLAY_HOST" "MISSING" "${count:-0}" "-"
-      else
-        printf "%-18s %-10s %-12s %s\n" "$DISPLAY_HOST" "OK" "${count:-0}" "${expected:--}"
-      fi
-      ONLINE=$((ONLINE + 1))
-    done
-    ;;
-  agent-routing)
-    printf "%-18s %-10s %s\n" "HOST" "PRESENT" "AGENTS ROUTED"
-    printf "%-18s %-10s %s\n" "------------------" "----------" "---------------"
-    for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
-      if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %s\n" "$DISPLAY_HOST" "-" "SSH DOWN"
-        OFFLINE=$((OFFLINE + 1)); continue
-      fi
-      out="$(probe_remote agent-routing 2>/dev/null || echo '0')"
-      count="$(printf '%s' "${out%%|*}" | tr -d '[:space:]')"
-      if [ "${count:-0}" -gt 0 ] 2>/dev/null; then p="OK"; else p="NONE"; fi
-      printf "%-18s %-10s %s\n" "$DISPLAY_HOST" "$p" "${count:-0}"
-      ONLINE=$((ONLINE + 1))
-    done
-    ;;
-  dotfiles-repo)
-    printf "%-18s %-10s %-12s %s\n" "HOST" "PRESENT" "FILES" "PATH"
-    printf "%-18s %-10s %-12s %s\n" "------------------" "----------" "------------" "------------------"
-    for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
-      if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
-        OFFLINE=$((OFFLINE + 1)); continue
-      fi
-      out="$(probe_remote dotfiles-repo 2>/dev/null || echo '0|0')"
-      IFS='|' read -r present count <<< "$out"
-      if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-12s %s\n" "$DISPLAY_HOST" "MISSING" "${count:-0}" "~/.pi/agent/dotfiles"
-      else
-        printf "%-18s %-10s %-12s %s\n" "$DISPLAY_HOST" "OK" "${count:-0}" "~/.pi/agent/dotfiles"
-      fi
-      ONLINE=$((ONLINE + 1))
-    done
-    ;;
-  ext-deps)
-    printf "%-18s %-10s %-8s %-8s %s\n" "HOST" "PRESENT" "HAVE" "TOTAL" "MISSING"
-    printf "%-18s %-10s %-8s %-8s %s\n" "------------------" "----------" "--------" "--------" "-------------"
-    for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
-      if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-8s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
-        OFFLINE=$((OFFLINE + 1)); continue
-      fi
-      out="$(probe_remote ext-deps 2>/dev/null || echo '0|0|')"
-      IFS='|' read -r have total missing <<< "$out"
-      if [ "${have:-0}" -gt 0 ] 2>/dev/null; then p="OK"; else p="MISSING"; fi
-      printf "%-18s %-10s %-8s %-8s %s\n" "$DISPLAY_HOST" "$p" "${have:-0}" "${total:-0}" "${missing:--}"
       ONLINE=$((ONLINE + 1))
     done
     ;;
   dotfiles)
-    # Drift is measured against the control machine's tracked dotfiles, so
-    # the manifest is staged on the target before the probe runs.
-    printf "%-18s %-10s %-8s %-8s %s\n" "HOST" "PRESENT" "MATCHED" "TOTAL" "DRIFTED PATHS"
-    printf "%-18s %-10s %-8s %-8s %s\n" "------------------" "----------" "--------" "--------" "-------------"
-    TMPDIR_BASE="$(mktemp -d "${TMPDIR:-/tmp}/rb-dotfiles.XXXXXX")"
-    trap 'rm -rf "$TMPDIR_BASE"' EXIT
+    # The comparison is self-contained: the target holds both the synced
+    # payload and the ~/.config mirror, so the probe needs nothing staged.
+    printf "%-18s %-12s %-14s %s\n" "HOST" "REPO" "SYNC" "DRIFTED"
+    printf "%-18s %-12s %-14s %s\n" "------------------" "------------" "--------------" "------------------------------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$host"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-8s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      manifest="$TMPDIR_BASE/dotfiles.manifest"
-      dotfiles_manifest "$TMPDIR_BASE" >/dev/null
-      transport_put "$TARGET" "$manifest" "/tmp/.rb-dotfiles.manifest" >/dev/null 2>&1 || true
-      out="$(probe_remote dotfiles "/tmp/.rb-dotfiles.manifest" 2>/dev/null || echo '0|0|0|')"
-      IFS='|' read -r present matched total drift <<< "$out"
-      if [ "${present:-0}" = "1" ]; then p="OK"; else p="MISSING"; fi
-      printf "%-18s %-10s %-8s %-8s %s\n" "$DISPLAY_HOST" "$p" "${matched:-0}" "${total:-0}" "${drift:--}"
+      out="$(probe_remote group:dotfiles 2>/dev/null || echo '0|0|0|0|0|')"
+      IFS='|' read -r repo_present repo_files mirror_present matched total drift <<< "$out"
+      if [ "${repo_present:-0}" = "1" ]; then repo="OK(${repo_files:-0})"; else repo="MISSING"; fi
+      if [ "${mirror_present:-0}" = "1" ]; then sync="${matched:-0}/${total:-0}"; else sync="MISSING"; fi
+      printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "$repo" "$sync" "${drift:--}"
       ONLINE=$((ONLINE + 1))
     done
     ;;
   *)
-    echo "Unknown component: $SERVICE" >&2
-    echo "Run './status.sh --list' to see the components." >&2
+    echo "Unknown group: $GROUP" >&2
+    echo "Run './status.sh --list' to see the groups." >&2
     exit 1
     ;;
 esac

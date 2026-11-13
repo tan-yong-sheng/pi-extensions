@@ -17,11 +17,7 @@
 #   ./deploy.sh                             Deploy to all targets (vms.txt or ssh_config)
 #   ./deploy.sh --dry-run <target>           Show what would run, change nothing
 #   ./deploy.sh --uninstall <target>         Remove what the deploy installed
-#   ./deploy.sh --no-t3                      Skip the T3 Code install
-#   ./deploy.sh --no-magpie-daemon           Skip the Magpie web daemon
 #   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
-#   ./deploy.sh --no-coding-agent            Skip coding agent install
-#   ./deploy.sh --no-ext-deps                Skip extension binary dependencies
 #   ./deploy.sh --library                    Also run magpie library sync
 #
 # Configuration (in order of precedence):
@@ -65,12 +61,8 @@ VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 SCRIPTS_DIR="$DIR/scripts"
 DRY_RUN=false
 UNINSTALL=false
-DO_T3=true
-DO_MAGPIE_DAEMON=true
 DO_LIBRARY=false
 CODING_AGENT="${CODING_AGENT:-pi}"
-DO_CODING_AGENT=true
-DO_EXT_DEPS=true
 TARGETS=()
 TARGET=""
 REMOTE_PI_DIR=""
@@ -98,26 +90,19 @@ while [ $# -gt 0 ]; do
     --host=*)          HOST="${1#*=}"; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     --uninstall)       UNINSTALL=true; shift ;;
-    --no-t3)           DO_T3=false; shift ;;
-    --no-magpie-daemon) DO_MAGPIE_DAEMON=false; shift ;;
     --coding-agent)
       if [ $# -ge 2 ] && [[ "$2" != -* ]]; then
         CODING_AGENT="$2"
-        DO_CODING_AGENT=true
         shift 2
       else
         CODING_AGENT="pi"
-        DO_CODING_AGENT=true
         shift
       fi
       ;;
     --coding-agent=*)
       CODING_AGENT="${1#*=}"
-      DO_CODING_AGENT=true
       shift
       ;;
-    --no-coding-agent) DO_CODING_AGENT=false; shift ;;
-    --no-ext-deps)     DO_EXT_DEPS=false; shift ;;
     --library)         DO_LIBRARY=true; shift ;;
     -h|--help)
       usage
@@ -163,7 +148,7 @@ if [ "$ALL" = true ]; then
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
-  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [--no-t3] [--no-magpie-daemon] [--library] [ssh-host...]" >&2
+  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [--library] [ssh-host...]" >&2
   echo "  or:  $0 --help" >&2
   exit 1
 fi
@@ -246,11 +231,12 @@ registry_rows() {
 # registry_field KEY FIELD — print one field of the row whose key is KEY.
 registry_field() {
   local want_key="$1" want_field="$2" row
-  while IFS='|' read -r key label probe_mode kind install notes; do
+  while IFS='|' read -r key label group probe_mode kind install notes; do
     [ "$key" = "$want_key" ] || continue
     case "$want_field" in
       key) printf '%s' "$key" ;;
       label) printf '%s' "$label" ;;
+      group) printf '%s' "$group" ;;
       probe_mode) printf '%s' "$probe_mode" ;;
       kind) printf '%s' "$kind" ;;
       install) printf '%s' "$install" ;;
@@ -261,42 +247,15 @@ registry_field() {
   return 1
 }
 
-# component_enabled SPEC — false when the spec carries an opt-out flag that
-# the operator passed. SPEC is "script:name:flag" or "archive:path:flag".
-component_enabled() {
-  local spec="$1" flag="${spec##*:}"
-  case "$spec" in
-    *:*) ;;
-    *) return 0 ;;
-  esac
-  [ "$flag" = "$spec" ] && return 0
-  [ -n "$flag" ] || return 0
-  case "$flag" in
-    --no-*) eval "[ \"\${${flag#--no-}%%*}\" != true ]" 2>/dev/null || return 0 ;;
-  esac
-  return 0
-}
-
-# opt_out_variable FLAG — print the name of the deploy.sh variable that
-# carries the opt-out flag, e.g. "--no-t3" -> "DO_T3".
-opt_out_variable() {
-  local flag="${1#--no-}"
-  printf '%s' "DO_$(printf '%s' "$flag" | tr 'a-z-' 'A-Z_')"
-}
-
-# spec_opt_out FLAG — true when the operator passed this opt-out flag.
-spec_opt_out() {
-  local flag="$1" var
-  [ -n "$flag" ] || return 1
-  var="$(opt_out_variable "$flag")"
-  eval "[ \"\${$var:-false}\" = false ]"
-}
-
 # deploy_component KEY — install one component, as described by the
 # registry. The registry decides what runs; this function only knows how to
 # carry out the two install kinds it defines.
+#
+# There is no opt-out: a deploy installs every component in the registry.
+# A target that cannot take one of them fails the deploy rather than
+# coming up half-configured.
 deploy_component() {
-  local key="$1" label install spec kind rest name flag
+  local key="$1" label install spec kind rest name
   label="$(registry_field "$key" label)"
   install="$(registry_field "$key" install)"
   kind="$(registry_field "$key" kind)"
@@ -311,13 +270,6 @@ deploy_component() {
       script:*)
         rest="${spec#script:}"
         name="${rest%%:*}"
-        flag=""
-        [ "$rest" != "$name" ] && flag="${rest#*:}"
-        if spec_opt_out "$flag"; then
-          echo "  [skip] $label (--${flag#--})"
-          IFS=','
-          continue
-        fi
         echo "  [*] $label..."
         if [ "$DRY_RUN" = true ]; then
           echo "    [dry-run] would run scripts/$name on the target"
@@ -333,13 +285,6 @@ deploy_component() {
       archive:*)
         rest="${spec#archive:}"
         name="${rest%%:*}"
-        flag=""
-        [ "$rest" != "$name" ] && flag="${rest#*:}"
-        if spec_opt_out "$flag"; then
-          echo "  [skip] $label (--${flag#--})"
-          IFS=','
-          continue
-        fi
         echo "  [*] Syncing $name/..."
         if [ "$DRY_RUN" = true ]; then
           echo "    [dry-run] would extract 'git archive HEAD $name' into the remote ~/.pi/agent"
@@ -447,7 +392,7 @@ deploy_host() {
   # The registry is the same file status.sh reads, so anything installed
   # here is also reported there. Steps that need a secret stage it first;
   # the secret never reaches the remote command line.
-  while IFS='|' read -r key label probe_mode kind install notes; do
+  while IFS='|' read -r key label group probe_mode kind install notes; do
     [ -n "$key" ] || continue
     case "$key" in
       tailscale)

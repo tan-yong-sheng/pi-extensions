@@ -30,8 +30,12 @@ To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase 
   - Every script under `scripts/` must be registered in `lib/components.tsv`; the parity check enforces it.
 - **Extensible coding agents**:
   - `scripts/coding-agent.sh` takes an agent name parameter (`coding-agent.sh [name]`, defaulting to `pi`).
-  - `deploy.sh` exposes `--coding-agent [name]` (default `pi`) and `--no-coding-agent` to opt out.
+  - `deploy.sh` exposes `--coding-agent [name]` (default `pi`) to select the agent.
   - Adding support for future coding agents requires only extending `scripts/coding-agent.sh` and probing logic in `scripts/probe.sh`.
+- **Deterministic deploy**:
+  - A deploy installs every component in `lib/components.tsv`. There are no opt-out flags.
+  - The registry's install specs carry no flag suffix, and `scripts/check-components.sh` fails the build if one appears.
+  - A target that cannot take a component fails the deploy instead of coming up half-configured.
 
 ## Component Parity (enforced, not conventional)
 
@@ -39,11 +43,13 @@ To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase 
 
 - `lib/components.tsv` is the single source of truth. Both `deploy.sh` and `status.sh` read it.
 - The overview probe returns `key:value|key:value|...`, and `status.sh` reads columns **by key**. A new component cannot shift the columns of an existing one.
+- The user-facing surface is organised by **top-level product group**. Every component belongs to exactly one group, and every group has a drill-down. See `docs/ADR-005-grouped-status-surface.md`.
 - `scripts/check-components.sh` fails when:
-  - a registry row has no probe mode or no `status.sh` drill-down
+  - a registry row has no probe mode, or a registry group has no group probe mode or no `status.sh` drill-down
   - a `script:` spec names a missing script, or an `archive:` spec names an untracked path
   - a script under `scripts/` is not registered (it could never run)
   - a probe mode is not registered (it would report an invisible component)
+  - an install spec carries an opt-out flag (the installed set would depend on a flag)
   - either script stops reading the registry
 
 Run it before every commit:
@@ -52,16 +58,17 @@ Run it before every commit:
 ./scripts/check-components.sh
 ```
 
-See `docs/ADR-003-component-parity.md`.
+See `docs/ADR-003-component-parity.md` and
+`docs/ADR-005-grouped-status-surface.md`.
 
 ### Adding a component
 
-1. Add a row to `lib/components.tsv`.
+1. Add a row to `lib/components.tsv`, with the group it belongs to.
 2. Add its probe mode to `scripts/probe.sh`.
-3. Add its drill-down case to `status.sh`.
-4. Add its install script under `scripts/` (if it needs one).
+3. Add its install script under `scripts/` (if it needs one).
+4. If it starts a new group, add the group's probe mode and `status.sh` drill-down.
 
-The check will tell you which of the four you forgot.
+The check will tell you which of these you forgot.
 
 ## Security & Boundary Discipline
 

@@ -154,14 +154,18 @@ What `deploy.sh` does per host, in order:
 1. **SSH check** — confirms the target is reachable.
 2. **Tailscale** — installs if missing, starts `tailscaled`, authenticates with your auth key (staged via a 0600 temp file, never in `ps`).
 3. **Magpie** — installs the binary if missing (`--tui`).
-4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout. Skip with `--no-magpie-daemon`.
+4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout.
 5. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
-6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint. Skip with `--no-t3`.
+6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint.
 7. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`.
-8. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Skip with `--no-ext-deps`, but note that without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
+8. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
 9. **Library** — optional; `magpie library sync` runs only with `--library`.
 10. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
-11. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Skip with `--no-coding-agent` or select via `--coding-agent <name>`.
+11. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Select a different one with `--coding-agent <name>`.
+
+Every step runs on every deploy. There are no opt-out flags: the installed
+set is exactly the registry, so a target is never half-configured because a
+flag was forgotten.
 
 The order comes from [`lib/components.tsv`](lib/components.tsv), the same
 registry `status.sh` reads. Every component the deploy installs is reported
@@ -186,20 +190,18 @@ Or check from the hub:
 
 ```bash
 ./remote-agent-bootstrap/status.sh                  # compact overview
-./remote-agent-bootstrap/status.sh --list           # the component registry
-./remote-agent-bootstrap/status.sh magpie           # provider/daemon/agents/sync detail
+./remote-agent-bootstrap/status.sh --list           # the group registry
+./remote-agent-bootstrap/status.sh magpie           # provider/daemon/routing/sync detail
 ./remote-agent-bootstrap/status.sh tailscale        # tailscale state/IP/version
 ./remote-agent-bootstrap/status.sh t3               # t3 install/service/version
-./remote-agent-bootstrap/status.sh pi               # coding agent install/extensions/runtime detail
-./remote-agent-bootstrap/status.sh ext-deps         # dcg/pueue presence
+./remote-agent-bootstrap/status.sh pi               # runtime/extensions/dependencies detail
 ./remote-agent-bootstrap/status.sh dotfiles         # dotfile drift against the tracked tree
 ```
 
-The overview shows `PROV`, `SSH`, and one column per registry component
-(`TAILSCALE`, `MAGPIE`, `MGDM`, `HUB`, `ROUTING`, `T3`, `PI`, `EXT`,
-`DEPS`, `DOTREPO`, `DOTFILES`). The drill-downs drop the SSH column, which
-the overview already covers. See [README.md](README.md#status-check) for what
-each column means.
+The overview shows `SSH` and one column per top-level group (`tailscale`,
+`magpie`, `t3`, `pi`, `dotfiles`). The drill-downs drop the SSH column,
+which the overview already covers. See
+[README.md](README.md#status-check) for what each column means.
 
 ---
 
@@ -340,7 +342,7 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 | Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.env` |
 | `MAGPIE MISSING` in status | `magpie` not on the remote non-interactive PATH | The probe exports `~/.local/bin` and `~/.magpie/bin`; if magpie lives elsewhere, add it to the remote PATH |
 | `DAEMON DOWN` in `./status.sh magpie` | The Magpie daemon service is not running | On the target: `magpie daemon status`, then `magpie daemon install --web --lan && magpie daemon restart` |
-| `T3 MISSING` in overview / `./status.sh t3` | The `t3` CLI is not installed | Deploy with T3 enabled (the default), or check `~/.local/bin/t3` on the target |
+| `T3 MISSING` in overview / `./status.sh t3` | The `t3` CLI is not installed | Re-run `deploy.sh` (T3 is always installed), or check `~/.local/bin/t3` on the target |
 | `MODE: gui` in `./status.sh t3` but should be `daemon` | T3 is running in GUI mode instead of daemon mode | On the target: stop the GUI process and run `t3 serve` for headless daemon mode |
 | `t3 pair` fails with `TailscaleServeFailedError` or `serve config denied` | The Tailscale node has no operator, so `tailscale serve` is refused | On the target: `sudo tailscale set --operator=$USER`. `deploy.sh` does this for you |
 
