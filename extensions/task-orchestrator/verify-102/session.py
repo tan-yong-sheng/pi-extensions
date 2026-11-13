@@ -34,7 +34,10 @@ def kill_tree(p):
     Never raises: a group that is already gone is the outcome we wanted.
     """
     try:
-        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        # p.pid is the process-group ID (start_new_session=True), so signal
+        # the group directly. getpgid() would race a leader that exits
+        # before the lookup while descendants remain, stranding them.
+        os.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             p.kill()
