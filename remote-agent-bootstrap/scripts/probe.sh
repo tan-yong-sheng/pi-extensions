@@ -1,12 +1,32 @@
 set -euo pipefail
 # probe.sh — report the state of one fleet component (or all of them).
 #
-# Runs on the target. The mode argument selects the component; see
-# lib/components.tsv for the component list and its probe modes.
+# Runs on the target. The mode argument selects what to report; see
+# lib/components.tsv for the component list, the group each component
+# belongs to, and its probe mode.
 #
-# Modes return pipe-separated fields. The overview mode returns
-# "key:value|key:value|..." so that the caller can read a column by key
-# without depending on the order of this script's output.
+# Two kinds of mode exist:
+#
+#   <component>      one component's fields, pipe-separated.
+#                    e.g. "pi" -> present|version|extensions|runtime
+#
+#   group:<group>    one top-level product group's wide schema,
+#                    pipe-separated. A group schema carries the overview
+#                    fields first, then the drill-down detail, so a
+#                    drill-down needs one remote round trip per host.
+#
+#   overview         one "<group>:<status>" pair per group, so the caller
+#                    reads a column by key and a new group cannot shift
+#                    the columns of an existing one.
+#
+# The second argument is mode-specific:
+#   extensions      the number of tracked extension entries the control
+#                   machine expects to have synced
+#   group:pi        the same expected extension count
+#   dotfiles        a manifest file staged on the target: one
+#                   "<sha256>  <relative-path>" line per tracked dotfile,
+#                   where the relative path is under $HOME
+#   group:dotfiles  the same manifest path
 mode="${1:-overview}"
 
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
@@ -37,8 +57,9 @@ if [ "$magpie_present" -eq 1 ]; then
     *"isn't installed"*|*"not installed"*|"") daemon="DOWN" ;;
     *) daemon="OK" ;;
   esac
-  agents="$(magpie ls 2>/dev/null | grep -c 'hub/' || echo 0)"
+  agents="$(magpie ls 2>/dev/null | grep -c 'hub/' || true)"
   agents="$(printf '%s' "$agents" | tr -d '[:space:]')"
+  [ -n "$agents" ] || agents="0"
   # `magpie library status` does not exist; `magpie library` lists what the
   # library holds and is the only summary the CLI offers.
   sync_sig="$(magpie library 2>&1 | head -1 || true)"
@@ -114,25 +135,29 @@ ext_count="$pi_ext_count"
 ext_expected="${2:-}"
 
 # --- dotfiles -------------------------------------------------------------
-# The second argument is a manifest file staged on the target: one
-# "<sha256>  <relative-path>" line per tracked dotfile, where the relative
-# path is under $HOME. The probe reports how many of those files match the
-# local copy, so drift is visible without changing anything.
+# The dotfiles group owns two facts: the tracked tree that the deploy
+# synced into ~/.pi/agent/dotfiles, and the ~/.config mirror derived from
+# it.
+#
+# The comparison is self-contained: the target holds both halves, so the
+# probe walks the synced payload under ~/.pi/agent/dotfiles/.config and
+# compares each file with its mirror under ~/.config. No manifest has to be
+# staged from the control machine, which means the overview can report
+# drift as well as the drill-down.
 dot_present=0
 [ -d "$HOME/.config" ] && dot_present=1
 dot_matched="0"; dot_total="0"; dot_drift=""
-dot_manifest="${2:-}"
-if [ -n "$dot_manifest" ] && [ -f "$dot_manifest" ]; then
-  dot_total="$(wc -l < "$dot_manifest" | tr -d ' ')"
+dot_payload="$HOME/.pi/agent/dotfiles/.config"
+if [ -d "$dot_payload" ]; then
+  dot_total="$(find "$dot_payload" -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
   matched=0
   drift=""
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    want="${line%% *}"
-    rel="${line#* }"
-    rel="${rel# }"
-    if [ -f "$HOME/$rel" ]; then
-      got="$(sha256sum "$HOME/$rel" 2>/dev/null | cut -d' ' -f1)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    rel="${f#"$dot_payload"/}"
+    want="$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)"
+    if [ -f "$HOME/.config/$rel" ]; then
+      got="$(sha256sum "$HOME/.config/$rel" 2>/dev/null | cut -d' ' -f1)"
       if [ "$got" = "$want" ]; then
         matched=$((matched + 1))
       else
@@ -141,7 +166,7 @@ if [ -n "$dot_manifest" ] && [ -f "$dot_manifest" ]; then
     else
       drift="$drift $rel"
     fi
-  done < "$dot_manifest"
+  done < <(find "$dot_payload" -type f 2>/dev/null | sort)
   dot_matched="$matched"
   dot_drift="$(safe "$drift")"
 fi
@@ -178,7 +203,7 @@ fi
 # --- dotfiles repo tree ----------------------------------------------------
 # The tracked dotfiles tree as synced into ~/.pi/agent/dotfiles. This is the
 # payload; whether it has been mirrored into $HOME is the dotfiles mode
-# below.
+# above.
 dotrepo_present=0
 [ -d "$HOME/.pi/agent/dotfiles" ] && dotrepo_present=1
 dotrepo_count="0"
@@ -186,12 +211,17 @@ if [ "$dotrepo_present" -eq 1 ]; then
   dotrepo_count="$(find "$HOME/.pi/agent/dotfiles" -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
 fi
 
-# --- overview -------------------------------------------------------------
-# One "key:value" per component, keyed by the registry's key column.
+# ---------------------------------------------------------------------------
+# Group summary statuses
+#
+# A group's overview cell is OK only when every fact the group owns is
+# healthy. A group with several components is PARTIAL when some of them
+# are, and FAIL when the group's primary component is broken. A group with
+# one component keeps that component's own status.
+# ---------------------------------------------------------------------------
 ts_col="MISSING"
 if [ "$ts_present" -eq 1 ]; then
   case "$ts_state" in
-    Running|Connected|active|"" ) ts_col="OK" ;;
     *NeedsLogin*|*Stopped*|*Logged* ) ts_col="AUTH" ;;
     * ) ts_col="OK" ;;
   esac
@@ -199,22 +229,27 @@ fi
 
 magpie_col="MISSING"
 if [ "$magpie_present" -eq 1 ]; then
-  if [ "$prov" = "OK" ] && [ "$daemon" = "OK" ]; then magpie_col="OK"; else magpie_col="FAIL"; fi
-fi
-
-daemon_col="MISSING"
-if [ "$magpie_present" -eq 1 ]; then
-  if [ "$daemon" = "OK" ]; then daemon_col="OK"; else daemon_col="DOWN"; fi
-fi
-
-provider_col="MISSING"
-if [ "$magpie_present" -eq 1 ]; then
-  if [ "$prov" = "OK" ]; then provider_col="OK"; else provider_col="FAIL"; fi
+  if [ "$prov" = "OK" ] && [ "$daemon" = "OK" ] && [ "$routing_count" -gt 0 ] 2>/dev/null; then
+    magpie_col="OK"
+  elif [ "$prov" = "FAIL" ] || [ "$daemon" = "DOWN" ]; then
+    magpie_col="FAIL"
+  else
+    magpie_col="PARTIAL"
+  fi
 fi
 
 t3_col="MISSING"; [ "$t3_present" -eq 1 ] && t3_col="OK"
-pi_col="MISSING"; [ "$pi_present" -eq 1 ] && pi_col="OK"
-ext_col="MISSING"; [ "$ext_present" -eq 1 ] && ext_col="OK"
+
+pi_col="MISSING"
+if [ "$pi_present" -eq 1 ]; then
+  if [ "$ext_present" -eq 1 ] && [ "$deps_present" -eq "$deps_total" ]; then
+    pi_col="OK"
+  elif [ "$ext_present" -eq 1 ] || [ "$deps_present" -gt 0 ]; then
+    pi_col="PARTIAL"
+  else
+    pi_col="FAIL"
+  fi
+fi
 
 dot_col="MISSING"
 if [ "$dot_present" -eq 1 ]; then
@@ -225,19 +260,40 @@ if [ "$dot_present" -eq 1 ]; then
   fi
 fi
 
-dotrepo_col="MISSING"; [ "$dotrepo_present" -eq 1 ] && dotrepo_col="OK"
-
-routing_col="MISSING"
-if [ "$routing_count" -gt 0 ] 2>/dev/null; then routing_col="OK"; fi
-
-deps_col="MISSING"
-if [ "$deps_present" -gt 0 ]; then
-  if [ "$deps_present" = "$deps_total" ]; then deps_col="OK"; else deps_col="PARTIAL"; fi
+# The dotfiles group owns two facts: the synced tree, and the ~/.config
+# mirror derived from it. It is OK only when both hold, and DRIFT when the
+# mirror does not match the payload.
+dotfiles_col="MISSING"
+if [ "$dotrepo_present" -eq 1 ] && [ "$dot_present" -eq 1 ]; then
+  if [ "$dot_col" = "OK" ]; then dotfiles_col="OK"; else dotfiles_col="DRIFT"; fi
+elif [ "$dotrepo_present" -eq 1 ] || [ "$dot_present" -eq 1 ]; then
+  dotfiles_col="PARTIAL"
 fi
 
 case "$mode" in
   overview)
-    echo "tailscale:$ts_col|magpie:$magpie_col|magpie-daemon:$daemon_col|provider:$provider_col|agent-routing:$routing_col|t3:$t3_col|pi:$pi_col|extensions:$ext_col|ext-deps:$deps_col|dotfiles-repo:$dotrepo_col|dotfiles:$dot_col"
+    echo "tailscale:$ts_col|magpie:$magpie_col|t3:$t3_col|pi:$pi_col|dotfiles:$dotfiles_col"
+    ;;
+  group:tailscale)
+    echo "$ts_present|$ts_state|$ts_ip|$ts_ver"
+    ;;
+  group:magpie)
+    # present|provider|daemon|routing|version|sync
+    echo "$magpie_present|$prov|$daemon|$routing_count|$magpie_ver|$sync_sig"
+    ;;
+  group:t3)
+    # present|version|service|mode
+    echo "$t3_present|$t3_ver|$t3_svc|$t3_mode"
+    ;;
+  group:pi)
+    # present|version|extensions|expected|runtime|deps-have|deps-total|deps-missing
+    echo "$pi_present|$pi_ver|$ext_count|${ext_expected:--}|$pi_runtime|$deps_present|$deps_total|$deps_missing"
+    ;;
+  group:dotfiles)
+    # repo-present|repo-files|mirror-present|matched|total|drift
+    echo "$dotrepo_present|$dotrepo_count|$dot_present|$dot_matched|$dot_total|$dot_drift"
+    ;;  tailscale)
+    echo "$ts_present|$ts_state|$ts_ip|$ts_ver"
     ;;
   tailscale)
     echo "$ts_present|$ts_state|$ts_ip|$ts_ver"

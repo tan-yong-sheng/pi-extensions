@@ -4,6 +4,18 @@
 
 Accepted — implemented as `lib/components.tsv` + `scripts/check-components.sh` (2026-11-13).
 
+Amended 2026-11-13 by `docs/ADR-005-grouped-status-surface.md`. The parity
+principle below stands. Three specifics changed:
+
+- the registry gained a `group` column, because the user-facing surface is
+  organised by top-level product group rather than by component;
+- install specs no longer carry an opt-out flag, because a deploy is now
+  deterministic;
+- the drill-down is per group rather than per component.
+
+The original text of those three points is kept below, with the change
+marked, so the reasoning stays readable.
+
 ## Context
 
 `remote-agent-bootstrap` deploys a target and then reports on it. Two scripts
@@ -34,20 +46,23 @@ the same way. The rule needs a mechanical check.
    component:
 
    ```
-   key|label|probe_mode|kind|install|notes
+   key|label|group|probe_mode|kind|install|notes
    ```
 
    `kind` is `deploy` (deploy.sh installs it) or `inspect` (deploy.sh installs
    nothing; status.sh reports what it finds). `install` is a comma-separated
-   list of specs — `script:<name>[:<opt-out-flag>]` or
-   `archive:<path>[:<opt-out-flag>]` — so the registry also carries the flag
-   that skips each component.
+   list of specs — `script:<name>` or `archive:<path>`.
+
+   *Amendment: the `group` column was added and the opt-out flag was
+   removed from the install spec. See ADR-005.*
 
 2. **Both scripts read it.**
    - `deploy.sh` walks the registry and installs each `deploy` row.
    - `status.sh` builds its overview columns from the registry, so a new
-     component appears in the overview without a second edit, and offers a
-     drill-down per component.
+     group appears in the overview without a second edit, and offers a
+     drill-down per group.
+
+   *Amendment: the drill-down is per group, not per component.*
 
 3. **The overview probe returns keyed output.** `scripts/probe.sh` returns
    `key:value|key:value|...` and `status.sh` reads a column by key. A new
@@ -55,17 +70,24 @@ the same way. The rule needs a mechanical check.
 
 4. **`scripts/check-components.sh` enforces the parity** and runs in CI. It
    fails when:
-   - a registry row has no probe mode, or no status.sh drill-down
+   - a registry row has no probe mode, or a registry group has no group
+     probe mode or no status.sh drill-down
    - a `script:` spec names a script that does not exist
    - an `archive:` spec names a path that is not git-tracked
    - a script under `scripts/` is not registered (it could never run)
    - a probe mode is not registered (it would report an invisible component)
+   - an install spec carries an opt-out flag
    - either script stops reading the registry
 
-5. **Opt-outs are uniform and per component.** `--no-t3`, `--no-magpie-daemon`,
-   `--no-coding-agent`, `--no-ext-deps`. Each maps to exactly one registry
-   row, so skipping a component is always visible in the registry rather
-   than spread across a flag parser.
+   *Amendment: the group-level checks and the opt-out check were added.*
+
+5. **A deploy is deterministic.** Every `deploy` row is installed on every
+   deploy. There are no opt-out flags.
+
+   *Amendment: this replaces the original decision, which required uniform
+   per-component opt-outs (`--no-t3`, `--no-magpie-daemon`,
+   `--no-coding-agent`, `--no-ext-deps`). The reasoning for the change is
+   in ADR-005.*
 
 ## Consequences
 
@@ -73,12 +95,13 @@ the same way. The rule needs a mechanical check.
   check fails the build if it is.
 - The overview has more columns. It is the only place where the cost of
   completeness is visible, and it is what makes a broken component visible.
-- `status.sh` has one table shape per component. That is the price of a
+- `status.sh` has one table shape per group. That is the price of a
   drill-down that says something specific rather than repeating a
   present/missing flag.
 - The registry is a data file, not code. Adding a component means: one
-  registry row, one probe mode, one status.sh case, one deploy script — and
-  the check tells you which of those you forgot.
+  registry row, one probe mode, one install script, and — when it starts a
+  new group — one group probe mode and one status.sh case. The check tells
+  you which of those you forgot.
 
 ## Alternatives Considered
 
