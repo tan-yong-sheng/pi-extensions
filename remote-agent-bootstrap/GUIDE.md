@@ -218,6 +218,31 @@ The script does not run the link step itself — the linking machine is the one
 you are sitting at, so it cannot be automated from the control machine. Tokens
 expire (default `--ttl 15m`), so re-run `t3-pair.sh` for a fresh one. Revoke an
 existing link in the remote's Settings → Connections.
+
+---
+
+## Step 8: Unpair a T3 environment (when tearing a host down)
+
+Pairing is two-sided: the remote runs the server, your machine holds the link.
+Destroying a VM without unpairing leaves a zombie entry in your T3 Code that
+can never answer.
+
+```bash
+./remote-agent-bootstrap/t3-unpair.sh              # every configured host
+./remote-agent-bootstrap/t3-unpair.sh instabox-1   # one host
+./remote-agent-bootstrap/t3-unpair.sh --prune-dead # links whose peer is gone
+```
+
+This stops the remote's `t3code` service, removes its Tailscale Serve
+mapping, and drops the local link with `t3 environment unlink`. It is safe to
+run after the machine is already destroyed: an unreachable remote is skipped
+and the local link is still removed.
+
+If you destroy instances through an API (Instabox, a cloud provider), that
+tool should call `t3-unpair.sh --host <alias>` as part of the destroy. The
+contract for those agents is in
+[`docs/t3-link-lifecycle.md`](docs/t3-link-lifecycle.md).
+
 ---
 
 ## Ongoing use
@@ -228,6 +253,7 @@ existing link in the remote's Settings → Connections.
 | Deploy one host | `./remote-agent-bootstrap/deploy.sh --host <host>` |
 | Check fleet health | `./remote-agent-bootstrap/status.sh` (overview) / `./remote-agent-bootstrap/status.sh magpie|tailscale|t3` |
 | Pair a T3 environment | `./remote-agent-bootstrap/t3-pair.sh [host...]` |
+| Unpair a T3 environment | `./remote-agent-bootstrap/t3-unpair.sh [host...]` |
 | Add a host | Append it to `~/.config/remote-agent-bootstrap/vms.txt` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.env`, re-run `deploy.sh` |
 | Override host list | `VMS_FILE=/path/to/file ./status.sh` |

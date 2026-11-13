@@ -7,6 +7,7 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
+- Mints T3 pairing tokens, and can tear the pairing down again (`t3-unpair.sh`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive`
 - Optionally runs `magpie library sync` for skills/MCP/instructions (`--library`)
 - Sets agent models to route through the hub gateway
@@ -19,7 +20,7 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 
 - No interactive menus, no web console
 - No automatic link step for T3 pairing (the operator runs `t3 environment link` on their own machine)
-- No uninstall script (use `magpie uninstall --yes` on the target)
+- No uninstall script (use `magpie uninstall --yes` on the target; use `t3-unpair.sh` to drop a T3 pairing)
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration
@@ -87,6 +88,10 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 # Mint T3 pairing tokens for every host
 ./t3-pair.sh
 ./t3-pair.sh laptop-vm
+
+# Tear down T3 pairings (stops the remote service, drops the local link)
+./t3-unpair.sh
+./t3-unpair.sh laptop-vm
 ```
 
 ### Flags
@@ -110,6 +115,15 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 | `--label <text>` | `from-<control-host>` | Label shown in the remote's connections list |
 | `--tailscale` | on | Publish over Tailscale Serve HTTPS and pair via the tailnet URL |
 | `--no-tailscale` | off | Mint a LAN/localhost URL instead (usually unreachable off-host) |
+| `--dry-run` | off | Print what would happen, change nothing |
+
+### `t3-unpair.sh` flags
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--host <target>` | all hosts | Unpair one host instead of every host |
+| `--id <environment-id>` | — | Unlink one environment by id (local only, no remote teardown) |
+| `--prune-dead` | off | Unlink every link that is unreachable or expired |
 | `--dry-run` | off | Print what would happen, change nothing |
 
 ## Environment variables
@@ -201,6 +215,28 @@ existing link in the remote's Settings → Connections.
 If pairing fails with `serve config denied`, the Tailscale node has no
 operator set. `deploy.sh` grants it (`sudo tailscale set --operator=$USER`);
 if you skipped that, run it on the target once.
+
+## Unpairing a T3 environment
+
+Pairing is two-sided, so tearing it down is too. `t3-unpair.sh` stops the
+remote's `t3code` service and removes its Tailscale Serve mapping, then drops
+the local link with `t3 environment unlink`.
+
+```bash
+./t3-unpair.sh                 # every configured host
+./t3-unpair.sh instabox-1      # one host
+./t3-unpair.sh --prune-dead    # drop links whose peer is gone or expired
+```
+
+Destroying a VM without unpairing leaves a zombie entry in your T3 Code that
+can never answer. `t3-unpair.sh` is safe to run after the machine is already
+gone: an unreachable remote is skipped and the local link is still removed.
+
+Any tool that destroys instances (an Instabox API agent, a cloud teardown
+script) should call `t3-unpair.sh --host <alias>` as part of the destroy, and
+must not depend on it succeeding. The contract for those agents is in
+[`docs/t3-link-lifecycle.md`](docs/t3-link-lifecycle.md), and the rationale is
+in [`docs/ADR-002-symmetric-t3-lifecycle.md`](docs/ADR-002-symmetric-t3-lifecycle.md).
 
 ## After deploy
 
