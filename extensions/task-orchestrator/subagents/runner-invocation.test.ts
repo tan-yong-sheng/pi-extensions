@@ -272,6 +272,75 @@ describe("the no-runtime refusal (#115)", () => {
 		const inv = getRunnerInvocation(dispatchArgv, { runtime: null });
 		expect(inv.ok).toBe(false);
 	});
+
+	// The floor is the crux of the whole check, so the boundary is pinned
+	// exactly: one below it, exactly on it, and one above it. A version
+	// far from the threshold would not catch an off-by-one.
+	const floor = "22.19.0";
+	const below = "22.18.9";
+	const above = "23.0.0";
+
+	test("a node exactly on the floor is accepted", () => {
+		const resolution = resolveRunnerRuntime({
+			execPath: "/opt/pi/bin/pi",
+			resolve: (name) => (name === "node" ? "/usr/local/bin/node" : null),
+			version: () => `v${floor}`,
+		});
+		expect(resolution.ok).toBe(true);
+	});
+
+	test("a node one patch below the floor is refused", () => {
+		const resolution = resolveRunnerRuntime({
+			execPath: "/opt/pi/bin/pi",
+			resolve: (name) => (name === "node" ? "/usr/local/bin/node" : null),
+			version: () => `v${below}`,
+		});
+		expect(resolution.ok).toBe(false);
+	});
+
+	test("a node on the next major is accepted", () => {
+		const resolution = resolveRunnerRuntime({
+			execPath: "/opt/pi/bin/pi",
+			resolve: (name) => (name === "node" ? "/usr/local/bin/node" : null),
+			version: () => `v${above}`,
+		});
+		expect(resolution.ok).toBe(true);
+	});
+
+	test("a version that does not parse is refused, not accepted", () => {
+		// Accepting an unparseable version would restore the late,
+		// opaque failure the check exists to prevent.
+		for (const reported of ["garbage", "", "v", "v22", "v22.x.0", "v22.19.x-beta"]) {
+			const resolution = resolveRunnerRuntime({
+				execPath: "/opt/pi/bin/pi",
+				resolve: (name) => (name === "node" ? "/usr/local/bin/node" : null),
+				version: () => reported,
+			});
+			expect(resolution.ok).toBe(false);
+		}
+	});
+
+	test("a pre-release suffix on a supported version is accepted", () => {
+		// node reports "v24.18.1-pre" on some builds; the trailing token
+		// must not turn a supported version into a refusal.
+		const resolution = resolveRunnerRuntime({
+			execPath: "/opt/pi/bin/pi",
+			resolve: (name) => (name === "node" ? "/usr/local/bin/node" : null),
+			version: () => "v24.18.1-pre",
+		});
+		expect(resolution.ok).toBe(true);
+	});
+
+	test("the refusal message names the floor it enforced", () => {
+		const resolution = resolveRunnerRuntime({
+			execPath: "/opt/pi/bin/pi",
+			resolve: (name) => (name === "node" ? "/usr/bin/node" : null),
+			version: () => "v18.19.1",
+		});
+		expect(resolution.ok).toBe(false);
+		if (resolution.ok) return;
+		expect(resolution.reason).toContain("22.19");
+	});
 });
 
 describe("the pueue shell command", () => {

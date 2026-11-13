@@ -31,7 +31,7 @@ destructive command runs unguarded and the user is never told. That is why
 | `task-orchestrator/` | `pueue` + `pueued` (plus `git` for worktree paths) | `required` / `required` | https://github.com/Nukesor/pueue | `brew install pueue` on the hub; on a target without Homebrew, `bun run install-deps` (pinned GitHub release, sha256-verified) |
 | `dcg-guard.ts` | `dcg` CLI | `required` | https://github.com/Dicklesworthstone/destructive_command_guard | `brew install dicklesworthstone/tap/dcg` on the hub; on a target, `bun run install-deps` |
 | `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `pr-size-guard.ts`, `push-divergence-guard.ts` | `git` | `required` | https://github.com/git/git | System tool; already present. `push-divergence-guard.ts` reports a missing `git` once at `session_start` (CODING_STANDARDS §3); the other guards in this row degrade by staying quiet. |
-| `task-orchestrator/subagents/runner.ts` | `node` (>=22.19) or `bun` — runs the runner script for background subagents when the pi host is a compiled binary | `optional` | https://nodejs.org | System tool, usually already present. The host's own runtime is used when pi runs under node or bun; only a compiled pi binary needs one on `PATH`, and then the dispatch refuses with an actionable message if neither is found. A foreground subagent does not use the runner script and needs no runtime on `PATH`. |
+| `task-orchestrator/subagents/runner.ts` | `node` (>=22.19) or `bun` — runs the runner script for background subagents when the pi host is a compiled binary | `optional` | https://nodejs.org | System tool, usually already present. The host's own runtime is used when pi runs under node or bun; only a compiled pi binary needs one on `PATH`, and then the dispatch refuses with an actionable message if neither is found. A foreground subagent does not use the runner script and needs no runtime on `PATH`. This dependency is reported at dispatch time, not at `session_start`: the host's own runtime covers every normal pi install, so there is nothing to warn about until a dispatch actually needs one. |
 | `pr-size-guard.ts` | `gh` (optional — resolves an existing PR's base) | `optional` | https://github.com/cli/cli | Optional. `brew install gh`; without it a stacked PR's real base is undiscoverable, so set `PI_PR_SIZE_BASE` or `git config branch.<branch>.piPrBase <parent>`. |
 | `__tests__/pr-size-guard.oracle.test.ts` | `bash` (test-only — the oracle asks the shell which directory a push runs in) | test-only | https://www.gnu.org/software/bash/ | System tool; the test skips itself when `bash` is absent. |
 | `herdr-agent-state.ts` | `herdr` CLI | `managed` | https://github.com/herdrdev/herdr | Managed by `herdr` (reinstall/update of the integration overwrites this file). Binary installable via `bun run install-deps --include-managed`, but the extension is inert without `HERDR_ENV=1` and `HERDR_SOCKET_PATH` — which only a herdr-hosted session sets. |
@@ -65,7 +65,7 @@ existing one alone.
 
 ## Notes on how binaries are found
 
-- Most extensions resolve their binary lazily via `lib/resolve-bin.ts` (`resolveExecutable`): an env-var override wins, then known bin directories (`~/.local/bin`, `~/bin`, Homebrew paths, …), then `PATH` lookup. Every CLI dependency has an env-var override you can use to pin a custom location:
+- Most extensions resolve their binary lazily via `lib/resolve-bin.ts` (`resolveExecutable`): an env-var override wins, then known bin directories (`~/.local/bin`, `~/bin`, Homebrew paths, …), then `PATH` lookup. Most CLI dependencies have an env-var override you can use to pin a custom location:
 
   | Binary | Env-var override |
   |---|---|
@@ -73,6 +73,11 @@ existing one alone.
   | `dcg` | `DCG_BIN` |
   | `gh` | `GH_BIN` |
   | `git` | `GIT_BIN` |
+
+  The `node` / `bun` runtime has no override: it is not one binary but two
+  interchangeable ones, and the runtime resolver picks whichever it finds
+  (preferring a `node` new enough to strip TypeScript, falling back to
+  `bun`). Put the one you want on `PATH`.
 
 - `pr-size-guard.ts` treats `gh` as optional and never blocks a push. With no `gh` it warns once at `session_start` and falls back to the remote default branch, which is wrong for a stacked PR — that is what `PI_PR_SIZE_BASE` and `branch.<branch>.piPrBase` are for. Warnings go through `ctx.ui.notify` in the TUI/RPC and to stderr in print/json (where the UI is a no-op), so a headless push still reports an oversized diff.
 

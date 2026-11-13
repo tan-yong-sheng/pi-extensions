@@ -32,6 +32,10 @@ const JS_RUNTIME = /^(node|bun)(\.exe)?$/;
  * satisfies it; only a node found on PATH needs checking. */
 const MIN_NODE = [22, 19, 0] as const;
 
+/** The floor as a string, so the diagnostics cannot drift from the
+ * constant they describe. */
+const MIN_NODE_LABEL = MIN_NODE.join(".");
+
 /** Seams for the facts the runtime choice depends on: the host's own
  * executable, the PATH lookup, and the version probe. All three are
  * injected only by the tests, which need the branches a live host never
@@ -68,7 +72,6 @@ export type RunnerInvocation =
  * exists to prevent. */
 function satisfiesMinNode(reported: string): boolean {
 	const parts = reported.trim().replace(/^v/, "").split(".");
-	if (parts.length === 0) return false;
 	const nums: number[] = [];
 	for (const part of parts) {
 		const n = Number.parseInt(part, 10);
@@ -88,11 +91,15 @@ function satisfiesMinNode(reported: string): boolean {
  * used. */
 function probeVersion(candidate: string): string | null {
 	try {
-		return execFileSync(candidate, ["--version"], {
+		const reported = execFileSync(candidate, ["--version"], {
 			encoding: "utf8",
 			timeout: 5_000,
 			stdio: ["ignore", "pipe", "ignore"],
 		}).trim();
+		// A candidate that exits 0 with no output has not reported a
+		// version. Treat it as unknown rather than as the empty string,
+		// which would render as "it is version ." in the refusal.
+		return reported === "" ? null : reported;
 	} catch {
 		return null;
 	}
@@ -160,7 +167,7 @@ export function missingRuntimeReason(execPath?: string): string {
 	return [
 		"No JavaScript runtime found.",
 		"A background subagent runs the runner script under node or bun, but this host (" + host + ") is neither, and no node or bun was found on PATH.",
-		"Install Node.js (>=22.19) or Bun and ensure `node` or `bun` is on PATH, then re-dispatch.",
+		"Install Node.js (>=" + MIN_NODE_LABEL + ") or Bun and ensure `node` or `bun` is on PATH, then re-dispatch.",
 		"A foreground subagent (no background:true) does not use the runner script.",
 	].join(" ");
 }
@@ -170,7 +177,7 @@ export function outdatedNodeReason(nodePath: string, reported: string | null): s
 	const what = reported === null ? "its version could not be determined" : `it is version ${reported}`;
 	return [
 		"JavaScript runtime too old.",
-		`${nodePath} was found on PATH but ${what}; the runner script needs Node.js >=22.19 for native TypeScript stripping.`,
+		`${nodePath} was found on PATH but ${what}; the runner script needs Node.js >=${MIN_NODE_LABEL} for native TypeScript stripping.`,
 		"Upgrade Node.js, or install Bun and ensure `bun` is on PATH, then re-dispatch.",
 	].join(" ");
 }

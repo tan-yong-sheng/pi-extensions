@@ -58,6 +58,15 @@ export interface BinaryDependency {
 	 * binary has no override.
 	 */
 	envVar?: string;
+	/**
+	 * Other executables that satisfy this dependency.
+	 *
+	 * Some dependencies are satisfied by more than one binary: a
+	 * TypeScript runner needs EITHER node or bun, not both. `name` stays
+	 * the primary; doctor and install-deps resolve the whole set, so a
+	 * bun-only machine is reported PRESENT rather than absent.
+	 */
+	alternatives?: string[];
 	/** How to install it. `none` means "not installable by us". */
 	install: InstallMethod;
 	/** Upstream project, for the report and for the human map. */
@@ -192,6 +201,7 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		// the whole extension.
 		severity: "optional",
 		envVar: "",
+		alternatives: ["bun"],
 		install: "none",
 		source: "https://nodejs.org",
 		degradeMode:
