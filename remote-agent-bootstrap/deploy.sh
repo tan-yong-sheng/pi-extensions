@@ -36,6 +36,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 DRY_RUN=false
 TARGETS=()
@@ -74,15 +75,25 @@ if [ -n "$HOST" ]; then
 fi
 
 if [ "$ALL" = true ]; then
-  if [ ! -f "$VMS_FILE" ]; then
-    echo "ERROR: $VMS_FILE not found." >&2
-    echo "       Create it or use --host <ssh-target>." >&2
+  if [ -f "$VMS_FILE" ]; then
+    while IFS= read -r line; do
+      line="${line%%#*}"; line="$(echo "$line" | xargs)"
+      [ -n "$line" ] && TARGETS+=("$line")
+    done < "$VMS_FILE"
+  elif [ -f "$SSH_CONFIG_FILE" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        Host\ *|host\ *)
+          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
+            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
+          done ;;
+      esac
+    done < "$SSH_CONFIG_FILE"
+  else
+    echo "ERROR: Neither $VMS_FILE nor $SSH_CONFIG_FILE found." >&2
+    echo "       Create one or use --host <ssh-target>." >&2
     exit 1
   fi
-  while IFS= read -r line; do
-    line="${line%%#*}"; line="$(echo "$line" | xargs)"
-    [ -n "$line" ] && TARGETS+=("$line")
-  done < "$VMS_FILE"
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
@@ -124,8 +135,36 @@ GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
 # Stage secrets on the remote via stdin (0600 file) instead of the command
 # line, where they would be visible in `ps` output.
 stage_secret() {
-  local host="$1" remote_path="$2" value="$3"
-  printf '%s' "$value" | ssh -o BatchMode=yes "$host" "umask 077; cat > $remote_path"
+  local remote_path="$1" value="$2"
+  printf '%s' "$value" | ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" "umask 077; cat > $remote_path"
+}
+
+# An ssh target may carry a port: user@host:2222 or host:2222. Split it out
+# so every ssh call below uses -p <port> and the bare host for the hostname.
+SSH_OPTS=()
+if [ -f "$SSH_CONFIG_FILE" ]; then
+  SSH_OPTS=(-F "$SSH_CONFIG_FILE")
+fi
+parse_target() {
+  local raw="$1" port="" suffix=""
+  SSH_OPTS=()
+  if [ -f "$SSH_CONFIG_FILE" ]; then
+    SSH_OPTS=(-F "$SSH_CONFIG_FILE")
+  fi
+  case "$raw" in
+    *@*:*)
+      suffix="${raw##*:}"
+      if [[ "$suffix" =~ ^[0-9]+$ ]]; then
+        port="$suffix"; raw="${raw%:*}"
+      fi ;;
+    *:*)
+      suffix="${raw##*:}"
+      if [[ "$suffix" =~ ^[0-9]+$ ]]; then
+        port="$suffix"; raw="${raw%:*}"
+      fi ;;
+  esac
+  if [ -n "$port" ]; then SSH_OPTS+=(-p "$port"); fi
+  TARGET_HOST="$raw"
 }
 
 # ---------------------------------------------------------------------------
@@ -133,13 +172,14 @@ stage_secret() {
 # ---------------------------------------------------------------------------
 deploy_host() {
   local host="$1"
+  parse_target "$host"
   echo "============================================================"
-  echo "  Deploying to: $host"
+  echo "  Deploying to: $TARGET_HOST ${SSH_OPTS[*]:-}"
   echo "============================================================"
 
   # 1. Check SSH connectivity
-  if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'echo ok' >/dev/null 2>&1; then
-    echo "  [FAIL] Cannot SSH to $host"
+  if ! ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$TARGET_HOST" 'echo ok' >/dev/null 2>&1; then
+    echo "  [FAIL] Cannot SSH to $TARGET_HOST"
     return 1
   fi
   echo "  [OK] SSH reachable"
@@ -147,9 +187,9 @@ deploy_host() {
   # 2. Install Tailscale (if not present)
   echo "  [*] Tailscale..."
   if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
-    stage_secret "$host" /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
+    stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
   fi
-  ssh "$host" 'bash -s' <<'REMOTE_EOF'
+  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 set -e
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh
@@ -167,7 +207,7 @@ REMOTE_EOF
 
   # 3. Install Magpie
   echo "  [*] Magpie..."
-  ssh "$host" 'bash -s' <<'REMOTE_EOF'
+  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 set -e
 if ! command -v magpie >/dev/null 2>&1; then
   curl -fsSL https://usemagpie.ai/install.sh | sh
@@ -176,8 +216,8 @@ REMOTE_EOF
 
   # 4. Add remote-magpie provider (hub gateway)
   echo "  [*] Provider 'hub' -> $GATEWAY_URL"
-  stage_secret "$host" /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
-  ssh "$host" "magpie provider rm hub 2>/dev/null || true; \
+  stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
+  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "magpie provider rm hub 2>/dev/null || true; \
     magpie provider add remote-magpie \"\$(cat /tmp/.gw_key)\" url='$GATEWAY_URL' id=hub && \
     magpie provider test hub; \
     rm -f /tmp/.gw_key" || {
@@ -188,21 +228,21 @@ REMOTE_EOF
   # 5. Sync extensions + dotfiles via git archive
   echo "  [*] Syncing extensions/ and dotfiles/..."
   if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would run: git archive HEAD extensions dotfiles | ssh $host 'tar -x -C ~/.pi/agent'"
+    echo "    [dry-run] would run: git archive HEAD extensions dotfiles | ssh ${SSH_OPTS[*]:-} $TARGET_HOST 'tar -x -C ~/.pi/agent'"
   else
     git -C "$PI_AGENT_DIR" archive --format=tar HEAD extensions dotfiles | \
-      ssh "$host" 'mkdir -p ~/.pi/agent && tar -x -C ~/.pi/agent'
+      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'mkdir -p ~/.pi/agent && tar -x -C ~/.pi/agent'
   fi
 
   # 6. Magpie library sync (skills, MCP, instructions)
   echo "  [*] Magpie library sync..."
-  ssh "$host" 'magpie library sync' || {
-    echo "  [WARN] library sync had issues on $host"
+  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'magpie library sync' || {
+    echo "  [WARN] library sync had issues on $TARGET_HOST"
   }
 
   # 7. Agent routing: set key agents to hub models
   echo "  [*] Agent routing..."
-  ssh "$host" 'bash -s' <<'REMOTE_EOF'
+  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 # Set agents that need the hub gateway. Adjust as needed.
 magpie pi hub/group/router-coding 2>/dev/null || true
 magpie claude hub/group/router-coding 2>/dev/null || true
@@ -212,7 +252,7 @@ magpie dsh hub/group/router-coding 2>/dev/null || true
 magpie hermes hub/group/router-coding 2>/dev/null || true
 REMOTE_EOF
 
-  echo "  [OK] $host deployed"
+  echo "  [OK] $TARGET_HOST deployed"
   return 0
 }
 

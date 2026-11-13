@@ -27,8 +27,31 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
 ```
 ~/.config/remote-agent-bootstrap/
   config.env      # env vars (gateway key, URL, tailscale key)
-  vms.txt         # SSH targets (one per line)
+  ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
+  vms.txt         # optional simple list; if omitted, hosts are read from ssh_config
 ```
+
+### ssh_config (recommended)
+
+Standard OpenSSH format. Lets you specify per-host keys, ports, users, and aliases without touching `~/.ssh/config`:
+
+```sshconfig
+# ~/.config/remote-agent-bootstrap/ssh_config
+Host instabox
+  HostName ssh.instabox.sh
+  Port 2222
+  User ibssh_zhgrrsy6onceyptfde744nd5w4
+  IdentityFile ~/.ssh/id_ed25519
+
+Host cloud-vm-a
+  HostName 203.0.113.10
+  User ubuntu
+  IdentityFile ~/.ssh/id_rsa_cloud
+```
+
+Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh` when this file exists.
+
+If `vms.txt` is missing, `deploy.sh --all` and `./status.sh` read the `Host` names directly from `ssh_config`.
 
 ### config.env
 
@@ -41,14 +64,16 @@ TAILSCALE_AUTH_KEY=tskey-auth-...    # optional
 
 `deploy.sh` loads this file automatically. Env vars already set in your shell take precedence.
 
-### vms.txt
+### vms.txt (alternative)
+
+If you prefer a plain list over `ssh_config`:
 
 ```
 # ~/.config/remote-agent-bootstrap/vms.txt
 # One SSH target per line. Lines starting with # are comments.
+instabox
 laptop-vm
 ubuntu@203.0.113.10
-deploy@my-vm.tailnet-name.ts.net
 ```
 
 ## Usage
@@ -77,7 +102,8 @@ deploy@my-vm.tailnet-name.ts.net
 | `MAGPIE_GATEWAY_KEY` | yes | — | API key for the hub gateway; `deploy.sh` prompts if missing and stdin is a TTY |
 | `MAGPIE_GATEWAY_URL` | no | `http://127.0.0.1:3425` | Hub gateway URL |
 | `TAILSCALE_AUTH_KEY` | no | — | Tailscale auth key for non-interactive login |
-| `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path |
+| `SSH_CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/ssh_config` | Custom OpenSSH config passed via `-F` |
+| `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path (falls back to `ssh_config`) |
 | `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.env` | Override config file path |
 | `PI_AGENT_DIR` | no | `~/.pi/agent` | Path to this repo (for git archive) |
 | `XDG_CONFIG_HOME` | no | `~/.config` | Base config directory |
