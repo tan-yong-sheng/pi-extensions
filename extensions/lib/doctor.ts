@@ -63,7 +63,9 @@ function buildReport(): Report[] {
 	const reports: Report[] = [];
 	for (const dep of BINARY_DEPENDENCIES) {
 		const resolved = resolveExecutable(
-			dep.envVar ? { envVar: dep.envVar, names: dep.name } : { names: dep.name },
+			dep.envVar
+				? { envVar: dep.envVar, names: dep.name }
+				: { names: [dep.name, ...(dep.alternatives ?? [])] },
 		);
 		reports.push({
 			name: dep.name,

@@ -236,7 +236,9 @@ async function installGithubReleaseDeb(dep: BinaryDependency, asset: string): Pr
 
 async function install(dep: BinaryDependency): Promise<InstallOutcome> {
 	const resolved = resolveExecutable(
-		dep.envVar ? { envVar: dep.envVar, names: dep.name } : { names: dep.name },
+		dep.envVar
+			? { envVar: dep.envVar, names: dep.name }
+			: { names: [dep.name, ...(dep.alternatives ?? [])] },
 	);
 	if (resolved) {
 		return { name: dep.name, status: "present", detail: resolved };
