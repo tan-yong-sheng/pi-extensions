@@ -17,8 +17,8 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 
 ## What this does NOT do
 
-- No interactive menus, no dry-run fingerprinting, no web console
-- No T3 environment pairing automation (pair manually with `t3 pair --tailscale`)
+- No interactive menus, no web console
+- No automatic link step for T3 pairing (the operator runs `t3 environment link` on their own machine)
 - No uninstall script (use `magpie uninstall --yes` on the target)
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
@@ -35,25 +35,11 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
 
 ### ssh_config (recommended)
 
-Standard OpenSSH format. Lets you specify per-host keys, ports, users, and aliases without touching `~/.ssh/config`:
-
-```sshconfig
-# ~/.config/remote-agent-bootstrap/ssh_config
-Host instabox
-  HostName ssh.instabox.sh
-  Port 2222
-  User ibssh_zhgrrsy6onceyptfde744nd5w4
-  IdentityFile ~/.ssh/id_ed25519
-
-Host cloud-vm-a
-  HostName 203.0.113.10
-  User ubuntu
-  IdentityFile ~/.ssh/id_rsa_cloud
-```
+Standard OpenSSH format. Lets you specify per-host keys, ports, users, and aliases without touching `~/.ssh/config`. A full example is in [GUIDE.md](GUIDE.md#step-4-configure-targets-ssh_config).
 
 Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh` when this file exists.
 
-If `vms.txt` is missing, `deploy.sh --all` and `./status.sh` read the `Host` names directly from `ssh_config`.
+If `vms.txt` is missing, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`.
 
 ### config.env
 
@@ -68,15 +54,8 @@ TAILSCALE_AUTH_KEY=tskey-auth-...    # optional
 
 ### vms.txt (alternative)
 
-If you prefer a plain list over `ssh_config`:
-
-```
-# ~/.config/remote-agent-bootstrap/vms.txt
-# One SSH target per line. Lines starting with # are comments.
-instabox
-laptop-vm
-ubuntu@203.0.113.10
-```
+If you prefer a plain list over `ssh_config`, put one SSH target per line in
+`~/.config/remote-agent-bootstrap/vms.txt`. Lines starting with `#` are comments.
 
 ## Usage
 

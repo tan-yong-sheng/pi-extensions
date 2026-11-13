@@ -182,24 +182,9 @@ Or check from the hub:
 ./remote-agent-bootstrap/status.sh t3               # t3 install/service/version
 ```
 
-Default overview output:
-
-```text
-HOST               SSH      MAGPIE    T3       TAILSCALE
------------------- -------- --------- -------- ----------
-instabox           UP       OK        OK       OK
-```
-
-Overview columns:
-
-| Column | What it means |
-|---|---|
-| `SSH` | `UP` when the control machine can reach the host, `DOWN` otherwise |
-| `MAGPIE` | Overall Magpie health: `OK` when provider + daemon are healthy, `FAIL` when installed but degraded, `MISSING` when not installed |
-| `T3` | `OK` when the `t3` CLI is installed, `MISSING` otherwise |
-| `TAILSCALE` | Tailscale status: `OK` when connected, `AUTH` when login needed or stopped, `MISSING` when not installed |
-
-`./remote-agent-bootstrap/status.sh magpie` shows `PROVIDER`, `DAEMON` (renamed from the old `MGPDMN` column), `AGENTS`, `VERSION`, and a best-effort sync/model signal. The overview prints a hint for these drill-down commands.
+The overview shows `SSH`, `MAGPIE`, `T3` and `TAILSCALE` per host. The
+drill-downs drop the SSH column, which the overview already covers. See
+[README.md](README.md#status-check) for what each column means.
 
 ---
 
@@ -216,7 +201,8 @@ consumes.
 
 Tailscale mode is the default. `t3 pair --tailscale` publishes the server over
 Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.
-The script prints the command to run **on your own machine**:
+The script prints the `t3 environment link` command to run **on your own
+machine**:
 
 ```text
   Environment URL : https://instabox-tys203831.tail3260f2.ts.net
@@ -232,7 +218,6 @@ The script does not run the link step itself — the linking machine is the one
 you are sitting at, so it cannot be automated from the control machine. Tokens
 expire (default `--ttl 15m`), so re-run `t3-pair.sh` for a fresh one. Revoke an
 existing link in the remote's Settings → Connections.
-
 ---
 
 ## Ongoing use
@@ -278,9 +263,8 @@ existing link in the remote's Settings → Connections.
 
 ## What's deliberately out of scope
 
-- **T3 Code pairing** — use `t3 pair --tailscale` manually on targets that need it.
 - **Uninstall** — use `magpie uninstall --yes` on the target.
 - **Web console** — removed; `status.sh` covers fleet health.
-- **Dry-run fingerprinting** — removed; `deploy.sh` is idempotent so re-running is safe.
+- **Parallel deployment** — `deploy.sh` stays sequential.
 
 The old 4,000-line kit is preserved on branch `feat/remote-agent-bootstrap-kit` if you ever need those features again.
