@@ -14,14 +14,17 @@
 # Idempotent: a remote that was already deleted is skipped, and the local
 # link is still removed.
 #
-# This is the counterpart to t3-pair.sh. It exists as its own script because
-# `deploy.sh --uninstall` cannot do this job: the uninstall tears down a
-# target's *installed components*, while this drops a *local link* and can
-# also repair links whose peer is already gone. See docs/ADR-004-user-surface.md.
+# This is the counterpart to t3-pair.sh. `deploy.sh --uninstall <target>` runs
+# this script's local-link step as part of a full teardown, so a complete
+# removal is one command. This script stays separate for the cases that are
+# not a deploy teardown: the remote is already gone and only the local link
+# survives, or the operator wants to sweep every unreachable link with
+# --prune-dead. See docs/ADR-004-user-surface.md.
 #
 # Usage:
 #   ./t3-unpair.sh                     Unpair every configured host
 #   ./t3-unpair.sh instabox-1          Unpair one host
+#   ./t3-unpair.sh --local-only        Drop the local link, leave the remote alone
 #   ./t3-unpair.sh --prune-dead        Unlink every unreachable/expired link
 #   ./t3-unpair.sh --id <env-id>       Unlink one environment by id (local only)
 #   ./t3-unpair.sh --dry-run           Print what would happen, change nothing
@@ -49,6 +52,7 @@ VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 ENV_ID=""
 PRUNE_DEAD=false
 DRY_RUN=false
+LOCAL_ONLY=false
 EXPLICIT_TARGETS=false
 TARGETS=()
 
@@ -74,6 +78,7 @@ while [ $# -gt 0 ]; do
     --id)              ENV_ID="${2:-}"; shift 2 ;;
     --id=*)            ENV_ID="${1#*=}"; shift ;;
     --prune-dead)      PRUNE_DEAD=true; shift ;;
+    --local-only)      LOCAL_ONLY=true; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     -h|--help)         usage; exit 0 ;;
     --)                shift; TARGETS+=("$@"); EXPLICIT_TARGETS=true; break ;;
@@ -130,8 +135,13 @@ if [ -n "$T3_CMD" ]; then
 fi
 
 if [ -z "$T3_CMD" ]; then
-  echo "[!] No local 't3' CLI found. Remote teardown still runs, but local"
-  echo "    links cannot be resolved. Finish by hand with:"
+  if [ "$LOCAL_ONLY" = true ]; then
+    echo "[!] No local 't3' CLI found, so no local link can be resolved."
+  else
+    echo "[!] No local 't3' CLI found. Remote teardown still runs, but local"
+    echo "    links cannot be resolved."
+  fi
+  echo "    Finish by hand with:"
   echo "      t3 environment list"
   echo "      t3 environment unlink <environment-id>"
   echo ""
@@ -280,7 +290,11 @@ unpair_host() {
   local host="$1" id
   # shellcheck disable=SC2046  # word splitting into candidate aliases is intended
   id="$(resolve_id $(alias_candidates "$host") | head -1)"
-  teardown_remote "$host"
+  # --local-only is what deploy.sh --uninstall uses: the remote teardown has
+  # already run, and this step only drops the local link.
+  if [ "$LOCAL_ONLY" = false ]; then
+    teardown_remote "$host"
+  fi
   if [ -n "$id" ]; then
     unlink_locally "$id" "$host"
   elif [ -z "$T3_CMD" ]; then
