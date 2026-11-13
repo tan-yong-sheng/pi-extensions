@@ -1,0 +1,88 @@
+# AGENTS.md — remote-agent-bootstrap
+
+Engineering conventions, architecture boundaries, and maintainer instructions for `remote-agent-bootstrap`.
+
+## Purpose & Scope
+
+`remote-agent-bootstrap` is a minimal, modular fleet deployment kit for bootstrapping headless Linux hosts (traditional SSH servers and cloud sandboxes like InstaBox) with:
+1. **Network mesh**: Tailscale
+2. **Gateway & Model routing**: Magpie CLI + web daemon (`--web --lan`) + `remote-magpie` provider
+3. **Remote agent execution / Headless IDE**: T3 Code (`t3 serve`)
+4. **Coding Agent runtime**: Pi Agent (`@earendil-works/pi-coding-agent`)
+5. **Fleet extensions & configs**: Synced from this repository (`extensions/`, `dotfiles/`)
+
+## Architecture Principles (Codebase Design)
+
+To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase strictly **minimal, deep, and modular**:
+
+- **Deep modules over shallow wrappers**: Each script and library component does significant real work behind a small, cohesive interface.
+- **Seams & Transport abstraction (`lib/transport.sh`)**:
+  - Transport reachability and execution (`transport_resolve`, `transport_reachable`, `transport_run`, `transport_run_script`, `transport_extract_tar`) live under `lib/` (`lib/transport.sh`, `lib/ssh.sh`, `lib/instabox.sh`).
+  - Machine lifecycle management (create, start, stop, delete sandboxes) lives in `providers/` (`providers/instabox.sh`).
+  - Top-level commands (`deploy.sh`, `status.sh`, `t3-pair.sh`) interact **only** through the transport seam.
+- **Pluggable stages (`scripts/`)**:
+  - Each deployment step is a small standalone target script under `scripts/` (`scripts/tailscale.sh`, `scripts/magpie.sh`, `scripts/magpie-daemon.sh`, `scripts/provider.sh`, `scripts/agent-routing.sh`, `scripts/t3.sh`, `scripts/coding-agent.sh`, `scripts/ext-deps.sh`, `scripts/probe.sh`).
+  - Scripts are executed on the target via `transport_run_script`.
+  - Every script under `scripts/` must be registered in `lib/components.tsv`; the parity check enforces it.
+- **Extensible coding agents**:
+  - `scripts/coding-agent.sh` takes an agent name parameter (`coding-agent.sh [name]`, defaulting to `pi`).
+  - `deploy.sh` exposes `--coding-agent [name]` (default `pi`) and `--no-coding-agent` to opt out.
+  - Adding support for future coding agents requires only extending `scripts/coding-agent.sh` and probing logic in `scripts/probe.sh`.
+
+## Component Parity (enforced, not conventional)
+
+**Every component `deploy.sh` installs is a component `status.sh` reports.** The rule is not a convention — it is a check that fails the build.
+
+- `lib/components.tsv` is the single source of truth. Both `deploy.sh` and `status.sh` read it.
+- The overview probe returns `key:value|key:value|...`, and `status.sh` reads columns **by key**. A new component cannot shift the columns of an existing one.
+- `scripts/check-components.sh` fails when:
+  - a registry row has no probe mode or no `status.sh` drill-down
+  - a `script:` spec names a missing script, or an `archive:` spec names an untracked path
+  - a script under `scripts/` is not registered (it could never run)
+  - a probe mode is not registered (it would report an invisible component)
+  - either script stops reading the registry
+
+Run it before every commit:
+
+```bash
+./scripts/check-components.sh
+```
+
+See `docs/ADR-003-component-parity.md`.
+
+### Adding a component
+
+1. Add a row to `lib/components.tsv`.
+2. Add its probe mode to `scripts/probe.sh`.
+3. Add its drill-down case to `status.sh`.
+4. Add its install script under `scripts/` (if it needs one).
+
+The check will tell you which of the four you forgot.
+
+## Security & Boundary Discipline
+
+- **No credentials on remote command lines**: Staged into temporary files with `umask 077` and deleted immediately after use.
+- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.env`, `ssh_config`, `vms.txt`).
+- **Nono sandbox compliance**: Shell tests and commands must not rely on accessing blocked paths directly when run inside constrained environments.
+- **Zero unneeded dependencies**: Use POSIX/Bash built-ins, standard core utilities, and native commands of the installed tools (Magpie, Tailscale, T3, Pi).
+
+## Validation
+
+Before submitting or committing changes:
+```bash
+# 1. Syntax check every script
+bash -n deploy.sh status.sh t3-pair.sh providers/instabox.sh lib/*.sh scripts/*.sh
+
+# 2. Component parity: every deployed component is a reported component
+./scripts/check-components.sh
+
+# 3. Help flags
+./deploy.sh --help
+./status.sh --help
+./status.sh --list
+./t3-pair.sh --help
+./providers/instabox.sh --help
+
+# 4. Test dry-run execution
+./deploy.sh --dry-run <target>
+```

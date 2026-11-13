@@ -89,11 +89,13 @@ Create `~/.config/remote-agent-bootstrap/config.env`:
 MAGPIE_GATEWAY_KEY=sk-magpie-abcdef...
 MAGPIE_GATEWAY_URL=http://100.94.91.88:3425
 TAILSCALE_AUTH_KEY=tskey-auth-...        # optional
+INSTABOX_API_KEY=ibk-...                  # optional; only for instabox: targets
 ```
 
 - `MAGPIE_GATEWAY_KEY` — required. `deploy.sh` prompts for it interactively if missing and stdin is a TTY.
 - `MAGPIE_GATEWAY_URL` — optional. Defaults to `http://127.0.0.1:3425` (only right if the target IS the hub).
 - `TAILSCALE_AUTH_KEY` — optional. Without it, `deploy.sh` installs Tailscale but you must run `sudo tailscale up` manually on each target.
+- `INSTABOX_API_KEY` — optional. Only needed for `instabox:` targets. Save it with `providers/instabox.sh auth`.
 
 Get the Tailscale auth key from the Tailscale admin console → Settings → Keys → Generate auth key.
 
@@ -155,9 +157,16 @@ What `deploy.sh` does per host, in order:
 4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout. Skip with `--no-magpie-daemon`.
 5. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
 6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint. Skip with `--no-t3`.
-7. **Extensions** — `git archive HEAD extensions dotfiles | ssh tar -x` syncs tracked Pi extensions and dotfiles to `~/.pi/agent/` on the target.
-8. **Library** — optional; `magpie library sync` runs only with `--library`.
-9. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
+7. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`.
+8. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Skip with `--no-ext-deps`, but note that without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
+9. **Library** — optional; `magpie library sync` runs only with `--library`.
+10. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
+11. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Skip with `--no-coding-agent` or select via `--coding-agent <name>`.
+
+The order comes from [`lib/components.tsv`](lib/components.tsv), the same
+registry `status.sh` reads. Every component the deploy installs is reported
+there, and `scripts/check-components.sh` fails the build if the two ever
+disagree.
 
 Re-running is safe — every step is idempotent.
 
@@ -177,14 +186,20 @@ Or check from the hub:
 
 ```bash
 ./remote-agent-bootstrap/status.sh                  # compact overview
+./remote-agent-bootstrap/status.sh --list           # the component registry
 ./remote-agent-bootstrap/status.sh magpie           # provider/daemon/agents/sync detail
 ./remote-agent-bootstrap/status.sh tailscale        # tailscale state/IP/version
 ./remote-agent-bootstrap/status.sh t3               # t3 install/service/version
+./remote-agent-bootstrap/status.sh pi               # coding agent install/extensions/runtime detail
+./remote-agent-bootstrap/status.sh ext-deps         # dcg/pueue presence
+./remote-agent-bootstrap/status.sh dotfiles         # dotfile drift against the tracked tree
 ```
 
-The overview shows `SSH`, `MAGPIE`, `T3` and `TAILSCALE` per host. The
-drill-downs drop the SSH column, which the overview already covers. See
-[README.md](README.md#status-check) for what each column means.
+The overview shows `PROV`, `SSH`, and one column per registry component
+(`TAILSCALE`, `MAGPIE`, `MGDM`, `HUB`, `ROUTING`, `T3`, `PI`, `EXT`,
+`DEPS`, `DOTREPO`, `DOTFILES`). The drill-downs drop the SSH column, which
+the overview already covers. See [README.md](README.md#status-check) for what
+each column means.
 
 ---
 
@@ -231,6 +246,54 @@ existing link in the remote's Settings → Connections.
 | Add a host | Append it to `~/.config/remote-agent-bootstrap/vms.txt` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.env`, re-run `deploy.sh` |
 | Override host list | `VMS_FILE=/path/to/file ./status.sh` |
+
+---
+
+## InstaBox sandboxes (optional)
+
+Instead of managing a machine yourself, you can let InstaBox create one and
+reach it over its API.
+
+### 1. Save the API key
+
+```bash
+./remote-agent-bootstrap/providers/instabox.sh auth
+```
+
+It prompts for the key, verifies it against the API, and writes it to
+`config.env` with mode 0600.
+
+### 2. Create a sandbox
+
+```bash
+./remote-agent-bootstrap/providers/instabox.sh create dev-box
+```
+
+The sandbox comes up running, and its SSH entry is written to
+`~/.config/remote-agent-bootstrap/ssh.d/dev-box.conf`. From then on
+`ssh -F ~/.config/remote-agent-bootstrap/ssh_config dev-box` works.
+
+### 3. Deploy to it
+
+```bash
+./remote-agent-bootstrap/deploy.sh instabox:dev-box
+```
+
+`instabox:` selects the InstaBox transport. `deploy.sh`, `status.sh` and
+`t3-pair.sh` all accept it, and they take the same flags as an SSH host.
+
+### 4. Manage the lifecycle
+
+```bash
+./remote-agent-bootstrap/providers/instabox.sh list
+./remote-agent-bootstrap/providers/instabox.sh stop  dev-box
+./remote-agent-bootstrap/providers/instabox.sh start dev-box
+./remote-agent-bootstrap/providers/instabox.sh delete dev-box
+```
+
+`stop` keeps the SSH entry, so `start` brings the same host back. `delete`
+removes the sandbox and its SSH entry. `delete` asks you to type the sandbox
+name to confirm, unless you pass `--yes`.
 
 ---
 

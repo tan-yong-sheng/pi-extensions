@@ -1,0 +1,237 @@
+# shellcheck shell=bash
+# lib/instabox.sh — the InstaBox transport.
+#
+# Reaches an InstaBox sandbox over the REST API instead of SSH. Commands go
+# through POST /v1/machines/{id}/exec; file transfer goes through the Files
+# API (PUT/GET /v1/machines/{id}/files), which is not subject to the exec
+# stdin cap of 1 MiB.
+#
+# Two path views exist and they differ:
+#
+#   exec  runs as the login user with HOME=/data/home
+#   ssh   runs as the same user but presents /home/<user>
+#
+# So a path written for one is not the same path in the other. Callers that
+# need a real path (the bootstrap does) use the SSH view; callers that only
+# need to run a command use exec.
+#
+# Machine lifecycle lives in providers/instabox.sh, not here.
+
+# instabox_resolve REF — print the sandbox ID for an ID or a name.
+instabox_resolve() {
+  ib_resolve_id "$1"
+}
+
+# instabox_state REF — print the sandbox's state.
+instabox_state() {
+  ib_get_machine "$1" | jq -r '.state // empty'
+}
+
+# instabox_ensure_ready REF
+#
+# Start the sandbox if it is stopped, and wait until it is running and ready.
+# A sandbox paused for idleness is woken instead of started.
+instabox_ensure_ready() {
+  local ref="$1" id state status
+
+  id="$(instabox_resolve "$ref")" || return 1
+  [ -n "$id" ] || { echo "Could not resolve InstaBox sandbox '$ref'." >&2; return 1; }
+
+  state="$(instabox_state "$id")"
+  case "$state" in
+    running)
+      # A running sandbox may still be booting; readyAt tells us.
+      local ready
+      ready="$(ib_get_machine "$id" | jq -r '.runtime.ready // false')"
+      if [ "$ready" = "true" ]; then
+        printf '%s' "$id"
+        return 0
+      fi
+      ;;
+    stopped)
+      status="$(ib_request POST "/v1/machines/$id/start" --idem "$(ib_idem_key rb-start)")"
+      if ! ib_ok "$status"; then
+        ib_error
+        return 1
+      fi
+      ;;
+    suspended)
+      status="$(ib_request POST "/v1/machines/$id/wake")"
+      if ! ib_ok "$status"; then
+        ib_error
+        return 1
+      fi
+      ;;
+    starting|creating|resuming)
+      : # fall through to the wait below
+      ;;
+    stopping|deleting)
+      echo "Sandbox '$ref' is $state; wait for it to settle before using it." >&2
+      return 1
+      ;;
+    *)
+      echo "Sandbox '$ref' is in state '$state'; cannot make it ready." >&2
+      return 1
+      ;;
+  esac
+
+  ib_wait_state "$id" running "${INSTABOX_READY_TIMEOUT:-300}" >/dev/null || return 1
+  printf '%s' "$id"
+}
+
+# instabox_reachable REF — true when the sandbox answers a trivial command.
+instabox_reachable() {
+  local ref="$1" id
+  id="$(instabox_resolve "$ref")" || return 1
+  ib_exec "$id" 'echo ok' "" 30 >/dev/null 2>&1
+}
+
+# instabox_run TARGET COMMAND [STDIN_FILE]
+#
+# Run a command via the exec API. The command's exit code lands in
+# IB_EXIT_CODE.
+instabox_run() {
+  local ref="$1" cmd="$2" stdin_file="${3:-}"
+  local id
+  id="$(instabox_resolve "$ref")" || return 1
+  ib_exec "$id" "$cmd" "$stdin_file" "${INSTABOX_EXEC_TIMEOUT:-300}"
+}
+
+# instabox_run_script TARGET LOCAL_SCRIPT [ARG...]
+#
+# Stage a script on the sandbox through the Files API and run it there.
+instabox_run_script() {
+  local ref="$1" script_file="$2"
+  shift 2
+  local id status remote_script args=() a
+  id="$(instabox_resolve "$ref")" || return 1
+
+  remote_script="/tmp/.rb-script-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n').sh"
+  status="$(ib_request PUT "/v1/machines/$id/files" \
+    --query "path=$remote_script" --query "parents=true" --query "mode=0700" --body-file "$script_file")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+
+  for a in "$@"; do
+    args+=("$(printf '%q' "$a")")
+  done
+  local q_script
+  q_script="$(printf '%q' "$remote_script")"
+  ib_exec "$id" "bash $q_script ${args[*]}; rc=\$?; rm -f $q_script; exit \$rc" "" 300
+  local rc=$IB_EXIT_CODE
+  return "$rc"
+}
+
+# instabox_put TARGET LOCAL REMOTE
+#
+# Upload a file. The remote path must be absolute.
+instabox_put() {
+  local ref="$1" local="$2" remote="$3"
+  local id status
+  id="$(instabox_resolve "$ref")" || return 1
+  case "$remote" in
+    /*) : ;;
+    *) echo "Instabox file paths must be absolute: $remote" >&2; return 1 ;;
+  esac
+  status="$(ib_request PUT "/v1/machines/$id/files" \
+    --query "path=$remote" \
+    --query "parents=true" \
+    --body-file "$local")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+}
+
+# instabox_get TARGET REMOTE LOCAL
+#
+# Download a file. The remote path must be absolute.
+instabox_get() {
+  local ref="$1" remote="$2" local="$3"
+  local id status
+  id="$(instabox_resolve "$ref")" || return 1
+  case "$remote" in
+    /*) : ;;
+    *) echo "Instabox file paths must be absolute: $remote" >&2; return 1 ;;
+  esac
+  status="$(ib_request GET "/v1/machines/$id/files/content" \
+    --query "path=$remote" \
+    --out "$local")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+}
+
+# instabox_extract_tar TARGET LOCAL_TAR REMOTE_DIR
+#
+# Upload a tar archive through the Files API and extract it on the far side.
+# The Files API has no size cap that matters here (5 GiB), unlike the exec
+# stdin cap of 1 MiB.
+instabox_extract_tar() {
+  local ref="$1" local_tar="$2" remote_dir="$3"
+  local id status remote_tmp quoted
+  id="$(instabox_resolve "$ref")" || return 1
+
+  remote_tmp="/tmp/.rb-archive-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n').tar"
+  status="$(ib_request PUT "/v1/machines/$id/files" \
+    --query "path=$remote_tmp" --query "parents=true" --body-file "$local_tar")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+
+  quoted="$(printf '%q' "$remote_dir")"
+  quoted_tmp="$(printf '%q' "$remote_tmp")"
+  ib_exec "$id" "mkdir -p $quoted && tar -x -C $quoted -f $quoted_tmp && rm -f $quoted_tmp" "" 300 >/dev/null
+  local rc=$IB_EXIT_CODE
+  if [ "$rc" != 0 ]; then
+    echo "ERROR: extracting the archive on $ref failed (exit $rc)." >&2
+    instabox_rm_remote_file "$id" "$remote_tmp"
+    return 1
+  fi
+}
+
+# instabox_ssh_argv TARGET — print an ssh invocation, one argument per line.
+#
+# Mints a short-lived SSH token, writes a throwaway ssh_config for it, and
+# points known_hosts at a throwaway file too, so the control machine's
+# ~/.ssh/known_hosts is never touched. The token is short-lived on purpose:
+# no long-lived credential is written to disk.
+instabox_ssh_argv() {
+  local ref="$1" id status token host port dir
+  id="$(instabox_resolve "$ref")" || return 1
+
+  status="$(ib_request POST "/v1/machines/$id/ssh-tokens" \
+    --body "$(jq -n --arg n "remote-agent-bootstrap" --argjson t "${INSTABOX_SSH_TOKEN_TTL:-3600}" '{name: $n, ttlSeconds: $t}')")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+  token="$(jq -r '.token // empty' "$(ib_body_file)")"
+  host="$(jq -r '.host // "ssh.instabox.sh"' "$(ib_body_file)")"
+  port="$(jq -r '.port // 22' "$(ib_body_file)")"
+  [ -n "$token" ] || { echo "InstaBox did not return an SSH token." >&2; return 1; }
+
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/ib-ssh.XXXXXX")"
+  chmod 700 "$dir"
+  : > "$dir/known_hosts"
+  cat > "$dir/ssh_config" <<EOF
+Host ib-instabox
+    HostName $host
+    Port $port
+    User $token
+    StrictHostKeyChecking accept-new
+    UserKnownHostsFile $dir/known_hosts
+    IdentitiesOnly yes
+    PasswordAuthentication no
+EOF
+  chmod 600 "$dir/ssh_config"
+
+  printf '%s\n' ssh
+  printf '%s\n' -F
+  printf '%s\n' "$dir/ssh_config"
+  printf '%s\n' ib-instabox
+}
