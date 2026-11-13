@@ -1,35 +1,36 @@
 #!/usr/bin/env bash
-# t3-pair.sh — Mint T3 Code pairing tokens on remote hosts and print the
-# commands the operator runs on their own machine to complete the link.
+# t3-pair.sh — Mint T3 Code pairing tokens on remote hosts and link them into
+# the local T3 Code app.
 #
 # Runs on the CONTROL machine and drives each REMOTE over its transport.
 #
 # Pairing is two-sided:
 #   1. The remote mints a short-lived pairing token (`t3 pair`).
-#   2. The operator's machine consumes it (`t3 environment link <url>
+#   2. This machine consumes it (`t3 environment link <url>
 #      --pairing-code <token>`).
 #
-# This script does step 1 remotely and prints step 2. It never runs the link
-# itself, because the linking machine is by definition the machine the
-# operator is sitting at, which we may not have shell access to.
+# This script does both. The local link is what makes the pairing useful: an
+# operator who has to copy a command by hand has not finished the setup.
 #
-# Tailscale mode is the default: `t3 pair --tailscale` publishes the endpoint
-# over Tailscale Serve HTTPS and mints the token against that URL. The
-# LAN/localhost URL is deliberately not used — it is unreachable from the
-# operator's machine across networks.
+# Tailscale is always required. `t3 pair --tailscale` publishes the endpoint
+# over Tailscale Serve HTTPS and mints the token against that URL. A LAN or
+# loopback URL is not used, because it is unreachable from the operator's
+# machine across networks. If the Tailscale Serve endpoint is missing the
+# script stops with an explanation rather than minting a URL that will not
+# work.
 #
 # Usage:
 #   ./t3-pair.sh                       Pair every configured host
 #   ./t3-pair.sh instabox-1            Pair one host
 #   ./t3-pair.sh instabox:dev-box      Pair one provider target
 #   ./t3-pair.sh --ttl 30m             Longer token lifetime
-#   ./t3-pair.sh --no-tailscale        Mint a LAN URL instead (rarely reachable)
+#   ./t3-pair.sh --no-link             Mint the token, print the link command
 #   ./t3-pair.sh --dry-run             Print what would happen, change nothing
 #
 # Configuration:
 #   Host list: ~/.config/remote-agent-bootstrap/ssh_config or vms.txt
 #   Override: SSH_CONFIG_FILE=... VMS_FILE=... ./t3-pair.sh
-set -euo pipefail
+set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/transport.sh
@@ -50,7 +51,7 @@ TTL="15m"
 ACCESS="full-access"
 LABEL=""
 DRY_RUN=false
-USE_TAILSCALE=true
+DO_LINK=true
 TARGETS=()
 
 # ---------------------------------------------------------------------------
@@ -81,8 +82,8 @@ while [ $# -gt 0 ]; do
     --access=*)        ACCESS="${1#*=}"; shift ;;
     --label)           LABEL="${2:-}"; shift 2 ;;
     --label=*)         LABEL="${1#*=}"; shift ;;
-    --no-tailscale)    USE_TAILSCALE=false; shift ;;
-    --tailscale)       USE_TAILSCALE=true; shift ;;
+    --no-link)         DO_LINK=false; shift ;;
+    --link)            DO_LINK=true; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     -h|--help)         usage; exit 0 ;;
     --)                shift; TARGETS+=("$@"); break ;;
@@ -124,9 +125,9 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
   exit 1
 fi
 
-# The access mode is echoed into a command the operator copies into a shell.
-# Restrict it to the values `t3 environment link` accepts so a crafted value
-# cannot become shell syntax.
+# The access mode is echoed into a command the operator copies into a shell
+# and passed to `t3 environment link`. Restrict it to the values the CLI
+# accepts so a crafted value cannot become shell syntax.
 case "$ACCESS" in
   read-only|approval-required|auto-accept-edits|auto|full-access) ;;
   *)
@@ -143,35 +144,64 @@ if ! [[ "$TTL" =~ ^[0-9]+(s|m|h|d)$ ]]; then
   exit 1
 fi
 
-
 if [ -z "$LABEL" ]; then
   LABEL="from-$(hostname -s 2>/dev/null || echo control)"
 fi
 
+# ---------------------------------------------------------------------------
+# Local T3 Code CLI
+#
+# The same resolution t3-unpair.sh uses: PATH first, then ~/.local/bin/t3.
+# ---------------------------------------------------------------------------
+T3_CMD=""
+if command -v t3 >/dev/null 2>&1; then
+  T3_CMD="t3"
+elif [ -x "$HOME/.local/bin/t3" ]; then
+  T3_CMD="$HOME/.local/bin/t3"
+fi
+
+# The CLI can be present but not runnable: a sandbox that denies execution of
+# ~/.t3, a file without the execute bit, a broken launcher. `command -v` says
+# nothing about that, so ask the CLI itself once.
+if [ -n "$T3_CMD" ]; then
+  if ! "$T3_CMD" --version >/dev/null 2>&1; then
+    echo "WARNING: found '$T3_CMD' but it cannot be run." >&2
+    echo "         The local T3 Code CLI is needed to link and unlink." >&2
+    T3_CMD=""
+  fi
+fi
+
+if [ "$DO_LINK" = true ] && [ -z "$T3_CMD" ]; then
+  echo "ERROR: no usable local 't3' CLI (looked on PATH and in ~/.local/bin)." >&2
+  echo "       Linking needs the T3 Code CLI on this machine." >&2
+  echo "       Use --no-link to mint the token and print the link command instead." >&2
+  exit 1
+fi
+
 echo "============================================================"
-echo "  T3 ENVIRONMENT PAIRING (remote preparation)"
+echo "  T3 ENVIRONMENT PAIRING"
 echo "============================================================"
 echo "  Targets     : ${#TARGETS[@]} (${TARGETS[*]})"
 echo "  Token TTL   : $TTL"
 echo "  Access mode : $ACCESS"
 echo "  Label       : $LABEL"
-if [ "$USE_TAILSCALE" = true ]; then
-  echo "  Transport   : Tailscale Serve HTTPS"
+echo "  Transport   : Tailscale Serve HTTPS"
+if [ "$DO_LINK" = true ]; then
+  echo "  Local link  : yes (t3 environment link)"
 else
-  echo "  Transport   : LAN/localhost URL (not reachable off-host)"
+  echo "  Local link  : no (--no-link; the command is printed instead)"
 fi
 echo ""
 
 if [ "$DRY_RUN" = true ]; then
   for host in "${TARGETS[@]}"; do
-  DISPLAY_HOST="$host"
-  echo "[dry-run] $DISPLAY_HOST: ensure 't3 serve' active, mint token, print link command."
+    echo "[dry-run] $host: ensure 't3 serve' active, mint token, link locally."
   done
   exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# For each host: ensure t3 serve is up, mint the token, print the link command.
+# For each host: ensure t3 serve is up, mint the token, link it locally.
 # ---------------------------------------------------------------------------
 PAIR_FAILED=0
 PAIR_OK=0
@@ -217,15 +247,65 @@ for host in "${TARGETS[@]}"; do
       ;;
   esac
 
-  # 2. Mint the pairing token on the remote and capture its output.
-  PAIR_CMD="t3 pair"
-  if [ "$USE_TAILSCALE" = true ]; then
-    PAIR_CMD="$PAIR_CMD --tailscale"
-  fi
+  # 2. Tailscale must be up and serving, or the URL we are about to mint is
+  #    unreachable from this machine.
+  #
+  #    `tailscale serve status` prints "No serve config" when nothing is
+  #    configured and exits 0, so the exit status alone proves nothing: the
+  #    output has to be inspected. An empty JSON object is the same signal.
+  TS_STATE="$(transport_run "$TARGET" '
+    export PATH="$HOME/.local/bin:$PATH"
+    if ! command -v tailscale >/dev/null 2>&1; then echo "NO_TAILSCALE"; exit 0; fi
+    if ! tailscale status >/dev/null 2>&1; then echo "LOGGED_OUT"; exit 0; fi
+    SERVE_JSON="$(tailscale serve status --json 2>/dev/null || true)"
+    if [ -z "$SERVE_JSON" ]; then echo "NO_SERVE"; exit 0; fi
+    case "$SERVE_JSON" in
+      "{}"|"null"|"[]") echo "NO_SERVE"; exit 0 ;;
+    esac
+    echo "SERVING"
+  ' 2>/dev/null || echo "UNREACHABLE")"
 
+  case "$TS_STATE" in
+    SERVING)
+      echo "  Tailscale Serve is configured."
+      ;;
+    NO_TAILSCALE)
+      echo "  [FAIL] Tailscale is not installed on $DISPLAY_HOST."
+      echo "         Tailscale is required for pairing: it is the only way the"
+      echo "         operator's machine can reach the remote. Deploy with"
+      echo "         Tailscale enabled first."
+      PAIR_FAILED=$((PAIR_FAILED + 1))
+      continue
+      ;;
+    LOGGED_OUT)
+      echo "  [FAIL] Tailscale is logged out on $DISPLAY_HOST."
+      echo "         Run 'sudo tailscale up' there, then pair again."
+      PAIR_FAILED=$((PAIR_FAILED + 1))
+      continue
+      ;;
+    NO_SERVE)
+      echo "  [FAIL] no Tailscale Serve endpoint on $DISPLAY_HOST."
+      echo "         Pairing publishes the T3 server over Tailscale Serve HTTPS;"
+      echo "         without it the only URL available is a loopback address that"
+      echo "         this machine cannot reach."
+      echo "         Run 't3 pair --tailscale' on $DISPLAY_HOST once, then pair again."
+      PAIR_FAILED=$((PAIR_FAILED + 1))
+      continue
+      ;;
+    *)
+      echo "  [FAIL] cannot check Tailscale on $DISPLAY_HOST."
+      PAIR_FAILED=$((PAIR_FAILED + 1))
+      continue
+      ;;
+  esac
+
+  # 3. Mint the pairing token on the remote and capture its output.
+  #
+  #    --tailscale is not optional: it is what makes the endpoint reachable
+  #    and what puts a Tailscale HTTPS URL in the output.
   REMOTE_OUT="$(transport_run "$TARGET" "
     export PATH=\"\$HOME/.local/bin:\$PATH\"
-    timeout 90 $PAIR_CMD --ttl $(printf '%q' "$TTL") --label $(printf '%q' "$LABEL") 2>&1
+    timeout 90 t3 pair --tailscale --ttl $(printf '%q' "$TTL") --label $(printf '%q' "$LABEL") 2>&1
   " 2>&1 || true)"
 
   TOKEN="$(printf '%s\n' "$REMOTE_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
@@ -244,29 +324,54 @@ for host in "${TARGETS[@]}"; do
   # only used by the browser/app flow); t3 environment link takes the base.
   BASE_URL="$(printf '%s' "$PAIR_URL" | sed 's|/pair#.*||')"
 
-  # Guard: in Tailscale mode the URL must be the tailnet HTTPS endpoint, not
-  # the LAN/localhost address. A plain http:// URL would send credentials in
-  # clear and be unreachable from the operator's machine.
-  if [ "$USE_TAILSCALE" = true ]; then
-    case "$BASE_URL" in
-      https://*.ts.net/*|https://*.ts.net) : ;;
-      *)
-        echo "  [FAIL] expected a Tailscale HTTPS URL, got: ${BASE_URL:-<empty>}"
-        echo "         Ensure 't3 pair --tailscale' ran and Tailscale Serve is provisioned."
-        PAIR_FAILED=$((PAIR_FAILED + 1))
-        continue
-        ;;
-    esac
-  fi
+  # Guard: the URL must be the tailnet HTTPS endpoint, not the LAN/localhost
+  # address. A plain http:// URL would send credentials in clear and be
+  # unreachable from the operator's machine.
+  case "$BASE_URL" in
+    https://*.ts.net/*|https://*.ts.net) : ;;
+    *)
+      echo "  [FAIL] expected a Tailscale HTTPS URL, got: ${BASE_URL:-<empty>}"
+      echo "         Ensure 't3 pair --tailscale' ran and Tailscale Serve is provisioned."
+      PAIR_FAILED=$((PAIR_FAILED + 1))
+      continue
+      ;;
+  esac
 
   echo "  Environment URL : ${BASE_URL:-<empty>}"
   echo "  Pairing code    : $TOKEN"
   [ -n "$EXPIRES" ] && echo "  Expires         : $EXPIRES"
   echo ""
-  echo "  Run this on YOUR machine to link:"
-  echo ""
-  printf "    t3 environment link %s --pairing-code %s --access %s\n" \
-    "$(printf '%q' "$BASE_URL")" "$(printf '%q' "$TOKEN")" "$(printf '%q' "$ACCESS")"
+
+  if [ "$DO_LINK" = false ]; then
+    echo "  Run this on YOUR machine to link:"
+    echo ""
+    printf "    t3 environment link %s --pairing-code %s --access %s\n" \
+      "$(printf '%q' "$BASE_URL")" "$(printf '%q' "$TOKEN")" "$(printf '%q' "$ACCESS")"
+    echo ""
+    PAIR_OK=$((PAIR_OK + 1))
+    continue
+  fi
+
+  # 4. Link it on THIS machine.
+  #
+  #    The link lands in the local T3 Code database, so t3-unpair.sh can find
+  #    and drop it later without a separate ledger.
+  LINK_CMD=("$T3_CMD" environment link "$BASE_URL" --pairing-code "$TOKEN" --access "$ACCESS")
+  if LINK_OUT="$("${LINK_CMD[@]}" 2>&1)"; then
+    printf '%s\n' "$LINK_OUT" | grep -avE "^\s*'" | sed 's/^/    /'
+    echo "  [OK] Linked $DISPLAY_HOST."
+  else
+    printf '%s\n' "$LINK_OUT" | grep -avE "^\s*'" | sed 's/^/    /' >&2
+    echo "  [FAIL] linking failed on this machine. The pairing code may have"
+    echo "         expired or been refused. Link it by hand with:"
+    echo ""
+    printf "    %s\n" "${LINK_CMD[*]}"
+    echo ""
+    PAIR_FAILED=$((PAIR_FAILED + 1))
+    continue
+  fi
+
+  echo "  Unlink it later with: ./t3-unpair.sh --host $DISPLAY_HOST"
   echo ""
   PAIR_OK=$((PAIR_OK + 1))
 done
