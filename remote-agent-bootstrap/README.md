@@ -86,36 +86,52 @@ ubuntu@203.0.113.10
 # or positional:
 ./deploy.sh laptop-vm
 
-# Deploy to all hosts (vms.txt or ssh_config)
-./deploy.sh --all
+# Deploy to all hosts (the default when no host is given)
+./deploy.sh
 
 # Dry run (show what would happen)
 ./deploy.sh --dry-run --host laptop-vm
 
 # Skip T3 Code installation
-./deploy.sh --all --no-t3
+./deploy.sh --no-t3
 
 # Skip the Magpie web daemon
-./deploy.sh --all --no-magpie-daemon
+./deploy.sh --no-magpie-daemon
 
 # Also sync the Magpie library (skills, MCP, instructions)
-./deploy.sh --all --library
+./deploy.sh --library
 
 # Check fleet status
 ./status.sh
 ./status.sh laptop-vm cloud-vm-a
+
+# Mint T3 pairing tokens for every host
+./t3-pair.sh
+./t3-pair.sh laptop-vm
 ```
 
 ### Flags
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--all` | off | Deploy to every host in `vms.txt` or `ssh_config` |
+| `--all` | on (when no host is given) | Deploy to every host in `vms.txt` or `ssh_config` |
 | `--host <target>` | — | Deploy to one host |
 | `--dry-run` | off | Show what would run, change nothing |
 | `--no-t3` | off | Skip the T3 Code install and `t3 serve` service |
 | `--no-magpie-daemon` | off | Skip the Magpie web daemon service |
 | `--library` | off | Also run `magpie library sync` |
+
+### `t3-pair.sh` flags
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--host <target>` | all hosts | Pair one host instead of every host |
+| `--ttl <duration>` | `15m` | Pairing token lifetime (`5m`, `15m`, `1h`) |
+| `--access <mode>` | `full-access` | `read-only`, `approval-required`, `auto-accept-edits`, `auto`, `full-access` |
+| `--label <text>` | `from-<control-host>` | Label shown in the remote's connections list |
+| `--tailscale` | on | Publish over Tailscale Serve HTTPS and pair via the tailnet URL |
+| `--no-tailscale` | off | Mint a LAN/localhost URL instead (usually unreachable off-host) |
+| `--dry-run` | off | Print what would happen, change nothing |
 
 ## Environment variables
 
@@ -143,6 +159,70 @@ magpie gateway-key add fleet     # mint a new one → sk-magpie-...
 Tailscale auth key: admin console → Settings → Keys → Generate auth key.
 Gateway URL: hub's Tailscale IP + port, e.g. `http://100.94.91.88:3425`.
 
+## Status check
+
+`status.sh` runs on the control machine and checks each configured host.
+
+Default overview (quick scan):
+
+```text
+HOST               SSH      MAGPIE    T3       TAILSCALE
+------------------ -------- --------- -------- ----------
+instabox           UP       OK        OK       OK
+```
+
+Overview columns:
+- **SSH** — Can reach the host
+- **MAGPIE** — Overall Magpie health (`OK` = provider + daemon healthy, `FAIL` = installed but degraded, `MISSING`)
+- **T3** — T3 CLI installed
+- **TAILSCALE** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
+
+Service drill-downs:
+
+```bash
+./status.sh magpie [host...]      # PROVIDER, DAEMON, AGENTS, VERSION, SYNC/MODEL
+./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, VERSION
+./status.sh t3 [host...]          # PRESENT, SERVICE, MODE, VERSION
+```
+
+The overview prints a hint for these commands.
+
+## Pairing a T3 environment
+
+`deploy.sh` installs the `t3 serve` service, but pairing is a separate,
+deliberate step: it mints a short-lived token and publishes an endpoint that
+only your machine can consume.
+
+```bash
+./t3-pair.sh                    # every configured host
+./t3-pair.sh instabox-1         # one host
+./t3-pair.sh --ttl 30m          # longer window to run the link command
+```
+
+Tailscale mode is the default. `t3 pair --tailscale` publishes the server over
+Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL,
+so the pairing endpoint is reachable from any device on the tailnet.
+
+The script prints the link command to run **on your own machine**:
+
+```text
+  Environment URL : https://instabox-tys203831.tail3260f2.ts.net
+  Pairing code    : KNFFAHPYM4Y5
+  Expires         : 2026-11-13T13:02:01.650Z
+
+  t3 environment link https://instabox-tys203831.tail3260f2.ts.net --pairing-code KNFFAHPYM4Y5 --access full-access
+```
+
+Then confirm with `t3 environment list` on your machine.
+
+The script never runs the link step itself — the linking machine is the one you
+are sitting at. Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
+existing link in the remote's Settings → Connections.
+
+If pairing fails with `serve config denied`, the Tailscale node has no
+operator set. `deploy.sh` grants it (`sudo tailscale set --operator=$USER`);
+if you skipped that, run it on the target once.
+
 ## After deploy
 
 On the target, verify:
@@ -161,8 +241,6 @@ Or check from the hub:
 ```
 
 ```
-HOST               SSH      MAGPIE    PROVIDER  T3       MGPDMN    AGENTS
------------------- -------- --------- --------- -------- --------- --------
 instabox-1         UP       OK        OK        OK       OK        3
 ```
 

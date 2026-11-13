@@ -141,10 +141,10 @@ Deploy to one host:
 ./remote-agent-bootstrap/deploy.sh --host laptop-vm
 ```
 
-Or all hosts in `vms.txt`:
+Or all hosts in `vms.txt` (this is also the default when you pass no host):
 
 ```bash
-./remote-agent-bootstrap/deploy.sh --all
+./remote-agent-bootstrap/deploy.sh
 ```
 
 What `deploy.sh` does per host, in order:
@@ -154,7 +154,7 @@ What `deploy.sh` does per host, in order:
 3. **Magpie** — installs the binary if missing (`--tui`).
 4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout. Skip with `--no-magpie-daemon`.
 5. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
-6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service. Skip with `--no-t3`.
+6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint. Skip with `--no-t3`.
 7. **Extensions** — `git archive HEAD extensions dotfiles | ssh tar -x` syncs tracked Pi extensions and dotfiles to `~/.pi/agent/` on the target.
 8. **Library** — optional; `magpie library sync` runs only with `--library`.
 9. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
@@ -176,28 +176,62 @@ pi --list-models                # should list hub gateway models
 Or check from the hub:
 
 ```bash
-./remote-agent-bootstrap/status.sh
+./remote-agent-bootstrap/status.sh                  # compact overview
+./remote-agent-bootstrap/status.sh magpie           # provider/daemon/agents/sync detail
+./remote-agent-bootstrap/status.sh tailscale        # tailscale state/IP/version
+./remote-agent-bootstrap/status.sh t3               # t3 install/service/version
 ```
 
-Expected output:
+Default overview output:
 
+```text
+HOST               SSH      MAGPIE    T3       TAILSCALE
+------------------ -------- --------- -------- ----------
+instabox           UP       OK        OK       OK
 ```
-HOST               SSH      MAGPIE    PROVIDER  T3       MGPDMN    AGENTS
------------------- -------- --------- --------- -------- --------- --------
-instabox-1         UP       OK        OK        OK       OK        3
-instabox-2         UP       OK        OK        OK       OK        3
-```
 
-Column meanings:
+Overview columns:
 
-| Column | Meaning |
+| Column | What it means |
 |---|---|
-| `SSH` | `UP` when the host answers, `DOWN` otherwise |
-| `MAGPIE` | `OK` when the `magpie` binary is on the remote PATH, `MISSING` otherwise |
-| `PROVIDER` | `OK` when `magpie provider test hub` passes, `FAIL` when the hub provider is missing or unhealthy |
+| `SSH` | `UP` when the control machine can reach the host, `DOWN` otherwise |
+| `MAGPIE` | Overall Magpie health: `OK` when provider + daemon are healthy, `FAIL` when installed but degraded, `MISSING` when not installed |
 | `T3` | `OK` when the `t3` CLI is installed, `MISSING` otherwise |
-| `MGPDMN` | `OK` when `magpie daemon status` reports a running service, `DOWN` otherwise |
-| `AGENTS` | Number of agents whose model routes through the hub (`hub/` models) |
+| `TAILSCALE` | Tailscale status: `OK` when connected, `AUTH` when login needed or stopped, `MISSING` when not installed |
+
+`./remote-agent-bootstrap/status.sh magpie` shows `PROVIDER`, `DAEMON` (renamed from the old `MGPDMN` column), `AGENTS`, `VERSION`, and a best-effort sync/model signal. The overview prints a hint for these drill-down commands.
+
+---
+
+## Step 7: Pair a T3 environment (optional)
+
+`deploy.sh` installs the `t3 serve` service. Pairing is a separate step: it
+mints a short-lived token and publishes an endpoint that only your machine
+consumes.
+
+```bash
+./remote-agent-bootstrap/t3-pair.sh              # every configured host
+./remote-agent-bootstrap/t3-pair.sh instabox-1   # one host
+```
+
+Tailscale mode is the default. `t3 pair --tailscale` publishes the server over
+Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.
+The script prints the command to run **on your own machine**:
+
+```text
+  Environment URL : https://instabox-tys203831.tail3260f2.ts.net
+  Pairing code    : KNFFAHPYM4Y5
+  Expires         : 2026-11-13T13:02:01.650Z
+
+  t3 environment link https://instabox-tys203831.tail3260f2.ts.net --pairing-code KNFFAHPYM4Y5 --access full-access
+```
+
+Then confirm on your machine with `t3 environment list`.
+
+The script does not run the link step itself — the linking machine is the one
+you are sitting at, so it cannot be automated from the control machine. Tokens
+expire (default `--ttl 15m`), so re-run `t3-pair.sh` for a fresh one. Revoke an
+existing link in the remote's Settings → Connections.
 
 ---
 
@@ -205,9 +239,10 @@ Column meanings:
 
 | Task | Command |
 |---|---|
-| Re-deploy all hosts | `./remote-agent-bootstrap/deploy.sh --all` |
+| Re-deploy all hosts | `./remote-agent-bootstrap/deploy.sh` |
 | Deploy one host | `./remote-agent-bootstrap/deploy.sh --host <host>` |
-| Check fleet health | `./remote-agent-bootstrap/status.sh` |
+| Check fleet health | `./remote-agent-bootstrap/status.sh` (overview) / `./remote-agent-bootstrap/status.sh magpie|tailscale|t3` |
+| Pair a T3 environment | `./remote-agent-bootstrap/t3-pair.sh [host...]` |
 | Add a host | Append it to `~/.config/remote-agent-bootstrap/vms.txt` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.env`, re-run `deploy.sh` |
 | Override host list | `VMS_FILE=/path/to/file ./status.sh` |
@@ -226,8 +261,10 @@ Column meanings:
 | `401 ... is not an enabled magpie gateway key` from a target, but `200` on the hub's `127.0.0.1` | The key is not the hub's LAN key, so the hub refuses it from another machine | See "The key must be allowed on the LAN" above; point the hub's `lanKey` at that key and restart the gateway |
 | Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.env` |
 | `MAGPIE MISSING` in status | `magpie` not on the remote non-interactive PATH | The probe exports `~/.local/bin` and `~/.magpie/bin`; if magpie lives elsewhere, add it to the remote PATH |
-| `MGPDMN DOWN` in status | The web daemon service is not running | On the target: `magpie daemon status`, then `magpie daemon install --web --lan && magpie daemon restart` |
-| `T3 MISSING` in status | The `t3` CLI is not installed | Deploy with T3 enabled (the default), or check `~/.local/bin/t3` on the target |
+| `DAEMON DOWN` in `./status.sh magpie` | The Magpie daemon service is not running | On the target: `magpie daemon status`, then `magpie daemon install --web --lan && magpie daemon restart` |
+| `T3 MISSING` in overview / `./status.sh t3` | The `t3` CLI is not installed | Deploy with T3 enabled (the default), or check `~/.local/bin/t3` on the target |
+| `MODE: gui` in `./status.sh t3` but should be `daemon` | T3 is running in GUI mode instead of daemon mode | On the target: stop the GUI process and run `t3 serve` for headless daemon mode |
+| `t3 pair` fails with `TailscaleServeFailedError` or `serve config denied` | The Tailscale node has no operator, so `tailscale serve` is refused | On the target: `sudo tailscale set --operator=$USER`. `deploy.sh` does this for you |
 
 ---
 
