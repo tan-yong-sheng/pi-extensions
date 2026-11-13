@@ -1,4 +1,4 @@
-# ADR-003: The user surface — few entrypoints, and a way to undo it
+# ADR-004: The user surface — few entrypoints, and a way to undo it
 
 ## Status
 
@@ -6,6 +6,10 @@ Accepted — implemented as `providers/instabox.sh {snapshot,snapshots,create --
 and `deploy.sh --uninstall` (2026-11-13).
 
 Amends ADR-001, which dropped the uninstall script; see "Changes to ADR-001".
+
+Renumbered from ADR-003 to ADR-004 on 2026-11-13. ADR-003 is
+`ADR-003-component-parity.md`, which `AGENTS.md` and `README.md` already
+cite. Two ADRs previously shared the number ADR-003; see "Changes to ADR-003".
 
 ## Context
 
@@ -38,36 +42,59 @@ operator's surface?*
 
 ## Decision
 
-### 1. Four entrypoints, and that is the surface
+### 1. Five entrypoints, and that is the surface
 
 No `rb` wrapper, no unified dispatcher, no plugin loader. The operator's
 surface is:
 
 | Script | The one job |
 |---|---|
-| `deploy.sh` | Make a target ready |
+| `deploy.sh` | Make a target ready, and undo that with `--uninstall` |
 | `status.sh` | Say what a target has |
-| `t3-pair.sh` | Pair a T3 environment |
+| `t3-pair.sh` | Pair a T3 environment, and link it locally |
+| `t3-unpair.sh` | Drop the local T3 link, and tear down the remote T3 surface |
 | `providers/instabox.sh` | Manage InstaBox sandboxes |
 
 The reasoning is ADR-001's: the toolkit is small, and each script is
 self-contained enough to read top to bottom. A dispatcher would add a layer
-whose only job is to decide which of four scripts to run, and it would have to
-stay in sync with all four.
+whose only job is to decide which of five scripts to run, and it would have to
+stay in sync with all five.
 
-**But the fourth entrypoint moves up.** `providers/instabox.sh` becomes
-`instabox.sh` at the top level, next to the others. It is a peer, not a
-sub-feature, and burying it one directory down made it harder to find than
-the work it does. The `providers/` directory disappears.
+**The provider script stays in `providers/`.** An earlier draft of this ADR
+moved `providers/instabox.sh` to the top level as `instabox.sh` and deleted
+the `providers/` directory. The operator overrode that on 2026-11-13: more
+cloud backends are planned, and `providers/` is the directory that holds one
+script per backend. The stated reason for the move — discoverability — does
+not outweigh the reason for the directory. A new backend is a new file in
+`providers/`, not a new top-level entrypoint.
 
-**And the surface stays small by discipline, not by a framework.** The rule
-that keeps it at four:
+**The surface stays small by discipline, not by a framework.** The rule
+that keeps it small:
 
 > A new script needs a job that no existing script does. Anything else is a
 > flag on an existing script.
 
 `create --bootstrap` is the test case. "Create a sandbox and then deploy to
 it" is one operator intent, so it is one flag, not a second script.
+
+**Every command that installs something has an inverse, and the inverse
+lives beside it.** This is the rule that produced `t3-unpair.sh`:
+
+| Command | Its inverse |
+|---|---|
+| `deploy.sh <target>` | `./deploy.sh --uninstall <target>` |
+| `t3-pair.sh <target>` | `./t3-unpair.sh <target>` |
+| `providers/instabox.sh create` | `providers/instabox.sh delete` |
+| `providers/instabox.sh snapshot` | `providers/instabox.sh snapshot-delete` |
+
+The inverse is a flag when the same command did the installing, and a
+separate script when the job is different. Undoing a deploy is the deploy's
+own job, so it is `--uninstall`. Undoing a pairing is a different job on a
+different host — it drops a link in the local T3 Code app, and it still works
+when the remote machine is already gone — so it is its own script.
+
+A second name for an existing flag, such as `remove-deploy.sh`, is not
+allowed. Two names for one operation is where they drift apart.
 
 ### 2. Creating and deploying is one command
 
@@ -97,7 +124,8 @@ target and in the local config, in reverse order:
 | 5 | T3 Code and its service | `systemctl --user disable --now t3code`, remove the runtime |
 | 6 | Tailscale | `tailscale logout`, stop the service |
 | 7 | Local SSH config entry | remove `ssh.d/<name>.conf` |
-| 8 | The sandbox itself | `providers/instabox.sh delete` (only for `instabox:` targets, and only with `--yes`) |
+| 8 | The local T3 Code link | `t3 environment unlink <environment-id>` |
+| 9 | The sandbox itself | `providers/instabox.sh delete` (only for `instabox:` targets, and only with `--yes`) |
 
 Rules that make it safe:
 
@@ -111,6 +139,13 @@ Rules that make it safe:
 - **It is reversible in the only way that matters.** The sandbox's disk is
   preserved unless it is explicitly deleted, and a snapshot can be taken
   first (`providers/instabox.sh snapshot`).
+- **It drops the local T3 link.** An uninstalled target must not stay in the
+  local T3 Code app as an environment that can never answer. The uninstall
+  removes the link, and it does so whether or not the remote teardown
+  succeeded, because a link to a dead host is the problem the operator is
+  trying to solve.
+- **It is idempotent.** Each step reports what it did and the uninstall
+  continues past a failure, so a partial uninstall can be re-run.
 
 ### 4. A snapshot is the way back
 
@@ -134,15 +169,20 @@ script.
 ## Alternatives considered
 
 ### A single `rb` entrypoint with subcommands
-Rejected for now. It is one file that decides which of four scripts to run,
-and it adds a layer to maintain. The four scripts are each short enough to
+Rejected for now. It is one file that decides which of five scripts to run,
+and it adds a layer to maintain. The five scripts are each short enough to
 read in one sitting, and `--help` on each is better documentation than a
 dispatcher would provide.
 
 **This is the decision most likely to be revisited.** The trigger is
 concrete: if the toolkit grows past about six entrypoints, or if an operator
 regularly forgets which script does what, a dispatcher earns its keep. Until
-then, four scripts with clear names is less machinery.
+then, five scripts with clear names is less machinery.
+
+### A separate `remove-deploy.sh` script
+Rejected. It would be a second name for `--uninstall`, and two names for one
+operation is how they drift apart. The inverse belongs on the command it
+undoes.
 
 ### A `make`-style task runner
 Rejected. It adds a dependency (GNU make is not guaranteed on the control
@@ -164,15 +204,23 @@ the boundary and tells the operator exactly what the next command would do.
 
 ## Consequences
 
-- The operator's surface is four scripts at the top level, one of which
-  (`instabox.sh`) manages sandboxes and the other three of which work on any
-  target.
+- The operator's surface is five scripts, four of them at the top level and
+  one in `providers/`, which manages sandboxes and the other four of which
+  work on any target.
 - Creating and bootstrapping a sandbox is one command.
 - Every install is undoable, and the undo does not touch the user's own
   files.
 - The toolkit can lose a sandbox's disk only through an explicit, confirmed,
   separate command.
-- `providers/` disappears; `instabox.sh` moves to the top level.
+- `providers/` holds one script per cloud backend, and it grows as backends
+  are added.
+
+## Changes to ADR-003
+
+ADR-003 is `ADR-003-component-parity.md`. Two ADRs shared the number ADR-003
+until 2026-11-13: this one and the component-parity one. The parity ADR
+keeps the number, because `AGENTS.md` and `README.md` already cite it and
+`scripts/check-components.sh` implements it. This ADR becomes ADR-004.
 
 ## Verification
 
