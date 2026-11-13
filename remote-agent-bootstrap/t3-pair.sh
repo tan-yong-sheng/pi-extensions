@@ -2,7 +2,7 @@
 # t3-pair.sh — Mint T3 Code pairing tokens on remote hosts and print the
 # commands the operator runs on their own machine to complete the link.
 #
-# Runs on the CONTROL machine and drives each REMOTE over SSH.
+# Runs on the CONTROL machine and drives each REMOTE over its transport.
 #
 # Pairing is two-sided:
 #   1. The remote mints a short-lived pairing token (`t3 pair`).
@@ -21,6 +21,7 @@
 # Usage:
 #   ./t3-pair.sh                       Pair every configured host
 #   ./t3-pair.sh instabox-1            Pair one host
+#   ./t3-pair.sh instabox:dev-box      Pair one provider target
 #   ./t3-pair.sh --ttl 30m             Longer token lifetime
 #   ./t3-pair.sh --no-tailscale        Mint a LAN URL instead (rarely reachable)
 #   ./t3-pair.sh --dry-run             Print what would happen, change nothing
@@ -30,8 +31,19 @@
 #   Override: SSH_CONFIG_FILE=... VMS_FILE=... ./t3-pair.sh
 set -euo pipefail
 
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/transport.sh
+source "$DIR/lib/transport.sh"
+# shellcheck source=lib/ssh.sh
+source "$DIR/lib/ssh.sh"
+# shellcheck source=lib/instabox.sh
+source "$DIR/lib/instabox.sh"
+# shellcheck source=lib/api.sh
+source "$DIR/lib/api.sh"
+
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
 VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 
 TTL="15m"
@@ -40,6 +52,20 @@ LABEL=""
 DRY_RUN=false
 USE_TAILSCALE=true
 TARGETS=()
+
+# ---------------------------------------------------------------------------
+# Load config file if it exists (does not override existing env vars).
+# INSTABOX_API_KEY lives here, and instabox: targets need it.
+# ---------------------------------------------------------------------------
+if [ -f "$CONFIG_FILE" ]; then
+  # A config file the user cannot read must not abort the run: --help and
+  # diagnostics still need to work. `if !` disables errexit for the source,
+  # so an unreadable file is reported, not fatal.
+  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
+    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+  fi
+  set +a
+fi
 
 usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
@@ -117,29 +143,6 @@ if ! [[ "$TTL" =~ ^[0-9]+(s|m|h|d)$ ]]; then
   exit 1
 fi
 
-SSH_BASE_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
-if [ -f "$SSH_CONFIG_FILE" ]; then
-  SSH_BASE_OPTS=(-F "$SSH_CONFIG_FILE" "${SSH_BASE_OPTS[@]}")
-fi
-
-parse_target() {
-  local raw="$1" suffix=""
-  SSH_OPTS=("${SSH_BASE_OPTS[@]}")
-  case "$raw" in
-    *@*:*)
-      suffix="${raw##*:}"
-      if [[ "$suffix" =~ ^[0-9]+$ ]]; then
-        SSH_OPTS+=(-p "$suffix"); raw="${raw%:*}"
-      fi ;;
-    *:*)
-      suffix="${raw##*:}"
-      if [[ "$suffix" =~ ^[0-9]+$ ]]; then
-        SSH_OPTS+=(-p "$suffix"); raw="${raw%:*}"
-      fi ;;
-  esac
-  TARGET_HOST="$raw"
-  DISPLAY_HOST="$raw"
-}
 
 if [ -z "$LABEL" ]; then
   LABEL="from-$(hostname -s 2>/dev/null || echo control)"
@@ -161,8 +164,8 @@ echo ""
 
 if [ "$DRY_RUN" = true ]; then
   for host in "${TARGETS[@]}"; do
-    parse_target "$host"
-    echo "[dry-run] $DISPLAY_HOST: ensure 't3 serve' active, mint token, print link command."
+  DISPLAY_HOST="$host"
+  echo "[dry-run] $DISPLAY_HOST: ensure 't3 serve' active, mint token, print link command."
   done
   exit 0
 fi
@@ -174,14 +177,15 @@ PAIR_FAILED=0
 PAIR_OK=0
 
 for host in "${TARGETS[@]}"; do
-  parse_target "$host"
+  TARGET="$host"
+  DISPLAY_HOST="$host"
 
   echo "------------------------------------------------------------"
   echo "  Target: $DISPLAY_HOST"
   echo "------------------------------------------------------------"
 
   # 1. Ensure the remote's T3 server is running.
-  SERVE_STATE="$(ssh "${SSH_OPTS[@]}" "$TARGET_HOST" '
+  SERVE_STATE="$(transport_run "$TARGET" '
     export PATH="$HOME/.local/bin:$PATH"
     if ! command -v t3 >/dev/null 2>&1; then echo "NO_T3"; exit 0; fi
     if systemctl --user is-active --quiet t3code 2>/dev/null; then echo "ACTIVE"; exit 0; fi
@@ -195,7 +199,7 @@ for host in "${TARGETS[@]}"; do
       ;;
     INACTIVE)
       echo "  t3 serve is inactive — starting it..."
-      if ! ssh "${SSH_OPTS[@]}" "$TARGET_HOST" \
+      if transport_run "$TARGET" \
         'systemctl --user start t3code 2>/dev/null || true; sleep 2; systemctl --user is-active t3code 2>/dev/null || pgrep -f "t3 serve" >/dev/null 2>&1 && echo ACTIVE || echo INACTIVE' \
         2>/dev/null | grep -q ACTIVE; then
         echo "  [WARN] could not confirm t3 serve started on $DISPLAY_HOST; trying the token anyway."
@@ -207,7 +211,7 @@ for host in "${TARGETS[@]}"; do
       continue
       ;;
     *)
-      echo "  [SKIP] cannot reach $DISPLAY_HOST over SSH."
+      echo "  [SKIP] cannot reach $DISPLAY_HOST."
       PAIR_FAILED=$((PAIR_FAILED + 1))
       continue
       ;;
@@ -219,7 +223,7 @@ for host in "${TARGETS[@]}"; do
     PAIR_CMD="$PAIR_CMD --tailscale"
   fi
 
-  REMOTE_OUT="$(ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "
+  REMOTE_OUT="$(transport_run "$TARGET" "
     export PATH=\"\$HOME/.local/bin:\$PATH\"
     timeout 90 $PAIR_CMD --ttl $(printf '%q' "$TTL") --label $(printf '%q' "$LABEL") 2>&1
   " 2>&1 || true)"

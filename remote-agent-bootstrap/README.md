@@ -7,9 +7,19 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
-- Syncs `extensions/` and `dotfiles/` from this repo via `git archive`
+- Installs coding agent runtime (`@earendil-works/pi-coding-agent`, opt-out: `--no-coding-agent`)
+- Installs the external binaries the extensions need (`dcg`, `pueue`; opt-out: `--no-ext-deps`)
+- Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`
 - Optionally runs `magpie library sync` for skills/MCP/instructions (`--library`)
 - Sets agent models to route through the hub gateway
+
+Every component it installs is reported by `status.sh`. The list lives in
+[`lib/components.tsv`](lib/components.tsv) and is enforced by
+[`scripts/check-components.sh`](scripts/check-components.sh) — see
+[ADR-003](docs/ADR-003-component-parity.md).
+
+Targets can be traditional SSH hosts or InstaBox sandboxes. See
+[InstaBox sandboxes](#instabox-sandboxes) below.
 
 ## Step-by-step guide
 
@@ -28,8 +38,9 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
 
 ```
 ~/.config/remote-agent-bootstrap/
-  config.env      # env vars (gateway key, URL, tailscale key)
+  config.env      # env vars (gateway key, URL, tailscale key, InstaBox key)
   ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
+  ssh.d/          # one file per InstaBox sandbox (managed; do not edit)
   vms.txt         # optional simple list; if omitted, hosts are read from ssh_config
 ```
 
@@ -48,9 +59,12 @@ If `vms.txt` is missing, `deploy.sh` and `./status.sh` read the `Host` names dir
 MAGPIE_GATEWAY_KEY=sk-magpie-...
 MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
 TAILSCALE_AUTH_KEY=tskey-auth-...    # optional
+INSTABOX_API_KEY=ibk-...              # optional; only for instabox: targets
 ```
 
 `deploy.sh` loads this file automatically. Env vars already set in your shell take precedence.
+
+The file holds secrets: keep it at mode 0600.
 
 ### vms.txt (alternative)
 
@@ -77,12 +91,20 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 # Skip the Magpie web daemon
 ./deploy.sh --no-magpie-daemon
 
+# Custom coding agent or skip coding agent
+./deploy.sh --coding-agent pi
+./deploy.sh --no-coding-agent
+
 # Also sync the Magpie library (skills, MCP, instructions)
 ./deploy.sh --library
 
 # Check fleet status
 ./status.sh
 ./status.sh laptop-vm cloud-vm-a
+./status.sh pi                  # coding agent drill-down (version, extensions, runtime)
+./status.sh magpie              # magpie drill-down
+./status.sh t3                  # t3 drill-down
+./status.sh tailscale           # tailscale drill-down
 
 # Mint T3 pairing tokens for every host
 ./t3-pair.sh
@@ -98,6 +120,9 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 | `--dry-run` | off | Show what would run, change nothing |
 | `--no-t3` | off | Skip the T3 Code install and `t3 serve` service |
 | `--no-magpie-daemon` | off | Skip the Magpie web daemon service |
+| `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
+| `--no-coding-agent` | off | Skip installing any coding agent |
+| `--no-ext-deps` | off | Skip the extension binary dependencies (`dcg`, `pueue`) |
 | `--library` | off | Also run `magpie library sync` |
 
 ### `t3-pair.sh` flags
@@ -124,7 +149,8 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 | `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path (falls back to `ssh_config`) |
 | `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.env` | Override config file path |
 | `PI_AGENT_DIR` | no | `~/.pi/agent` | Path to this repo (for git archive) |
-| `XDG_CONFIG_HOME` | no | `~/.config` | Base config directory |
+| `INSTABOX_API_KEY` | no | — | InstaBox API key; only needed for `instabox:` targets |
+| `INSTABOX_API_URL` | no | `https://api.instabox.sh` | Override the InstaBox API URL (tests) |
 
 ## Getting the values
 
@@ -145,26 +171,57 @@ Gateway URL: hub's Tailscale IP + port, e.g. `http://100.94.91.88:3425`.
 Default overview (quick scan):
 
 ```text
-HOST               SSH      MAGPIE    T3       TAILSCALE
------------------- -------- --------- -------- ----------
-instabox           UP       OK        OK       OK
+HOST               PROV    SSH      TAILSCALE  MAGPIE   MGDM     HUB      ROUTING  T3       PI       EXT      DEPS     DOTREPO  DOTFILES
+------------------ ------ -------- --------- --------- -------- -------- -------- -------- -------- -------- -------- --------
+instabox           manual  UP       OK         OK       OK       OK       OK       OK       OK       OK       OK       OK       DRIFT
 ```
 
-Overview columns:
-- **SSH** — Can reach the host
-- **MAGPIE** — Overall Magpie health (`OK` = provider + daemon healthy, `FAIL` = installed but degraded, `MISSING`)
-- **T3** — T3 CLI installed
-- **TAILSCALE** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
+The columns come from [`lib/components.tsv`](lib/components.tsv), so the
+overview always shows every component the deploy installs. Run
+`./status.sh --list` for the current list.
 
-Service drill-downs:
+Two leading columns are not components:
+
+- **PROV** — where the host comes from: a provider name (`instabox`) for a
+  provider-managed target, `manual` for a host you run yourself.
+- **SSH** — can the host be reached.
+
+Component columns:
+
+- **TAILSCALE** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
+- **MAGPIE** — overall Magpie health (`OK` = provider + daemon healthy, `FAIL` = installed but degraded, `MISSING`)
+- **MGDM** — the Magpie web daemon (`OK`, `DOWN`, `MISSING`)
+- **HUB** — the `remote-magpie` provider test (`OK`, `FAIL`, `MISSING`)
+- **ROUTING** — how many key agents point at the hub routing group
+- **T3** — T3 CLI installed
+- **PI** — Pi coding agent installed
+- **EXT** — the extensions tree synced into `~/.pi/agent/extensions`
+- **DEPS** — the external binaries the extensions need (`PARTIAL` when some are missing)
+- **DOTREPO** — the tracked dotfiles tree synced into `~/.pi/agent/dotfiles`
+- **DOTFILES** — whether the target's `~/.config` mirrors that tree (`DRIFT` when it does not)
+
+Service drill-downs — one per component:
 
 ```bash
-./status.sh magpie [host...]      # PROVIDER, DAEMON, AGENTS, VERSION, SYNC/MODEL
-./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, VERSION
-./status.sh t3 [host...]          # PRESENT, SERVICE, MODE, VERSION
+./status.sh magpie [host...]         # PROVIDER, DAEMON, AGENTS, VERSION, SYNC/MODEL
+./status.sh magpie-daemon [host...]  # PRESENT, SERVICE, VERSION
+./status.sh provider [host...]       # PRESENT, PROVIDER, SYNC/MODEL
+./status.sh agent-routing [host...]  # PRESENT, AGENTS ROUTED
+./status.sh tailscale [host...]      # PRESENT, TAILSCALE_IP, STATE, VERSION
+./status.sh t3 [host...]             # PRESENT, SERVICE, MODE, VERSION
+./status.sh pi [host...]             # PRESENT, EXTENSIONS, RUNTIME, VERSION
+./status.sh extensions [host...]     # PRESENT, EXTENSIONS, VERSION
+./status.sh ext-deps [host...]       # PRESENT, HAVE, TOTAL, MISSING
+./status.sh dotfiles-repo [host...]  # PRESENT, FILES, PATH
+./status.sh dotfiles [host...]       # PRESENT, MATCHED, TOTAL, DRIFTED PATHS
 ```
 
 The overview prints a hint for these commands.
+
+> **Without `dcg` the destructive-command guard fails open.** The `DEPS`
+> column reports whether it is present, and `deploy.sh` installs it by
+> default. Skipping it with `--no-ext-deps` is allowed, but the target then
+> runs every command unguarded and nothing warns.
 
 ## Pairing a T3 environment
 
@@ -201,6 +258,32 @@ existing link in the remote's Settings → Connections.
 If pairing fails with `serve config denied`, the Tailscale node has no
 operator set. `deploy.sh` grants it (`sudo tailscale set --operator=$USER`);
 if you skipped that, run it on the target once.
+
+## InstaBox sandboxes
+
+The transport layer accepts `instabox:<name>` targets in addition to plain
+SSH hosts. The machine lifecycle (create, start, stop, delete) is managed
+by `providers/instabox.sh`.
+
+```bash
+# Create a sandbox and deploy
+./providers/instabox.sh create dev-box --vcpus 4 --mem-mib 8192
+./deploy.sh instabox:dev-box
+
+# Check status / stop / start / delete
+./providers/instabox.sh list
+./providers/instabox.sh stop dev-box
+./providers/instabox.sh start dev-box
+./providers/instabox.sh delete dev-box
+
+# Pair T3 for that sandbox
+./t3-pair.sh instabox:dev-box
+```
+
+The first `create` mints an SSH token and writes it into
+`ssh.d/<name>.conf`; `ssh -F ssh_config <name>` then works as usual. The
+`deploy.sh`, `status.sh` and `t3-pair.sh` scripts accept `instabox:<name>`
+and `name` interchangeably.
 
 ## After deploy
 

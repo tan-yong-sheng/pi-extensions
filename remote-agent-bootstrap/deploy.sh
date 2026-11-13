@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
 # deploy.sh — Bootstrap a remote host with Magpie + Pi agent + fleet extensions.
 #
-# Runs on the CONTROL machine. Deploys to one or more SSH targets.
+# Runs on the CONTROL machine. Deploys to one or more targets.
 # Uses Magpie's native commands instead of re-implementing them:
 #   - magpie provider add remote-magpie  (gateway provider)
 #   - magpie daemon install --web         (Magpie web daemon)
 #   - magpie library sync                 (skills, MCP, instructions; opt-in)
 #   - git archive                         (extensions/, dotfiles/)
 #
+# A target is either a traditional SSH host (read from ssh_config) or a
+# provider target written "<transport>:<name>", for example
+# "instabox:dev-box". See docs/ADR-002-provider-abstraction.md.
+#
 # Usage:
-#   ./deploy.sh <ssh-host> [ssh-host...]     Deploy to specific hosts
-#   ./deploy.sh                             Deploy to all hosts (vms.txt or ssh_config)
-#   ./deploy.sh --dry-run <ssh-host>         Show what would run, change nothing
+#   ./deploy.sh <target> [target...]         Deploy to specific targets
+#   ./deploy.sh                             Deploy to all targets (vms.txt or ssh_config)
+#   ./deploy.sh --dry-run <target>           Show what would run, change nothing
+#   ./deploy.sh --uninstall <target>         Remove what the deploy installed
 #   ./deploy.sh --no-t3                      Skip the T3 Code install
 #   ./deploy.sh --no-magpie-daemon           Skip the Magpie web daemon
+#   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
+#   ./deploy.sh --no-coding-agent            Skip coding agent install
+#   ./deploy.sh --no-ext-deps                Skip extension binary dependencies
 #   ./deploy.sh --library                    Also run magpie library sync
 #
 # Configuration (in order of precedence):
@@ -25,33 +33,59 @@
 #   MAGPIE_GATEWAY_KEY=sk-...
 #   MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
 #   TAILSCALE_AUTH_KEY=tskey-...
+#   INSTABOX_API_KEY=ibk-...     (only for instabox: targets)
 #
 # Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names) or vms.txt
 #
 # Examples:
 #   ./deploy.sh laptop-vm
+#   ./deploy.sh instabox:dev-box
 #   ./deploy.sh --all
 #   MAGPIE_GATEWAY_KEY=sk-... ./deploy.sh --host laptop-vm
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+usage() {
+  awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
+}
+# shellcheck source=lib/transport.sh
+source "$DIR/lib/transport.sh"
+# shellcheck source=lib/ssh.sh
+source "$DIR/lib/ssh.sh"
+# shellcheck source=lib/instabox.sh
+source "$DIR/lib/instabox.sh"
+# shellcheck source=lib/api.sh
+source "$DIR/lib/api.sh"
+
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
+SCRIPTS_DIR="$DIR/scripts"
 DRY_RUN=false
+UNINSTALL=false
 DO_T3=true
 DO_MAGPIE_DAEMON=true
 DO_LIBRARY=false
+CODING_AGENT="${CODING_AGENT:-pi}"
+DO_CODING_AGENT=true
+DO_EXT_DEPS=true
 TARGETS=()
+TARGET=""
+REMOTE_PI_DIR=""
 
 # ---------------------------------------------------------------------------
 # Load config file if it exists (does not override existing env vars)
 # ---------------------------------------------------------------------------
 if [ -f "$CONFIG_FILE" ]; then
-  # shellcheck disable=SC1090
-  set -a; source "$CONFIG_FILE"; set +a
+  # A config file the user cannot read must not abort the run: --help and
+  # diagnostics still need to work. `if !` disables errexit for the source,
+  # so an unreadable file is reported, not fatal.
+  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
+    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+  fi
+  set +a
 fi
 
 # ---------------------------------------------------------------------------
@@ -63,11 +97,30 @@ while [ $# -gt 0 ]; do
     --host)            HOST="${2:-}"; shift 2 ;;
     --host=*)          HOST="${1#*=}"; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
+    --uninstall)       UNINSTALL=true; shift ;;
     --no-t3)           DO_T3=false; shift ;;
     --no-magpie-daemon) DO_MAGPIE_DAEMON=false; shift ;;
+    --coding-agent)
+      if [ $# -ge 2 ] && [[ "$2" != -* ]]; then
+        CODING_AGENT="$2"
+        DO_CODING_AGENT=true
+        shift 2
+      else
+        CODING_AGENT="pi"
+        DO_CODING_AGENT=true
+        shift
+      fi
+      ;;
+    --coding-agent=*)
+      CODING_AGENT="${1#*=}"
+      DO_CODING_AGENT=true
+      shift
+      ;;
+    --no-coding-agent) DO_CODING_AGENT=false; shift ;;
+    --no-ext-deps)     DO_EXT_DEPS=false; shift ;;
     --library)         DO_LIBRARY=true; shift ;;
     -h|--help)
-      grep '^# ' "$0" | cut -c 3-
+      usage
       exit 0
       ;;
     *)                 TARGETS+=("$1"); shift ;;
@@ -117,8 +170,13 @@ fi
 
 # ---------------------------------------------------------------------------
 # Validate prerequisites on the control machine
-# ---------------------------------------------------------------------------
-for cmd in ssh scp git magpie; do
+#
+# magpie is only needed to mint a gateway key; an uninstall needs none of it.
+REQUIRED_CMDS="ssh scp git"
+if [ "$UNINSTALL" != true ]; then
+  REQUIRED_CMDS="$REQUIRED_CMDS magpie"
+fi
+for cmd in $REQUIRED_CMDS; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "ERROR: $cmd not found on control machine" >&2
     exit 1
@@ -126,7 +184,10 @@ for cmd in ssh scp git magpie; do
 done
 
 # Prompt for required values if not set
-if [ -z "${MAGPIE_GATEWAY_KEY:-}" ]; then
+#
+# An uninstall does not install anything, so it needs no gateway key and no
+# gateway URL. Only a deploy does.
+if [ "$UNINSTALL" != true ] && [ -z "${MAGPIE_GATEWAY_KEY:-}" ]; then
   if [ -t 0 ]; then
     read -r -s -p "Magpie gateway API key (sk-...): " MAGPIE_GATEWAY_KEY
     echo ""
@@ -138,7 +199,7 @@ if [ -z "${MAGPIE_GATEWAY_KEY:-}" ]; then
   fi
 fi
 
-if [ -z "$MAGPIE_GATEWAY_KEY" ]; then
+if [ "$UNINSTALL" != true ] && [ -z "$MAGPIE_GATEWAY_KEY" ]; then
   echo "ERROR: MAGPIE_GATEWAY_KEY is empty." >&2
   exit 1
 fi
@@ -152,232 +213,276 @@ MAGPIE_DAEMON_FLAGS="${MAGPIE_DAEMON_FLAGS:---web --lan}"
 # line, where they would be visible in `ps` output.
 stage_secret() {
   local remote_path="$1" value="$2"
-  printf '%s' "$value" | ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" "umask 077; cat > $remote_path"
+  printf '%s' "$value" | transport_run "$TARGET" "umask 077; cat > $remote_path"
 }
 
-# An ssh target may carry a port: user@host:2222 or host:2222. Split it out
-# so every ssh call below uses -p <port> and the bare host for the hostname.
-SSH_OPTS=()
-if [ -r "$SSH_CONFIG_FILE" ]; then
-  SSH_OPTS=(-F "$SSH_CONFIG_FILE")
-fi
-parse_target() {
-  local raw="$1" port="" suffix=""
-  SSH_OPTS=()
-  if [ -r "$SSH_CONFIG_FILE" ]; then
-    SSH_OPTS=(-F "$SSH_CONFIG_FILE")
-  fi
-  case "$raw" in
-    *@*:*)
-      suffix="${raw##*:}"
-      if [[ "$suffix" =~ ^[0-9]+$ ]]; then
-        port="$suffix"; raw="${raw%:*}"
-      fi ;;
-    *:*)
-      suffix="${raw##*:}"
-      if [[ "$suffix" =~ ^[0-9]+$ ]]; then
-        port="$suffix"; raw="${raw%:*}"
-      fi ;;
+# remote_home — print the remote's home directory. The bootstrap writes into
+# it, so the path must be the remote's own, not a local guess.
+remote_home() {
+  transport_run "$TARGET" 'printf %s "$HOME"'
+}
+
+# remote_run_script — run a bash script on the target.
+remote_run_script() {
+  local script_file="$1"
+  shift
+  transport_run_script "$TARGET" "$script_file" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# Registry access
+#
+# deploy.sh and status.sh read the same registry (lib/components.tsv), so a
+# component cannot be installed without being reported. See
+# docs/ADR-003-component-parity.md.
+# ---------------------------------------------------------------------------
+REGISTRY="$DIR/lib/components.tsv"
+
+# registry_rows — print the registry rows, comments and blank lines removed.
+registry_rows() {
+  grep -v '^[[:space:]]*#' "$REGISTRY" | grep -v '^[[:space:]]*$'
+}
+
+# registry_field KEY FIELD — print one field of the row whose key is KEY.
+registry_field() {
+  local want_key="$1" want_field="$2" row
+  while IFS='|' read -r key label probe_mode kind install notes; do
+    [ "$key" = "$want_key" ] || continue
+    case "$want_field" in
+      key) printf '%s' "$key" ;;
+      label) printf '%s' "$label" ;;
+      probe_mode) printf '%s' "$probe_mode" ;;
+      kind) printf '%s' "$kind" ;;
+      install) printf '%s' "$install" ;;
+      notes) printf '%s' "$notes" ;;
+    esac
+    return 0
+  done < "$REGISTRY"
+  return 1
+}
+
+# component_enabled SPEC — false when the spec carries an opt-out flag that
+# the operator passed. SPEC is "script:name:flag" or "archive:path:flag".
+component_enabled() {
+  local spec="$1" flag="${spec##*:}"
+  case "$spec" in
+    *:*) ;;
+    *) return 0 ;;
   esac
-  if [ -n "$port" ]; then SSH_OPTS+=(-p "$port"); fi
-  TARGET_HOST="$raw"
+  [ "$flag" = "$spec" ] && return 0
+  [ -n "$flag" ] || return 0
+  case "$flag" in
+    --no-*) eval "[ \"\${${flag#--no-}%%*}\" != true ]" 2>/dev/null || return 0 ;;
+  esac
+  return 0
+}
+
+# opt_out_variable FLAG — print the name of the deploy.sh variable that
+# carries the opt-out flag, e.g. "--no-t3" -> "DO_T3".
+opt_out_variable() {
+  local flag="${1#--no-}"
+  printf '%s' "DO_$(printf '%s' "$flag" | tr 'a-z-' 'A-Z_')"
+}
+
+# spec_opt_out FLAG — true when the operator passed this opt-out flag.
+spec_opt_out() {
+  local flag="$1" var
+  [ -n "$flag" ] || return 1
+  var="$(opt_out_variable "$flag")"
+  eval "[ \"\${$var:-false}\" = false ]"
+}
+
+# deploy_component KEY — install one component, as described by the
+# registry. The registry decides what runs; this function only knows how to
+# carry out the two install kinds it defines.
+deploy_component() {
+  local key="$1" label install spec kind rest name flag
+  label="$(registry_field "$key" label)"
+  install="$(registry_field "$key" install)"
+  kind="$(registry_field "$key" kind)"
+  [ "$kind" = "deploy" ] || return 0
+  [ "$install" != "-" ] || return 0
+
+  local old_ifs="$IFS"
+  IFS=','
+  for spec in $install; do
+    IFS="$old_ifs"
+    case "$spec" in
+      script:*)
+        rest="${spec#script:}"
+        name="${rest%%:*}"
+        flag=""
+        [ "$rest" != "$name" ] && flag="${rest#*:}"
+        if spec_opt_out "$flag"; then
+          echo "  [skip] $label (--${flag#--})"
+          IFS=','
+          continue
+        fi
+        echo "  [*] $label..."
+        if [ "$DRY_RUN" = true ]; then
+          echo "    [dry-run] would run scripts/$name on the target"
+        else
+          case "$name" in
+            magpie-daemon.sh) remote_run_script "$SCRIPTS_DIR/$name" "$MAGPIE_DAEMON_FLAGS" ;;
+            provider.sh)       remote_run_script "$SCRIPTS_DIR/$name" "$GATEWAY_URL" ;;
+            coding-agent.sh)   remote_run_script "$SCRIPTS_DIR/$name" "$CODING_AGENT" ;;
+            *)                 remote_run_script "$SCRIPTS_DIR/$name" ;;
+          esac
+        fi
+        ;;
+      archive:*)
+        rest="${spec#archive:}"
+        name="${rest%%:*}"
+        flag=""
+        [ "$rest" != "$name" ] && flag="${rest#*:}"
+        if spec_opt_out "$flag"; then
+          echo "  [skip] $label (--${flag#--})"
+          IFS=','
+          continue
+        fi
+        echo "  [*] Syncing $name/..."
+        if [ "$DRY_RUN" = true ]; then
+          echo "    [dry-run] would extract 'git archive HEAD $name' into the remote ~/.pi/agent"
+        else
+          local archive
+          archive="$(mktemp "${TMPDIR:-/tmp}/rb-archive.XXXXXX.tar")"
+          git -C "$PI_AGENT_DIR" archive --format=tar HEAD "$name" > "$archive"
+          transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR"
+          rm -f "$archive"
+        fi
+        ;;
+      *)
+        echo "  [WARN] unknown install spec for $key: $spec"
+        ;;
+    esac
+    IFS=','
+  done
+  IFS="$old_ifs"
 }
 
 # ---------------------------------------------------------------------------
-# Deploy to one host
+# Deploy to one target
 # ---------------------------------------------------------------------------
+# uninstall_host — remove what the deploy installed, on the target and in the
+# local config.
+#
+# The sandbox itself is deliberately not touched. Deleting it destroys its
+# disk and stays a separate, explicit command.
+uninstall_host() {
+  echo "  [*] Removing what the deploy installed..."
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would run scripts/uninstall.sh on the target"
+  else
+    remote_run_script "$SCRIPTS_DIR/uninstall.sh" || {
+      echo "  [FAIL] the uninstall script failed on $TRANSPORT_TARGET"
+      return 1
+    }
+  fi
+
+  # The local SSH entry belongs to the toolkit, not the target. For an
+  # InstaBox sandbox it is the one file that lets ssh reach the box, so it
+  # goes with the rest.
+  if [ "$TRANSPORT" = "instabox" ]; then
+    local conf="$CONFIG_DIR/ssh.d/$TRANSPORT_TARGET.conf"
+    if [ -f "$conf" ]; then
+      if [ "$DRY_RUN" = true ]; then
+        echo "    [dry-run] would remove $conf"
+      else
+        rm -f "$conf" && echo "    [OK] removed $conf"
+      fi
+    fi
+    echo "    [*] The sandbox itself was left alone."
+    echo "    [*] To delete it: providers/instabox.sh delete $TRANSPORT_TARGET"
+  fi
+
+  echo "  [OK] $TRANSPORT_TARGET uninstalled"
+  return 0
+}
+
 deploy_host() {
   local host="$1"
-  parse_target "$host"
+  TARGET="$host"
+  transport_resolve "$TARGET"
   echo "============================================================"
-  echo "  Deploying to: $TARGET_HOST ${SSH_OPTS[*]:-}"
+  if [ "$UNINSTALL" = true ]; then
+    echo "  Uninstalling from: $TRANSPORT_TARGET ($TRANSPORT transport)"
+  else
+    echo "  Deploying to: $TRANSPORT_TARGET ($TRANSPORT transport)"
+  fi
   echo "============================================================"
 
-  # 1. Check SSH connectivity
-  if ! ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$TARGET_HOST" 'echo ok' >/dev/null 2>&1; then
-    echo "  [FAIL] Cannot SSH to $TARGET_HOST"
+  # 1. Check the target answers. A provider-managed target may be stopped;
+  #    ask the transport to bring it up first.
+  if ! transport_reachable "$TARGET"; then
+    if [ "$DRY_RUN" != true ] && transport_ensure_ready "$TARGET" >/dev/null; then
+      echo "  [OK] Target brought up"
+    fi
+  fi
+  if ! transport_reachable "$TARGET"; then
+    echo "  [FAIL] Cannot reach $TRANSPORT_TARGET"
     return 1
   fi
-  echo "  [OK] SSH reachable"
+  echo "  [OK] Target reachable"
 
-  # 2. Install Tailscale (if not present)
-  echo "  [*] Tailscale..."
-  if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would install tailscale, enable tailscaled, and 'tailscale up' with TAILSCALE_AUTH_KEY"
-  else
-    if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
-      stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
-    fi
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
-set -e
-if ! command -v tailscale >/dev/null 2>&1; then
-  curl -fsSL https://tailscale.com/install.sh | sh
-fi
-if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
-  sudo systemctl enable --now tailscaled 2>/dev/null || true
-fi
-if [ -s /tmp/.ts_key ]; then
-  # tailscale up echoes its own invocation, including --auth-key. Redact it
-  # so the secret never reaches the deploy log.
-  sudo tailscale up --auth-key="$(cat /tmp/.ts_key)" 2>&1 \
-    | sed -E 's/--auth-key=[^ ]*/--auth-key=***REDACTED***/g' | tail -3 || true
-  rm -f /tmp/.ts_key
-else
-  echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up' manually if needed"
-fi
-REMOTE_EOF
+  # --uninstall stops here: everything below installs, and everything below
+  # has a matching removal in scripts/uninstall.sh.
+  if [ "$UNINSTALL" = true ]; then
+    uninstall_host
+    return $?
   fi
 
-  # 3. Install Magpie
-  echo "  [*] Magpie..."
-  if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would install the magpie binary (--tui) if missing"
-  else
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
-set -e
-export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
-if ! command -v magpie >/dev/null 2>&1; then
-  curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --tui
-  export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
-fi
-command -v magpie >/dev/null 2>&1 || { echo "    [FAIL] magpie not on PATH after install"; exit 1; }
-magpie --version 2>/dev/null | head -1 || true
-REMOTE_EOF
+  # The remote's home directory differs between providers (an InstaBox
+  # sandbox sees /data/home over exec), so ask the target rather than guess.
+  REMOTE_HOME="$(remote_home)"
+  if [ -z "$REMOTE_HOME" ]; then
+    echo "  [FAIL] Could not determine the remote home directory"
+    return 1
   fi
+  REMOTE_PI_DIR="$REMOTE_HOME/.pi/agent"
+  echo "  [*] Remote home: $REMOTE_HOME"
 
-  # 4. Magpie web daemon (systemd --user service)
-  if [ "$DO_MAGPIE_DAEMON" = true ]; then
-    echo "  [*] Magpie web daemon..."
-    if [ "$DRY_RUN" = true ]; then
-      echo "    [dry-run] would run 'magpie daemon install $MAGPIE_DAEMON_FLAGS' and restart it"
-    else
-      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$MAGPIE_DAEMON_FLAGS'" <<'REMOTE_EOF'
-set -e
-export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
-FLAGS="${1:---web --lan}"
-sudo loginctl enable-linger "$USER" 2>/dev/null || true
-magpie daemon install $FLAGS 2>&1 | tail -3 || true
-magpie daemon restart 2>&1 | tail -3 || true
-magpie daemon status 2>&1 | tail -5 || true
-REMOTE_EOF
-    fi
-  else
-    echo "  [skip] Magpie web daemon (--no-magpie-daemon)"
-  fi
+  # 2. Install the components, in the order the registry lists them.
+  #
+  # The registry is the same file status.sh reads, so anything installed
+  # here is also reported there. Steps that need a secret stage it first;
+  # the secret never reaches the remote command line.
+  while IFS='|' read -r key label probe_mode kind install notes; do
+    [ -n "$key" ] || continue
+    case "$key" in
+      tailscale)
+        if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
+          stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
+        fi
+        ;;
+      provider)
+        stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
+        ;;
+    esac
+    deploy_component "$key"
+  done < <(registry_rows)
 
-  # 5. Add remote-magpie provider (hub gateway)
-  echo "  [*] Provider 'hub' -> $GATEWAY_URL"
-  if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would add provider 'hub' (key from MAGPIE_GATEWAY_KEY) and run 'magpie provider test hub'"
-  else
-    stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$GATEWAY_URL'" <<'REMOTE_EOF'
-set -e
-export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
-GATEWAY_URL="${1:?gateway url required}"
-magpie provider rm hub 2>/dev/null || true
-magpie provider add remote-magpie "$(cat /tmp/.gw_key)" url="$GATEWAY_URL" id=hub
-rm -f /tmp/.gw_key
-magpie provider test hub
-REMOTE_EOF
-  fi
-
-  # 6. T3 Code (headless CLI + t3 serve user service)
-  if [ "$DO_T3" = true ]; then
-    echo "  [*] T3 Code..."
-    if [ "$DRY_RUN" = true ]; then
-      echo "    [dry-run] would install the t3 CLI, enable the t3code systemd user service, and set the tailscale operator"
-    else
-      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
-set -e
-export PATH="$HOME/.local/bin:$PATH"
-if ! command -v t3 >/dev/null 2>&1; then
-  curl -fsSL https://t3.codes/install.sh | bash
-  export PATH="$HOME/.local/bin:$PATH"
-fi
-if command -v t3 >/dev/null 2>&1; then
-  echo "    [OK] t3 installed: $(t3 --version 2>/dev/null | head -1)"
-  mkdir -p "$HOME/.config/systemd/user"
-  cat <<EOF > "$HOME/.config/systemd/user/t3code.service"
-[Unit]
-Description=T3 Code Headless Server
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=$HOME/.local/bin/t3 serve --host 0.0.0.0 --port 3773 --lan
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-  systemctl --user daemon-reload || true
-  systemctl --user enable --now t3code || true
-  sudo loginctl enable-linger "$USER" 2>/dev/null || true
-  # Tailscale Serve config is denied unless this user is a node operator.
-  # `t3 pair --tailscale` calls `tailscale serve` as the user, so grant the
-  # operator role once or pairing fails with "serve config denied".
-  if command -v tailscale >/dev/null 2>&1; then
-    if sudo -n tailscale set --operator="$USER" 2>/dev/null; then
-      echo "    [OK] tailscale operator set for $USER"
-    else
-      echo "    [WARN] could not set tailscale operator; 't3 pair --tailscale' will fail"
-    fi
-  fi
-else
-  echo "    [WARN] t3 not on PATH after install; skipping service setup"
-fi
-REMOTE_EOF
-    fi
-  else
-    echo "  [skip] T3 Code (--no-t3)"
-  fi
-
-  # 7. Sync extensions + dotfiles via git archive
-  echo "  [*] Syncing extensions/ and dotfiles/..."
-  if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would run: git archive HEAD extensions dotfiles | ssh ${SSH_OPTS[*]:-} $TARGET_HOST 'tar -x -C ~/.pi/agent'"
-  else
-    git -C "$PI_AGENT_DIR" archive --format=tar HEAD extensions dotfiles | \
-      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'mkdir -p ~/.pi/agent && tar -x -C ~/.pi/agent'
-  fi
-
-  # 8. Magpie library sync (opt-in)
+  # 3. Magpie library sync (opt-in)
   if [ "$DO_LIBRARY" = true ]; then
     echo "  [*] Magpie library sync..."
     if [ "$DRY_RUN" = true ]; then
       echo "    [dry-run] would run 'magpie library sync'"
     else
-      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
-        echo "  [WARN] library sync had issues on $TARGET_HOST"
+      transport_run "$TARGET" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
+        echo "  [WARN] library sync had issues on $TRANSPORT_TARGET"
       }
     fi
   else
     echo "  [skip] Magpie library sync (pass --library to enable)"
   fi
 
-  # 9. Agent routing: set key agents to hub models
-  echo "  [*] Agent routing..."
-  if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would point pi, claude, codex, opencode, dsh, hermes at hub/group/router-coding"
-  else
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
-export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
-# Set agents that need the hub gateway. Adjust as needed.
-magpie pi hub/group/router-coding 2>/dev/null || true
-magpie claude hub/group/router-coding 2>/dev/null || true
-magpie codex hub/group/router-coding 2>/dev/null || true
-magpie opencode hub/group/router-coding 2>/dev/null || true
-magpie dsh hub/group/router-coding 2>/dev/null || true
-magpie hermes hub/group/router-coding 2>/dev/null || true
-REMOTE_EOF
-  fi
+  # 4. Agent routing is a registry component (agent-routing), installed
+  #    above. Nothing to do here.
 
   if [ "$DRY_RUN" = true ]; then
-    echo "  [OK] $TARGET_HOST dry-run complete (nothing changed)"
+    echo "  [OK] $TRANSPORT_TARGET dry-run complete (nothing changed)"
   else
-    echo "  [OK] $TARGET_HOST deployed"
+    echo "  [OK] $TRANSPORT_TARGET deployed"
   fi
   return 0
 }
@@ -394,6 +499,10 @@ done
 
 echo ""
 echo "============================================================"
-echo "  Deploy complete: ${#TARGETS[@]} targets, $FAILED failed"
+if [ "$UNINSTALL" = true ]; then
+  echo "  Uninstall complete: ${#TARGETS[@]} targets, $FAILED failed"
+else
+  echo "  Deploy complete: ${#TARGETS[@]} targets, $FAILED failed"
+fi
 echo "============================================================"
 [ "$FAILED" -eq 0 ]

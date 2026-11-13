@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — implemented as `deploy.sh` + `status.sh` (2026-11-13).
+Accepted — implemented as `deploy.sh` + `status.sh` (2026-11-13). Follow-up additions: `t3-pair.sh`, transport seam (`lib/transport.sh`), extensible coding agent installation (`scripts/coding-agent.sh` with `--coding-agent` / `--no-coding-agent`), extension binary dependencies (`scripts/ext-deps.sh`), and the component registry (`lib/components.tsv`) with a parity check. See also ADR-002 (transport abstraction) and ADR-003 (component parity).
 
 ## Context
 
@@ -32,7 +32,13 @@ Replace the kit with a small set of scripts:
   T3 environment from another machine)
 
 Drop: interactive menus, dry-run fingerprinting, web console, uninstall script,
-generated replay scripts, model catalog validation.
+generated replay scripts, model catalog validation, and the standalone
+`dotfiles-sync.sh`. The last one was dropped because ADR-001's own
+replacement table already mapped it onto `git archive`, `dotfiles/README.md`
+states there is no install script in this repo, and it streamed over raw
+`ssh` — so it could not reach the provider targets the transport seam
+exists to serve. The tracked dotfiles tree is still synced to the target and
+`status.sh dotfiles` reports drift.
 
 Keep the old branch `feat/remote-agent-bootstrap-kit` as reference. Every
 script and ADR is preserved there for cherry-picking if a real fleet returns.
