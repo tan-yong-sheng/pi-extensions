@@ -10,7 +10,7 @@
 #
 # Usage:
 #   ./deploy.sh <ssh-host> [ssh-host...]     Deploy to specific hosts
-#   ./deploy.sh --all                        Deploy to all hosts (vms.txt or ssh_config)
+#   ./deploy.sh                             Deploy to all hosts (vms.txt or ssh_config)
 #   ./deploy.sh --dry-run <ssh-host>         Show what would run, change nothing
 #   ./deploy.sh --no-t3                      Skip the T3 Code install
 #   ./deploy.sh --no-magpie-daemon           Skip the Magpie web daemon
@@ -74,7 +74,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-ALL=${ALL:-false}
+ALL=false
 HOST="${HOST:-}"
 
 # Resolve targets
@@ -82,13 +82,18 @@ if [ -n "$HOST" ]; then
   TARGETS+=("$HOST")
 fi
 
+# With no explicit host, default to every configured host.
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  ALL=true
+fi
+
 if [ "$ALL" = true ]; then
-  if [ -f "$VMS_FILE" ]; then
+  if [ -r "$VMS_FILE" ]; then
     while IFS= read -r line; do
       line="${line%%#*}"; line="$(echo "$line" | xargs)"
       [ -n "$line" ] && TARGETS+=("$line")
     done < "$VMS_FILE"
-  elif [ -f "$SSH_CONFIG_FILE" ]; then
+  elif [ -r "$SSH_CONFIG_FILE" ]; then
     while IFS= read -r line; do
       case "$line" in
         Host\ *|host\ *)
@@ -153,13 +158,13 @@ stage_secret() {
 # An ssh target may carry a port: user@host:2222 or host:2222. Split it out
 # so every ssh call below uses -p <port> and the bare host for the hostname.
 SSH_OPTS=()
-if [ -f "$SSH_CONFIG_FILE" ]; then
+if [ -r "$SSH_CONFIG_FILE" ]; then
   SSH_OPTS=(-F "$SSH_CONFIG_FILE")
 fi
 parse_target() {
   local raw="$1" port="" suffix=""
   SSH_OPTS=()
-  if [ -f "$SSH_CONFIG_FILE" ]; then
+  if [ -r "$SSH_CONFIG_FILE" ]; then
     SSH_OPTS=(-F "$SSH_CONFIG_FILE")
   fi
   case "$raw" in
@@ -197,10 +202,13 @@ deploy_host() {
 
   # 2. Install Tailscale (if not present)
   echo "  [*] Tailscale..."
-  if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
-    stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
-  fi
-  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would install tailscale, enable tailscaled, and 'tailscale up' with TAILSCALE_AUTH_KEY"
+  else
+    if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
+      stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
+    fi
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 set -e
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh
@@ -209,16 +217,23 @@ if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
   sudo systemctl enable --now tailscaled 2>/dev/null || true
 fi
 if [ -s /tmp/.ts_key ]; then
-  sudo tailscale up --auth-key="$(cat /tmp/.ts_key)" 2>&1 | tail -3 || true
+  # tailscale up echoes its own invocation, including --auth-key. Redact it
+  # so the secret never reaches the deploy log.
+  sudo tailscale up --auth-key="$(cat /tmp/.ts_key)" 2>&1 \
+    | sed -E 's/--auth-key=[^ ]*/--auth-key=***REDACTED***/g' | tail -3 || true
   rm -f /tmp/.ts_key
 else
   echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up' manually if needed"
 fi
 REMOTE_EOF
+  fi
 
   # 3. Install Magpie
   echo "  [*] Magpie..."
-  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would install the magpie binary (--tui) if missing"
+  else
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 set -e
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 if ! command -v magpie >/dev/null 2>&1; then
@@ -228,11 +243,15 @@ fi
 command -v magpie >/dev/null 2>&1 || { echo "    [FAIL] magpie not on PATH after install"; exit 1; }
 magpie --version 2>/dev/null | head -1 || true
 REMOTE_EOF
+  fi
 
   # 4. Magpie web daemon (systemd --user service)
   if [ "$DO_MAGPIE_DAEMON" = true ]; then
     echo "  [*] Magpie web daemon..."
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$MAGPIE_DAEMON_FLAGS'" <<'REMOTE_EOF'
+    if [ "$DRY_RUN" = true ]; then
+      echo "    [dry-run] would run 'magpie daemon install $MAGPIE_DAEMON_FLAGS' and restart it"
+    else
+      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$MAGPIE_DAEMON_FLAGS'" <<'REMOTE_EOF'
 set -e
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 FLAGS="${1:---web --lan}"
@@ -241,14 +260,18 @@ magpie daemon install $FLAGS 2>&1 | tail -3 || true
 magpie daemon restart 2>&1 | tail -3 || true
 magpie daemon status 2>&1 | tail -5 || true
 REMOTE_EOF
+    fi
   else
     echo "  [skip] Magpie web daemon (--no-magpie-daemon)"
   fi
 
   # 5. Add remote-magpie provider (hub gateway)
   echo "  [*] Provider 'hub' -> $GATEWAY_URL"
-  stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
-  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$GATEWAY_URL'" <<'REMOTE_EOF'
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would add provider 'hub' (key from MAGPIE_GATEWAY_KEY) and run 'magpie provider test hub'"
+  else
+    stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$GATEWAY_URL'" <<'REMOTE_EOF'
 set -e
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 GATEWAY_URL="${1:?gateway url required}"
@@ -257,11 +280,15 @@ magpie provider add remote-magpie "$(cat /tmp/.gw_key)" url="$GATEWAY_URL" id=hu
 rm -f /tmp/.gw_key
 magpie provider test hub
 REMOTE_EOF
+  fi
 
   # 6. T3 Code (headless CLI + t3 serve user service)
   if [ "$DO_T3" = true ]; then
     echo "  [*] T3 Code..."
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+    if [ "$DRY_RUN" = true ]; then
+      echo "    [dry-run] would install the t3 CLI, enable the t3code systemd user service, and set the tailscale operator"
+    else
+      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 set -e
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v t3 >/dev/null 2>&1; then
@@ -288,10 +315,21 @@ EOF
   systemctl --user daemon-reload || true
   systemctl --user enable --now t3code || true
   sudo loginctl enable-linger "$USER" 2>/dev/null || true
+  # Tailscale Serve config is denied unless this user is a node operator.
+  # `t3 pair --tailscale` calls `tailscale serve` as the user, so grant the
+  # operator role once or pairing fails with "serve config denied".
+  if command -v tailscale >/dev/null 2>&1; then
+    if sudo -n tailscale set --operator="$USER" 2>/dev/null; then
+      echo "    [OK] tailscale operator set for $USER"
+    else
+      echo "    [WARN] could not set tailscale operator; 't3 pair --tailscale' will fail"
+    fi
+  fi
 else
   echo "    [WARN] t3 not on PATH after install; skipping service setup"
 fi
 REMOTE_EOF
+    fi
   else
     echo "  [skip] T3 Code (--no-t3)"
   fi
@@ -308,16 +346,23 @@ REMOTE_EOF
   # 8. Magpie library sync (opt-in)
   if [ "$DO_LIBRARY" = true ]; then
     echo "  [*] Magpie library sync..."
-    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
-      echo "  [WARN] library sync had issues on $TARGET_HOST"
-    }
+    if [ "$DRY_RUN" = true ]; then
+      echo "    [dry-run] would run 'magpie library sync'"
+    else
+      ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
+        echo "  [WARN] library sync had issues on $TARGET_HOST"
+      }
+    fi
   else
     echo "  [skip] Magpie library sync (pass --library to enable)"
   fi
 
   # 9. Agent routing: set key agents to hub models
   echo "  [*] Agent routing..."
-  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would point pi, claude, codex, opencode, dsh, hermes at hub/group/router-coding"
+  else
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 # Set agents that need the hub gateway. Adjust as needed.
 magpie pi hub/group/router-coding 2>/dev/null || true
@@ -327,8 +372,13 @@ magpie opencode hub/group/router-coding 2>/dev/null || true
 magpie dsh hub/group/router-coding 2>/dev/null || true
 magpie hermes hub/group/router-coding 2>/dev/null || true
 REMOTE_EOF
+  fi
 
-  echo "  [OK] $TARGET_HOST deployed"
+  if [ "$DRY_RUN" = true ]; then
+    echo "  [OK] $TARGET_HOST dry-run complete (nothing changed)"
+  else
+    echo "  [OK] $TARGET_HOST deployed"
+  fi
   return 0
 }
 
