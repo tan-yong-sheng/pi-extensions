@@ -33,7 +33,6 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 ## What this does NOT do
 
 - No interactive menus, no web console
-- No automatic link step for T3 pairing (the operator runs `t3 environment link` on their own machine)
 - No uninstall script (use `magpie uninstall --yes` on the target)
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
@@ -131,9 +130,13 @@ There are no opt-out flags. A deploy installs every component in
 | `--ttl <duration>` | `15m` | Pairing token lifetime (`5m`, `15m`, `1h`) |
 | `--access <mode>` | `full-access` | `read-only`, `approval-required`, `auto-accept-edits`, `auto`, `full-access` |
 | `--label <text>` | `from-<control-host>` | Label shown in the remote's connections list |
-| `--tailscale` | on | Publish over Tailscale Serve HTTPS and pair via the tailnet URL |
-| `--no-tailscale` | off | Mint a LAN/localhost URL instead (usually unreachable off-host) |
+| `--link` | on | Link the environment into the local T3 Code app after pairing |
+| `--no-link` | off | Mint the token and print the link command instead of linking |
 | `--dry-run` | off | Print what would happen, change nothing |
+
+Tailscale is required for pairing: there is no LAN-only mode. The script
+publishes the endpoint over Tailscale Serve HTTPS and refuses to mint a
+token when no Serve endpoint is configured.
 
 ## Environment variables
 
@@ -230,26 +233,37 @@ only your machine can consume.
 ./t3-pair.sh                    # every configured host
 ./t3-pair.sh instabox-1         # one host
 ./t3-pair.sh --ttl 30m          # longer window to run the link command
+./t3-pair.sh --no-link          # mint the token, print the link command
 ```
 
-Tailscale mode is the default. `t3 pair --tailscale` publishes the server over
-Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL,
-so the pairing endpoint is reachable from any device on the tailnet.
+`deploy.sh` installs the `t3 serve` service; pairing is a separate step.
 
-The script prints the link command to run **on your own machine**:
+Tailscale is required. `t3 pair --tailscale` publishes the server over
+Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL,
+so the pairing endpoint is reachable from any device on the tailnet. The
+script fails with an explanation when no Serve endpoint is configured, rather
+than minting a URL that cannot be reached.
+
+The script links the environment into the local T3 Code app itself:
 
 ```text
   Environment URL : https://instabox-tys203831.tail3260f2.ts.net
   Pairing code    : KNFFAHPYM4Y5
   Expires         : 2026-11-13T13:02:01.650Z
 
+  [OK] Linked instabox-1.
+```
+
+With `--no-link` it prints the command to run instead:
+
+```text
   t3 environment link https://instabox-tys203831.tail3260f2.ts.net --pairing-code KNFFAHPYM4Y5 --access full-access
 ```
 
-Then confirm with `t3 environment list` on your machine.
+Confirm the result with `t3 environment list`, and drop the link again with
+`./t3-unpair.sh --host <host>`.
 
-The script never runs the link step itself — the linking machine is the one you
-are sitting at. Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
+Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.
 
 If pairing fails with `serve config denied`, the Tailscale node has no
