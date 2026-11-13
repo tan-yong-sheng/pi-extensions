@@ -19,6 +19,10 @@ To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase 
 - **Seams & Transport abstraction (`lib/transport.sh`)**:
   - Transport reachability and execution (`transport_resolve`, `transport_reachable`, `transport_run`, `transport_run_script`, `transport_extract_tar`) live under `lib/` (`lib/transport.sh`, `lib/ssh.sh`, `lib/instabox.sh`).
   - Machine lifecycle management (create, start, stop, delete sandboxes) lives in `providers/` (`providers/instabox.sh`).
+  - The provider CLI owns the sandbox-and-snapshot lifecycle: `create`, `start`, `stop`, `delete`, `snapshot`, `snapshots`, `snapshot-delete`, `snapshot-restore`.
+  - The provider's verbs come in inverse pairs. `snapshot` is undone by `snapshot-delete`; `create` by `delete`. A verb without its inverse is a gap in the surface, not a detail.
+  - The API client (`lib/api.sh`) is the only place that knows an InstaBox route. A verb reaches the API through `ib_request`; it never calls `curl` itself.
+  - A mutating call carries an `Idempotency-Key`, accepts `--dry-run`, and confirms a destructive act before doing it (`--yes` skips the prompt).
   - Top-level commands (`deploy.sh`, `status.sh`, `t3-pair.sh`) interact **only** through the transport seam.
 - **Pluggable stages (`scripts/`)**:
   - Each deployment step is a small standalone target script under `scripts/` (`scripts/tailscale.sh`, `scripts/magpie.sh`, `scripts/magpie-daemon.sh`, `scripts/provider.sh`, `scripts/agent-routing.sh`, `scripts/t3.sh`, `scripts/coding-agent.sh`, `scripts/ext-deps.sh`, `scripts/probe.sh`).

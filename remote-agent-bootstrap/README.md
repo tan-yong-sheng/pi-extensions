@@ -276,9 +276,25 @@ by `providers/instabox.sh`.
 ./providers/instabox.sh start dev-box
 ./providers/instabox.sh delete dev-box
 
+# Snapshots: save, list, restore, delete
+./providers/instabox.sh snapshot dev-box --snapshot-name dev-base
+./providers/instabox.sh snapshots
+./providers/instabox.sh snapshot-restore dev-box --snapshot dev-base
+./providers/instabox.sh snapshot-delete dev-base
+
 # Pair T3 for that sandbox
 ./t3-pair.sh instabox:dev-box
 ```
+
+`snapshot-delete` refuses to delete a snapshot that a live sandbox was
+created from, because the sandbox's data is cleaned up once no sandbox needs
+the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
+
+`snapshot-restore` puts a sandbox's disks back to a snapshot's: the sandbox
+keeps its ID, name and SSH configuration, but everything written to its disks
+since the snapshot is gone. It gets new SSH host keys, so the provider
+rewrites the local SSH entry and refreshes the recorded host key afterwards.
+Add `--stopped` to leave the sandbox stopped after the restore.
 
 The first `create` mints an SSH token and writes it into
 `ssh.d/<name>.conf`; `ssh -F ssh_config <name>` then works as usual. The

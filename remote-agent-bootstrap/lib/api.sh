@@ -196,6 +196,87 @@ ib_get_machine() {
   cat "$(ib_body_file)"
 }
 
+# ib_list_machines — print the JSON of every sandbox in the caller's orgs.
+#
+# The list route is paginated and returns one page per call. The snapshot
+# guards need every machine, not the first page, so this walks the pages.
+ib_list_machines() {
+  local status cursor="" page
+  echo '{"machines":[],"nextCursor":null}' > "$IB_TMP/machines.json"
+  while :; do
+    if [ -n "$cursor" ]; then
+      status="$(ib_request GET /v1/machines --query "limit=100" --query "cursor=$(ib_urlencode "$cursor")")"
+    else
+      status="$(ib_request GET /v1/machines --query "limit=100")"
+    fi
+    if ! ib_ok "$status"; then
+      ib_error
+      return 1
+    fi
+    page="$(ib_body_file)"
+    jq -c --slurpfile acc "$IB_TMP/machines.json" \
+      '{machines: ($acc[0].machines + .machines), nextCursor: .nextCursor}' \
+      "$page" > "$IB_TMP/machines.next.json"
+    mv "$IB_TMP/machines.next.json" "$IB_TMP/machines.json"
+    cursor="$(jq -r '.nextCursor // empty' "$IB_TMP/machines.json")"
+    [ -n "$cursor" ] || break
+  done
+  cat "$IB_TMP/machines.json"
+}
+
+# ib_get_snapshot REF — print the snapshot JSON to stdout.
+ib_get_snapshot() {
+  local ref="$1" status
+  status="$(ib_request GET "/v1/snapshots/$ref")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+  cat "$(ib_body_file)"
+}
+
+# ib_resolve_snapshot REF — print the snapshot ID for an ID or a name.
+#
+# A snapshot name is unique among the org's live snapshots, so the list is
+# the only way to turn a name into an ID. The list route is paginated too.
+ib_resolve_snapshot() {
+  local ref="$1" status id name
+  # An ID is used as-is: the list may not carry a snapshot the caller can see.
+  case "$ref" in
+    sn_*|im_*)
+      status="$(ib_request GET "/v1/snapshots/$ref")"
+      if ib_ok "$status"; then
+        jq -r '.id // empty' "$(ib_body_file)"
+        return 0
+      fi
+      ib_error
+      return 1
+      ;;
+  esac
+
+  local cursor="" page
+  while :; do
+    if [ -n "$cursor" ]; then
+      status="$(ib_request GET /v1/snapshots --query "cursor=$(ib_urlencode "$cursor")")"
+    else
+      status="$(ib_request GET /v1/snapshots)"
+    fi
+    if ! ib_ok "$status"; then
+      ib_error
+      return 1
+    fi
+    page="$(ib_body_file)"
+    id="$(jq -r --arg n "$ref" '(.snapshots // [])[] | select(.name == $n) | .id' "$page" | head -1)"
+    if [ -n "$id" ]; then
+      printf '%s' "$id"
+      return 0
+    fi
+    cursor="$(jq -r '.nextCursor // empty' "$page")"
+    [ -n "$cursor" ] || break
+  done
+  return 1
+}
+
 # ib_wait_operation OP_ID [TIMEOUT_SECONDS]
 #
 # Poll an operation until it is succeeded or failed. Prints the final
