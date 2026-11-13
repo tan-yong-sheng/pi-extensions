@@ -58,6 +58,15 @@ export interface BinaryDependency {
 	 * binary has no override.
 	 */
 	envVar?: string;
+	/**
+	 * Other executables that satisfy this dependency.
+	 *
+	 * Some dependencies are satisfied by more than one binary: a
+	 * TypeScript runner needs EITHER node or bun, not both. `name` stays
+	 * the primary; doctor and install-deps resolve the whole set, so a
+	 * bun-only machine is reported PRESENT rather than absent.
+	 */
+	alternatives?: string[];
 	/** How to install it. `none` means "not installable by us". */
 	install: InstallMethod;
 	/** Upstream project, for the report and for the human map. */
@@ -177,6 +186,26 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		},
 		degradeMode:
 			"FAIL-OPEN: the guard allows every command, so destructive commands run unguarded and nothing warns the user.",
+	},
+	{
+		name: "node",
+		label: "node or bun",
+		purpose:
+			"Runs the task-orchestrator runner script (a TypeScript file) for background subagents, when the pi host is not itself node or bun.",
+		consumers: ["task-orchestrator/"],
+		// Optional: the host's own process.execPath is used when it is
+		// node or bun, which covers every normal pi install. Only a
+		// compiled pi binary needs a runtime on PATH — and there the
+		// dispatch refuses with an actionable message instead of failing
+		// late, so a missing runtime degrades one feature rather than
+		// the whole extension.
+		severity: "optional",
+		envVar: "",
+		alternatives: ["bun"],
+		install: "none",
+		source: "https://nodejs.org",
+		degradeMode:
+			"A background subagent is refused at dispatch: install Node.js (>=22.19) or Bun and ensure one is on PATH. A foreground subagent is unaffected.",
 	},
 	{
 		name: "gh",

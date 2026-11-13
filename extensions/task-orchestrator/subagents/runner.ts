@@ -591,11 +591,6 @@ export async function runRunnerPrint(
 	// would stop the loop from ever reaching its deadline check.
 	const closeBudgetMs = options?.closeBudgetMs ?? MAX_CLOSE_BUDGET_MS;
 	const closeLockTimeoutMs = Math.min(CLOSE_LOCK_TIMEOUT_MS, Math.floor(closeBudgetMs / 2));
-	// One deadline for the WHOLE shutdown, shared by the final drain and the
-	// fallback close in the finally block. Scoping it to the drain alone
-	// would let the fallback wait a fresh half-budget after the drain had
-	// already exhausted the budget, so the total shutdown could exceed the
-	// budget the error message promises.
 	// One deadline for the WHOLE close phase, shared by the final drain and
 	// the fallback close in the finally block. Scoping it to the drain alone
 	// would let the fallback wait a fresh half-budget after the drain had

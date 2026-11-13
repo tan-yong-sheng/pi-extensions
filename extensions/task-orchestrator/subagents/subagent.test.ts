@@ -258,6 +258,8 @@ describe("background subagent invocation (always runner)", () => {
 		// inbox is live and action=steer / action=followup can reach it.
 		const args = ["--mode", "json", "-p", "--no-session", "Task: hello"];
 		const on = getRunnerInvocation(args);
+		expect(on.ok).toBe(true);
+		if (!on.ok) return;
 		expect(on.args[0]).toEndWith("runner.ts");
 		expect(on.args.slice(1)).toEqual(args);
 	});
