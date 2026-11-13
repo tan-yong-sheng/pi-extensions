@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# status.sh — Check fleet health: SSH reachability, Magpie provider, agent routing.
+# status.sh — Check fleet health: SSH, Magpie, T3, daemons, agent routing.
 #
-# Runs on the CONTROL machine. Reads targets from vms.txt or arguments.
+# Runs on the CONTROL machine. Reads targets from vms.txt/ssh_config or args.
 #
 # Usage:
-#   ./status.sh                  # all hosts in vms.txt
+#   ./status.sh                  # all hosts in vms.txt or ssh_config
 #   ./status.sh <ssh-host>...    # specific hosts
 #   ./status.sh --all            # same as no args
 #
 # Configuration:
-#   Host list: ~/.config/remote-agent-bootstrap/vms.txt
+#   Host list: ~/.config/remote-agent-bootstrap/ssh_config or vms.txt
 #   Override: VMS_FILE=/path/to/vms.txt ./status.sh
 #
 # Output: one line per host with status, plus a summary.
@@ -64,8 +64,8 @@ fi
 echo "============================================================"
 echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
 echo "============================================================"
-printf "%-20s %-10s %-10s %-10s %-10s\n" "HOST" "SSH" "MAGPIE" "PROVIDER" "AGENTS"
-printf "%-20s %-10s %-10s %-10s %-10s\n" "--------------------" "----------" "----------" "----------" "----------"
+printf "%-18s %-8s %-9s %-9s %-8s %-9s %-8s\n" "HOST" "SSH" "MAGPIE" "PROVIDER" "T3" "MGPDMN" "AGENTS"
+printf "%-18s %-8s %-9s %-9s %-8s %-9s %-8s\n" "------------------" "--------" "---------" "---------" "--------" "---------" "--------"
 
 ONLINE=0
 OFFLINE=0
@@ -92,36 +92,56 @@ parse_target() {
   TARGET_HOST="$raw"
 }
 
+# The remote probe: one SSH round trip reports magpie, the hub provider, the
+# T3 CLI, the Magpie daemon, and how many agents route through the hub.
+# Fields are pipe-separated so a value can never contain the delimiter.
+probe_remote() {
+  ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
+
+if ! command -v magpie >/dev/null 2>&1; then
+  echo "NO_MAGPIE"
+  exit 0
+fi
+
+if magpie provider test hub >/dev/null 2>&1; then prov="PROVIDER_OK"; else prov="PROVIDER_FAIL"; fi
+if command -v t3 >/dev/null 2>&1; then t3_st="OK"; else t3_st="MISSING"; fi
+if magpie daemon status >/dev/null 2>&1; then dmn_st="OK"; else dmn_st="DOWN"; fi
+agents="$(magpie ls 2>/dev/null | grep -c 'hub/' || echo 0)"
+
+echo "$prov|$t3_st|$dmn_st|$(printf '%s' "$agents" | tr -d '[:space:]')"
+REMOTE_EOF
+}
+
 for host in "${TARGETS[@]}"; do
   parse_target "$host"
   host="$TARGET_HOST"
   # SSH check
   if ! ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 "$TARGET_HOST" 'echo ok' >/dev/null 2>&1; then
-    printf "%-20s %-10s %-10s %-10s %-10s\n" "$host" "DOWN" "-" "-" "-"
+    printf "%-18s %-8s %-9s %-9s %-8s %-9s %-8s\n" "$host" "DOWN" "-" "-" "-" "-" "-"
     OFFLINE=$((OFFLINE + 1))
     continue
   fi
 
-  # Magpie + provider check
-  remote_status="$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" '
-    command -v magpie >/dev/null 2>&1 || { echo "NO_MAGPIE"; exit 0; }
-    magpie provider test hub >/dev/null 2>&1 && echo "PROVIDER_OK" || echo "PROVIDER_FAIL"
-  ' 2>/dev/null || echo "SSH_FAIL")"
+  remote_status="$(probe_remote 2>/dev/null || echo "SSH_FAIL")"
 
   case "$remote_status" in
-    PROVIDER_OK)    magpie_st="OK"; prov_st="OK" ;;
-    PROVIDER_FAIL)  magpie_st="OK"; prov_st="FAIL" ;;
-    NO_MAGPIE)      magpie_st="MISSING"; prov_st="-" ;;
-    *)              magpie_st="?"; prov_st="?" ;;
+    NO_MAGPIE)
+      magpie_st="MISSING"; prov_st="-"; t3_st="-"; dmn_st="-"; agents="-" ;;
+    *\|*)
+      IFS='|' read -r prov t3_st dmn_st agents <<< "$remote_status"
+      magpie_st="OK"
+      case "$prov" in
+        PROVIDER_OK)   prov_st="OK" ;;
+        PROVIDER_FAIL) prov_st="FAIL" ;;
+        *)             prov_st="?" ;;
+      esac
+      ;;
+    *)
+      magpie_st="?"; prov_st="?"; t3_st="?"; dmn_st="?"; agents="?" ;;
   esac
 
-  # Agent routing check (count agents with hub/ models)
-  agents_st="$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" '
-    magpie ls 2>/dev/null | grep -c "hub/" || echo "0"
-  ' 2>/dev/null | tr -d '[:space:]')"
-  agents_st="${agents_st:-0}"
-
-  printf "%-20s %-10s %-10s %-10s %-10s\n" "$host" "UP" "$magpie_st" "$prov_st" "$agents_st"
+  printf "%-18s %-8s %-9s %-9s %-8s %-9s %-8s\n" "$host" "UP" "$magpie_st" "$prov_st" "$t3_st" "$dmn_st" "$agents"
   ONLINE=$((ONLINE + 1))
 done
 

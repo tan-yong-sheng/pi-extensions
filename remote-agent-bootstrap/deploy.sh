@@ -4,14 +4,17 @@
 # Runs on the CONTROL machine. Deploys to one or more SSH targets.
 # Uses Magpie's native commands instead of re-implementing them:
 #   - magpie provider add remote-magpie  (gateway provider)
-#   - magpie library sync                 (skills, MCP, instructions)
-#   - magpie backup/restore               (agent models, providers, settings)
+#   - magpie daemon install --web         (Magpie web daemon)
+#   - magpie library sync                 (skills, MCP, instructions; opt-in)
 #   - git archive                         (extensions/, dotfiles/)
 #
 # Usage:
 #   ./deploy.sh <ssh-host> [ssh-host...]     Deploy to specific hosts
-#   ./deploy.sh --all                        Deploy to all hosts in vms.txt
+#   ./deploy.sh --all                        Deploy to all hosts (vms.txt or ssh_config)
 #   ./deploy.sh --dry-run <ssh-host>         Show what would run, change nothing
+#   ./deploy.sh --no-t3                      Skip the T3 Code install
+#   ./deploy.sh --no-magpie-daemon           Skip the Magpie web daemon
+#   ./deploy.sh --library                    Also run magpie library sync
 #
 # Configuration (in order of precedence):
 #   1. Environment variables already set in the shell
@@ -23,8 +26,7 @@
 #   MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
 #   TAILSCALE_AUTH_KEY=tskey-...
 #
-# Host list: ~/.config/remote-agent-bootstrap/vms.txt
-#   One SSH target per line. Lines starting with # are comments.
+# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names) or vms.txt
 #
 # Examples:
 #   ./deploy.sh laptop-vm
@@ -39,6 +41,9 @@ CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 DRY_RUN=false
+DO_T3=true
+DO_MAGPIE_DAEMON=true
+DO_LIBRARY=false
 TARGETS=()
 
 # ---------------------------------------------------------------------------
@@ -54,15 +59,18 @@ fi
 # ---------------------------------------------------------------------------
 while [ $# -gt 0 ]; do
   case "$1" in
-    --all)      ALL=true; shift ;;
-    --host)     HOST="${2:-}"; shift 2 ;;
-    --host=*)   HOST="${1#*=}"; shift ;;
-    --dry-run)  DRY_RUN=true; shift ;;
+    --all)             ALL=true; shift ;;
+    --host)            HOST="${2:-}"; shift 2 ;;
+    --host=*)          HOST="${1#*=}"; shift ;;
+    --dry-run)         DRY_RUN=true; shift ;;
+    --no-t3)           DO_T3=false; shift ;;
+    --no-magpie-daemon) DO_MAGPIE_DAEMON=false; shift ;;
+    --library)         DO_LIBRARY=true; shift ;;
     -h|--help)
       grep '^# ' "$0" | cut -c 3-
       exit 0
       ;;
-    *)          TARGETS+=("$1"); shift ;;
+    *)                 TARGETS+=("$1"); shift ;;
   esac
 done
 
@@ -97,7 +105,7 @@ if [ "$ALL" = true ]; then
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
-  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [ssh-target...]" >&2
+  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [--no-t3] [--no-magpie-daemon] [--library] [ssh-host...]" >&2
   echo "  or:  $0 --help" >&2
   exit 1
 fi
@@ -115,7 +123,7 @@ done
 # Prompt for required values if not set
 if [ -z "${MAGPIE_GATEWAY_KEY:-}" ]; then
   if [ -t 0 ]; then
-    read -r -s -p "Magpie gateway API key (sk-magpie-...): " MAGPIE_GATEWAY_KEY
+    read -r -s -p "Magpie gateway API key (sk-...): " MAGPIE_GATEWAY_KEY
     echo ""
   else
     echo "ERROR: MAGPIE_GATEWAY_KEY not set." >&2
@@ -131,6 +139,9 @@ if [ -z "$MAGPIE_GATEWAY_KEY" ]; then
 fi
 
 GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
+# The Magpie web daemon is bound to localhost unless --lan is given. The
+# fleet reaches it over Tailscale, so --lan is the default here.
+MAGPIE_DAEMON_FLAGS="${MAGPIE_DAEMON_FLAGS:---web --lan}"
 
 # Stage secrets on the remote via stdin (0600 file) instead of the command
 # line, where they would be visible in `ps` output.
@@ -209,23 +220,83 @@ REMOTE_EOF
   echo "  [*] Magpie..."
   ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
 set -e
+export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 if ! command -v magpie >/dev/null 2>&1; then
-  curl -fsSL https://usemagpie.ai/install.sh | sh
+  curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --tui
+  export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 fi
+command -v magpie >/dev/null 2>&1 || { echo "    [FAIL] magpie not on PATH after install"; exit 1; }
+magpie --version 2>/dev/null | head -1 || true
 REMOTE_EOF
 
-  # 4. Add remote-magpie provider (hub gateway)
+  # 4. Magpie web daemon (systemd --user service)
+  if [ "$DO_MAGPIE_DAEMON" = true ]; then
+    echo "  [*] Magpie web daemon..."
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$MAGPIE_DAEMON_FLAGS'" <<'REMOTE_EOF'
+set -e
+export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
+FLAGS="${1:---web --lan}"
+sudo loginctl enable-linger "$USER" 2>/dev/null || true
+magpie daemon install $FLAGS 2>&1 | tail -3 || true
+magpie daemon restart 2>&1 | tail -3 || true
+magpie daemon status 2>&1 | tail -5 || true
+REMOTE_EOF
+  else
+    echo "  [skip] Magpie web daemon (--no-magpie-daemon)"
+  fi
+
+  # 5. Add remote-magpie provider (hub gateway)
   echo "  [*] Provider 'hub' -> $GATEWAY_URL"
   stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
-  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "magpie provider rm hub 2>/dev/null || true; \
-    magpie provider add remote-magpie \"\$(cat /tmp/.gw_key)\" url='$GATEWAY_URL' id=hub && \
-    magpie provider test hub; \
-    rm -f /tmp/.gw_key" || {
-    echo "  [FAIL] Provider setup failed on $host"
-    return 1
-  }
+  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" "bash -s -- '$GATEWAY_URL'" <<'REMOTE_EOF'
+set -e
+export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
+GATEWAY_URL="${1:?gateway url required}"
+magpie provider rm hub 2>/dev/null || true
+magpie provider add remote-magpie "$(cat /tmp/.gw_key)" url="$GATEWAY_URL" id=hub
+rm -f /tmp/.gw_key
+magpie provider test hub
+REMOTE_EOF
 
-  # 5. Sync extensions + dotfiles via git archive
+  # 6. T3 Code (headless CLI + t3 serve user service)
+  if [ "$DO_T3" = true ]; then
+    echo "  [*] T3 Code..."
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+set -e
+export PATH="$HOME/.local/bin:$PATH"
+if ! command -v t3 >/dev/null 2>&1; then
+  curl -fsSL https://t3.codes/install.sh | bash
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+if command -v t3 >/dev/null 2>&1; then
+  echo "    [OK] t3 installed: $(t3 --version 2>/dev/null | head -1)"
+  mkdir -p "$HOME/.config/systemd/user"
+  cat <<EOF > "$HOME/.config/systemd/user/t3code.service"
+[Unit]
+Description=T3 Code Headless Server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=$HOME/.local/bin/t3 serve --host 0.0.0.0 --port 3773 --lan
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload || true
+  systemctl --user enable --now t3code || true
+  sudo loginctl enable-linger "$USER" 2>/dev/null || true
+else
+  echo "    [WARN] t3 not on PATH after install; skipping service setup"
+fi
+REMOTE_EOF
+  else
+    echo "  [skip] T3 Code (--no-t3)"
+  fi
+
+  # 7. Sync extensions + dotfiles via git archive
   echo "  [*] Syncing extensions/ and dotfiles/..."
   if [ "$DRY_RUN" = true ]; then
     echo "    [dry-run] would run: git archive HEAD extensions dotfiles | ssh ${SSH_OPTS[*]:-} $TARGET_HOST 'tar -x -C ~/.pi/agent'"
@@ -234,15 +305,20 @@ REMOTE_EOF
       ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'mkdir -p ~/.pi/agent && tar -x -C ~/.pi/agent'
   fi
 
-  # 6. Magpie library sync (skills, MCP, instructions)
-  echo "  [*] Magpie library sync..."
-  ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'magpie library sync' || {
-    echo "  [WARN] library sync had issues on $TARGET_HOST"
-  }
+  # 8. Magpie library sync (opt-in)
+  if [ "$DO_LIBRARY" = true ]; then
+    echo "  [*] Magpie library sync..."
+    ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
+      echo "  [WARN] library sync had issues on $TARGET_HOST"
+    }
+  else
+    echo "  [skip] Magpie library sync (pass --library to enable)"
+  fi
 
-  # 7. Agent routing: set key agents to hub models
+  # 9. Agent routing: set key agents to hub models
   echo "  [*] Agent routing..."
   ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'bash -s' <<'REMOTE_EOF'
+export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 # Set agents that need the hub gateway. Adjust as needed.
 magpie pi hub/group/router-coding 2>/dev/null || true
 magpie claude hub/group/router-coding 2>/dev/null || true

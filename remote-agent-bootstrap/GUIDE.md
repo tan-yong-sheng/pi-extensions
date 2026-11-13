@@ -30,6 +30,22 @@ Copy the key. You'll paste it into `config.env` in step 3.
 
 If you already have a key, `magpie gateway-key list` shows it. Do not create a new one unless you want to rotate.
 
+### The key must be allowed on the LAN
+
+Magpie only accepts one gateway key from other machines, the one it calls the LAN key.
+A key that works on `127.0.0.1` can still be refused on the hub's Tailscale IP.
+Check which key the hub allows:
+
+```bash
+magpie --help | grep -i lan
+magpie gateway-key list          # the GATEWAY KEY column shows the allowed one
+```
+
+If the hub refuses your key with `the API key ending in ... is not an enabled magpie
+gateway key`, make the key you are deploying the LAN key in the hub's settings
+(`lan`, `lanKey`, `lanKeyId` in `~/.config/magpie/settings.json`), then restart the
+gateway process so it reloads the setting.
+
 ---
 
 ## Step 2: Find the gateway URL
@@ -135,11 +151,13 @@ What `deploy.sh` does per host, in order:
 
 1. **SSH check** — confirms the target is reachable.
 2. **Tailscale** — installs if missing, starts `tailscaled`, authenticates with your auth key (staged via a 0600 temp file, never in `ps`).
-3. **Magpie** — installs the binary if missing.
-4. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
-5. **Extensions** — `git archive HEAD extensions dotfiles | ssh tar -x` syncs tracked Pi extensions and dotfiles to `~/.pi/agent/` on the target.
-6. **Library** — runs `magpie library sync` on the target.
-7. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
+3. **Magpie** — installs the binary if missing (`--tui`).
+4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout. Skip with `--no-magpie-daemon`.
+5. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
+6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service. Skip with `--no-t3`.
+7. **Extensions** — `git archive HEAD extensions dotfiles | ssh tar -x` syncs tracked Pi extensions and dotfiles to `~/.pi/agent/` on the target.
+8. **Library** — optional; `magpie library sync` runs only with `--library`.
+9. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
 
 Re-running is safe — every step is idempotent.
 
@@ -164,10 +182,22 @@ Or check from the hub:
 Expected output:
 
 ```
-HOST                 SSH        MAGPIE     PROVIDER   AGENTS
--------------------- ---------- ---------- ---------- ----------
-laptop-vm            UP         OK         OK         6
+HOST               SSH      MAGPIE    PROVIDER  T3       MGPDMN    AGENTS
+------------------ -------- --------- --------- -------- --------- --------
+instabox-1         UP       OK        OK        OK       OK        3
+instabox-2         UP       OK        OK        OK       OK        3
 ```
+
+Column meanings:
+
+| Column | Meaning |
+|---|---|
+| `SSH` | `UP` when the host answers, `DOWN` otherwise |
+| `MAGPIE` | `OK` when the `magpie` binary is on the remote PATH, `MISSING` otherwise |
+| `PROVIDER` | `OK` when `magpie provider test hub` passes, `FAIL` when the hub provider is missing or unhealthy |
+| `T3` | `OK` when the `t3` CLI is installed, `MISSING` otherwise |
+| `MGPDMN` | `OK` when `magpie daemon status` reports a running service, `DOWN` otherwise |
+| `AGENTS` | Number of agents whose model routes through the hub (`hub/` models) |
 
 ---
 
@@ -188,12 +218,16 @@ laptop-vm            UP         OK         OK         6
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `Cannot SSH to <host>` | SSH alias doesn't resolve, key missing, target down | Check `~/.ssh/config`, test `ssh <host>` manually |
+| `Cannot SSH to <host>` | SSH alias doesn't resolve, key missing, target down | Check `ssh_config`, test `ssh -F ~/.config/remote-agent-bootstrap/ssh_config <host> 'echo ok'` |
 | `MAGPIE_GATEWAY_KEY not set` | No `config.env`, no env var, not a TTY | Set `MAGPIE_GATEWAY_KEY=` in `config.env` or export it |
 | `Provider setup failed` | Wrong URL, wrong key, gateway unreachable | Verify `MAGPIE_GATEWAY_URL` from target: `curl <url>/v1/models` |
 | `Tailscale: NEEDS AUTH` | `TAILSCALE_AUTH_KEY` missing or invalid | Add key to `config.env`, or run `sudo tailscale up` manually on target |
 | `magpie provider test hub` fails | Gateway not serving, key invalid | On hub: `magpie provider test hub`; on target: `curl <url>/v1/models` |
+| `401 ... is not an enabled magpie gateway key` from a target, but `200` on the hub's `127.0.0.1` | The key is not the hub's LAN key, so the hub refuses it from another machine | See "The key must be allowed on the LAN" above; point the hub's `lanKey` at that key and restart the gateway |
 | Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.env` |
+| `MAGPIE MISSING` in status | `magpie` not on the remote non-interactive PATH | The probe exports `~/.local/bin` and `~/.magpie/bin`; if magpie lives elsewhere, add it to the remote PATH |
+| `MGPDMN DOWN` in status | The web daemon service is not running | On the target: `magpie daemon status`, then `magpie daemon install --web --lan && magpie daemon restart` |
+| `T3 MISSING` in status | The `t3` CLI is not installed | Deploy with T3 enabled (the default), or check `~/.local/bin/t3` on the target |
 
 ---
 

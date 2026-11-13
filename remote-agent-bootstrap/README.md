@@ -5,8 +5,10 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 ## What this does
 
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
+- Installs the Magpie web daemon as a systemd user service (`--web --lan`)
+- Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive`
-- Runs `magpie library sync` for skills/MCP/instructions
+- Optionally runs `magpie library sync` for skills/MCP/instructions (`--library`)
 - Sets agent models to route through the hub gateway
 
 ## Step-by-step guide
@@ -16,7 +18,7 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 ## What this does NOT do
 
 - No interactive menus, no dry-run fingerprinting, no web console
-- No T3 Code pairing (use `t3 pair --tailscale` manually if needed)
+- No T3 environment pairing automation (pair manually with `t3 pair --tailscale`)
 - No uninstall script (use `magpie uninstall --yes` on the target)
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
@@ -84,16 +86,36 @@ ubuntu@203.0.113.10
 # or positional:
 ./deploy.sh laptop-vm
 
-# Deploy to all hosts in vms.txt
+# Deploy to all hosts (vms.txt or ssh_config)
 ./deploy.sh --all
 
 # Dry run (show what would happen)
 ./deploy.sh --dry-run --host laptop-vm
 
+# Skip T3 Code installation
+./deploy.sh --all --no-t3
+
+# Skip the Magpie web daemon
+./deploy.sh --all --no-magpie-daemon
+
+# Also sync the Magpie library (skills, MCP, instructions)
+./deploy.sh --all --library
+
 # Check fleet status
 ./status.sh
 ./status.sh laptop-vm cloud-vm-a
 ```
+
+### Flags
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--all` | off | Deploy to every host in `vms.txt` or `ssh_config` |
+| `--host <target>` | — | Deploy to one host |
+| `--dry-run` | off | Show what would run, change nothing |
+| `--no-t3` | off | Skip the T3 Code install and `t3 serve` service |
+| `--no-magpie-daemon` | off | Skip the Magpie web daemon service |
+| `--library` | off | Also run `magpie library sync` |
 
 ## Environment variables
 
@@ -101,6 +123,7 @@ ubuntu@203.0.113.10
 |---|---|---|---|
 | `MAGPIE_GATEWAY_KEY` | yes | — | API key for the hub gateway; `deploy.sh` prompts if missing and stdin is a TTY |
 | `MAGPIE_GATEWAY_URL` | no | `http://127.0.0.1:3425` | Hub gateway URL |
+| `MAGPIE_DAEMON_FLAGS` | no | `--web --lan` | Flags passed to `magpie daemon install` |
 | `TAILSCALE_AUTH_KEY` | no | — | Tailscale auth key for non-interactive login |
 | `SSH_CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/ssh_config` | Custom OpenSSH config passed via `-F` |
 | `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path (falls back to `ssh_config`) |
@@ -126,8 +149,21 @@ On the target, verify:
 
 ```bash
 magpie provider test hub    # should pass all 4 API surfaces
+magpie daemon status        # the web daemon should be running
 magpie ls                   # should show agents with hub/ models
 pi --list-models            # should list hub gateway models
+```
+
+Or check from the hub:
+
+```bash
+./remote-agent-bootstrap/status.sh
+```
+
+```
+HOST               SSH      MAGPIE    PROVIDER  T3       MGPDMN    AGENTS
+------------------ -------- --------- --------- -------- --------- --------
+instabox-1         UP       OK        OK        OK       OK        3
 ```
 
 ## Re-deploying
