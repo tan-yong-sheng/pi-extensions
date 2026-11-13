@@ -96,7 +96,10 @@ describe("background dispatch refuses when no JS runtime resolves (#115)", () =>
 		// prompt temp file is written, so no prompts-bg-* directory
 		// appears. The agent above has a non-empty system prompt, so
 		// without the early return a directory WOULD have been created.
-		expect(promptDirs()).toEqual(before);
+		// Assert we created nothing new: every directory still present was
+		// already there before. Directories removed by another concurrent
+		// test are tolerated (we never delete anything).
+		expect(promptDirs().every((d) => before.includes(d))).toBe(true);
 	});
 
 	test("the refusal is reported to the caller, not swallowed or double-warned", async () => {
