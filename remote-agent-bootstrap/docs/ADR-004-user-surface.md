@@ -151,11 +151,24 @@ Rules that make it safe:
 
 `providers/instabox.sh snapshot <name>` saves a sandbox's system files and
 storage. A snapshot outlives the sandbox it came from, and either restores the
-sandbox (`POST /v1/machines/{id}/restore`) or seeds a new one
+sandbox (`snapshot-restore <name> --snapshot <id>`) or seeds a new one
 (`create --snapshot <id>`).
 
 This is what makes the destructive operations safe to offer at all. Before
 deleting a sandbox, take a snapshot; the delete is then recoverable.
+
+The snapshot verbs are the inverse pair named in the table above: `snapshot`
+and `snapshot-delete`. `snapshot-delete` refuses to delete a snapshot that a
+live sandbox was created from unless `--yes` is passed, because the sandbox's
+data is cleaned up once no sandbox needs the snapshot — a dependency that is
+not visible from the snapshot's own fields.
+
+`POST /v1/machines/{id}/restore` replaces the sandbox's root disk and `/data`
+with the snapshot's. The sandbox keeps its ID, name, hostname and SSH
+configuration, but everything written to its disks since the snapshot is gone.
+A running sandbox is stopped first and booted again afterwards, and it gets
+**new SSH host keys**, so the provider rewrites its SSH entry and refreshes the
+recorded host key after a restore.
 
 ## Changes to ADR-001
 

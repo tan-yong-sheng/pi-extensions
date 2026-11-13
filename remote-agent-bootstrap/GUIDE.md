@@ -295,6 +295,36 @@ The sandbox comes up running, and its SSH entry is written to
 removes the sandbox and its SSH entry. `delete` asks you to type the sandbox
 name to confirm, unless you pass `--yes`.
 
+### 5. Snapshots: the way back
+
+```bash
+# Save the sandbox's system files and storage
+./remote-agent-bootstrap/providers/instabox.sh snapshot dev-box --snapshot-name dev-base
+
+# List what you have
+./remote-agent-bootstrap/providers/instabox.sh snapshots
+
+# Put a sandbox's disks back to a snapshot's, in place
+./remote-agent-bootstrap/providers/instabox.sh snapshot-restore dev-box --snapshot dev-base
+
+# Or seed a new sandbox from the snapshot
+./remote-agent-bootstrap/providers/instabox.sh create dev-box2 --snapshot dev-base
+
+# Delete a snapshot you no longer need
+./remote-agent-bootstrap/providers/instabox.sh snapshot-delete dev-base
+```
+
+`snapshot-restore` is destructive by design: everything written to the
+sandbox's disks since the snapshot is gone, running programs included. It
+asks you to type the sandbox name, unless you pass `--yes`. The sandbox keeps
+its ID, name and SSH configuration, but it gets **new SSH host keys**, so the
+provider rewrites the local SSH entry and refreshes the recorded host key
+afterwards. Add `--stopped` to leave the sandbox stopped after the restore.
+
+`snapshot-delete` refuses to delete a snapshot that a live sandbox was
+created from, because the sandbox's data is cleaned up once no sandbox needs
+the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
+
 ---
 
 ## Troubleshooting

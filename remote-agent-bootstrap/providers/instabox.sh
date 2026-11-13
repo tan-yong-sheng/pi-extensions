@@ -14,6 +14,9 @@
 #   ./providers/instabox.sh delete <name|id>          Delete a sandbox and its SSH entry
 #   ./providers/instabox.sh snapshot <name|id>        Save a sandbox as a snapshot
 #   ./providers/instabox.sh snapshots                List your snapshots
+#   ./providers/instabox.sh snapshot-delete <id|name>  Delete a snapshot
+#   ./providers/instabox.sh snapshot-restore <name|id> --snapshot <id>
+#                                                    Restore a sandbox's disks from a snapshot
 #   ./providers/instabox.sh ssh-config <name|id>      Show the local SSH config entry
 #
 # Options:
@@ -21,7 +24,9 @@
 #   --snapshot-name NAME  Name for a new snapshot (default: <sandbox>-snapshot)
 #   --root-only       Snapshot the system files only, not the storage
 #   --template ID     Template to create from (default: the server's default)
-#   --snapshot ID     Create from one of your snapshots instead of a template
+#   --snapshot ID     Create from one of your snapshots instead of a template,
+#                     or (with snapshot-restore) the snapshot to restore
+#   --stopped         Leave the sandbox stopped after a restore
 #   --vcpus N         vCPU count; must be one of your org's allowed sizes
 #   --mem-mib N       Memory in MiB; must match one of your org's allowed sizes
 #   --disk-gib N      Persistent storage (/data) size in GiB
@@ -81,10 +86,13 @@ MAX_RUN_MINUTES=""
 SSH_TTL="${INSTABOX_SSH_TTL:-2592000}"
 ASSUME_YES=false
 DRY_RUN=false
+STOPPED_AFTER=false
+BOOTSTRAP=false
+DEPLOY_ARGS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    auth|list|create|start|stop|delete|ssh-config|snapshot|snapshots) CMD="$1"; shift ;;
+    auth|list|create|start|stop|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
     --name)            NAME="${2:-}"; shift 2 ;;
     --name=*)          NAME="${1#*=}"; shift ;;
     --snapshot-name)   SNAPSHOT_NAME="${2:-}"; shift 2 ;;
@@ -94,6 +102,7 @@ while [ $# -gt 0 ]; do
     --template=*)      TEMPLATE="${1#*=}"; shift ;;
     --snapshot)        SNAPSHOT="${2:-}"; shift 2 ;;
     --snapshot=*)      SNAPSHOT="${1#*=}"; shift ;;
+    --stopped)         STOPPED_AFTER=true; shift ;;
     --vcpus)           VCPUS="${2:-}"; shift 2 ;;
     --vcpus=*)         VCPUS="${1#*=}"; shift ;;
     --mem-mib)         MEM_MIB="${2:-}"; shift 2 ;;
@@ -195,6 +204,40 @@ remove_ssh_entry() {
     rm -f "$path"
     echo "  Removed SSH config: $path"
   fi
+}
+
+# refresh_known_host ALIAS — re-record the host key of a managed sandbox.
+#
+# A restore gives the sandbox new SSH host keys, so the key this tool
+# recorded for it no longer matches and the next ssh call fails with a
+# host-key warning. The entry is replaced with the key the sandbox
+# presents now. Only the key for this one host is touched, and only the
+# file this tool owns.
+refresh_known_host() {
+  local alias="$1" entry host port line
+  entry="$(ssh_conf_path "$alias")"
+  [ -f "$entry" ] || return 0
+  host="$(awk 'tolower($1)=="hostname" {print $2; exit}' "$entry")"
+  port="$(awk 'tolower($1)=="port" {print $2; exit}' "$entry")"
+  [ -n "$host" ] || return 0
+  [ -n "$port" ] || port=22
+
+  command -v ssh-keyscan >/dev/null 2>&1 || return 0
+  local scanned
+  scanned="$(ssh-keyscan -p "$port" -T 10 "$host" 2>/dev/null | grep -v '^#' || true)"
+  [ -n "$scanned" ] || return 0
+
+  # Drop the old line for this host, keep every other one.
+  local tmp
+  tmp="$(mktemp)"
+  if [ -f "$SSH_KNOWN_HOSTS" ]; then
+    grep -v -F "[$host]:$port " "$SSH_KNOWN_HOSTS" > "$tmp" 2>/dev/null || true
+  fi
+  printf '%s\n' "$scanned" >> "$tmp"
+  cat "$tmp" > "$SSH_KNOWN_HOSTS"
+  rm -f "$tmp"
+  chmod 600 "$SSH_KNOWN_HOSTS"
+  echo "  Refreshed the host key for $host:$port."
 }
 
 # ---------------------------------------------------------------------------
@@ -340,6 +383,185 @@ cmd_snapshot() {
 
   echo "Snapshot '$snap_name' saved ($snap_id, $snap_state)."
   echo "  Recreate from it: $DIR/providers/instabox.sh create --name <new-name> --snapshot $snap_id"
+}
+
+# ---------------------------------------------------------------------------
+# snapshot-delete
+# ---------------------------------------------------------------------------
+# cmd_snapshot_delete — delete a snapshot.
+#
+# The inverse of `snapshot`. Deleting a snapshot does not touch the
+# sandboxes that were made from it, but a sandbox that was *created* from a
+# snapshot can still need that snapshot's data: the API keeps the data
+# until no sandbox needs it. So the guard below asks before deleting a
+# snapshot a live sandbox was created from.
+cmd_snapshot_delete() {
+  ib_require_key || exit 1
+  [ -n "$TARGET" ] || { echo "ERROR: a snapshot id or name is required." >&2; exit 1; }
+
+  local snap_id snap_name
+  snap_id="$(ib_resolve_snapshot "$TARGET")" || {
+    echo "ERROR: no InstaBox snapshot named '$TARGET'." >&2
+    exit 1
+  }
+  [ -n "$snap_id" ] || { echo "ERROR: no InstaBox snapshot named '$TARGET'." >&2; exit 1; }
+
+  local snap_json
+  snap_json="$(ib_get_snapshot "$snap_id")" || exit 1
+  snap_name="$(printf '%s' "$snap_json" | jq -r '.name // ""')"
+  local snap_status
+  snap_status="$(printf '%s' "$snap_json" | jq -r '.status // "unknown"')"
+
+  # Find the sandboxes that were created from this snapshot. A sandbox
+  # created from a template has no snapshot, so it is not a match.
+  local machines_json dependents
+  machines_json="$(ib_list_machines)" || exit 1
+  dependents="$(printf '%s' "$machines_json" | jq -r --arg s "$snap_id" \
+    '[.machines[] | select((.snapshot.id // "") == $s) | {id: .id, name: .name, state: .state}]')"
+
+  echo "About to DELETE InstaBox snapshot '$snap_name' ($snap_id, $snap_status)."
+  local n
+  n="$(printf '%s' "$dependents" | jq 'length')"
+  if [ "$n" -gt 0 ]; then
+    echo "  $n sandbox(es) were created from it:"
+    printf '%s' "$dependents" | jq -r '.[] | "    \(.name) (\(.id), state \(.state))"'
+    echo "  Deleting it does not stop them, but their data may be cleaned up."
+  fi
+
+  # A snapshot a live sandbox was created from needs an explicit --yes:
+  # the sandbox's data depends on it, and that dependency is not obvious
+  # from the snapshot's own fields.
+  if [ "$n" -gt 0 ] && [ "$ASSUME_YES" != true ]; then
+    echo "ERROR: $n live sandbox(es) were created from this snapshot." >&2
+    echo "       Deleting it may clean up the data they still need." >&2
+    echo "       Re-run with --yes to confirm, or delete those sandboxes first." >&2
+    exit 1
+  fi
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[dry-run] Would delete snapshot '$snap_name' ($snap_id)."
+    return 0
+  fi
+
+  if [ "$ASSUME_YES" != true ]; then
+    if [ ! -t 0 ]; then
+      echo "ERROR: stdin is not a TTY; pass --yes to confirm the delete." >&2
+      exit 1
+    fi
+    local reply
+    read -r -p "  Type the snapshot name to confirm: " reply
+    if [ "$reply" != "$snap_name" ]; then
+      echo "Not confirmed. Nothing was deleted."
+      exit 1
+    fi
+  fi
+
+  local status
+  status="$(ib_request DELETE "/v1/snapshots/$snap_id" \
+    --idem "$(ib_idem_key rb-snapshot-delete)" \
+    --header "X-Confirm-Delete: $snap_id")"
+  if ! ib_ok "$status"; then
+    ib_error
+    exit 1
+  fi
+  echo "Deleted snapshot '$snap_name' ($snap_id)."
+}
+
+# ---------------------------------------------------------------------------
+# snapshot-restore
+# ---------------------------------------------------------------------------
+# cmd_snapshot_restore — put a sandbox's disks back to a snapshot's.
+#
+# The restore is in place: the sandbox keeps its ID, name, hostname and
+# SSH configuration, but everything on its root disk and /data since the
+# snapshot is gone. A running sandbox is stopped first and booted again
+# afterwards, and its SSH host keys are new afterwards — so the local SSH
+# entry is rewritten with a fresh token.
+cmd_snapshot_restore() {
+  ib_require_key || exit 1
+  [ -n "$TARGET" ] || { echo "ERROR: a sandbox name or id is required." >&2; exit 1; }
+
+  local id name
+  id="$(ib_resolve_id "$TARGET")" || exit 1
+  [ -n "$id" ] || { echo "ERROR: no InstaBox sandbox named '$TARGET'." >&2; exit 1; }
+  name="$(ib_get_machine "$id" | jq -r '.name')"
+
+  # An absent --snapshot means the snapshot the sandbox was created from,
+  # which is what the API does too.
+  local snap_id="" snap_name=""
+  if [ -n "$SNAPSHOT" ]; then
+    snap_id="$(ib_resolve_snapshot "$SNAPSHOT")" || {
+      echo "ERROR: no InstaBox snapshot named '$SNAPSHOT'." >&2
+      exit 1
+    }
+    [ -n "$snap_id" ] || { echo "ERROR: no InstaBox snapshot named '$SNAPSHOT'." >&2; exit 1; }
+    snap_name="$(ib_get_snapshot "$snap_id" | jq -r '.name // ""')"
+  fi
+
+  echo "About to restore sandbox '$name' ($id)."
+  if [ -n "$snap_id" ]; then
+    echo "  Its disks will be put back to snapshot '$snap_name' ($snap_id)."
+  else
+    echo "  Its disks will be put back to the snapshot it was created from."
+  fi
+  echo "  Everything written to its disks since that snapshot is gone, running programs included."
+
+  local body
+  body="$(jq -n --arg s "$snap_id" --argjson stopped "$STOPPED_AFTER" \
+    '{} + (if $s == "" then {} else {snapshotId: $s} end) + (if $stopped then {desiredState: "stopped"} else {} end)')"
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[dry-run] Would restore '$name'."
+    echo "[dry-run] Request body: $body"
+    return 0
+  fi
+
+  if [ "$ASSUME_YES" != true ]; then
+    if [ ! -t 0 ]; then
+      echo "ERROR: stdin is not a TTY; pass --yes to confirm the restore." >&2
+      exit 1
+    fi
+    local reply
+    read -r -p "  Type the sandbox name to confirm: " reply
+    if [ "$reply" != "$name" ]; then
+      echo "Not confirmed. Nothing was restored."
+      exit 1
+    fi
+  fi
+
+  local status op_id
+  status="$(ib_request POST "/v1/machines/$id/restore" \
+    --idem "$(ib_idem_key rb-snapshot-restore)" --body "$body")"
+  if ! ib_ok "$status"; then
+    ib_error
+    exit 1
+  fi
+  op_id="$(jq -r '.id // empty' "$(ib_body_file)")"
+  echo "Restore accepted (operation $op_id). Waiting..."
+  if ! ib_wait_operation "$op_id" 600 >/dev/null; then
+    echo "ERROR: the restore operation failed." >&2
+    exit 1
+  fi
+
+  # A restore gives the sandbox new SSH host keys, so the key this tool
+  # recorded no longer matches. Both paths refresh it: a stopped sandbox
+  # is started later, and by then the stale key would fail the connection.
+  refresh_known_host "$name" || true
+
+  if [ "$STOPPED_AFTER" = true ]; then
+    echo "  Restored. The sandbox is left stopped."
+    return 0
+  fi
+
+  ib_wait_state "$id" running 300 >/dev/null || {
+    echo "WARNING: the sandbox did not reach the running state." >&2
+    return 1
+  }
+  echo "  Restored and running."
+
+  # The SSH token is minted fresh as well, so the entry never points at a
+  # credential that outlived the restore.
+  cmd_write_ssh_entry "$id" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -685,6 +907,8 @@ case "$CMD" in
   delete)     cmd_delete ;;
   snapshot)   cmd_snapshot ;;
   snapshots)  cmd_snapshots ;;
+  snapshot-delete)  cmd_snapshot_delete ;;
+  snapshot-restore) cmd_snapshot_restore ;;
   ssh-config) cmd_ssh_config ;;
   "")
     usage >&2
