@@ -214,27 +214,33 @@ consumes.
 ```bash
 ./remote-agent-bootstrap/t3-pair.sh              # every configured host
 ./remote-agent-bootstrap/t3-pair.sh instabox-1   # one host
+./remote-agent-bootstrap/t3-pair.sh --no-link    # mint the token only
 ```
 
-Tailscale mode is the default. `t3 pair --tailscale` publishes the server over
+Tailscale is required. `t3 pair --tailscale` publishes the server over
 Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.
-The script prints the `t3 environment link` command to run **on your own
-machine**:
+The script links the environment into your local T3 Code app itself:
 
 ```text
   Environment URL : https://instabox-tys203831.tail3260f2.ts.net
   Pairing code    : KNFFAHPYM4Y5
   Expires         : 2026-11-13T13:02:01.650Z
 
+  [OK] Linked instabox-1.
+```
+
+With `--no-link` it prints the `t3 environment link` command for you to run
+by hand instead:
+
+```text
   t3 environment link https://instabox-tys203831.tail3260f2.ts.net --pairing-code KNFFAHPYM4Y5 --access full-access
 ```
 
-Then confirm on your machine with `t3 environment list`.
+Confirm the result with `t3 environment list`, and drop the link again with
+`./remote-agent-bootstrap/t3-unpair.sh --host <host>`.
 
-The script does not run the link step itself — the linking machine is the one
-you are sitting at, so it cannot be automated from the control machine. Tokens
-expire (default `--ttl 15m`), so re-run `t3-pair.sh` for a fresh one. Revoke an
-existing link in the remote's Settings → Connections.
+Tokens expire (default `--ttl 15m`), so re-run `t3-pair.sh` for a fresh one.
+Revoke an existing link in the remote's Settings → Connections.
 ---
 
 ## Ongoing use
