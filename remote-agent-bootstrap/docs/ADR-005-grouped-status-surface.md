@@ -196,6 +196,11 @@ table.
   successful one with a hole in it.
 - The registry is one column wider and the parity check is one check
   stricter. Both are cheap, and both are mechanical.
+- The `dotfiles` component is no longer inspect-only. `dotfiles-sync.sh`
+  mirrors the synced payload (`dotfiles/.config/X` → `~/.config/X`) during
+  the deploy, so a freshly deployed target reports `OK` rather than
+  `PARTIAL`/`DRIFT`, and `uninstall.sh` removes the mirrored files before
+  removing the payload that names them.
 
 ## Alternatives Considered
 

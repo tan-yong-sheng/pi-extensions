@@ -9,7 +9,7 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
-- Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`
+- Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
 - Optionally runs `magpie library sync` for skills/MCP/instructions (`--library`)
 - Sets agent models to route through the hub gateway
 
@@ -194,9 +194,10 @@ Group columns:
 - **t3** — T3 CLI installed
 - **pi** — the coding agent group: runtime, extensions and binary
   dependencies. `OK` only when all three are complete
-- **dotfiles** — the dotfiles group: the synced tree and the `~/.config`
-  mirror derived from it. `OK` when both hold, `DRIFT` when the mirror has
-  drifted
+- **dotfiles** — the dotfiles group: the synced tree at
+  `~/.pi/agent/dotfiles` and the `~/.config` mirror the deploy writes from
+  it (`dotfiles/.config/X` → `~/.config/X`). `OK` when the mirror matches
+  the payload, `DRIFT` when it does not
 
 Group drill-downs — one wide table per group:
 
