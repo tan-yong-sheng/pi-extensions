@@ -81,6 +81,7 @@ existing one alone.
 - The `pr-size-guard` oracle test (`__tests__/pr-size-guard.oracle.test.ts`) compares the guard against a real `bash`, because the shell's own rules are the contract. It is a test-only dependency: the test skips itself when `bash` is absent, and the extension itself needs no shell.
 
 - `task-orchestrator/subagents/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
+- A **background** subagent runs `task-orchestrator/subagents/runner.ts` (the control-channel runner) under a JavaScript runtime, not under `pi`. The host's own `process.execPath` is used when it is `node` or `bun`; a compiled `pi` binary cannot execute TypeScript, so the runtime is then resolved from `PATH` (`node` or `bun`). When neither is found the dispatch is **refused** with an actionable message instead of falling back to a bare `node` that would fail to spawn with an opaque `ENOENT`. A foreground subagent (no `background:true`) does not use the runner script and needs no JS runtime on `PATH`.
 - `dcg-guard.ts` fails open if `dcg` is missing, so a broken install never wedges Pi.
 - Orca- and Herdr-managed files (`orca-*.ts`, `herdr-agent-state.ts`) are overwritten by their tool on reinstall; do not edit by hand.
 - `ketch`, `ctx`, `fff-mcp`, and `codebase-memory-mcp` are no longer used by any extension here — they are wired up as MCP servers in `~/.pi/agent/mcp.json` instead.

@@ -40,7 +40,7 @@ import { shellQuote } from "../../lib/shell-quote.ts";
 import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
-import { getRunnerInvocation } from "./runner-invocation.ts";
+import { getRunnerInvocation, missingRuntimeReason, runnerRuntime } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { parseInboxOp, runInboxAction } from "./inbox-action.ts";
 import { processDelivery } from "../delivery/delivery.ts";
@@ -819,7 +819,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string; noInlineFallback?: boolean },
+	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string; noInlineFallback?: boolean; resolveRuntime?: () => string | null },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
 	| { background: false; fallbackReason: string }
@@ -849,6 +849,14 @@ export async function runSingleAgentBackground(
 		return { background: false, fallbackReason: msg };
 	}
 	const effectiveModel = overrideModel ?? agent.model ?? dispatchDefaults.model;
+	// #115: the runtime is resolved BEFORE the first side effect, so a host
+	// with no JS runtime refuses the dispatch without leaving an orphaned
+	// prompt file behind. The resolution is a pure lookup; nothing is
+	// queued and nothing is spawned.
+	const runtime = (options?.resolveRuntime ?? runnerRuntime)();
+	if (runtime === null) {
+		return { background: false, refused: missingRuntimeReason() };
+	}
 	const args: string[] = ["--mode", "json", "-p", ...subtaskSessionArgs(options?.sessionFile)];
 	const perAgentThinkingBg = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
 	const effectiveThinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinkingBg;
@@ -870,7 +878,15 @@ export async function runSingleAgentBackground(
 	// CLI call — identical argv, runner script under the same runtime,
 	// unchanged PTY wrapper. The runner gives the child a live control
 	// inbox, so action=steer / action=followup can reach it mid-run.
-	const invocation = getRunnerInvocation(args);
+	//
+	// The runtime was resolved above, before any side effect, so this
+	// cannot fail: getRunnerInvocation gets the resolved runtime as a
+	// parameter and reports the refusal only if it is missing, which the
+	// check above already handled.
+	const invocation = getRunnerInvocation(args, { runtime });
+	if (!invocation.ok) {
+		return { background: false, refused: invocation.reason };
+	}
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
 	const groupNames = sessionGroups(sessionId);
