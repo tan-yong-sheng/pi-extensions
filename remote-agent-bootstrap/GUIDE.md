@@ -85,21 +85,31 @@ The `config.env` file lives outside the repo and is never committed.
 
 ---
 
-## Step 4: List your targets
+## Step 4: Configure targets (ssh_config)
 
-Create `~/.config/remote-agent-bootstrap/vms.txt`:
+Create `~/.config/remote-agent-bootstrap/ssh_config` using standard OpenSSH syntax. You can specify custom keys, ports, users, and aliases without modifying `~/.ssh/config`:
 
+```sshconfig
+Host instabox
+  HostName ssh.instabox.sh
+  Port 2222
+  User ibssh_zhgrrsy6onceyptfde744nd5w4
+  IdentityFile ~/.ssh/id_ed25519
+
+Host cloud-vm-a
+  HostName 203.0.113.10
+  User ubuntu
+  IdentityFile ~/.ssh/id_rsa_cloud
 ```
-# One SSH target per line. Lines starting with # are comments.
-laptop-vm
-ubuntu@203.0.113.10
-deploy@my-vm.tailnet-name.ts.net
-```
 
-Test SSH to each:
+`deploy.sh` and `status.sh` automatically detect this file and pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh`.
+
+If you don't create a `vms.txt`, `./deploy.sh --all` and `./status.sh` automatically extract the host names (`instabox`, `cloud-vm-a`) from `ssh_config`.
+
+Test SSH using your isolated config:
 
 ```bash
-ssh -o BatchMode=yes laptop-vm 'echo ok'
+ssh -F ~/.config/remote-agent-bootstrap/ssh_config instabox 'echo ok'
 # → ok
 ```
 

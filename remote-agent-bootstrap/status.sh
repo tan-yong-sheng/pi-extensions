@@ -17,6 +17,7 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
+SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 TARGETS=()
 
@@ -33,16 +34,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Default: read vms.txt
+# Default: read vms.txt or parse ssh_config Host entries
 if [ ${#TARGETS[@]} -eq 0 ]; then
-  if [ ! -f "$VMS_FILE" ]; then
-    echo "No targets. Create $VMS_FILE or pass hosts as arguments." >&2
+  if [ -f "$VMS_FILE" ]; then
+    while IFS= read -r line; do
+      line="${line%%#*}"; line="$(echo "$line" | xargs)"
+      [ -n "$line" ] && TARGETS+=("$line")
+    done < "$VMS_FILE"
+  elif [ -f "$SSH_CONFIG_FILE" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        Host\ *|host\ *)
+          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
+            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
+          done ;;
+      esac
+    done < "$SSH_CONFIG_FILE"
+  else
+    echo "No targets. Create $SSH_CONFIG_FILE, $VMS_FILE, or pass hosts as arguments." >&2
     exit 1
   fi
-  while IFS= read -r line; do
-    line="${line%%#*}"; line="$(echo "$line" | xargs)"
-    [ -n "$line" ] && TARGETS+=("$line")
-  done < "$VMS_FILE"
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
@@ -59,16 +70,40 @@ printf "%-20s %-10s %-10s %-10s %-10s\n" "--------------------" "----------" "--
 ONLINE=0
 OFFLINE=0
 
+SSH_OPTS=()
+if [ -f "$SSH_CONFIG_FILE" ]; then
+  SSH_OPTS=(-F "$SSH_CONFIG_FILE")
+fi
+parse_target() {
+  local raw="$1" port="" suffix=""
+  SSH_OPTS=()
+  if [ -f "$SSH_CONFIG_FILE" ]; then
+    SSH_OPTS=(-F "$SSH_CONFIG_FILE")
+  fi
+  case "$raw" in
+    *@*:*)
+      suffix="${raw##*:}"
+      if [[ "$suffix" =~ ^[0-9]+$ ]]; then port="$suffix"; raw="${raw%:*}"; fi ;;
+    *:*)
+      suffix="${raw##*:}"
+      if [[ "$suffix" =~ ^[0-9]+$ ]]; then port="$suffix"; raw="${raw%:*}"; fi ;;
+  esac
+  if [ -n "$port" ]; then SSH_OPTS+=(-p "$port"); fi
+  TARGET_HOST="$raw"
+}
+
 for host in "${TARGETS[@]}"; do
+  parse_target "$host"
+  host="$TARGET_HOST"
   # SSH check
-  if ! ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" 'echo ok' >/dev/null 2>&1; then
+  if ! ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 "$TARGET_HOST" 'echo ok' >/dev/null 2>&1; then
     printf "%-20s %-10s %-10s %-10s %-10s\n" "$host" "DOWN" "-" "-" "-"
     OFFLINE=$((OFFLINE + 1))
     continue
   fi
 
   # Magpie + provider check
-  remote_status="$(ssh -o BatchMode=yes "$host" '
+  remote_status="$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" '
     command -v magpie >/dev/null 2>&1 || { echo "NO_MAGPIE"; exit 0; }
     magpie provider test hub >/dev/null 2>&1 && echo "PROVIDER_OK" || echo "PROVIDER_FAIL"
   ' 2>/dev/null || echo "SSH_FAIL")"
@@ -81,7 +116,7 @@ for host in "${TARGETS[@]}"; do
   esac
 
   # Agent routing check (count agents with hub/ models)
-  agents_st="$(ssh -o BatchMode=yes "$host" '
+  agents_st="$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$TARGET_HOST" '
     magpie ls 2>/dev/null | grep -c "hub/" || echo "0"
   ' 2>/dev/null | tr -d '[:space:]')"
   agents_st="${agents_st:-0}"
