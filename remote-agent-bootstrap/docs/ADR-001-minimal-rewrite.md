@@ -23,13 +23,16 @@ targets at the time of this rewrite.
 
 ## Decision
 
-Replace the kit with two scripts:
+Replace the kit with a small set of scripts:
 
-- `deploy.sh` (~150 lines): SSH bootstrap per host using Magpie native commands
-- `status.sh` (~50 lines): fleet health check
+- `deploy.sh`: SSH bootstrap per host using Magpie native commands
+- `status.sh`: fleet health check
+- `t3-pair.sh`: mints T3 pairing tokens per host (added later, after live
+  testing showed `t3 pair --tailscale` was the only way to reach a headless
+  T3 environment from another machine)
 
-Drop: interactive menus, dry-run fingerprinting, web console, T3 pairing,
-uninstall script, generated replay scripts, model catalog validation.
+Drop: interactive menus, dry-run fingerprinting, web console, uninstall script,
+generated replay scripts, model catalog validation.
 
 Keep the old branch `feat/remote-agent-bootstrap-kit` as reference. Every
 script and ADR is preserved there for cherry-picking if a real fleet returns.
@@ -57,6 +60,7 @@ script and ADR is preserved there for cherry-picking if a real fleet returns.
 
 ## Verification
 
-- `bash -n` on both scripts
+- `bash -n` on every script
 - `./deploy.sh --help` and `./status.sh --help` print usage
-- Manual test on a real VM (pending — no reachable targets at time of writing)
+- Live deploy against `instabox-1` and `instabox-2`: `Deploy complete: 2 targets, 0 failed`
+- Live `t3-pair.sh` against both hosts: `2 paired, 0 failed, 2 total`
