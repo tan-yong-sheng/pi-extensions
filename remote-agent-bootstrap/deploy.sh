@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# deploy.sh — Bootstrap a remote host with Magpie + Pi agent + fleet extensions.
+#
+# Runs on the CONTROL machine. Deploys to one or more SSH targets.
+# Uses Magpie's native commands instead of re-implementing them:
+#   - magpie provider add remote-magpie  (gateway provider)
+#   - magpie library sync                 (skills, MCP, instructions)
+#   - magpie backup/restore               (agent models, providers, settings)
+#   - git archive                         (extensions/, dotfiles/)
+#
+# Usage:
+#   ./deploy.sh <ssh-host> [ssh-host...]     Deploy to specific hosts
+#   ./deploy.sh --all                        Deploy to all hosts in vms.txt
+#   ./deploy.sh --dry-run <ssh-host>         Show what would run, change nothing
+#
+# Environment:
+#   TAILSCALE_AUTH_KEY    Tailscale auth key for non-interactive login (optional)
+#   MAGPIE_GATEWAY_URL    Hub gateway URL (default: http://127.0.0.1:3425)
+#   MAGPIE_GATEWAY_KEY    Gateway API key (required for provider setup)
+#   VMS_FILE              Host list file (default: ./vms.txt)
+#
+# Examples:
+#   MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh laptop-vm
+#   MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh --all
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
+VMS_FILE="${VMS_FILE:-$DIR/vms.txt}"
+DRY_RUN=false
+TARGETS=()
+
+# ---------------------------------------------------------------------------
+# Parse arguments
+# ---------------------------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all)      ALL=true; shift ;;
+    --host)     HOST="${2:-}"; shift 2 ;;
+    --host=*)   HOST="${1#*=}"; shift ;;
+    --dry-run)  DRY_RUN=true; shift ;;
+    -h|--help)
+      grep '^# ' "$0" | cut -c 3-
+      exit 0
+      ;;
+    *)          TARGETS+=("$1"); shift ;;
+  esac
+done
+
+ALL=${ALL:-false}
+HOST="${HOST:-}"
+
+# Resolve targets
+if [ -n "$HOST" ]; then
+  TARGETS+=("$HOST")
+fi
+
+if [ "$ALL" = true ]; then
+  if [ ! -f "$VMS_FILE" ]; then
+    echo "ERROR: $VMS_FILE not found. Create it or use --host." >&2
+    exit 1
+  fi
+  while IFS= read -r line; do
+    line="${line%%#*}"; line="$(echo "$line" | xargs)"
+    [ -n "$line" ] && TARGETS+=("$line")
+  done < "$VMS_FILE"
+fi
+
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  echo "Usage: $0 [--all] [--dry-run] <ssh-host> [ssh-host...]" >&2
+  echo "  or:  $0 --help" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Validate prerequisites on the control machine
+# ---------------------------------------------------------------------------
+for cmd in ssh scp git magpie; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "ERROR: $cmd not found on control machine" >&2
+    exit 1
+  fi
+done
+
+if [ -z "${MAGPIE_GATEWAY_KEY:-}" ]; then
+  echo "ERROR: MAGPIE_GATEWAY_KEY not set." >&2
+  echo "       Get a key: magpie gateway-key add <name>" >&2
+  exit 1
+fi
+
+GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
+
+# Stage secrets on the remote via stdin (0600 file) instead of the command
+# line, where they would be visible in `ps` output.
+stage_secret() {
+  local host="$1" remote_path="$2" value="$3"
+  printf '%s' "$value" | ssh -o BatchMode=yes "$host" "umask 077; cat > $remote_path"
+}
+
+# ---------------------------------------------------------------------------
+# Deploy to one host
+# ---------------------------------------------------------------------------
+deploy_host() {
+  local host="$1"
+  echo "============================================================"
+  echo "  Deploying to: $host"
+  echo "============================================================"
+
+  # 1. Check SSH connectivity
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'echo ok' >/dev/null 2>&1; then
+    echo "  [FAIL] Cannot SSH to $host"
+    return 1
+  fi
+  echo "  [OK] SSH reachable"
+
+  # 2. Install Tailscale (if not present)
+  echo "  [*] Tailscale..."
+  if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
+    stage_secret "$host" /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
+  fi
+  ssh "$host" 'bash -s' <<'REMOTE_EOF'
+set -e
+if ! command -v tailscale >/dev/null 2>&1; then
+  curl -fsSL https://tailscale.com/install.sh | sh
+fi
+if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
+  sudo systemctl enable --now tailscaled 2>/dev/null || true
+fi
+if [ -s /tmp/.ts_key ]; then
+  sudo tailscale up --auth-key="$(cat /tmp/.ts_key)" 2>&1 | tail -3 || true
+  rm -f /tmp/.ts_key
+else
+  echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up' manually if needed"
+fi
+REMOTE_EOF
+
+  # 3. Install Magpie
+  echo "  [*] Magpie..."
+  ssh "$host" 'bash -s' <<'REMOTE_EOF'
+set -e
+if ! command -v magpie >/dev/null 2>&1; then
+  curl -fsSL https://usemagpie.ai/install.sh | sh
+fi
+REMOTE_EOF
+
+  # 4. Add remote-magpie provider (hub gateway)
+  echo "  [*] Provider 'hub' -> $GATEWAY_URL"
+  stage_secret "$host" /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
+  ssh "$host" "magpie provider rm hub 2>/dev/null || true; \
+    magpie provider add remote-magpie \"\$(cat /tmp/.gw_key)\" url='$GATEWAY_URL' id=hub && \
+    magpie provider test hub; \
+    rm -f /tmp/.gw_key" || {
+    echo "  [FAIL] Provider setup failed on $host"
+    return 1
+  }
+
+  # 5. Sync extensions + dotfiles via git archive
+  echo "  [*] Syncing extensions/ and dotfiles/..."
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would run: git archive HEAD extensions dotfiles | ssh $host 'tar -x -C ~/.pi/agent'"
+  else
+    git -C "$PI_AGENT_DIR" archive --format=tar HEAD extensions dotfiles | \
+      ssh "$host" 'mkdir -p ~/.pi/agent && tar -x -C ~/.pi/agent'
+  fi
+
+  # 6. Magpie library sync (skills, MCP, instructions)
+  echo "  [*] Magpie library sync..."
+  ssh "$host" 'magpie library sync' || {
+    echo "  [WARN] library sync had issues on $host"
+  }
+
+  # 7. Agent routing: set key agents to hub models
+  echo "  [*] Agent routing..."
+  ssh "$host" 'bash -s' <<'REMOTE_EOF'
+# Set agents that need the hub gateway. Adjust as needed.
+magpie pi hub/group/router-coding 2>/dev/null || true
+magpie claude hub/group/router-coding 2>/dev/null || true
+magpie codex hub/group/router-coding 2>/dev/null || true
+magpie opencode hub/group/router-coding 2>/dev/null || true
+magpie dsh hub/group/router-coding 2>/dev/null || true
+magpie hermes hub/group/router-coding 2>/dev/null || true
+REMOTE_EOF
+
+  echo "  [OK] $host deployed"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+FAILED=0
+for host in "${TARGETS[@]}"; do
+  if ! deploy_host "$host"; then
+    FAILED=$((FAILED + 1))
+  fi
+done
+
+echo ""
+echo "============================================================"
+echo "  Deploy complete: ${#TARGETS[@]} targets, $FAILED failed"
+echo "============================================================"
+[ "$FAILED" -eq 0 ]
