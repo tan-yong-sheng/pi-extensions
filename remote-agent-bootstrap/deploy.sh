@@ -318,16 +318,22 @@ deploy_component() {
 # database, and leaving it behind means the operator's client keeps an
 # environment that can never answer. t3-unpair.sh owns that resolution, so this
 # calls it with --local-only: the remote teardown has already run above.
+#
+# The link is dropped whether or not the remote teardown succeeded, and
+# whether or not the target was reachable at all: a link to a dead host is
+# the problem the operator is trying to solve, so the local cleanup cannot
+# be conditional on the remote part. ADR-004 states this rule.
 uninstall_host() {
   echo "  [*] Removing what the deploy installed..."
 
+  local remote_failed=false
   if [ "$DRY_RUN" = true ]; then
     echo "    [dry-run] would run scripts/uninstall.sh on the target"
   else
-    remote_run_script "$SCRIPTS_DIR/uninstall.sh" || {
+    if ! remote_run_script "$SCRIPTS_DIR/uninstall.sh"; then
       echo "  [FAIL] the uninstall script failed on $TRANSPORT_TARGET"
-      return 1
-    }
+      remote_failed=true
+    fi
   fi
 
   # The local SSH entry belongs to the toolkit, not the target. For an
@@ -366,6 +372,11 @@ uninstall_host() {
     echo "    [!] t3-unpair.sh not found; the local T3 link may remain."
   fi
 
+  if [ "$remote_failed" = true ]; then
+    echo "  [PARTIAL] $TRANSPORT_TARGET: the remote teardown failed, but the local T3 link was dropped."
+    return 1
+  fi
+
   echo "  [OK] $TRANSPORT_TARGET uninstalled"
   return 0
 }
@@ -384,12 +395,24 @@ deploy_host() {
 
   # 1. Check the target answers. A provider-managed target may be stopped;
   #    ask the transport to bring it up first.
+  #
+  #    An uninstall does not need the target to answer. The remote teardown is
+  #    best-effort, and the local cleanup — the SSH entry and the local T3
+  #    link — is exactly what the operator needs when the target is already
+  #    gone. So an unreachable target fails the remote part, and the local
+  #    part still runs. ADR-004: the link is dropped "whether or not the
+  #    remote teardown succeeded".
   if ! transport_reachable "$TARGET"; then
     if [ "$DRY_RUN" != true ] && transport_ensure_ready "$TARGET" >/dev/null; then
       echo "  [OK] Target brought up"
     fi
   fi
   if ! transport_reachable "$TARGET"; then
+    if [ "$UNINSTALL" = true ]; then
+      echo "  [!] Cannot reach $TRANSPORT_TARGET; continuing with the local cleanup only."
+      uninstall_host
+      return $?
+    fi
     echo "  [FAIL] Cannot reach $TRANSPORT_TARGET"
     return 1
   fi
