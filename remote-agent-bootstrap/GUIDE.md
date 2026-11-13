@@ -157,7 +157,7 @@ What `deploy.sh` does per host, in order:
 4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout.
 5. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
 6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint.
-7. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`.
+7. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`, then mirrors `dotfiles/.config/` into the target's `~/.config/` so the tracked tree is live.
 8. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
 9. **Library** — optional; `magpie library sync` runs only with `--library`.
 10. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
@@ -195,7 +195,7 @@ Or check from the hub:
 ./remote-agent-bootstrap/status.sh tailscale        # tailscale state/IP/version
 ./remote-agent-bootstrap/status.sh t3               # t3 install/service/version
 ./remote-agent-bootstrap/status.sh pi               # runtime/extensions/dependencies detail
-./remote-agent-bootstrap/status.sh dotfiles         # dotfile drift against the tracked tree
+./remote-agent-bootstrap/status.sh dotfiles         # dotfile mirror state: ~/.config vs the synced payload
 ```
 
 The overview shows `SSH` and one column per top-level group (`tailscale`,

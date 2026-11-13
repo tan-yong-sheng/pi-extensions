@@ -260,8 +260,6 @@ if [ "$dot_present" -eq 1 ]; then
   fi
 fi
 
-dotrepo_col="MISSING"; [ "$dotrepo_present" -eq 1 ] && dotrepo_col="OK"
-
 # The dotfiles group owns two facts: the synced tree, and the ~/.config
 # mirror derived from it. It is OK only when both hold, and DRIFT when the
 # mirror does not match the payload.
@@ -270,14 +268,6 @@ if [ "$dotrepo_present" -eq 1 ] && [ "$dot_present" -eq 1 ]; then
   if [ "$dot_col" = "OK" ]; then dotfiles_col="OK"; else dotfiles_col="DRIFT"; fi
 elif [ "$dotrepo_present" -eq 1 ] || [ "$dot_present" -eq 1 ]; then
   dotfiles_col="PARTIAL"
-fi
-
-routing_col="MISSING"
-if [ "$routing_count" -gt 0 ] 2>/dev/null; then routing_col="OK"; fi
-
-deps_col="MISSING"
-if [ "$deps_present" -gt 0 ]; then
-  if [ "$deps_present" -eq "$deps_total" ]; then deps_col="OK"; else deps_col="PARTIAL"; fi
 fi
 
 case "$mode" in

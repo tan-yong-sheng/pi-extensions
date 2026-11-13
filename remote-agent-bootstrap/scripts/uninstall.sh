@@ -99,9 +99,23 @@ remove "$HOME/.local/bin/pi" "the pi symlink in ~/.local/bin"
 #
 # Only the trees the deploy synced. The agent's own settings.json and the
 # rest of ~/.pi/agent are not ours to remove.
+#
+# The dotfiles payload is a HOME mirror: dotfiles-sync.sh copied each file
+# under ~/.pi/agent/dotfiles/.config into the matching path under ~/.config.
+# Those copies are ours too, so they go first — while the payload is still
+# there to say which files they are. Anything under ~/.config the payload
+# did not name is the user's and stays.
 # ---------------------------------------------------------------------------
 remove "$HOME/.pi/agent/extensions" "the synced extensions tree"
-remove "$HOME/.pi/agent/dotfiles" "the synced dotfiles tree"
+
+payload="$HOME/.pi/agent/dotfiles"
+if [ -d "$payload/.config" ]; then
+  while IFS= read -r src; do
+    rel="${src#"$payload"/}"
+    remove "$HOME/$rel" "the mirrored dotfile $rel"
+  done < <(find "$payload/.config" -type f 2>/dev/null | sort)
+fi
+remove "$payload" "the synced dotfiles tree"
 
 # ---------------------------------------------------------------------------
 # 4. T3 Code and its user service

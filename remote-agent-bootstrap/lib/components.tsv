@@ -25,6 +25,8 @@
 #                Use "-" for a component deploy.sh does not install.
 #                There are no opt-out flags: a deploy installs every
 #                component in this table.
+#                Rows run in file order, so a script that consumes an
+#                archive: payload must sit below the archive: row.
 #   notes        free text; ignored by the scripts.
 #
 # To add a component: add a row here, add its probe mode to scripts/probe.sh,
@@ -41,4 +43,4 @@ pi|PI|pi|pi|deploy|script:coding-agent.sh|Pi coding agent runtime
 extensions|EXT|pi|extensions|deploy|archive:extensions|Tracked Pi extensions synced into ~/.pi/agent/extensions
 ext-deps|DEPS|pi|ext-deps|deploy|script:ext-deps.sh|External binaries the synced extensions need (dcg, pueue); without dcg the destructive-command guard fails open
 dotfiles-repo|DOTREPO|dotfiles|dotfiles-repo|deploy|archive:dotfiles|Tracked dotfiles tree synced into ~/.pi/agent/dotfiles
-dotfiles|DOTFILES|dotfiles|dotfiles|inspect|-|Whether the target's ~/.config mirrors the tracked dotfiles tree
+dotfiles|DOTFILES|dotfiles|dotfiles|deploy|script:dotfiles-sync.sh|Mirrors the synced payload into ~/.config so the tracked tree is live
