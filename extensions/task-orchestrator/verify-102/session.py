@@ -8,6 +8,7 @@ message in order. We pass each step as a separate positional arg.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -27,12 +28,6 @@ def run_session(label, steps, timeout=600, thinking="off", cwd=None):
     cwd = cwd or RUN_DIR
     out_path = EVIDENCE / f"{label}-session.out"
     err_path = EVIDENCE / f"{label}-session.err"
-    # Build the pi command. Each step is a separate positional message.
-    args = ["script", "-q", "-c",
-            "pi --mode json -p --no-session "
-            f"--model {MODEL} --thinking {thinking} "
-            + " ".join(f"{json.dumps(s)}" for s in steps)
-            + " /dev/null"]
     # script -c takes the command as one string; build it carefully.
     pi_cmd = ("pi --mode json -p --no-session "
               f"--model {MODEL} --thinking {thinking} "
@@ -42,11 +37,23 @@ def run_session(label, steps, timeout=600, thinking="off", cwd=None):
     env["PI_CODING_AGENT_DIR"] = AGENT_DIR
     print(f"[{time.strftime('%H:%M:%S')}] session[{label}] starting ({len(steps)} steps)", flush=True)
     with open(out_path, "w") as fo, open(err_path, "w") as fe:
-        p = subprocess.Popen(full, shell=True, stdout=fo, stderr=fe, env=env)
+        # start_new_session puts the shell and everything it spawns
+        # (script(1), pi) into their own process group, so the timeout
+        # below can kill the whole tree. Without it, killing the shell
+        # leaves the pi child running and holding the log files open.
+        p = subprocess.Popen(full, shell=True, stdout=fo, stderr=fe, env=env,
+                             start_new_session=True)
         try:
             rc = p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            p.kill()
+            # Kill the group, not just the shell: p.kill() alone signals
+            # only the direct child, and the descendants that actually
+            # hold the pipes keep running.
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                p.kill()
+            p.wait()
             rc = -1
     print(f"[{time.strftime('%H:%M:%S')}] session[{label}] done rc={rc}", flush=True)
     return rc, out_path, err_path
