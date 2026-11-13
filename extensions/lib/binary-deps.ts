@@ -179,6 +179,25 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 			"FAIL-OPEN: the guard allows every command, so destructive commands run unguarded and nothing warns the user.",
 	},
 	{
+		name: "node",
+		label: "node or bun",
+		purpose:
+			"Runs the task-orchestrator runner script (a TypeScript file) for background subagents, when the pi host is not itself node or bun.",
+		consumers: ["task-orchestrator/"],
+		// Optional: the host's own process.execPath is used when it is
+		// node or bun, which covers every normal pi install. Only a
+		// compiled pi binary needs a runtime on PATH — and there the
+		// dispatch refuses with an actionable message instead of failing
+		// late, so a missing runtime degrades one feature rather than
+		// the whole extension.
+		severity: "optional",
+		envVar: "",
+		install: "none",
+		source: "https://nodejs.org",
+		degradeMode:
+			"A background subagent is refused at dispatch: install Node.js (>=22.19) or Bun and ensure one is on PATH. A foreground subagent is unaffected.",
+	},
+	{
 		name: "gh",
 		label: "gh",
 		purpose: "Resolves the base branch of an existing PR; optional for the size guard.",

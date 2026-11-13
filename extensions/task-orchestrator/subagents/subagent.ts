@@ -40,7 +40,7 @@ import { shellQuote } from "../../lib/shell-quote.ts";
 import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
-import { getRunnerInvocation, missingRuntimeReason, runnerRuntime } from "./runner-invocation.ts";
+import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { parseInboxOp, runInboxAction } from "./inbox-action.ts";
 import { processDelivery } from "../delivery/delivery.ts";
@@ -819,7 +819,7 @@ export async function runSingleAgentBackground(
 	ctx: { sessionManager: { getSessionId(): string }; ui: { notify: (m: string, l: "info" | "warning" | "error") => void } },
 	overrideModel?: string,
 	overrideThinkingLevel?: ThinkingLevel,
-	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string; noInlineFallback?: boolean; resolveRuntime?: () => string | null },
+	options?: { onCompletion?: DispatchWake; completionInstruction?: string; after?: string; priority?: number; delay?: string; worktree?: string; sessionFile?: string; noInlineFallback?: boolean; runtimeOptions?: RunnerRuntimeOptions },
 ): Promise<
 	| { background: true; taskId: string; group: string; command: string; agentSource: AgentConfig["source"] }
 	| { background: false; fallbackReason: string }
@@ -853,9 +853,26 @@ export async function runSingleAgentBackground(
 	// with no JS runtime refuses the dispatch without leaving an orphaned
 	// prompt file behind. The resolution is a pure lookup; nothing is
 	// queued and nothing is spawned.
-	const runtime = (options?.resolveRuntime ?? runnerRuntime)();
-	if (runtime === null) {
-		return { background: false, refused: missingRuntimeReason() };
+	//
+	// The refusal is DELIBERATELY hard, unlike the pueue-missing branch
+	// above, which degrades to a foreground run when this caller can do
+	// that. Two reasons for the difference:
+	//  - A missing pueue is a queue problem: the work itself can run
+	//    inline, so degrading loses only the queue options.
+	//  - A missing JS runtime means the runner script cannot execute AT
+	//    ALL. The foreground path does not use the runner script, so
+	//    degrading would be technically possible — but it would silently
+	//    change what the caller asked for (a detached child with a live
+	//    control inbox) into an inline run, and the caller would have no
+	//    way to tell. The user asked for "refuse at dispatch", so the
+	//    refusal stands and the message names the foreground path.
+	// One seam, not two: runtimeOptions is the same object
+	// runner-invocation.ts already exposes, so the tests inject through
+	// the module that owns the fact rather than through a bespoke
+	// closure here.
+	const resolution = resolveRunnerRuntime(options?.runtimeOptions ?? {});
+	if (!resolution.ok) {
+		return { background: false, refused: resolution.reason };
 	}
 	const args: string[] = ["--mode", "json", "-p", ...subtaskSessionArgs(options?.sessionFile)];
 	const perAgentThinkingBg = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
@@ -883,7 +900,7 @@ export async function runSingleAgentBackground(
 	// cannot fail: getRunnerInvocation gets the resolved runtime as a
 	// parameter and reports the refusal only if it is missing, which the
 	// check above already handled.
-	const invocation = getRunnerInvocation(args, { runtime });
+	const invocation = getRunnerInvocation(args, { runtime: resolution.runtime });
 	if (!invocation.ok) {
 		return { background: false, refused: invocation.reason };
 	}
