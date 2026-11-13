@@ -9,6 +9,10 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Runs `magpie library sync` for skills/MCP/instructions
 - Sets agent models to route through the hub gateway
 
+## Step-by-step guide
+
+See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing config, deploying, verifying, and troubleshooting.
+
 ## What this does NOT do
 
 - No interactive menus, no dry-run fingerprinting, no web console
