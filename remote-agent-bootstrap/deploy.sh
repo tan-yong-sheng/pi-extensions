@@ -13,22 +13,40 @@
 #   ./deploy.sh --all                        Deploy to all hosts in vms.txt
 #   ./deploy.sh --dry-run <ssh-host>         Show what would run, change nothing
 #
-# Environment:
-#   TAILSCALE_AUTH_KEY    Tailscale auth key for non-interactive login (optional)
-#   MAGPIE_GATEWAY_URL    Hub gateway URL (default: http://127.0.0.1:3425)
-#   MAGPIE_GATEWAY_KEY    Gateway API key (required for provider setup)
-#   VMS_FILE              Host list file (default: ./vms.txt)
+# Configuration (in order of precedence):
+#   1. Environment variables already set in the shell
+#   2. ~/.config/remote-agent-bootstrap/config.env
+#   3. Interactive prompts (for missing required values)
+#
+# Config file: ~/.config/remote-agent-bootstrap/config.env
+#   MAGPIE_GATEWAY_KEY=sk-...
+#   MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
+#   TAILSCALE_AUTH_KEY=tskey-...
+#
+# Host list: ~/.config/remote-agent-bootstrap/vms.txt
+#   One SSH target per line. Lines starting with # are comments.
 #
 # Examples:
-#   MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh laptop-vm
-#   MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh --all
+#   ./deploy.sh laptop-vm
+#   ./deploy.sh --all
+#   MAGPIE_GATEWAY_KEY=sk-... ./deploy.sh --host laptop-vm
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
-VMS_FILE="${VMS_FILE:-$DIR/vms.txt}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 DRY_RUN=false
 TARGETS=()
+
+# ---------------------------------------------------------------------------
+# Load config file if it exists (does not override existing env vars)
+# ---------------------------------------------------------------------------
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck disable=SC1090
+  set -a; source "$CONFIG_FILE"; set +a
+fi
 
 # ---------------------------------------------------------------------------
 # Parse arguments
@@ -57,7 +75,8 @@ fi
 
 if [ "$ALL" = true ]; then
   if [ ! -f "$VMS_FILE" ]; then
-    echo "ERROR: $VMS_FILE not found. Create it or use --host." >&2
+    echo "ERROR: $VMS_FILE not found." >&2
+    echo "       Create it or use --host <ssh-target>." >&2
     exit 1
   fi
   while IFS= read -r line; do
@@ -67,7 +86,7 @@ if [ "$ALL" = true ]; then
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
-  echo "Usage: $0 [--all] [--dry-run] <ssh-host> [ssh-host...]" >&2
+  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [ssh-target...]" >&2
   echo "  or:  $0 --help" >&2
   exit 1
 fi
@@ -82,9 +101,21 @@ for cmd in ssh scp git magpie; do
   fi
 done
 
+# Prompt for required values if not set
 if [ -z "${MAGPIE_GATEWAY_KEY:-}" ]; then
-  echo "ERROR: MAGPIE_GATEWAY_KEY not set." >&2
-  echo "       Get a key: magpie gateway-key add <name>" >&2
+  if [ -t 0 ]; then
+    read -r -s -p "Magpie gateway API key (sk-magpie-...): " MAGPIE_GATEWAY_KEY
+    echo ""
+  else
+    echo "ERROR: MAGPIE_GATEWAY_KEY not set." >&2
+    echo "       Set it in $CONFIG_FILE or as an env var." >&2
+    echo "       Get a key: magpie gateway-key add <name>" >&2
+    exit 1
+  fi
+fi
+
+if [ -z "$MAGPIE_GATEWAY_KEY" ]; then
+  echo "ERROR: MAGPIE_GATEWAY_KEY is empty." >&2
   exit 1
 fi
 

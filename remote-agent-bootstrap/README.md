@@ -16,47 +16,79 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - No uninstall script (use `magpie uninstall --yes` on the target)
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
-## Prerequisites
+## Configuration
 
-On the **control machine** (this repo's host):
-- `ssh`, `scp`, `git`, `magpie` on PATH
-- `MAGPIE_GATEWAY_KEY` env var set (get one: `magpie gateway-key add <name>`)
-- Optional: `TAILSCALE_AUTH_KEY` for non-interactive Tailscale login
-- Optional: `MAGPIE_GATEWAY_URL` (default: `http://127.0.0.1:3425`)
+All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so secrets never touch git.
 
-On each **target**:
-- SSH access (key-based auth recommended)
-- Linux with `curl`, `sudo` access for package installs
+```
+~/.config/remote-agent-bootstrap/
+  config.env      # env vars (gateway key, URL, tailscale key)
+  vms.txt         # SSH targets (one per line)
+```
+
+### config.env
+
+```bash
+# ~/.config/remote-agent-bootstrap/config.env
+MAGPIE_GATEWAY_KEY=sk-magpie-...
+MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
+TAILSCALE_AUTH_KEY=tskey-auth-...    # optional
+```
+
+`deploy.sh` loads this file automatically. Env vars already set in your shell take precedence.
+
+### vms.txt
+
+```
+# ~/.config/remote-agent-bootstrap/vms.txt
+# One SSH target per line. Lines starting with # are comments.
+laptop-vm
+ubuntu@203.0.113.10
+deploy@my-vm.tailnet-name.ts.net
+```
 
 ## Usage
 
 ```bash
 # Deploy to one host
-MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh --host laptop-vm
+./deploy.sh --host laptop-vm
 # or positional:
-MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh laptop-vm
+./deploy.sh laptop-vm
 
 # Deploy to all hosts in vms.txt
-MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh --all
+./deploy.sh --all
 
 # Dry run (show what would happen)
-MAGPIE_GATEWAY_KEY=sk-magpie-... ./deploy.sh --dry-run laptop-vm
+./deploy.sh --dry-run --host laptop-vm
 
 # Check fleet status
 ./status.sh
 ./status.sh laptop-vm cloud-vm-a
 ```
 
-## vms.txt
+## Environment variables
 
-Create `vms.txt` with one SSH target per line:
+| Var | Required | Default | What it controls |
+|---|---|---|---|
+| `MAGPIE_GATEWAY_KEY` | yes | — | API key for the hub gateway; `deploy.sh` prompts if missing and stdin is a TTY |
+| `MAGPIE_GATEWAY_URL` | no | `http://127.0.0.1:3425` | Hub gateway URL |
+| `TAILSCALE_AUTH_KEY` | no | — | Tailscale auth key for non-interactive login |
+| `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path |
+| `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.env` | Override config file path |
+| `PI_AGENT_DIR` | no | `~/.pi/agent` | Path to this repo (for git archive) |
+| `XDG_CONFIG_HOME` | no | `~/.config` | Base config directory |
 
+## Getting the values
+
+On the hub machine:
+
+```bash
+magpie gateway-key list          # see existing keys
+magpie gateway-key add fleet     # mint a new one → sk-magpie-...
 ```
-# laptop-vm
-# ubuntu@203.0.113.10
-# deploy@my-vm.tailnet-name.ts.net
-laptop-vm
-```
+
+Tailscale auth key: admin console → Settings → Keys → Generate auth key.
+Gateway URL: hub's Tailscale IP + port, e.g. `http://100.94.91.88:3425`.
 
 ## After deploy
 
