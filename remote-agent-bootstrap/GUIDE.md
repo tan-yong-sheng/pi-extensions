@@ -364,7 +364,9 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 
 ## What's deliberately out of scope
 
-- **Uninstall** — use `magpie uninstall --yes` on the target.
+- **Uninstall** — `./deploy.sh --uninstall <host>` tears down what the deploy
+  installed, including the local T3 link. `magpie uninstall --yes` on the
+  target removes Magpie itself.
 - **Web console** — removed; `status.sh` covers fleet health.
 - **Parallel deployment** — `deploy.sh` stays sequential.
 

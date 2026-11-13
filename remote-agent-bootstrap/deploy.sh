@@ -313,6 +313,11 @@ deploy_component() {
 #
 # The sandbox itself is deliberately not touched. Deleting it destroys its
 # disk and stays a separate, explicit command.
+#
+# The local T3 link comes out too. t3-pair.sh writes it into the local T3 Code
+# database, and leaving it behind means the operator's client keeps an
+# environment that can never answer. t3-unpair.sh owns that resolution, so this
+# calls it with --local-only: the remote teardown has already run above.
 uninstall_host() {
   echo "  [*] Removing what the deploy installed..."
 
@@ -339,6 +344,26 @@ uninstall_host() {
     fi
     echo "    [*] The sandbox itself was left alone."
     echo "    [*] To delete it: providers/instabox.sh delete $TRANSPORT_TARGET"
+  fi
+
+  # 5. Drop the local T3 link.
+  #
+  #    Non-fatal: a control machine without a usable local t3 CLI, or a target
+  #    that was never paired, must not fail the uninstall. t3-unpair.sh reports
+  #    the manual recovery command in that case.
+  #
+  #    $TARGET, not $TRANSPORT_TARGET: the provider prefix is one of the alias
+  #    spellings t3-unpair.sh matches the link label against ("instabox:dev-box"
+  #    also tries "instabox-dev-box", which is what the T3 environment is
+  #    labelled). The bare transport name matches nothing.
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would drop the local T3 link for $TARGET"
+  elif [ -x "$DIR/t3-unpair.sh" ]; then
+    if ! "$DIR/t3-unpair.sh" --host "$TARGET" --local-only; then
+      echo "    [!] could not drop the local T3 link; run './t3-unpair.sh --host $TARGET' by hand."
+    fi
+  else
+    echo "    [!] t3-unpair.sh not found; the local T3 link may remain."
   fi
 
   echo "  [OK] $TRANSPORT_TARGET uninstalled"

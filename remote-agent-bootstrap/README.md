@@ -33,7 +33,9 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 ## What this does NOT do
 
 - No interactive menus, no web console
-- No uninstall script (use `magpie uninstall --yes` on the target)
+- No removal of Magpie itself (use `magpie uninstall --yes` on the target).
+  `deploy.sh --uninstall <target>` tears down what the deploy installed,
+  including the local T3 link
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration
@@ -88,6 +90,9 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 
 # Dry run (show what would happen)
 ./deploy.sh --dry-run --host laptop-vm
+
+# Tear down what the deploy installed, including the local T3 link
+./deploy.sh --uninstall laptop-vm
 
 # Custom coding agent
 ./deploy.sh --coding-agent pi
@@ -261,7 +266,10 @@ With `--no-link` it prints the command to run instead:
 ```
 
 Confirm the result with `t3 environment list`, and drop the link again with
-`./t3-unpair.sh --host <host>`.
+`./t3-unpair.sh --host <host>`. `deploy.sh --uninstall <host>` drops it too, as
+the last step of a full teardown, so removing a host is one command;
+`t3-unpair.sh` stays useful when the remote is already gone and only the link
+survives.
 
 Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.
