@@ -29,8 +29,8 @@ Verified in `feat/remote-agent-bootstrap-minimal` at `4dd4dc7`.
 | Deploy apps on the target | `deploy.sh` over the transport seam, driven by the registry `lib/components.tsv`. |
 | Uninstall apps on the target | `deploy.sh --uninstall <target>` runs `scripts/uninstall.sh` on the target in reverse order. |
 | Remote pairing code creation | `t3-pair.sh` runs `t3 pair` on the target and parses `Token`, `Pairing URL`, `Expires`. |
-| Reachability without Tailscale | Instabox REST `exec` endpoint, or a managed SSH token in `ssh.d/<name>.conf`. |
-| Secrets and targets | `config.env` holds the four secrets at mode 0600. `vms.txt` lists targets. `ssh.d/` holds per-machine SSH entries. |
+| Reachability without Tailscale | Instabox REST `exec` endpoint, or a managed SSH token in a marked block of `ssh_config`. |
+| Secrets and targets | `config.env` holds the four secrets at mode 0600. `ssh_config` holds every host. |
 | Component parity is enforced | `scripts/check-components.sh` fails the build when a deployed component is not a reported component. |
 
 ## 3. Gaps this SPEC closes

@@ -5,6 +5,15 @@
 Accepted — implemented as `lib/transport.sh` + `lib/ssh.sh` + `lib/instabox.sh`
 + `providers/instabox.sh` (2026-11-13).
 
+Amended 2026-11-14 by `docs/ADR-006-local-config-and-accounts.md` (decision 5,
+credential layout) and `docs/ADR-007-secret-delivery.md` (secret delivery is a
+provider capability behind the transport seam).
+
+**Decision 6 is superseded** by `docs/ADR-009-single-ssh-config-file.md`
+(2026-11-14): managed hosts live in `ssh_config` beside the operator's, in
+marked blocks, not in one file each under `ssh.d/`. The reasoning below is kept
+because it explains what the change was reacting to.
+
 ## Context
 
 `remote-agent-bootstrap` bootstraps Magpie, the Pi agent and the fleet
@@ -68,12 +77,22 @@ The question is where to put the seam.
    precedence the bootstrap already used (environment, then config.env, then
    an interactive prompt). `~/.config/remote-agent-bootstrap/ssh_config`
    stays the only SSH config file; `~/.ssh/config` is never touched.
+   (Amended by ADR-006: the credential store gains a second scope, and
+   `target.env` joins it. `ssh_config` is unaffected.)
 
-6. **Provider-managed hosts get one file each in `ssh.d/`.**
+6. ~~**Provider-managed hosts get one file each in `ssh.d/`.**~~
+   *Superseded by ADR-009.* The original decision, kept for the reasoning:
    `ssh_config` holds a single `Include .../ssh.d/*.conf` line. Each managed
    sandbox gets `ssh.d/<name>.conf`. Deleting a sandbox is one `rm` of one
    file, which cannot damage a neighbouring host's entry. Hand-written hosts
    stay in `ssh_config` itself.
+
+   What changed: a managed entry is a rotating SSH token, not a static `Host`
+   block. `write_ssh_entry` replaces its file whole, and `refresh_known_host`
+   finds its host by taking the *first* `HostName` in the file — both are safe
+   only while a file holds exactly one host. ADR-009 keeps the file-per-host
+   isolation that made those operations safe, by keeping the managed blocks
+   inside one file but scoping every read and write to a single `Host` block.
 
 ## Consequences
 
@@ -85,6 +104,9 @@ The question is where to put the seam.
   mode 0700. The alternative (an SSH certificate backed by the user's own
   key) avoids the secret but needs a renewal path, because certificates
   expire within 24 hours. The token is the simpler trade at this size.
+  (ADR-009: the token moves into a marked block in `ssh_config`. The
+  credential-at-rest property is unchanged; `ssh_config` is 0600 in a 0700
+  directory.)
 - The InstaBox transport adds an API dependency (`curl`, `jq`) to the control
   machine. The SSH transport needs neither.
 - **Trigger to revisit this ADR:** when a second provider is requested. The

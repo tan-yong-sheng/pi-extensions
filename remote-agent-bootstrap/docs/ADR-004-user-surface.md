@@ -123,7 +123,7 @@ target and in the local config, in reverse order:
 | 4 | Synced extensions and dotfiles | remove the synced trees only |
 | 5 | T3 Code and its service | `systemctl --user disable --now t3code`, remove the runtime |
 | 6 | Tailscale | `tailscale logout`, stop the service |
-| 7 | Local SSH config entry | remove `ssh.d/<name>.conf` |
+| 7 | Local SSH config entry | remove the managed block for that machine from `ssh_config` (ADR-009) |
 | 8 | The local T3 Code link | `t3 environment unlink <environment-id>` |
 | 9 | The sandbox itself | `providers/instabox.sh delete` (only for `instabox:` targets, and only with `--yes`) |
 
@@ -243,6 +243,7 @@ keeps the number, because `AGENTS.md` and `README.md` already cite it and
   `sn_agq5ktexfnx2cmoz22st2vckzi`, status `ready`
 - `providers/instabox.sh delete tanyongshengdotcom --yes` — revoked the SSH
   tokens, waited for the operation, removed `ssh.d/tanyongshengdotcom.conf`
+  (ADR-009 moves this entry into `ssh_config` as a managed block)
 - `providers/instabox.sh create --name tanyongshengdotcom --bootstrap` —
   created the sandbox and deployed to it in one command; the target ended
   with Magpie 0.1.4066, T3 Code 0.1.9, Pi 1.5.2, 33 extensions and the

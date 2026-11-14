@@ -1,0 +1,380 @@
+# SPEC: Accounts, target-plane env, and lifecycle hooks
+
+Status: Draft for review, revision 2 (2026-11-14)
+Decisions: `docs/ADR-006-local-config-and-accounts.md`,
+`docs/ADR-007-secret-delivery.md`,
+`docs/ADR-009-single-ssh-config-file.md`. ADR-008 is blocked (see §8).
+Scope: `remote-agent-bootstrap/` in this repository.
+
+This SPEC absorbs the proposal reviewed in session on 2026-11-14 ("R1–R9"), which
+lives only in that conversation. Where this SPEC and the proposal disagree, this
+SPEC wins and the reason is recorded in §7.
+
+Revision 2 folds in the configuration unification decided on 2026-11-14:
+`ssh.d/<name>.conf` is gone, and every host — the operator's and the kit's —
+lives in `ssh_config` as marked blocks. See §3.5 and ADR-009.
+
+## 1. Goal
+
+Give an operator a repeatable way to put the credentials a target needs where the
+target can use them, and a way to run a small amount of scripted setup after a
+deploy without those scripts turning into unaudited side effects.
+
+Three outcomes, in priority order:
+
+1. One InstaBox account is not the ceiling: `--account` selects a key, on every
+   entrypoint, without a second config format.
+2. A value the operator declares reaches the target and is visible to whatever
+   needs it, over both transports, with a stated exposure.
+3. A post-deploy hook runs when its inputs change, is retried when it fails, and
+   is visible in `status.sh` instead of being a silent step.
+
+## 2. Constraints this SPEC works under
+
+- `lib/api.sh` keeps exactly one auth mode: `X-API-Key`. No session, no Vault
+  (ADR-007).
+- `deploy.sh` carries no provider branch. Anything provider-shaped goes behind
+  `lib/transport.sh` (ADR-002).
+- A deploy installs every registered component; there are no opt-out flags
+  (ADR-003, ADR-005, `scripts/check-components.sh` rule 8).
+- Every deployed or reported component has a registry row and a probe mode
+  (ADR-003). Hook state is reported, so hooks get an `inspect` row (§6).
+- No new dependency, no new file format. Registries are TSV read by shell.
+
+## 3. Slice 1 — accounts, config split, name collision
+
+No target machine is needed to verify this slice.
+
+### 3.1 Account resolution
+
+`lib/api.sh` — `ib_api_key` resolves the key from the selected account:
+
+```sh
+ib_api_key() {
+  local var
+  if [ -n "$IB_ACCOUNT" ]; then
+    var="$(printf '%s' "$IB_ACCOUNT" | tr 'a-z-' 'A-Z_')_INSTABOX_API_KEY"
+    if [ -n "${!var:-}" ]; then printf '%s' "${!var}"; return 0; fi
+    echo "WARNING: $var is not set for --account $IB_ACCOUNT; falling back to INSTABOX_API_KEY." >&2
+  fi
+  [ -n "${INSTABOX_API_KEY:-}" ] || return 1
+  printf '%s' "$INSTABOX_API_KEY"
+}
+```
+
+Tested as written under `set -u`: `work` → `WORK_INSTABOX_API_KEY`;
+`work-with-dash` → `WORK_WITH_DASH_INSTABOX_API_KEY`; a missing prefixed key
+warns and falls back; no key at all returns 1.
+
+- `IB_ACCOUNT` is set from `--account` by each entrypoint, defaulting to
+  `${INSTABOX_ACCOUNT:-}` in `config.env` so one account can be the default.
+- Lookup is case-folded to upper case for the variable name; the account string
+  is otherwise unconstrained.
+- The unprefixed key stays the fallback when the prefixed one is absent, with a
+  warning on stderr: silently using the wrong account's key is worse than
+  failing.
+- `ib_require_key` names the variable it wanted, so a missing
+  `WORK_INSTABOX_API_KEY` does not read as "INSTABOX_API_KEY is not set".
+
+Entrypoints that gain `--account`: `providers/instabox.sh` (all verbs),
+`deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`. All of them already
+source `config.env`; none of them needs the org.
+
+### 3.2 `auth --account`
+
+`providers/instabox.sh auth [<key>] [--account NAME]` writes
+`<NAME>_INSTABOX_API_KEY` (or `INSTABOX_API_KEY`), replacing an existing line for
+that variable only. It then prints the workspace the key reached:
+
+```
+Workspace: org_f32e…  tanyongshengdotcom@gmail.com  personal  free  admin
+```
+
+from `GET /v1/orgs` (exactly one workspace per key, verified live). `personal`
+is recorded because ADR-007 depends on it.
+
+### 3.3 Name collision
+
+`write_ssh_entry` gains one line to its generated block:
+
+```
+# machine: m_agq5kt23g5twhj3zjdb4ifs3le
+```
+
+`cmd_create`, after the existing name-syntax check, refuses when `ssh_config`
+holds a managed block for that name whose `# machine:` line names a different
+ID:
+
+```
+ERROR: 'dev-box' already names a different machine in ssh_config.
+       Delete it, or create this machine under another name.
+```
+
+A managed block without the marker (written by an older build) is treated as a
+collision: overwriting an unknown machine's entry is exactly the failure this
+check exists to prevent.
+
+`PATCH /v1/machines/{id}` accepts `name`, so the repair is a rename; the SPEC adds
+no `rename` verb in this slice.
+
+### 3.4 Verification (slice 1)
+
+```bash
+bash -n deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh
+./scripts/check-components.sh
+./deploy.sh --help; ./status.sh --help; ./providers/instabox.sh --help
+./deploy.sh --dry-run instabox:<name>          # no target change
+```
+
+Live, no machine created:
+
+| Check | Expected |
+|---|---|
+| `providers/instabox.sh auth --account work <key>` | writes `WORK_INSTABOX_API_KEY`; prints workspace `personal`/`tier` |
+| `providers/instabox.sh list --account work` | lists that workspace's machines |
+| `--account nosuch` with no `NOSUCH_INSTABOX_API_KEY` | error naming the variable; no request made |
+| `create --name <existing>` | refused by the local collision check, before any API call |
+
+### 3.5 Rollback
+
+Pure addition: deleting the prefixed key line restores single-account behaviour.
+The `# machine:` comment is inert to ssh.
+
+### 3.6 One SSH config file (ADR-009)
+
+`ssh.d/<name>.conf` and `vms.txt` are removed. `ssh_config` holds every host:
+
+- the operator's hand-written `Host` blocks, which the kit never rewrites;
+- the kit's managed blocks, each under a
+  `# remote-agent-bootstrap: managed — do not edit` marker.
+
+The kit writes whole blocks, atomically (temp file, then rename), and scopes
+every read and every write to a single `Host` block. A write whose bytes equal
+the file's current bytes is skipped. A file that does not parse is never
+overwritten. Before each write the current file is kept as `ssh_config.bak`.
+
+The kit also writes three directives at the top of `ssh_config` so that
+`~/.ssh` is never read: `IdentityFile none`, `UserKnownHostsFile` and
+`GlobalKnownHostsFile`, both pointing at the kit's `ssh_known_hosts`.
+
+This is a breaking change for an existing setup: a hand-written block that
+relied on the default `~/.ssh/id_ed25519` must name its key explicitly after
+the upgrade. The operator moves the keys; the kit never touches `~/.ssh`.
+
+ADR-009 carries the full decision and its open questions. The three that touch
+this SPEC are:
+
+1. **Ordering.** Managed blocks go at the bottom of `ssh_config`, so an
+   operator block that happens to name a managed machine keeps ssh's
+   first-match-wins priority.
+2. **Duplicate names.** An operator block and a managed block with the same
+   `Host` name is legal; ssh takes the first. The collision check in §3.3 is
+   about the machine ID, not about a duplicate name.
+3. **Key migration.** The kit prints a hint when it finds a `Host` block with
+   no `IdentityFile`, because the break is otherwise silent.
+
+The discovery fix rides along: `--all` parses `ssh_config` for `Host` blocks
+and nothing else, so the four scripts' separate copies of the discovery logic
+become one, and managed hosts are finally visible to `--all`.
+
+## 4. Slice 2 — target plane and hooks
+
+One PR. 2a and 2b are ordered commits, not separate releases: env delivery with
+no consumer is dead weight, and hooks with nothing to deliver cannot demonstrate
+the mechanism.
+
+### 4.1 2a — `target.env` and create-time `env`
+
+Files: `~/.config/remote-agent-bootstrap/target.env` (0600, `KEY=value`),
+`provision/` in git (names values by reference only, never values).
+
+`providers/instabox.sh create` gains `--env-file FILE`, mapping `KEY=value` lines
+into the create body's `env` object. `env` is fixed at create — the OpenAPI
+`UpdateMachineRequest` has no `env` field (verified) — so this is not optional
+polish, it is the only route.
+
+`deploy.sh` reads `target.env` for SSH targets and stages it with
+`umask 077` (the `stage_secret` path already exists, `deploy.sh:199-201`). It
+does **not** use `set -a`, and it writes the same shape to both transports:
+
+| Transport | Where the value lands | Who sees it |
+|---|---|---|
+| InstaBox | `env` on the machine, `/run/instabox/env/env` | login shells, every process they start |
+| SSH | `$HOME/.config/remote-agent-bootstrap/target.env`, 0600 | the hook runner; shells only if the operator sources it |
+
+`scripts/uninstall.sh` removes that file. The kit does not edit `~/.profile`:
+ADR-004's surface rule says a config file the kit owns is the deliverable, not a
+rewrite of the user's shell startup.
+
+### 4.2 2b — the hook runner
+
+Registry: `provision/hooks.tsv`, mirroring `lib/components.tsv`:
+
+```
+id|events|required|always|env|script|notes
+gh-auth|after-deploy|false|false|GH_TOKEN|provision/hooks/gh-auth.sh|git over HTTPS uses gh's credential helper
+```
+
+- `events` is `after-deploy` in v1. `after-create` is deferred (§8) because
+  `create` without `--bootstrap` does not deploy, and a hook needs the installed
+  components.
+- `env` lists the `target.env` names the hook is given. A name that is absent
+  from `target.env` is a hook failure, not an empty string.
+- The hook body runs on the target as a staged script, exactly like
+  `scripts/*.sh`, so the transport seam is unchanged.
+- The runner stages the declared values into a 0600 file and runs the hook with
+  `env -i HOME=... PATH=...` plus a source of that file. Nothing from
+  `config.env` reaches the target — that is already true today because neither
+  transport forwards environment (`lib/ssh.sh:57-72`,
+  `lib/instabox.sh:105-130`), and the SPEC keeps it true by construction.
+- Run marker: `$HOME/.cache/remote-agent-bootstrap/hooks/<id>.sha256`, holding
+  `sha256(script bytes || declared name=value lines)`. No value is written to
+  the marker, only the digest.
+  - written **only** on exit 0, so a failed hook is retried on the next deploy;
+  - a rotated `target.env` value changes the digest, so a rotation re-runs the
+    hook even when the script is untouched;
+  - `always=true` skips the comparison and its marker is not consulted.
+- Exit codes: `deploy.sh` gains 2.
+  - `0` all targets deployed, all hooks satisfied;
+  - `1` a target failed, or a `required=true` hook failed on a reachable target;
+  - `2` every target deployed, at least one `required=false` hook failed.
+  Batch summary prints `N targets, F failed, W degraded`.
+- Dry run prints the hooks it would run and their digest verdict; it runs nothing
+  and writes no marker.
+
+### 4.3 2c — one worked hook
+
+`provision/hooks/gh-auth.sh` with `env=GH_TOKEN` runs
+`command -v gh >/dev/null && printf '%s\n' "$GH_TOKEN" | gh auth login --with-token`
+then `gh auth setup-git`. It exists to prove the mechanism end to end, and it is
+the reason `env` delivery has a consumer.
+
+`gh` is not installed by the kit (`scripts/ext-deps.sh` covers only the
+extension binary deps). The hook therefore fails, or is `required=false` and
+reports `gh missing`, until a hook installs it. That is the intended seam.
+
+### 4.4 Reporting (parity)
+
+`lib/components.tsv` gains an **inspect** row, not a deploy row:
+
+```
+hooks|HOOKS|hooks|hooks|inspect|-|Lifecycle hooks; last run, digest and exit per hook
+```
+
+- `scripts/probe.sh` gains mode `hooks` → `hook=<id>:<state>:<rc>` pairs, where
+  state is `ok|stale|failed|never`.
+- `status.sh` gains a `hooks` drill-down: `HOST | HOOK | EVENT | REQUIRED | STATE | RC | WHEN`.
+- New group `hooks`. This widens the overview by one column
+  (`TAILSCALE MAGPIE T3 PI DOTFILES HOOKS`). Widening is the ADR-005-consistent
+  cost of a new group; the fallback, if the width is refused in review, is to
+  fold the row into `dotfiles` and lose the column. Flagged, not decided.
+
+`scripts/check-components.sh` gains one rule: every `provision/hooks/*.sh` is
+named by `provision/hooks.tsv`, and every `hooks.tsv` row's `script` exists. Same
+argument as ADR-003 — a hook nobody lists can never run, and a listed hook that
+does not exist fails every deploy.
+
+### 4.5 Verification (slice 2)
+
+Local: `bash -n` on every touched script, `./scripts/check-components.sh`,
+`./deploy.sh --dry-run <target>`.
+
+Live (needs a target — see §8):
+
+| Check | Expected |
+|---|---|
+| deploy with `target.env` set | InstaBox: value in `GET /v1/machines/{id}` `envNames`, not in any log; SSH: file 0600 on the target |
+| second deploy, no change | hook reports `ok`, is not re-run (`WHEN` unchanged) |
+| rotate `GH_TOKEN` | digest changes, hook re-runs |
+| hook exits 1, `required=false` | deploy continues, exit 2, `status.sh hooks` shows `failed` |
+| hook exits 1, `required=true` | deploy exit 1, target counted failed |
+| hook exits 1 then 0 | first deploy writes no marker; second re-runs and writes one |
+| `--uninstall` | hook marker, marker dir and staged `target.env` are removed |
+
+### 4.6 Rollback
+
+Remove the `hooks.tsv` rows and the registry row; the deploy stops running hooks
+and `status.sh` stops reporting them. `--uninstall` already removes the marker
+directory. No data loss: the marker is a cache.
+
+## 5. Slice 3 — Org Secrets, selection only (BLOCKED)
+
+Scope if unblocked: `envSecrets` / `directSecrets` on `POST /v1/machines` and
+`PATCH /v1/machines/{id}/secrets`, plus a `status.sh` line
+`SECRETS: unavailable (personal workspace)` or `selected: GH_TOKEN(proxy)`.
+
+Blocker: **can a signed-in session write a Secret to a personal workspace?**
+`PUT /v1/orgs/{id}/secrets/{name}` answers `403 missing_scope`,
+`requiredScopes:["workspace:admin"]` with a personal workspace's API key, and the
+hint says that key can never carry it. Whether a session may is untested. One
+command settles it and does not need this SPEC:
+
+```sh
+instabox login
+instabox secrets set RB_PROBE --direct < /dev/null && instabox secrets rm RB_PROBE --yes
+```
+
+If yes, the operator sets values once (signed in) and the kit only selects. If
+no, slice 3 is deleted, not deferred, and ADR-007's tier 1 is unavailable on this
+account by construction.
+
+Not in scope even if unblocked: writing secret **values** from the kit, any
+Vault call, any session auth.
+
+## 6. Files touched, by slice
+
+| Slice | Files |
+|---|---|
+| 1 | `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
+| 1a | `lib/sshconfig.sh` (new, ADR-009: block-scoped read/write of `ssh_config`), `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
+| 2 | `provision/hooks.tsv` (new), `provision/hooks/gh-auth.sh` (new), `deploy.sh`, `providers/instabox.sh` (`--env-file`), `lib/components.tsv`, `scripts/probe.sh`, `status.sh`, `scripts/check-components.sh`, `scripts/uninstall.sh`, `docs/ADR-008` (when unblocked), `README.md`, `GUIDE.md` |
+| 3 | `lib/api.sh`, `status.sh`, `providers/instabox.sh`, docs |
+
+Slice 1a is the configuration unification of ADR-009. It is listed separately
+because it touches the four entrypoints and the provider CLI, and because it
+carries a breaking change for existing setups (§3.6) that slices 1 and 2 do
+not.
+
+## 7. Where this SPEC overrides the reviewed proposal
+
+| Proposal | Here | Reason |
+|---|---|---|
+| Vault as the fleet-wide mechanism, "biggest open risk" | Deleted | `GET /v1/vault` → `403 permission_denied` with an API key. Verified live |
+| Org Secrets via `POST …/secrets/import` as the tier-1 route | Values set by operator, kit selects only | `workspace:admin` is unavailable to a personal workspace's key. Verified live |
+| `--account work` implies `--org $WORK_INSTABOX_ORG` | Dropped | A key reaches exactly one workspace; `GET /v1/orgs` returns one. Verified live |
+| Three tiers with automatic fallback | Two mechanisms, declared per (secret, target) | A proxy failure appears inside the sandbox at request time; `deploy.sh` cannot observe it |
+| `--hooks` opt-in flag | No flag; hooks run on every deploy and are reported | ADR-003/005 determinism; a flag makes hosts differ by argument |
+| Composite `<account>__<name>` names | Bare names + local collision check | Per-account overrides are declined, so the prefix buys nothing |
+| deploy exit 0/1/2 | Kept as 0/1/2 | 2 is unreachable in `deploy.sh` today (`deploy.sh:501`); `status.sh:166` already uses 2 for a usage error, so the meaning is per-script and documented in the help text |
+
+## 8. Open questions and blockers
+
+1. **Live test target.** The free plan is one machine and it exists
+   (`tanyongshengdotcom`, suspended). Slice 2 verification means reconfiguring
+   it or deleting it. Slice 1 needs no target. Needs an explicit decision.
+2. **ADR-008 / hook surface.** This SPEC assumes hooks run on every deploy and
+   are reported through an `inspect` registry row. If the operator prefers a
+   `--hooks` flag, §4.2 and §4.4 change and ADR-008 records the exception.
+3. **Overview width.** A sixth group column. Fold into `dotfiles` if refused.
+4. **Duplicate machine name.** The server's status code for two machines with one
+   name in one workspace is unverified (free plan is 1/1, so a create cannot
+   run). The local check in §3.3 does not depend on it.
+5. **Slice 3 session question.** See §5.
+6. **Managed block ordering.** ADR-009 open question 2: the kit puts managed
+   blocks at the bottom of `ssh_config` so an operator block naming the same
+   machine keeps ssh's first-match-wins priority. Decided here, but a reviewer
+   may want it the other way.
+7. **Key migration hint.** ADR-009 open question 1: the kit prints a hint when
+   it finds a `Host` block with no `IdentityFile`. Not yet agreed whether the
+   hint is printed once per deploy or only by `status.sh`.
+
+## 9. Non-goals
+
+- A Vault client, session auth, or device-code login in the kit.
+- Writing Secret values from the kit.
+- `after-create` hooks, per-target `target.env` scoping, hook ordering guarantees
+  beyond `hooks.tsv` file order.
+- Editing `~/.profile` or any other file the kit does not own.
+- A `rename` verb; `PATCH` remains the only path.
+- Reading, writing, or moving anything in `~/.ssh`. The kit redirects ssh away
+  from it (ADR-009 §5); the operator migrates their own keys.
