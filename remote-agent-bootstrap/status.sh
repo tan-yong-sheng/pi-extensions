@@ -41,6 +41,8 @@ source "$DIR/lib/api.sh"
 source "$DIR/lib/targets.sh"
 # shellcheck source=lib/config.sh
 source "$DIR/lib/config.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"

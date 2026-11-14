@@ -95,7 +95,19 @@ if ! ./scripts/test-instabox-ssh.sh; then
   fail "a managed entry write does not preserve the operator's blocks"
 fi
 
-# --- 9. documentation links ----------------------------------------------
+# --- 9. config parsing and accessors --------------------------------------
+section "config parsing"
+if ! ./scripts/test-config.sh; then
+  fail "the config accessors do not behave as specified"
+fi
+
+# --- 10. account resolution (ADR-011 decision 2) -------------------------
+section "account resolution"
+if ! ./scripts/test-accounts.sh; then
+  fail "account resolution does not behave as specified"
+fi
+
+# --- 11. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"

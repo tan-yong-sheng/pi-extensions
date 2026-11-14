@@ -56,6 +56,8 @@ source "$DIR/lib/api.sh"
 source "$DIR/lib/targets.sh"
 # shellcheck source=lib/config.sh
 source "$DIR/lib/config.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"

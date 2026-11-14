@@ -22,6 +22,39 @@
 
 RB_CONFIG_DEFAULT="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap/config.toml"
 
+# The parsed config, as JSON, for the file it was parsed from.
+#
+# Parsing runs python3 and reads the file, so every call costs a process.
+# Discovery reads the config once per account and once per machine, and a
+# fleet deploy does that for every host: without a cache the same file is
+# parsed dozens of times. The cache holds one entry per file, keyed by
+# path, and rb_config_cache_reset clears it.
+RB_CONFIG_CACHE=""
+RB_CONFIG_CACHE_FILE=""
+
+# rb_config_cache_reset — forget the parsed config.
+rb_config_cache_reset() {
+  RB_CONFIG_CACHE=""
+  RB_CONFIG_CACHE_FILE=""
+}
+
+# rb_config_parsed FILE
+#
+# Print the parsed config as JSON, from the cache when it is already
+# parsed. The cache is per-file: a different file is parsed afresh.
+rb_config_parsed() {
+  local file="${1:-$RB_CONFIG_DEFAULT}"
+  if [ "$RB_CONFIG_CACHE_FILE" = "$file" ] && [ -n "$RB_CONFIG_CACHE" ]; then
+    printf '%s\n' "$RB_CONFIG_CACHE"
+    return 0
+  fi
+  local out
+  out="$(rb_config_parse "$file")" || return $?
+  RB_CONFIG_CACHE="$out"
+  RB_CONFIG_CACHE_FILE="$file"
+  printf '%s\n' "$out"
+}
+
 # rb_config_require_python
 #
 # Fail with a message naming the fix when python3 is missing or older than
@@ -71,7 +104,7 @@ with open(sys.argv[1], "rb") as f:
 # Print the configured account names, one per line, in file order.
 rb_config_accounts() {
   local file="${1:-$RB_CONFIG_DEFAULT}"
-  rb_config_parse "$file" 2>/dev/null | jq -r '.accounts // {} | keys_unsorted[]' 2>/dev/null
+  rb_config_parsed "$file" 2>/dev/null | jq -r '.accounts // {} | keys_unsorted[]' 2>/dev/null
 }
 
 # rb_config_get SECTION KEY [FILE]
@@ -90,13 +123,13 @@ rb_config_accounts() {
 rb_config_get() {
   local section="$1" key="$2" file="${3:-$RB_CONFIG_DEFAULT}"
   local value
-  value="$(rb_config_parse "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" \
+  value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" \
     'getpath($s | split(".")) | .[$k] // empty' \
     2>/dev/null)"
   if [ -z "$value" ]; then
     local other
     other="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
-    [ "$other" = "$key" ] || value="$(rb_config_parse "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$other" \
+    [ "$other" = "$key" ] || value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$other" \
       'getpath($s | split(".")) | .[$k] // empty' \
       2>/dev/null)"
   fi
@@ -119,7 +152,7 @@ rb_config_account_key() {
 # line. Empty when the account declares none — declarations are optional.
 rb_config_account_machines() {
   local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
-  rb_config_parse "$file" 2>/dev/null | jq -r --arg n "$name" \
+  rb_config_parsed "$file" 2>/dev/null | jq -r --arg n "$name" \
     '.accounts[$n].machines // [] | .[] | .name' 2>/dev/null
 }
 
