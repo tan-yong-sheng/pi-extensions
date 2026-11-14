@@ -41,6 +41,8 @@ source "$DIR/lib/ssh.sh"
 source "$DIR/lib/instabox.sh"
 # shellcheck source=lib/api.sh
 source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
@@ -99,23 +101,15 @@ load_targets() {
   if [ ${#TARGETS[@]} -ne 0 ]; then
     return
   fi
-  if [ -r "$VMS_FILE" ]; then
-    while IFS= read -r line; do
-      line="${line%%#*}"; line="$(echo "$line" | xargs)"
-      [ -n "$line" ] && TARGETS+=("$line")
-    done < "$VMS_FILE"
-  elif [ -r "$SSH_CONFIG_FILE" ]; then
-    while IFS= read -r line; do
-      case "$line" in
-        Host\ *|host\ *)
-          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
-            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
-          done ;;
-      esac
-    done < "$SSH_CONFIG_FILE"
-  else
+  local discovered
+  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || {
     echo "No targets. Create $SSH_CONFIG_FILE, $VMS_FILE, or pass hosts as arguments." >&2
     exit 1
+  }
+  if [ -n "$discovered" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && TARGETS+=("$line")
+    done <<< "$discovered"
   fi
 }
 

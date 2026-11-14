@@ -11,6 +11,39 @@ Engineering conventions, architecture boundaries, and maintainer instructions fo
 4. **Coding Agent runtime**: Pi Agent (`@earendil-works/pi-coding-agent`)
 5. **Fleet extensions & configs**: Synced from this repository (`extensions/`, `dotfiles/`)
 
+## Design decisions (ADRs)
+
+Each decision below is a document, not a convention. Read the one that governs
+the area you are changing; the ADR index says which.
+
+| ADR | Governs |
+|---|---|
+| [ADR-001](docs/ADR-001-minimal-rewrite.md) | What the kit guarantees after a deploy |
+| [ADR-002](docs/ADR-002-provider-abstraction.md) | The provider seam, the SSH config layout, and `ssh.d/` |
+| [ADR-003](docs/ADR-003-component-parity.md) | Every deployed component is a reported component |
+| [ADR-004](docs/ADR-004-user-surface.md) | The top-level scripts and their jobs |
+| [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area |
+
+Four more are **designed but not implemented**. They are not on this branch
+yet — they arrive with the configuration-layout work — so read them on the
+`docs/secrets-hooks-spec` branch, and check each ADR's Status line before you
+rely on one:
+
+| ADR | Governs |
+|---|---|
+| ADR-006 | Local config layout and multi-account API keys |
+| ADR-007 | How secrets reach the remote host |
+| ADR-009 | Configuration layout and two-author editing (ADR-009 + ADR-010 merged) |
+| ADR-011 | Account resolution by discovery; amends ADR-009 decisions 2-3 |
+
+**ADR-009** replaces `config.env` with `config.toml` and removes `ssh.d/` and
+`vms.txt`. **ADR-011** removes the default account and resolves a machine's
+account from the API. The code still follows the old layout, so do not write
+code that assumes either layout is final.
+
+`docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
+implements.
+
 ## Architecture Principles (Codebase Design)
 
 To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase strictly **minimal, deep, and modular**:
@@ -73,30 +106,37 @@ The check will tell you which of these you forgot.
 ## Security & Boundary Discipline
 
 - **No credentials on remote command lines**: Staged into temporary files with `umask 077` and deleted immediately after use.
-- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.env`, `ssh_config`, `vms.txt`).
+- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.env`, `ssh_config`, `vms.txt`). ADR-009 replaces this layout with `config.toml`; until it is implemented, the code follows the old one.
 - **Nono sandbox compliance**: Shell tests and commands must not rely on accessing blocked paths directly when run inside constrained environments.
 - **Zero unneeded dependencies**: Use POSIX/Bash built-ins, standard core utilities, and native commands of the installed tools (Magpie, Tailscale, T3, Pi).
 
 ## Validation
 
+`scripts/validate.sh` runs every check the kit has. It is wired to the
+pre-commit hook, so it runs on every commit:
+
+```bash
+./scripts/validate.sh
+```
+
+It covers, in order:
+
+1. every shell script parses — one `bash -n` per file, because
+   `bash -n a.sh b.sh` checks only `a.sh`
+2. component parity (`scripts/check-components.sh`)
+3. target discovery (`scripts/test-targets.sh`)
+4. the Tailscale login step (`scripts/test-tailscale.sh`)
+5. deploy failure handling (`scripts/test-deploy-failure.sh`)
+6. every relative markdown link resolves (`scripts/check-links.py`)
+7. every entrypoint's `--help` exits 0
+
+To run one check on its own, run that script directly.
+
 Before submitting or committing changes:
 ```bash
-# 1. Syntax check every script
-for f in deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh scripts/*.sh; do
-  bash -n "$f" || exit 1
-done
+# 1. Everything above
+./scripts/validate.sh
 
-# 2. Component parity: every deployed component is a reported component
-./scripts/check-components.sh
-
-# 3. Help flags
-./deploy.sh --help
-./status.sh --help
-./status.sh --list
-./t3-pair.sh --help
-./t3-unpair.sh --help
-./providers/instabox.sh --help
-
-# 4. Test dry-run execution
+# 2. Test dry-run execution
 ./deploy.sh --dry-run <target>
 ```

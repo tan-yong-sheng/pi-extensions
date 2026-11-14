@@ -52,6 +52,8 @@ source "$DIR/lib/ssh.sh"
 source "$DIR/lib/instabox.sh"
 # shellcheck source=lib/api.sh
 source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
@@ -126,24 +128,18 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
 fi
 
 if [ "$ALL" = true ]; then
-  if [ -r "$VMS_FILE" ]; then
-    while IFS= read -r line; do
-      line="${line%%#*}"; line="$(echo "$line" | xargs)"
-      [ -n "$line" ] && TARGETS+=("$line")
-    done < "$VMS_FILE"
-  elif [ -r "$SSH_CONFIG_FILE" ]; then
-    while IFS= read -r line; do
-      case "$line" in
-        Host\ *|host\ *)
-          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
-            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
-          done ;;
-      esac
-    done < "$SSH_CONFIG_FILE"
-  else
+  # rb_discover_targets fails when neither source exists. The exit status
+  # has to be read from a command substitution, because a process
+  # substitution's status is not visible to the caller.
+  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || {
     echo "ERROR: Neither $VMS_FILE nor $SSH_CONFIG_FILE found." >&2
     echo "       Create one or use --host <ssh-target>." >&2
     exit 1
+  }
+  if [ -n "$discovered" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && TARGETS+=("$line")
+    done <<< "$discovered"
   fi
 fi
 
@@ -263,6 +259,7 @@ deploy_component() {
   [ "$install" != "-" ] || return 0
 
   local old_ifs="$IFS"
+  local spec_failed=false
   IFS=','
   for spec in $install; do
     IFS="$old_ifs"
@@ -274,12 +271,21 @@ deploy_component() {
         if [ "$DRY_RUN" = true ]; then
           echo "    [dry-run] would run scripts/$name on the target"
         else
+          # The status is checked explicitly. `set -e` is suspended inside a
+          # function called from an `if` condition, so a failing script would
+          # otherwise be ignored and the step would look successful.
+          local rc=0
           case "$name" in
-            magpie-daemon.sh) remote_run_script "$SCRIPTS_DIR/$name" "$MAGPIE_DAEMON_FLAGS" ;;
-            provider.sh)       remote_run_script "$SCRIPTS_DIR/$name" "$GATEWAY_URL" ;;
-            coding-agent.sh)   remote_run_script "$SCRIPTS_DIR/$name" "$CODING_AGENT" ;;
-            *)                 remote_run_script "$SCRIPTS_DIR/$name" ;;
+            magpie-daemon.sh) remote_run_script "$SCRIPTS_DIR/$name" "$MAGPIE_DAEMON_FLAGS" || rc=$? ;;
+            provider.sh)       remote_run_script "$SCRIPTS_DIR/$name" "$GATEWAY_URL" || rc=$? ;;
+            coding-agent.sh)   remote_run_script "$SCRIPTS_DIR/$name" "$CODING_AGENT" || rc=$? ;;
+            *)                 remote_run_script "$SCRIPTS_DIR/$name" || rc=$? ;;
           esac
+          if [ "$rc" -ne 0 ]; then
+            echo "    [FAIL] scripts/$name failed on $TRANSPORT_TARGET (exit $rc)" >&2
+            spec_failed=true
+            break
+          fi
         fi
         ;;
       archive:*)
@@ -292,8 +298,9 @@ deploy_component() {
           local archive
           archive="$(mktemp "${TMPDIR:-/tmp}/rb-archive.XXXXXX.tar")"
           git -C "$PI_AGENT_DIR" archive --format=tar HEAD "$name" > "$archive"
-          transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR"
+          transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR" || spec_failed=true
           rm -f "$archive"
+          [ "$spec_failed" = false ] || break
         fi
         ;;
       *)
@@ -303,6 +310,7 @@ deploy_component() {
     IFS=','
   done
   IFS="$old_ifs"
+  [ "$spec_failed" = false ]
 }
 
 # ---------------------------------------------------------------------------
@@ -452,7 +460,21 @@ deploy_host() {
         stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
         ;;
     esac
-    deploy_component "$key"
+    # A component that fails must stop the deploy.
+    #
+    # `set -e` is not enough here. deploy_host is called from
+    # `if ! deploy_host "$host"`, and bash suspends `set -e` for every
+    # command in a function invoked from an `if` condition. A failing
+    # component script would therefore be ignored and the deploy would still
+    # print "[OK] deployed". Verified: a function that calls `false` under an
+    # `if !` continues past it.
+    #
+    # The status is checked explicitly and returned, and the caller counts
+    # the host as failed.
+    if ! deploy_component "$key"; then
+      echo "  [FAIL] component '$key' failed; stopping this host" >&2
+      return 1
+    fi
   done < <(registry_rows)
 
   # 3. Magpie library sync (opt-in)
