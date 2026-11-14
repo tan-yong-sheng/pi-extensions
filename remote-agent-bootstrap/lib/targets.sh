@@ -150,35 +150,3 @@ rb_targets_from_ssh_config() {
   fi
 }
 
-# rb_targets_from_vms_file FILE
-#
-# Print one target per line from a plain list file. Blank lines and `#`
-# comments are skipped. Prints nothing when the file is missing.
-rb_targets_from_vms_file() {
-  local file="$1"
-  [ -r "$file" ] || return 0
-  local line
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%%#*}"
-    line="$(echo "$line" | xargs)"
-    [ -n "$line" ] && printf '%s\n' "$line"
-  done < "$file"
-}
-
-# rb_discover_targets VMS_FILE SSH_CONFIG_FILE
-#
-# Print the fleet's target names. The vms list wins when it exists, matching
-# the behaviour the kit has always had; otherwise the SSH config is read.
-rb_discover_targets() {
-  local vms_file="$1" ssh_config_file="$2"
-
-  if [ -r "$vms_file" ]; then
-    rb_targets_from_vms_file "$vms_file"
-    return 0
-  fi
-  if [ -r "$ssh_config_file" ]; then
-    rb_targets_from_ssh_config "$ssh_config_file"
-    return 0
-  fi
-  return 1
-}

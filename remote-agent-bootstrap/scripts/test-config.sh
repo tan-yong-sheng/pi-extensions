@@ -85,6 +85,36 @@ check "an account may declare no machines" "" \
 check "a control value resolves" "sk-abc" \
   "$(rb_config_get control magpie_gateway_key "$work/config.toml")"
 
+# --- control keys are found under the name the caller asks for -----------------
+# The bug this pins: deploy.sh asks for MAGPIE_GATEWAY_KEY (the environment
+# variable name) while ADR-009 writes the file's key as magpie_gateway_key.
+# The lookup missed, the deploy ran with no gateway key, and it prompted
+# for one on a machine that had already stored it.
+cat > "$work/casing.toml" << 'EOF'
+[control]
+magpie_gateway_key = "sk-lower"
+magpie_gateway_url = "http://lower:3425"
+EOF
+check "an uppercase name finds the lowercase key" "sk-lower" \
+  "$(rb_config_get control MAGPIE_GATEWAY_KEY "$work/casing.toml")"
+check "the lowercase name finds it too" "sk-lower" \
+  "$(rb_config_get control magpie_gateway_key "$work/casing.toml")"
+
+cat > "$work/casing-upper.toml" << 'EOF'
+[control]
+MAGPIE_GATEWAY_KEY = "sk-upper"
+EOF
+check "an uppercase file key still resolves" "sk-upper" \
+  "$(rb_config_get control MAGPIE_GATEWAY_KEY "$work/casing-upper.toml")"
+
+# export_control maps the env var name to the file's key either way.
+out="$(rb_config_export_control MAGPIE_GATEWAY_KEY "$work/casing.toml")"
+check "export_control maps the uppercase name to the lowercase key" \
+  'export MAGPIE_GATEWAY_KEY=sk-lower' "$out"
+out="$(rb_config_export_control MAGPIE_GATEWAY_KEY "$work/casing-upper.toml")"
+check "export_control maps an uppercase file key too" \
+  'export MAGPIE_GATEWAY_KEY=sk-upper' "$out"
+
 # --- target values are read by name, never exported ------------------------------
 check "a target value resolves by name" "ghp_secret_value" \
   "$(rb_config_get target GH_TOKEN "$work/config.toml")"

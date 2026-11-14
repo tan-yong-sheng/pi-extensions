@@ -116,24 +116,11 @@ check "a commented Host line is skipped" "real-one " "$got"
 got="$(rb_targets_from_ssh_config "$work/does-not-exist.conf" | tr '\n' ' ')"
 check "a missing file yields nothing" "" "$got"
 
-# --- vms list wins over the ssh config ------------------------------------
-printf 'vms-host\n# comment\n\nother-host\n' > "$work/vms.txt"
-got="$(rb_discover_targets "$work/vms.txt" "$work/handwritten.conf" | tr '\n' ' ')"
-check "vms list takes precedence" "vms-host other-host " "$got"
-
-# --- with no vms list, the ssh config is used -----------------------------
-got="$(rb_discover_targets "$work/absent.txt" "$work/handwritten.conf" | tr '\n' ' ')"
-check "ssh config is used when no vms list exists" "manual-host rab-demo " "$got"
-
-# --- neither exists -> failure ---------------------------------------------
-if rb_discover_targets "$work/absent.txt" "$work/absent2.conf" >/dev/null 2>&1; then
-  fail="no configuration at all must fail"
-  fail=$((fail + 1))
-  echo "  FAIL no configuration at all must fail"
-else
-  pass=$((pass + 1))
-  echo "  ok   no configuration at all fails"
-fi
+# --- the ssh config is the only source of targets -------------------------
+# vms.txt is gone (ADR-009 decision 1): the fleet is read from ssh_config
+# alone, so there is no second list that can shadow it.
+got="$(rb_targets_from_ssh_config "$work/handwritten.conf" | tr '\n' ' ')"
+check "the ssh config is the only target source" "manual-host rab-demo " "$got"
 
 echo
 if [ "$fail" -eq 0 ]; then
