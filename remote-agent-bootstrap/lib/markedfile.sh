@@ -139,6 +139,12 @@ rb_region_extract() {
   local file="$1" bounds
   bounds="$(rb_region_bounds "$file")" || return 1
   local start="${bounds% *}" end="${bounds#* }"
+  # An EMPTY region (the markers on adjacent lines) has no content. The
+  # range would be "2,1", which sed reads as an error rather than an
+  # empty range, so it is handled here.
+  if [ "$((end - start))" -le 1 ]; then
+    return 0
+  fi
   sed -n "$((start + 1)),$((end - 1))p" "$file"
 }
 

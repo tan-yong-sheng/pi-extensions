@@ -287,11 +287,22 @@ refresh_known_host() {
 # ---------------------------------------------------------------------------
 # rb_config_write_account ACCOUNT KEY [FILE]
 #
-# Write [accounts.<name>].instabox_api_key into the marked region of
-# config.toml, composing first and validating the composed file with
-# tomllib before anything is written. An existing account table is
-# replaced; a new one is added. The region lives between the kit's markers
-# so the operator's own tables are never touched.
+# Write [accounts.<name>] into the marked region of config.toml, composing
+# first and validating the composed file with tomllib before anything is
+# written. An existing account table is replaced; a new one is added. The
+# region lives between the kit's markers so the operator's own tables are
+# never touched.
+#
+# The table written is the GENERAL layout (ADR-012 decision 2):
+#
+#   [accounts.<name>]
+#   provider = "instabox"
+#   api_key  = "..."
+#
+# An account saved in the legacy layout (instabox_api_key, no provider) is
+# migrated to the general layout when it is written again. A config the
+# operator never rewrites keeps working: the readers still accept
+# instabox_api_key.
 #
 # A config file that does not parse is quarantined and the command stops:
 # the kit never overwrites a file it cannot read back.
@@ -322,7 +333,8 @@ rb_config_write_account() {
     awk -v acct="$account" -v key="$key" '
       $0 == "[accounts." acct "]" {
         print "[accounts." acct "]"
-        print "instabox_api_key = " "\"" key "\""
+        print "provider = \"instabox\""
+        print "api_key = " "\"" key "\""
         skip=1; next
       }
       skip && /^\[/ { skip=0 }
@@ -332,7 +344,7 @@ rb_config_write_account() {
     # Append the new account after any existing accounts in the region.
     cp "$content" "$content.new"
     [ -s "$content.new" ] && printf '\n' >> "$content.new"
-    printf '[accounts.%s]\ninstabox_api_key = "%s"\n' "$account" "$key" >> "$content.new"
+    printf '[accounts.%s]\nprovider = "instabox"\napi_key = "%s"\n' "$account" "$key" >> "$content.new"
   fi
   mv "$content.new" "$content"
 
@@ -407,12 +419,13 @@ cmd_list() {
   local acct status
   for acct in "${accounts[@]}"; do
     local key
-    key="$(rb_config_account_key "$acct")" || {
+    key="$(rb_config_account_key "$acct")" || key=""
+    if [ -z "$key" ]; then
       echo ""
       echo "ACCOUNT  $acct"
-      echo "  ERROR: no instabox_api_key configured for this account." >&2
+      echo "  ERROR: no api_key configured for this account." >&2
       continue
-    }
+    fi
     INSTABOX_API_KEY="$key"
     status="$(ib_request GET /v1/machines)"
     echo ""

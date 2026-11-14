@@ -101,6 +101,17 @@ TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional
   ./providers/instabox.sh auth --account work ibk-...
   ```
 
+  The account table is written as:
+
+  ```toml
+  [accounts.work]
+  provider = "instabox"
+  api_key = "ibk-..."
+  ```
+
+  `provider` is optional (an account without one is an InstaBox account),
+  and the older `instabox_api_key` name is still read (ADR-012).
+
 Get the Tailscale auth key from the Tailscale admin console → Settings → Keys → Generate auth key.
 
 The `config.toml` file lives outside the repo and is never committed.
@@ -272,7 +283,10 @@ reach it over its API.
 ```
 
 It prompts for the key, verifies it against the API, and writes it under
-`[accounts.work]` in `config.toml` with mode 0600.
+`[accounts.work]` in `config.toml` with mode 0600. The account table is
+written as `provider = "instabox"` plus `api_key = "..."`; an account
+already saved with the older `instabox_api_key` name is migrated to that
+layout when it is written again (ADR-012).
 
 ### 2. Create a sandbox
 

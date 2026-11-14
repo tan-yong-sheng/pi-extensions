@@ -84,6 +84,32 @@ ib_account_key() {
   printf '%s' "$key"
 }
 
+# ib_account_provider ACCOUNT
+#
+# Print the provider of ACCOUNT. An account that names no provider is an
+# InstaBox account: that was the only provider when the layout was
+# introduced (ADR-012 decision 1), so a config written before the
+# provider field existed must keep working.
+#
+# An account that names a provider the kit does not have is an ERROR, and
+# it is reported before any API call: a key for an unknown provider is a
+# key for a system the kit cannot drive, and silently skipping it would
+# deploy to the wrong place.
+ib_account_provider() {
+  local account="$1" provider
+  provider="$(rb_config_account_provider "$account")"
+  [ -n "$provider" ] || provider="instabox"
+  case "$provider" in
+    instabox) ;;
+    *)
+      echo "ERROR: account '$account' names the provider '$provider', which this kit does not support." >&2
+      echo "       Supported providers: instabox." >&2
+      return 1
+      ;;
+  esac
+  printf '%s' "$provider"
+}
+
 # ib_account_pinned_machine MACHINE
 #
 # Print the account that DECLARES MACHINE, when one does. A declaration is
@@ -116,6 +142,7 @@ ib_account_for_machine() {
   local machine="$1"
   local pinned
   if pinned="$(ib_account_pinned_machine "$machine")"; then
+    ib_account_provider "$pinned" >/dev/null || return 1
     printf '%s' "$pinned"
     return 0
   fi
@@ -125,6 +152,10 @@ ib_account_for_machine() {
   local account
   while IFS= read -r account; do
     [ -n "$account" ] || continue
+    # An account for an unsupported provider is not searched: the kit
+    # cannot drive it, and listing its machines would only produce a
+    # key the transport cannot use.
+    ib_account_provider "$account" >/dev/null 2>&1 || continue
     searched+=("$account")
     if ib_account_list_machines "$account" 2>/dev/null | grep -Fxq "$machine"; then
       owners+=("$account")
@@ -162,7 +193,8 @@ ib_key_for_machine() {
     return 1
   fi
   key="$(ib_account_key "$account")" || {
-    echo "ERROR: account '$account' has no instabox_api_key in the config." >&2
+    echo "ERROR: account '$account' has no api_key in the config." >&2
+    echo "       Add one: providers/instabox.sh auth --account $account <key>" >&2
     return 1
   }
   printf '%s' "$key"
@@ -176,7 +208,8 @@ ib_key_for_machine() {
 ib_key_for_account() {
   local account="$1" key
   key="$(ib_account_key "$account")" || {
-    echo "ERROR: account '$account' has no instabox_api_key in the config." >&2
+    echo "ERROR: account '$account' has no api_key in the config." >&2
+    echo "       Add one: providers/instabox.sh auth --account $account <key>" >&2
     return 1
   }
   printf '%s' "$key"

@@ -28,8 +28,15 @@
 #
 # Print one host name per line, in the order the file names them, with
 # duplicates removed. Prints nothing when the file is missing or unreadable.
+#
+# The file argument is required: an omitted file would silently read the
+# operator's own ~/.ssh/config, which the kit never touches (ADR-009).
 rb_targets_from_ssh_config() {
-  local file="$1"
+  local file="${1:-}"
+  if [ -z "$file" ]; then
+    echo "rb_targets_from_ssh_config: no file given" >&2
+    return 1
+  fi
   [ -r "$file" ] || return 0
 
   local -a hosts=()

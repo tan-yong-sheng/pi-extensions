@@ -136,14 +136,46 @@ rb_config_get() {
   printf '%s' "$value"
 }
 
+# rb_config_account_provider NAME [FILE]
+#
+# Print the provider of account NAME ("instabox", "hetzner", ...). Empty
+# when the account declares none.
+#
+# The provider is OPTIONAL. An account without one is an InstaBox account:
+# that was the only provider the kit had when the layout was introduced
+# (ADR-012 decision 1), and a config written before the provider field
+# existed must keep working. An account that names an unknown provider is
+# an error the caller reports, not a silently ignored field.
+rb_config_account_provider() {
+  local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
+  rb_config_get "accounts.$name" provider "$file"
+}
+
 # rb_config_account_key NAME [FILE]
 #
-# Print the InstaBox key of account NAME. Returns 1 when the account does
-# not exist or has no key. No fallback chain: a missing key is an error
+# Print the API key of account NAME. Returns 1 when the account does not
+# exist or has no key. No fallback chain: a missing key is an error
 # the caller reports (ADR-011 decision 1).
+#
+# Two key names are accepted (ADR-012 decision 2):
+#
+#   api_key            the current name. The provider does not appear in
+#                      the key name, so a second provider needs no new
+#                      field.
+#   instabox_api_key   the legacy name. Still read, so a config written
+#                      before the generalization keeps working, but new
+#                      writes use api_key.
+#
+# When both are present, api_key wins: it is the current name, and the
+# legacy one is on its way out.
 rb_config_account_key() {
   local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
-  rb_config_get "accounts.$name" instabox_api_key "$file"
+  local key
+  key="$(rb_config_get "accounts.$name" api_key "$file")"
+  if [ -z "$key" ]; then
+    key="$(rb_config_get "accounts.$name" instabox_api_key "$file")"
+  fi
+  printf '%s' "$key"
 }
 
 # rb_config_account_machines NAME [FILE]

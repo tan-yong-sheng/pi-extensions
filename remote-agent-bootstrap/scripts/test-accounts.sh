@@ -228,7 +228,7 @@ out="$(ib_key_for_account nosuch 2>&1)"
 rc=$?
 check "an unknown account fails" "1" "$rc"
 case "$out" in
-  *"no instabox_api_key"*) check "the error explains the miss" "yes" "yes" ;;
+  *"no api_key"*) check "the error explains the miss" "yes" "yes" ;;
   *) check "the error explains the miss" "yes" "no" ;;
 esac
 
@@ -239,6 +239,63 @@ INSTABOX_FAKE_MODE="normal"
 ib_account_cache_reset
 ib_key_for_machine dev-box >/dev/null
 check "resolving a key does not export it" "" "${INSTABOX_API_KEY:-}"
+
+# --- the provider field (ADR-012) -------------------------------------------
+# The general layout names the provider. An account without one is an
+# InstaBox account, so a config written before the field existed works.
+cat > "$work/general.toml" << 'EOF'
+[accounts.work]
+provider = "instabox"
+api_key = "ibk_work"
+
+[accounts.legacy]
+instabox_api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/general.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+check "the general layout's account resolves" "work" \
+  "$(ib_account_for_machine dev-box)"
+ib_account_cache_reset
+check "the general layout's key resolves" "ibk_work" \
+  "$(ib_key_for_machine dev-box)"
+
+RB_CONFIG_DEFAULT="$work/config.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+check "an account without a provider is an InstaBox account" "instabox" \
+  "$(ib_account_provider work)"
+
+# An unsupported provider is an error, not a silently skipped field.
+cat > "$work/other.toml" << 'EOF'
+[accounts.work]
+provider = "hetzner"
+api_key = "hwk_work"
+
+[accounts.personal]
+instabox_api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/other.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+out="$(ib_account_provider work 2>&1)"
+rc=$?
+check "an unsupported provider fails" "1" "$rc"
+case "$out" in
+  *"does not support"*) check "the error explains the miss" "yes" "yes" ;;
+  *) check "the error explains the miss" "yes" "no" ;;
+esac
+
+# An account for an unsupported provider is not searched, so the machine
+# it owns is not found — and the error names the accounts that were.
+ib_account_cache_reset
+out="$(ib_account_for_machine dev-box 2>&1)"
+rc=$?
+check "a machine only an unsupported provider owns is not found" "1" "$rc"
+case "$out" in
+  *"Searched: personal"*) check "the error names only the searched accounts" "yes" "yes" ;;
+  *) check "the error names only the searched accounts" "yes" "no" ;;
+esac
 
 echo
 echo "=== result: $pass passed, $fail failed ==="

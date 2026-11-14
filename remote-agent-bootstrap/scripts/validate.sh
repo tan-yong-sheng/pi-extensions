@@ -107,7 +107,13 @@ if ! ./scripts/test-accounts.sh; then
   fail "account resolution does not behave as specified"
 fi
 
-# --- 11. documentation links ----------------------------------------------
+# --- 11. the account writer and its layout migration (ADR-012) -------------
+section "account writing"
+if ! ./scripts/test-account-write.sh; then
+  fail "the account writer does not behave as specified"
+fi
+
+# --- 12. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"
