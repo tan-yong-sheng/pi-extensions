@@ -41,7 +41,6 @@
 # Configuration:
 #   ~/.config/remote-agent-bootstrap/config.env   INSTABOX_API_KEY
 #   ~/.config/remote-agent-bootstrap/ssh_config   the one SSH config file
-#   ~/.config/remote-agent-bootstrap/ssh.d/       one file per managed sandbox
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,11 +48,14 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$DIR/lib/api.sh"
 # shellcheck source=lib/instabox.sh
 source "$DIR/lib/instabox.sh"
+# shellcheck source=lib/markedfile.sh
+source "$DIR/lib/markedfile.sh"
+# shellcheck source=lib/sshconfig.sh
+source "$DIR/lib/sshconfig.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-SSH_D_DIR="${SSH_D_DIR:-$CONFIG_DIR/ssh.d}"
 SSH_KNOWN_HOSTS="${SSH_KNOWN_HOSTS:-$CONFIG_DIR/ssh_known_hosts}"
 
 if [ -f "$CONFIG_FILE" ]; then
@@ -135,74 +137,68 @@ TARGET="${TARGET:-}"
 # ---------------------------------------------------------------------------
 # Local SSH config management
 #
-# Every managed sandbox gets one file in ssh.d/. The parent ssh_config holds
-# a single Include line. Deleting a sandbox is then `rm` of one file, which
-# cannot damage a neighbouring host's entry.
+# Every managed sandbox is one Host block in ssh_config, marked as the kit's
+# by the managed-marker comment above the Host line. lib/sshconfig.sh does
+# the block arithmetic: a write or a removal touches exactly one block and
+# leaves every other block byte-identical, which is the safety the old
+# ssh.d/<name>.conf split offered with `rm`.
 # ---------------------------------------------------------------------------
-ensure_ssh_include() {
-  local include_line="Include $SSH_D_DIR/*.conf"
-  mkdir -p "$SSH_D_DIR"
-  chmod 700 "$SSH_D_DIR"
-  # The known_hosts file lives beside the config, not in ~/.ssh, so this
-  # toolchain never touches the user's own SSH state.
+ensure_ssh_defaults() {
+  # The kit's global defaults — IdentityFile none and the kit's own
+  # known_hosts file — sit at the top of ssh_config inside their own marked
+  # region. Idempotent: written once, left alone after that.
+  mkdir -p "$(dirname "$SSH_CONFIG_FILE")"
   if [ ! -f "$SSH_KNOWN_HOSTS" ]; then
     : > "$SSH_KNOWN_HOSTS"
   fi
   chmod 600 "$SSH_KNOWN_HOSTS"
-  if [ ! -f "$SSH_CONFIG_FILE" ]; then
-    mkdir -p "$(dirname "$SSH_CONFIG_FILE")"
-    {
-      echo "# Managed by remote-agent-bootstrap. InstaBox sandboxes live in ssh.d/."
-      echo "$include_line"
-    } > "$SSH_CONFIG_FILE"
-    chmod 600 "$SSH_CONFIG_FILE"
+
+  local head
+  head="$(head -n 1 "$SSH_CONFIG_FILE" 2>/dev/null || true)"
+  if [ "$head" = "$RB_MANAGED_MARKER" ] && grep -q '^IdentityFile none$' "$SSH_CONFIG_FILE"; then
     return 0
   fi
-  grep -Fq "$include_line" "$SSH_CONFIG_FILE" && return 0
-  # Prepend so the include is read before any hand-written Host blocks.
-  local tmp
-  tmp="$(mktemp)"
-  {
-    echo "# Managed by remote-agent-bootstrap. InstaBox sandboxes live in ssh.d/."
-    echo "$include_line"
-    cat "$SSH_CONFIG_FILE"
-  } > "$tmp"
-  cat "$tmp" > "$SSH_CONFIG_FILE"
-  rm -f "$tmp"
-}
 
-# ssh_conf_path ALIAS — the file that holds ALIAS's SSH entry.
-ssh_conf_path() {
-  printf '%s/%s.conf' "$SSH_D_DIR" "$1"
+  local composed
+  composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-defs.XXXXXX")" || return 1
+  {
+    rb_ssh_global_defaults
+    [ -f "$SSH_CONFIG_FILE" ] && cat "$SSH_CONFIG_FILE"
+  } > "$composed"
+  rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
+  rm -f "$composed"
 }
 
 # write_ssh_entry ALIAS HOST PORT USER
 write_ssh_entry() {
-  local alias="$1" host="$2" port="$3" user="$4" path
-  path="$(ssh_conf_path "$alias")"
-  ensure_ssh_include
-  cat > "$path" <<EOF
-# Managed by remote-agent-bootstrap (instabox:$alias).
-# Removed automatically when the sandbox is deleted.
-Host $alias
-    HostName $host
-    Port $port
-    User $user
-    StrictHostKeyChecking accept-new
-    UserKnownHostsFile $SSH_KNOWN_HOSTS
-    IdentitiesOnly yes
-    PasswordAuthentication no
-EOF
-  chmod 600 "$path"
+  local alias="$1" host="$2" port="$3" user="$4"
+  ensure_ssh_defaults
+  local block composed
+  block="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-block.XXXXXX")" || return 1
+  composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; return 1; }
+  rb_ssh_managed_block "$alias" "$host" "$port" "$user" > "$block"
+  if ! rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"; then
+    rm -f "$block" "$composed"
+    return 1
+  fi
+  rm -f "$block"
+  rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
+  rm -f "$composed"
+  echo "  Wrote SSH config: $SSH_CONFIG_FILE (Host $alias)"
 }
 
 # remove_ssh_entry ALIAS
 remove_ssh_entry() {
-  local alias="$1" path
-  path="$(ssh_conf_path "$alias")"
-  if [ -f "$path" ]; then
-    rm -f "$path"
-    echo "  Removed SSH config: $path"
+  local alias="$1"
+  if rb_ssh_host_extract "$SSH_CONFIG_FILE" "$alias" >/dev/null 2>&1; then
+    local block composed
+    block="$(mktemp)" && : > "$block"
+    composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; return 1; }
+    rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"
+    rm -f "$block"
+    rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
+    rm -f "$composed"
+    echo "  Removed SSH config entry: Host $alias (in $SSH_CONFIG_FILE)"
   fi
 }
 
@@ -214,11 +210,11 @@ remove_ssh_entry() {
 # presents now. Only the key for this one host is touched, and only the
 # file this tool owns.
 refresh_known_host() {
-  local alias="$1" entry host port line
-  entry="$(ssh_conf_path "$alias")"
-  [ -f "$entry" ] || return 0
-  host="$(awk 'tolower($1)=="hostname" {print $2; exit}' "$entry")"
-  port="$(awk 'tolower($1)=="port" {print $2; exit}' "$entry")"
+  local alias="$1" block host port line
+  block="$(rb_ssh_host_extract "$SSH_CONFIG_FILE" "$alias" 2>/dev/null)" || return 0
+  [ -n "$block" ] || return 0
+  host="$(printf '%s\n' "$block" | awk 'tolower($1)=="hostname" {print $2; exit}')"
+  port="$(printf '%s\n' "$block" | awk 'tolower($1)=="port" {print $2; exit}')"
   [ -n "$host" ] || return 0
   [ -n "$port" ] || port=22
 
@@ -307,7 +303,7 @@ cmd_list() {
     "------------------------" "------------------------------" "------------" "----------" "-----------"
   jq -r '.machines[] | [.name, .id, .state, .desiredState] | @tsv' "$(ib_body_file)" | while IFS=$'\t' read -r n i s d; do
     local marker="-"
-    [ -f "$(ssh_conf_path "$n")" ] && marker="ssh.d/$n.conf"
+    rb_ssh_host_extract "$SSH_CONFIG_FILE" "$n" >/dev/null 2>&1 && marker="$SSH_CONFIG_FILE"
     printf "%-24s %-30s %-12s %-10s %s\n" "$n" "$i" "$s" "$d" "$marker"
   done
 }
@@ -716,7 +712,7 @@ cmd_write_ssh_entry() {
   [ -n "$token" ] || { echo "ERROR: InstaBox returned no SSH token." >&2; return 1; }
 
   write_ssh_entry "$name" "$host" "$port" "$token"
-  echo "  SSH entry: $(ssh_conf_path "$name")"
+  echo "  SSH entry: $SSH_CONFIG_FILE (Host $name)"
   echo "  ssh $name   (token expires $((SSH_TTL / 86400))d)"
 }
 
@@ -840,7 +836,7 @@ cmd_delete() {
   echo "About to DELETE InstaBox sandbox '$name' ($id)."
   echo "  Its system files and storage are removed. Snapshots saved from it are kept."
   if [ "$DRY_RUN" = true ]; then
-    echo "[dry-run] Would delete '$name' and remove $(ssh_conf_path "$name")."
+    echo "[dry-run] Would delete '$name' and remove its Host block from $SSH_CONFIG_FILE."
     return 0
   fi
 
@@ -886,12 +882,11 @@ cmd_delete() {
 cmd_ssh_config() {
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
-  local id name path
+  local id name
   id="$(ib_resolve_id "$TARGET")" || exit 1
   name="$(ib_get_machine "$id" | jq -r '.name')"
-  path="$(ssh_conf_path "$name")"
-  if [ -f "$path" ]; then
-    cat "$path"
+  if block="$(rb_ssh_host_extract "$SSH_CONFIG_FILE" "$name" 2>/dev/null)" && [ -n "$block" ]; then
+    printf '%s\n' "$block"
   else
     echo "No SSH config entry for '$name'. Run 'start $name' to create one." >&2
     exit 1
