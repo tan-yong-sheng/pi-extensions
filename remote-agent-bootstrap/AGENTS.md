@@ -127,8 +127,10 @@ It covers, in order:
 3. target discovery (`scripts/test-targets.sh`)
 4. the Tailscale login step (`scripts/test-tailscale.sh`)
 5. deploy failure handling (`scripts/test-deploy-failure.sh`)
-6. every relative markdown link resolves (`scripts/check-links.py`)
-7. every entrypoint's `--help` exits 0
+6. marked-region editing (`scripts/test-markedfile.sh`)
+7. `ssh_config` block editing (`scripts/test-sshconfig.sh`)
+8. every relative markdown link resolves (`scripts/check-links.py`)
+9. every entrypoint's `--help` exits 0
 
 To run one check on its own, run that script directly.
 

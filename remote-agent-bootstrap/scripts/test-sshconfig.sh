@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# test-sshconfig.sh — behavioural tests for lib/sshconfig.sh.
+#
+# The property under test: a block replace or remove touches exactly one
+# Host block and nothing else. Every other block — the operator's included —
+# must be byte-identical before and after. This is the safety `rm` of
+# ssh.d/<name>.conf used to have; these tests pin it.
+#
+# Usage: scripts/test-sshconfig.sh
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/markedfile.sh
+source "$DIR/lib/markedfile.sh"
+# shellcheck source=lib/sshconfig.sh
+source "$DIR/lib/sshconfig.sh"
+
+SSH_KNOWN_HOSTS="/tmp/test-known-hosts"
+
+pass=0
+fail=0
+
+check() {
+  local label="$1" want="$2" got="$3"
+  if [ "$want" = "$got" ]; then
+    pass=$((pass + 1))
+    echo "  ok   $label"
+  else
+    fail=$((fail + 1))
+    echo "  FAIL $label"
+    echo "       want: $(printf '%s' "$want" | tr '\n' '|')"
+    echo "       got:  $(printf '%s' "$got" | tr '\n' '|')"
+  fi
+}
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# --- the fixture: one operator block, two managed blocks ---------------------
+rb_ssh_managed_block alpha ssh.instabox.sh 2222 ibssh_a > "$work/alpha.block"
+rb_ssh_managed_block beta ssh.instabox.sh 2223 ibssh_b > "$work/beta.block"
+
+{
+  echo "Host my-laptop"
+  echo "    HostName 192.168.1.10"
+  echo "    User me"
+} > "$work/op.block"
+
+cat "$work/op.block" > "$work/ssh_config"
+printf '\n' >> "$work/ssh_config"
+cat "$work/alpha.block" >> "$work/ssh_config"
+printf '\n' >> "$work/ssh_config"
+cat "$work/beta.block" >> "$work/ssh_config"
+
+# --- bounds ------------------------------------------------------------------
+b="$(rb_ssh_host_bounds "$work/ssh_config" alpha)"
+[ -n "$b" ] && check "bounds found for a managed host" "ok" "ok" || check "bounds found for a managed host" "ok" "none"
+
+extracted="$(rb_ssh_host_extract "$work/ssh_config" alpha)"
+if printf '%s' "$extracted" | grep -q "Host alpha" && printf '%s' "$extracted" | grep -q "2222"; then
+  check "extract returns the whole block" "ok" "ok"
+else
+  check "extract returns the whole block" "ok" "partial"
+fi
+check "extract includes the marker line" "$RB_MANAGED_MARKER" "$(printf '%s' "$extracted" | head -1)"
+
+# --- extract finds hand-written blocks too -----------------------------------
+op="$(rb_ssh_host_extract "$work/ssh_config" my-laptop)"
+check "hand-written block is found" "Host my-laptop" "$(printf '%s' "$op" | head -1)"
+
+# --- a missing block fails ---------------------------------------------------
+if rb_ssh_host_extract "$work/ssh_config" nope >/dev/null 2>&1; then
+  check "missing block fails to extract" "fail" "ok"
+else
+  check "missing block fails to extract" "ok" "ok"
+fi
+
+# --- replace one block: the others are byte-identical -------------------------
+rb_ssh_managed_block alpha ssh.instabox.sh 2222 ibssh_NEW > "$work/alpha.new"
+rb_ssh_host_compose "$work/ssh_config" alpha "$work/alpha.new" > "$work/composed"
+
+# The operator's block, verbatim, before and after.
+grep -A2 "Host my-laptop" "$work/ssh_config" > "$work/op.before"
+grep -A2 "Host my-laptop" "$work/composed" > "$work/op.after"
+if cmp -s "$work/op.before" "$work/op.after"; then
+  check "operator block byte-identical after a managed replace" "ok" "ok"
+else
+  check "operator block byte-identical after a managed replace" "ok" "changed"
+fi
+# The neighbour managed block too.
+grep -A1 "Host beta" "$work/ssh_config" > "$work/beta.before"
+grep -A1 "Host beta" "$work/composed" > "$work/beta.after"
+if cmp -s "$work/beta.before" "$work/beta.after"; then
+  check "neighbour block byte-identical after a managed replace" "ok" "ok"
+else
+  check "neighbour block byte-identical after a managed replace" "ok" "changed"
+fi
+alpha_user="$(sed -n '/Host alpha$/,/^$/p' "$work/composed" | sed -n 's/.*User //p')"
+check "replaced block carries the new user" "ibssh_NEW" "$alpha_user"
+check "beta's User is untouched" "ibssh_b" \
+  "$(sed -n '/Host beta$/,/^$/p' "$work/composed" | sed -n 's/.*User //p')"
+
+# --- write it, verify the file is valid and the mode is kept ------------------
+chmod 600 "$work/ssh_config"
+rb_sshconfig_replace "$work/ssh_config" "$work/composed"
+check "mode preserved on write" "600" "$(stat -c '%a' "$work/ssh_config")"
+if [ -f "$work/ssh_config.bak" ] && grep -q "ibssh_a" "$work/ssh_config.bak"; then
+  check ".bak holds the pre-write content" "ok" "ok"
+else
+  check ".bak holds the pre-write content" "ok" "missing"
+fi
+
+# --- remove one block: the others survive -------------------------------------
+: > "$work/empty.block"
+rb_ssh_host_compose "$work/ssh_config" beta "$work/empty.block" > "$work/removed"
+if grep -q "Host beta" "$work/removed"; then
+  check "removed block is gone" "gone" "still-there"
+else
+  check "removed block is gone" "gone" "gone"
+fi
+if grep -q "Host alpha" "$work/removed" && grep -q "Host my-laptop" "$work/removed"; then
+  check "siblings survive a removal" "ok" "ok"
+else
+  check "siblings survive a removal" "ok" "lost"
+fi
+rb_sshconfig_replace "$work/ssh_config" "$work/removed"
+check "removal wrote through" "gone" \
+  "$(rb_ssh_host_extract "$work/ssh_config" beta >/dev/null 2>&1 && echo still-there || echo gone)"
+
+# --- append a block to a file that lacks it -----------------------------------
+rb_ssh_managed_block gamma ssh.instabox.sh 2224 ibssh_c > "$work/gamma.block"
+rb_ssh_host_compose "$work/ssh_config" gamma "$work/gamma.block" > "$work/appended"
+check "append adds the new host" "Host gamma" "$(rb_ssh_host_extract "$work/appended" gamma | sed -n '2p')"
+check "append keeps existing hosts" "Host my-laptop" "$(rb_ssh_host_extract "$work/appended" my-laptop | head -1)"
+
+# --- exact-name matching -------------------------------------------------------
+cat > "$work/pat.conf" << 'EOF'
+Host foo
+    HostName 1.2.3.4
+
+Host foobar
+    HostName 5.6.7.8
+EOF
+f="$(rb_ssh_host_bounds "$work/pat.conf" foo)"
+fb="$(rb_ssh_host_bounds "$work/pat.conf" foobar)"
+check "exact match: foo's bounds are foo's" "1 2" "$f"
+check "exact match: foobar found separately" "4 5" "$fb"
+
+# --- wildcard hosts are not matched -------------------------------------------
+cat > "$work/wild.conf" << 'EOF'
+Host *
+    Compression yes
+EOF
+if rb_ssh_host_bounds "$work/wild.conf" "*" >/dev/null 2>&1; then
+  check "wildcard Host is not a block" "not-found" "found"
+else
+  check "wildcard Host is not a block" "not-found" "not-found"
+fi
+
+# --- Match block: its Host lines are separate ---------------------------------
+cat > "$work/match.conf" << 'EOF'
+Host real
+    HostName 1.2.3.4
+
+Match host jumped
+    ProxyJump bastion
+EOF
+r="$(rb_ssh_host_bounds "$work/match.conf" real)"
+check "host before a Match block ends at the Match" "1 2" "$r"
+
+# --- a new file gets 0600 ------------------------------------------------------
+rm -f "$work/new.conf"
+rb_ssh_managed_block delta ssh.instabox.sh 2225 ibssh_d > "$work/delta.block"
+rb_ssh_host_compose "$work/new.conf" delta "$work/delta.block" > "$work/new.composed"
+rb_sshconfig_replace "$work/new.conf" "$work/new.composed"
+
+# --- byte-identical write is skipped -------------------------------------------
+check "a new ssh_config gets 0600" "600" "$(stat -c '%a' "$work/new.conf")"
+m1="$(stat -c '%Y' "$work/new.conf")"
+rb_sshconfig_replace "$work/new.conf" "$work/new.composed"
+m2="$(stat -c '%Y' "$work/new.conf")"
+check "byte-identical write skipped" "$m1" "$m2"
+
+# --- global defaults ------------------------------------------------------------
+rb_ssh_global_defaults > "$work/defaults"
+check "defaults carry IdentityFile none" "IdentityFile none" "$(sed -n '2p' "$work/defaults")"
+check "defaults are wrapped in the managed marker" "$RB_MANAGED_MARKER" "$(head -1 "$work/defaults")"
+
+echo
+echo "=== result: $pass passed, $fail failed ==="
+[ "$fail" -eq 0 ]
