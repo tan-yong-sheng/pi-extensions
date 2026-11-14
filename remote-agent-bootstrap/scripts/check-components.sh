@@ -120,10 +120,12 @@ done < <(rows)
 #   test-account-write.sh  the test for the account writer and its layout
 #                          migration; runs on the control machine, never
 #                          installed on a target
+#   test-provision.sh      the test for target provisioning; runs on the
+#                          control machine, never installed on a target
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|uninstall.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh) continue ;;
+    probe.sh|check-components.sh|uninstall.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"

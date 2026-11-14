@@ -12,31 +12,42 @@
 # provider target written "<transport>:<name>", for example
 # "instabox:dev-box". See docs/ADR-002-provider-abstraction.md.
 #
+# An InstaBox target that does not exist yet is CREATED before the deploy
+# (ADR-013). The account that owns it must be resolvable: one configured
+# account, or one named with --account.
+#
 # Usage:
 #   ./deploy.sh <target> [target...]         Deploy to specific targets
-#   ./deploy.sh                             Deploy to all targets (from ssh_config)
+#   ./deploy.sh                             Deploy to all targets (from ssh_config, else the API)
 #   ./deploy.sh --dry-run <target>           Show what would run, change nothing
 #   ./deploy.sh --uninstall <target>         Remove what the deploy installed
 #   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
 #   ./deploy.sh --library                    Also run magpie library sync
+#   ./deploy.sh --account <name>             Pin the account for a new machine
+#   ./deploy.sh --no-create                  Never create a machine; use what exists
 #
 # Configuration (in order of precedence):
 #   1. Environment variables already set in the shell
-#   2. ~/.config/remote-agent-bootstrap/config.env
+#   2. ~/.config/remote-agent-bootstrap/config.toml
 #   3. Interactive prompts (for missing required values)
 #
-# Config file: ~/.config/remote-agent-bootstrap/config.env
+# Config file: ~/.config/remote-agent-bootstrap/config.toml
+#   [control]
 #   MAGPIE_GATEWAY_KEY=sk-...
 #   MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
 #   TAILSCALE_AUTH_KEY=tskey-...
-#   INSTABOX_API_KEY=ibk-...     (only for instabox: targets)
+#   [accounts.<name>]
+#   provider = "instabox"
+#   api_key = ibk-...
 #
-# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names)
+# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names),
+# or the machines the configured accounts can see.
 #
 # Examples:
 #   ./deploy.sh laptop-vm
 #   ./deploy.sh instabox:dev-box
 #   ./deploy.sh --all
+#   ./deploy.sh instabox:new-box --account work
 #   MAGPIE_GATEWAY_KEY=sk-... ./deploy.sh --host laptop-vm
 set -euo pipefail
 
@@ -114,6 +125,9 @@ while [ $# -gt 0 ]; do
     --host=*)          HOST="${1#*=}"; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     --uninstall)       UNINSTALL=true; shift ;;
+    --no-create)       NO_CREATE=true; shift ;;
+    --account)         RB_ACCOUNT="${2:-}"; shift 2 ;;
+    --account=*)       RB_ACCOUNT="${1#*=}"; shift ;;
     --coding-agent)
       if [ $# -ge 2 ] && [[ "$2" != -* ]]; then
         CODING_AGENT="$2"
@@ -138,6 +152,15 @@ done
 
 ALL=false
 HOST="${HOST:-}"
+NO_CREATE="${NO_CREATE:-false}"
+RB_ACCOUNT="${RB_ACCOUNT:-}"
+
+# The account pin reaches the transport and the provisioner, which both
+# read it from the environment (ADR-013 decision 4).
+[ -n "$RB_ACCOUNT" ] && export RB_ACCOUNT
+# --no-create reaches the transport, which creates a machine when it is
+# absent (ADR-013 decision 3).
+[ "$NO_CREATE" = true ] && export RB_NO_CREATE=true
 
 # Resolve targets
 if [ -n "$HOST" ]; then
@@ -157,17 +180,30 @@ eval "$(load_control)"
 if [ "$ALL" = true ]; then
   discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
   if [ -z "$discovered" ]; then
+    # ssh_config names no hosts. For an InstaBox account the API knows
+    # the fleet, and the deploy path does not need the Host blocks: the
+    # transport runs over the Exec API (ADR-013 decision 6).
+    #
+    # So the fleet is discovered from the API instead. An account that
+    # cannot be reached is reported, not fatal: one bad key must not
+    # hide the fleet of another account.
+    discovered="$(rb_api_target_list)" || true
+    if [ -n "$discovered" ]; then
+      echo "  Using $discovered machine(s) from the InstaBox API."
+    fi
+  fi
+  if [ -z "$discovered" ]; then
     # Two different mistakes land here, and the operator needs to know
     # which one: a file that does not exist, and a file with no Host
     # blocks in it.
     if [ ! -f "$SSH_CONFIG_FILE" ]; then
-      echo "ERROR: No hosts found. $SSH_CONFIG_FILE does not exist." >&2
+      echo "ERROR: No hosts found. $SSH_CONFIG_FILE does not exist," >&2
     else
-      echo "ERROR: No hosts found. $SSH_CONFIG_FILE has no Host blocks." >&2
+      echo "ERROR: No hosts found. $SSH_CONFIG_FILE has no Host blocks," >&2
     fi
-    echo "       A target needs a Host block there, or an explicit host argument." >&2
-    echo "       An account in config.toml gives the kit the credentials;" >&2
-    echo "       the Host block gives it the route (see GUIDE.md, Step 4)." >&2
+    echo "       and no configured account can see a machine." >&2
+    echo "       A target needs a Host block there, an explicit host argument," >&2
+    echo "       or an account whose API lists a machine." >&2
     exit 1
   fi
   while IFS= read -r line; do
@@ -433,8 +469,9 @@ deploy_host() {
   fi
   echo "============================================================"
 
-  # 1. Check the target answers. A provider-managed target may be stopped;
-  #    ask the transport to bring it up first.
+  # 1. Make the target ready. An InstaBox target may not exist yet, or
+  #    may be stopped; the transport creates it (ADR-013 decision 1) and
+  #    starts it.
   #
   #    An uninstall does not need the target to answer. The remote teardown is
   #    best-effort, and the local cleanup — the SSH entry and the local T3
@@ -442,12 +479,23 @@ deploy_host() {
   #    gone. So an unreachable target fails the remote part, and the local
   #    part still runs. ADR-004: the link is dropped "whether or not the
   #    remote teardown succeeded".
-  if ! transport_reachable "$TARGET"; then
-    if [ "$DRY_RUN" != true ] && transport_ensure_ready "$TARGET" >/dev/null; then
-      echo "  [OK] Target brought up"
+  #
+  #    A dry run never creates anything: it says what it would do and
+  #    stops.
+  if [ "$DRY_RUN" = true ]; then
+    if [ "$TRANSPORT" = "instabox" ]; then
+      if [ "$NO_CREATE" = true ]; then
+        echo "  [dry-run] would use $TRANSPORT_TARGET (existing machine only)"
+      else
+        echo "  [dry-run] would create $TRANSPORT_TARGET if it does not exist, then deploy to it"
+      fi
+    fi
+  elif ! transport_reachable "$TARGET"; then
+    if transport_ensure_ready "$TARGET" >/dev/null; then
+      echo "  [OK] Target ready"
     fi
   fi
-  if ! transport_reachable "$TARGET"; then
+  if [ "$DRY_RUN" != true ] && ! transport_reachable "$TARGET"; then
     if [ "$UNINSTALL" = true ]; then
       echo "  [!] Cannot reach $TRANSPORT_TARGET; continuing with the local cleanup only."
       uninstall_host
@@ -456,7 +504,9 @@ deploy_host() {
     echo "  [FAIL] Cannot reach $TRANSPORT_TARGET"
     return 1
   fi
-  echo "  [OK] Target reachable"
+  if [ "$DRY_RUN" != true ]; then
+    echo "  [OK] Target reachable"
+  fi
 
   # --uninstall stops here: everything below installs, and everything below
   # has a matching removal in scripts/uninstall.sh.
@@ -467,13 +517,22 @@ deploy_host() {
 
   # The remote's home directory differs between providers (an InstaBox
   # sandbox sees /data/home over exec), so ask the target rather than guess.
-  REMOTE_HOME="$(remote_home)"
-  if [ -z "$REMOTE_HOME" ]; then
-    echo "  [FAIL] Could not determine the remote home directory"
-    return 1
+  #
+  # A dry run asks a machine that may not exist. There is nothing to ask,
+  # and that is not a failure of the dry run: the plan was already
+  # printed. So the home directory is only needed for a real deploy.
+  REMOTE_HOME=""
+  if [ "$DRY_RUN" != true ]; then
+    REMOTE_HOME="$(remote_home)"
+    if [ -z "$REMOTE_HOME" ]; then
+      echo "  [FAIL] Could not determine the remote home directory"
+      return 1
+    fi
+    REMOTE_PI_DIR="$REMOTE_HOME/.pi/agent"
+    echo "  [*] Remote home: $REMOTE_HOME"
+  else
+    REMOTE_PI_DIR="/data/home/.pi/agent"
   fi
-  REMOTE_PI_DIR="$REMOTE_HOME/.pi/agent"
-  echo "  [*] Remote home: $REMOTE_HOME"
 
   # 2. Install the components, in the order the registry lists them.
   #

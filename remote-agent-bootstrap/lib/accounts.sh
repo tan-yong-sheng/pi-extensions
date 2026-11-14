@@ -142,7 +142,7 @@ ib_account_for_machine() {
   local machine="$1"
   local pinned
   if pinned="$(ib_account_pinned_machine "$machine")"; then
-    ib_account_provider "$pinned" >/dev/null || return 1
+    ib_account_provider "$pinned" >/dev/null || return 2
     printf '%s' "$pinned"
     return 0
   fi
@@ -175,7 +175,7 @@ ib_account_for_machine() {
     echo "ERROR: '$machine' is listed by both the '${owners[0]}' and the '${owners[1]}' account." >&2
     echo "       Machine names must be unique fleet-wide. Rename one of them, or" >&2
     echo "       remove the stale entry." >&2
-    return 1
+    return 2
   fi
 
   printf '%s' "${owners[0]}"
@@ -187,15 +187,29 @@ ib_account_for_machine() {
 # Print the API key that reaches MACHINE, resolving the account first.
 # This is what a transport call needs: the key for the account that owns
 # the target, whatever the operator named.
+#
+# The exit code carries the difference the caller needs:
+#
+#   0  the key
+#   1  no account lists the machine. It may not exist yet, and the
+#      caller may be about to create it (ADR-013 decision 1).
+#   2  the machine is ambiguous — two accounts list it — or the owning
+#      account is unusable. Creating a second machine with the same name
+#      would be wrong, so this is never a "create it" case.
 ib_key_for_machine() {
-  local machine="$1" account key
-  if ! account="$(ib_account_for_machine "$machine")"; then
+  local machine="$1" account key rc
+  account="$(ib_account_for_machine "$machine")"
+  rc=$?
+  if [ "$rc" -eq 1 ]; then
     return 1
+  fi
+  if [ "$rc" -eq 2 ]; then
+    return 2
   fi
   key="$(ib_account_key "$account")" || {
     echo "ERROR: account '$account' has no api_key in the config." >&2
     echo "       Add one: providers/instabox.sh auth --account $account <key>" >&2
-    return 1
+    return 2
   }
   printf '%s' "$key"
 }
@@ -213,4 +227,86 @@ ib_key_for_account() {
     return 1
   }
   printf '%s' "$key"
+}
+
+# rb_api_target_list
+#
+# Print the name of every machine the configured accounts can see, one per
+# line, deduplicated.
+#
+# This is the API-side target discovery (ADR-013 decision 6): when the
+# ssh_config names no hosts, the accounts' fleets are the targets.
+#
+# An account whose key does not work is reported on stderr and skipped.
+# One unusable key must not hide another account's fleet.
+rb_api_target_list() {
+  local account key names
+  local -a seen=()
+  while IFS= read -r account; do
+    [ -n "$account" ] || continue
+    ib_account_provider "$account" >/dev/null 2>&1 || continue
+    key="$(ib_account_key "$account")" || {
+      echo "WARNING: account '$account' has no key; skipping it." >&2
+      continue
+    }
+    names="$(ib_account_list_machines "$account" 2>/dev/null)" || {
+      echo "WARNING: account '$account' could not be reached; skipping it." >&2
+      continue
+    }
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      seen+=("$name")
+    done <<< "$names"
+  done < <(rb_config_accounts)
+
+  [ ${#seen[@]} -eq 0 ] && return 0
+  printf '%s\n' "${seen[@]}" | awk '!seen[$0]++'
+}
+
+# ib_account_for_new_machine NAME
+#
+# Print the account that should OWN a machine that does not exist yet.
+# The account that owns a machine is discovered from the API (ADR-011
+# decision 2), but a machine that is not there cannot be discovered. The
+# account is then the operator's explicit choice:
+#
+#   1. RB_ACCOUNT, when the operator pinned one.
+#   2. The single configured account, when there is exactly one.
+#
+# Two or more accounts and no pin is an error: the kit does not guess
+# which account should be billed for a new machine. One account and no
+# pin is not a guess either — there is nothing to choose between.
+ib_account_for_new_machine() {
+  local name="$1" accounts=() account
+  if [ -n "${RB_ACCOUNT:-}" ]; then
+    if ! ib_account_provider "$RB_ACCOUNT" >/dev/null; then
+      return 1
+    fi
+    printf '%s' "$RB_ACCOUNT"
+    return 0
+  fi
+
+  while IFS= read -r account; do
+    [ -n "$account" ] || continue
+    ib_account_provider "$account" >/dev/null 2>&1 || continue
+    accounts+=("$account")
+  done < <(rb_config_accounts)
+
+  case "${#accounts[@]}" in
+    0)
+      echo "ERROR: no configured account can own the new machine '$name'." >&2
+      echo "       Add an account: providers/instabox.sh auth --account <name>" >&2
+      return 1
+      ;;
+    1)
+      printf '%s' "${accounts[0]}"
+      return 0
+      ;;
+    *)
+      echo "ERROR: '$name' does not exist yet, and more than one account is configured." >&2
+      echo "       Name the account that should own it: --account <name>" >&2
+      echo "       Configured accounts: ${accounts[*]}" >&2
+      return 1
+      ;;
+  esac
 }

@@ -24,6 +24,7 @@ the area you are changing; the ADR index says which.
 | [ADR-004](docs/ADR-004-user-surface.md) | The top-level scripts and their jobs |
 | [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area |
 | [ADR-012](docs/ADR-012-account-provider-field.md) | An account names its provider; the key name does not |
+| [ADR-013](docs/ADR-013-deploy-provisions-the-target.md) | The deploy creates the machine when it does not exist |
 
 Four more are **designed but not implemented**. They are not on this branch
 yet — they arrive with the configuration-layout work — so read them on the
@@ -46,6 +47,10 @@ account from the API. Slice 1a implements both: all five entrypoints read
 and carries a provider-independent `api_key`. The legacy `instabox_api_key`
 name is still read, so an existing config keeps working; `providers/instabox.sh
 auth` migrates an account when it writes it.
+
+**ADR-013** makes the deploy provision its target: an `instabox:` machine
+that does not exist is created before the deploy, so the API key and a
+machine name are enough. `status.sh` never creates — it reports.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.

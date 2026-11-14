@@ -190,17 +190,28 @@ load_targets() {
   local discovered
   discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
   if [ -z "$discovered" ]; then
+    # ssh_config names no hosts. The API knows the fleet (ADR-013
+    # decision 6), and status can read it.
+    #
+    # Status does NOT create anything: it reports, and a sandbox costs
+    # money from the moment it exists (ADR-013 decision 2).
+    discovered="$(rb_api_target_list)" || true
+    if [ -n "$discovered" ]; then
+      echo "  Using $discovered machine(s) from the InstaBox API."
+    fi
+  fi
+  if [ -z "$discovered" ]; then
     # Two different mistakes land here, and the operator needs to know
     # which one: a file that does not exist, and a file with no Host
     # blocks in it.
     if [ ! -f "$SSH_CONFIG_FILE" ]; then
-      echo "No targets. $SSH_CONFIG_FILE does not exist." >&2
+      echo "No targets. $SSH_CONFIG_FILE does not exist," >&2
     else
-      echo "No targets. $SSH_CONFIG_FILE has no Host blocks." >&2
+      echo "No targets. $SSH_CONFIG_FILE has no Host blocks," >&2
     fi
-    echo "       A target needs a Host block there, or an explicit host argument." >&2
-    echo "       An account in config.toml gives the kit the credentials;" >&2
-    echo "       the Host block gives it the route (see GUIDE.md, Step 4)." >&2
+    echo "       and no configured account can see a machine." >&2
+    echo "       A target needs a Host block there, an explicit host argument," >&2
+    echo "       or an account whose API lists a machine." >&2
     exit 1
   fi
   while IFS= read -r line; do
