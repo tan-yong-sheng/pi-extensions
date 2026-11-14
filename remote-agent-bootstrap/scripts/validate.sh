@@ -77,13 +77,25 @@ if ! ./scripts/test-deploy-failure.sh; then
   fail "a failing component does not fail the deploy"
 fi
 
-# --- 6. documentation links ----------------------------------------------
+# --- 6. marked-region editing ---------------------------------------------
+section "marked-region editing"
+if ! ./scripts/test-markedfile.sh; then
+  fail "a region replace does not preserve the file around it"
+fi
+
+# --- 7. ssh_config block editing -------------------------------------------
+section "ssh_config block editing"
+if ! ./scripts/test-sshconfig.sh; then
+  fail "a Host block replace does not preserve the blocks around it"
+fi
+
+# --- 8. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"
 fi
 
-# --- 7. entrypoint help ---------------------------------------------------
+# --- 9. entrypoint help ---------------------------------------------------
 section "entrypoint help"
 for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./providers/instabox.sh; do
   if out="$("$cmd" --help 2>&1)"; then
