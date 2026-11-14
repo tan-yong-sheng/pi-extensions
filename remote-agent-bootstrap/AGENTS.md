@@ -82,7 +82,9 @@ The check will tell you which of these you forgot.
 Before submitting or committing changes:
 ```bash
 # 1. Syntax check every script
-bash -n deploy.sh status.sh t3-pair.sh providers/instabox.sh lib/*.sh scripts/*.sh
+for f in deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh scripts/*.sh; do
+  bash -n "$f" || exit 1
+done
 
 # 2. Component parity: every deployed component is a reported component
 ./scripts/check-components.sh
@@ -92,6 +94,7 @@ bash -n deploy.sh status.sh t3-pair.sh providers/instabox.sh lib/*.sh scripts/*.
 ./status.sh --help
 ./status.sh --list
 ./t3-pair.sh --help
+./t3-unpair.sh --help
 ./providers/instabox.sh --help
 
 # 4. Test dry-run execution
