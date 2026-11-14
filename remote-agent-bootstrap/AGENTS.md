@@ -129,8 +129,9 @@ It covers, in order:
 5. deploy failure handling (`scripts/test-deploy-failure.sh`)
 6. marked-region editing (`scripts/test-markedfile.sh`)
 7. `ssh_config` block editing (`scripts/test-sshconfig.sh`)
-8. every relative markdown link resolves (`scripts/check-links.py`)
-9. every entrypoint's `--help` exits 0
+8. the provider's ssh_config lifecycle (`scripts/test-instabox-ssh.sh`)
+9. every relative markdown link resolves (`scripts/check-links.py`)
+10. every entrypoint's `--help` exits 0
 
 To run one check on its own, run that script directly.
 

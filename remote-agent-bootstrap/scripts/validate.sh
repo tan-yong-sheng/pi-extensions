@@ -89,13 +89,19 @@ if ! ./scripts/test-sshconfig.sh; then
   fail "a Host block replace does not preserve the blocks around it"
 fi
 
-# --- 8. documentation links ----------------------------------------------
+# --- 8. the provider's ssh_config lifecycle ---------------------------------
+section "provider ssh_config lifecycle"
+if ! ./scripts/test-instabox-ssh.sh; then
+  fail "a managed entry write does not preserve the operator's blocks"
+fi
+
+# --- 9. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"
 fi
 
-# --- 9. entrypoint help ---------------------------------------------------
+# --- 10. entrypoint help ---------------------------------------------------
 section "entrypoint help"
 for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./providers/instabox.sh; do
   if out="$("$cmd" --help 2>&1)"; then
