@@ -115,10 +115,12 @@ done < <(rows)
 #                          on the control machine, never installed
 #   test-config.sh         the test for lib/config.sh; runs on the control
 #                          machine, never installed on a target
+#   test-accounts.sh       the test for lib/accounts.sh; runs on the control
+#                          machine, never installed on a target
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|uninstall.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh) continue ;;
+    probe.sh|check-components.sh|uninstall.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"

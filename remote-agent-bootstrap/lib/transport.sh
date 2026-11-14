@@ -38,6 +38,17 @@
 # transport_resolve TARGET
 #
 # Sets TRANSPORT, TRANSPORT_TARGET and TRANSPORT_ID.
+#
+# For an InstaBox target this also resolves the API KEY for the account
+# that owns the machine (ADR-011 decision 2) and exports it for the
+# duration of the target's work. The key is resolved once per target,
+# before any API call, so the transport itself stays free of provider and
+# account logic.
+#
+# The operator may pin the account explicitly with RB_ACCOUNT; without it,
+# the account is discovered from the API. A machine that no account lists
+# is an error naming the accounts that were searched, and the transport
+# fails rather than deploying with no key.
 transport_resolve() {
   local raw="$1"
 
@@ -46,12 +57,15 @@ transport_resolve() {
       TRANSPORT="ssh"
       TRANSPORT_TARGET="${raw#ssh:}"
       TRANSPORT_ID="$TRANSPORT_TARGET"
+      TRANSPORT_KEY=""
       return 0
       ;;
     instabox:*)
       TRANSPORT="instabox"
       TRANSPORT_TARGET="${raw#instabox:}"
       TRANSPORT_ID="$TRANSPORT_TARGET"
+      TRANSPORT_KEY=""
+      transport_resolve_key "$TRANSPORT_TARGET" || return 1
       return 0
       ;;
   esac
@@ -59,7 +73,44 @@ transport_resolve() {
   TRANSPORT="ssh"
   TRANSPORT_TARGET="$raw"
   TRANSPORT_ID="$raw"
+  TRANSPORT_KEY=""
   return 0
+}
+
+# transport_resolve_key MACHINE
+#
+# Resolve the API key for an InstaBox machine, and export it as
+# INSTABOX_API_KEY for the calls that follow.
+#
+# The key is found by the account that owns the machine:
+#
+#   1. RB_ACCOUNT pins it (the operator's explicit choice).
+#   2. Otherwise the account is discovered from the API (ADR-011 decision 2).
+#
+# The key is exported for the duration of the target's work only, and
+# transport_release_key drops it afterwards: a provider key left in the
+# environment is how the wrong workspace gets chosen silently.
+transport_resolve_key() {
+  local machine="$1"
+  TRANSPORT_KEY=""
+  local account key
+  if [ -n "${RB_ACCOUNT:-}" ]; then
+    key="$(ib_key_for_account "$RB_ACCOUNT")" || return 1
+  else
+    key="$(ib_key_for_machine "$machine")" || return 1
+  fi
+  TRANSPORT_KEY="$key"
+  export INSTABOX_API_KEY="$key"
+  return 0
+}
+
+# transport_release_key
+#
+# Drop the resolved key from the environment. Called after the target's
+# work is done, so the key does not outlive the target it belongs to.
+transport_release_key() {
+  unset INSTABOX_API_KEY
+  TRANSPORT_KEY=""
 }
 
 # transport_ensure_ready TARGET

@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# test-accounts.sh — behavioural tests for lib/accounts.sh.
+#
+# The property under test: a machine's account is DISCOVERED from the API,
+# not guessed and not read from a default (ADR-011 decision 2). Three
+# rules make that safe, and each is pinned here:
+#
+#   1. The account that lists the machine owns it.
+#   2. Two accounts listing the same machine is an error naming both, not
+#      a coin flip. Machine names are unique fleet-wide (ADR-006).
+#   3. A declaration pins the account, and discovery stops there.
+#
+# The API is faked with a stub `ib_request`, so no test touches a network.
+#
+# Usage: scripts/test-accounts.sh
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+RB_CONFIG_DEFAULT="$work/config.toml"
+
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+# shellcheck source=lib/api.sh
+source "$DIR/lib/api.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
+# shellcheck source=lib/transport.sh
+source "$DIR/lib/transport.sh"
+
+pass=0
+fail=0
+
+check() {
+  local label="$1" want="$2" got="$3"
+  if [ "$want" = "$got" ]; then
+    pass=$((pass + 1))
+    echo "  ok   $label"
+  else
+    fail=$((fail + 1))
+    echo "  FAIL $label"
+    echo "       want: $(printf '%s' "$want" | tr '\n' '|')"
+    echo "       got:  $(printf '%s' "$got" | tr '\n' '|')"
+  fi
+}
+
+# The fake API. It answers GET /v1/machines based on which key was presented.
+# This single stub is used for all tests. The test selects the behaviour by
+# setting INSTABOX_FAKE_MODE:
+#
+#   normal      - each account lists its own machines
+#   both        - both accounts list dev-box (the conflict case)
+#   work-only   - only the work account lists dev-box
+#   empty       - no account lists anything
+#
+INSTABOX_FAKE_MODE="normal"
+ib_request() {
+  local method="$1" path="$2"
+  shift 2
+  local resp
+  case "$INSTABOX_FAKE_MODE" in
+    normal)
+      case "${INSTABOX_API_KEY:-}" in
+        ibk_work)     resp='{"machines":[{"name":"dev-box"},{"name":"build-box"}],"nextCursor":null}' ;;
+        ibk_personal) resp='{"machines":[{"name":"laptop-vm"}],"nextCursor":null}' ;;
+        *)            resp='{"machines":[],"nextCursor":null}' ;;
+      esac
+      ;;
+    both)
+      resp='{"machines":[{"name":"dev-box"}],"nextCursor":null}'
+      ;;
+    work-only)
+      case "${INSTABOX_API_KEY:-}" in
+        ibk_work)     resp='{"machines":[{"name":"dev-box"},{"name":"build-box"}],"nextCursor":null}' ;;
+        *)            resp='{"machines":[],"nextCursor":null}' ;;
+      esac
+      ;;
+    empty)
+      resp='{"machines":[],"nextCursor":null}'
+      ;;
+    *)
+      echo "ERROR: unknown INSTABOX_FAKE_MODE=$INSTABOX_FAKE_MODE" >&2
+      return 1
+      ;;
+  esac
+  printf '%s' "$resp" > "$(ib_body_file)"
+  printf '200'
+}
+
+# --- normal mode: the config has two accounts, each with its own machines ---
+cat > "$work/config.toml" << 'EOF'
+[accounts.work]
+instabox_api_key = "ibk_work"
+
+[accounts.personal]
+instabox_api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/config.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+
+check "the owning account is discovered" "work" \
+  "$(ib_account_for_machine dev-box)"
+check "a machine in another account resolves too" "personal" \
+  "$(ib_account_for_machine laptop-vm)"
+
+ib_account_cache_reset
+check "the key is the owning account's key" "ibk_work" \
+  "$(ib_key_for_machine dev-box)"
+ib_account_cache_reset
+check "the other account's key is used for its machine" "ibk_personal" \
+  "$(ib_key_for_machine laptop-vm)"
+
+# --- a machine no account lists is an error, naming what was searched --------
+INSTABOX_FAKE_MODE="empty"
+ib_account_cache_reset
+out="$(ib_account_for_machine no-such-box 2>&1)"
+rc=$?
+check "an unknown machine fails" "1" "$rc"
+case "$out" in
+  *"not found in any configured account"*) check "the error explains the miss" "yes" "yes" ;;
+  *) check "the error explains the miss" "yes" "no" ;;
+esac
+case "$out" in
+  *"Searched: work personal"*) check "the error names the searched accounts" "yes" "yes" ;;
+  *) check "the error names the searched accounts" "yes" "no" ;;
+esac
+
+# --- two accounts claiming one machine is an error, not a coin flip ---------
+INSTABOX_FAKE_MODE="both"
+ib_account_cache_reset
+out="$(ib_account_for_machine dev-box 2>&1)"
+rc=$?
+check "an ambiguous machine fails" "1" "$rc"
+case "$out" in
+  *"is listed by both"*) check "the error names the conflict" "yes" "yes" ;;
+  *) check "the error names the conflict" "yes" "no" ;;
+esac
+case "$out" in
+  *"'work'"*"'personal'"*) check "the error names both accounts" "yes" "yes" ;;
+  *) check "the error names both accounts" "yes" "no" ;;
+esac
+
+# --- a declaration pins the account, and discovery stops there --------------
+cat > "$work/pinned.toml" << 'EOF'
+[accounts.work]
+instabox_api_key = "ibk_work"
+
+[[accounts.work.machines]]
+name = "dev-box"
+
+[accounts.personal]
+instabox_api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/pinned.toml"
+INSTABOX_FAKE_MODE="both"
+ib_account_cache_reset
+check "a declaration pins the account" "work" \
+  "$(ib_account_for_machine dev-box)"
+
+# A pinned machine that no account lists still resolves: the pin is the
+# answer, and discovery is not consulted.
+cat > "$work/pinned2.toml" << 'EOF'
+[accounts.work]
+instabox_api_key = "ibk_work"
+
+[[accounts.work.machines]]
+name = "stopped-box"
+
+[accounts.personal]
+instabox_api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/pinned2.toml"
+INSTABOX_FAKE_MODE="empty"
+ib_account_cache_reset
+check "a pinned machine resolves without discovery" "work" \
+  "$(ib_account_for_machine stopped-box)"
+
+# --- the transport exports the key for an InstaBox target -------------------
+cat > "$work/config.toml" << 'EOF'
+[accounts.work]
+instabox_api_key = "ibk_work"
+
+[accounts.personal]
+instabox_api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/config.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+unset INSTABOX_API_KEY
+transport_resolve "instabox:dev-box"
+check "transport_resolve exports the owning account's key" "ibk_work" "${INSTABOX_API_KEY:-}"
+check "transport_resolve records the key in TRANSPORT_KEY" "ibk_work" "$TRANSPORT_KEY"
+transport_release_key
+check "transport_release_key drops the key" "" "${INSTABOX_API_KEY:-}"
+
+unset INSTABOX_API_KEY
+transport_resolve "ssh:some-host"
+check "an ssh target resolves no key" "" "${INSTABOX_API_KEY:-}"
+
+# An unknown InstaBox machine fails the resolve, and exports nothing.
+INSTABOX_FAKE_MODE="empty"
+ib_account_cache_reset
+unset INSTABOX_API_KEY
+out="$(transport_resolve "instabox:no-such-box" 2>&1)"
+rc=$?
+check "an unknown InstaBox machine fails transport_resolve" "1" "$rc"
+check "a failed resolve exports no key" "" "${INSTABOX_API_KEY:-}"
+
+# RB_ACCOUNT pins the account, overriding discovery.
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+unset INSTABOX_API_KEY
+RB_ACCOUNT=personal transport_resolve "instabox:dev-box"
+check "RB_ACCOUNT pins the account over discovery" "ibk_personal" "${INSTABOX_API_KEY:-}"
+unset RB_ACCOUNT
+transport_release_key
+
+# --- an explicit account wins over discovery --------------------------------
+RB_CONFIG_DEFAULT="$work/config.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+check "an explicit account is used as given" "ibk_personal" \
+  "$(ib_key_for_account personal)"
+out="$(ib_key_for_account nosuch 2>&1)"
+rc=$?
+check "an unknown account fails" "1" "$rc"
+case "$out" in
+  *"no instabox_api_key"*) check "the error explains the miss" "yes" "yes" ;;
+  *) check "the error explains the miss" "yes" "no" ;;
+esac
+
+# --- the key is not left in the environment ---------------------------------
+unset INSTABOX_API_KEY
+RB_CONFIG_DEFAULT="$work/config.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+ib_key_for_machine dev-box >/dev/null
+check "resolving a key does not export it" "" "${INSTABOX_API_KEY:-}"
+
+echo
+echo "=== result: $pass passed, $fail failed ==="
+[ "$fail" -eq 0 ]
