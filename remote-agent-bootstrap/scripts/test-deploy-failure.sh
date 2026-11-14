@@ -38,12 +38,18 @@ trap 'rm -rf "$work"' EXIT
 
 # A config the kit can load. The credentials are placeholders: nothing here
 # reaches a network, because the fake transport fails before that matters.
+# config.toml, in the ADR-009 layout, with the kit's marked region.
 mkdir -p "$work/remote-agent-bootstrap"
-cat > "$work/remote-agent-bootstrap/config.env" << 'EOF'
-INSTABOX_API_KEY=dummy
-MAGPIE_GATEWAY_KEY=dummy
-MAGPIE_GATEWAY_URL=http://127.0.0.1:1
-TAILSCALE_AUTH_KEY=dummy
+cat > "$work/remote-agent-bootstrap/config.toml" << 'EOF'
+# remote-agent-bootstrap: managed — do not edit
+[accounts.test]
+instabox_api_key = "ibk_dummy"
+# remote-agent-bootstrap: end
+
+[control]
+MAGPIE_GATEWAY_KEY = "dummy"
+MAGPIE_GATEWAY_URL = "http://127.0.0.1:1"
+TAILSCALE_AUTH_KEY = "dummy"
 EOF
 
 # The fake ssh transport. The reachability probe must SUCCEED, or the

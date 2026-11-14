@@ -43,11 +43,12 @@ source "$DIR/lib/instabox.sh"
 source "$DIR/lib/api.sh"
 # shellcheck source=lib/targets.sh
 source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
-VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 
 TTL="15m"
 ACCESS="full-access"
@@ -57,18 +58,17 @@ DO_LINK=true
 TARGETS=()
 
 # ---------------------------------------------------------------------------
-# Load config file if it exists (does not override existing env vars).
-# INSTABOX_API_KEY lives here, and instabox: targets need it.
+# Load config.toml — parsed, never sourced (ADR-009 decision 6).
+# The InstaBox key lives in [accounts.<name>], selected per target, not
+# exported wholesale. A target-plane value never becomes an environment
+# variable.
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  # A config file the user cannot read must not abort the run: --help and
-  # diagnostics still need to work. `if !` disables errexit for the source,
-  # so an unreadable file is reported, not fatal.
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
   fi
-  set +a
-fi
+}
 
 usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
@@ -102,15 +102,14 @@ load_targets() {
     return
   fi
   local discovered
-  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || {
-    echo "No targets. Create $SSH_CONFIG_FILE, $VMS_FILE, or pass hosts as arguments." >&2
+  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
+  if [ -z "$discovered" ]; then
+    echo "No targets. Add Host blocks to $SSH_CONFIG_FILE, or pass hosts as arguments." >&2
     exit 1
-  }
-  if [ -n "$discovered" ]; then
-    while IFS= read -r line; do
-      [ -n "$line" ] && TARGETS+=("$line")
-    done <<< "$discovered"
   fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
 }
 
 load_targets

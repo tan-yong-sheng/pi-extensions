@@ -11,7 +11,7 @@
 #   ./status.sh                         # compact overview for all hosts
 #   ./status.sh <host>...               # compact overview for specific hosts
 #   ./status.sh <group> [host...]       # group drill-down
-#   ./status.sh --all                   # all hosts in vms.txt or ssh_config
+#   ./status.sh --all                   # all hosts in ssh_config
 #   ./status.sh --list                  # list the groups and their components
 #
 # Groups: tailscale, magpie, t3, pi, dotfiles
@@ -21,8 +21,8 @@
 # "<transport>:<name>", for example "instabox:dev-box".
 #
 # Configuration:
-#   Host list: ~/.config/remote-agent-bootstrap/ssh_config or vms.txt
-#   Override: SSH_CONFIG_FILE=... VMS_FILE=... ./status.sh
+#   Host list: ~/.config/remote-agent-bootstrap/ssh_config
+#   Override: SSH_CONFIG_FILE=... ./status.sh
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,11 +39,12 @@ source "$DIR/lib/instabox.sh"
 source "$DIR/lib/api.sh"
 # shellcheck source=lib/targets.sh
 source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 SCRIPTS_DIR="$DIR/scripts"
 REGISTRY="$DIR/lib/components.tsv"
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
@@ -54,17 +55,13 @@ TARGET=""
 LIST_ONLY=false
 
 # ---------------------------------------------------------------------------
-# Load config file if it exists (does not override existing env vars)
+# Load config.toml — parsed, never sourced (ADR-009 decision 6). status.sh
+# needs no credentials: it only resolves targets, so a missing or
+# unparseable file is fatal only when discovery would need it.
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  # A config file the user cannot read must not abort the run: --help and
-  # diagnostics still need to work. `if !` disables errexit for the source,
-  # so an unreadable file is reported, not fatal.
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
-  fi
-  set +a
-fi
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+}
 
 # ---------------------------------------------------------------------------
 # Registry access
@@ -189,15 +186,14 @@ load_targets() {
     return
   fi
   local discovered
-  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || {
-    echo "No targets. Create $SSH_CONFIG_FILE, $VMS_FILE, or pass hosts as arguments." >&2
+  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
+  if [ -z "$discovered" ]; then
+    echo "No targets. Add Host blocks to $SSH_CONFIG_FILE, or pass hosts as arguments." >&2
     exit 1
-  }
-  if [ -n "$discovered" ]; then
-    while IFS= read -r line; do
-      [ -n "$line" ] && TARGETS+=("$line")
-    done <<< "$discovered"
   fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
 }
 
 load_targets

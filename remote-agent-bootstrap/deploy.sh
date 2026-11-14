@@ -14,7 +14,7 @@
 #
 # Usage:
 #   ./deploy.sh <target> [target...]         Deploy to specific targets
-#   ./deploy.sh                             Deploy to all targets (vms.txt or ssh_config)
+#   ./deploy.sh                             Deploy to all targets (from ssh_config)
 #   ./deploy.sh --dry-run <target>           Show what would run, change nothing
 #   ./deploy.sh --uninstall <target>         Remove what the deploy installed
 #   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
@@ -31,7 +31,7 @@
 #   TAILSCALE_AUTH_KEY=tskey-...
 #   INSTABOX_API_KEY=ibk-...     (only for instabox: targets)
 #
-# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names) or vms.txt
+# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names)
 #
 # Examples:
 #   ./deploy.sh laptop-vm
@@ -54,12 +54,13 @@ source "$DIR/lib/instabox.sh"
 source "$DIR/lib/api.sh"
 # shellcheck source=lib/targets.sh
 source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 SCRIPTS_DIR="$DIR/scripts"
 DRY_RUN=false
 UNINSTALL=false
@@ -70,18 +71,30 @@ TARGET=""
 REMOTE_PI_DIR=""
 
 # ---------------------------------------------------------------------------
-# Load config file if it exists (does not override existing env vars)
+# Load config.toml — parsed, never sourced (ADR-009 decision 6).
+#
+# Only the [control] values the deploy consumes are exported, and only when
+# the environment does not already have them (environment wins, ADR-009
+# decision 5). [target] values are never exported at all; the deploy reads
+# them by name when it stages a secret.
+# A config file that exists but does not parse is fatal: a deploy with a
+# config the kit cannot read would run with half its settings missing.
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  # A config file the user cannot read must not abort the run: --help and
-  # diagnostics still need to work. `if !` disables errexit for the source,
-  # so an unreadable file is reported, not fatal.
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
   fi
-  set +a
-fi
-
+}
+load_control() {
+  local v
+  for v in MAGPIE_GATEWAY_KEY MAGPIE_GATEWAY_URL TAILSCALE_AUTH_KEY; do
+    [ -n "${!v:-}" ] && continue
+    local value
+    value="$(rb_config_get control "$v")" || return 1
+    [ -n "$value" ] && printf 'export %s=%q\n' "$v" "$value"
+  done
+}
 # ---------------------------------------------------------------------------
 # Parse arguments
 # ---------------------------------------------------------------------------
@@ -127,20 +140,21 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
   ALL=true
 fi
 
+# The deploy needs [control] values, so the config is parsed here — after
+# argument parsing, so --help works without a config file.
+ensure_config_parsed
+eval "$(load_control)"
+
 if [ "$ALL" = true ]; then
-  # rb_discover_targets fails when neither source exists. The exit status
-  # has to be read from a command substitution, because a process
-  # substitution's status is not visible to the caller.
-  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || {
-    echo "ERROR: Neither $VMS_FILE nor $SSH_CONFIG_FILE found." >&2
-    echo "       Create one or use --host <ssh-target>." >&2
+  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
+  if [ -z "$discovered" ]; then
+    echo "ERROR: No hosts found in $SSH_CONFIG_FILE." >&2
+    echo "       Add Host blocks there, or use --host <ssh-target>." >&2
     exit 1
-  }
-  if [ -n "$discovered" ]; then
-    while IFS= read -r line; do
-      [ -n "$line" ] && TARGETS+=("$line")
-    done <<< "$discovered"
   fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then

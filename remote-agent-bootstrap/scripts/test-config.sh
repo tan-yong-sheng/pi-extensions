@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# test-config.sh — behavioural tests for lib/config.sh.
+#
+# The guarantee under test: the file is parsed, never sourced. A [target]
+# value must be readable by name yet provably absent from the environment,
+# and an [accounts.<name>] key must resolve only for a real account — no
+# fallback chain (ADR-011 decision 1).
+#
+# Usage: scripts/test-config.sh
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+
+pass=0
+fail=0
+
+check() {
+  local label="$1" want="$2" got="$3"
+  if [ "$want" = "$got" ]; then
+    pass=$((pass + 1))
+    echo "  ok   $label"
+  else
+    fail=$((fail + 1))
+    echo "  FAIL $label"
+    echo "       want: $(printf '%s' "$want" | tr '\n' '|')"
+    echo "       got:  $(printf '%s' "$got" | tr '\n' '|')"
+  fi
+}
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+cat > "$work/config.toml" << 'EOF'
+# operator's own comment
+
+[accounts.work]
+instabox_api_key = "ibk_work_key"
+
+[[accounts.work.machines]]
+name = "dev-box"
+
+[[accounts.work.machines]]
+name = "build-box"
+
+[accounts.personal]
+instabox_api_key = "ibk_personal_key"
+
+[control]
+magpie_gateway_key = "sk-abc"
+magpie_gateway_url = "http://100.94.91.88:3425"
+
+[target]
+GH_TOKEN = "ghp_secret_value"
+EOF
+
+# --- python present ----------------------------------------------------------
+rb_config_require_python && check "tomllib-capable python found" "ok" "ok"
+
+# --- accounts are listed generically ------------------------------------------
+check "account names are listed" "work|personal" \
+  "$(rb_config_accounts "$work/config.toml" | tr '\n' '|' | sed 's/|$//')"
+
+# --- account key resolution ----------------------------------------------------
+check "work's key resolves" "ibk_work_key" "$(rb_config_account_key work "$work/config.toml")"
+check "personal's key resolves" "ibk_personal_key" "$(rb_config_account_key personal "$work/config.toml")"
+check "an absent account has no key" "" "$(rb_config_account_key nope "$work/config.toml")"
+
+# --- no fallback chain ---------------------------------------------------------
+# personal's key must not leak into work's resolution; grep -c prints 0 for
+# no match, so the absence assertion is "0".
+check "no account sees another's key" "0" \
+  "$(rb_config_account_key work "$work/config.toml" | grep -c personal || true)"
+check "no [control] fallback for an account key" "" \
+  "$(rb_config_account_key nope "$work/config.toml")"
+
+# --- machine declarations -------------------------------------------------------
+check "declared machines are listed" "dev-box|build-box" \
+  "$(rb_config_account_machines work "$work/config.toml" | tr '\n' '|' | sed 's/|$//')"
+check "an account may declare no machines" "" \
+  "$(rb_config_account_machines personal "$work/config.toml")"
+
+# --- control values --------------------------------------------------------------
+check "a control value resolves" "sk-abc" \
+  "$(rb_config_get control magpie_gateway_key "$work/config.toml")"
+
+# --- target values are read by name, never exported ------------------------------
+check "a target value resolves by name" "ghp_secret_value" \
+  "$(rb_config_get target GH_TOKEN "$work/config.toml")"
+
+# The mechanism: export the [control] values the way deploy.sh will, then
+# prove the [target] value is not in the environment. The environment is
+# scrubbed first — a session may legitimately carry its own GH_TOKEN, and
+# the assertion is about what this module exports, not what the session
+# already had.
+unset GH_TOKEN instabox_api_key magpie_gateway_key magpie_gateway_url
+exec 9<&0
+env -i PATH="$PATH" HOME="$HOME" bash -c '
+  source "'"$DIR"'/lib/config.sh"
+  eval "$(rb_config_export_control magpie_gateway_key magpie_gateway_url "'"$work"'/config.toml")"
+  export magpie_gateway_key magpie_gateway_url
+  echo "exported=${magpie_gateway_key:-missing}"
+  if python3 -c "import os,sys; sys.exit(1 if os.environ.get(\"GH_TOKEN\") else 0)" 2>/dev/null; then
+    echo "target-clean"
+  else
+    echo "target-leaked"
+  fi
+' > "$work/envcheck.out" 2>/dev/null
+exec 0<&9 9<&-
+check "control value exported for eval" "sk-abc" "$(sed -n 's/exported=//p' "$work/envcheck.out")"
+check "target value is absent from the environment" "target-clean" \
+  "$(grep -o 'target-clean\|target-leaked' "$work/envcheck.out")"
+
+# eval-safety: a control value with quotes and spaces survives eval.
+cat > "$work/quoted.toml" << 'EOF'
+[control]
+weird_value = 'has "double" quotes and spaces'
+EOF
+eval "$(rb_config_export_control weird_value "$work/quoted.toml")"
+check 'a value with quotes survives eval' 'has "double" quotes and spaces' "${weird_value:-missing}"
+
+# --- an unparseable file is refused, not ignored ----------------------------------
+printf 'this is [ not toml\n' > "$work/bad.toml"
+rb_config_parse "$work/bad.toml" >/dev/null 2>&1
+check "unparseable file returns 2" "2" "$?"
+rb_config_parse "$work/nofile.toml" >/dev/null 2>&1
+check "missing file returns 1" "1" "$?"
+check "the error names the file" "bad.toml" \
+  "$(rb_config_parse "$work/bad.toml" 2>&1 >/dev/null | grep -o 'bad.toml' | head -1)"
+
+# --- parse output is valid JSON -----------------------------------------------------
+check "parse output is JSON" "object" \
+  "$(rb_config_parse "$work/config.toml" | jq -r 'type')"
+
+echo
+echo "=== result: $pass passed, $fail failed ==="
+[ "$fail" -eq 0 ]
