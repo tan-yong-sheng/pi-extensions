@@ -122,7 +122,9 @@ Undo stays idempotent. Each step reports `done`, `skipped` or `failed` and conti
 Before a slice is called done:
 
 ```bash
-bash -n deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh scripts/*.sh
+for f in deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh scripts/*.sh; do
+  bash -n "$f" || exit 1
+done
 ./scripts/check-components.sh
 ./deploy.sh --help
 ./status.sh --help
