@@ -294,15 +294,16 @@ operator to declare it.
 - **`providers/instabox.sh list` lists every account**, one section each. A
   key that fails prints its error and the command continues.
 
-**Load-bearing assumption, not yet verified live:** ADR-006 confirmed that a
-key's `GET /v1/orgs` returns exactly one workspace, and 2026-11-14 confirmed
-it on a second pair of real keys. But `ib_list_machines` is documented as
-listing *"every sandbox in the caller's orgs"* — plural. If a key can see
-machines from several workspaces, discovery returns false matches and the
-whole rule is wrong. The 2026-11-14 live test could not settle it: both
-accounts had zero machines, so there was nothing to compare. One live test
-with two real keys **and at least one live machine** must pass before this is
-implemented.
+**Load-bearing assumption — verified live 2026-11-14.** ADR-006 confirmed
+that a key's `GET /v1/orgs` returns exactly one workspace, and a second
+independent pair of real keys confirmed it again. The remaining doubt was
+whether `ib_list_machines` — documented as listing *"every sandbox in the
+caller's orgs"*, plural — also lists machines from *other* workspaces.
+
+Answered: **no.** With a live sandbox in one account, that account's key saw
+it and the other account's key did not; the two lists were disjoint. Run
+twice, independently, with cleanup verified (both accounts back to zero
+machines). ADR-011 decision 2's discovery rule therefore stands.
 
 ## 4. Slice 2 — target plane and hooks
 

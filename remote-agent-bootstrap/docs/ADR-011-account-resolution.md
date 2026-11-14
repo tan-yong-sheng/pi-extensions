@@ -301,15 +301,11 @@ contiguous, which is what region replacement needs.
 
 ## Open Questions
 
-1. **Does a key see only its own workspace's machines?** ADR-006 verified
-   that `GET /v1/orgs` returns one org per key, and 2026-11-14 confirmed it
-   on a second pair of real keys. But `ib_list_machines` is documented as
-   *"every sandbox in the caller's orgs"* — plural. If a key can see
-   machines from several workspaces, decision 2's search returns false
-   matches and the discovery rule is wrong. **This still needs one live
-   test with two real keys and at least one live machine**; the 2026-11-14
-   test could not answer it because both accounts had zero machines. It is
-   the single assumption this ADR rests on.
+1. **Does a key see only its own workspace's machines?** **Answered 2026-11-14:
+   no.** Verified twice with two real keys and a live sandbox: the owning
+   account saw it, the other account's key did not, and the two lists were
+   disjoint. ADR-006's live check of one-org-per-key also held on a second
+   independent pair. Decision 2 stands.
 2. **Does the discovery lookup fit inside the kit's timeout budget?** A
    fleet deploy now waits for one list call per account before the first
    target is touched. If an account's key is slow or hanging, the fleet
@@ -355,31 +351,42 @@ Two real InstaBox keys, in `~/.config/remote-agent-bootstrap/config.toml` as
 | `GET /v1/snapshots` with work1's key | 3 snapshots, all `status=ready`, all with the same `sourceMachineId` |
 | `GET /v1/machines/<that sourceMachineId>` | 404 — **the machine was deleted; its snapshots survived it** |
 
-Two things follow, and one thing does not.
+### The discovery test
 
-**Follows.** A key reaches exactly one workspace, confirmed on a second
-independent pair of keys. The list route is authoritative for that
-workspace: a machine absent from `GET /v1/machines` is not resolvable by
-name or by id. Snapshots outlive their source machine, which is the
-behaviour ADR-009's undo path relies on, now verified live.
+Run twice, independently — once by a peer session, once by the author, each
+creating its own probe sandbox and deleting it afterwards.
 
-**Follows.** The two accounts are genuinely separate workspaces, so a fleet
-that spans them is a real case, not a hypothetical.
+| Step | Result |
+|---|---|
+| `POST /v1/machines` with work1's key | **202**, `{"id":"op_…","machineId":"m_…","state":"queued",…}` |
+| Machine settles | `queued` → `creating` → `running`, visible to work1 only |
+| `GET /v1/machines` with **work1** (owner) | 200, count **1**, `["adr011-verify-01"]` |
+| `GET /v1/machines` with **work2** (other account) | 200, count **0**, `[]` |
+| Overlap between the two accounts | **none** |
+| `DELETE /v1/machines/<id>` | 202, `state=queued`; the machine leaves the list asynchronously |
+| After cleanup | both accounts: **zero machines** |
 
-**Does not follow.** The discovery rule of decision 2 is **still not
-verified**. Both accounts listed zero machines, so the cross-account
-comparison was vacuous: "no overlap" over an empty set proves nothing. The
-load-bearing question remains: *given account A has a machine named X, does
-account B's key see X?* That needs one machine to exist.
+**Verdict: a key does not see another workspace's machines.** The two
+workspaces are disjoint at the machine-listing level, so decision 2's
+discovery rule holds. `ib_list_machines`'s documentation — *"every sandbox in
+the caller's orgs"* — is accurate in the plural only across the caller's own
+orgs, not across workspaces.
 
-**Also observed.** The machine this kit was developed against,
-`instabox-dan-tyongsheng`, no longer exists. The free plan allows one
-machine, so a live test creates and then deletes a real sandbox.
+Two API behaviours the kit already handles, confirmed by the live test:
+
+- `POST /v1/machines` requires an `Idempotency-Key` header
+  (`400 bad_request` without one). The kit sends one
+  (`providers/instabox.sh:662`).
+- `DELETE /v1/machines/<id>` requires `X-Confirm-Delete` to carry the
+  machine's id or name — not the literal string `true`. The kit sends the id
+  (`providers/instabox.sh:869`).
+- Deletion is asynchronous: the `DELETE` returns `202` with a queued op, and
+  the machine leaves `GET /v1/machines` a few seconds later. A kit that
+  deletes and immediately re-lists sees a stale entry.
 
 ### Still unverified
 
 | Check | Expected |
 |---|---|
-| `GET /v1/machines` with account A's key lists only A's machines | the discovery rule holds |
-| `GET /v1/machines` with account A's key lists account B's machines | discovery is unsafe; the explicit declaration must be mandatory instead |
-| Two accounts can hold the same machine name | the ambiguity error is reachable |
+| Two accounts can hold the same machine name | the ambiguity error of decision 2 is reachable — **not tested**; the two accounts here were never given the same name |
+| A key's list is complete on a busy workspace | the list paginates; `ib_list_machines` walks every page, but pagination was not exercised against a multi-page list |

@@ -191,9 +191,11 @@ atomic-write machinery, and splitting them would write that machinery twice.
 
 ## Open questions
 
-1. **Live test target.** The free plan is one machine and it exists
-   (`tanyongshengdotcom`, suspended). Slice 2 verification means reconfiguring
-   or deleting it. Slice 1 needs no target. Needs an explicit decision.
+1. **Live test target.** The free plan allows one machine per workspace, and
+   both workspaces were empty as of 2026-11-14 — the machine this kit was
+   developed against (`instabox-dan-tyongsheng`) was deleted, and its
+   snapshots survived it. Slice 2 verification means creating a sandbox.
+   Slice 1 needs no target. Needs an explicit decision.
 2. **Overview width.** A sixth group column, or fold hooks into `dotfiles`.
 3. **Duplicate machine name.** The server's status code for two machines with
    one name in one workspace is unverified (free plan is 1/1). The local check
