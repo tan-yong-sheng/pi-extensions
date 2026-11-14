@@ -28,8 +28,8 @@
 #   ./t3-pair.sh --dry-run             Print what would happen, change nothing
 #
 # Configuration:
-#   Host list: ~/.config/remote-agent-bootstrap/ssh_config or vms.txt
-#   Override: SSH_CONFIG_FILE=... VMS_FILE=... ./t3-pair.sh
+#   Host list: ~/.config/remote-agent-bootstrap/ssh_config
+#   Override: SSH_CONFIG_FILE=... ./t3-pair.sh
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

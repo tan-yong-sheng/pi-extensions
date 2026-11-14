@@ -80,11 +80,27 @@ rb_config_accounts() {
 # For [accounts.<name>], SECTION is `accounts.<name>`. Prints nothing and
 # returns 1 when the table or the key is absent. The value is printed and
 # captured by the caller; it is never exported here.
+#
+# A key is found under the name asked for, and under its other case when
+# the exact name is absent. The kit's callers name a value by the
+# environment variable they need (`MAGPIE_GATEWAY_KEY`), while ADR-009
+# writes the file's keys in lowercase (`magpie_gateway_key`); without this
+# the lookup missed and the deploy ran with no gateway key. When a file
+# spells the key both ways, the exact match wins.
 rb_config_get() {
   local section="$1" key="$2" file="${3:-$RB_CONFIG_DEFAULT}"
-  rb_config_parse "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" \
+  local value
+  value="$(rb_config_parse "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" \
     'getpath($s | split(".")) | .[$k] // empty' \
-    2>/dev/null
+    2>/dev/null)"
+  if [ -z "$value" ]; then
+    local other
+    other="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
+    [ "$other" = "$key" ] || value="$(rb_config_parse "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$other" \
+      'getpath($s | split(".")) | .[$k] // empty' \
+      2>/dev/null)"
+  fi
+  printf '%s' "$value"
 }
 
 # rb_config_account_key NAME [FILE]
@@ -114,6 +130,9 @@ rb_config_account_machines() {
 # exporting a provider key into the environment is how the wrong workspace
 # gets chosen silently, and exporting a target-plane secret leaks it into
 # every child process, which is the bug this module exists to close.
+#
+# Each argument is the ENVIRONMENT VARIABLE NAME the caller wants; the
+# file's key is found under that name or its other case (see rb_config_get).
 rb_config_export_control() {
   local file="${@: -1}"
   local -a vars=()
