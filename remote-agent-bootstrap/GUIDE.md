@@ -120,16 +120,17 @@ The `config.toml` file lives outside the repo and is never committed.
 
 ## Step 4: Configure targets (ssh_config)
 
-**For InstaBox targets you can skip this step.** The deploy runs over the
-InstaBox API, not SSH, and an `instabox:` machine that does not exist yet
-is created for you (ADR-013). The API key and a machine name are enough:
+**For InstaBox targets you can skip this step.** `config.toml` is the only
+prerequisite (ADR-014). The deploy runs over the InstaBox API, not SSH,
+and an `instabox:` machine that does not exist yet is created for you
+(ADR-013). The API key and a machine name are enough:
 
 ```bash
 ./remote-agent-bootstrap/deploy.sh instabox:dev-box
 ```
 
 `./deploy.sh --all` and `./status.sh` discover InstaBox machines from the
-API when `ssh_config` names none.
+declared fleet in `config.toml` and from the API.
 
 You still need `ssh_config` for **traditional SSH hosts**, and it is
 handy for InstaBox too: it lets you `ssh` a machine by hand. Create
@@ -339,6 +340,38 @@ every machine it creates. To remove one:
 ```bash
 ./remote-agent-bootstrap/providers/instabox.sh delete dev-box
 ```
+
+`create` also declares the machine in `config.toml`, under the account
+that owns it:
+
+```toml
+[[accounts.work.machines]]
+name = "dev-box"
+```
+
+That declaration is the operator's stated fleet. `deploy.sh --all` and
+`status.sh` find the machine through it, with no `ssh_config` involved.
+
+### 3. Reconcile the fleet
+
+Machines made outside the kit — in the InstaBox console, say — are not
+declared yet. `sync` adds them:
+
+```bash
+./remote-agent-bootstrap/providers/instabox.sh sync
+```
+
+It adds what the API knows and reports what the file declares but the
+API does not:
+
+```
+ACCOUNT  work
+  dev-box                declared
+  other-box              MISSING (declared, but the API does not know it)
+```
+
+A declaration the API does not know is reported, never removed: the
+file is your intent, and only `delete` removes a declaration.
 
 ### 3. Deploy to it
 

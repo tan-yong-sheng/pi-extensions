@@ -100,11 +100,14 @@ load_targets() {
   if [ ${#TARGETS[@]} -ne 0 ]; then
     return
   fi
-  # Unlike the other entrypoints, this one does not fail when the SSH
-  # config is missing: it falls back to pruning dead links, so an empty
+  # Unlike the other entrypoints, this one does not fail when there is
+  # nothing to unpair: it falls back to pruning dead links, so an empty
   # result is used as-is.
+  #
+  # ADR-014 decision 2: declared fleet, then the API, then ssh_config.
   local discovered
-  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || return 0
+  ensure_config_parsed
+  discovered="$(rb_discover_targets)" || return 0
   if [ -n "$discovered" ]; then
     while IFS= read -r line; do
       [ -n "$line" ] && TARGETS+=("$line")
