@@ -30,8 +30,8 @@
 #   ./t3-unpair.sh --dry-run           Print what would happen, change nothing
 #
 # Configuration:
-#   Host list: ~/.config/remote-agent-bootstrap/ssh_config or vms.txt
-#   Override: SSH_CONFIG_FILE=... VMS_FILE=... ./t3-unpair.sh
+#   Host list: ~/.config/remote-agent-bootstrap/ssh_config
+#   Override: SSH_CONFIG_FILE=... ./t3-unpair.sh
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,11 +45,12 @@ source "$DIR/lib/instabox.sh"
 source "$DIR/lib/api.sh"
 # shellcheck source=lib/targets.sh
 source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
-VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 
 ENV_ID=""
 PRUNE_DEAD=false
@@ -59,15 +60,16 @@ EXPLICIT_TARGETS=false
 TARGETS=()
 
 # ---------------------------------------------------------------------------
-# Load config file if it exists (does not override existing env vars).
-# INSTABOX_API_KEY lives here, and instabox: targets need it.
+# Load config.toml — parsed, never sourced (ADR-009 decision 6).
+# Unpairing needs no credentials unless a link must be resolved against the
+# provider, and that resolution reads the account key by name when it does.
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
   fi
-  set +a
-fi
+}
 
 usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
@@ -96,12 +98,11 @@ load_targets() {
   if [ ${#TARGETS[@]} -ne 0 ]; then
     return
   fi
-  # Unlike the other entrypoints, this one does not fail when neither
-  # source exists: it falls back to pruning dead links. rb_discover_targets
-  # reports that case by failing, so the status is checked and the empty
+  # Unlike the other entrypoints, this one does not fail when the SSH
+  # config is missing: it falls back to pruning dead links, so an empty
   # result is used as-is.
   local discovered
-  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || return 0
+  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || return 0
   if [ -n "$discovered" ]; then
     while IFS= read -r line; do
       [ -n "$line" ] && TARGETS+=("$line")

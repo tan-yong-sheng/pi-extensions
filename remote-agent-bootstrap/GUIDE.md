@@ -26,7 +26,7 @@ magpie gateway-key add fleet
 # → sk-magpie-abcdef...
 ```
 
-Copy the key. You'll paste it into `config.env` in step 3.
+Copy the key. You'll save it into `config.toml` in step 3.
 
 If you already have a key, `magpie gateway-key list` shows it. Do not create a new one unless you want to rotate.
 
@@ -83,23 +83,27 @@ If you get `000`, Tailscale isn't reachable from that target yet — fix Tailsca
 mkdir -p ~/.config/remote-agent-bootstrap
 ```
 
-Create `~/.config/remote-agent-bootstrap/config.env`:
+Create `~/.config/remote-agent-bootstrap/config.toml` (parsed, never sourced — see ADR-009):
 
-```bash
-MAGPIE_GATEWAY_KEY=sk-magpie-abcdef...
-MAGPIE_GATEWAY_URL=http://100.94.91.88:3425
-TAILSCALE_AUTH_KEY=tskey-auth-...        # optional
-INSTABOX_API_KEY=ibk-...                  # optional; only for instabox: targets
+```toml
+[control]
+MAGPIE_GATEWAY_KEY = "sk-magpie-abcdef..."
+MAGPIE_GATEWAY_URL = "http://100.94.91.88:3425"
+TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional
 ```
 
 - `MAGPIE_GATEWAY_KEY` — required. `deploy.sh` prompts for it interactively if missing and stdin is a TTY.
 - `MAGPIE_GATEWAY_URL` — optional. Defaults to `http://127.0.0.1:3425` (only right if the target IS the hub).
 - `TAILSCALE_AUTH_KEY` — optional. Without it, `deploy.sh` installs Tailscale but you must run `sudo tailscale up` manually on each target.
-- `INSTABOX_API_KEY` — optional. Only needed for `instabox:` targets. Save it with `providers/instabox.sh auth`.
+- InstaBox keys live under `[accounts.<name>]`, one table per account. Save each with:
+
+  ```bash
+  ./providers/instabox.sh auth --account work ibk-...
+  ```
 
 Get the Tailscale auth key from the Tailscale admin console → Settings → Keys → Generate auth key.
 
-The `config.env` file lives outside the repo and is never committed.
+The `config.toml` file lives outside the repo and is never committed.
 
 ---
 
@@ -122,7 +126,7 @@ Host cloud-vm-a
 
 `deploy.sh` and `status.sh` automatically detect this file and pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh`.
 
-If you don't create a `vms.txt`, `./deploy.sh --all` and `./status.sh` automatically extract the host names (`instabox`, `cloud-vm-a`) from `ssh_config`.
+`./deploy.sh --all` and `./status.sh` automatically extract the host names (`instabox`, `cloud-vm-a`) from `ssh_config`.
 
 Test SSH using your isolated config:
 
@@ -143,7 +147,7 @@ Deploy to one host:
 ./remote-agent-bootstrap/deploy.sh --host laptop-vm
 ```
 
-Or all hosts in `vms.txt` (this is also the default when you pass no host):
+Or all hosts in `ssh_config` (this is also the default when you pass no host):
 
 ```bash
 ./remote-agent-bootstrap/deploy.sh
@@ -251,9 +255,8 @@ Revoke an existing link in the remote's Settings → Connections.
 | Deploy one host | `./remote-agent-bootstrap/deploy.sh --host <host>` |
 | Check fleet health | `./remote-agent-bootstrap/status.sh` (overview) / `./remote-agent-bootstrap/status.sh magpie|tailscale|t3` |
 | Pair a T3 environment | `./remote-agent-bootstrap/t3-pair.sh [host...]` |
-| Add a host | Append it to `~/.config/remote-agent-bootstrap/vms.txt` |
-| Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.env`, re-run `deploy.sh` |
-| Override host list | `VMS_FILE=/path/to/file ./status.sh` |
+| Add a host | Append a `Host` block to `~/.config/remote-agent-bootstrap/ssh_config` |
+| Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.toml`, re-run `deploy.sh` |
 
 ---
 
@@ -265,20 +268,20 @@ reach it over its API.
 ### 1. Save the API key
 
 ```bash
-./remote-agent-bootstrap/providers/instabox.sh auth
+./remote-agent-bootstrap/providers/instabox.sh auth --account work
 ```
 
-It prompts for the key, verifies it against the API, and writes it to
-`config.env` with mode 0600.
+It prompts for the key, verifies it against the API, and writes it under
+`[accounts.work]` in `config.toml` with mode 0600.
 
 ### 2. Create a sandbox
 
 ```bash
-./remote-agent-bootstrap/providers/instabox.sh create dev-box
+./remote-agent-bootstrap/providers/instabox.sh create --name dev-box --account work
 ```
 
-The sandbox comes up running, and its SSH entry is written to
-`~/.config/remote-agent-bootstrap/ssh.d/dev-box.conf`. From then on
+The sandbox comes up running, and its SSH entry is written as a managed
+`Host` block in `~/.config/remote-agent-bootstrap/ssh_config`. From then on
 `ssh -F ~/.config/remote-agent-bootstrap/ssh_config dev-box` works.
 
 ### 3. Deploy to it
@@ -340,12 +343,12 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `Cannot SSH to <host>` | SSH alias doesn't resolve, key missing, target down | Check `ssh_config`, test `ssh -F ~/.config/remote-agent-bootstrap/ssh_config <host> 'echo ok'` |
-| `MAGPIE_GATEWAY_KEY not set` | No `config.env`, no env var, not a TTY | Set `MAGPIE_GATEWAY_KEY=` in `config.env` or export it |
+| `MAGPIE_GATEWAY_KEY not set` | No `config.toml`, no env var, not a TTY | Set `MAGPIE_GATEWAY_KEY` in `config.toml` or export it |
 | `Provider setup failed` | Wrong URL, wrong key, gateway unreachable | Verify `MAGPIE_GATEWAY_URL` from target: `curl <url>/v1/models` |
-| `Tailscale: NEEDS AUTH` | `TAILSCALE_AUTH_KEY` missing or invalid | Add key to `config.env`, or run `sudo tailscale up` manually on target |
+| `Tailscale: NEEDS AUTH` | `TAILSCALE_AUTH_KEY` missing or invalid | Add key to `config.toml`, or run `sudo tailscale up` manually on target |
 | `magpie provider test hub` fails | Gateway not serving, key invalid | On hub: `magpie provider test hub`; on target: `curl <url>/v1/models` |
 | `401 ... is not an enabled magpie gateway key` from a target, but `200` on the hub's `127.0.0.1` | The key is not the hub's LAN key, so the hub refuses it from another machine | See "The key must be allowed on the LAN" above; point the hub's `lanKey` at that key and restart the gateway |
-| Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.env` |
+| Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.toml` |
 | `MAGPIE MISSING` in status | `magpie` not on the remote non-interactive PATH | The probe exports `~/.local/bin` and `~/.magpie/bin`; if magpie lives elsewhere, add it to the remote PATH |
 | `DAEMON DOWN` in `./status.sh magpie` | The Magpie daemon service is not running | On the target: `magpie daemon status`, then `magpie daemon install --web --lan && magpie daemon restart` |
 | `T3 MISSING` in overview / `./status.sh t3` | The `t3` CLI is not installed | Re-run `deploy.sh` (T3 is always installed), or check `~/.local/bin/t3` on the target |
@@ -356,9 +359,8 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 
 ## Security notes
 
-- `config.env` contains your gateway API key and Tailscale auth key. Keep it out of git — it lives in `~/.config/`, outside the repo.
+- `config.toml` contains your gateway API key and Tailscale auth key. Keep it out of git — it lives in `~/.config/`, outside the repo.
 - `deploy.sh` stages secrets to the target via stdin (0600 temp files) and deletes them after use. They never appear in `ps` output.
-- `vms.txt` lists real SSH hostnames — it is intentionally not committed to the repo.
 
 ---
 

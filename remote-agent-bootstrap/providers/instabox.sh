@@ -6,7 +6,7 @@
 # program that only reaches a target; this one creates and removes targets.
 #
 # Usage:
-#   ./providers/instabox.sh auth                      Save an API key to config.env
+#   ./providers/instabox.sh auth --account <name>    Save an API key to config.toml
 #   ./providers/instabox.sh list                     List sandboxes and local state
 #   ./providers/instabox.sh create --name <name>     Create a sandbox
 #   ./providers/instabox.sh start  <name|id>          Start a sandbox, wait until ready
@@ -39,7 +39,7 @@
 #   --dry-run         Print what would happen; change nothing
 #
 # Configuration:
-#   ~/.config/remote-agent-bootstrap/config.env   INSTABOX_API_KEY
+#   ~/.config/remote-agent-bootstrap/config.toml  account keys ([accounts.<name>])
 #   ~/.config/remote-agent-bootstrap/ssh_config   the one SSH config file
 set -euo pipefail
 
@@ -52,21 +52,64 @@ source "$DIR/lib/instabox.sh"
 source "$DIR/lib/markedfile.sh"
 # shellcheck source=lib/sshconfig.sh
 source "$DIR/lib/sshconfig.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 SSH_KNOWN_HOSTS="${SSH_KNOWN_HOSTS:-$CONFIG_DIR/ssh_known_hosts}"
 
-if [ -f "$CONFIG_FILE" ]; then
-  # A config file the user cannot read must not abort the run: --help and
-  # diagnostics still need to work. `if !` disables errexit for the source,
-  # so an unreadable file is reported, not fatal.
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+# The config file is parsed, never sourced (ADR-009 decision 6). The key
+# for a command comes from [accounts.<name>] through ib_api_key below.
+# The parse happens in ensure_config_parsed, called by the command verbs —
+# --help must work without a config file.
+
+# ensure_config_parsed — validate the config file once, before the first
+# command that needs it. A file that exists but does not parse is fatal;
+# a missing file is fine (auth creates it, other commands say so through
+# ib_require_key).
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
   fi
-  set +a
-fi
+}
+
+# ib_api_key — the key for this command's account (ADR-011 decision 1).
+#
+# ACCOUNT is resolved by the argument parser: --account NAME sets it
+# directly, a command with a machine target leaves it empty for discovery.
+# There is no default account and no environment fallback: no account, no
+# key, and the command fails.
+ib_api_key() {
+  if [ -n "${INSTABOX_API_KEY:-}" ]; then
+    printf '%s' "$INSTABOX_API_KEY"
+    return 0
+  fi
+  if [ -n "${ACCOUNT:-}" ]; then
+    rb_config_account_key "$ACCOUNT"
+    return 0
+  fi
+  return 1
+}
+
+# ib_require_key — fail with a message that names the accounts configured.
+ib_require_key() {
+  if ! ib_api_key >/dev/null; then
+    local accounts
+    accounts="$(rb_config_accounts | tr '\n' ' ')"
+    echo "ERROR: no InstaBox API key resolved for this command." >&2
+    if [ -n "$accounts" ]; then
+      echo "       Configured accounts: $accounts" >&2
+      echo "       Pass --account <name>, or target a machine for account discovery." >&2
+    else
+      echo "       No accounts configured in $CONFIG_FILE." >&2
+      echo "       Run: providers/instabox.sh auth --account <name>" >&2
+    fi
+    return 1
+  fi
+}
 
 usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
@@ -74,6 +117,7 @@ usage() {
 
 CMD=""
 NAME=""
+ACCOUNT=""
 SNAPSHOT_NAME=""
 ROOT_ONLY=false
 TEMPLATE=""
@@ -95,6 +139,8 @@ DEPLOY_ARGS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     auth|list|create|start|stop|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
+    --account)         ACCOUNT="${2:-}"; shift 2 ;;
+    --account=*)       ACCOUNT="${1#*=}"; shift ;;
     --name)            NAME="${2:-}"; shift 2 ;;
     --name=*)          NAME="${1#*=}"; shift ;;
     --snapshot-name)   SNAPSHOT_NAME="${2:-}"; shift 2 ;;
@@ -140,8 +186,8 @@ TARGET="${TARGET:-}"
 # Every managed sandbox is one Host block in ssh_config, marked as the kit's
 # by the managed-marker comment above the Host line. lib/sshconfig.sh does
 # the block arithmetic: a write or a removal touches exactly one block and
-# leaves every other block byte-identical, which is the safety the old
-# ssh.d/<name>.conf split offered with `rm`.
+# leaves every other block byte-identical, so the operator's blocks survive
+# untouched.
 # ---------------------------------------------------------------------------
 ensure_ssh_defaults() {
   # The kit's global defaults — IdentityFile none and the kit's own
@@ -239,7 +285,71 @@ refresh_known_host() {
 # ---------------------------------------------------------------------------
 # auth
 # ---------------------------------------------------------------------------
+# rb_config_write_account ACCOUNT KEY [FILE]
+#
+# Write [accounts.<name>].instabox_api_key into the marked region of
+# config.toml, composing first and validating the composed file with
+# tomllib before anything is written. An existing account table is
+# replaced; a new one is added. The region lives between the kit's markers
+# so the operator's own tables are never touched.
+#
+# A config file that does not parse is quarantined and the command stops:
+# the kit never overwrites a file it cannot read back.
+rb_config_write_account() {
+  local account="$1" key="$2" file="${3:-$CONFIG_FILE}"
+  mkdir -p "$(dirname "$file")"
+  chmod 700 "$(dirname "$file")" 2>/dev/null || true
+
+  if [ -f "$file" ] && ! rb_config_parse "$file" >/dev/null 2>&1; then
+    echo "ERROR: $file does not parse; it will not be modified." >&2
+    rb_region_quarantine "$file"
+    return 1
+  fi
+
+  local content composed
+  content="$(mktemp "$(dirname "$file")/.rb-acct.XXXXXX")" || return 1
+  composed="$(mktemp "$(dirname "$file")/.rb-acct.XXXXXX")" || { rm -f "$content"; return 1; }
+
+  # The region content: one account table, or several. Compose the new
+  # content for THIS account out of the existing region, replacing that
+  # account's table if it is already there.
+  local existing=""
+  rb_region_extract "$file" > "$content" 2>/dev/null && existing=1 || : > "$content"
+
+  if [ "$existing" = 1 ] && grep -q "^\\[accounts\\.$account\\]\$" "$content"; then
+    # Replace that account's whole table inside the region: from its header
+    # to the line before the next table header.
+    awk -v acct="$account" -v key="$key" '
+      $0 == "[accounts." acct "]" {
+        print "[accounts." acct "]"
+        print "instabox_api_key = " "\"" key "\""
+        skip=1; next
+      }
+      skip && /^\[/ { skip=0 }
+      !skip { print }
+    ' "$content" > "$content.new"
+  else
+    # Append the new account after any existing accounts in the region.
+    cp "$content" "$content.new"
+    [ -s "$content.new" ] && printf '\n' >> "$content.new"
+    printf '[accounts.%s]\ninstabox_api_key = "%s"\n' "$account" "$key" >> "$content.new"
+  fi
+  mv "$content.new" "$content"
+
+  # Compose, validate, write.
+  rb_region_compose "$file" "$content" > "$composed"
+  if ! python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$composed" 2>/dev/null; then
+    echo "ERROR: the composed config.toml does not parse; nothing was written." >&2
+    rm -f "$content" "$composed"
+    return 1
+  fi
+  rb_atomic_write "$file" "$composed" 600
+  rm -f "$content"
+  return 0
+}
+
 cmd_auth() {
+  ensure_config_parsed
   local key="${1:-}"
   if [ -z "$key" ]; then
     if [ -t 0 ]; then
@@ -254,6 +364,10 @@ cmd_auth() {
     ibk_*) : ;;
     *) echo "ERROR: that does not look like an InstaBox API key (expected ibk_...)." >&2; exit 1 ;;
   esac
+  [ -n "$ACCOUNT" ] || {
+    echo "ERROR: auth needs an account. Run: providers/instabox.sh auth --account <name> [key]" >&2
+    exit 1
+  }
 
   # Verify before saving, so a typo is not written to disk.
   local saved="${INSTABOX_API_KEY:-}"
@@ -267,45 +381,57 @@ cmd_auth() {
   fi
   INSTABOX_API_KEY="$saved"
 
-  mkdir -p "$(dirname "$CONFIG_FILE")"
-  chmod 700 "$(dirname "$CONFIG_FILE")" 2>/dev/null || true
-  touch "$CONFIG_FILE"
+  rb_config_write_account "$ACCOUNT" "$key" || exit 1
   chmod 600 "$CONFIG_FILE"
-  # Replace an existing line for the key, or append one.
-  if grep -q '^INSTABOX_API_KEY=' "$CONFIG_FILE"; then
-    local tmp
-    tmp="$(mktemp)"
-    awk -v k="$key" '
-      /^INSTABOX_API_KEY=/ { print "INSTABOX_API_KEY=" k; next }
-      { print }
-    ' "$CONFIG_FILE" > "$tmp"
-    cat "$tmp" > "$CONFIG_FILE"
-    rm -f "$tmp"
-  else
-    printf 'INSTABOX_API_KEY=%s\n' "$key" >> "$CONFIG_FILE"
-  fi
-  echo "Saved INSTABOX_API_KEY to $CONFIG_FILE (mode 0600)."
+  echo "Saved the key for account '$ACCOUNT' to $CONFIG_FILE (mode 0600)."
 }
 
 # ---------------------------------------------------------------------------
 # list
 # ---------------------------------------------------------------------------
 cmd_list() {
-  ib_require_key || exit 1
-  local status
-  status="$(ib_request GET /v1/machines)"
-  if ! ib_ok "$status"; then
-    ib_error
+  ensure_config_parsed
+  # ADR-011 decision 4: no --account lists every account; one narrows.
+  local -a accounts=()
+  if [ -n "$ACCOUNT" ]; then
+    accounts=("$ACCOUNT")
+  else
+    mapfile -t accounts < <(rb_config_accounts)
+  fi
+  if [ ${#accounts[@]} -eq 0 ]; then
+    echo "No accounts configured in $CONFIG_FILE." >&2
+    echo "Run: providers/instabox.sh auth --account <name>" >&2
     exit 1
   fi
-  printf "%-24s %-30s %-12s %-10s %s\n" "NAME" "ID" "STATE" "DESIRED" "SSH CONFIG"
-  printf "%-24s %-30s %-12s %-10s %s\n" \
-    "------------------------" "------------------------------" "------------" "----------" "-----------"
-  jq -r '.machines[] | [.name, .id, .state, .desiredState] | @tsv' "$(ib_body_file)" | while IFS=$'\t' read -r n i s d; do
-    local marker="-"
-    rb_ssh_host_extract "$SSH_CONFIG_FILE" "$n" >/dev/null 2>&1 && marker="$SSH_CONFIG_FILE"
-    printf "%-24s %-30s %-12s %-10s %s\n" "$n" "$i" "$s" "$d" "$marker"
+
+  local acct status
+  for acct in "${accounts[@]}"; do
+    local key
+    key="$(rb_config_account_key "$acct")" || {
+      echo ""
+      echo "ACCOUNT  $acct"
+      echo "  ERROR: no instabox_api_key configured for this account." >&2
+      continue
+    }
+    INSTABOX_API_KEY="$key"
+    status="$(ib_request GET /v1/machines)"
+    echo ""
+    echo "ACCOUNT  $acct"
+    if ! ib_ok "$status"; then
+      # One unusable key must not hide another account's fleet.
+      ib_error
+      continue
+    fi
+    printf "%-24s %-30s %-12s %-10s %s\n" "NAME" "ID" "STATE" "DESIRED" "SSH CONFIG"
+    printf "%-24s %-30s %-12s %-10s %s\n" \
+      "------------------------" "------------------------------" "------------" "----------" "-----------"
+    jq -r '.machines[] | [.name, .id, .state, .desiredState] | @tsv' "$(ib_body_file)" | while IFS=$'\t' read -r n i s d; do
+      local marker="-"
+      rb_ssh_host_extract "$SSH_CONFIG_FILE" "$n" >/dev/null 2>&1 && marker="$SSH_CONFIG_FILE"
+      printf "%-24s %-30s %-12s %-10s %s\n" "$n" "$i" "$s" "$d" "$marker"
+    done
   done
+  unset INSTABOX_API_KEY
 }
 
 # ---------------------------------------------------------------------------
@@ -317,6 +443,7 @@ cmd_list() {
 # `create --snapshot <id>`, or restore it onto an existing sandbox with
 # POST /v1/machines/{id}/restore. Snapshots survive a sandbox's deletion.
 cmd_snapshot() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
 
@@ -392,6 +519,7 @@ cmd_snapshot() {
 # until no sandbox needs it. So the guard below asks before deleting a
 # snapshot a live sandbox was created from.
 cmd_snapshot_delete() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: a snapshot id or name is required." >&2; exit 1; }
 
@@ -474,6 +602,7 @@ cmd_snapshot_delete() {
 # afterwards, and its SSH host keys are new afterwards — so the local SSH
 # entry is rewritten with a fresh token.
 cmd_snapshot_restore() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: a sandbox name or id is required." >&2; exit 1; }
 
@@ -564,6 +693,7 @@ cmd_snapshot_restore() {
 # snapshots
 # ---------------------------------------------------------------------------
 cmd_snapshots() {
+  ensure_config_parsed
   ib_require_key || exit 1
   local status
   status="$(ib_request GET /v1/snapshots)"
@@ -594,6 +724,7 @@ ib_check_positive_int() {
 }
 
 cmd_create() {
+  ensure_config_parsed
   ib_require_key || exit 1
   if [ -z "$NAME" ]; then
     echo "ERROR: --name is required." >&2
@@ -696,6 +827,7 @@ cmd_create() {
 #
 # Mint an SSH token and write the local SSH config entry for a sandbox.
 cmd_write_ssh_entry() {
+  ensure_config_parsed
   local id="$1" name status token host port
   name="$(ib_get_machine "$id" | jq -r '.name')"
 
@@ -720,6 +852,7 @@ cmd_write_ssh_entry() {
 # start
 # ---------------------------------------------------------------------------
 cmd_start() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
 
@@ -783,6 +916,7 @@ cmd_start() {
 # stop
 # ---------------------------------------------------------------------------
 cmd_stop() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
 
@@ -825,6 +959,7 @@ cmd_stop() {
 # delete
 # ---------------------------------------------------------------------------
 cmd_delete() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
 
@@ -880,6 +1015,7 @@ cmd_delete() {
 # ssh-config
 # ---------------------------------------------------------------------------
 cmd_ssh_config() {
+  ensure_config_parsed
   ib_require_key || exit 1
   [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
   local id name

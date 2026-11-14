@@ -36,10 +36,10 @@ rely on one:
 | ADR-009 | Configuration layout and two-author editing (ADR-009 + ADR-010 merged) |
 | ADR-011 | Account resolution by discovery; amends ADR-009 decisions 2-3 |
 
-**ADR-009** replaces `config.env` with `config.toml` and removes `ssh.d/` and
-`vms.txt`. **ADR-011** removes the default account and resolves a machine's
-account from the API. The code still follows the old layout, so do not write
-code that assumes either layout is final.
+**ADR-009** replaced `config.env` with `config.toml` and removed `ssh.d/` and
+`vms.txt`; **ADR-011** removed the default account and resolves a machine's
+account from the API. Slice 1a implements both: all five entrypoints read
+`config.toml` and discover targets from `ssh_config` only.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.
@@ -106,7 +106,7 @@ The check will tell you which of these you forgot.
 ## Security & Boundary Discipline
 
 - **No credentials on remote command lines**: Staged into temporary files with `umask 077` and deleted immediately after use.
-- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.env`, `ssh_config`, `vms.txt`). ADR-009 replaces this layout with `config.toml`; until it is implemented, the code follows the old one.
+- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.toml`, `ssh_config`). `config.toml` is parsed, never sourced; secrets never enter the environment as `[target]` values.
 - **Nono sandbox compliance**: Shell tests and commands must not rely on accessing blocked paths directly when run inside constrained environments.
 - **Zero unneeded dependencies**: Use POSIX/Bash built-ins, standard core utilities, and native commands of the installed tools (Magpie, Tailscale, T3, Pi).
 

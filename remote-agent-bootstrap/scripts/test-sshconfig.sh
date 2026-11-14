@@ -3,8 +3,7 @@
 #
 # The property under test: a block replace or remove touches exactly one
 # Host block and nothing else. Every other block — the operator's included —
-# must be byte-identical before and after. This is the safety `rm` of
-# ssh.d/<name>.conf used to have; these tests pin it.
+# must be byte-identical before and after. These tests pin that invariant.
 #
 # Usage: scripts/test-sshconfig.sh
 set -uo pipefail

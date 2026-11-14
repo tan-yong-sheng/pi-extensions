@@ -4,9 +4,9 @@
 # Sourced by lib/instabox.sh and providers/instabox.sh. Not executable on its
 # own. Requires `curl` and `jq` on the control machine.
 #
-# Credentials come from INSTABOX_API_KEY (environment, then config.env via the
-# caller). The key is never written to a log, a config file it did not come
-# from, or a process argument list.
+# Credentials come from INSTABOX_API_KEY (environment, or resolved by the
+# caller from config.toml's [accounts.<name>]). The key is never written to a
+# log, a config file it did not come from, or a process argument list.
 
 IB_API_URL="${INSTABOX_API_URL:-https://api.instabox.sh}"
 
@@ -48,8 +48,8 @@ ib_api_key() {
 ib_require_key() {
   if ! ib_api_key >/dev/null; then
     echo "ERROR: INSTABOX_API_KEY is not set." >&2
-    echo "       Set it in \$CONFIG_FILE (~/.config/remote-agent-bootstrap/config.env)," >&2
-    echo "       export it, or run: providers/instabox.sh auth" >&2
+    echo "       Add it to [accounts.<name>] in $CONFIG_FILE (providers/instabox.sh auth)," >&2
+    echo "       export it, or run: providers/instabox.sh auth --account <name>" >&2
     return 1
   fi
 }

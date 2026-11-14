@@ -44,10 +44,8 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
 
 ```
 ~/.config/remote-agent-bootstrap/
-  config.env      # env vars (gateway key, URL, tailscale key, InstaBox key)
+  config.toml     # account keys, machine declarations, control settings (ADR-009)
   ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
-  ssh.d/          # one file per InstaBox sandbox (managed; do not edit)
-  vms.txt         # optional simple list; if omitted, hosts are read from ssh_config
 ```
 
 ### ssh_config (recommended)
@@ -56,26 +54,38 @@ Standard OpenSSH format. Lets you specify per-host keys, ports, users, and alias
 
 Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh` when this file exists.
 
-If `vms.txt` is missing, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`.
+With no host arguments, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`.
 
-### config.env
+### config.toml
 
-```bash
-# ~/.config/remote-agent-bootstrap/config.env
-MAGPIE_GATEWAY_KEY=sk-magpie-...
-MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
-TAILSCALE_AUTH_KEY=tskey-auth-...    # optional
-INSTABOX_API_KEY=ibk-...              # optional; only for instabox: targets
+Parsed, never sourced (ADR-009 decision 6). The kit writes account keys into
+a marked region; your own tables live outside it and are never touched.
+
+```toml
+# ~/.config/remote-agent-bootstrap/config.toml
+# The kit manages the region between these markers:
+# remote-agent-bootstrap: managed — do not edit
+[accounts.work]
+instabox_api_key = "ibk-..."          # add with: providers/instabox.sh auth --account work
+# remote-agent-bootstrap: end
+
+[control]
+MAGPIE_GATEWAY_KEY = "sk-magpie-..."
+MAGPIE_GATEWAY_URL = "http://100.x.x.x:3425"
+TAILSCALE_AUTH_KEY = "tskey-auth-..."   # optional
 ```
 
-`deploy.sh` loads this file automatically. Env vars already set in your shell take precedence.
+`deploy.sh` reads `[control]` values automatically. Environment variables
+already set in your shell take precedence. The file holds secrets: keep it
+at mode 0600 (`providers/instabox.sh auth` sets it for you).
 
-The file holds secrets: keep it at mode 0600.
+```bash
+# Save an InstaBox key for an account (verifies the key against the API first)
+./providers/instabox.sh auth --account work ibk-...
 
-### vms.txt (alternative)
-
-If you prefer a plain list over `ssh_config`, put one SSH target per line in
-`~/.config/remote-agent-bootstrap/vms.txt`. Lines starting with `#` are comments.
+# List every account's machines
+./providers/instabox.sh list
+```
 
 ## Usage
 
@@ -118,7 +128,7 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--all` | on (when no host is given) | Deploy to every host in `vms.txt` or `ssh_config` |
+| `--all` | on (when no host is given) | Deploy to every host in `ssh_config` |
 | `--host <target>` | — | Deploy to one host |
 | `--dry-run` | off | Show what would run, change nothing |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
@@ -152,8 +162,7 @@ token when no Serve endpoint is configured.
 | `MAGPIE_DAEMON_FLAGS` | no | `--web --lan` | Flags passed to `magpie daemon install` |
 | `TAILSCALE_AUTH_KEY` | no | — | Tailscale auth key for non-interactive login |
 | `SSH_CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/ssh_config` | Custom OpenSSH config passed via `-F` |
-| `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path (falls back to `ssh_config`) |
-| `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.env` | Override config file path |
+| `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.toml` | Override config file path |
 | `PI_AGENT_DIR` | no | `~/.pi/agent` | Path to this repo (for git archive) |
 | `INSTABOX_API_KEY` | no | — | InstaBox API key; only needed for `instabox:` targets |
 | `INSTABOX_API_URL` | no | `https://api.instabox.sh` | Override the InstaBox API URL (tests) |
@@ -315,8 +324,8 @@ since the snapshot is gone. It gets new SSH host keys, so the provider
 rewrites the local SSH entry and refreshes the recorded host key afterwards.
 Add `--stopped` to leave the sandbox stopped after the restore.
 
-The first `create` mints an SSH token and writes it into
-`ssh.d/<name>.conf`; `ssh -F ssh_config <name>` then works as usual. The
+The first `create` mints an SSH token and writes it as a managed `Host`
+block in `ssh_config`; `ssh -F ssh_config <name>` then works as usual. The
 `deploy.sh`, `status.sh` and `t3-pair.sh` scripts accept `instabox:<name>`
 and `name` interchangeably.
 

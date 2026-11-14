@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # test-targets.sh — behavioural tests for lib/targets.sh.
 #
-# The discovery bug this file exists to prevent: `create` writes a managed
-# host into ssh.d/<name>.conf and ssh_config holds a single `Include` line
-# pointing at it. A parser that greps `Host` lines out of ssh_config alone
-# cannot see that host, so `--all` reported an empty fleet for a fleet that
+# The discovery bug this file exists to prevent: ssh_config holds an
+# `Include` line pointing at other files (as a per-provider split once did).
+# A parser that greps `Host` lines out of ssh_config alone cannot see hosts
+# defined behind it, so `--all` reported an empty fleet for a fleet that
 # existed. These tests pin the Include behaviour, and the Match behaviour
 # that stops the fix from over-reporting.
 #
