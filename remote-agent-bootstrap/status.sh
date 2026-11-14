@@ -60,9 +60,15 @@ LIST_ONLY=false
 # Load config.toml — parsed, never sourced (ADR-009 decision 6). status.sh
 # needs no credentials: it only resolves targets, so a missing or
 # unparseable file is fatal only when discovery would need it.
+#
+# The python check is unconditional: target discovery now reads the
+# accounts and their declared machines (ADR-014), so it needs a parser.
 # ---------------------------------------------------------------------------
 ensure_config_parsed() {
   rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -188,30 +194,16 @@ load_targets() {
     return
   fi
   local discovered
-  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
+  # ADR-014 decision 2: declared fleet, then the API, then ssh_config.
+  #
+  # Status never creates anything: it reports, and a sandbox costs money
+  # from the moment it exists (ADR-013 decision 2).
+  ensure_config_parsed
+  discovered="$(rb_discover_targets)" || true
   if [ -z "$discovered" ]; then
-    # ssh_config names no hosts. The API knows the fleet (ADR-013
-    # decision 6), and status can read it.
-    #
-    # Status does NOT create anything: it reports, and a sandbox costs
-    # money from the moment it exists (ADR-013 decision 2).
-    discovered="$(rb_api_target_list)" || true
-    if [ -n "$discovered" ]; then
-      echo "  Using $discovered machine(s) from the InstaBox API."
-    fi
-  fi
-  if [ -z "$discovered" ]; then
-    # Two different mistakes land here, and the operator needs to know
-    # which one: a file that does not exist, and a file with no Host
-    # blocks in it.
-    if [ ! -f "$SSH_CONFIG_FILE" ]; then
-      echo "No targets. $SSH_CONFIG_FILE does not exist," >&2
-    else
-      echo "No targets. $SSH_CONFIG_FILE has no Host blocks," >&2
-    fi
-    echo "       and no configured account can see a machine." >&2
-    echo "       A target needs a Host block there, an explicit host argument," >&2
-    echo "       or an account whose API lists a machine." >&2
+    # The operator needs to know why nothing was found: no account, a
+    # broken account, or an empty fleet are different problems.
+    rb_account_diagnostics || true
     exit 1
   fi
   while IFS= read -r line; do
@@ -294,7 +286,7 @@ if [ "$MODE" = "overview" ]; then
 
   for host in "${TARGETS[@]}"; do
     TARGET="$host"
-    DISPLAY_HOST="$host"
+    DISPLAY_HOST="$(transport_display_name "$host")"
 
     if ! transport_reachable "$TARGET"; then
       row="$DISPLAY_HOST DOWN"
@@ -331,7 +323,7 @@ case "$GROUP" in
     printf "%-18s %-10s %-16s %-20s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "VERSION"
     printf "%-18s %-10s %-16s %-20s %s\n" "------------------" "----------" "----------------" "--------------------" "-------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
         printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
@@ -350,7 +342,7 @@ case "$GROUP" in
     printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "HOST" "PRESENT" "PROVIDER" "DAEMON" "ROUTING" "VERSION" "SYNC/MODEL"
     printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "------------------" "----------" "----------" "----------" "---------" "------------------------" "----------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
         printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
@@ -369,7 +361,7 @@ case "$GROUP" in
     printf "%-18s %-10s %-12s %-8s %s\n" "HOST" "PRESENT" "SERVICE" "MODE" "VERSION"
     printf "%-18s %-10s %-12s %-8s %s\n" "------------------" "----------" "------------" "--------" "-------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
         printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
@@ -388,7 +380,7 @@ case "$GROUP" in
     printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "DEPENDENCIES" "MISSING" "RUNTIME" "VERSION"
     printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "------------------" "----------" "--------------" "--------------" "----------------------" "------------" "-------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
         printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue
@@ -412,7 +404,7 @@ case "$GROUP" in
     printf "%-18s %-12s %-14s %s\n" "HOST" "REPO" "SYNC" "DRIFTED"
     printf "%-18s %-12s %-14s %s\n" "------------------" "------------" "--------------" "------------------------------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
         printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
         OFFLINE=$((OFFLINE + 1)); continue

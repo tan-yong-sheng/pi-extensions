@@ -48,22 +48,39 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
   ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
 ```
 
-### ssh_config (optional for InstaBox)
+### ssh_config (optional)
 
 Standard OpenSSH format. Lets you specify per-host keys, ports, users, and aliases without touching `~/.ssh/config`. A full example is in [GUIDE.md](GUIDE.md#step-4-configure-targets-ssh_config).
 
 Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh` when this file exists.
 
-With no host arguments, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`. When it names none, the InstaBox machines the configured accounts can see are used instead (ADR-013).
-
-**For an InstaBox target, `ssh_config` is not required.** The deploy runs
-over the InstaBox API, and a machine that does not exist yet is created
-before the deploy (ADR-013):
+**For an InstaBox target, `ssh_config` is not required** (ADR-014). `config.toml` is the only prerequisite. Target discovery reads the declared machines, then the API, and consults `ssh_config` last — for the operator's own SSH hosts, which can carry `ProxyJump` and `Match` that nothing else can express.
 
 ```bash
 ./deploy.sh instabox:dev-box                    # creates it if absent, then deploys
 ./deploy.sh instabox:dev-box --account work     # name the owning account
 ./deploy.sh instabox:dev-box --no-create        # use only what already exists
+```
+
+### Declaring the fleet
+
+```toml
+# ~/.config/remote-agent-bootstrap/config.toml
+[accounts.work]
+provider = "instabox"
+api_key = "ibk-..."
+
+[[accounts.work.machines]]
+name = "dev-box"
+```
+
+A declared machine is a target. `providers/instabox.sh create` adds the entry; `delete` removes it. A declaration is intent, not proof: the API decides whether the machine is really there.
+
+`providers/instabox.sh sync` reconciles the API's machine list with the declarations — it adds machines the API knows about and reports declarations the API does not. It writes `config.toml`, never `ssh_config`: an SSH block carries a short-lived token that expires, so a synced file of them would be stale the moment it was written.
+
+```bash
+./providers/instabox.sh sync                    # every account
+./providers/instabox.sh sync --account work     # one account
 ```
 
 ### config.toml

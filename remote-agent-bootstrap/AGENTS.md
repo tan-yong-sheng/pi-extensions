@@ -25,6 +25,7 @@ the area you are changing; the ADR index says which.
 | [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area |
 | [ADR-012](docs/ADR-012-account-provider-field.md) | An account names its provider; the key name does not |
 | [ADR-013](docs/ADR-013-deploy-provisions-the-target.md) | The deploy creates the machine when it does not exist |
+| [ADR-014](docs/ADR-014-config-toml-is-the-only-prerequisite.md) | `config.toml` is the only prerequisite; `ssh_config` is a convenience |
 
 Four more are **designed but not implemented**. They are not on this branch
 yet — they arrive with the configuration-layout work — so read them on the
@@ -51,6 +52,14 @@ auth` migrates an account when it writes it.
 **ADR-013** makes the deploy provision its target: an `instabox:` machine
 that does not exist is created before the deploy, so the API key and a
 machine name are enough. `status.sh` never creates — it reports.
+
+**ADR-014** makes `config.toml` the only prerequisite. Target discovery
+reads the declared machines, then the API, then `ssh_config` — and
+`ssh_config` is no longer a gate. A declared or API-visible machine
+carries the `instabox:` prefix, so it is reached over the API rather
+than by resolving a hostname. The three ways "no targets" happens (no
+account, a broken account, an empty fleet) get three different
+messages.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.

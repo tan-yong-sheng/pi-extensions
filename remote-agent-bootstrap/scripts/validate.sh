@@ -119,7 +119,19 @@ if ! ./scripts/test-provision.sh; then
   fail "target provisioning does not behave as specified"
 fi
 
-# --- 13. documentation links ----------------------------------------------
+# --- 13. target discovery and diagnostics (ADR-014) -----------------------
+section "target discovery"
+if ! ./scripts/test-discovery.sh; then
+  fail "target discovery does not behave as specified"
+fi
+
+# --- 14. the machine declaration writer (ADR-014) -------------------------
+section "machine declarations"
+if ! ./scripts/test-machine-decl.sh; then
+  fail "the machine declaration writer does not behave as specified"
+fi
+
+# --- 15. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"

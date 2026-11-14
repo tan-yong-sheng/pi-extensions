@@ -104,9 +104,11 @@ load_targets() {
     return
   fi
   local discovered
-  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
+  # ADR-014 decision 2: declared fleet, then the API, then ssh_config.
+  ensure_config_parsed
+  discovered="$(rb_discover_targets)" || true
   if [ -z "$discovered" ]; then
-    echo "No targets. Add Host blocks to $SSH_CONFIG_FILE, or pass hosts as arguments." >&2
+    rb_account_diagnostics || true
     exit 1
   fi
   while IFS= read -r line; do

@@ -35,6 +35,19 @@
 # to select a transport explicitly. A bare name is a traditional SSH host,
 # unless the ssh transport's own config says otherwise.
 
+# transport_display_name TARGET
+#
+# Print the name of TARGET without its transport prefix. Discovery emits
+# `instabox:<name>` for a machine reached through the API (ADR-014
+# decision 2), and the operator sees the machine name, not the prefix.
+transport_display_name() {
+  local raw="$1"
+  case "$raw" in
+    *:*) printf '%s' "${raw#*:}" ;;
+    *)   printf '%s' "$raw" ;;
+  esac
+}
+
 # transport_resolve TARGET
 #
 # Sets TRANSPORT, TRANSPORT_TARGET and TRANSPORT_ID.

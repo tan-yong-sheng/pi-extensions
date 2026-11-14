@@ -8,6 +8,8 @@
 # Usage:
 #   ./providers/instabox.sh auth --account <name>    Save an API key to config.toml
 #   ./providers/instabox.sh list                     List sandboxes and local state
+#   ./providers/instabox.sh sync                     Reconcile the API's machines with
+#                                                    the declarations in config.toml
 #   ./providers/instabox.sh create --name <name>     Create a sandbox
 #   ./providers/instabox.sh start  <name|id>          Start a sandbox, wait until ready
 #   ./providers/instabox.sh stop   <name|id>          Stop a sandbox (SSH entry kept)
@@ -54,6 +56,8 @@ source "$DIR/lib/markedfile.sh"
 source "$DIR/lib/sshconfig.sh"
 # shellcheck source=lib/config.sh
 source "$DIR/lib/config.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
@@ -80,15 +84,27 @@ ensure_config_parsed() {
 #
 # ACCOUNT is resolved by the argument parser: --account NAME sets it
 # directly, a command with a machine target leaves it empty for discovery.
-# There is no default account and no environment fallback: no account, no
-# key, and the command fails.
+# There is no default account.
+#
+# The order below matters. An EXPLICIT --account wins over the
+# environment: the operator named the account, so the operator's key is
+# the one that must be used. The environment is only a fallback for a
+# command that names no account.
+#
+# The reverse order — environment first — was a bug: with INSTABOX_API_KEY
+# exported in the environment, `create --account work1` used the
+# environment's key and created the machine in the WRONG org, while the
+# declaration was written under work1. The command looked correct and
+# was not. A provider key in the environment is how the wrong workspace
+# gets chosen silently (ADR-009 decision 6), so an explicit account must
+# not be overridden by it.
 ib_api_key() {
-  if [ -n "${INSTABOX_API_KEY:-}" ]; then
-    printf '%s' "$INSTABOX_API_KEY"
-    return 0
-  fi
   if [ -n "${ACCOUNT:-}" ]; then
     rb_config_account_key "$ACCOUNT"
+    return 0
+  fi
+  if [ -n "${INSTABOX_API_KEY:-}" ]; then
+    printf '%s' "$INSTABOX_API_KEY"
     return 0
   fi
   return 1
@@ -138,7 +154,7 @@ DEPLOY_ARGS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    auth|list|create|start|stop|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
+    auth|list|sync|create|start|stop|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
     --account)         ACCOUNT="${2:-}"; shift 2 ;;
     --account=*)       ACCOUNT="${1#*=}"; shift ;;
     --name)            NAME="${2:-}"; shift 2 ;;
@@ -358,6 +374,211 @@ rb_config_write_account() {
   rb_atomic_write "$file" "$composed" 600
   rm -f "$content"
   return 0
+}
+
+# rb_config_write_machine ACCOUNT NAME [FILE]
+#
+# Add or remove the `[[accounts.<name>.machines]]` declaration for a
+# machine in the marked region of config.toml (ADR-014 decision 3).
+#
+# The declaration is the operator's stated fleet: a declared machine is a
+# target, and `deploy.sh --all` finds it without an ssh_config. It is
+# INTENT, not a cache of provider state — the API still decides whether
+# the machine exists.
+#
+# The writer works on the managed region as text, so it needs no TOML
+# writer. It composes first and validates the composed file with tomllib
+# before anything is written, and a config it cannot read is quarantined
+# rather than overwritten.
+#
+# Usage: rb_config_write_machine ACCOUNT NAME add|remove [FILE]
+rb_config_write_machine() {
+  local account="$1" name="$2" action="$3" file="${4:-$CONFIG_FILE}"
+  mkdir -p "$(dirname "$file")"
+  chmod 700 "$(dirname "$file")" 2>/dev/null || true
+
+  if [ -f "$file" ] && ! rb_config_parse "$file" >/dev/null 2>&1; then
+    echo "ERROR: $file does not parse; it will not be modified." >&2
+    rb_region_quarantine "$file"
+    return 1
+  fi
+
+  local content composed
+  content="$(mktemp "$(dirname "$file")/.rb-mach.XXXXXX")" || return 1
+  composed="$(mktemp "$(dirname "$file")/.rb-mach.XXXXXX")" || { rm -f "$content"; return 1; }
+
+  rb_region_extract "$file" > "$content" 2>/dev/null || : > "$content"
+
+  # The declarations live in an array-of-tables nested under the account:
+  #
+  #   [accounts.work]
+  #   provider = "instabox"
+  #   api_key = "..."
+  #
+  #   [[accounts.work.machines]]
+  #   name = "dev-box"
+  #
+  # One awk pass rewrites the region. A declaration block is the
+  # `[[accounts.<acct>.machines]]` header plus the lines up to the next
+  # table header. Every block is copied through except the one named by
+  # `name`, which is dropped. An addition appends a new block at the end
+  # of the region, so adding the same machine twice is idempotent.
+  awk -v acct="$account" -v name="$name" -v action="$action" '
+    # A declaration block starts at a `[[accounts.<who>.machines]]` header
+    # and runs to the next table header. The whole block is buffered so
+    # it can be kept or dropped as a unit — dropping only the `name =`
+    # line would leave a header with no name under it.
+    function flush(   keep) {
+      keep = 1
+      if (is_ours && block_name == name) keep = 0
+      if (keep) printf "%s", buf
+      buf = ""
+      is_ours = 0
+      block_name = ""
+    }
+    /^\[\[accounts\.[^]]+\.machines\]\]$/ {
+      flush()
+      is_ours = ($0 == "[[accounts." acct ".machines]]")
+      in_block = 1
+      buf = $0 "\n"
+      next
+    }
+    in_block && /^\[/ {
+      flush()
+      in_block = 0
+      print
+      next
+    }
+    in_block {
+      buf = buf $0 "\n"
+      if ($0 ~ /^name[[:space:]]*=[[:space:]]*"/) {
+        line = $0
+        sub(/^name[[:space:]]*=[[:space:]]*"/, "", line)
+        sub(/"[[:space:]]*$/, "", line)
+        block_name = line
+      }
+      next
+    }
+    { print }
+    END {
+      if (in_block) flush()
+      if (action == "add") {
+        print ""
+        print "[[accounts." acct ".machines]]"
+        print "name = \"" name "\""
+      }
+    }
+  ' "$content" > "$content.new"
+
+  # Compose, validate, write.
+  rb_region_compose "$file" "$content.new" > "$composed"
+  if ! python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$composed" 2>/dev/null; then
+    echo "ERROR: the composed config.toml does not parse; nothing was written." >&2
+    rm -f "$content" "$content.new" "$composed"
+    return 1
+  fi
+  rb_atomic_write "$file" "$composed" 600
+  rm -f "$content" "$content.new"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# sync
+# ---------------------------------------------------------------------------
+
+# cmd_sync — reconcile the API's machine list with the declarations in
+# config.toml.
+#
+# A declaration is the operator's stated fleet (ADR-014 decision 5): a
+# declared machine is a target, so `deploy.sh --all` finds it without an
+# ssh_config. The API is the authority on what exists.
+#
+# The sync is one-directional and conservative:
+#
+#   - A machine the API knows but the file does not declare is ADDED.
+#   - A declaration the API does not know is REPORTED as missing and
+#     left alone. The file is the operator's intent; only `delete` removes
+#     a declaration, because the operator asked for that by name.
+#
+# It writes config.toml, not ssh_config: an SSH block carries a
+# short-lived token that expires, so a synced file of them would be stale
+# the moment it was written.
+cmd_sync() {
+  ensure_config_parsed
+  local -a accounts=()
+  if [ -n "$ACCOUNT" ]; then
+    accounts=("$ACCOUNT")
+  else
+    mapfile -t accounts < <(rb_config_accounts)
+  fi
+  if [ ${#accounts[@]} -eq 0 ]; then
+    echo "No accounts configured in $CONFIG_FILE." >&2
+    echo "Run: providers/instabox.sh auth --account <name>" >&2
+    exit 1
+  fi
+
+  local acct key status added=0 missing=0
+  for acct in "${accounts[@]}"; do
+    key="$(rb_config_account_key "$acct")" || key=""
+    if [ -z "$key" ]; then
+      echo "ACCOUNT  $acct"
+      echo "  ERROR: no api_key configured for this account." >&2
+      continue
+    fi
+
+    local saved="${INSTABOX_API_KEY:-}"
+    INSTABOX_API_KEY="$key"
+    status="$(ib_request GET /v1/machines)"
+    if ! ib_ok "$status"; then
+      # One unusable key must not hide another account's fleet.
+      echo "ACCOUNT  $acct"
+      ib_error
+      INSTABOX_API_KEY="$saved"
+      continue
+    fi
+
+    local -a live=()
+    while IFS= read -r n; do
+      [ -n "$n" ] && live+=("$n")
+    done < <(jq -r '.machines[]?.name // empty' "$(ib_body_file)")
+    INSTABOX_API_KEY="$saved"
+
+    echo "ACCOUNT  $acct"
+    local n
+    for n in "${live[@]}"; do
+      if rb_config_account_machines "$acct" | grep -Fxq "$n"; then
+        printf '  %-24s declared\n' "$n"
+        continue
+      fi
+      if [ "$DRY_RUN" = true ]; then
+        printf '  %-24s [dry-run] would declare\n' "$n"
+        continue
+      fi
+      if rb_config_write_machine "$acct" "$n" add "$CONFIG_FILE"; then
+        printf '  %-24s declared\n' "$n"
+        added=$((added + 1))
+      else
+        printf '  %-24s [FAIL] could not declare\n' "$n" >&2
+      fi
+    done
+
+    # A declaration the API does not know is reported, not removed.
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      if printf '%s\n' "${live[@]:-}" | grep -Fxq "$n"; then
+        continue
+      fi
+      printf '  %-24s MISSING (declared, but the API does not know it)\n' "$n"
+      missing=$((missing + 1))
+    done < <(rb_config_account_machines "$acct")
+  done
+
+  echo ""
+  if [ "$DRY_RUN" = true ]; then
+    echo "Dry run: nothing was written."
+  else
+    echo "Sync complete: $added declared, $missing missing."
+  fi
 }
 
 cmd_auth() {
@@ -824,6 +1045,25 @@ cmd_create() {
   fi
 
   cmd_write_ssh_entry "$resolved"
+
+  # The declaration in config.toml is the operator's stated fleet
+  # (ADR-014 decision 3): a declared machine is a target, so
+  # `deploy.sh --all` finds it without an ssh_config. The account is
+  # the one the machine belongs to — the operator's --account, or the
+  # sole configured account.
+  local owner
+  owner="$ACCOUNT"
+  if [ -z "$owner" ]; then
+    owner="$(ib_account_for_new_machine "$NAME" 2>/dev/null)" || owner=""
+  fi
+  if [ -n "$owner" ]; then
+    if rb_config_write_machine "$owner" "$NAME" add "$CONFIG_FILE"; then
+      echo "  Declared in $CONFIG_FILE: [[accounts.$owner.machines]] name = \"$NAME\""
+    else
+      echo "  [!] could not declare '$NAME' in $CONFIG_FILE; add it by hand." >&2
+    fi
+  fi
+
   # The name is what the operator uses everywhere else (the SSH alias, the
   # deploy target), so the instructions must name it, not the ID.
   echo "Sandbox '$NAME' is ready."
@@ -1021,6 +1261,23 @@ cmd_delete() {
   ib_wait_operation "$op_id" 300 >/dev/null || { echo "ERROR: the delete operation failed." >&2; exit 1; }
 
   remove_ssh_entry "$name"
+
+  # The declaration goes with the machine (ADR-014 decision 3): a
+  # declaration is intent, and a machine that no longer exists must not
+  # stay in the stated fleet.
+  local owner
+  owner="$(ib_account_for_machine "$name" 2>/dev/null)" || owner=""
+  if [ -z "$owner" ]; then
+    owner="$ACCOUNT"
+  fi
+  if [ -n "$owner" ]; then
+    if rb_config_write_machine "$owner" "$name" remove "$CONFIG_FILE"; then
+      echo "  Removed the declaration for '$name' from $CONFIG_FILE."
+    else
+      echo "  [!] could not remove '$name' from $CONFIG_FILE; remove it by hand." >&2
+    fi
+  fi
+
   echo "Deleted '$name'."
 }
 
@@ -1045,6 +1302,7 @@ cmd_ssh_config() {
 case "$CMD" in
   auth)       cmd_auth "${TARGET:-}" ;;
   list)       cmd_list ;;
+  sync)       cmd_sync ;;
   create)     cmd_create ;;
   start)      cmd_start ;;
   stop)       cmd_stop ;;

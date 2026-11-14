@@ -178,32 +178,15 @@ ensure_config_parsed
 eval "$(load_control)"
 
 if [ "$ALL" = true ]; then
-  discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
+  # ADR-014 decision 2: the declared fleet, then the API, then the
+  # operator's ssh_config hosts. ssh_config is last: it is the only
+  # source that carries route information the others cannot, so it
+  # still serves traditional SSH hosts, but it is not a prerequisite.
+  discovered="$(rb_discover_targets)" || true
   if [ -z "$discovered" ]; then
-    # ssh_config names no hosts. For an InstaBox account the API knows
-    # the fleet, and the deploy path does not need the Host blocks: the
-    # transport runs over the Exec API (ADR-013 decision 6).
-    #
-    # So the fleet is discovered from the API instead. An account that
-    # cannot be reached is reported, not fatal: one bad key must not
-    # hide the fleet of another account.
-    discovered="$(rb_api_target_list)" || true
-    if [ -n "$discovered" ]; then
-      echo "  Using $discovered machine(s) from the InstaBox API."
-    fi
-  fi
-  if [ -z "$discovered" ]; then
-    # Two different mistakes land here, and the operator needs to know
-    # which one: a file that does not exist, and a file with no Host
-    # blocks in it.
-    if [ ! -f "$SSH_CONFIG_FILE" ]; then
-      echo "ERROR: No hosts found. $SSH_CONFIG_FILE does not exist," >&2
-    else
-      echo "ERROR: No hosts found. $SSH_CONFIG_FILE has no Host blocks," >&2
-    fi
-    echo "       and no configured account can see a machine." >&2
-    echo "       A target needs a Host block there, an explicit host argument," >&2
-    echo "       or an account whose API lists a machine." >&2
+    # Nothing was found. The operator needs to know why: no account, a
+    # broken account, or an empty fleet are different problems.
+    rb_account_diagnostics || true
     exit 1
   fi
   while IFS= read -r line; do
