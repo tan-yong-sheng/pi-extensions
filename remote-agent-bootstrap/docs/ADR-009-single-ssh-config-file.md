@@ -4,6 +4,7 @@
 
 Proposed (2026-11-14). No implementation yet. Amends ADR-002 decision 6 and
 ADR-006 decisions 1 and 2.
+Decisions 1, 2 and 7 are amended by `docs/ADR-010-centralized-config-toml.md`.
 
 ## Context
 
@@ -71,6 +72,11 @@ config is `internal/agent/`, and that is the precedent for this ADR.
 ## Decision
 
 ### 1. One SSH config file
+
+*Amended by ADR-010 decision 8: `ssh_config` keeps the operator's hand-written
+hosts and the kit's managed blocks, but the kit's blocks are generated from
+`config.toml`. The operator's hosts stay in OpenSSH format, in
+`~/.config/remote-agent-bootstrap/ssh_config` — never in `~/.ssh`.*
 
 `~/.config/remote-agent-bootstrap/ssh_config` holds every host the kit knows:
 the operator's hand-written blocks and the kit's managed blocks, in one file.
@@ -168,6 +174,10 @@ hosts use. With the top-level `UserKnownHostsFile` above, it becomes what
 under the existing name.
 
 ### 7. Host discovery reads one file
+
+*Amended by ADR-010 decision 8: discovery reads `ssh_config` **and** the
+`[[machines]]` entries in `config.toml`, and reconciles them against the
+provider API.*
 
 `--all` parses `ssh_config` for `Host` blocks and nothing else. There is no
 second source and nothing to shadow.

@@ -4,6 +4,7 @@
 
 Proposed (2026-11-14). No implementation yet. Amends ADR-002 decision 5.
 Decisions 1 and 2 are amended by `docs/ADR-009-single-ssh-config-file.md`.
+Decisions 1 and 3 are superseded by `docs/ADR-010-centralized-config-toml.md`.
 
 ## Context
 
@@ -33,6 +34,11 @@ ADR-009 removes `ssh.d/`, so the managed entry is a marked block in
 ## Decision
 
 ### 1. Two flat files, split by plane
+
+*Superseded by ADR-010: there are no flat files. `config.env` and
+`target.env` become `[control]` and `[target]` sections of one
+`config.toml`. The reasoning below is kept because it explains why the two
+planes must stay apart.*
 
 ```
 ~/.config/remote-agent-bootstrap/
@@ -71,6 +77,10 @@ Uniqueness is a rule with a check, not a convention:
 blocks. (Amended by ADR-009: it is no longer split with `ssh.d/`.)
 
 ### 3. `--account` selects the key; the key selects the workspace
+
+*Superseded by ADR-010 decision 2: the key is `[accounts.<name>].instabox_api_key`
+in `config.toml`, not a prefixed environment variable. The reasoning below
+stands.*
 
 ```
 --account work   →  WORK_INSTABOX_API_KEY   (falls back to INSTABOX_API_KEY)
@@ -112,9 +122,14 @@ per-account defaults (AWS keys), or per-target scoping of `target.env`
 
 - `deploy.sh` gains a `target.env` loader. It must read values explicitly, not
   with `set -a`: exporting a GitHub token into every `git`/`ssh`/`scp` child
-  is an avoidable local exposure.
+  is an avoidable local exposure. *(ADR-010: the loader reads
+  `[target]` from `config.toml`, and `set -a; . "$CONFIG_FILE"` is removed from
+  all five scripts — the exposure is closed at the mechanism, not mitigated by
+  file placement.)*
 - Existing single-account setups keep working: `INSTABOX_API_KEY` unprefixed is
-  the default, and `--account` is optional.
+  the default, and `--account` is optional. *(ADR-010: the fallback chain is
+  `[accounts.<name>]` → `[accounts.default]` → `[control].instabox_api_key` →
+  `$INSTABOX_API_KEY`.)*
 - `ssh.d/<name>.conf` stays the only per-machine file, so deletion is still
   one `rm`. (Amended by ADR-009: there is no per-machine file. A managed
   block is removed from `ssh_config` by scope, and the operator's blocks are

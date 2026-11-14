@@ -1,4 +1,4 @@
-# PLAN: Configuration unification and the secrets/hooks rollout
+# PLAN: Centralized configuration and the secrets/hooks rollout
 
 > **Status: active (2026-11-14).** This plan supersedes the previous
 > `status.sh` reporting plan, which landed as ADR-005 and ADR-003 and is kept
@@ -7,22 +7,25 @@
 
 ## Goal
 
-Make the control machine's configuration one set of files that a human and the
-kit can both work in, without the kit needing a second mechanism for the same
+Make the control machine's configuration **one file a human fills in**, that the
+kit can also work in, without the kit needing a second mechanism for the same
 purpose, and without the kit ever reading or writing `~/.ssh`.
 
 Outcomes, in priority order:
 
-1. **One SSH config file.** Every host — the operator's and the kit's — lives
-   in `~/.config/remote-agent-bootstrap/ssh_config`. `ssh.d/` and `vms.txt`
-   go away.
-2. **Four files in the config directory.** `config.env`, `target.env`,
-   `ssh_config`, `ssh_known_hosts`. Nothing else.
-3. **One account mechanism.** `--account` selects a key on every entrypoint,
-   without a second config format.
-4. **Secrets that reach targets.** A value the operator declares lands where
+1. **One file the operator edits.** `~/.config/remote-agent-bootstrap/config.toml`
+   holds every account, every credential and the declared fleet.
+   `config.env`, `target.env`, `ssh.d/` and `vms.txt` go away.
+2. **One SSH config file.** Every host — the operator's and the kit's — lives
+   in `~/.config/remote-agent-bootstrap/ssh_config`, in OpenSSH's own format.
+   The operator's personal hosts stay there; the kit's blocks are generated.
+3. **Three files in the config directory.** `config.toml`, `ssh_config`,
+   `ssh_known_hosts`. Nothing else.
+4. **One account mechanism.** `--account` selects a key on every entrypoint,
+   without a second config format and without a prefix convention.
+5. **Secrets that reach targets.** A value the operator declares lands where
    the target can use it, over both transports, with its exposure stated.
-5. **Hooks that are visible.** A post-deploy hook runs when its inputs change,
+6. **Hooks that are visible.** A post-deploy hook runs when its inputs change,
    retries when it fails, and is reported by `status.sh`.
 
 ## Baseline (2026-11-14)
@@ -40,58 +43,72 @@ What is true today, verified in the code:
 | The four entrypoints each carry their own copy of the discovery logic | four near-identical `load_targets` bodies |
 | `config.env` is sourced with `set -a`, so every value in it is exported into every child | `deploy.sh:77`, `status.sh:61` |
 
-The last row is why `config.env` and `target.env` are two files and not one:
-a target's credential must not enter the control machine's environment.
+The last row is why the target plane must never be sourced into the control
+machine's environment. Splitting the file was a mitigation; ADR-010 removes
+the `set -a` itself, so the split becomes structure rather than convention.
 
 ## Decisions
 
 | Decision | Where |
 |---|---|
-| Two flat files split by plane; one format; one directory | `docs/ADR-006-local-config-and-accounts.md` |
+| Two flat files split by plane; one format; one directory — *superseded by ADR-010* | `docs/ADR-006-local-config-and-accounts.md` |
 | `--account` selects a key; the key selects the workspace; no `*_INSTABOX_ORG` | `docs/ADR-006-local-config-and-accounts.md` |
 | Bare machine names, unique fleet-wide, with a local collision check | `docs/ADR-006-local-config-and-accounts.md` |
 | No Vault; the target plane is the baseline; Org Secrets are operator-set and kit-selected | `docs/ADR-007-secret-delivery.md` |
 | One SSH config file, marked blocks, atomic writes, `~/.ssh` untouched | `docs/ADR-009-single-ssh-config-file.md` |
+| One hand-edited file, `config.toml`; accounts as tables; `[[machines]]`; parsed not sourced | `docs/ADR-010-centralized-config-toml.md` |
 
 ## Work items
 
-### 1a. Configuration unification (ADR-009)
+### 1a. Centralized configuration (ADR-009 + ADR-010)
 
 The largest and the most delicate. It carries a breaking change for existing
-setups, so it goes in its own PR.
+setups, so it goes in its own PR. ADR-009 and ADR-010 land together: ADR-009
+gives `ssh_config` its block machinery, ADR-010 gives the same machinery a
+second home (`config.toml`), and writing it twice would be waste.
+
+**1a.A — shared machinery (ADR-009 + ADR-010)**
 
 | Step | What |
 |---|---|
-| 1a.1 | `lib/sshconfig.sh`: parse `ssh_config` into blocks; extract one block by name; replace one block by name; write atomically (temp + rename); skip a byte-identical write |
-| 1a.2 | Marking: every managed block carries `# remote-agent-bootstrap: managed — do not edit`; removal strips exactly those blocks |
-| 1a.3 | The three top-level directives (`IdentityFile none`, `UserKnownHostsFile`, `GlobalKnownHostsFile`) written once, idempotently |
-| 1a.4 | `write_ssh_entry` writes a managed block instead of a file; `remove_ssh_entry` removes the block; `refresh_known_host` finds its host by block, not by first match |
-| 1a.5 | One `load_targets` in `lib/transport.sh`, reading `ssh_config` only; the four copies in the entrypoints are deleted |
-| 1a.6 | `vms.txt` support removed from all four entrypoints; `ssh.d/` removed from `providers/instabox.sh` |
-| 1a.7 | `ssh_config` unparseable → the kit stops, does not write, says which file; `.bak` kept before each write |
-| 1a.8 | Migration: `ssh.d/*.conf` blocks folded into `ssh_config` on first run; `ssh_config.bak` written before the migration |
-| 1a.9 | `README.md`, `GUIDE.md`, `PLAN.md` updated; upgrade notes for the `IdentityFile none` break |
+| 1a.A.1 | `lib/markedfile.sh`: parse a file into marker-delimited regions; extract one region; replace one region; write atomically (temp + rename, 0600 before any secret is written); skip a byte-identical write; keep a `.bak` |
+| 1a.A.2 | A file that does not parse is never overwritten — the kit stops, says which file, and copies it aside as `.bad-<timestamp>` |
+| 1a.A.3 | Ownership marker: `# remote-agent-bootstrap: managed — do not edit` … `# remote-agent-bootstrap: end` |
+
+**1a.B — `ssh_config` (ADR-009)**
+
+| Step | What |
+|---|---|
+| 1a.B.1 | `lib/sshconfig.sh`: parse `ssh_config` into `Host` blocks; extract one block by name; replace one block by name; write atomically; skip a byte-identical write |
+| 1a.B.2 | The three top-level directives (`IdentityFile none`, `UserKnownHostsFile`, `GlobalKnownHostsFile`) written once, idempotently |
+| 1a.B.3 | `write_ssh_entry` writes a managed block instead of a file; `remove_ssh_entry` removes the block; `refresh_known_host` finds its host by block, not by first match |
+| 1a.B.4 | `vms.txt` support removed from all four entrypoints; `ssh.d/` removed from `providers/instabox.sh` |
+| 1a.B.5 | Migration: `ssh.d/*.conf` blocks folded into `ssh_config` on first run; `ssh_config.bak` written before the migration |
+
+**1a.C — `config.toml` (ADR-010)**
+
+| Step | What |
+|---|---|
+| 1a.C.1 | `lib/config.sh`: parse `config.toml` with `python3` `tomllib`; `config_export <section>` emits shell exports for the control plane; `config_get <section> <key>` reads one value; nothing is ever sourced |
+| 1a.C.2 | `set -a; . "$CONFIG_FILE"` removed from `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `providers/instabox.sh` — the target-plane leak is closed at the mechanism |
+| 1a.C.3 | `ib_api_key` resolves `[accounts.<name>].instabox_api_key`; falls back to `[accounts.default]`, then `[control].instabox_api_key`, then `$INSTABOX_API_KEY`, with a warning; returns 1 when none is set |
+| 1a.C.4 | `--account` on `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`; default from `[control].default_account` |
+| 1a.C.5 | `auth --account` writes `[accounts.<name>].instabox_api_key` inside the marked region, after verifying the key against the API; prints the workspace it reached |
+| 1a.C.6 | `[[machines]]` read and written; `create` adds an entry, `delete` removes one; declared-but-missing and existing-but-undeclared are reported, never silently reconciled |
+| 1a.C.7 | `python3` ≥ 3.11 presence checked at startup, with a message naming the fix |
+| 1a.C.8 | `scripts/migrate-config.sh`: one-shot `config.env` + `target.env` → `config.toml`; run by hand, never automatic; prints what it wrote |
+| 1a.C.9 | `README.md`, `GUIDE.md`, `PLAN.md` updated; upgrade notes for the `IdentityFile none` break and for the `config.env` removal |
 
 **Verification.** `bash -n` on every touched script; `./scripts/check-components.sh`;
 a fixture `ssh_config` with three blocks and two managed ones, asserting that
 rotating one token leaves the other four blocks byte-identical; that `delete`
-removes exactly one managed block; that `--all` lists both kinds of host;
-that an unparseable `ssh_config` is refused rather than overwritten.
-
-### 1b. Accounts (ADR-006)
-
-| Step | What |
-|---|---|
-| 1b.1 | `lib/api.sh`: `ib_api_key` resolves `<ACCOUNT>_INSTABOX_API_KEY`, falls back to `INSTABOX_API_KEY` with a warning, returns 1 when neither is set |
-| 1b.2 | `ib_require_key` names the variable it wanted |
-| 1b.3 | `--account` on `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`; default from `INSTABOX_ACCOUNT` in `config.env` |
-| 1b.4 | `auth --account` writes the prefixed key and prints the workspace it reached (`id`, `name`, `personal`, `tier`, `role`) |
-| 1b.5 | The collision check moves to the managed blocks of `ssh_config` (§3.3 of the SPEC) |
-
-**Verification.** `bash -n`; the resolver exercised under `set -u` for
-`work` → `WORK_INSTABOX_API_KEY`, `work-with-dash` →
-`WORK_WITH_DASH_INSTABOX_API_KEY`, a missing prefixed key, and no key at all;
-live `auth --account work` against `https://api.instabox.sh`; `list --account work`.
+removes exactly one managed block; that `--all` lists both kinds of host; that
+an unparseable `ssh_config` is refused rather than overwritten. For
+`config.toml`: a fixture with a user comment, a user table, a marked region and
+a `[target]` table survives a region replacement and still parses; the
+resolver exercised under `set -u` for a named account, a missing account, and no
+account at all; a target-plane value provably absent from a child process's
+environment; live `auth --account work` against `https://api.instabox.sh`.
 
 ### 2a. Target-plane env
 
@@ -149,15 +166,17 @@ is deleted, not deferred.
 ## Sequencing
 
 ```
-1a (config unification)  ──┐
-1b (accounts)             ──┼──► 2a (target env) ──► 2b (hooks) ──► 2c (parity)
+1a (centralized config) ──► 2a (target env) ──► 2b (hooks) ──► 2c (parity)
 3 (org secrets, blocked) ──┘
 ```
 
-1a comes first because 1b's collision check and 2a's staging both read
-`ssh_config`. 2a and 2b are ordered commits in one PR, not separate releases:
-env delivery with no consumer is dead weight, and hooks with nothing to
-deliver cannot demonstrate the mechanism.
+1a comes first because 2a's staging reads the target plane, and the target
+plane now lives in `config.toml`. 2a and 2b are ordered commits in one PR, not
+separate releases: env delivery with no consumer is dead weight, and hooks with
+nothing to deliver cannot demonstrate the mechanism.
+
+ADR-009 and ADR-010 are one change, not two. They share the marker and
+atomic-write machinery, and splitting them would write that machinery twice.
 
 ## Non-goals / constraints
 
@@ -183,6 +202,15 @@ deliver cannot demonstrate the mechanism.
    naming the same machine keeps ssh's first-match-wins priority.
 5. **Key migration hint.** Printed by `deploy.sh`, or only by `status.sh`.
 6. **Slice 3 session question.** See work item 3.
+7. **`[[machines]]` adoption.** A machine created in the InstaBox console has
+   no entry until the operator adds one. Does the kit offer an "adopt" command,
+   or only report undeclared machines?
+8. **`[[machines]]` shape.** Does it carry `--vcpus`, `--mem-mib`, `--template`?
+   It would let a whole environment be declared once — and it makes the file
+   the authority for machine shape, which is a bigger claim than membership.
+9. **`config.toml` migration scope.** Does `scripts/migrate-config.sh` also
+   import existing `ssh.d/*.conf` entries into `[[machines]]`, or is that a
+   separate step?
 
 ## Decision record
 
