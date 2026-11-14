@@ -38,6 +38,29 @@ colors: true
 pre-commit:
   parallel: false
   commands:
+    # The kit's own gate: every script parses, deploy and status agree about
+    # the component registry, every relative markdown link resolves, every
+    # entrypoint's --help exits 0.
+    #
+    # This command exists because nothing else ran these checks. The repo has
+    # no CI (.github/workflows/ does not exist), and the pre-push chain below
+    # resolves `extensions/package.json`'s `validate` script, so it never
+    # sees the kit. A check that is written but never run is not a check:
+    # `bash -n a.sh b.sh` only checks a.sh, and that shipped.
+    #
+    # `root:` is relative to the git root. The kit is a tracked subdirectory
+    # of this repository, so the path is stable.
+    kit-validate:
+      root: "remote-agent-bootstrap/"
+      run: ./scripts/validate.sh
+      fail_text: >-
+        The remote-agent-bootstrap kit failed its own checks. Run
+        `cd remote-agent-bootstrap && ./scripts/validate.sh` to see which:
+        a shell script that does not parse, a component that deploy.sh
+        installs but status.sh does not report, a markdown link pointing at a
+        renamed file, or an entrypoint whose --help fails. Fix the cause
+        rather than removing the check.
+
     # Secrets in staged changes, caught before they reach history.
     betterleaks:
       # `root:` is relative to the git root and independent of the shell's

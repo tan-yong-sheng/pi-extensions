@@ -96,18 +96,27 @@ done < <(rows)
 # --- 5. every deployable script is registered -----------------------------
 #
 # A script under scripts/ that no registry row names is dead weight: it can
-# never run from deploy.sh. Two scripts are exempt, and the exemption is
-# narrow on purpose:
+# never run from deploy.sh. A few are exempt, and the exemption is narrow on
+# purpose: each one runs on the CONTROL machine or is a gate, and none of
+# them installs a component on a target.
 #
 #   probe.sh               the inspector, not a component
 #   check-components.sh    this script
 #   uninstall.sh           removes components rather than installing one, so
 #                          it has no registry row; it runs from
 #                          deploy.sh --uninstall, not from the deploy path
+#   validate.sh            the control-machine gate; runs the checks, never
+#                          installed on a target
+#   test-targets.sh        the test for lib/targets.sh; runs on the control
+#                          machine, never installed on a target
+#   test-tailscale.sh      the test for scripts/tailscale.sh; runs on the
+#                          control machine, never installed on a target
+#   test-deploy-failure.sh the test for the deploy's failure handling; runs
+#                          on the control machine, never installed
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|uninstall.sh) continue ;;
+    probe.sh|check-components.sh|uninstall.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"

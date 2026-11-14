@@ -43,6 +43,8 @@ source "$DIR/lib/ssh.sh"
 source "$DIR/lib/instabox.sh"
 # shellcheck source=lib/api.sh
 source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
@@ -94,20 +96,16 @@ load_targets() {
   if [ ${#TARGETS[@]} -ne 0 ]; then
     return
   fi
-  if [ -r "$VMS_FILE" ]; then
+  # Unlike the other entrypoints, this one does not fail when neither
+  # source exists: it falls back to pruning dead links. rb_discover_targets
+  # reports that case by failing, so the status is checked and the empty
+  # result is used as-is.
+  local discovered
+  discovered="$(rb_discover_targets "$VMS_FILE" "$SSH_CONFIG_FILE")" || return 0
+  if [ -n "$discovered" ]; then
     while IFS= read -r line; do
-      line="${line%%#*}"; line="$(echo "$line" | xargs)"
       [ -n "$line" ] && TARGETS+=("$line")
-    done < "$VMS_FILE"
-  elif [ -r "$SSH_CONFIG_FILE" ]; then
-    while IFS= read -r line; do
-      case "$line" in
-        Host\ *|host\ *)
-          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
-            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
-          done ;;
-      esac
-    done < "$SSH_CONFIG_FILE"
+    done <<< "$discovered"
   fi
 }
 

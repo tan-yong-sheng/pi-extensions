@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# validate.sh — run every check the kit has, in one command.
+#
+# The kit ships checks but nothing ran them: the repository has no CI, and the
+# pre-commit hook covered only `extensions/`. This script is that gate, so a
+# reviewer and a hook run the same thing.
+#
+# What it checks:
+#   1. every shell script parses (`bash -n`, one file at a time — `bash -n a b`
+#      checks only `a`)
+#   2. every deployed component is also a reported component
+#   3. every relative markdown link resolves
+#   4. the entrypoints' `--help` exits 0
+#
+# Usage: scripts/validate.sh
+# Exit: 0 when all checks pass, 1 otherwise.
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$DIR" || exit 1
+
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+section() {
+  echo
+  echo "=== $1 ==="
+}
+
+# --- 1. syntax ------------------------------------------------------------
+section "shell syntax"
+scripts=(
+  deploy.sh
+  status.sh
+  t3-pair.sh
+  t3-unpair.sh
+  providers/instabox.sh
+)
+while IFS= read -r f; do scripts+=("$f"); done < <(ls lib/*.sh scripts/*.sh 2>/dev/null)
+
+for f in "${scripts[@]}"; do
+  # One file per invocation. `bash -n a.sh b.sh` checks only a.sh, so a
+  # loop is the only form that actually covers the list.
+  if bash -n "$f" 2>/tmp/.rb-syntax-err; then
+    echo "  ok   $f"
+  else
+    fail "$f does not parse: $(cat /tmp/.rb-syntax-err)"
+  fi
+done
+rm -f /tmp/.rb-syntax-err
+
+# --- 2. component parity --------------------------------------------------
+section "component parity"
+if ! ./scripts/check-components.sh; then
+  fail "deploy.sh and status.sh disagree about the component registry"
+fi
+
+# --- 3. target discovery --------------------------------------------------
+section "target discovery"
+if ! ./scripts/test-targets.sh; then
+  fail "target discovery does not behave as specified"
+fi
+
+# --- 4. tailscale login ---------------------------------------------------
+section "tailscale login"
+if ! ./scripts/test-tailscale.sh; then
+  fail "the tailscale login step does not behave as specified"
+fi
+
+# --- 5. deploy failure handling -------------------------------------------
+section "deploy failure handling"
+if ! ./scripts/test-deploy-failure.sh; then
+  fail "a failing component does not fail the deploy"
+fi
+
+# --- 6. documentation links ----------------------------------------------
+section "documentation links"
+if ! python3 ./scripts/check-links.py .; then
+  fail "a markdown link points at a file that does not exist"
+fi
+
+# --- 7. entrypoint help ---------------------------------------------------
+section "entrypoint help"
+for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./providers/instabox.sh; do
+  if out="$("$cmd" --help 2>&1)"; then
+    echo "  ok   $cmd --help"
+  else
+    fail "$cmd --help exited non-zero"
+    echo "$out" | head -3 >&2
+  fi
+done
+
+section "result"
+if [ "$failures" -eq 0 ]; then
+  echo "OK: all kit checks passed"
+  exit 0
+fi
+echo "$failures check(s) failed" >&2
+exit 1
