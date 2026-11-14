@@ -196,6 +196,81 @@ ib_get_machine() {
   cat "$(ib_body_file)"
 }
 
+# ib_machine_exists REF — true when the account can see a machine named REF.
+#
+# The answer is whether the machine is THERE, not whether it is healthy:
+# a stopped sandbox exists and can be started, and a missing one can be
+# created. The deploy needs the difference between those two.
+#
+# This is a lookup by name, not a resolve-by-id: it must not fail loudly
+# when the machine is simply not there.
+ib_machine_exists() {
+  local ref="$1" status body
+  status="$(ib_request GET "/v1/machines/$ref")"
+  if ib_ok "$status"; then
+    return 0
+  fi
+  # A 404 means "no such machine", which is an answer, not an error.
+  body="$(jq -r '.error // .message // empty' "$(ib_body_file)" 2>/dev/null)"
+  case "$body" in
+    *not_found*|*not\ found*|*no\ such*|*"machine not found"*) return 1 ;;
+  esac
+  # Any other failure (a bad key, a network error) is not "absent": it
+  # means the kit cannot tell, and treating that as absence would create a
+  # machine that already exists.
+  ib_error >&2
+  return 2
+}
+
+# ib_create_machine NAME [CREATE_BODY_JSON]
+#
+# Create a sandbox and print its id. The body is the API's create payload;
+# the caller supplies it because the sizing and template are the caller's
+# decision, not the API's.
+#
+# The API refuses an unknown body key (additionalProperties: false), so a
+# typo here fails server-side with a confusing message. The body is
+# validated before the request is sent.
+#
+# The id is returned in IB_CREATED_MACHINE_ID rather than on stdout: the
+# caller reads it after the call, and a stdout contract would force the
+# call into a subshell, where the caller's own bookkeeping does not
+# survive.
+ib_create_machine() {
+  local name="$1" body="${2:-}" status op_id machine_id
+  IB_CREATED_MACHINE_ID=""
+  if [ -z "$body" ]; then
+    body="$(jq -n --arg n "$name" '{name: $n}')"
+  fi
+  if ! jq -e . >/dev/null 2>&1 <<< "$body"; then
+    echo "ERROR: the create body is not valid JSON." >&2
+    return 1
+  fi
+  if ! jq -e 'has("name")' >/dev/null 2>&1 <<< "$body"; then
+    echo "ERROR: the create body has no 'name'." >&2
+    return 1
+  fi
+
+  status="$(ib_request POST /v1/machines --body "$body" --idem "$(ib_idem_key rb-create)")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+  op_id="$(jq -r '.id // empty' "$(ib_body_file)")"
+  machine_id="$(jq -r '.machineId // empty' "$(ib_body_file)")"
+  [ -n "$machine_id" ] || {
+    echo "ERROR: InstaBox returned no machine id for the create." >&2
+    return 1
+  }
+
+  if ! ib_wait_operation "$op_id" 600 >/dev/null; then
+    echo "ERROR: the create operation failed." >&2
+    return 1
+  fi
+  IB_CREATED_MACHINE_ID="$machine_id"
+  return 0
+}
+
 # ib_list_machines — print the JSON of every sandbox in the caller's orgs.
 #
 # The list route is paginated and returns one page per call. The snapshot

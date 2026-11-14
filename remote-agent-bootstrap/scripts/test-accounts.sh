@@ -133,7 +133,9 @@ INSTABOX_FAKE_MODE="both"
 ib_account_cache_reset
 out="$(ib_account_for_machine dev-box 2>&1)"
 rc=$?
-check "an ambiguous machine fails" "1" "$rc"
+# Exit 2, not 1: an ambiguous machine is NOT a "does not exist yet" case.
+# Creating a second machine with the same name would be wrong.
+check "an ambiguous machine fails" "2" "$rc"
 case "$out" in
   *"is listed by both"*) check "the error names the conflict" "yes" "yes" ;;
   *) check "the error names the conflict" "yes" "no" ;;
@@ -296,6 +298,84 @@ case "$out" in
   *"Searched: personal"*) check "the error names only the searched accounts" "yes" "yes" ;;
   *) check "the error names only the searched accounts" "yes" "no" ;;
 esac
+
+# --- the account that would OWN a new machine (ADR-013) --------------------
+# A machine that does not exist cannot be discovered. The account that
+# creates it must be known, and the kit does not guess between accounts.
+cat > "$work/one.toml" << 'EOF'
+[accounts.work]
+api_key = "ibk_work"
+EOF
+RB_CONFIG_DEFAULT="$work/one.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+check "one configured account owns the new machine" "work" \
+  "$(ib_account_for_new_machine new-box)"
+
+cat > "$work/two.toml" << 'EOF'
+[accounts.work]
+api_key = "ibk_work"
+
+[accounts.personal]
+api_key = "ibk_personal"
+EOF
+RB_CONFIG_DEFAULT="$work/two.toml"
+ib_account_cache_reset
+out="$(ib_account_for_new_machine new-box 2>&1)"
+rc=$?
+check "two accounts with no pin fails" "1" "$rc"
+case "$out" in
+  *"--account"*) check "the error asks for an account" "yes" "yes" ;;
+  *) check "the error asks for an account" "yes" "no" ;;
+esac
+
+# A pinned account resolves the ambiguity.
+RB_ACCOUNT=personal
+ib_account_cache_reset
+check "a pinned account owns the new machine" "personal" \
+  "$(ib_account_for_new_machine new-box)"
+unset RB_ACCOUNT
+
+# No accounts at all cannot own anything.
+cat > "$work/none.toml" << 'EOF'
+[control]
+magpie_gateway_key = "sk-abc"
+EOF
+RB_CONFIG_DEFAULT="$work/none.toml"
+ib_account_cache_reset
+out="$(ib_account_for_new_machine new-box 2>&1)"
+rc=$?
+check "no configured account fails" "1" "$rc"
+
+# --- the API fleet as the target list (ADR-013 decision 6) ------------------
+RB_CONFIG_DEFAULT="$work/config.toml"
+INSTABOX_FAKE_MODE="normal"
+ib_account_cache_reset
+got="$(rb_api_target_list 2>/dev/null)"
+check "the API fleet is the target list" "dev-box|build-box|laptop-vm" \
+  "$(printf '%s' "$got" | tr '\n' '|' | sed 's/|$//')"
+
+# --- an absent machine resolves to the account that would create it -------
+# The transport has to reach a machine that does not exist yet, so the key
+# comes from the account that would own it, not from a failed lookup.
+RB_CONFIG_DEFAULT="$work/one.toml"
+INSTABOX_FAKE_MODE="empty"
+ib_account_cache_reset
+unset INSTABOX_API_KEY
+transport_resolve "instabox:brand-new-box"
+check "an absent machine resolves the creating account's key" "ibk_work" \
+  "${INSTABOX_API_KEY:-}"
+
+# An ambiguous machine does NOT resolve to a creating account: creating a
+# second machine with the same name would be wrong.
+RB_CONFIG_DEFAULT="$work/two.toml"
+INSTABOX_FAKE_MODE="both"
+ib_account_cache_reset
+unset INSTABOX_API_KEY
+out="$(transport_resolve "instabox:dev-box" 2>&1)"
+rc=$?
+check "an ambiguous machine fails the resolve" "1" "$rc"
+check "an ambiguous machine exports no key" "" "${INSTABOX_API_KEY:-}"
 
 echo
 echo "=== result: $pass passed, $fail failed ==="

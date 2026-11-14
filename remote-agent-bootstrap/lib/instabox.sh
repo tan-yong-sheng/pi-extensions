@@ -86,6 +86,61 @@ instabox_reachable() {
   ib_exec "$id" 'echo ok' "" 30 >/dev/null 2>&1
 }
 
+# instabox_ensure_created REF
+#
+# Make sure the sandbox REF exists, and print its id.
+#
+# A sandbox that does not exist is CREATED (ADR-013 decision 1). The
+# operator named a machine and the deploy has to reach it; a sandbox that
+# is absent is a sandbox that cannot be deployed to.
+#
+# The account that owns the new machine must be known before the create:
+# it is the account whose key the create is sent with, and it is the
+# account the machine is billed to. When more than one account is
+# configured and none is pinned, the command stops and asks (ADR-011
+# decision 1).
+#
+# The creation is reported, not hidden: a sandbox costs money from the
+# moment it exists, and the operator should see that one was made.
+instabox_ensure_created() {
+  local ref="$1" exists rc account key id
+
+  exists=0
+  ib_machine_exists "$ref" >/dev/null 2>&1
+  rc=$?
+  case "$rc" in
+    0) exists=1 ;;
+    1) exists=0 ;;
+    *)
+      echo "ERROR: could not determine whether '$ref' exists." >&2
+      return 1
+      ;;
+  esac
+
+  if [ "$exists" = 1 ]; then
+    instabox_resolve "$ref"
+    return $?
+  fi
+
+  account="$(ib_account_for_new_machine "$ref")" || return 1
+  key="$(ib_key_for_account "$account")" || return 1
+
+  echo "  Creating sandbox '$ref' in account '$account' ..." >&2
+  local saved="${INSTABOX_API_KEY:-}"
+  INSTABOX_API_KEY="$key"
+  ib_create_machine "$ref" "${IB_CREATE_BODY:-}"
+  rc=$?
+  INSTABOX_API_KEY="$saved"
+  if [ "$rc" -ne 0 ]; then
+    echo "ERROR: could not create the sandbox '$ref'." >&2
+    return 1
+  fi
+  id="$IB_CREATED_MACHINE_ID"
+
+  echo "  Created '$ref' (machine $id)." >&2
+  printf '%s' "$id"
+}
+
 # instabox_run TARGET COMMAND [STDIN_FILE]
 #
 # Run a command via the exec API. The command's exit code lands in

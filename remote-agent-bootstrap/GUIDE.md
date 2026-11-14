@@ -120,7 +120,20 @@ The `config.toml` file lives outside the repo and is never committed.
 
 ## Step 4: Configure targets (ssh_config)
 
-Create `~/.config/remote-agent-bootstrap/ssh_config` using standard OpenSSH syntax. You can specify custom keys, ports, users, and aliases without modifying `~/.ssh/config`:
+**For InstaBox targets you can skip this step.** The deploy runs over the
+InstaBox API, not SSH, and an `instabox:` machine that does not exist yet
+is created for you (ADR-013). The API key and a machine name are enough:
+
+```bash
+./remote-agent-bootstrap/deploy.sh instabox:dev-box
+```
+
+`./deploy.sh --all` and `./status.sh` discover InstaBox machines from the
+API when `ssh_config` names none.
+
+You still need `ssh_config` for **traditional SSH hosts**, and it is
+handy for InstaBox too: it lets you `ssh` a machine by hand. Create
+`~/.config/remote-agent-bootstrap/ssh_config` using standard OpenSSH syntax. You can specify custom keys, ports, users, and aliases without modifying `~/.ssh/config`:
 
 ```sshconfig
 Host instabox
@@ -290,6 +303,28 @@ layout when it is written again (ADR-012).
 
 ### 2. Create a sandbox
 
+You have two ways to create one.
+
+**Let the deploy do it (ADR-013).** Name the machine and deploy:
+
+```bash
+./remote-agent-bootstrap/deploy.sh instabox:dev-box
+```
+
+If the account has no machine with that name, the deploy creates it,
+waits for it to run, and deploys to it. The account that should own it
+must be unambiguous: with one account configured it is that one, and
+with several, name it:
+
+```bash
+./remote-agent-bootstrap/deploy.sh instabox:dev-box --account work
+```
+
+`--no-create` turns creation off, so the deploy only uses machines that
+already exist. `--dry-run` prints what it would do and creates nothing.
+
+**Or use the provider directly:**
+
 ```bash
 ./remote-agent-bootstrap/providers/instabox.sh create --name dev-box --account work
 ```
@@ -297,6 +332,13 @@ layout when it is written again (ADR-012).
 The sandbox comes up running, and its SSH entry is written as a managed
 `Host` block in `~/.config/remote-agent-bootstrap/ssh_config`. From then on
 `ssh -F ~/.config/remote-agent-bootstrap/ssh_config dev-box` works.
+
+Note: a sandbox is billed from the moment it exists. `deploy.sh` reports
+every machine it creates. To remove one:
+
+```bash
+./remote-agent-bootstrap/providers/instabox.sh delete dev-box
+```
 
 ### 3. Deploy to it
 

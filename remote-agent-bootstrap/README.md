@@ -48,13 +48,23 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
   ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
 ```
 
-### ssh_config (recommended)
+### ssh_config (optional for InstaBox)
 
 Standard OpenSSH format. Lets you specify per-host keys, ports, users, and aliases without touching `~/.ssh/config`. A full example is in [GUIDE.md](GUIDE.md#step-4-configure-targets-ssh_config).
 
 Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh` when this file exists.
 
-With no host arguments, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`.
+With no host arguments, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`. When it names none, the InstaBox machines the configured accounts can see are used instead (ADR-013).
+
+**For an InstaBox target, `ssh_config` is not required.** The deploy runs
+over the InstaBox API, and a machine that does not exist yet is created
+before the deploy (ADR-013):
+
+```bash
+./deploy.sh instabox:dev-box                    # creates it if absent, then deploys
+./deploy.sh instabox:dev-box --account work     # name the owning account
+./deploy.sh instabox:dev-box --no-create        # use only what already exists
+```
 
 ### config.toml
 

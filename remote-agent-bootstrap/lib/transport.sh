@@ -93,11 +93,28 @@ transport_resolve() {
 transport_resolve_key() {
   local machine="$1"
   TRANSPORT_KEY=""
-  local account key
+  local key rc
   if [ -n "${RB_ACCOUNT:-}" ]; then
     key="$(ib_key_for_account "$RB_ACCOUNT")" || return 1
   else
-    key="$(ib_key_for_machine "$machine")" || return 1
+    key="$(ib_key_for_machine "$machine")"
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
+      # No account lists the machine. It may simply not exist yet: the
+      # deploy is about to create it (ADR-013 decision 1). The account
+      # that would OWN it is the only account that can create it.
+      #
+      # That is unambiguous when a single account is configured, and it
+      # asks the operator to name one when several are.
+      local account
+      account="$(ib_account_for_new_machine "$machine")" || return 1
+      key="$(ib_key_for_account "$account")" || return 1
+    elif [ "$rc" -ne 0 ]; then
+      # The machine is ambiguous, or its account is unusable. Creating a
+      # second machine with the same name would be wrong, so this is
+      # never a "create it" case.
+      return 1
+    fi
   fi
   TRANSPORT_KEY="$key"
   export INSTABOX_API_KEY="$key"
@@ -116,13 +133,20 @@ transport_release_key() {
 # transport_ensure_ready TARGET
 #
 # Make the target reachable. For a traditional SSH host this is a no-op
-# (the host is expected to be up). For InstaBox it starts the sandbox if it
-# is stopped and waits until it is running and ready.
+# (the host is expected to be up). For InstaBox it creates the sandbox if
+# it does not exist (ADR-013 decision 1) and starts it if it is stopped,
+# then waits until it is running and ready.
+#
+# Creation is skipped when RB_NO_CREATE is set: the operator asked for a
+# deploy that does not spend money.
 transport_ensure_ready() {
   local target="$1"
   transport_resolve "$target"
   case "$TRANSPORT" in
     instabox)
+      if [ "${RB_NO_CREATE:-false}" != true ]; then
+        instabox_ensure_created "$TRANSPORT_TARGET" >/dev/null || return 1
+      fi
       instabox_ensure_ready "$TRANSPORT_TARGET"
       ;;
     ssh)

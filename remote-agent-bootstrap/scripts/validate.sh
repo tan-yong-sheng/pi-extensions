@@ -113,7 +113,13 @@ if ! ./scripts/test-account-write.sh; then
   fail "the account writer does not behave as specified"
 fi
 
-# --- 12. documentation links ----------------------------------------------
+# --- 12. target provisioning (ADR-013) -------------------------------------
+section "target provisioning"
+if ! ./scripts/test-provision.sh; then
+  fail "target provisioning does not behave as specified"
+fi
+
+# --- 13. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"
