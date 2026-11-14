@@ -157,8 +157,17 @@ eval "$(load_control)"
 if [ "$ALL" = true ]; then
   discovered="$(rb_targets_from_ssh_config "$SSH_CONFIG_FILE")" || true
   if [ -z "$discovered" ]; then
-    echo "ERROR: No hosts found in $SSH_CONFIG_FILE." >&2
-    echo "       Add Host blocks there, or use --host <ssh-target>." >&2
+    # Two different mistakes land here, and the operator needs to know
+    # which one: a file that does not exist, and a file with no Host
+    # blocks in it.
+    if [ ! -f "$SSH_CONFIG_FILE" ]; then
+      echo "ERROR: No hosts found. $SSH_CONFIG_FILE does not exist." >&2
+    else
+      echo "ERROR: No hosts found. $SSH_CONFIG_FILE has no Host blocks." >&2
+    fi
+    echo "       A target needs a Host block there, or an explicit host argument." >&2
+    echo "       An account in config.toml gives the kit the credentials;" >&2
+    echo "       the Host block gives it the route (see GUIDE.md, Step 4)." >&2
     exit 1
   fi
   while IFS= read -r line; do

@@ -66,7 +66,8 @@ a marked region; your own tables live outside it and are never touched.
 # The kit manages the region between these markers:
 # remote-agent-bootstrap: managed — do not edit
 [accounts.work]
-instabox_api_key = "ibk-..."          # add with: providers/instabox.sh auth --account work
+provider = "instabox"               # optional; an account without one is an InstaBox account
+api_key = "ibk-..."                 # add with: providers/instabox.sh auth --account work
 # remote-agent-bootstrap: end
 
 [control]
@@ -74,6 +75,9 @@ MAGPIE_GATEWAY_KEY = "sk-magpie-..."
 MAGPIE_GATEWAY_URL = "http://100.x.x.x:3425"
 TAILSCALE_AUTH_KEY = "tskey-auth-..."   # optional
 ```
+
+An account saved with the older `instabox_api_key` name still works — the
+kit reads both, and `api_key` wins if both are present (ADR-012).
 
 `deploy.sh` reads `[control]` values automatically. Environment variables
 already set in your shell take precedence. The file holds secrets: keep it

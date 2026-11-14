@@ -23,6 +23,7 @@ the area you are changing; the ADR index says which.
 | [ADR-003](docs/ADR-003-component-parity.md) | Every deployed component is a reported component |
 | [ADR-004](docs/ADR-004-user-surface.md) | The top-level scripts and their jobs |
 | [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area |
+| [ADR-012](docs/ADR-012-account-provider-field.md) | An account names its provider; the key name does not |
 
 Four more are **designed but not implemented**. They are not on this branch
 yet — they arrive with the configuration-layout work — so read them on the
@@ -40,6 +41,11 @@ rely on one:
 `vms.txt`; **ADR-011** removed the default account and resolves a machine's
 account from the API. Slice 1a implements both: all five entrypoints read
 `config.toml` and discover targets from `ssh_config` only.
+
+**ADR-012** generalises the account table: an account names its `provider`
+and carries a provider-independent `api_key`. The legacy `instabox_api_key`
+name is still read, so an existing config keeps working; `providers/instabox.sh
+auth` migrates an account when it writes it.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.

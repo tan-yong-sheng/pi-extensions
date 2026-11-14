@@ -81,6 +81,38 @@ check "declared machines are listed" "dev-box|build-box" \
 check "an account may declare no machines" "" \
   "$(rb_config_account_machines personal "$work/config.toml")"
 
+# --- the general layout: provider + api_key (ADR-012) -------------------------
+# The config above uses the LEGACY layout (instabox_api_key, no provider).
+# The general layout carries the provider in its own field and the key in
+# a provider-independent name.
+cat > "$work/general.toml" << 'EOF'
+[accounts.work]
+provider = "instabox"
+api_key = "ibk_general_key"
+
+[accounts.legacy]
+instabox_api_key = "ibk_legacy_key"
+EOF
+
+check "the general layout's key resolves" "ibk_general_key" \
+  "$(rb_config_account_key work "$work/general.toml")"
+check "the legacy layout's key still resolves" "ibk_legacy_key" \
+  "$(rb_config_account_key legacy "$work/general.toml")"
+check "the provider is read" "instabox" \
+  "$(rb_config_account_provider work "$work/general.toml")"
+check "an account without a provider has none" "" \
+  "$(rb_config_account_provider legacy "$work/general.toml")"
+
+# When both names are present, the current one wins.
+cat > "$work/both.toml" << 'EOF'
+[accounts.work]
+provider = "instabox"
+api_key = "ibk_current_key"
+instabox_api_key = "ibk_legacy_key"
+EOF
+check "api_key wins over the legacy name" "ibk_current_key" \
+  "$(rb_config_account_key work "$work/both.toml")"
+
 # --- control values --------------------------------------------------------------
 check "a control value resolves" "sk-abc" \
   "$(rb_config_get control magpie_gateway_key "$work/config.toml")"

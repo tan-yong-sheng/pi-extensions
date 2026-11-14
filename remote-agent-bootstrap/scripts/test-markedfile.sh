@@ -55,6 +55,38 @@ instabox_api_key = "k1"' "$got"
 bounds="$(rb_region_bounds "$work/config.toml")"
 check "bounds name the marker lines" "3 6" "$bounds"
 
+# --- an EMPTY region is a region, not a missing one -------------------------
+# A config written with the markers but nothing between them is a valid,
+# empty region. Treating it as "no region" made the composer append a
+# SECOND region at the end of the file, so whatever was written landed
+# outside the managed region the operator had set up.
+cat > "$work/empty-region.toml" << 'EOF'
+# remote-agent-bootstrap: managed — do not edit
+# remote-agent-bootstrap: end
+
+[control]
+magpie_gateway_key = "sk-abc"
+EOF
+bounds="$(rb_region_bounds "$work/empty-region.toml")"
+check "an empty region reports its bounds" "1 2" "$bounds"
+
+got="$(rb_region_extract "$work/empty-region.toml")"
+check "an empty region extracts as empty" "" "$got"
+
+printf '[accounts.work]\napi_key = "k1"\n' > "$work/content.txt"
+rb_region_compose "$work/empty-region.toml" "$work/content.txt" > "$work/composed-empty.toml"
+got="$(cat "$work/composed-empty.toml")"
+case "$got" in
+  *"[accounts.work]"*"api_key = \"k1\""*"# remote-agent-bootstrap: end"*)
+    check "content is composed INTO the empty region" "yes" "yes" ;;
+  *) check "content is composed INTO the empty region" "yes" "no" ;;
+esac
+# Exactly one region: the file must not have gained a second pair of markers.
+markers="$(grep -c '^# remote-agent-bootstrap: managed' "$work/composed-empty.toml")"
+check "the file still has one region" "1" "$markers"
+end_markers="$(grep -c '^# remote-agent-bootstrap: end' "$work/composed-empty.toml")"
+check "the file still has one end marker" "1" "$end_markers"
+
 # --- a file with no region fails to extract ---------------------------------
 printf 'just = "text"\n' > "$work/plain.toml"
 if rb_region_extract "$work/plain.toml" >/dev/null 2>&1; then
