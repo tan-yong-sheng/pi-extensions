@@ -154,9 +154,9 @@ Runtime checks on a live sandbox:
 
 | # | Revision 1 said | Correction |
 |---|---|---|
-| 1 | A new `undo.sh` entrypoint | Removed. ADR-003 states the rule that a new script needs a job no existing script does, and undo is already `deploy.sh --uninstall`. |
-| 2 | Provider path `providers/instabox.sh` | Changed to top-level `instabox.sh`, which is what ADR-003 specifies. The move is not implemented yet in the branch. |
-| 3 | A per-machine state file for undo | Deleted. ADR-003 makes undo work without it, and no evidence showed a need for one. |
+| 1 | A new `undo.sh` entrypoint | Removed. ADR-004 states the rule that a new script needs a job no existing script does, and undo is already `deploy.sh --uninstall`. |
+| 2 | Provider path `providers/instabox.sh` | Changed to top-level `instabox.sh`, which is what ADR-004 specifies. The move is not implemented yet in the branch. |
+| 3 | A per-machine state file for undo | Deleted. ADR-004 makes undo work without it, and no evidence showed a need for one. |
 | 4 | Tailscale "defaults to required" | Changed to "always required". `t3-pair.sh:84` still accepts `--no-tailscale`, and that flag must be removed. |
 | 5 | Two ADR-003 files unexamined | ADR-003 stays component-parity, because `AGENTS.md:51` and `README.md:19` cite it. The user-surface ADR becomes ADR-004, and that rename is now done. |
 | 6 | Provider moved to top-level `instabox.sh` | Reverted in revision 3. The operator keeps `providers/instabox.sh` because more cloud backends are planned. |

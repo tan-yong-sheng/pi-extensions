@@ -23,12 +23,16 @@ and set the contract as:
 
 Two gaps have since appeared.
 
-**The surface grew a fourth entrypoint.** ADR-002 added the transport seam and,
-with it, a provider lifecycle CLI. The toolkit now has four top-level scripts:
-`deploy.sh`, `status.sh`, `t3-pair.sh`, `providers/instabox.sh`. Each does one
-job, but the operator now has to know which of four files holds the command they
-want. `providers/instabox.sh` is also nested one level deeper than the others,
-which makes it less discoverable than the job it does.
+**The surface grew entrypoints.** ADR-002 added the transport seam and, with
+it, a provider lifecycle CLI. The toolkit now has five top-level scripts:
+`deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`,
+`providers/instabox.sh`. Each does one job, but the operator now has to know
+which of five files holds the command they want. `providers/instabox.sh` is
+also nested one level deeper than the others, which makes it less
+discoverable than the job it does.
+
+*(Amended 2026-11-14: `t3-unpair.sh` was added after this ADR was written;
+the original text said "four top-level scripts".)*
 
 **There is no way to undo a deploy.** ADR-001 dropped `uninstall-vm.sh` because
 `magpie uninstall` already does the hard part — restoring each agent's own

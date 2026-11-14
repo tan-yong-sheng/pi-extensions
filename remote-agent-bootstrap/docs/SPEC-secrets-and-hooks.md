@@ -3,8 +3,7 @@
 Status: Draft for review, revision 3 (2026-11-14)
 Decisions: `docs/ADR-006-local-config-and-accounts.md`,
 `docs/ADR-007-secret-delivery.md`,
-`docs/ADR-009-single-ssh-config-file.md`,
-`docs/ADR-010-centralized-config-toml.md`. ADR-008 is blocked (see §8).
+`docs/ADR-009-configuration-layout.md`. ADR-008 is blocked (see §8).
 Scope: `remote-agent-bootstrap/` in this repository.
 
 This SPEC absorbs the proposal reviewed in session on 2026-11-14 ("R1–R9"), which
@@ -17,7 +16,7 @@ lives in `ssh_config` as marked blocks. See §3.5 and ADR-009.
 
 Revision 3 folds in the centralization decided on 2026-11-14: `config.env`,
 `target.env` and `ssh.d/` are gone, and the operator fills in exactly one
-file, `config.toml`. See §3.7 and ADR-010.
+file, `config.toml`. See §3.7 and ADR-009.
 
 ## 1. Goal
 
@@ -52,11 +51,10 @@ No target machine is needed to verify this slice.
 
 ### 3.1 Account resolution
 
-*Superseded by ADR-010 §3.7: the key comes from
-`[accounts.<name>].instabox_api_key` in `config.toml`, not from a prefixed
-environment variable. The resolution *order* below is unchanged and is what
-ADR-010 decision 2 carries forward — a named account, then the default
-account, then the environment.*
+*Superseded by §3.7 and §3.8: the key comes from
+`[accounts.<name>].instabox_api_key` in `config.toml`, and there is no
+fallback chain. This whole section describes the pre-centralization
+behaviour.*
 
 `lib/api.sh` — `ib_api_key` resolves the key from the selected account:
 
@@ -93,9 +91,10 @@ source `config.env`; none of them needs the org.
 
 ### 3.2 `auth --account`
 
-*Superseded by ADR-010 §3.7: `auth` writes
+*Superseded by §3.7 and §3.8: `auth` writes
 `[accounts.<name>].instabox_api_key` in `config.toml`, replacing the value in
-that one table. The verification-before-write behaviour below is unchanged.*
+that one table. `--account` is required here, because `auth` is not about a
+named machine. The verification-before-write behaviour below is unchanged.*
 
 `providers/instabox.sh auth [<key>] [--account NAME]` writes
 `<NAME>_INSTABOX_API_KEY` (or `INSTABOX_API_KEY`), replacing an existing line for
@@ -135,7 +134,9 @@ no `rename` verb in this slice.
 ### 3.4 Verification (slice 1)
 
 ```bash
-bash -n deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh
+for f in deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh; do
+  bash -n "$f" || exit 1
+done
 ./scripts/check-components.sh
 ./deploy.sh --help; ./status.sh --help; ./providers/instabox.sh --help
 ./deploy.sh --dry-run instabox:<name>          # no target change
@@ -146,7 +147,7 @@ Live, no machine created:
 | Check | Expected |
 |---|---|
 | `providers/instabox.sh auth --account work <key>` | writes `WORK_INSTABOX_API_KEY`; prints workspace `personal`/`tier` |
-| `providers/instabox.sh list --account work` | lists that workspace's machines |
+| `providers/instabox.sh list` | one section per configured account; `--account work` narrows to that account |
 | `--account nosuch` with no `NOSUCH_INSTABOX_API_KEY` | error naming the variable; no request made |
 | `create --name <existing>` | refused by the local collision check, before any API call |
 
@@ -192,7 +193,7 @@ The discovery fix rides along: `--all` parses `ssh_config` for `Host` blocks
 and nothing else, so the four scripts' separate copies of the discovery logic
 become one, and managed hosts are finally visible to `--all`.
 
-### 3.7 One centralized config file (ADR-010)
+### 3.7 One centralized config file (ADR-009)
 
 The operator fills in **exactly one** file:
 `~/.config/remote-agent-bootstrap/config.toml`.
@@ -201,8 +202,14 @@ The operator fills in **exactly one** file:
 [accounts.work]
 instabox_api_key = "ibk_..."
 
+[[accounts.work.machines]]
+name = "dev-box"
+
 [accounts.personal]
 instabox_api_key = "ibk_..."
+
+[[accounts.personal.machines]]
+name = "laptop-vm"
 
 [control]
 magpie_gateway_key = "sk-..."
@@ -210,24 +217,24 @@ magpie_gateway_url  = "http://100.94.91.88:3425"
 
 [target]
 GH_TOKEN = "ghp_..."
-
-[[machines]]
-name    = "dev-box"
-account = "work"
 ```
+
+*Machine declarations nest under their account and are optional. Their
+account's key is resolved by discovery, not read from the file — see §3.8.*
 
 What this removes: `config.env`, `target.env`, `ssh.d/<name>.conf` and
 `vms.txt`. What remains in the directory: `config.toml` (hand-edited),
 `ssh_config` (the operator's hosts plus the kit's managed blocks, OpenSSH
 format) and `ssh_known_hosts` (the kit's).
 
-Four changes follow from the single file, and each one is ADR-010's decision:
+Four changes follow from the single file, and each one is ADR-009's decision:
 
 1. **Accounts are tables, not variable prefixes.** `--account work` resolves
    `[accounts.work].instabox_api_key`. §3.1's `WORK_INSTABOX_API_KEY` lookup
-   is superseded. `[accounts.default]` is the account used when `--account` is
-   absent, and falls back to `[control].instabox_api_key` and then to
-   `$INSTABOX_API_KEY`, so a single-account setup needs no edit.
+   is superseded. ADR-011 decision 1 removes `[accounts.default]` and the
+   `[control]`/`$INSTABOX_API_KEY` fallbacks: an account is resolved
+   explicitly or the command fails, because a silent fallback is how the
+   wrong workspace gets chosen.
 2. **The file is parsed, never sourced.** `set -a; . "$CONFIG_FILE"` disappears
    from all five scripts. The control plane is exported deliberately
    (`config_export control`); the target plane is read as a value
@@ -238,15 +245,18 @@ Four changes follow from the single file, and each one is ADR-010's decision:
    not edit` … `# remote-agent-bootstrap: end` delimit what the kit owns.
    Within a region it replaces the whole text atomically (temp file, rename,
    0600 before any secret is written); outside one it never touches anything.
-   It never appends a second `[accounts.work]` table — TOML forbids
-   declaring a table twice, and a duplicate is a parse error.
-4. **The fleet is declarative.** `[[machines]]` records each machine's name
-   and the account whose key reaches it. It is a declaration of intent, not a
-   cache: the InstaBox API stays authoritative for existence, the file for
-   intended membership, and the kit reports the difference instead of
-   silently creating or deleting to make them agree. `create` adds an entry,
-   `delete` removes one. `[[machines]]` is optional — omitting it falls back to
-   discovering hosts from `ssh_config`.
+   It never declares `[accounts.<name>]` twice — TOML forbids it, and a
+   duplicate is a parse error. `[[accounts.<name>.machines]]` entries may be
+   appended in a separate region, because an array-of-tables accepts entries
+   from several places.
+4. **The fleet is declarative and optional.** `[[accounts.<name>.machines]]`
+   records each machine's name under the account that owns it. It is a
+   declaration of intent, not a cache: the InstaBox API stays authoritative
+   for existence, the file for intended membership, and the kit reports the
+   difference instead of silently creating or deleting to make them agree.
+   `create` adds an entry, `delete` removes one. Omitting every declaration
+   falls back to discovering hosts from `ssh_config`, and each host's account
+   is resolved by discovery (ADR-011 decision 2).
 
 `ssh_config` stays OpenSSH format and stays in
 `~/.config/remote-agent-bootstrap/ssh_config`, never `~/.ssh`. The `ssh`
@@ -255,7 +265,44 @@ things TOML cannot express — the operator's personal hosts are exactly the
 hosts that need them. ADR-009's markers, scoped reads and writes, atomic
 replacement and never-overwrite-unparseable rules apply to it unchanged.
 
-ADR-010 carries the full decision and its open questions.
+ADR-009 carries the full decision and its open questions. ADR-011 carries the
+account-resolution amendment: no default account, machine accounts discovered
+from the API, and declarations nested under their account.
+
+### 3.8 Account resolution by discovery (ADR-011)
+
+A machine's account is a fact the API knows, so the kit does not ask the
+operator to declare it.
+
+- **No default.** There is no `[accounts.default]`, no `[control].default_account`
+  and no `$INSTABOX_API_KEY` fallback. An account is resolved explicitly or
+  the command fails and names the accounts it searched.
+- **Discovery.** For a named machine, the kit lists each configured account's
+  machines (`GET /v1/machines` with that account's key) and uses the account
+  whose list contains it. A machine two accounts both claim is an error, not
+  a coin flip.
+- **`--account` is an override, not a default.** For a named machine it
+  overrides discovery and is checked against what that account can see. For
+  a command that acts on an account but not on a named machine (`auth`,
+  `create`, `snapshot*`) it is required. `list` is the exception: no
+  `--account` lists every account; one narrows to that account.
+- **Fleet mode resolves per host.** `deploy.sh` with no host, `status.sh
+  --all` and `t3-unpair.sh --prune-dead` each resolve every host's account
+  separately, so a fleet spanning two accounts deploys each host with its own
+  key. The per-account machine list is cached for the duration of one
+  command.
+- **`providers/instabox.sh list` lists every account**, one section each. A
+  key that fails prints its error and the command continues.
+
+**Load-bearing assumption, not yet verified live:** ADR-006 confirmed that a
+key's `GET /v1/orgs` returns exactly one workspace, and 2026-11-14 confirmed
+it on a second pair of real keys. But `ib_list_machines` is documented as
+listing *"every sandbox in the caller's orgs"* — plural. If a key can see
+machines from several workspaces, discovery returns false matches and the
+whole rule is wrong. The 2026-11-14 live test could not settle it: both
+accounts had zero machines, so there was nothing to compare. One live test
+with two real keys **and at least one live machine** must pass before this is
+implemented.
 
 ## 4. Slice 2 — target plane and hooks
 
@@ -407,7 +454,7 @@ Vault call, any session auth.
 |---|---|
 | 1 | `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
 | 1a | `lib/sshconfig.sh` (new, ADR-009: block-scoped read/write of `ssh_config`), `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
-| 1b | `lib/config.sh` (new, ADR-010: TOML read, marked-region write, `config_export`/`config_get`), `lib/markedfile.sh` (new, shared marker machinery for `config.toml` and `ssh_config`), `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `scripts/migrate-config.sh` (new, one-shot `config.env` + `target.env` → `config.toml`), `README.md`, `GUIDE.md` |
+| 1b | `lib/config.sh` (new, ADR-009: TOML read, marked-region write, `config_export`/`config_get`), `lib/markedfile.sh` (new, shared marker machinery for `config.toml` and `ssh_config`), `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `scripts/migrate-config.sh` (new, one-shot `config.env` + `target.env` → `config.toml`), `README.md`, `GUIDE.md` |
 | 2 | `provision/hooks.tsv` (new), `provision/hooks/gh-auth.sh` (new), `deploy.sh`, `providers/instabox.sh` (`--env-file`), `lib/components.tsv`, `scripts/probe.sh`, `status.sh`, `scripts/check-components.sh`, `scripts/uninstall.sh`, `docs/ADR-008` (when unblocked), `README.md`, `GUIDE.md` |
 | 3 | `lib/api.sh`, `status.sh`, `providers/instabox.sh`, docs |
 
@@ -416,7 +463,7 @@ because it touches the four entrypoints and the provider CLI, and because it
 carries a breaking change for existing setups (§3.6) that slices 1 and 2 do
 not.
 
-Slice 1b is the centralization of ADR-010 (§3.7). It shares ADR-009's marker
+Slice 1b is the centralization of ADR-009 (§3.7). It shares ADR-009's marker
 and atomic-write machinery, which is why `lib/markedfile.sh` is listed once and
 used by both. The two slices should land as one change: implementing 1a first
 and 1b second would write the block-scoped read/write code twice, once for
@@ -464,11 +511,11 @@ and 1b second would write the block-scoped read/write code twice, once for
 - Editing `~/.profile` or any other file the kit does not own.
 - A `rename` verb; `PATCH` remains the only path.
 - Reading, writing, or moving anything in `~/.ssh`. The kit redirects ssh away
-  from it (ADR-009 §5); the operator migrates their own keys.
+  from it (ADR-009 decision 12); the operator migrates their own keys.
 - Moving the operator's personal SSH hosts out of
   `~/.config/remote-agent-bootstrap/ssh_config` into `config.toml`. The `ssh`
   binary parses that file in OpenSSH's format, and `ProxyJump`, `Match` and key
-  defaults are things TOML cannot express (ADR-010 decision 8).
+  defaults are things TOML cannot express (ADR-009 decision 8).
 - A system-wide `/etc/remote-agent-bootstrap/config.toml`. It would need a
   root-owned file a non-root operator cannot change, which is a different trust
-  model than this kit has (ADR-010 decision 5).
+  model than this kit has (ADR-009 decision 5).

@@ -44,30 +44,29 @@ What is true today, verified in the code:
 | `config.env` is sourced with `set -a`, so every value in it is exported into every child | `deploy.sh:77`, `status.sh:61` |
 
 The last row is why the target plane must never be sourced into the control
-machine's environment. Splitting the file was a mitigation; ADR-010 removes
+machine's environment. Splitting the file was a mitigation; ADR-009 removes
 the `set -a` itself, so the split becomes structure rather than convention.
 
 ## Decisions
 
 | Decision | Where |
 |---|---|
-| Two flat files split by plane; one format; one directory — *superseded by ADR-010* | `docs/ADR-006-local-config-and-accounts.md` |
+| Two flat files split by plane; one format; one directory — *superseded by ADR-009* | `docs/ADR-006-local-config-and-accounts.md` |
 | `--account` selects a key; the key selects the workspace; no `*_INSTABOX_ORG` | `docs/ADR-006-local-config-and-accounts.md` |
 | Bare machine names, unique fleet-wide, with a local collision check | `docs/ADR-006-local-config-and-accounts.md` |
 | No Vault; the target plane is the baseline; Org Secrets are operator-set and kit-selected | `docs/ADR-007-secret-delivery.md` |
-| One SSH config file, marked blocks, atomic writes, `~/.ssh` untouched | `docs/ADR-009-single-ssh-config-file.md` |
-| One hand-edited file, `config.toml`; accounts as tables; `[[machines]]`; parsed not sourced | `docs/ADR-010-centralized-config-toml.md` |
+| One hand-edited file (`config.toml`); accounts as tables; parsed not sourced; one `ssh_config` with marked blocks, atomic writes, `~/.ssh` untouched | `docs/ADR-009-configuration-layout.md` |
+| No default account; a machine's account discovered from the API; declarations nested under their account and optional | `docs/ADR-011-account-resolution.md` |
 
 ## Work items
 
-### 1a. Centralized configuration (ADR-009 + ADR-010)
+### 1a. Centralized configuration (ADR-009)
 
 The largest and the most delicate. It carries a breaking change for existing
-setups, so it goes in its own PR. ADR-009 and ADR-010 land together: ADR-009
-gives `ssh_config` its block machinery, ADR-010 gives the same machinery a
-second home (`config.toml`), and writing it twice would be waste.
+setups, so it goes in its own PR. The merged ADR-009 gives `ssh_config`
+its block machinery and `config.toml` the same machinery for TOML regions.
 
-**1a.A — shared machinery (ADR-009 + ADR-010)**
+**1a.A — shared machinery (ADR-009)**
 
 | Step | What |
 |---|---|
@@ -85,16 +84,17 @@ second home (`config.toml`), and writing it twice would be waste.
 | 1a.B.4 | `vms.txt` support removed from all four entrypoints; `ssh.d/` removed from `providers/instabox.sh` |
 | 1a.B.5 | Migration: `ssh.d/*.conf` blocks folded into `ssh_config` on first run; `ssh_config.bak` written before the migration |
 
-**1a.C — `config.toml` (ADR-010)**
+**1a.C — `config.toml` (ADR-009)**
 
 | Step | What |
 |---|---|
 | 1a.C.1 | `lib/config.sh`: parse `config.toml` with `python3` `tomllib`; `config_export <section>` emits shell exports for the control plane; `config_get <section> <key>` reads one value; nothing is ever sourced |
 | 1a.C.2 | `set -a; . "$CONFIG_FILE"` removed from `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `providers/instabox.sh` — the target-plane leak is closed at the mechanism |
-| 1a.C.3 | `ib_api_key` resolves `[accounts.<name>].instabox_api_key`; falls back to `[accounts.default]`, then `[control].instabox_api_key`, then `$INSTABOX_API_KEY`, with a warning; returns 1 when none is set |
-| 1a.C.4 | `--account` on `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`; default from `[control].default_account` |
+| 1a.C.3 | `ib_api_key` resolves `[accounts.<name>].instabox_api_key`; no fallback chain — returns 1 when the account is unset (ADR-011 decision 1) |
+| 1a.C.4 | `--account` on `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`; required for non-machine verbs (`list`, `auth`, `create`, `snapshot*`); overrides discovery for named machines |
+| 1a.C.4a | account discovery: for a named machine, list each configured account's machines (`GET /v1/machines` per account key, cached per command) and pick the account that lists it; two accounts claiming one name is an error; per-host resolution in fleet mode (ADR-011 decisions 2, 5) |
 | 1a.C.5 | `auth --account` writes `[accounts.<name>].instabox_api_key` inside the marked region, after verifying the key against the API; prints the workspace it reached |
-| 1a.C.6 | `[[machines]]` read and written; `create` adds an entry, `delete` removes one; declared-but-missing and existing-but-undeclared are reported, never silently reconciled |
+| 1a.C.6 | `[[accounts.<name>.machines]]` read and written; `create` adds an entry under its account, `delete` removes one; declared-but-missing and existing-but-undeclared are reported, never silently reconciled; declarations optional |
 | 1a.C.7 | `python3` ≥ 3.11 presence checked at startup, with a message naming the fix |
 | 1a.C.8 | `scripts/migrate-config.sh`: one-shot `config.env` + `target.env` → `config.toml`; run by hand, never automatic; prints what it wrote |
 | 1a.C.9 | `README.md`, `GUIDE.md`, `PLAN.md` updated; upgrade notes for the `IdentityFile none` break and for the `config.env` removal |
@@ -175,7 +175,7 @@ plane now lives in `config.toml`. 2a and 2b are ordered commits in one PR, not
 separate releases: env delivery with no consumer is dead weight, and hooks with
 nothing to deliver cannot demonstrate the mechanism.
 
-ADR-009 and ADR-010 are one change, not two. They share the marker and
+ADR-009 is one change, not two. It shares the marker and
 atomic-write machinery, and splitting them would write that machinery twice.
 
 ## Non-goals / constraints
@@ -202,15 +202,17 @@ atomic-write machinery, and splitting them would write that machinery twice.
    naming the same machine keeps ssh's first-match-wins priority.
 5. **Key migration hint.** Printed by `deploy.sh`, or only by `status.sh`.
 6. **Slice 3 session question.** See work item 3.
-7. **`[[machines]]` adoption.** A machine created in the InstaBox console has
-   no entry until the operator adds one. Does the kit offer an "adopt" command,
-   or only report undeclared machines?
-8. **`[[machines]]` shape.** Does it carry `--vcpus`, `--mem-mib`, `--template`?
-   It would let a whole environment be declared once — and it makes the file
-   the authority for machine shape, which is a bigger claim than membership.
+7. ~~**`[[machines]]` adoption.**~~ Resolved by ADR-011 decision 2: a
+   machine's account is discovered from the API, so a console-created
+   sandbox needs no entry and no "adopt" command. Declarations are optional
+   pins/intent only.
+8. **`[[accounts.<name>.machines]]` shape.** Does it carry `--vcpus`,
+   `--mem-mib`, `--template`? It would let a whole environment be declared
+   once — and it makes the file the authority for machine shape, which is a
+   bigger claim than membership.
 9. **`config.toml` migration scope.** Does `scripts/migrate-config.sh` also
-   import existing `ssh.d/*.conf` entries into `[[machines]]`, or is that a
-   separate step?
+   import existing `ssh.d/*.conf` entries into `[[accounts.<name>.machines]]`,
+   or is that a separate step?
 
 ## Decision record
 

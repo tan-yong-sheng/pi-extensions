@@ -11,6 +11,27 @@ Engineering conventions, architecture boundaries, and maintainer instructions fo
 4. **Coding Agent runtime**: Pi Agent (`@earendil-works/pi-coding-agent`)
 5. **Fleet extensions & configs**: Synced from this repository (`extensions/`, `dotfiles/`)
 
+## ADRs and Specs
+
+Architecture decisions and specifications live in `docs/`. Read the relevant
+ADR before changing behavior it governs:
+
+| Doc | Governs |
+|---|---|
+| [ADR-001](docs/ADR-001-bootstrap-contract.md) | What the kit guarantees after deploy |
+| [ADR-002](docs/ADR-002-provider-abstraction.md) | Provider interface and lifecycle |
+| [ADR-003](docs/ADR-003-component-parity.md) | Every deployed component is a reported component |
+| [ADR-004](docs/ADR-004-user-surface.md) | Top-level scripts and their jobs |
+| [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area |
+| [ADR-006](docs/ADR-006-local-config-and-accounts.md) | Local config layout and multi-account API keys |
+| [ADR-007](docs/ADR-007-secret-delivery.md) | How secrets reach the remote host |
+| ADR-008 (not yet written) | Lifecycle hooks — blocked, see SPEC §8 |
+| [ADR-009](docs/ADR-009-configuration-layout.md) | Configuration layout and two-author editing (merged ADR-009+010); decisions 2–3 amended by ADR-011 |
+| [ADR-011](docs/ADR-011-account-resolution.md) | Account resolution by discovery — no default account, declarations nested per account |
+| [SPEC-minimal](docs/SPEC-minimal-remote-agent-bootstrap.md) | Minimal deployment scope |
+| [SPEC-secrets](docs/SPEC-secrets-and-hooks.md) | Secrets delivery and lifecycle hooks |
+| [PLAN](PLAN.md) | Current work items and open questions |
+
 ## Architecture Principles (Codebase Design)
 
 To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase strictly **minimal, deep, and modular**:
@@ -73,7 +94,7 @@ The check will tell you which of these you forgot.
 ## Security & Boundary Discipline
 
 - **No credentials on remote command lines**: Staged into temporary files with `umask 077` and deleted immediately after use.
-- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.env`, `ssh_config`, `vms.txt`).
+- **No secrets in git**: Local configs reside in `~/.config/remote-agent-bootstrap/` (`config.toml`, `ssh_config`, `ssh_known_hosts`). See [ADR-009](docs/ADR-009-configuration-layout.md) for the layout decision.
 - **Nono sandbox compliance**: Shell tests and commands must not rely on accessing blocked paths directly when run inside constrained environments.
 - **Zero unneeded dependencies**: Use POSIX/Bash built-ins, standard core utilities, and native commands of the installed tools (Magpie, Tailscale, T3, Pi).
 
@@ -81,7 +102,9 @@ The check will tell you which of these you forgot.
 
 Before submitting or committing changes:
 ```bash
-# 1. Syntax check every script
+# 1. Syntax check every script.
+#    One file per invocation — `bash -n a.sh b.sh` checks only `a.sh` and
+#    passes `b.sh` as $1, so a broken second script is silently ignored.
 for f in deploy.sh status.sh t3-pair.sh t3-unpair.sh providers/instabox.sh lib/*.sh scripts/*.sh; do
   bash -n "$f" || exit 1
 done

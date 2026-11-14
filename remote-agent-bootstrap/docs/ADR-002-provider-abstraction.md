@@ -9,7 +9,7 @@ Amended 2026-11-14 by `docs/ADR-006-local-config-and-accounts.md` (decision 5,
 credential layout) and `docs/ADR-007-secret-delivery.md` (secret delivery is a
 provider capability behind the transport seam).
 
-**Decision 6 is superseded** by `docs/ADR-009-single-ssh-config-file.md`
+**Decision 6 is superseded** by `docs/ADR-009-configuration-layout.md`
 (2026-11-14): managed hosts live in `ssh_config` beside the operator's, in
 marked blocks, not in one file each under `ssh.d/`. The reasoning below is kept
 because it explains what the change was reacting to.
