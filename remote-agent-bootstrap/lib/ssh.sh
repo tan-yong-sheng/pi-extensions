@@ -38,7 +38,7 @@ ssh_parse_target() {
 ssh_reachable() {
   local target="$1"
   ssh_parse_target "$target"
-  ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET_HOST" 'echo ok' >/dev/null 2>&1
+  ssh -n "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET_HOST" 'echo ok' >/dev/null 2>&1
 }
 
 # ssh_run TARGET COMMAND [STDIN_FILE]
@@ -48,7 +48,7 @@ ssh_run() {
   if [ -n "$stdin_file" ]; then
     ssh "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" "$cmd" < "$stdin_file"
   else
-    ssh "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" "$cmd"
+    ssh -n "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" "$cmd"
   fi
 }
 
@@ -66,7 +66,7 @@ ssh_run_script() {
     args+=("$(printf '%q' "$a")")
   done
   scp "${SSH_OPTS[@]}" "$script_file" "$SSH_TARGET_HOST:$remote_script" || return 1
-  ssh "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" \
+  ssh -n "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" \
     "bash '$remote_script' ${args[*]}; rc=\$?; rm -f '$remote_script'; exit \$rc"
 }
 
