@@ -282,8 +282,8 @@ Revoke an existing link in the remote's Settings → Connections.
 | Deploy one host | `./remote-agent-bootstrap/deploy.sh --host <host>` |
 | Check fleet health | `./remote-agent-bootstrap/status.sh` (overview) / `./remote-agent-bootstrap/status.sh magpie|tailscale|t3` |
 | Pair a T3 environment | `./remote-agent-bootstrap/t3-pair.sh [host...]` |
-| Pause a sandbox (programs kept) | `./remote-agent-bootstrap/stop.sh instabox:<name>` |
-| Resume a sandbox | `./remote-agent-bootstrap/start.sh instabox:<name>` |
+| Pause the fleet (programs kept) | `./remote-agent-bootstrap/stop.sh` (or `stop.sh instabox:<name>` for one) |
+| Resume the fleet | `./remote-agent-bootstrap/start.sh` (or `start.sh instabox:<name>` for one) |
 | Add a host | Append a `Host` block to `~/.config/remote-agent-bootstrap/ssh_config` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.toml`, re-run `deploy.sh` |
 
@@ -399,10 +399,12 @@ file is your intent, and only `delete` removes a declaration.
 
 `stop` keeps the SSH entry, so `start` brings the same host back. `suspend`
 pauses a running sandbox instead — its programs are kept, and `resume`
-continues them where they left off. `./remote-agent-bootstrap/stop.sh
-instabox:dev-box` and `./remote-agent-bootstrap/start.sh instabox:dev-box`
-are the same two verbs at the top level; `start.sh` also checks the
-sandbox's Tailscale control connection once it is up, and reports a wedged
+continues them where they left off. `./remote-agent-bootstrap/stop.sh` and
+`./remote-agent-bootstrap/start.sh` are the same two verbs at the top
+level, and with no arguments they act on the whole discovered fleet —
+pause or resume is a batch operation, so the fleet is the default and a
+named target narrows the run. `start.sh` also checks each sandbox's
+Tailscale control connection once it is up, and reports a wedged
 node with the fix instead of declaring the box healthy. A paused sandbox
 does not wake on use — only `resume` (or `start`, which boots fresh) brings
 it back. `delete` removes the sandbox and its SSH entry. `delete` asks you

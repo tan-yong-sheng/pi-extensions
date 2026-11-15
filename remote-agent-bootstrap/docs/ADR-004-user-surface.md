@@ -214,6 +214,15 @@ stop/start. So:
   they cannot drift from what they dispatch to. A traditional SSH host is
   refused with an explanation, because pausing someone else's machine is
   not this kit's job.
+- **`start.sh` and `stop.sh` default to the whole fleet.** Pausing or
+  resuming is a batch operation over sandboxes, so with no arguments they
+  act on every target discovery finds (the same rule as `status.sh` and
+  `deploy.sh`, ADR-014 decision 2); an explicit `--all` says the same
+  thing out loud, and naming targets narrows the run. `uninstall.sh` goes
+  the other way on purpose: a deploy is convergent and a status is
+  read-only, but an uninstall is destructive, so a bare invocation is
+  refused with the usage and the discovered fleet — targets must be
+  named, or `--all` typed.
 - **Pause tears nothing down.** No unpair, no link drop, no SSH entry
   removal — the sandbox keeps its identity, and the T3 environment in the
   operator's app stays as it is. That is what makes pause the everyday
