@@ -1,9 +1,10 @@
 # SPEC: Accounts, target-plane env, and lifecycle hooks
 
-Status: Draft for review, revision 3 (2026-11-14)
+Status: Draft for review, revision 4 (2026-11-15)
 Decisions: `docs/ADR-006-local-config-and-accounts.md`,
 `docs/ADR-007-secret-delivery.md`,
-`docs/ADR-009-configuration-layout.md`. ADR-008 is blocked (see §8).
+`docs/ADR-008-lifecycle-hooks.md`,
+`docs/ADR-009-configuration-layout.md`.
 Scope: `remote-agent-bootstrap/` in this repository.
 
 This SPEC absorbs the proposal reviewed in session on 2026-11-14 ("R1–R9"), which
@@ -17,6 +18,14 @@ lives in `ssh_config` as marked blocks. See §3.5 and ADR-009.
 Revision 3 folds in the centralization decided on 2026-11-14: `config.env`,
 `target.env` and `ssh.d/` are gone, and the operator fills in exactly one
 file, `config.toml`. See §3.7 and ADR-009.
+
+Revision 4 folds in the hook surface decided on 2026-11-15. ADR-008 is no
+longer blocked: hooks are declared in `config.toml` as a `[[hooks]]` array,
+their scripts live in `~/.config/remote-agent-bootstrap/hooks/` next to the
+config and outside any git repository, and target selection is by machine
+`tags` rather than by hardcoded name lists. §4.2, §4.3 and §4.4 are
+superseded by that ADR; the reasoning below is kept because it explains what
+the change was reacting to.
 
 ## 1. Goal
 
@@ -336,6 +345,12 @@ rewrite of the user's shell startup.
 
 ### 4.2 2b — the hook runner
 
+*Superseded by ADR-008 (2026-11-15): declarations live in `config.toml` as a
+`[[hooks]]` array rather than in a `provision/hooks.tsv` registry, and the
+scripts live in `~/.config/remote-agent-bootstrap/hooks/` rather than
+`provision/hooks/`. The runner's mechanics below are unchanged and are
+restated in ADR-008 decisions 3, 4 and 5.*
+
 Registry: `provision/hooks.tsv`, mirroring `lib/components.tsv`:
 
 ```
@@ -372,6 +387,11 @@ gh-auth|after-deploy|false|false|GH_TOKEN|provision/hooks/gh-auth.sh|git over HT
 
 ### 4.3 2c — one worked hook
 
+*Superseded by ADR-008 (2026-11-15): the script is
+`~/.config/remote-agent-bootstrap/hooks/gh-auth.sh` rather than
+`provision/hooks/gh-auth.sh`. ADR-008 decision 1 records the location and
+why the directory sits next to `config.toml` and outside any git repository.*
+
 `provision/hooks/gh-auth.sh` with `env=GH_TOKEN` runs
 `command -v gh >/dev/null && printf '%s\n' "$GH_TOKEN" | gh auth login --with-token`
 then `gh auth setup-git`. It exists to prove the mechanism end to end, and it is
@@ -396,9 +416,10 @@ hooks|HOOKS|hooks|hooks|inspect|-|Lifecycle hooks; last run, digest and exit per
   (`TAILSCALE MAGPIE T3 PI DOTFILES HOOKS`). Widening is the ADR-005-consistent
   cost of a new group; the fallback, if the width is refused in review, is to
   fold the row into `dotfiles` and lose the column. Flagged, not decided.
+  *Decided by ADR-008 decision 6: the sixth column.*
 
-`scripts/check-components.sh` gains one rule: every `provision/hooks/*.sh` is
-named by `provision/hooks.tsv`, and every `hooks.tsv` row's `script` exists. Same
+`scripts/check-components.sh` gains one rule: every declared hook's script
+exists, and every script in `hooks/` is declared. Same
 argument as ADR-003 — a hook nobody lists can never run, and a listed hook that
 does not exist fails every deploy.
 
@@ -420,6 +441,11 @@ Live (needs a target — see §8):
 | `--uninstall` | hook marker, marker dir and staged `target.env` are removed |
 
 ### 4.6 Rollback
+
+*Amended by ADR-008 (2026-11-15): the rollback is removing the `[[hooks]]`
+entries from `config.toml` and the `hooks` row from the registry, plus
+deleting the `hooks/` directory. The marker directory is a cache and is
+removed by `--uninstall`.*
 
 Remove the `hooks.tsv` rows and the registry row; the deploy stops running hooks
 and `status.sh` stops reporting them. `--uninstall` already removes the marker
@@ -456,7 +482,7 @@ Vault call, any session auth.
 | 1 | `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
 | 1a | `lib/sshconfig.sh` (new, ADR-009: block-scoped read/write of `ssh_config`), `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
 | 1b | `lib/config.sh` (new, ADR-009: TOML read, marked-region write, `config_export`/`config_get`), `lib/markedfile.sh` (new, shared marker machinery for `config.toml` and `ssh_config`), `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `scripts/migrate-config.sh` (new, one-shot `config.env` + `target.env` → `config.toml`), `README.md`, `GUIDE.md` |
-| 2 | `provision/hooks.tsv` (new), `provision/hooks/gh-auth.sh` (new), `deploy.sh`, `providers/instabox.sh` (`--env-file`), `lib/components.tsv`, `scripts/probe.sh`, `status.sh`, `scripts/check-components.sh`, `scripts/uninstall.sh`, `docs/ADR-008` (when unblocked), `README.md`, `GUIDE.md` |
+| 2 | `config.toml` `[[hooks]]` array (new), `hooks/gh-auth.sh` (new), `deploy.sh`, `providers/instabox.sh` (`--env-file`), `lib/components.tsv`, `scripts/probe.sh`, `status.sh`, `scripts/check-components.sh`, `scripts/uninstall.sh`, `docs/ADR-008`, `README.md`, `GUIDE.md` |
 | 3 | `lib/api.sh`, `status.sh`, `providers/instabox.sh`, docs |
 
 Slice 1a is the configuration unification of ADR-009. It is listed separately
@@ -490,7 +516,10 @@ and 1b second would write the block-scoped read/write code twice, once for
 2. **ADR-008 / hook surface.** This SPEC assumes hooks run on every deploy and
    are reported through an `inspect` registry row. If the operator prefers a
    `--hooks` flag, §4.2 and §4.4 change and ADR-008 records the exception.
+   *Resolved by ADR-008 (2026-11-15): hooks run on every deploy, there is no
+   flag, and they are reported through the `inspect` row.*
 3. **Overview width.** A sixth group column. Fold into `dotfiles` if refused.
+   *Decided by ADR-008 decision 6: the sixth column.*
 4. **Duplicate machine name.** The server's status code for two machines with one
    name in one workspace is unverified (free plan is 1/1, so a create cannot
    run). The local check in §3.3 does not depend on it.

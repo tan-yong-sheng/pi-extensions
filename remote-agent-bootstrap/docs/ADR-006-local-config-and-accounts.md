@@ -68,6 +68,11 @@ The alias is the machine name. No `<account>__<name>` composite. A per-account
 prefix would buy per-account hook overrides, and ADR-008 declines those, so it
 would be a naming tax for an unused capability.
 
+*Amended by ADR-008 (2026-11-15): decision 2 of that ADR introduces tag-based
+target selection for hooks, which serves the same capability without the
+naming convention. The reasoning below is kept because it explains what the
+change was reacting to.*
+
 Uniqueness is a rule with a check, not a convention:
 
 - `create` refuses a name whose managed entry already names a different
@@ -146,6 +151,10 @@ per-account defaults (AWS keys), or per-target scoping of `target.env`
 Rejected. It exists to give each account its own hook overrides, and ADR-008
 declines per-account overrides. The operator names `work-dev-box` by hand in
 the rare case two accounts both want `dev-box`.
+
+*Amended by ADR-008 (2026-11-15): ADR-008 decision 2 provides tag-based hook
+targeting instead. A hook can select machines across accounts by tag, so the
+naming convention still buys nothing.*
 
 ### `secrets.toml`
 Rejected. A second format, a parser, and a TOML dependency for a file that

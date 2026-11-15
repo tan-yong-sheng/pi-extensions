@@ -124,16 +124,28 @@ file is 0600.
 
 ### 2b. Lifecycle hooks
 
+> **Superseded in part by ADR-008 (2026-11-15).** Hook declarations live in
+> `config.toml` as a `[[hooks]]` array, not in a `provision/hooks.tsv` registry:
+> the target selector needs structured data (`{ tags = [...] }`), which a TSV
+> field can only carry as an ad-hoc microsyntax. The scripts still live in a
+> `hooks/` directory, but at `~/.config/remote-agent-bootstrap/hooks/` rather
+> than `provision/hooks/`, so they sit next to the credentials they consume
+> and outside any git repository. ADR-008 decision 8 records the trust
+> boundary: hooks are operator-controlled, never repo-controlled.
+
 | Step | What |
 |---|---|
-| 2b.1 | `provision/hooks.tsv` registry, mirroring `lib/components.tsv` |
-| 2b.2 | The runner: declared values staged to a 0600 file, run with `env -i` plus that file; digest marker on the target at `~/.cache/remote-agent-bootstrap/hooks/<id>.sha256`, written only on exit 0 |
-| 2b.3 | Exit codes: 0 all good, 1 a target or a `required=true` hook failed, 2 every target deployed but a `required=false` hook failed |
-| 2b.4 | `provision/hooks/gh-auth.sh` — the one worked hook, which needs `gh` and so fails until something installs it. That is the intended seam |
+| 2b.1 | `config.toml` gains a `[[hooks]]` array: `id`, `event`, `script`, `env`, `required`, `always`, `targets` |
+| 2b.2 | Machine declarations gain an optional `tags` field, so a hook selects by tag instead of a hardcoded name list (ADR-008 decision 2) |
+| 2b.3 | The runner: declared values staged to a 0600 file, run with `env -i` plus that file; digest marker on the target at `~/.cache/remote-agent-bootstrap/hooks/<id>.sha256`, written only on exit 0 |
+| 2b.4 | Exit codes: 0 all good, 1 a target or a `required=true` hook failed, 2 every target deployed but a `required=false` hook failed |
+| 2b.5 | `hooks/gh-auth.sh` — the one worked hook, which needs `gh` and so fails until something installs it. That is the intended seam |
 
 **Verification.** Local: `bash -n`, `check-components.sh`, dry run. Live:
 second deploy does not re-run an unchanged hook; rotating a value re-runs it;
-a failing hook is retried on the next deploy; `required=false` gives exit 2.
+a failing hook is retried on the next deploy; `required=false` gives exit 2;
+a hook with `targets = { tags = ["gpu"] }` runs only on tagged machines and is
+skipped elsewhere.
 
 ### 2c. Parity and reporting
 
@@ -142,11 +154,12 @@ a failing hook is retried on the next deploy; `required=false` gives exit 2.
 | 2c.1 | `lib/components.tsv` gains an `inspect` row for hooks |
 | 2c.2 | `scripts/probe.sh` gains a `hooks` mode: `hook=<id>:<state>:<rc>`, state `ok|stale|failed|never` |
 | 2c.3 | `status.sh` gains a `hooks` drill-down: `HOST | HOOK | EVENT | REQUIRED | STATE | RC | WHEN` |
-| 2c.4 | `scripts/check-components.sh` gains one rule: every `provision/hooks/*.sh` is named by `hooks.tsv`, and every row's script exists |
+| 2c.4 | `scripts/check-components.sh` gains one rule: every declared hook's script exists, and every script in `hooks/` is declared |
 
 **Open.** The overview gains a sixth column, `HOOKS`. ADR-005 says one column
 per group, so adding the group adds the column; folding it into `dotfiles`
-keeps five columns and loses a dimension. Flagged in the SPEC §8, not decided.
+keeps five columns and loses a dimension. ADR-008 decision 6 adopts the sixth
+column. Flagged in the SPEC §8, not decided.
 
 ### 3. Org Secrets — blocked
 
@@ -197,6 +210,7 @@ atomic-write machinery, and splitting them would write that machinery twice.
    snapshots survived it. Slice 2 verification means creating a sandbox.
    Slice 1 needs no target. Needs an explicit decision.
 2. **Overview width.** A sixth group column, or fold hooks into `dotfiles`.
+   Decided by ADR-008 decision 6: the sixth column.
 3. **Duplicate machine name.** The server's status code for two machines with
    one name in one workspace is unverified (free plan is 1/1). The local check
    does not depend on it.
@@ -224,3 +238,7 @@ atomic-write machinery, and splitting them would write that machinery twice.
   marked blocks, atomic writes, `~/.ssh` untouched (ADR-009). `ssh.d/` and
   `vms.txt` are removed. Accounts, secrets and hooks recorded as ADR-006,
   ADR-007 and the SPEC.
+- **2026-11-15** — lifecycle hooks decided (ADR-008). Declarations in
+  `config.toml` as `[[hooks]]`; scripts in `hooks/` next to the config, never
+  in a repo; target selection by `tags` on machine declarations, which amends
+  ADR-006 decision 2's refusal of per-account hook overrides.
