@@ -436,6 +436,27 @@ uninstall_host() {
   echo "  [*] Removing what the deploy installed..."
 
   local remote_failed=false
+
+  # 1. Tear down the remote T3 surface FIRST.
+  #
+  #    Order matters, and it is the reverse of what it looks like.
+  #    scripts/t3-unpair.sh stops the t3code service and turns off the
+  #    Tailscale Serve mapping that pairing installed. scripts/uninstall.sh
+  #    logs Tailscale out (step 5 there), and a Serve mapping cannot be
+  #    cleared by a logged-out tailscaled. So the T3 teardown has to happen
+  #    while the tailnet identity is still there.
+  #
+  #    Best-effort: a target that is unreachable is skipped without
+  #    failing, because "already deleted" is the normal case here.
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would tear down the remote T3 surface"
+  elif transport_run "$TARGET" 'true' >/dev/null 2>&1; then
+    remote_run_script "$SCRIPTS_DIR/t3-unpair.sh" 2>&1 | sed 's/^/    /' || true
+  else
+    echo "    [skip] remote T3 teardown: $TRANSPORT_TARGET is unreachable"
+  fi
+
+  # 2. Remove the rest of what the deploy installed, on the target.
   if [ "$DRY_RUN" = true ]; then
     echo "    [dry-run] would run scripts/uninstall.sh on the target"
   else
@@ -461,31 +482,27 @@ uninstall_host() {
     echo "    [*] To delete it: providers/instabox.sh delete $TRANSPORT_TARGET"
   fi
 
-  # 5. Drop the local T3 link, after tearing the remote T3 surface down.
+  # 4. Drop the local T3 link.
   #
-  #    The remote teardown (scripts/t3-unpair.sh) stops the t3code service
-  #    and turns off the Tailscale Serve mapping. It runs through the same
-  #    reachability gate as scripts/uninstall.sh: an unreachable target is
-  #    skipped without failing, because "already deleted" is the normal case
-  #    here. It is best-effort and must not stop the local link from being
-  #    dropped.
+  #    The remote T3 surface was already torn down above (step 1), so this
+  #    is the local half only.
   #
   #    Non-fatal: a control machine without a usable local t3 CLI, or a target
   #    that was never paired, must not fail the uninstall. The library (lib/t3.sh)
   #    reports the manual recovery command in that case.
+  #
+  #    The link is dropped whether or not the remote teardown succeeded: a
+  #    link to a dead host is the problem the operator is trying to solve,
+  #    so the local cleanup cannot be conditional on the remote part.
+  #    ADR-004 states this rule.
   #
   #    $TARGET, not $TRANSPORT_TARGET: the provider prefix is one of the alias
   #    spellings the alias resolver matches the link label against
   #    ("instabox:dev-box" also tries "instabox-dev-box", which is what the
   #    T3 environment is labelled). The bare transport name matches nothing.
   if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would tear down the remote T3 surface and drop the local T3 link for $TARGET"
+    echo "    [dry-run] would drop the local T3 link for $TARGET"
   else
-    if transport_run "$TARGET" 'true' >/dev/null 2>&1; then
-      remote_run_script "$SCRIPTS_DIR/t3-unpair.sh" 2>&1 | sed 's/^/    /' || true
-    else
-      echo "    [skip] remote T3 teardown: $TRANSPORT_TARGET is unreachable"
-    fi
     local t3_id
     t3_id="$(rb_t3_resolve_id $(rb_t3_alias_candidates "$TARGET") | head -1)"
     if [ -n "$t3_id" ]; then
