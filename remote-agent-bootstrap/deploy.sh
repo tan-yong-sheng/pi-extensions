@@ -240,9 +240,22 @@ MAGPIE_DAEMON_FLAGS="${MAGPIE_DAEMON_FLAGS:---web --lan}"
 
 # Stage secrets on the remote via stdin (0600 file) instead of the command
 # line, where they would be visible in `ps` output.
+#
+# The value goes through a temp file and transport_run's STDIN_FILE
+# argument, not a shell pipe. A pipe only works for a transport whose run
+# forwards the caller's stdin (ssh does); the InstaBox exec API takes the
+# command as JSON and never sees the pipe, so `cat > file` read EOF and
+# staged an empty file — observed live: /tmp/.ts_key was 0 bytes after a
+# deploy, and the hub provider registered with an empty gateway key.
 stage_secret() {
   local remote_path="$1" value="$2"
-  printf '%s' "$value" | transport_run "$TARGET" "umask 077; cat > $remote_path"
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/rb-secret.XXXXXX")"
+  printf '%s' "$value" > "$tmp"
+  transport_run "$TARGET" "umask 077; cat > $remote_path" "$tmp"
+  local rc=$?
+  rm -f "$tmp"
+  return "$rc"
 }
 
 # remote_home — print the remote's home directory. The bootstrap writes into
