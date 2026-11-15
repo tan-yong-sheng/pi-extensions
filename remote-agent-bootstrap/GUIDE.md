@@ -284,6 +284,7 @@ Revoke an existing link in the remote's Settings → Connections.
 | Pair a T3 environment | `./remote-agent-bootstrap/t3-pair.sh [host...]` |
 | Pause the fleet (programs kept) | `./remote-agent-bootstrap/stop.sh` (or `stop.sh instabox:<name>` for one) |
 | Resume the fleet | `./remote-agent-bootstrap/start.sh` (or `start.sh instabox:<name>` for one) |
+| Start a box that does not exist yet | `./remote-agent-bootstrap/start.sh instabox:<name>` (creates it) |
 | Add a host | Append a `Host` block to `~/.config/remote-agent-bootstrap/ssh_config` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.toml`, re-run `deploy.sh` |
 
@@ -409,6 +410,12 @@ node with the fix instead of declaring the box healthy. A paused sandbox
 does not wake on use — only `resume` (or `start`, which boots fresh) brings
 it back. `delete` removes the sandbox and its SSH entry. `delete` asks you
 to type the sandbox name to confirm, unless you pass `--yes`.
+
+A box that does not exist yet is created when you **name** it:
+`start.sh instabox:new-box` creates it, deploys it and pairs it. A bare
+`start.sh` never creates anything — a machine in the fleet that is not
+created is reported and skipped, because creating a sandbox costs money
+and a batch command should not spend it for you.
 
 ### 5. Snapshots: the way back
 

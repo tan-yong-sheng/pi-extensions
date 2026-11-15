@@ -241,6 +241,48 @@ bottom, and no operator has yet had to ask which script does what — the
 names are the verbs. The trigger for a dispatcher stays the same, and the
 count alone is not it.
 
+## Changes of 2026-11-16: naming a target provisions it; the fleet does not
+
+`start.sh` could not bring up a machine that did not exist. The provider
+answered "no API key resolved", because no account owns a machine that
+was never created — the error named the wrong problem and sent the
+operator looking in the wrong place. The capability was never missing:
+`deploy.sh` creates a machine that is absent (ADR-013 decision 1). What
+was missing was an entry point that uses it.
+
+So `start.sh` asks whether the machine exists, and the answer decides
+what happens:
+
+| the target | the machine does not exist | the machine exists |
+|---|---|---|
+| **named** by the operator | **provision it** — `deploy.sh` creates it, installs the stack and pairs it | resume or start it, then check the tailnet |
+| **discovered** by fleet discovery | **report it, leave it alone** | resume or start it, then check the tailnet |
+
+The line is between naming and listing. Naming a machine is an
+instruction: the operator typed it, and a machine that does not exist is
+a machine the operator asked for and does not have yet. Listing it is
+not an instruction — the machine got into the fleet from a declaration in
+`config.toml` or from what the account can see, and creating it as a
+side effect of a batch command is exactly what ADR-013 decision 2
+forbids (`status.sh` does not create, because a sandbox is billed from
+the moment it exists).
+
+So the rule in one line: **you can create a machine by naming it; you
+cannot create one by listing it.** A discovered machine that does not
+exist is reported with the command that would create it, and the run
+continues with the rest of the fleet.
+
+The existence check is three-valued, because "cannot tell" is not
+"absent": a bad key or a network failure must not be read as absence,
+since the caller would then create a machine that already exists.
+`providers/instabox.sh exists` answers exists / absent / cannot-tell, and
+a machine no account owns is asked about in every configured account —
+"absent" is only true when no account can see it.
+
+`stop.sh` makes the same distinction for the other direction: an absent
+machine is named as absent instead of producing the provider's key
+error. There is nothing to pause, and the operator is told so.
+
 ## Changes of 2026-11-15: the deploy pairs, and the uninstall unpairs
 
 A deploy installed the T3 service but left the pairing to a second command.

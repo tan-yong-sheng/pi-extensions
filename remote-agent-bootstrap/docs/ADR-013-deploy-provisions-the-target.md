@@ -5,6 +5,12 @@
 Accepted — implemented in `deploy.sh`, `status.sh`, `lib/instabox.sh` and
 `lib/api.sh` (2026-11-15).
 
+Amended 2026-11-16: `start.sh` provisions a machine that the operator
+NAMED but that does not exist, and reports (without creating) one that
+fleet discovery found and that does not exist. See ADR-004's amendment
+of the same date; the rule here is unchanged — creation happens on an
+explicit deploy, never as a side effect of a fleet command.
+
 Extends ADR-004 (user surface), ADR-012 (account provider field).
 
 ## Context
