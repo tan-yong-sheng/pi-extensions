@@ -13,6 +13,8 @@
 #   ./providers/instabox.sh create --name <name>     Create a sandbox
 #   ./providers/instabox.sh start  <name|id>          Start a sandbox, wait until ready
 #   ./providers/instabox.sh stop   <name|id>          Stop a sandbox (SSH entry kept)
+#   ./providers/instabox.sh suspend <name|id>          Pause a sandbox, keeping its running programs
+#   ./providers/instabox.sh resume <name|id>           Resume a paused sandbox where it left off
 #   ./providers/instabox.sh delete <name|id>          Delete a sandbox and its SSH entry
 #   ./providers/instabox.sh snapshot <name|id>        Save a sandbox as a snapshot
 #   ./providers/instabox.sh snapshots                List your snapshots
@@ -103,6 +105,18 @@ ib_api_key() {
     rb_config_account_key "$ACCOUNT"
     return 0
   fi
+  # A machine target without --account: discover the account that declares
+  # the machine (ADR-011 decision 2, as lib/transport.sh applies it). The
+  # declaration lists are local, so this needs no API call.
+  if [ -n "${TARGET:-}" ] && [ "$CMD" != auth ] && [ "$CMD" != create ]; then
+    local discovered
+    discovered="$(ib_account_for_machine "$TARGET" 2>/dev/null)" || discovered=""
+    if [ -n "$discovered" ]; then
+      ACCOUNT="$discovered"
+      rb_config_account_key "$ACCOUNT"
+      return 0
+    fi
+  fi
   if [ -n "${INSTABOX_API_KEY:-}" ]; then
     printf '%s' "$INSTABOX_API_KEY"
     return 0
@@ -154,7 +168,7 @@ DEPLOY_ARGS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    auth|list|sync|create|start|stop|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
+    auth|list|sync|create|start|stop|suspend|resume|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
     --account)         ACCOUNT="${2:-}"; shift 2 ;;
     --account=*)       ACCOUNT="${1#*=}"; shift ;;
     --name)            NAME="${2:-}"; shift 2 ;;
@@ -1137,14 +1151,34 @@ cmd_start() {
       ib_wait_operation "$op_id" 300 >/dev/null || { echo "ERROR: the start operation failed." >&2; exit 1; }
       ;;
     suspended)
+      # A suspended sandbox is either idle-suspended (wake works) or
+      # paused by the operator (only resume works — the API's wake does
+      # not wake a user-paused machine, observed in the API docs). Telling
+      # them apart: autoSuspendedAt is set when the service paused it
+      # itself. Both verbs are tried, wake first because it is the cheaper
+      # and older one; a 409/400 from wake on a user-paused machine falls
+      # through to resume.
       if [ "$DRY_RUN" = true ]; then
-        echo "[dry-run] Would wake $TARGET."
+        echo "[dry-run] Would wake or resume $TARGET."
         return 0
       fi
-      status="$(ib_request POST "/v1/machines/$id/wake")"
-      if ! ib_ok "$status"; then
-        ib_error
-        exit 1
+      local woken=false wstatus
+      if [ "$(ib_get_machine "$id" | jq -r '.autoSuspendedAt // empty')" != "" ]; then
+        wstatus="$(ib_request POST "/v1/machines/$id/wake")"
+        if ib_ok "$wstatus"; then
+          woken=true
+        fi
+      fi
+      if [ "$woken" != true ]; then
+        status="$(ib_request POST "/v1/machines/$id/resume")"
+        if ! ib_ok "$status"; then
+          ib_error
+          exit 1
+        fi
+        local op_id
+        op_id="$(jq -r '.id // empty' "$(ib_body_file)")"
+        echo "  Resume accepted (operation $op_id). Waiting..."
+        ib_wait_operation "$op_id" 300 >/dev/null || { echo "ERROR: the resume operation failed." >&2; exit 1; }
       fi
       ;;
     *)
@@ -1206,6 +1240,126 @@ cmd_stop() {
   ib_wait_operation "$op_id" 300 >/dev/null || { echo "ERROR: the stop operation failed." >&2; exit 1; }
   ib_wait_state "$id" stopped 120 >/dev/null || true
   echo "  Stopped. The SSH config entry is kept; run 'start $TARGET' to bring it back."
+}
+
+# ---------------------------------------------------------------------------
+# suspend / resume — pause a running sandbox, keeping its running programs.
+# ---------------------------------------------------------------------------
+# `stop` shuts the sandbox down (its programs end, its files are kept);
+# `suspend` pauses it where it is (its programs keep running when it
+# resumes). A paused sandbox does not wake on use and `wake` does not
+# wake it either — the API is explicit about that — so resuming it is a
+# client-side act: `resume`, or `start`, which boots it fresh.
+# ---------------------------------------------------------------------------
+
+# cmd_suspend — pause the sandbox. The inverse is `resume`.
+cmd_suspend() {
+  ensure_config_parsed
+  ib_require_key || exit 1
+  [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
+
+  local id state
+  id="$(ib_resolve_id "$TARGET")" || exit 1
+  [ -n "$id" ] || { echo "ERROR: no InstaBox sandbox named '$TARGET'." >&2; exit 1; }
+  state="$(ib_get_machine "$id" | jq -r '.state')"
+
+  case "$state" in
+    suspended)
+      echo "Sandbox $TARGET is already paused."
+      return 0
+      ;;
+    stopped)
+      echo "Sandbox $TARGET is stopped, not paused. 'stop' is already the deeper sleep; nothing to do."
+      return 0
+      ;;
+    running)
+      : # the normal case: a running machine is what gets paused
+      ;;
+    *)
+      echo "ERROR: cannot pause a sandbox in state '$state'." >&2
+      exit 1
+      ;;
+  esac
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[dry-run] Would pause $TARGET (programs kept; SSH entry and Tailscale state untouched)."
+    return 0
+  fi
+
+  local status op_id
+  status="$(ib_request POST "/v1/machines/$id/suspend" --idem "$(ib_idem_key rb-suspend)")"
+  if ! ib_ok "$status"; then
+    ib_error
+    exit 1
+  fi
+  op_id="$(jq -r '.id // empty' "$(ib_body_file)")"
+  echo "Pause accepted (operation $op_id). Waiting..."
+  ib_wait_operation "$op_id" 300 >/dev/null || { echo "ERROR: the suspend operation failed." >&2; exit 1; }
+  ib_wait_state "$id" suspended 120 >/dev/null || true
+  echo "  Paused. Programs are kept; nothing on the sandbox was shut down."
+  echo "  The Tailscale node and the T3 environment in the local app stay as they are —"
+  echo "  they come back with 'resume $TARGET'."
+}
+
+# cmd_resume — bring a paused sandbox back where it left off.
+#
+# A sandbox paused by the operator (or by max-run / memory pressure) is
+# 'suspended' with autoSuspendedAt unset, and only resume revives it. A
+# sandbox the service paused for idleness is the same state with
+# autoSuspendedAt set, and wake also works. resume covers both, so it is
+# the one verb this command uses; wake stays the concern of cmd_start,
+# which uses it for the idle case.
+cmd_resume() {
+  ensure_config_parsed
+  ib_require_key || exit 1
+  [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 1; }
+
+  local id status
+  id="$(ib_resolve_id "$TARGET")" || exit 1
+  [ -n "$id" ] || { echo "ERROR: no InstaBox sandbox named '$TARGET'." >&2; exit 1; }
+
+  local state
+  state="$(ib_get_machine "$id" | jq -r '.state')"
+  echo "Sandbox $TARGET is '$state'."
+
+  case "$state" in
+    running)
+      echo "  Already running."
+      ;;
+    suspended)
+      if [ "$DRY_RUN" = true ]; then
+        echo "[dry-run] Would resume $TARGET where it left off."
+        return 0
+      fi
+      status="$(ib_request POST "/v1/machines/$id/resume")"
+      if ! ib_ok "$status"; then
+        ib_error
+        exit 1
+      fi
+      ;;
+    stopped)
+      # A stopped sandbox cannot resume — its programs are gone. start is
+      # the verb that brings it back, and it boots fresh.
+      echo "  '$TARGET' is stopped, not paused: its programs are gone."
+      echo "  Starting it instead (a fresh boot, not a resume)..."
+      cmd_start
+      return $?
+      ;;
+    *)
+      echo "ERROR: cannot resume a sandbox in state '$state'." >&2
+      exit 1
+      ;;
+  esac
+
+  if [ "$DRY_RUN" = true ]; then
+    return 0
+  fi
+
+  ib_wait_state "$id" running 300 >/dev/null || { echo "ERROR: the sandbox did not reach the running state." >&2; exit 1; }
+  echo "  Running (resumed where it left off)."
+
+  # The SSH token may have expired while the sandbox was paused.
+  cmd_write_ssh_entry "$id" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1306,6 +1460,8 @@ case "$CMD" in
   create)     cmd_create ;;
   start)      cmd_start ;;
   stop)       cmd_stop ;;
+  suspend)    cmd_suspend ;;
+  resume)     cmd_resume ;;
   delete)     cmd_delete ;;
   snapshot)   cmd_snapshot ;;
   snapshots)  cmd_snapshots ;;
