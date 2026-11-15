@@ -260,6 +260,68 @@ Each phase is one commit and ends in a verifiable state.
    `sections = ["providers","keys","agents","library"]` on one VM. If the
    bindings resolve, delete the `agent-routing` and `provider` components
    and retire the hub. If they do not, keep the hub and document why.
+5. **Phase 5 — `delete.sh`: destroy the sandbox.** See
+   "`delete.sh`: the third lifecycle command" below.
+
+### `delete.sh`: the third lifecycle command
+
+**Job it owns** (ADR-004: a new script needs a job no existing script does):
+destroy the InstaBox sandbox and its disk. `deploy.sh --uninstall`
+deliberately stops at the sandbox — deleting it destroys the disk and is a
+separate, explicit decision. Today that decision is only reachable through
+the provider-internal command (`providers/instabox.sh delete <name>
+--yes`); `delete.sh` gives it a top-level name like the other lifecycle
+verbs (`deploy`, `uninstall`, `start`, `stop`).
+
+**Shape: a thin dispatcher with uninstall folded in (decided 2026-11-16).**
+
+Per target, in order:
+
+1. **Uninstall runs implicitly, first.** The remote T3 surface teardown
+   (t3code service, Tailscale Serve mapping), the component removal, the
+   local T3 link drop and the managed SSH entry removal can only run
+   cleanly while the VM is alive. Deleting first would leave stale local
+   links and SSH entries. So `delete.sh <target>` runs
+   `deploy.sh --uninstall <target>` and only deletes the sandbox when the
+   uninstall succeeded. One command, correct ordering guaranteed.
+2. **Then the sandbox delete**: the InstaBox API delete call for that
+   machine, confirmation skipped (`--yes` semantics) because the script's
+   own guard is the confirmation.
+3. **Absent is success.** A target that does not exist (already deleted,
+   never created) is reported and skipped, not a failure — the same
+   convention uninstall uses for an already-clean host.
+
+**Guard, mirroring `uninstall.sh` but stricter:** a bare invocation is
+refused (exit 2, usage + discovered fleet). The fleet-default convenience
+of `start.sh`/`stop.sh` does **not** apply: deleting a VM is destructive
+and irreversible — the disk does not come back — so targets must be named,
+or `--all` typed explicitly. The refusal message states that this destroys
+the machines' disks, and that uninstall alone (`./uninstall.sh`) is the
+reversible alternative.
+
+**No preflight.** Deletion must work when credentials are half-broken,
+like an uninstall; only the account's InstaBox key is needed.
+
+**Flags:** `--all`, `--account <name>`, `--dry-run` (pass-through: shows
+the uninstall plan and the delete call, changes nothing).
+
+**Companion change — uninstall notices:**
+
+- The bare-invocation refusal in `uninstall.sh` gains one line: the VM
+  itself is not touched by an uninstall; to destroy it, run
+  `./delete.sh <target>`.
+- The post-uninstall notice in `deploy.sh` ("To delete it:
+  providers/instabox.sh delete …") is reworded to point at
+  `./delete.sh <target>` — the operator-facing name, not the
+  provider-internal command.
+
+**Out of scope:** T3 Connect deregistration (no CLI exists — manual, in
+the T3 Code desktop app); snapshot handling (the provider script already
+owns `snapshot-delete`); no fleet default (see guard above).
+
+*Verify: on a throwaway sandbox, `./delete.sh <target>` runs the uninstall
+and then deletes the machine; the machine disappears from the provider
+list and no local T3 link or SSH entry remains.*
 
 ## Non-goals / constraints
 
@@ -289,6 +351,11 @@ Each phase is one commit and ends in a verifiable state.
   pair; `config.toml` gains per-service namespaces and retires `[control]`;
   Magpie's native sync is adopted for the library first, and the
   replication model is decided by a pilot, not by assumption.
+- **Recorded:** 2026-11-16
+- **Decision:** `delete.sh` destroys the sandbox and runs the uninstall
+  implicitly first, in that order; its guard mirrors `uninstall.sh` (no
+  fleet default — named targets or `--all` only), because deleting a disk
+  is irreversible.
 
 ---
 
