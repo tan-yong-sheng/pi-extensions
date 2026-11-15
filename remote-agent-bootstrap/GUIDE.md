@@ -282,6 +282,8 @@ Revoke an existing link in the remote's Settings → Connections.
 | Deploy one host | `./remote-agent-bootstrap/deploy.sh --host <host>` |
 | Check fleet health | `./remote-agent-bootstrap/status.sh` (overview) / `./remote-agent-bootstrap/status.sh magpie|tailscale|t3` |
 | Pair a T3 environment | `./remote-agent-bootstrap/t3-pair.sh [host...]` |
+| Pause a sandbox (programs kept) | `./remote-agent-bootstrap/stop.sh instabox:<name>` |
+| Resume a sandbox | `./remote-agent-bootstrap/start.sh instabox:<name>` |
 | Add a host | Append a `Host` block to `~/.config/remote-agent-bootstrap/ssh_config` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.toml`, re-run `deploy.sh` |
 
@@ -388,14 +390,23 @@ file is your intent, and only `delete` removes a declaration.
 
 ```bash
 ./remote-agent-bootstrap/providers/instabox.sh list
-./remote-agent-bootstrap/providers/instabox.sh stop  dev-box
-./remote-agent-bootstrap/providers/instabox.sh start dev-box
-./remote-agent-bootstrap/providers/instabox.sh delete dev-box
+./remote-agent-bootstrap/providers/instabox.sh stop    dev-box
+./remote-agent-bootstrap/providers/instabox.sh start   dev-box
+./remote-agent-bootstrap/providers/instabox.sh suspend dev-box
+./remote-agent-bootstrap/providers/instabox.sh resume  dev-box
+./remote-agent-bootstrap/providers/instabox.sh delete  dev-box
 ```
 
-`stop` keeps the SSH entry, so `start` brings the same host back. `delete`
-removes the sandbox and its SSH entry. `delete` asks you to type the sandbox
-name to confirm, unless you pass `--yes`.
+`stop` keeps the SSH entry, so `start` brings the same host back. `suspend`
+pauses a running sandbox instead — its programs are kept, and `resume`
+continues them where they left off. `./remote-agent-bootstrap/stop.sh
+instabox:dev-box` and `./remote-agent-bootstrap/start.sh instabox:dev-box`
+are the same two verbs at the top level; `start.sh` also checks the
+sandbox's Tailscale control connection once it is up, and reports a wedged
+node with the fix instead of declaring the box healthy. A paused sandbox
+does not wake on use — only `resume` (or `start`, which boots fresh) brings
+it back. `delete` removes the sandbox and its SSH entry. `delete` asks you
+to type the sandbox name to confirm, unless you pass `--yes`.
 
 ### 5. Snapshots: the way back
 
@@ -437,6 +448,7 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 | `MAGPIE_GATEWAY_KEY not set` | No `config.toml`, no env var, not a TTY | Set `MAGPIE_GATEWAY_KEY` in `config.toml` or export it |
 | `Provider setup failed` | Wrong URL, wrong key, gateway unreachable | Verify `MAGPIE_GATEWAY_URL` from target: `curl <url>/v1/models` |
 | `Tailscale: NEEDS AUTH` | `TAILSCALE_AUTH_KEY` missing or invalid | Add key to `config.toml`, or run `sudo tailscale up` manually on target |
+| `tailscale` column reads `DEGRADED` | tailscaled is up but its control connection is wedged (long-poll dead; Serve HTTPS times out) | On the target: `sudo systemctl restart tailscaled`; then re-run `./status.sh tailscale` |
 | `magpie provider test hub` fails | Gateway not serving, key invalid | On hub: `magpie provider test hub`; on target: `curl <url>/v1/models` |
 | `401 ... is not an enabled magpie gateway key` from a target, but `200` on the hub's `127.0.0.1` | The key is not the hub's LAN key, so the hub refuses it from another machine | See "The key must be allowed on the LAN" above; point the hub's `lanKey` at that key and restart the gateway |
 | Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.toml` |

@@ -162,6 +162,12 @@ at mode 0600 (`providers/instabox.sh auth` sets it for you).
 # Mint T3 pairing tokens for every host
 ./t3-pair.sh
 ./t3-pair.sh laptop-vm
+
+# Pause a sandbox for the night (programs kept; nothing torn down)
+./stop.sh instabox:dev-box
+
+# Bring it back where it left off, and check its tailnet health
+./start.sh instabox:dev-box
 ```
 
 ### Flags
@@ -195,7 +201,33 @@ There are no opt-out flags. A deploy installs every component in
 
 Tailscale is required for pairing: there is no LAN-only mode. The script
 publishes the endpoint over Tailscale Serve HTTPS and refuses to mint a
-token when no Serve endpoint is configured.
+token when no Serve endpoint is configured, or when the target's Tailscale
+control connection is wedged (`DEGRADED`) — a token for an endpoint that
+cannot answer would pair a dead environment into the app.
+
+## Pausing and resuming (InstaBox sandboxes)
+
+A sandbox that only waits between tasks can be paused instead of stopped:
+pause keeps its programs, stop ends them. Nothing is torn down by a pause —
+the Tailscale node, the `t3 serve` service and the paired T3 environment
+all come back exactly as they were.
+
+```bash
+./stop.sh instabox:dev-box      # pause: programs kept
+./start.sh instabox:dev-box     # resume where it left off; checks the tailnet
+
+# The same verbs, and the rest of the lifecycle, in the provider CLI:
+./providers/instabox.sh suspend dev-box
+./providers/instabox.sh resume dev-box
+./providers/instabox.sh stop dev-box      # deeper: programs end, files kept
+./providers/instabox.sh start dev-box     # fresh boot
+```
+
+`start.sh` runs one check after the sandbox is up: whether its Tailscale
+control connection is actually healthy. A sandbox coming back from a pause
+can sit with a wedged tailscaled — the process answers while its long-poll
+to the control plane is dead — and the check reports that with the fix
+instead of declaring the box up.
 
 ## Environment variables
 
@@ -248,7 +280,8 @@ One leading column is not a group:
 
 Group columns:
 
-- **tailscale** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
+- **tailscale** — Tailscale status (`OK`, `DEGRADED` when the process is up
+  but its control connection is wedged, `AUTH` if login/stopped, `MISSING`)
 - **magpie** — the Magpie group: provider, daemon and agent routing. `OK`
   only when all three are healthy; `PARTIAL` when the group is up but one
   part is not; `FAIL` when the provider or the daemon is broken
@@ -263,7 +296,7 @@ Group columns:
 Group drill-downs — one wide table per group:
 
 ```bash
-./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, VERSION
+./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, ONLINE, HEALTH
 ./status.sh magpie [host...]      # PRESENT, PROVIDER, DAEMON, ROUTING, VERSION, SYNC/MODEL
 ./status.sh t3 [host...]          # PRESENT, SERVICE, MODE, VERSION
 ./status.sh pi [host...]          # PRESENT, EXTENSIONS, DEPENDENCIES, MISSING, RUNTIME, VERSION
@@ -334,18 +367,20 @@ if you skipped that, run it on the target once.
 ## InstaBox sandboxes
 
 The transport layer accepts `instabox:<name>` targets in addition to plain
-SSH hosts. The machine lifecycle (create, start, stop, delete) is managed
-by `providers/instabox.sh`.
+SSH hosts. The machine lifecycle (create, start, stop, pause, resume,
+delete) is managed by `providers/instabox.sh`.
 
 ```bash
 # Create a sandbox and deploy
 ./providers/instabox.sh create dev-box --vcpus 4 --mem-mib 8192
 ./deploy.sh instabox:dev-box
 
-# Check status / stop / start / delete
+# Check status / stop / start / pause / resume / delete
 ./providers/instabox.sh list
 ./providers/instabox.sh stop dev-box
 ./providers/instabox.sh start dev-box
+./providers/instabox.sh suspend dev-box   # pause, keeping running programs
+./providers/instabox.sh resume dev-box    # resume where it left off
 ./providers/instabox.sh delete dev-box
 
 # Snapshots: save, list, restore, delete
@@ -361,6 +396,12 @@ by `providers/instabox.sh`.
 `snapshot-delete` refuses to delete a snapshot that a live sandbox was
 created from, because the sandbox's data is cleaned up once no sandbox needs
 the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
+
+`suspend` pauses a running sandbox instead of stopping it: its programs are
+kept and `resume` continues them where they left off. `./stop.sh
+instabox:dev-box` and `./start.sh instabox:dev-box` are the same two verbs
+at the top level. A paused sandbox does not wake on use — only `resume`
+(or `start`, which boots fresh) brings it back.
 
 `snapshot-restore` puts a sandbox's disks back to a snapshot's: the sandbox
 keeps its ID, name and SSH configuration, but everything written to its disks

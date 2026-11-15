@@ -12,6 +12,11 @@ the top level as a dispatcher over `deploy.sh --uninstall` — a second name
 for one operation, kept thin so the two cannot drift. See "Changes of
 2026-11-15" below.
 
+Amended 2026-11-15 (later the same day): `start.sh` and `stop.sh` join the
+surface as the pause/resume pair for InstaBox sandboxes, and
+`providers/instabox.sh` gains `suspend`/`resume` for the same reason. See
+"Changes of 2026-11-15: pause and resume" below.
+
 Amends ADR-001, which dropped the uninstall script; see "Changes to ADR-001".
 
 Renumbered from ADR-003 to ADR-004 on 2026-11-13. ADR-003 is
@@ -49,7 +54,7 @@ operator's surface?*
 
 ## Decision
 
-### 1. Five entrypoints, and that is the surface
+### 1. Seven entrypoints, and that is the surface
 
 No `rb` wrapper, no unified dispatcher, no plugin loader. The operator's
 surface is:
@@ -61,7 +66,8 @@ surface is:
 | `status.sh` | Say what a target has |
 | `t3-pair.sh` | Pair a T3 environment, and link it locally |
 | `t3-unpair.sh` | Drop the local T3 link, and tear down the remote T3 surface |
-| `providers/instabox.sh` | Manage InstaBox sandboxes |
+| `start.sh` / `stop.sh` | Pause and resume InstaBox sandboxes without tearing anything down |
+| `providers/instabox.sh` | Manage InstaBox sandboxes (create, start, stop, pause, resume, delete, snapshots) |
 
 The reasoning is ADR-001's: the toolkit is small, and each script is
 self-contained enough to read top to bottom. A dispatcher would add a layer
@@ -187,6 +193,45 @@ is therefore withdrawn, and its "one command per host" consequence is
 extended, not replaced: `deploy.sh` takes `--uninstall` rather than a new
 script.
 
+## Changes of 2026-11-15: pause and resume
+
+A sandbox that only waits between tasks does not need a stop, which ends
+its programs; it needs a pause, which keeps them and costs nothing. The
+InstaBox API has had the verbs all along — `suspend` (pause, processes
+kept) and `resume` (continue where it left off), distinct from `stop` and
+`start`, and distinct again from `wake`, which only wakes a machine the
+service paused itself for idleness. The provider CLI exposed only
+stop/start. So:
+
+- **`providers/instabox.sh` gains `suspend` and `resume`.** The verbs map
+  one-to-one onto the API's. `resume` covers the user-paused case; the
+  API is explicit that `wake` does not wake a machine the operator paused.
+  `start` keeps handling stopped and idle-suspended sandboxes, and now
+  falls back from `wake` to `resume` for a paused one.
+- **`stop.sh` and `start.sh` join the top level** as the pause/resume pair,
+  each a thin dispatcher over the provider CLI's verb — the same shape as
+  `uninstall.sh` over `deploy.sh --uninstall`: no logic of their own, so
+  they cannot drift from what they dispatch to. A traditional SSH host is
+  refused with an explanation, because pausing someone else's machine is
+  not this kit's job.
+- **Pause tears nothing down.** No unpair, no link drop, no SSH entry
+  removal — the sandbox keeps its identity, and the T3 environment in the
+  operator's app stays as it is. That is what makes pause the everyday
+  sleep and stop the pre-teardown step.
+- **`start.sh` checks the tailnet after the sandbox is up.** A sandbox
+  coming back from a pause can sit with a wedged tailscaled — the process
+  answers while its control connection is dead (observed live 2026-11-15,
+  see ADR-005's amendment). The check reads the same fields probe.sh
+  reads, and a wedged node is reported with the fix (`sudo systemctl
+  restart tailscaled` on the target) rather than auto-repaired.
+
+The surface passes six entrypoints, the number the earlier amendment
+named as the revisit trigger for a dispatcher. The entrypoints stay
+separate anyway: each still does one job, each is still readable top to
+bottom, and no operator has yet had to ask which script does what — the
+names are the verbs. The trigger for a dispatcher stays the same, and the
+count alone is not it.
+
 ## Changes of 2026-11-15: the deploy pairs, and the uninstall unpairs
 
 A deploy installed the T3 service but left the pairing to a second command.
@@ -261,9 +306,9 @@ the boundary and tells the operator exactly what the next command would do.
 
 ## Consequences
 
-- The operator's surface is five scripts, four of them at the top level and
-  one in `providers/`, which manages sandboxes and the other four of which
-  work on any target.
+- The operator's surface is seven scripts, six of them at the top level
+  and one in `providers/`, which manages sandboxes; the other six work on
+  any target or manage the pause/resume pair.
 - Creating and bootstrapping a sandbox is one command.
 - Every install is undoable, and the undo does not touch the user's own
   files.
