@@ -1164,13 +1164,13 @@ cmd_start() {
       fi
       local woken=false wstatus
       if [ "$(ib_get_machine "$id" | jq -r '.autoSuspendedAt // empty')" != "" ]; then
-        wstatus="$(ib_request POST "/v1/machines/$id/wake")"
+        wstatus="$(ib_request POST "/v1/machines/$id/wake" --idem "$(ib_idem_key rb-wake)")"
         if ib_ok "$wstatus"; then
           woken=true
         fi
       fi
       if [ "$woken" != true ]; then
-        status="$(ib_request POST "/v1/machines/$id/resume")"
+        status="$(ib_request POST "/v1/machines/$id/resume" --idem "$(ib_idem_key rb-resume)")"
         if ! ib_ok "$status"; then
           ib_error
           exit 1
@@ -1331,7 +1331,7 @@ cmd_resume() {
         echo "[dry-run] Would resume $TARGET where it left off."
         return 0
       fi
-      status="$(ib_request POST "/v1/machines/$id/resume")"
+      status="$(ib_request POST "/v1/machines/$id/resume" --idem "$(ib_idem_key rb-resume)")"
       if ! ib_ok "$status"; then
         ib_error
         exit 1
