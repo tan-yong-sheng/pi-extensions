@@ -200,12 +200,15 @@ not linked into the operator's T3 Code app is not usable yet. So:
   `--pair-ttl` and `--pair-access` tune it. A failed pair does not fail the
   deploy — the stack is fully installed and merely unpaired, and
   `./t3-pair.sh <target>` pairs later — but it is reported loudly.
-- **The uninstall unpairs fully.** `deploy.sh --uninstall` now tears the
+- **The uninstall unpairs fully.** `deploy.sh --uninstall` tears the
   remote T3 surface down (scripts/t3-unpair.sh: stop t3code, turn off the
   Tailscale Serve mapping) before dropping the local link. Before this
   change the Serve mapping survived the uninstall and kept a port published
-  over the tailnet. The local link is still dropped whether or not the
-  remote teardown succeeded (the rule above).
+  over the tailnet. The teardown runs FIRST, before
+  `scripts/uninstall.sh`, because that script logs Tailscale out — and a
+  Serve mapping cannot be cleared by a logged-out tailscaled. The local
+  link is still dropped whether or not the remote teardown succeeded (the
+  rule above).
 - **`uninstall.sh` exists at the top level** as a thin dispatcher over
   `deploy.sh --uninstall` (`exec deploy.sh --uninstall "$@"`). It adds no
   logic of its own, so the two cannot disagree about what an uninstall
