@@ -20,7 +20,7 @@
 # for by name. The parser is python3's tomllib (3.11+); its presence is
 # checked with rb_config_require_python.
 
-RB_CONFIG_DEFAULT="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap/config.toml"
+RB_CONFIG_DEFAULT="${CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap/config.toml}"
 
 # The parsed config, as JSON, for the file it was parsed from.
 #
