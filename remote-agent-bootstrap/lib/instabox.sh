@@ -30,7 +30,10 @@ instabox_state() {
 # instabox_ensure_ready REF
 #
 # Start the sandbox if it is stopped, and wait until it is running and ready.
-# A sandbox paused for idleness is woken instead of started.
+# A suspended sandbox is woken when the service paused it for idleness
+# (autoSuspendedAt set) and resumed when the operator paused it — the API's
+# wake does not wake a user-paused machine, so the two are told apart the
+# same way providers/instabox.sh tells them apart.
 instabox_ensure_ready() {
   local ref="$1" id state status
 
@@ -56,7 +59,11 @@ instabox_ensure_ready() {
       fi
       ;;
     suspended)
-      status="$(ib_request POST "/v1/machines/$id/wake")"
+      if [ "$(ib_get_machine "$id" | jq -r '.autoSuspendedAt // empty')" != "" ]; then
+        status="$(ib_request POST "/v1/machines/$id/wake")"
+      else
+        status="$(ib_request POST "/v1/machines/$id/resume")"
+      fi
       if ! ib_ok "$status"; then
         ib_error
         return 1
