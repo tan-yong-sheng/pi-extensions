@@ -137,13 +137,19 @@ if ! ./scripts/test-machine-decl.sh; then
   fail "the machine declaration writer does not behave as specified"
 fi
 
-# --- 15. documentation links ----------------------------------------------
+# --- 15. T3 provider enablement -------------------------------------------
+section "T3 provider enablement"
+if ! ./scripts/test-t3-providers.sh; then
+  fail "T3 provider enablement does not behave as specified"
+fi
+
+# --- 16. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
   fail "a markdown link points at a file that does not exist"
 fi
 
-# --- 10. entrypoint help ---------------------------------------------------
+# --- 17. entrypoint help ---------------------------------------------------
 section "entrypoint help"
 for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./providers/instabox.sh; do
   if out="$("$cmd" --help 2>&1)"; then
