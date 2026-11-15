@@ -413,6 +413,24 @@ rb_account_diagnostics() {
   return 1
 }
 
+# rb_account_declaring_machine NAME
+#
+# Print the account that declares NAME under [[accounts.<name>.machines]],
+# or nothing when the machine is not declared.
+rb_account_declaring_machine() {
+  local name="$1" account
+  while IFS= read -r account; do
+    [ -n "$account" ] || continue
+    local machines
+    machines="$(rb_config_account_machines "$account")" || continue
+    [ -n "$machines" ] || continue
+    while IFS= read -r m; do
+      [ "$m" = "$name" ] && { printf '%s' "$account"; return 0; }
+    done <<< "$machines"
+  done < <(rb_config_accounts)
+  return 0
+}
+
 # ib_account_for_new_machine NAME
 #
 # Print the account that should OWN a machine that does not exist yet.
@@ -421,11 +439,11 @@ rb_account_diagnostics() {
 # account is then the operator's explicit choice:
 #
 #   1. RB_ACCOUNT, when the operator pinned one.
-#   2. The single configured account, when there is exactly one.
+#   2. The account that declares the machine in [[accounts.<name>.machines]].
+#   3. The single configured account, when there is exactly one.
 #
-# Two or more accounts and no pin is an error: the kit does not guess
-# which account should be billed for a new machine. One account and no
-# pin is not a guess either — there is nothing to choose between.
+# Two or more accounts and no declaration and no pin is an error: the kit
+# does not guess which account should be billed for a new machine.
 ib_account_for_new_machine() {
   local name="$1" accounts=() account
   if [ -n "${RB_ACCOUNT:-}" ]; then
@@ -433,6 +451,15 @@ ib_account_for_new_machine() {
       return 1
     fi
     printf '%s' "$RB_ACCOUNT"
+    return 0
+  fi
+
+  # ADR-014 decision 3: a declared machine belongs to the account that
+  # declares it.
+  local declared_account
+  declared_account="$(rb_account_declaring_machine "$name")" || true
+  if [ -n "$declared_account" ]; then
+    printf '%s' "$declared_account"
     return 0
   fi
 
@@ -455,6 +482,9 @@ ib_account_for_new_machine() {
     *)
       echo "ERROR: '$name' does not exist yet, and more than one account is configured." >&2
       echo "       Name the account that should own it: --account <name>" >&2
+      echo "       Or declare it under an account in config.toml:" >&2
+      echo "       [[accounts.<name>.machines]]" >&2
+      echo "       name = \"$name\"" >&2
       echo "       Configured accounts: ${accounts[*]}" >&2
       return 1
       ;;
