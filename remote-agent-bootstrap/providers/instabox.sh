@@ -108,9 +108,18 @@ ib_api_key() {
   # A machine target without --account: discover the account that declares
   # the machine (ADR-011 decision 2, as lib/transport.sh applies it). The
   # declaration lists are local, so this needs no API call.
-  if [ -n "${TARGET:-}" ] && [ "$CMD" != auth ] && [ "$CMD" != create ]; then
+  #
+  # The guard matters: the discovery below reaches the API (a machine that
+  # no account declares is found by listing the account's machines), and
+  # that listing calls ib_request, which calls ib_api_key again. Without
+  # the guard this recurses until the stack gives out — observed live
+  # 2026-11-16: `resume no-such-box` ran for over three minutes instead
+  # of failing with "not found".
+  if [ -z "${_IB_KEY_DISCOVERY_ACTIVE:-}" ] && [ -n "${TARGET:-}" ] && [ "$CMD" != auth ] && [ "$CMD" != create ]; then
     local discovered
+    _IB_KEY_DISCOVERY_ACTIVE=1
     discovered="$(ib_account_for_machine "$TARGET" 2>/dev/null)" || discovered=""
+    unset _IB_KEY_DISCOVERY_ACTIVE
     if [ -n "$discovered" ]; then
       ACCOUNT="$discovered"
       rb_config_account_key "$ACCOUNT"
