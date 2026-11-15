@@ -15,6 +15,7 @@
 #   ./providers/instabox.sh stop   <name|id>          Stop a sandbox (SSH entry kept)
 #   ./providers/instabox.sh suspend <name|id>          Pause a sandbox, keeping its running programs
 #   ./providers/instabox.sh resume <name|id>           Resume a paused sandbox where it left off
+#   ./providers/instabox.sh exists <name|id>          Report whether a sandbox exists
 #   ./providers/instabox.sh delete <name|id>          Delete a sandbox and its SSH entry
 #   ./providers/instabox.sh snapshot <name|id>        Save a sandbox as a snapshot
 #   ./providers/instabox.sh snapshots                List your snapshots
@@ -177,7 +178,7 @@ DEPLOY_ARGS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    auth|list|sync|create|start|stop|suspend|resume|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
+    auth|list|sync|create|start|stop|suspend|resume|exists|delete|ssh-config|snapshot|snapshots|snapshot-delete|snapshot-restore) CMD="$1"; shift ;;
     --account)         ACCOUNT="${2:-}"; shift 2 ;;
     --account=*)       ACCOUNT="${1#*=}"; shift ;;
     --name)            NAME="${2:-}"; shift 2 ;;
@@ -1372,6 +1373,91 @@ cmd_resume() {
 }
 
 # ---------------------------------------------------------------------------
+# exists
+# ---------------------------------------------------------------------------
+# cmd_exists — report whether a sandbox exists.
+#
+# The answer has three states, not two: a sandbox can be there, absent, or
+# the kit cannot tell (a bad key, a network failure). "Cannot tell" is
+# not "absent" — a caller that treats it as absence would create a machine
+# that already exists (ib_machine_exists says the same thing).
+#
+# The exit code carries the answer, because a caller acts on it:
+#
+#   0  the sandbox exists
+#   1  the sandbox does not exist
+#   2  the answer could not be determined
+#
+# Nothing is printed on success except the state, so the output is usable
+# by a script:
+cmd_exists() {
+  ensure_config_parsed
+  [ -n "$TARGET" ] || { echo "ERROR: name or id required." >&2; exit 2; }
+
+  # Asking "does this machine exist?" needs a key. Which key depends on
+  # the machine:
+  #
+  #   - An account owns it (declared, or the API says it is there): ask
+  #     that account.
+  #   - No account owns it: it may not exist yet, and the question is
+  #     asked of every configured account. "Does not exist" is only true
+  #     when NO account can see it — one account answering "absent" while
+  #     another can see the machine would be a wrong answer.
+  #
+  # Asking every account also sidesteps the ambiguity that stops a
+  # create: a machine that does not exist yet has no owner, so there is
+  # no owner to ask. The question is the same for each of them.
+  local -a accounts=()
+  if [ -n "${ACCOUNT:-}" ]; then
+    accounts=("$ACCOUNT")
+  else
+    mapfile -t accounts < <(rb_config_accounts)
+  fi
+  if [ ${#accounts[@]} -eq 0 ]; then
+    echo "ERROR: no accounts configured in $CONFIG_FILE." >&2
+    exit 2
+  fi
+
+  local acct key status saw_unknown=0
+  for acct in "${accounts[@]}"; do
+    key="$(rb_config_account_key "$acct" 2>/dev/null)" || key=""
+    if [ -z "$key" ]; then
+      echo "WARNING: account '$acct' has no api_key; skipping it." >&2
+      saw_unknown=1
+      continue
+    fi
+    INSTABOX_API_KEY="$key"
+    status="$(ib_request GET "/v1/machines/$TARGET")"
+    if ib_ok "$status"; then
+      jq -r '.state // "unknown"' "$(ib_body_file)" 2>/dev/null
+      return 0
+    fi
+
+    # A 404 is the answer "absent", not a failure.
+    local body
+    body="$(jq -r '.error // .message // empty' "$(ib_body_file)" 2>/dev/null)"
+    case "$body" in
+      *not_found*|*not\ found*|*no\ such*|*"machine not found"*)
+        continue
+        ;;
+    esac
+
+    # Any other failure (a bad key, a network error) is not "absent":
+    # the kit cannot tell, and treating that as absence would report a
+    # machine that exists as missing.
+    ib_error >&2
+    saw_unknown=1
+  done
+
+  if [ "$saw_unknown" = 1 ]; then
+    echo "unknown" >&2
+    return 2
+  fi
+  echo "absent"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
 # delete
 # ---------------------------------------------------------------------------
 cmd_delete() {
@@ -1471,6 +1557,7 @@ case "$CMD" in
   stop)       cmd_stop ;;
   suspend)    cmd_suspend ;;
   resume)     cmd_resume ;;
+  exists)     cmd_exists ;;
   delete)     cmd_delete ;;
   snapshot)   cmd_snapshot ;;
   snapshots)  cmd_snapshots ;;

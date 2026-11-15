@@ -61,6 +61,10 @@ ensure_config_parsed() {
 ALL=false
 PASS_ARGS=()
 TARGETS=()
+# Each entry is "<target>|<named|discovered>": the target and whether the
+# operator named it. A named target may be created when it does not
+# exist; a discovered one never is (ADR-004: the provisioning amendment).
+TARGETS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help)   usage; exit 0 ;;
@@ -69,7 +73,7 @@ while [ $# -gt 0 ]; do
     --account)   PASS_ARGS+=(--account "${2:-}"); shift ;;
     --account=*) PASS_ARGS+=("--account=${1#*=}") ;;
     -*)          echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
-    *)           TARGETS+=("$1") ;;
+    *)           TARGETS+=("$1|named") ;;
   esac
   shift
 done
@@ -84,7 +88,7 @@ if [ "$ALL" = true ] || [ ${#TARGETS[@]} -eq 0 ]; then
     exit 1
   fi
   while IFS= read -r line; do
-    [ -n "$line" ] && TARGETS+=("$line")
+    [ -n "$line" ] && TARGETS+=("$line|discovered")
   done <<< "$discovered"
 fi
 
@@ -96,11 +100,71 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
 fi
 
 FAILED=0
-for target in "${TARGETS[@]}"; do
+for record in "${TARGETS[@]}"; do
+  target="${record%%|*}"
+  may_provision="no"
+  [ "${record#*|}" = "named" ] && may_provision="yes"
   case "$target" in
     instabox:*) name="${target#instabox:}" ;;
     *)          name="$target" ;;
   esac
+
+  # Does the machine exist? An absent machine is a different case from a
+  # paused one, and the answer decides what happens next:
+  #
+  #   - The operator NAMED this target. An absent machine is then a
+  #     machine the operator asked for and does not have yet, so it is
+  #     provisioned: deploy.sh creates it, installs the stack and pairs
+  #     it (ADR-013 decision 1). Naming a machine is an instruction;
+  #     creating it is what that instruction means.
+  #   - Fleet discovery found this target. An absent machine is then a
+  #     machine that is in the account's list but was never created (or
+  #     was deleted behind the kit's back). Creating it would spend money
+  #     nobody asked to spend during a batch operation, so it is REPORTED
+  #     and left alone. ADR-013 decision 2 draws the line: creating a
+  #     machine as a side effect of a fleet command is not allowed.
+  #
+  # The check itself is three-valued: exists, absent, or "cannot tell"
+  # (a bad key, a network failure). "Cannot tell" is not "absent" — the
+  # kit does not create a machine it could not look up.
+  exists_state=""
+  "$DIR/providers/instabox.sh" exists "$name" >/dev/null 2>&1
+  exists_rc=$?
+  case "$exists_rc" in
+    0) exists_state="yes" ;;
+    1) exists_state="absent" ;;
+    *) exists_state="unknown" ;;
+  esac
+
+  if [ "$exists_state" = "absent" ]; then
+    if [ "$may_provision" != "yes" ]; then
+      echo "  [SKIP] $name is not created. It is in the fleet but does not exist." >&2
+      echo "         Creating it costs money; create it deliberately:" >&2
+      echo "         $DIR/start.sh instabox:$name" >&2
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+
+    echo "  $name does not exist yet. Provisioning it (create + deploy + pair)..."
+    if ! "$DIR/deploy.sh" "$target" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}; then
+      echo "  [FAIL] could not provision $name." >&2
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+    if [ "${PASS_ARGS[*]:-}" != *"--dry-run"* ]; then
+      # A dry-run deploy changed nothing, so the machine is still absent
+      # and there is nothing to resume. Saying so is the honest result;
+      # resuming it anyway would print a not_found error.
+      if ! "$DIR/providers/instabox.sh" exists "$name" >/dev/null 2>&1; then
+        echo "  [dry-run] $name would be created and deployed; nothing was changed." >&2
+        continue
+      fi
+    fi
+  elif [ "$exists_state" = "unknown" ]; then
+    echo "  [WARN] could not determine whether $name exists; leaving it alone." >&2
+    FAILED=$((FAILED + 1))
+    continue
+  fi
 
   if ! "$DIR/providers/instabox.sh" resume "$name" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}; then
     FAILED=$((FAILED + 1))
