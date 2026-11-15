@@ -274,34 +274,47 @@ if [ "$MODE" = "overview" ]; then
   echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
   echo "============================================================"
 
-  # HOST, SSH, then one column per group.
-  header="HOST SSH"
-  sep="------------------ --------"
+  # HOST, SSH, then one column per group with fixed-width alignment.
+  # Column width is at least max(len(group), 8) + 2 so status strings like
+  # MISSING / DEGRADED and group names never collide or misalign columns.
+  fmt="%-18s %-8s"
+  hdr_args=("HOST" "SSH")
+  sep_args=("------------------" "--------")
   for g in "${OVERVIEW_GROUPS[@]}"; do
-    header="$header $g"
-    sep="$sep ---------"
+    w="${#g}"
+    [ "$w" -lt 8 ] && w=8
+    w=$((w + 2))
+    fmt="$fmt %-${w}s"
+    hdr_args+=("$g")
+    sep_args+=("$(printf "%*s" "$w" "" | tr ' ' '-')")
   done
-  printf "%s\n" "$header"
-  printf "%s\n" "$sep"
+  fmt="$fmt\n"
+
+  # shellcheck disable=SC2059
+  printf "$fmt" "${hdr_args[@]}"
+  # shellcheck disable=SC2059
+  printf "$fmt" "${sep_args[@]}"
 
   for host in "${TARGETS[@]}"; do
     TARGET="$host"
     DISPLAY_HOST="$(transport_display_name "$host")"
 
     if ! transport_reachable "$TARGET"; then
-      row="$DISPLAY_HOST DOWN"
-      for g in "${OVERVIEW_GROUPS[@]}"; do row="$row -"; done
-      printf "%s\n" "$row"
+      row_args=("$DISPLAY_HOST" "DOWN")
+      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("-"); done
+      # shellcheck disable=SC2059
+      printf "$fmt" "${row_args[@]}"
       OFFLINE=$((OFFLINE + 1))
       continue
     fi
     out="$(probe_remote overview 2>/dev/null || echo '')"
-    row="$DISPLAY_HOST UP"
+    row_args=("$DISPLAY_HOST" "UP")
     for g in "${OVERVIEW_GROUPS[@]}"; do
       v="$(overview_value "$g" "$out" 2>/dev/null || true)"
-      row="$row ${v:--}"
+      row_args+=("${v:--}")
     done
-    printf "%s\n" "$row"
+    # shellcheck disable=SC2059
+    printf "$fmt" "${row_args[@]}"
     ONLINE=$((ONLINE + 1))
   done
   print_summary
