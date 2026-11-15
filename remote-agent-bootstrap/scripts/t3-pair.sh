@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# t3-pair.sh — mint a T3 pairing token on THIS host.
+#
+# Run on the TARGET by deploy.sh and t3-pair.sh, via transport_run_script.
+# This is the target half of pairing; the control half (consuming the token
+# with `t3 environment link`) lives in lib/t3.sh and runs on the operator's
+# machine.
+#
+# What it does here:
+#   1. checks `t3 serve` is running (reports SERVE_STATE first, so the
+#      caller can tell a dead server from a dead endpoint)
+#   2. checks Tailscale is up and a Serve mapping exists — the endpoint has
+#      to be reachable from the operator's machine, so a LAN or loopback URL
+#      is never minted
+#   3. runs `t3 pair --tailscale` and parses Token / Pairing URL / Expires
+#
+# Output, for the caller to parse:
+#   SERVE_STATE: ACTIVE | INACTIVE | NO_T3 | NO_TAILSCALE | LOGGED_OUT | NO_SERVE
+#   URL<TAB>TOKEN<TAB>EXPIRES      (only when a token was minted)
+#
+# Exit 0 when a token was minted; non-zero when it was not, with the reason
+# on stderr as PAIR_FAIL: <reason>.
+#
+# Usage: t3-pair.sh [ttl] [label]
+set -uo pipefail
+
+TTL="${1:-15m}"
+LABEL="${2:-from-control}"
+
+export PATH="$HOME/.local/bin:$PATH"
+
+# The token lifetime is interpolated into a command line by the caller.
+# Restrict it here too, at the last hop, so a crafted value cannot become
+# shell syntax even if the caller's own guard is bypassed.
+if ! [[ "$TTL" =~ ^[0-9]+(s|m|h|d)$ ]]; then
+  echo "PAIR_FAIL: invalid ttl '$TTL'" >&2
+  exit 2
+fi
+
+# --- 1. is the T3 server up? ------------------------------------------------
+if ! command -v t3 >/dev/null 2>&1; then
+  echo "SERVE_STATE: NO_T3"
+  echo "PAIR_FAIL: t3 is not installed" >&2
+  exit 3
+fi
+if systemctl --user is-active --quiet t3code 2>/dev/null || pgrep -f "t3 serve" >/dev/null 2>&1; then
+  echo "SERVE_STATE: ACTIVE"
+else
+  echo "SERVE_STATE: INACTIVE"
+  echo "PAIR_FAIL: t3 serve is not running" >&2
+  exit 3
+fi
+
+# --- 2. is Tailscale up and serving? ----------------------------------------
+#
+# `tailscale serve status` prints "No serve config" and exits 0 when nothing
+# is configured, so the exit status alone proves nothing: the output has to
+# be inspected. An empty JSON object is the same signal.
+if ! command -v tailscale >/dev/null 2>&1; then
+  echo "SERVE_STATE: NO_TAILSCALE"
+  echo "PAIR_FAIL: tailscale is not installed" >&2
+  exit 4
+fi
+if ! tailscale status >/dev/null 2>&1; then
+  echo "SERVE_STATE: LOGGED_OUT"
+  echo "PAIR_FAIL: tailscale is logged out" >&2
+  exit 4
+fi
+SERVE_JSON="$(tailscale serve status --json 2>/dev/null || true)"
+if [ -z "$SERVE_JSON" ] || [ "$SERVE_JSON" = "{}" ] || [ "$SERVE_JSON" = "null" ] || [ "$SERVE_JSON" = "[]" ]; then
+  echo "SERVE_STATE: NO_SERVE"
+  echo "PAIR_FAIL: no tailscale serve mapping (run 't3 pair --tailscale' once to provision it)" >&2
+  exit 4
+fi
+echo "SERVE_STATE: SERVING"
+
+# --- 3. mint the token -------------------------------------------------------
+#
+# --tailscale is not optional: it is what makes the endpoint reachable and
+# what puts a Tailscale HTTPS URL in the output. Output is parsed for
+# `Token:`, `Pairing URL:` and `Expires:` lines, as t3-pair.sh has always
+# parsed it.
+PAIR_OUT="$(timeout 90 t3 pair --tailscale --ttl "$TTL" --label "$LABEL" 2>&1 || true)"
+
+TOKEN="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+PAIR_URL="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Pairing URL:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+EXPIRES="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Expires:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+
+if [ -z "$TOKEN" ]; then
+  echo "PAIR_FAIL: no token in t3 pair output" >&2
+  printf '%s\n' "$PAIR_OUT" | sed 's/^/  /' >&2
+  exit 5
+fi
+
+# The link URL is the environment's base URL (the /pair#token= fragment is
+# only used by the browser/app flow); `t3 environment link` takes the base.
+BASE_URL="$(printf '%s' "$PAIR_URL" | sed 's|/pair#.*||')"
+
+# Guard: the URL must be the tailnet HTTPS endpoint, not the LAN/localhost
+# address. A plain http:// URL would send credentials in clear and be
+# unreachable from the operator's machine.
+case "$BASE_URL" in
+  https://*.ts.net/*|https://*.ts.net) : ;;
+  *)
+    echo "PAIR_FAIL: expected a tailscale HTTPS URL, got: ${BASE_URL:-<empty>}" >&2
+    exit 5
+    ;;
+esac
+
+printf 'URL\t%s\t%s\t%s\n' "$BASE_URL" "$TOKEN" "$EXPIRES"
