@@ -9,10 +9,13 @@
 # the teardown.
 #
 # What it does, per target (all of it is deploy.sh --uninstall):
-#   1. runs scripts/uninstall.sh on the target: stops t3code, removes
-#      Magpie (agents back to their own settings), the Pi runtime, the
-#      synced extensions and dotfiles trees, and Tailscale
-#   2. tears down the remote T3 pairing surface (scripts/t3-unpair.sh)
+#   1. tears down the remote T3 pairing surface first (scripts/t3-unpair.sh:
+#      stop t3code, Tailscale Serve off), because the next step logs
+#      Tailscale out and a Serve mapping cannot be cleared by a logged-out
+#      tailscaled
+#   2. runs scripts/teardown.sh on the target: removes Magpie (agents back
+#      to their own settings), the Pi runtime, the synced extensions and
+#      dotfiles trees, the t3code unit, and Tailscale
 #   3. drops the local T3 Code link (lib/t3.sh)
 #   4. removes the managed SSH entry from the kit's config directory
 #

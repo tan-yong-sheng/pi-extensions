@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# uninstall.sh — remove what a deploy installed, on the target.
+# teardown.sh — remove what a deploy installed, on the target.
 #
-# Usage: uninstall.sh [--dry-run] [--keep-magpie] [--keep-tailscale]
+# The target-plane payload of the uninstall. Runs on the TARGET, delivered
+# by transport_run_script; the control plane is deploy.sh --uninstall and
+# the top-level uninstall.sh (a dispatcher over it). The naming rule:
+# scripts/ names what runs on the target, top-level names what the operator
+# types.
+#
+# Usage: teardown.sh [--dry-run] [--keep-magpie] [--keep-tailscale]
 #
 # Run on the target by deploy.sh --uninstall.
 #
