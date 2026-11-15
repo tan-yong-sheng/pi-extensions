@@ -320,6 +320,23 @@ One PR. 2a and 2b are ordered commits, not separate releases: env delivery with
 no consumer is dead weight, and hooks with nothing to deliver cannot demonstrate
 the mechanism.
 
+> **Reconciled against the implementation on 2026-11-15.** The implementation
+> branch `feat/remote-agent-bootstrap-minimal` (HEAD `33d5cd4`) has since
+> landed `config.toml` parsing, `lib/markedfile.sh`, `lib/accounts.sh`,
+> `lib/preflight.sh` and the ADR-012/013/014/015 decisions. Two findings
+> change this slice:
+>
+> 1. **The target plane does not exist.** `[target]` is documented in
+>    `lib/config.sh:17` and promised in `deploy.sh:106`, but the only
+>    production `rb_config_get` call reads `control` (`deploy.sh:129`).
+>    `GH_TOKEN` appears in production code nowhere. Slice 2a is therefore not
+>    "finish what is started" — it is the whole of the target plane.
+> 2. **The account key name moved.** `api_key` is now the current name and
+>    `instabox_api_key` the legacy one (ADR-012, `lib/config.sh:174`).
+>
+> ADR-008 §Reconciliation carries the full findings and the resulting
+> sequencing.
+
 ### 4.1 2a — `target.env` and create-time `env`
 
 Files: `~/.config/remote-agent-bootstrap/target.env` (0600, `KEY=value`),
@@ -506,7 +523,7 @@ and 1b second would write the block-scoped read/write code twice, once for
 | Three tiers with automatic fallback | Two mechanisms, declared per (secret, target) | A proxy failure appears inside the sandbox at request time; `deploy.sh` cannot observe it |
 | `--hooks` opt-in flag | No flag; hooks run on every deploy and are reported | ADR-003/005 determinism; a flag makes hosts differ by argument |
 | Composite `<account>__<name>` names | Bare names + local collision check | Per-account overrides are declined, so the prefix buys nothing |
-| deploy exit 0/1/2 | Kept as 0/1/2 | 2 is unreachable in `deploy.sh` today (`deploy.sh:501`); `status.sh:166` already uses 2 for a usage error, so the meaning is per-script and documented in the help text |
+| deploy exit 0/1/2 | Kept as 0/1/2 | 2 is unreachable in `deploy.sh` today (`deploy.sh:698` returns only `[ "$FAILED" -eq 0 ]`); `status.sh:173` already uses 2 for a usage error, so the meaning is per-script and documented in the help text |
 
 ## 8. Open questions and blockers
 

@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (2026-11-15). No implementation yet. 
+Proposed (2026-11-15). No implementation yet. Reconciled against
+`feat/remote-agent-bootstrap-minimal` on 2026-11-15; the reconciliation
+findings are recorded in §Reconciliation and change decisions 1, 2, 3 and 6.
 
 Amends ADR-006 decision 2, which declined per-account hook overrides. This ADR
 introduces per-hook target selectors that supersede that decision.
@@ -127,7 +129,21 @@ selector if it has at least one of the listed tags.
 overrides as "a naming tax for an unused capability." Tags are now used for
 hook targeting, so the tax is paid.
 
+*Reconciliation note (2026-11-15): the declaration is the primary fleet list
+under ADR-014 decision 3, so the tags live where the deploy already looks for
+machines. `providers/instabox.sh create` must therefore write the tags, not
+only read them — `rb_config_write_machine` composes the declaration block as
+text, so an added `tags = [...]` line rides along without a TOML writer.*
+
 ### 3. Hooks receive secrets through a 0600 staged file, never through exports
+
+*Reconciliation note (2026-11-15): this decision depends on a target plane
+that does not exist yet. `[target]` is documented in `lib/config.sh:17` and
+promised in `deploy.sh:106`, but no production code reads it — the only
+`rb_config_get` call in production is `deploy.sh:129`, which reads `control`.
+See §Reconciliation finding 1. The staging mechanism itself is sound and
+proven: `stage_secret` (`deploy.sh:289`) already writes a 0600 file over the
+transport with the value in a temp file rather than a command line.*
 
 The hook runner stages declared `env` values into a 0600 file on the target
 and sources it in a clean environment:
@@ -251,6 +267,8 @@ tighten policy, never add executable content. A hook is by definition
 | `status.sh` | Add `hooks` drill-down and overview column |
 | `scripts/probe.sh` | Add `hooks` mode |
 | `lib/components.tsv` | Add `hooks` row with `kind = inspect` |
+| `providers/instabox.sh` | Write `tags` on the machine declaration (`rb_config_write_machine`) |
+| `scripts/teardown.sh` | Remove `~/.cache/remote-agent-bootstrap/` (the hook markers) |
 
 ### Backward compatibility
 
@@ -264,7 +282,16 @@ tighten policy, never add executable content. A hook is by definition
 ### Dependencies
 
 - `sha256sum` or `shasum -a 256` on the target for digest computation.
-  Already required by `scripts/probe.sh` for dotfiles sync verification.
+
+  *Reconciliation note (2026-11-15): this is not a new requirement, but the
+  existing one is unchecked. `scripts/probe.sh:149` calls `sha256sum`
+  directly, so a host without coreutils gets an empty digest and a silent
+  comparison failure. The hook runner must not repeat that: it must check
+  for the tool and report the hook as failed when it is missing, because a
+  hook that cannot be digest-checked will re-run on every deploy.*
+
+- A working `[target]` plane. See §Reconciliation finding 1 — it does not
+  exist yet, and this ADR does not build it.
 
 ## Open questions
 
@@ -279,10 +306,150 @@ tighten policy, never add executable content. A hook is by definition
 3. **Hook timeout.** No explicit timeout in v1. A hanging hook blocks the
    deploy. Future: `timeout_seconds` field with a default (300s?).
 
+   *Reconciliation note (2026-11-15): this is now the highest-risk open
+   question. A hook runs on the target over the transport, and the transport
+   has no per-command timeout of its own — `transport_run_script` stages the
+   script and waits. A hook that blocks forever blocks the deploy forever.
+   The timeout should be decided together with the runner, not after it.*
+
 4. **`after-create` event.** Blocked on the question of what is available
    on a freshly created machine. The deploy installs components, so an
    `after-create` hook runs before they exist. That may be useless or may
    require a separate "bootstrap" phase.
+
+5. **Where the target plane is built.** ADR-007 governs secret delivery and
+   is unimplemented. This ADR needs `[target]` values to reach the target.
+   Options: build the target plane as part of this ADR's implementation
+   (it is small — a `rb_config_get target` read and a `stage_secret` call),
+   or land it separately first. The reconciliation recommends the latter:
+   the target plane is useful to every component, not only to hooks, and
+   building it inside a hook ADR buries it.
+
+## Reconciliation against the implementation
+
+This ADR was written before the hook surface was reconciled against
+`feat/remote-agent-bootstrap-minimal` (the implementation branch, HEAD
+`33d5cd4`, 2026-11-15). The two branches diverged at `ef723a6` (2026-11-14),
+and the implementation moved further than the spec knew about. Every claim
+below was checked against the code on that branch, not against the spec.
+
+### What the implementation already has
+
+| Thing | Where | Bearing on this ADR |
+|---|---|---|
+| `config.toml` parsed with `tomllib`, never sourced | `lib/config.sh` | Decision 1's premise holds. `rb_config_get SECTION KEY` already exists and is what a `[[hooks]]` reader would use |
+| Atomic marked-region writes, refuses to clobber | `lib/markedfile.sh` | A `[[hooks]]` array can be written the same way a machine declaration is written |
+| Machine declarations written as text, validated before writing | `providers/instabox.sh:395` (`rb_config_write_machine`) | The `tags` field needs no TOML *writer* — same awk-over-the-region approach |
+| `stage_secret` writes a 0600 file over the transport, never a command line | `deploy.sh:289` | Decision 3's staging mechanism already exists and is proven |
+| Component registry with a parity check | `lib/components.tsv`, `scripts/check-components.sh` | Decision 6's `inspect` row fits the existing pattern |
+| `probe.sh` mode dispatch | `scripts/probe.sh:262` | Decision 6's probe mode fits |
+| Deploy exit codes | `deploy.sh:698` — `[ "$FAILED" -eq 0 ]` | Decision 5's exit 2 needs a real change, not a no-op |
+
+### What the implementation does NOT have, and this ADR depends on
+
+**1. `[target]` is documented but never read by production code.**
+
+`lib/config.sh:17` documents `[target]` as "per-target secrets, delivered,
+never exported", and `deploy.sh:106` says "the deploy reads them by name when
+it stages a secret". But the only calls to `rb_config_get` in production code
+are `deploy.sh:129`, which reads `control`:
+
+```
+for v in MAGPIE_GATEWAY_KEY MAGPIE_GATEWAY_URL TAILSCALE_AUTH_KEY; do
+```
+
+`[target]` is read by `scripts/test-config.sh:152` and by two
+`test-markedfile.sh` assertions — tests only. `GH_TOKEN` appears nowhere in
+production code outside those tests.
+
+So the target plane exists as a **schema and a promise**, not as a
+mechanism. Decision 3 assumes a working one. It does not exist yet.
+
+**This is the single largest gap between this ADR and the implementation, and
+it is not a hook problem.** The hook runner is a consumer of the target
+plane; the target plane itself is what needs building first. ADR-007
+("secret delivery") governs that, and it is still unimplemented.
+
+**2. The account key name moved.**
+
+ADR-009 writes `[accounts.<name>].instabox_api_key`. The implementation
+generalised it: `lib/config.sh:174` reads `api_key` first and
+`instabox_api_key` second, per ADR-012. A hook example that reads
+`instabox_api_key` would be writing a config the implementation still accepts
+but no longer writes.
+
+**3. `[[accounts.<name>.machines]]` is now the primary fleet list.**
+
+ADR-014 made the declaration the *primary* target source, ahead of the API
+and `ssh_config`. ADR-008 decision 2 adds `tags` to those declarations. The
+tags therefore live on the fleet list the deploy actually reads, which is
+better than ADR-008 assumed when it was written — but it also means the tags
+must be written by `providers/instabox.sh create`, not only read.
+
+**4. `sha256sum` is used without a presence check.**
+
+`scripts/probe.sh:149` calls `sha256sum` directly. On a host without it
+(coreutils is near-universal, but not guaranteed), the digest is empty and
+the comparison silently fails. Decision 4's digest marker depends on
+`sha256sum` on the *target*. ADR-008's Dependencies section calls it "already
+required by `scripts/probe.sh`" — that is true only in the sense that
+`probe.sh` also assumes it without checking.
+
+**5. The uninstall surface does not cover hook markers.**
+
+`scripts/teardown.sh` removes the Pi symlink, the extensions tree, the
+dotfiles tree, the T3 runtime, and the staged `/tmp/.gw_key` and
+`/tmp/.ts_key`. It does not remove `~/.cache/remote-agent-bootstrap/`, which
+is where decision 4 puts the markers.
+
+**6. `uninstall.sh` is a dispatcher, not a second implementation.**
+
+`uninstall.sh` ends in `exec "$DIR/deploy.sh" --uninstall "$@"`. Any hook
+teardown must therefore live in `deploy.sh --uninstall` or in
+`scripts/teardown.sh` — not in `uninstall.sh`.
+
+**7. The branches are mergeable.**
+
+`git merge-tree` reports three conflicts, all documentation:
+`lefthook.yml`, `remote-agent-bootstrap/AGENTS.md`, and
+`remote-agent-bootstrap/docs/ADR-004-user-surface.md`. No shell script and
+no library conflicts. The ADR-004 conflict is a config-file rename
+(`config.env` → `config.toml`) in a comment block.
+
+### Changes this reconciliation makes
+
+- **Decision 1** — the `hooks/` directory stays at
+  `~/.config/remote-agent-bootstrap/hooks/`. Verified: the implementation
+  keeps everything operator-owned under `~/.config/remote-agent-bootstrap/`
+  and never writes into the repository, so the trust boundary holds.
+- **Decision 2** — the `tags` field is unchanged in shape, but decision 2 now
+  also requires `providers/instabox.sh create` to write the tags, because the
+  declaration is the primary fleet list (ADR-014 decision 3).
+- **Decision 3** — unchanged in design, but it now names the dependency
+  explicitly: **the target plane does not exist yet**. Decision 3 is
+  implementable only after ADR-007's secret delivery lands, or as part of
+  the same change.
+- **Decision 6** — unchanged, but the `hooks` group adds a **sixth** column
+  to the overview. Verified against `status.sh:267`: "The overview has one
+  column per group, in registry order." The groups are currently `tailscale`,
+  `magpie`, `t3`, `pi`, `dotfiles` — five.
+- **Decision 5** — exit code 2 requires changing `deploy.sh:698`, which
+  currently returns `[ "$FAILED" -eq 0 ]` with no degraded case.
+
+### Sequencing consequence
+
+The reconciliation changes the order. This ADR cannot be implemented first,
+because its secret-delivery mechanism depends on a target plane that does not
+exist. The order is:
+
+1. **Target plane** (`[target]` read by name, staged to the target) — the
+   piece ADR-007 governs and the implementation never built.
+2. **Tags** on machine declarations, written by `create` — decision 2.
+3. **The hook runner** — decisions 1, 3, 4, 5.
+4. **Reporting** — decision 6.
+
+Steps 1 and 2 are independently testable without a live machine. Step 3
+needs the transport. Step 4 needs a target to report on.
 
 ## Alternatives considered
 

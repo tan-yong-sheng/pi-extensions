@@ -112,11 +112,19 @@ environment; live `auth --account work` against `https://api.instabox.sh`.
 
 ### 2a. Target-plane env
 
+> **Reconciled against the implementation on 2026-11-15.** The target plane
+> does not exist on `feat/remote-agent-bootstrap-minimal`: `[target]` is
+> documented in `lib/config.sh:17` and promised in `deploy.sh:106`, but the
+> only production `rb_config_get` call reads `control` (`deploy.sh:129`), and
+> `GH_TOKEN` appears in production code nowhere. This slice is therefore the
+> whole of the target plane, not a completion of it. The `stage_secret`
+> helper (`deploy.sh:289`) already does the 0600 staging correctly.
+
 | Step | What |
 |---|---|
 | 2a.1 | `providers/instabox.sh create --env-file FILE` maps `KEY=value` into the create body's `env` object |
-| 2a.2 | `deploy.sh` loads `target.env` explicitly (never `set -a`) and stages it to SSH targets with `umask 077` |
-| 2a.3 | `scripts/uninstall.sh` removes the staged file |
+| 2a.2 | `deploy.sh` loads `[target]` explicitly (never `set -a`) and stages it to SSH targets with `umask 077` |
+| 2a.3 | `scripts/teardown.sh` removes the staged file |
 
 **Verification.** Local: `bash -n`, `./deploy.sh --dry-run`. Live: a value
 appears in `GET /v1/machines/{id}` `envNames` and in no log; on SSH, the staged
@@ -132,12 +140,20 @@ file is 0600.
 > than `provision/hooks/`, so they sit next to the credentials they consume
 > and outside any git repository. ADR-008 decision 8 records the trust
 > boundary: hooks are operator-controlled, never repo-controlled.
+>
+> ADR-008 §Reconciliation adds two steps and changes one: `tags` must be
+> *written* by `providers/instabox.sh create` (2b.2a), the digest tool must be
+> checked rather than assumed (2b.3a), and the exit-code change touches
+> `deploy.sh:695`, which today returns `[ "$FAILED" -eq 0 ]` with no degraded
+> case (2b.4).
 
 | Step | What |
 |---|---|
 | 2b.1 | `config.toml` gains a `[[hooks]]` array: `id`, `event`, `script`, `env`, `required`, `always`, `targets` |
 | 2b.2 | Machine declarations gain an optional `tags` field, so a hook selects by tag instead of a hardcoded name list (ADR-008 decision 2) |
+| 2b.2a | `providers/instabox.sh create` writes the `tags` field — the declaration is the primary fleet list under ADR-014 decision 3, so a tag the kit never writes is a tag only the operator can set by hand |
 | 2b.3 | The runner: declared values staged to a 0600 file, run with `env -i` plus that file; digest marker on the target at `~/.cache/remote-agent-bootstrap/hooks/<id>.sha256`, written only on exit 0 |
+| 2b.3a | The digest tool is checked, not assumed. `scripts/probe.sh:149` calls `sha256sum` without checking, so a host without coreutils gets an empty digest and a silent comparison failure. The runner reports the hook as failed instead |
 | 2b.4 | Exit codes: 0 all good, 1 a target or a `required=true` hook failed, 2 every target deployed but a `required=false` hook failed |
 | 2b.5 | `hooks/gh-auth.sh` — the one worked hook, which needs `gh` and so fails until something installs it. That is the intended seam |
 
@@ -178,8 +194,13 @@ is deleted, not deferred.
 
 ## Sequencing
 
+> **Reconciled against the implementation on 2026-11-15.** 1a is already
+> implemented on `feat/remote-agent-bootstrap-minimal` (`lib/config.sh`,
+> `lib/markedfile.sh`, `lib/sshconfig.sh`, `lib/accounts.sh`,
+> `lib/preflight.sh`). The remaining sequence is below.
+
 ```
-1a (centralized config) ──► 2a (target env) ──► 2b (hooks) ──► 2c (parity)
+1a (centralized config) ──► 2a (target plane) ──► 2b.2a (tags) ──► 2b (hooks) ──► 2c (parity)
 3 (org secrets, blocked) ──┘
 ```
 
@@ -187,6 +208,11 @@ is deleted, not deferred.
 plane now lives in `config.toml`. 2a and 2b are ordered commits in one PR, not
 separate releases: env delivery with no consumer is dead weight, and hooks with
 nothing to deliver cannot demonstrate the mechanism.
+
+**2a is the target plane itself, not a completion of it.** The implementation
+has the schema and the staging helper but no code that reads `[target]`
+(ADR-008 §Reconciliation finding 1). Building 2a first is what makes 2b
+possible at all.
 
 ADR-009 is one change, not two. It shares the marker and
 atomic-write machinery, and splitting them would write that machinery twice.
@@ -242,3 +268,8 @@ atomic-write machinery, and splitting them would write that machinery twice.
   `config.toml` as `[[hooks]]`; scripts in `hooks/` next to the config, never
   in a repo; target selection by `tags` on machine declarations, which amends
   ADR-006 decision 2's refusal of per-account hook overrides.
+- **2026-11-15** — ADR-008 reconciled against
+  `feat/remote-agent-bootstrap-minimal` (HEAD `33d5cd4`). Three findings
+  change the plan: the target plane does not exist in the implementation, the
+  account key name is now `api_key` (ADR-012), and the two branches merge with
+  three documentation conflicts and no code conflicts.
