@@ -234,6 +234,27 @@ can sit with a wedged tailscaled — the process answers while its long-poll
 to the control plane is dead — and the check reports that with the fix
 instead of declaring the box up.
 
+### Starting a sandbox that does not exist yet
+
+`start.sh` creates a machine you **name** and that does not exist yet:
+`deploy.sh` creates it, installs the stack and pairs it.
+
+```bash
+./start.sh instabox:new-box     # creates new-box, deploys it, then starts it
+```
+
+A machine that fleet discovery **finds** is never created this way — a
+bare `./start.sh` reports the ones that are missing and moves on:
+
+```
+  [SKIP] new-box is not created. It is in the fleet but does not exist.
+         Creating it costs money; create it deliberately:
+         ./start.sh instabox:new-box
+```
+
+Naming a machine is an instruction; listing one is not. That is why the
+fleet never spends money on your behalf.
+
 ## Environment variables
 
 | Var | Required | Default | What it controls |
