@@ -163,11 +163,14 @@ at mode 0600 (`providers/instabox.sh auth` sets it for you).
 ./t3-pair.sh
 ./t3-pair.sh laptop-vm
 
-# Pause a sandbox for the night (programs kept; nothing torn down)
+# Pause the whole fleet for the night (programs kept; nothing torn down)
+./stop.sh
+
+# Or pause one sandbox
 ./stop.sh instabox:dev-box
 
-# Bring it back where it left off, and check its tailnet health
-./start.sh instabox:dev-box
+# Bring everything back where it left off, and check the tailnets
+./start.sh
 ```
 
 ### Flags
@@ -213,8 +216,10 @@ the Tailscale node, the `t3 serve` service and the paired T3 environment
 all come back exactly as they were.
 
 ```bash
-./stop.sh instabox:dev-box      # pause: programs kept
+./stop.sh                       # pause the whole fleet (programs kept)
+./stop.sh instabox:dev-box      # pause one sandbox
 ./start.sh instabox:dev-box     # resume where it left off; checks the tailnet
+./start.sh                      # resume every paused sandbox
 
 # The same verbs, and the rest of the lifecycle, in the provider CLI:
 ./providers/instabox.sh suspend dev-box
