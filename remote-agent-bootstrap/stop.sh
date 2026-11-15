@@ -90,6 +90,23 @@ for target in "${TARGETS[@]}"; do
     instabox:*)
       # The provider CLI takes the bare name.
       name="${target#instabox:}"
+      # A machine that does not exist cannot be paused. Saying so is
+      # clearer than the provider's "no API key" error, which is what an
+      # absent machine used to produce (no account owns it yet).
+      "$DIR/providers/instabox.sh" exists "$name" >/dev/null 2>&1
+      exists_rc=$?
+      if [ "$exists_rc" -ne 0 ]; then
+        case "$exists_rc" in
+          1)
+            echo "ERROR: '$name' does not exist, so there is nothing to pause." >&2
+            ;;
+          *)
+            echo "ERROR: could not determine whether '$name' exists; leaving it alone." >&2
+            ;;
+        esac
+        FAILED=$((FAILED + 1))
+        continue
+      fi
       if ! "$DIR/providers/instabox.sh" suspend "$name" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}; then
         FAILED=$((FAILED + 1))
       fi
