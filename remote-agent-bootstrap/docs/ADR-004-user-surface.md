@@ -205,7 +205,7 @@ not linked into the operator's T3 Code app is not usable yet. So:
   Tailscale Serve mapping) before dropping the local link. Before this
   change the Serve mapping survived the uninstall and kept a port published
   over the tailnet. The teardown runs FIRST, before
-  `scripts/uninstall.sh`, because that script logs Tailscale out — and a
+  `scripts/teardown.sh`, because that script logs Tailscale out — and a
   Serve mapping cannot be cleared by a logged-out tailscaled. The local
   link is still dropped whether or not the remote teardown succeeded (the
   rule above).

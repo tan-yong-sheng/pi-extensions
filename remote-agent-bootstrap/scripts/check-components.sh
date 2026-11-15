@@ -102,8 +102,9 @@ done < <(rows)
 #
 #   probe.sh               the inspector, not a component
 #   check-components.sh    this script
-#   uninstall.sh           removes components rather than installing one, so
-#                          it has no registry row; it runs from
+#   teardown.sh            the target-plane payload of the uninstall;
+#                          removes components rather than installing one,
+#                          so it has no registry row; it runs from
 #                          deploy.sh --uninstall, not from the deploy path
 #   t3-pair.sh             the target half of T3 pairing: mints the token,
 #                          installs nothing; runs from deploy.sh's pairing
@@ -137,7 +138,7 @@ done < <(rows)
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|uninstall.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh) continue ;;
+    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"

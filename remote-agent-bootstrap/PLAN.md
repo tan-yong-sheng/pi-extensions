@@ -1,12 +1,306 @@
-# PLAN: Extended `status.sh` reporting
+# PLAN: Roadmap for the remote-agent bootstrap
+
+> **Status: active.** This file records what the kit is being changed to do
+> next, in the order it should be done, and why. It replaces the earlier
+> status-reporting plan, which landed as ADR-005 and is kept at the bottom
+> for the record.
+
+## Goal
+
+Make one command produce a host that is *usable*, not merely *installed*:
+
+1. `./deploy.sh <target>` provisions the machine, installs the stack, and
+   leaves the operator's local T3 Code app linked to the new environment.
+2. `./deploy.sh --uninstall <target>` reverses that, in the same order.
+3. The kit's own configuration moves from one flat `[control]` table to
+   per-service namespaces, so each product's settings have one obvious home.
+4. Magpie's native sync (`magpie s3`) replaces the kit's hand-written Magpie
+   configuration where the two overlap.
+
+## Current state (baseline)
+
+Verified live on `instabox:work-box-01` (2026-11-15):
+
+- `deploy.sh` runs the whole registry: tailscale, magpie, magpie-daemon,
+  provider, agent-routing, t3, pi, extensions, ext-deps, dotfiles-repo,
+  dotfiles. The deploy completed with 0 failed; `t3code.service` is active
+  in daemon mode (`t3 serve --host 0.0.0.0 --port 3773 --lan`).
+- `t3-pair.sh` already mints a remote pairing token and consumes it locally
+  (`t3 environment link <url> --pairing-code <token>`). It works — it is a
+  **separate command**, so a deploy leaves the operator with a second step
+  to remember.
+- `deploy.sh --uninstall` already drops the local T3 link, by calling
+  `t3-unpair.sh --local-only`. So the teardown half exists; the install half
+  is not in the deploy.
+- `magpie provider add remote-magpie … id=hub` registers the control
+  gateway on the remote, and `scripts/agent-routing.sh` hardcodes six
+  `magpie <agent> hub/group/router-coding` calls.
+- `config.toml` has four table kinds: `[accounts.<name>]`,
+  `[[accounts.<name>.machines]]`, `[control]` (gateway url/key, tailscale
+  key), `[target]` (per-target secrets, never exported).
+- The control machine already runs Magpie's own S3 sync
+  (`s3://magpie-sync` on R2, `auto 30`), carrying providers, keys, settings,
+  profiles, agents' models, library, memory, usage and sign-ins.
+
+### Gaps
+
+- **Gap A — a deploy does not pair.** The operator runs `./deploy.sh` and
+  then has to know to run `./t3-pair.sh`. ADR-001's contract is one command
+  per host; pairing is part of making that host usable.
+- **Gap B — the inverse is only half-wired.** Uninstall drops the link, but
+  the pairing *code* and the Tailscale Serve mapping are not part of the
+  deploy's own lifecycle, so the two commands can disagree.
+- **Gap C — `[control]` is a mixed bag.** Three unrelated products'
+  credentials share one flat table, and the table's name says nothing about
+  what it holds.
+- **Gap D — Magpie configuration is duplicated by hand.** The provider
+  registration and the six agent routings are hardcoded in scripts, while
+  Magpie has a native sync that already carries the same information
+  (agents' models = the routing bindings; providers = the provider
+  registration).
+
+## Proposed changes
+
+### 1) The deploy pairs, and the uninstall unpairs
+
+**Rule: `deploy.sh` is one command, and the T3 link is part of what it
+installs.** ADR-004 already made the uninstall drop the local link; this
+completes the pair so the two halves live in the same command.
+
+Order inside `deploy.sh`:
+
+```
+… registry components install in file order …
+  T3          (t3.sh: installs t3, writes t3code.service, enables it)
+  PAIRING     (new: mint + link)
+  PI          (pi, extensions, ext-deps)
+  DOTFILES    (dotfiles-repo, dotfiles)
+```
+
+Pairing runs **after** T3 and **before** the Pi steps, because pairing needs
+`t3 serve` to be up, and because a failed pair should not prevent the rest
+of the stack from installing.
+
+What "pairing" means, per host:
+
+1. `t3 serve` must be active. `scripts/t3.sh` already installs it as a
+   `systemd --user` service; the deploy waits for it to be active.
+2. Tailscale Serve must be provisioned. `scripts/t3.sh` already sets the
+   Tailscale operator role (`tailscale set --operator=$USER`) so
+   `t3 pair --tailscale` can publish the endpoint. Pairing fails loudly with
+   the reason (no Tailscale, logged out, no Serve config) rather than
+   minting a URL the operator's machine cannot reach.
+3. `t3 pair --tailscale --ttl <ttl> --label <label>` on the remote; parse
+   `Token:` and `Pairing URL:`.
+4. The URL must be a `https://*.ts.net` URL. Anything else is rejected.
+5. `t3 environment link <url> --pairing-code <token> --access <mode>` on the
+   control machine.
+
+**Reuse, do not rewrite.** `t3-pair.sh` already implements steps 1–5
+(`t3-pair.sh:203-380`), including the retry, the URL guard, and the
+"print the command by hand" fallback. The deploy should call that logic
+rather than have a second copy. Two ways:
+
+| Option | Shape | Cost |
+|---|---|---|
+| **A. `deploy.sh` shells out to `t3-pair.sh`** | `deploy.sh` calls `t3-pair.sh <target>` after the registry loop | smallest diff; the pairing code stays in one file; `t3-pair.sh` keeps its own CLI |
+| **B. extract a library** | move the per-host pairing into `lib/t3pair.sh`, and both `t3-pair.sh` and `deploy.sh` call it | cleaner seam, one copy of the logic; larger diff, touches a working script |
+
+**Recommendation: A for this wave, B when `t3-pair.sh` next changes.** A is
+a few lines in `deploy.sh` and cannot break the proven script. The rule
+against duplication still holds because there is one implementation — the
+deploy calls it.
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--no-pair` | deploy, do not pair |
+| `--pair-ttl <dur>` | token lifetime (default `15m`, same as `t3-pair.sh`) |
+| `--pair-access <mode>` | `read-only`…`full-access` (default `full-access`) |
+
+`--dry-run` prints the pairing plan and changes nothing — it must not mint
+a token or touch the local T3 database.
+
+**Uninstall is the reverse, and now is.**
+`deploy.sh --uninstall` runs the remote T3 teardown (`scripts/t3-unpair.sh`:
+stop the t3code service, turn the Tailscale Serve mapping off) FIRST, then
+`scripts/teardown.sh` for the rest. The T3 teardown must come first because
+`scripts/teardown.sh` logs Tailscale out, and a Serve mapping cannot be
+cleared by a logged-out tailscaled. Then the local link is dropped. That
+fixes Gap B: the Serve mapping no longer survives an uninstall.
+
+Order in the uninstall (reverse of the deploy):
+
+```
+  remote T3 surface teardown   (scripts/t3-unpair.sh: t3code stop, Serve off)
+  remote components removal    (scripts/teardown.sh)
+  local T3 link drop           (lib/t3.sh)
+  …
+```
+
+The rule stays ADR-004's: **the local link is dropped whether or not the
+remote teardown succeeded** — a link to a dead host is the problem the
+operator is trying to solve.
+
+### 2) `config.toml`: `[control]` retired, per-service namespaces
+
+**Goal: one obvious home per product, and one flat table retired.**
+
+```toml
+[services.tailscale]
+auth_key = "tskey-…"                 # fallback: [control].tailscale_auth_key
+
+[services.magpie]
+daemon_flags = "--web --lan"
+
+[services.magpie.hub]                # the peer Magpie the fleet points at
+enabled = true
+url  = "http://100.94.91.88:3425"    # fallback: [control].magpie_gateway_url
+key  = "sk-…"                        # fallback: [control].magpie_gateway_key
+id   = "hub"                         # provider id on the remote
+name = "remote-magpie"               # provider name on the remote
+group = "router-coding"              # used as hub/group/<group>
+agents = ["pi", "claude", "codex", "opencode", "dsh", "hermes"]
+
+[services.magpie.s3]                 # magpie's native sync
+enabled = true
+bucket = "magpie-sync"
+endpoint = "https://<account>.r2.cloudflarestorage.com"
+region = "auto"
+path_style = true
+access_key_id = "…"
+secret_access_key = "…"
+passphrase = "…"                     # same on the control machine and every VM
+sections = ["library"]               # library | providers | keys | agents | …
+follow = true
+auto_minutes = 15
+```
+
+Decisions:
+
+- **`[control]` is deprecated, not deleted.** Its three keys stay readable
+  as fallbacks; the kit prints a one-line notice naming the new location.
+  The table is removed once no config uses it.
+- **Precedence:** `env > [services.*] > [control] legacy > default`.
+- **A table is optional.** A config with no `[services]` behaves exactly as
+  today — no migration is forced.
+- **No per-component toggle framework.** `[services.*]` holds *settings*;
+  it is not a component registry and does not gain `enabled` per component
+  except where a *feature* has one (hub, s3). The registry
+  (`lib/components.tsv`) remains the only list of what exists.
+- **The table names match the product**, not the provider instance:
+  `services.magpie.hub`, not `services.magpie.remote-magpie`. The provider
+  *name* is a value inside it (`name = "remote-magpie"`).
+- **`s3` is named after the backend**, not the word "sync", because
+  `magpie sync` already means "refresh the model catalog", and because
+  Magpie also offers WebDAV and GitHub backends with different fields.
+
+### 3) Magpie native sync replaces the hand-written Magpie config
+
+**`magpie s3` on the remote, `follow on`, pulls the library.**
+
+Magpie's sync sections are `providers, settings, profiles, keys, agents,
+library, memory, usage, sign-ins`. What the kit does by hand today maps
+onto them:
+
+| Kit does by hand | Magpie section | Can the kit drop it? |
+|---|---|---|
+| `magpie provider add remote-magpie … id=hub` | `providers` | yes, if `providers=yes` |
+| `magpie <agent> hub/group/router-coding` ×6 | `agents` | yes, if `agents=yes` |
+| `magpie daemon install --web --lan` | — (not synced) | no, still the kit's job |
+| instructions, MCP servers, skills | `library` | — (not synced today) |
+
+**This is a trust-boundary decision, not a refactor.**
+
+- `sections = ["library"]` → the VM stays a *hub client*: it keeps its own
+  `hub` provider and its own `hub/group/…` bindings, and pulls the library
+  (instructions, MCP servers, skills) from the bucket. **`agent-routing`
+  and `provider` both stay.**
+- `sections = ["providers", "keys", "agents", "library"]` → the VM becomes a
+  *replica*: every cloud API key is replicated to every VM (sealed with the
+  passphrase, but replicated), the local `hub` provider becomes
+  unnecessary, and `agent-routing` and `provider` can be **deleted**.
+
+**Recommendation: ship `library` first** (one new component, no
+deletions), then pilot the full set on **one** VM and check
+`magpie s3 preview` and `magpie pi` on it before touching `agent-routing`.
+The pilot is required because the control machine binds its agents to
+`magpie/group/router-coding` — its *own* group — so a synced binding
+resolves against the VM's own gateway, and the group must exist there.
+
+**What Magpie's library does not carry: Pi's hooks and subagents.**
+`magpie library` covers exactly three categories — instructions, MCP
+servers, skills. There is no `magpie library hooks` or `magpie library
+subagents`, and `magpie --help` has no hook/subagent command at all. Pi's
+hooks and subagents live in `~/.pi/agent` and keep flowing through the
+existing `git archive` of `extensions/` and `dotfiles/`. **One transport
+per tool**, deliberately.
+
+## Implementation phases
+
+Each phase is one commit and ends in a verifiable state.
+
+1. **Phase 1 — the deploy pairs.** Add the pairing step to `deploy.sh`
+   (option A), the three flags, the dry-run plan, and the tests. Make
+   `deploy.sh --uninstall` tear down the remote Tailscale Serve mapping as
+   well as the local link. *Verify live on a fresh sandbox: one command
+   leaves the environment in `t3 environment list`.*
+2. **Phase 2 — `[services.*]` namespaces.** The config reader, the
+   fallback chain, the `[control]` deprecation notice, `provider.sh` and
+   `agent-routing.sh` reading config instead of hardcoded values, the
+   preflight checks. *Verify: an existing config with only `[control]`
+   deploys identically; a config with `[services.magpie.hub]` deploys with
+   the new values.*
+3. **Phase 3 — `magpie-sync` component.** The new registry row, the script,
+   the probe mode, `magpie s3 off` in the uninstall, the preflight checks.
+   `sections = ["library"]`. *Verify live on a pilot VM: the library is
+   present and the hub still routes.*
+4. **Phase 4 — decide the replication model.** Pilot
+   `sections = ["providers","keys","agents","library"]` on one VM. If the
+   bindings resolve, delete the `agent-routing` and `provider` components
+   and retire the hub. If they do not, keep the hub and document why.
+
+## Non-goals / constraints
+
+- No `[services.*]`-as-a-component-registry. `lib/components.tsv` stays the
+  single list of what exists and what status reports (ADR-003 parity).
+- No forced migration. `[control]` keeps working until the user moves it.
+- No secret material in output, logs, or committed files.
+- The pairing code and the S3 secret never travel on a command line
+  (ADR-007).
+- One command per host stays the contract (ADR-001).
+
+## Open questions
+
+- Should `deploy.sh` fail when pairing fails, or warn and continue? The
+  deploy's stop-on-first-failure rule says fail; but a host that is fully
+  installed and merely unpaired is still useful. **Unresolved.**
+- Should the pairing code be stored anywhere, so a later `t3 environment
+  list` can be reconciled without the remote? The link already lands in the
+  local T3 Code database, which may be enough. **Unresolved.**
+- Does `magpie s3` on a headless VM need the `--lan` daemon flavour, or
+  does the sync need the full app? **Unresolved — test in phase 3.**
+
+## Decision record
+
+- **Recorded:** 2026-11-15
+- **Decision:** The deploy pairs and the uninstall unpairs, in one command
+  pair; `config.toml` gains per-service namespaces and retires `[control]`;
+  Magpie's native sync is adopted for the library first, and the
+  replication model is decided by a pilot, not by assumption.
+
+---
+
+## Superseded: the extended status-reporting plan
 
 > **Status: superseded in part.** The grouped status surface landed in
-> ADR-005. The overview is now organised by top-level product group
+> ADR-005. The overview is organised by top-level product group
 > (`tailscale`, `magpie`, `t3`, `pi`, `dotfiles`) rather than by component,
 > the narrow per-component drill-downs are gone, and the deploy has no
 > opt-out flags. What remains open below is marked as such.
 
-## Goal
+### Goal
 
 Expand `status.sh` (and its remote probe) to report operational details that are currently missing but useful for fleet bootstrap and ongoing maintenance:
 
@@ -14,9 +308,7 @@ Expand `status.sh` (and its remote probe) to report operational details that are
 2. **Dotfiles/config sync status** from `~/.pi/agent/dotfiles/.config` to `~/.config` on each target.
 3. **Machine provisioning provenance**: whether a target was created/managed via provider SDK/API key (e.g. InstaBox) or is a manually provisioned/traditional host, with room for future cloud hosting providers.
 
-This document records the intended scope and design so implementation can proceed incrementally without ambiguity.
-
-## Current state (baseline)
+### Current state (baseline)
 
 - `status.sh` supports:
   - `overview`: compact `HOST | SSH | MAGPIE | T3 | TAILSCALE`
@@ -26,115 +318,15 @@ This document records the intended scope and design so implementation can procee
   - T3 presence/version/service/mode
   - Tailscale presence/state/IP/version
   - **Pi/coding-agent presence/version/extension count/runtime** (`pi` mode exists; overview/drill-down exposure is partial/inconsistent with README hints)
-- `README.md` documents `./status.sh laptop-vm coding-agent` and `dotfiles` drill-downs, but current implementation does not fully expose these modes/columns. This plan should align docs, probe, and CLI.
+- `README.md` documents `./status.sh laptop-vm coding-agent` and `dotfiles` drill-downs, but current implementation does not fully expose these modes/columns.
 - Provisioning metadata today is implicit:
   - InstaBox targets use `instabox:<name>` transport and managed SSH entries in `ssh.d/`
   - Traditional hosts are bare SSH names in `ssh_config`/`vms.txt`
   - No persisted "created by API/SDK" fact is surfaced in status output
 
-## Proposed changes
-
-### 1) Coding agent installation status
-
-**What to report (per host):**
-- `PRESENT`: installed/missing (`pi` on PATH, initially)
-- `VERSION`: `pi --version` (head line)
-- `RUNTIME`: e.g. `bun <ver>` or `node <ver>` if detectable
-- `EXTENSIONS`: count of entries in `$HOME/.pi/agent/extensions` (directory or `.ts/.js` files), as a lightweight signal
-- Optional future-proof field: agent name/kind (`pi`) to allow multiple coding agents later
-
-**Where:**
-- `scripts/probe.sh`: keep/extend `pi|coding-agent` mode output as a stable pipe-delimited schema.
-- `status.sh`:
-  - Add `coding-agent` (alias `pi`) drill-down table: `HOST | PRESENT | VERSION | EXTENSIONS | RUNTIME`
-  - Consider adding a `PI/AGENT` column to `overview` (or keep overview compact and rely on drill-down; decide in implementation based on table width).
-
-**Notes:**
-- Detection must be read-only and best-effort; missing tools/dirs report `MISSING`/`-`, not failure.
-- Do not assume a specific install location beyond PATH and `$HOME/.pi/agent`.
-
-### 2) Dotfiles/config sync status (`~/.pi/agent/dotfiles/.config` → `~/.config`)
-
-**What to report (per host):**
-- Source presence: does `$HOME/.pi/agent/dotfiles/.config` exist? (indicates dotfiles repo/mirror staged on host)
-- Sync state summary: `IN_SYNC` / `DRIFT` / `NO_SOURCE` / `NO_TARGET` / `UNKNOWN`
-- Counts/details (best-effort): number of tracked files compared, mismatched files, missing-on-target, extra-not-tracked (optional)
-- Last-applied hint if cheaply available (e.g. marker file written by `dotfiles-sync.sh`, if introduced); otherwise omit
-
-**How to determine (probe-side, cheap & deterministic):**
-- Compare relative file set and content hashes under `~/.pi/agent/dotfiles/.config` vs corresponding paths in `~/.config` (same mapping `dotfiles-sync.sh` applies).
-- Use portable tools available on targets (`find`, `sha256sum`/`shasum`, `sort`); degrade gracefully if hash tools unavailable (fall back to size/mtime heuristic or report `UNKNOWN`).
-- Limit scope to the tracked config tree (`.config` mirror) to avoid scanning the entire home directory.
-
-**Where:**
-- `scripts/probe.sh`: add `dotfiles` mode returning a compact summary, e.g. `source_present|state|tracked|mismatched|missing|marker` (exact schema to finalize).
-- `status.sh`: add `dotfiles` drill-down table, e.g. `HOST | SOURCE | STATE | TRACKED | MISMATCHED | MISSING | NOTE`
-- Optional: include a terse `DOTFILES` column in overview only if width remains readable.
-
-**Notes:**
-- "Synced" means target `$HOME/.config/<path>` matches the tracked source copy; do not conflate with git cleanliness on the control machine.
-- Report drift factually; remediation remains `dotfiles-sync.sh` (not auto-fixed by status).
-
-### 3) Machine provisioning provenance (SDK/API-key created vs manual)
-
-**What to report (per host):**
-- `PROVIDER/TRANSPORT`: e.g. `ssh` (traditional), `instabox`, future providers
-- `PROVISIONED_VIA`: `api/sdk` / `manual` / `unknown`
-- `MANAGED`: whether lifecycle/config is provider-managed by this toolkit (e.g. InstaBox `ssh.d/<name>.conf` present) vs hand-written
-- Optional identifiers when known/safe: provider resource name/id, region/image (only if already stored locally; do not require extra API calls in default status path)
-
-**How to determine (control-machine side, no secrets leaked):**
-- Parse target syntax: `<transport>:<name>` implies provider transport.
-- **InstaBox**: if target resolves via `lib/instabox.sh` conventions and `ssh.d/<name>.conf` exists under `$CONFIG_DIR/ssh.d/`, treat as API/SDK-managed sandbox created through `providers/instabox.sh` flow (or at least provider-managed). Distinguish "managed config present" from "created this session" if metadata is unavailable.
-- **Traditional SSH**: bare host from `ssh_config`/`vms.txt` with no provider marker → `manual/unknown` (not API-created by this toolkit).
-- **Future providers**: extend the same pattern — provider transport + provider state/metadata file under config dir indicates API/SDK-managed lifecycle.
-
-**Persisted metadata (recommended, small and explicit):**
-- When a provider lifecycle CLI creates/imports a machine, record a minimal local metadata record (e.g. `~/.config/remote-agent-bootstrap/state/<provider>/<name>.json` or a single TSV) with: `provider`, `name`, `created_via=api`, `created_at`, optional remote id. Mode 0600/0700 as appropriate; no API keys.
-- `status.sh` reads this local state; it must not call provider APIs by default (keeps status fast/offline-friendly and avoids credential requirements). An opt-in `--refresh-provenance` could query APIs later.
-
-**Where:**
-- `status.sh`: new `provisioning` (or `fleet`) drill-down, e.g. `HOST | TRANSPORT | PROVISIONED_VIA | MANAGED | PROVIDER_REF | NOTE`
-- Optionally include `TRANSPORT/PROVISIONED` in overview if space permits.
-
-## CLI / UX shape (proposed)
-
-- Keep existing modes working: `overview`, `magpie`, `tailscale`, `t3`
-- Add/align modes: `coding-agent` (alias `pi`), `dotfiles`, `provisioning`
-- Preserve `--help` output generated from header comments; update usage block accordingly
-- `README.md`/`GUIDE.md` must match actual flags/modes/columns
-
-## Implementation phases
-
-1. **Probe schema & collection**
-   - Finalize pipe-delimited output schemas for `coding-agent` and `dotfiles` in `scripts/probe.sh` (backward-compatible where possible).
-   - Add robust, portable checks and safe defaults.
-2. **Status rendering**
-   - Add drill-downs in `status.sh` (`coding-agent`, `dotfiles`, `provisioning`).
-   - Decide overview columns (balance signal vs width); update hints.
-3. **Provisioning metadata**
-   - Define local state/metadata format and write it from provider lifecycle flows (starting with InstaBox create/import paths).
-   - Read/display in `status.sh` without live API calls.
-4. **Docs & verification**
-   - Update `README.md` and `GUIDE.md` examples.
-   - `bash -n` on touched scripts; manual checks against `--help`, `overview`, and each drill-down with/without reachable targets.
-
-## Non-goals / constraints
-
-- No auto-remediation (status is observational).
-- No mandatory provider API calls during `status.sh` default runs.
-- No secret material in output or committed files.
-- Keep scripts small, portable bash, consistent with ADR-001 (lean bootstrap, no framework creep).
-- Extensible to future providers/coding agents without redesigning the transport interface.
-
-## Open questions (to resolve during implementation)
+### Open questions (from the superseded plan)
 
 - ~~Should `overview` grow columns (`PI`, `DOTFILES`, `PROV`) or remain minimal with stronger drill-down hints?~~ Resolved: the overview has one column per group, and the `PROV` column is gone — provenance is not a group and the overview carries only the reachability fact.
 - Exact "IN_SYNC" definition when local-only files exist in `~/.config` outside the tracked mirror (ignore vs warn).
 - Whether `dotfiles-sync.sh` should emit/write a lightweight "last applied" marker/signature to improve status accuracy.
 - For InstaBox, can/should we distinguish "created by this toolkit via API" vs "adopted existing sandbox" purely from local evidence? (may require metadata at create/adopt time)
-
-## Decision record
-
-- **Recorded:** 2026-05-29
-- **Decision:** Yes — capture this plan in `PLAN.md` now, then implement in phases (probe → status UI → provenance metadata → docs) to support coding-agent install visibility, dotfiles sync visibility, and SDK/API-key provisioning provenance in `status.sh`.

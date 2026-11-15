@@ -441,7 +441,7 @@ uninstall_host() {
   #
   #    Order matters, and it is the reverse of what it looks like.
   #    scripts/t3-unpair.sh stops the t3code service and turns off the
-  #    Tailscale Serve mapping that pairing installed. scripts/uninstall.sh
+  #    Tailscale Serve mapping that pairing installed. scripts/teardown.sh
   #    logs Tailscale out (step 5 there), and a Serve mapping cannot be
   #    cleared by a logged-out tailscaled. So the T3 teardown has to happen
   #    while the tailnet identity is still there.
@@ -458,10 +458,10 @@ uninstall_host() {
 
   # 2. Remove the rest of what the deploy installed, on the target.
   if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would run scripts/uninstall.sh on the target"
+    echo "    [dry-run] would run scripts/teardown.sh on the target"
   else
-    if ! remote_run_script "$SCRIPTS_DIR/uninstall.sh"; then
-      echo "  [FAIL] the uninstall script failed on $TRANSPORT_TARGET"
+    if ! remote_run_script "$SCRIPTS_DIR/teardown.sh"; then
+      echo "  [FAIL] the teardown script failed on $TRANSPORT_TARGET"
       remote_failed=true
     fi
   fi
@@ -575,7 +575,7 @@ deploy_host() {
   fi
 
   # --uninstall stops here: everything below installs, and everything below
-  # has a matching removal in scripts/uninstall.sh.
+  # has a matching removal in scripts/teardown.sh.
   if [ "$UNINSTALL" = true ]; then
     uninstall_host
     return $?
