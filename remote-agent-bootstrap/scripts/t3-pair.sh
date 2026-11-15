@@ -9,14 +9,13 @@
 # What it does here:
 #   1. checks `t3 serve` is running (reports SERVE_STATE first, so the
 #      caller can tell a dead server from a dead endpoint)
-#   2. checks Tailscale is up, its control connection is healthy, and a
-#      Serve mapping exists — the endpoint has to be reachable from the
-#      operator's machine, so a LAN or loopback URL is never minted, and a
-#      node whose control connection is wedged is not trusted to mint one
-#   3. runs `t3 pair --tailscale` and parses Token / Pairing URL / Expires
+#   2. checks Tailscale is up and its control connection is healthy — a
+#      node whose control connection is wedged is not trusted to mint a token
+#   3. runs `t3 pair --tailscale` (which creates the serve mapping if needed)
+#      and parses Token / Pairing URL / Expires
 #
 # Output, for the caller to parse:
-#   SERVE_STATE: ACTIVE | INACTIVE | NO_T3 | NO_TAILSCALE | LOGGED_OUT | DEGRADED | NO_SERVE
+#   SERVE_STATE: ACTIVE | INACTIVE | NO_T3 | NO_TAILSCALE | LOGGED_OUT | DEGRADED
 #   URL<TAB>TOKEN<TAB>EXPIRES      (only when a token was minted)
 #
 # Exit 0 when a token was minted; non-zero when it was not, with the reason
@@ -96,13 +95,9 @@ if [ -n "$TS_WEDGE" ]; then
   echo "           Restart tailscaled on this host (sudo systemctl restart tailscaled) and pair again." >&2
   exit 4
 fi
-SERVE_JSON="$(tailscale serve status --json 2>/dev/null || true)"
-if [ -z "$SERVE_JSON" ] || [ "$SERVE_JSON" = "{}" ] || [ "$SERVE_JSON" = "null" ] || [ "$SERVE_JSON" = "[]" ]; then
-  echo "SERVE_STATE: NO_SERVE"
-  echo "PAIR_FAIL: no tailscale serve mapping (run 't3 pair --tailscale' once to provision it)" >&2
-  exit 4
-fi
-echo "SERVE_STATE: SERVING"
+# Note: we do NOT check for an existing tailscale serve mapping here.
+# `t3 pair --tailscale` creates the serve config automatically when it runs.
+# The preflight only checks Tailscale health; the pairing call handles serve.
 
 # --- 3. mint the token -------------------------------------------------------
 #
