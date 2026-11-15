@@ -60,9 +60,9 @@ instabox_ensure_ready() {
       ;;
     suspended)
       if [ "$(ib_get_machine "$id" | jq -r '.autoSuspendedAt // empty')" != "" ]; then
-        status="$(ib_request POST "/v1/machines/$id/wake")"
+        status="$(ib_request POST "/v1/machines/$id/wake" --idem "$(ib_idem_key rb-wake)")"
       else
-        status="$(ib_request POST "/v1/machines/$id/resume")"
+        status="$(ib_request POST "/v1/machines/$id/resume" --idem "$(ib_idem_key rb-resume)")"
       fi
       if ! ib_ok "$status"; then
         ib_error

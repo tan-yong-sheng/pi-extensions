@@ -20,8 +20,13 @@
 #
 # Usage:
 #   ./start.sh <target> [target...]       Resume/start specific targets
+#   ./start.sh --all                      Resume/start every configured target
 #   ./start.sh --dry-run <target>         Show what would happen
 #   ./start.sh --account <name> <target>  Pin the account for key resolution
+#
+# With no arguments, --all is the default: every machine the kit can
+# discover (declarations, then the InstaBox API, then ssh_config hosts —
+# the same order as deploy.sh and status.sh, ADR-014 decision 2).
 #
 # A target is an InstaBox sandbox name ("instabox:dev-box"). Exit 0 only
 # when every target is running and its Tailscale control connection
@@ -34,18 +39,32 @@ usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
 }
 
-if [ $# -eq 0 ]; then
-  echo "Usage: $0 <target> [target...]" >&2
-  echo "  Resume paused, or start stopped, InstaBox sandboxes." >&2
-  echo "  Run '$0 --help' for the long form." >&2
-  exit 2
-fi
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
+SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 
+# Load the discovery helpers (rb_discover_targets, rb_account_diagnostics).
+# status.sh does the same; ensure_config_parsed is defined here because
+# start.sh is not a lib consumer, it only needs the target list.
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
+  fi
+}
+
+ALL=false
 PASS_ARGS=()
 TARGETS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help)   usage; exit 0 ;;
+    --all)       ALL=true ;;
     --dry-run)   PASS_ARGS+=(--dry-run) ;;
     --account)   PASS_ARGS+=(--account "${2:-}"); shift ;;
     --account=*) PASS_ARGS+=("--account=${1#*=}") ;;
@@ -54,6 +73,27 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# Resolve targets: explicit list, or the discovered fleet when --all.
+if [ "$ALL" = true ] || [ ${#TARGETS[@]} -eq 0 ]; then
+  ensure_config_parsed
+  discovered="$(rb_discover_targets)" || true
+  if [ -z "$discovered" ]; then
+    echo "No targets found (no accounts, empty fleet, or no ssh_config hosts)." >&2
+    rb_account_diagnostics 2>/dev/null || true
+    exit 1
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
+fi
+
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  echo "Usage: $0 [--all] [target...]" >&2
+  echo "  Resume paused, or start stopped, InstaBox sandboxes." >&2
+  echo "  Run '$0 --help' for the long form." >&2
+  exit 2
+fi
 
 FAILED=0
 for target in "${TARGETS[@]}"; do
