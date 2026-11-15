@@ -77,6 +77,12 @@ if ! ./scripts/test-deploy-failure.sh; then
   fail "a failing component does not fail the deploy"
 fi
 
+# --- 5b. credential preflight ---------------------------------------------
+section "credential preflight"
+if ! ./scripts/test-preflight.sh; then
+  fail "the preflight does not validate credentials as specified"
+fi
+
 # --- 6. marked-region editing ---------------------------------------------
 section "marked-region editing"
 if ! ./scripts/test-markedfile.sh; then

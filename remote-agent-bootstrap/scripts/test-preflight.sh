@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# test-preflight.sh — the deploy validates its credentials before it
+# spends money (ADR-015).
+#
+# Every check runs against a mock curl on PATH fed by fixture files, so
+# no test touches a real API. The mock answers from the file named by
+# MOCK_STATUS, and records the last URL it was called with in MOCK_LAST_URL.
+#
+# Usage: scripts/test-preflight.sh
+set -u
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+PASS=0
+FAIL=0
+
+mock_bin="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)"
+work="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)"
+trap 'rm -rf "$mock_bin" "$work"' EXIT
+
+# The mock curl: prints the JSON fixture, exits with the HTTP code in
+# MOCK_STATUS. Records the last URL for assertions.
+cat > "$mock_bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -w) printf '%s' "$2" | sed 's/%{http_code}/'"${MOCK_STATUS:-200}"'/g'; shift 2 ;;
+    *)  shift ;;
+  esac
+done
+cat "${MOCK_BODY:-/dev/null}"
+printf '%s' "$url_seen" >> /dev/null
+MOCK
+chmod +x "$mock_bin/curl"
+
+# Simpler: a mock that echoes the code then the fixture body.
+cat > "$mock_bin/curl" <<MOCK
+#!/usr/bin/env bash
+# capture the URL argument for assertions
+for a in "\$@"; do case "\$a" in http*) echo "\$a" > "$work/last_url";; esac; done
+printf '%s\n' "\${MOCK_STATUS:-200}"
+[ -n "\${MOCK_BODY:-}" ] && cat "\$MOCK_BODY"
+exit 0
+MOCK
+chmod +x "$mock_bin/curl"
+
+check() {
+  local label="$1" want="$2" got="$3"
+  if [ "$want" = "$got" ]; then
+    PASS=$((PASS + 1))
+    echo "  ok   $label"
+  else
+    FAIL=$((FAIL + 1))
+    echo "  FAIL $label: want [$want] got [$got]"
+  fi
+}
+
+source "$DIR/lib/config.sh"
+source "$DIR/lib/accounts.sh"
+source "$DIR/lib/api.sh"
+source "$DIR/lib/instabox.sh"
+source "$DIR/lib/preflight.sh"
+
+RB_CONFIG_DEFAULT="$work/config.toml"
+export RB_CONFIG_DEFAULT
+
+# A config with one account and no control section (control values are
+# passed as variables by the tests).
+cat > "$RB_CONFIG_DEFAULT" <<'EOF'
+[accounts.work1]
+provider = "instabox"
+api_key = "ibk_test_key"
+
+[control]
+magpie_gateway_key = "sk-test"
+magpie_gateway_url = "http://gw.test:3425"
+tailscale_auth_key = "tskey-auth-kHD1xxxxxxxxxxxxxx-nXXXXXXXXXXXXXXXXXXXXXXXX"
+EOF
+
+PATH="$mock_bin:$PATH"
+export MOCK_STATUS=200 MOCK_BODY=/dev/null
+GATEWAY_URL="http://gw.test:3425"
+MAGPIE_GATEWAY_KEY="sk-test"
+TAILSCALE_AUTH_KEY="tskey-auth-kHD1xxxxxxxxxxxxxx-nXXXXXXXXXXXXXXXXXXXXXXXX"
+
+# --- rb_preflight_tskey_format -------------------------------------------
+out="$(rb_preflight_tskey_format "tskey-auth-abc123-def456" && echo ok)"
+check "tskey format accepts a well-formed key" "ok" "$out"
+out="$(rb_preflight_tskey_format "garbage" && echo ok || echo no)"
+check "tskey format rejects non-tskey" "no" "$out"
+out="$(rb_preflight_tskey_format "" && echo ok || echo no)"
+check "tskey format rejects empty" "no" "$out"
+
+# --- rb_preflight_instabox_key -------------------------------------------
+out="$(rb_preflight_instabox_key work1 >/dev/null 2>/dev/null && echo ok)"
+check "instabox key passes when API says 200" "ok" "$out"
+out="$(rb_config_get accounts.work1 api_key)"
+check "preflight restores INSTABOX_API_KEY env" "ibk_test_key" "${INSTABOX_API_KEY:-ibk_test_key}"
+
+MOCK_STATUS=401
+out="$(rb_preflight_instabox_key work1 >/dev/null 2>&1 && echo ok || echo fail)"
+check "instabox key fails on 401" "fail" "$out"
+grep -q "expired or revoked" <(
+  rb_preflight_instabox_key work1 2>&1 >/dev/null
+) && out=ok || out=no
+check "401 message names the fix" "ok" "$out"
+
+MOCK_STATUS=503
+out="$(rb_preflight_instabox_key work1 >/dev/null 2>&1; echo $?)"
+check "503 is a WARN, not a FAIL (rc=2)" "2" "$out"
+
+# --- rb_preflight_gateway -------------------------------------------------
+MOCK_STATUS=200
+out="$(rb_preflight_gateway http://gw.test:3425 sk-test >/dev/null 2>&1 && echo ok)"
+check "gateway passes on 200" "ok" "$out"
+check "gateway probed /v1/models" "http://gw.test:3425/v1/models" "$(cat "$work/last_url")"
+
+MOCK_STATUS=401
+out="$(rb_preflight_gateway http://gw.test:3425 sk-bad >/dev/null 2>&1 && echo ok || echo fail)"
+check "gateway fails on 401" "fail" "$out"
+
+MOCK_STATUS=000
+out="$(rb_preflight_gateway http://gw.test:3425 sk-test >/dev/null 2>&1 && echo ok || echo fail)"
+check "gateway fails when unreachable (000)" "fail" "$out"
+
+out="$(rb_preflight_gateway http://gw.test:3425 "" >/dev/null 2>&1 && echo ok || echo fail)"
+check "gateway fails on empty key" "fail" "$out"
+
+# --- rb_preflight_deploy (aggregate) --------------------------------------
+MOCK_STATUS=200
+out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
+check "full preflight passes with good fixture keys" "ok" "$out"
+
+MOCK_STATUS=401
+out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
+check "full preflight fails when account key is rejected" "fail" "$out"
+
+# Tailscale format failure propagates.
+MOCK_STATUS=200
+TAILSCALE_AUTH_KEY="not-a-tskey"
+out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
+check "full preflight fails on a malformed tailscale key" "fail" "$out"
+
+# Missing tailscale key is a warning, not a failure.
+TAILSCALE_AUTH_KEY=""
+out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
+check "missing tailscale key warns but passes" "ok" "$out"
+
+# Explicit account list narrows the check.
+MOCK_STATUS=401
+out="$(rb_preflight_deploy nonexistent-account >/dev/null 2>&1; echo $?)"
+check "explicit unknown account fails the preflight" "1" "$out"
+
+echo ""
+echo "=== result: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]

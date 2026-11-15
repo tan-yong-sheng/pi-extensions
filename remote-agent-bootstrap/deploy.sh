@@ -23,6 +23,7 @@
 #   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
 #   ./deploy.sh --account <name>             Pin the account for a new machine
 #   ./deploy.sh --no-create                  Never create a machine; use what exists
+#   ./deploy.sh --skip-preflight             Skip the credential checks (ADR-015)
 #
 # Configuration (in order of precedence):
 #   1. Environment variables already set in the shell
@@ -67,6 +68,8 @@ source "$DIR/lib/targets.sh"
 source "$DIR/lib/config.sh"
 # shellcheck source=lib/accounts.sh
 source "$DIR/lib/accounts.sh"
+# shellcheck source=lib/preflight.sh
+source "$DIR/lib/preflight.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
@@ -124,6 +127,7 @@ while [ $# -gt 0 ]; do
     --dry-run)         DRY_RUN=true; shift ;;
     --uninstall)       UNINSTALL=true; shift ;;
     --no-create)       NO_CREATE=true; shift ;;
+    --skip-preflight)  SKIP_PREFLIGHT=true; shift ;;
     --account)         RB_ACCOUNT="${2:-}"; shift 2 ;;
     --account=*)       RB_ACCOUNT="${1#*=}"; shift ;;
     --coding-agent)
@@ -234,9 +238,25 @@ if [ "$UNINSTALL" != true ] && [ -z "$MAGPIE_GATEWAY_KEY" ]; then
 fi
 
 GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
+SKIP_PREFLIGHT=false
 # The Magpie web daemon is bound to localhost unless --lan is given. The
 # fleet reaches it over Tailscale, so --lan is the default here.
 MAGPIE_DAEMON_FLAGS="${MAGPIE_DAEMON_FLAGS:---web --lan}"
+
+# Preflight — validate the credentials before anything is created or
+# contacted (ADR-015). A dead key must fail here, in one second, not
+# after the machine was created and money spent. An uninstall skips it:
+# it must work when credentials are broken. --skip-preflight bypasses
+# loudly, for a temporary provider outage with a key the operator knows
+# is good.
+if [ "$UNINSTALL" != true ] && [ "$SKIP_PREFLIGHT" != true ] && [ "$DRY_RUN" != true ]; then
+  echo "[preflight] checking credentials..."
+  if ! rb_preflight_deploy; then
+    echo "[preflight] credential checks failed; the deploy stopped before touching any machine." >&2
+    echo "           Fix the keys above, or run with --skip-preflight to bypass." >&2
+    exit 1
+  fi
+fi
 
 # Stage secrets on the remote via stdin (0600 file) instead of the command
 # line, where they would be visible in `ps` output.

@@ -26,6 +26,7 @@ the area you are changing; the ADR index says which.
 | [ADR-012](docs/ADR-012-account-provider-field.md) | An account names its provider; the key name does not |
 | [ADR-013](docs/ADR-013-deploy-provisions-the-target.md) | The deploy creates the machine when it does not exist |
 | [ADR-014](docs/ADR-014-config-toml-is-the-only-prerequisite.md) | `config.toml` is the only prerequisite; `ssh_config` is a convenience |
+| [ADR-015](docs/ADR-015-preflight-validates-credentials.md) | The deploy validates its credentials before it spends money |
 
 Four more are **designed but not implemented**. They are not on this branch
 yet — they arrive with the configuration-layout work — so read them on the
@@ -60,6 +61,14 @@ carries the `instabox:` prefix, so it is reached over the API rather
 than by resolving a hostname. The three ways "no targets" happens (no
 account, a broken account, an empty fleet) get three different
 messages.
+
+**ADR-015** makes the deploy validate its credentials before it spends
+money: account keys against the provider API, the gateway key and URL
+against `/v1/models`, and the Tailscale key's format (honestly stated —
+no endpoint can validate an auth key without registering a machine).
+A dead credential stops the deploy in seconds, before any machine is
+created. `status.sh` and `--uninstall` never run it: both must work
+when credentials are broken.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.
@@ -147,11 +156,12 @@ It covers, in order:
 3. target discovery (`scripts/test-targets.sh`)
 4. the Tailscale login step (`scripts/test-tailscale.sh`)
 5. deploy failure handling (`scripts/test-deploy-failure.sh`)
-6. marked-region editing (`scripts/test-markedfile.sh`)
-7. `ssh_config` block editing (`scripts/test-sshconfig.sh`)
-8. the provider's ssh_config lifecycle (`scripts/test-instabox-ssh.sh`)
-9. every relative markdown link resolves (`scripts/check-links.py`)
-10. every entrypoint's `--help` exits 0
+6. the credential preflight (`scripts/test-preflight.sh`)
+7. marked-region editing (`scripts/test-markedfile.sh`)
+8. `ssh_config` block editing (`scripts/test-sshconfig.sh`)
+9. the provider's ssh_config lifecycle (`scripts/test-instabox-ssh.sh`)
+10. every relative markdown link resolves (`scripts/check-links.py`)
+11. every entrypoint's `--help` exits 0
 
 To run one check on its own, run that script directly.
 
