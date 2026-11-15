@@ -5,6 +5,47 @@
 Accepted — implemented in `status.sh`, `deploy.sh`, `lib/components.tsv`,
 `scripts/probe.sh` and `scripts/check-components.sh` (2026-11-13).
 
+Amended 2026-11-15: the `tailscale` group's wide table gains an `ONLINE`
+and a `HEALTH` column, and the overview's `tailscale` cell can read
+`DEGRADED`. See "Changes of 2026-11-15: tailscale control-plane health"
+below.
+
+## Changes of 2026-11-15: tailscale control-plane health
+
+The tailscale group's state column lied once. On 2026-11-15 a sandbox sat
+for hours with a wedged tailscaled: the process answered `tailscale status`
+with exit 0 and `BackendState=Running`, while its long-poll to the control
+plane had died (`map response long-poll timed out`, `Self.Online=false`,
+non-empty `Health[]`) and every Serve HTTPS request timed out. The status
+read `OK` because the state was `Running`. A dashboard that says OK during
+an outage is worse than one that is down.
+
+So the group reads two more fields from the same `tailscale status --json`
+it already fetches, and the columns change:
+
+| Group | Columns |
+|---|---|
+| `tailscale` | `PRESENT`, `TAILSCALE_IP`, `STATE`, `ONLINE`, `HEALTH` |
+
+`VERSION` gives way to `HEALTH`: the version is a fact about the install,
+the health entries are facts about the connection, and the wide table is
+what the operator reads during an incident. The version stays in the
+per-component probe mode for tooling that wants it.
+
+The overview cell gains a state:
+
+- **`tailscale`** — `OK` when the node is running, `Self.Online` is true
+  and `Health[]` is empty; `DEGRADED` when the process is up but the
+  control connection is not (`Online=false` or a non-empty `Health[]`);
+  `AUTH` when the node needs a login; `MISSING` when Tailscale is not
+  installed.
+
+The same fields gate pairing: `scripts/t3-pair.sh` refuses to mint a token
+on a node whose control connection is wedged (ADR-015's principle, applied
+one step later — do not spend a token on an endpoint that cannot answer).
+That gate is ADR-015's to describe; this ADR records only the status
+change.
+
 ## Context
 
 `status.sh` reported one overview column and one drill-down per *component*.
@@ -123,6 +164,8 @@ healthy.
 
 - **`tailscale`** — single component, so its own status: `OK`, `AUTH` when
   the node needs a login, `MISSING` when Tailscale is not installed.
+  Amended 2026-11-15: `DEGRADED` when the process is up but the control
+  connection is wedged; see the amendment above.
 - **`magpie`** — `OK` when the provider tests healthy, the daemon is up and
   agent routing has found the key agents. `FAIL` when the provider or the
   daemon is broken. `PARTIAL` when the group is up but routing is not.

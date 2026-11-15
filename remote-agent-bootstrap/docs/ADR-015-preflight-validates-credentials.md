@@ -8,6 +8,37 @@ Accepted — implemented in `deploy.sh` (`preflight`), `lib/preflight.sh` and
 Extends ADR-013 (deploy provisions the target) and ADR-014 (config.toml is
 the only prerequisite).
 
+Amended 2026-11-15 (later the same day): the principle reaches the pairing
+step — `scripts/t3-pair.sh` refuses to mint a token on a target whose
+Tailscale control connection is wedged, the same don't-spend-on-a-broken-
+endpoint rule one hop earlier than the preflight but after it. See
+"Amendment: the pairing gate" below.
+
+## Amendment: the pairing gate
+
+The same day, a second spend-on-a-broken-endpoint failure showed up one
+step later in the deploy: a sandbox's tailscaled sat wedged — `tailscale
+status` exit 0, `BackendState=Running`, but `Self.Online=false`,
+`Health[]` carrying `map response long-poll timed out`, every Serve HTTPS
+request timing out. Pairing on that node would have minted a token for an
+endpoint the operator cannot reach, linked a dead environment into the
+app, and left the deploy reporting a paired host that is not paired in any
+usable sense.
+
+So the target half of pairing checks the control connection before it
+mints: `scripts/t3-pair.sh` reads the same `tailscale status --json` the
+status probe reads and refuses with `SERVE_STATE: DEGRADED` when
+`Self.Online` is false or `Health[]` is non-empty, naming the health
+entries and the fix (`sudo systemctl restart tailscaled` on the target).
+A failed pair does not fail the deploy — the stack is installed and merely
+unpaired, as ADR-004 already says — but the reason is now the truth.
+
+This is the preflight's principle applied to the token: validate before
+you spend, and state honestly what a check can and cannot see. The gate
+runs on the target, at mint time, because that is where the truth about
+the control connection lives; the control machine cannot see it (the
+preflight's Tailscale row is format-only for the same reason).
+
 ## Context
 
 A deploy that reaches the target with a broken credential wastes the work
