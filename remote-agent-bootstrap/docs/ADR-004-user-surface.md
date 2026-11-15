@@ -5,6 +5,13 @@
 Accepted — implemented as `providers/instabox.sh {snapshot,snapshots,create --bootstrap}`
 and `deploy.sh --uninstall` (2026-11-13).
 
+Amended 2026-11-15: the deploy pairs (the T3 link is part of what a deploy
+installs, `--no-pair` skips it), `deploy.sh --uninstall` tears down the
+remote T3 surface as well as the local link, and `uninstall.sh` exists at
+the top level as a dispatcher over `deploy.sh --uninstall` — a second name
+for one operation, kept thin so the two cannot drift. See "Changes of
+2026-11-15" below.
+
 Amends ADR-001, which dropped the uninstall script; see "Changes to ADR-001".
 
 Renumbered from ADR-003 to ADR-004 on 2026-11-13. ADR-003 is
@@ -49,7 +56,8 @@ surface is:
 
 | Script | The one job |
 |---|---|
-| `deploy.sh` | Make a target ready, and undo that with `--uninstall` |
+| `deploy.sh` | Make a target ready and usable (install + pair), and undo that with `--uninstall` |
+| `uninstall.sh` | The same undo, as a command of its own (thin dispatcher over `deploy.sh --uninstall`) |
 | `status.sh` | Say what a target has |
 | `t3-pair.sh` | Pair a T3 environment, and link it locally |
 | `t3-unpair.sh` | Drop the local T3 link, and tear down the remote T3 surface |
@@ -178,6 +186,39 @@ which now installs four more things. ADR-001's "Drop: … uninstall script" line
 is therefore withdrawn, and its "one command per host" consequence is
 extended, not replaced: `deploy.sh` takes `--uninstall` rather than a new
 script.
+
+## Changes of 2026-11-15: the deploy pairs, and the uninstall unpairs
+
+A deploy installed the T3 service but left the pairing to a second command.
+ADR-001's contract is one command per host, and a host whose environment is
+not linked into the operator's T3 Code app is not usable yet. So:
+
+- **The deploy pairs.** After the registry components install,
+  `deploy.sh` runs `scripts/t3-pair.sh` on the target (ensure `t3 serve` is
+  up, check the Tailscale Serve mapping, `t3 pair --tailscale`) and links
+  the environment locally through `lib/t3.sh`. `--no-pair` skips it;
+  `--pair-ttl` and `--pair-access` tune it. A failed pair does not fail the
+  deploy — the stack is fully installed and merely unpaired, and
+  `./t3-pair.sh <target>` pairs later — but it is reported loudly.
+- **The uninstall unpairs fully.** `deploy.sh --uninstall` now tears the
+  remote T3 surface down (scripts/t3-unpair.sh: stop t3code, turn off the
+  Tailscale Serve mapping) before dropping the local link. Before this
+  change the Serve mapping survived the uninstall and kept a port published
+  over the tailnet. The local link is still dropped whether or not the
+  remote teardown succeeded (the rule above).
+- **`uninstall.sh` exists at the top level** as a thin dispatcher over
+  `deploy.sh --uninstall` (`exec deploy.sh --uninstall "$@"`). It adds no
+  logic of its own, so the two cannot disagree about what an uninstall
+  does. This is deliberately a second name, not a second implementation:
+  the "two names drift apart" rule is about logic, and a dispatcher has
+  none.
+- **The pairing seam.** The target half lives in `scripts/t3-pair.sh` and
+  `scripts/t3-unpair.sh` (delivered by `transport_run_script`); the control
+  half lives in `lib/t3.sh` (`rb_t3_link`, `rb_t3_unlink`,
+  `rb_t3_resolve_id`). The top-level `t3-pair.sh` / `t3-unpair.sh` call the
+  same seam, so there is one copy of each half. The top-level scripts keep
+  their interfaces: pairing outside a deploy, unpairing a host that is
+  already gone, and `--prune-dead` are still separate jobs.
 
 ## Alternatives considered
 

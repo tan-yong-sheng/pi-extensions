@@ -234,11 +234,13 @@ which the overview already covers. See
 
 ---
 
-## Step 7: Pair a T3 environment (optional)
+## Step 7: Pair a T3 environment
 
-`deploy.sh` installs the `t3 serve` service. Pairing is a separate step: it
-mints a short-lived token and publishes an endpoint that only your machine
-consumes.
+The deploy pairs by itself: after installing the stack it mints a token on
+the target and links it into your local T3 Code app, so `deploy.sh` alone
+leaves the environment usable. Skip it with `--no-pair` and pair later
+with `t3-pair.sh`, which is also the way to re-pair when a token has
+expired:
 
 ```bash
 ./remote-agent-bootstrap/t3-pair.sh              # every configured host
@@ -455,9 +457,10 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 
 ## What's deliberately out of scope
 
-- **Uninstall** — `./deploy.sh --uninstall <host>` tears down what the deploy
-  installed, including the local T3 link. `magpie uninstall --yes` on the
-  target removes Magpie itself.
+- **Uninstall** — `./deploy.sh --uninstall <host>` (or `./uninstall.sh <host>`,
+  the same thing as a command of its own) tears down what the deploy
+  installed, including the local T3 link and the remote Tailscale Serve
+  mapping. `magpie uninstall --yes` on the target removes Magpie itself.
 - **Web console** — removed; `status.sh` covers fleet health.
 - **Parallel deployment** — `deploy.sh` stays sequential.
 

@@ -7,6 +7,9 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
+- Pairs the T3 environment: mints a token on the target and links it into
+  the local T3 Code app, so one command leaves the host usable (skip with
+  `--no-pair`; pair later with `./t3-pair.sh <target>`)
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
@@ -34,8 +37,9 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 
 - No interactive menus, no web console
 - No removal of Magpie itself (use `magpie uninstall --yes` on the target).
-  `deploy.sh --uninstall <target>` tears down what the deploy installed,
-  including the local T3 link
+  `deploy.sh --uninstall <target>` (or `./uninstall.sh <target>`) tears down
+  what the deploy installed, including the local T3 link and the remote
+  Tailscale Serve mapping
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration
@@ -133,10 +137,15 @@ at mode 0600 (`providers/instabox.sh auth` sets it for you).
 ./deploy.sh --dry-run --host laptop-vm
 
 # Tear down what the deploy installed, including the local T3 link
+# (both of these do the same thing)
 ./deploy.sh --uninstall laptop-vm
+./uninstall.sh laptop-vm
 
 # Custom coding agent
 ./deploy.sh --coding-agent pi
+
+# Deploy without pairing; pair later with ./t3-pair.sh laptop-vm
+./deploy.sh --no-pair laptop-vm
 
 # Also sync the Magpie library (skills, MCP, instructions)
 ./deploy.sh --library
@@ -164,6 +173,10 @@ at mode 0600 (`providers/instabox.sh auth` sets it for you).
 | `--dry-run` | off | Show what would run, change nothing |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
 | `--library` | off | Also run `magpie library sync` |
+| `--no-pair` | off | Skip the T3 pairing step (pair later with `./t3-pair.sh`) |
+| `--pair-ttl <duration>` | `15m` | Pairing token lifetime |
+| `--pair-access <mode>` | `full-access` | Access granted to the local T3 Code app |
+| `--uninstall` | off | Remove what the deploy installed (or use `./uninstall.sh`) |
 
 There are no opt-out flags. A deploy installs every component in
 `lib/components.tsv`.
