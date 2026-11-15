@@ -145,7 +145,7 @@ fi
 
 # --- 10. entrypoint help ---------------------------------------------------
 section "entrypoint help"
-for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./providers/instabox.sh; do
+for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./providers/instabox.sh; do
   if out="$("$cmd" --help 2>&1)"; then
     echo "  ok   $cmd --help"
   else

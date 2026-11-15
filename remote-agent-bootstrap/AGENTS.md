@@ -86,6 +86,13 @@ To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase 
   - The API client (`lib/api.sh`) is the only place that knows an InstaBox route. A verb reaches the API through `ib_request`; it never calls `curl` itself.
   - A mutating call carries an `Idempotency-Key`, accepts `--dry-run`, and confirms a destructive act before doing it (`--yes` skips the prompt).
   - Top-level commands (`deploy.sh`, `status.sh`, `t3-pair.sh`) interact **only** through the transport seam.
+- **T3 pairing seam**: pairing is two-sided, and each side has its own home.
+  The target half (mint the token, tear the surface down) lives in
+  `scripts/t3-pair.sh` and `scripts/t3-unpair.sh`, delivered with
+  `transport_run_script`. The control half (link, unlink, resolve a link id)
+  lives in `lib/t3.sh` as functions (`rb_t3_link`, `rb_t3_unlink`,
+  `rb_t3_resolve_id`). The top-level `t3-pair.sh` / `t3-unpair.sh` are
+  dispatchers over that seam, and `deploy.sh` pairs through it directly.
 - **Pluggable stages (`scripts/`)**:
   - Each deployment step is a small standalone target script under `scripts/` (`scripts/tailscale.sh`, `scripts/magpie.sh`, `scripts/magpie-daemon.sh`, `scripts/provider.sh`, `scripts/agent-routing.sh`, `scripts/t3.sh`, `scripts/coding-agent.sh`, `scripts/ext-deps.sh`, `scripts/probe.sh`).
   - Scripts are executed on the target via `transport_run_script`.
