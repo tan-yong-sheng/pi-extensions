@@ -664,6 +664,10 @@ deploy_host() {
       pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
       echo "    [WARN] pairing skipped: ${pair_state:-target unreachable or t3 absent}" >&2
       printf '%s\n' "$pair_out" | grep -a "PAIR_FAIL:" | sed 's/^/           /' >&2 || true
+      if [ "$pair_state" = "DEGRADED" ]; then
+        echo "           Tailscale on the target is up but wedged; the control connection is dead." >&2
+        echo "           Fix it there: sudo systemctl restart tailscaled — then pair with ./t3-pair.sh $TARGET."
+      fi
     fi
   elif [ "$PAIR" = true ] && [ "$DRY_RUN" = true ]; then
     echo "  [dry-run] would pair the T3 environment (mint token on target, link locally)"

@@ -209,6 +209,8 @@ for host in "${TARGETS[@]}"; do
       INACTIVE)     echo "         t3 serve is not running there. Deploy again to install and start it." ;;
       NO_TAILSCALE) echo "         Tailscale is not installed there. Tailscale is required for pairing." ;;
       LOGGED_OUT)   echo "         Tailscale is logged out there. Run 'sudo tailscale up' there, then pair again." ;;
+      DEGRADED)     echo "         Tailscale there is up but its control connection is unhealthy.";
+                    echo "         Restart tailscaled there (sudo systemctl restart tailscaled), then pair again." ;;
       NO_SERVE)     echo "         No Tailscale Serve endpoint there. Run 't3 pair --tailscale' there once, then pair again." ;;
       *)            echo "         could not reach $DISPLAY_HOST or the pairing failed." ;;
     esac

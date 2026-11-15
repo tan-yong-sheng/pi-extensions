@@ -9,13 +9,14 @@
 # What it does here:
 #   1. checks `t3 serve` is running (reports SERVE_STATE first, so the
 #      caller can tell a dead server from a dead endpoint)
-#   2. checks Tailscale is up and a Serve mapping exists — the endpoint has
-#      to be reachable from the operator's machine, so a LAN or loopback URL
-#      is never minted
+#   2. checks Tailscale is up, its control connection is healthy, and a
+#      Serve mapping exists — the endpoint has to be reachable from the
+#      operator's machine, so a LAN or loopback URL is never minted, and a
+#      node whose control connection is wedged is not trusted to mint one
 #   3. runs `t3 pair --tailscale` and parses Token / Pairing URL / Expires
 #
 # Output, for the caller to parse:
-#   SERVE_STATE: ACTIVE | INACTIVE | NO_T3 | NO_TAILSCALE | LOGGED_OUT | NO_SERVE
+#   SERVE_STATE: ACTIVE | INACTIVE | NO_T3 | NO_TAILSCALE | LOGGED_OUT | DEGRADED | NO_SERVE
 #   URL<TAB>TOKEN<TAB>EXPIRES      (only when a token was minted)
 #
 # Exit 0 when a token was minted; non-zero when it was not, with the reason
@@ -51,11 +52,19 @@ else
   exit 3
 fi
 
-# --- 2. is Tailscale up and serving? ----------------------------------------
+# --- 2. is Tailscale up, healthy, and serving? ------------------------------
 #
 # `tailscale serve status` prints "No serve config" and exits 0 when nothing
 # is configured, so the exit status alone proves nothing: the output has to
 # be inspected. An empty JSON object is the same signal.
+#
+# A `tailscale status` that exits 0 is also not health. A wedged tailscaled
+# answers status with exit 0 and BackendState=Running while its control
+# connection is dead (observed live 2026-11-15 on a sandbox: Self.Online
+# false, non-empty Health[], every Serve HTTPS request timing out). A token
+# minted on such a node pairs an endpoint the operator cannot reach, so the
+# control connection is checked the same way probe.sh checks it: Online
+# must be true and Health[] must be empty.
 if ! command -v tailscale >/dev/null 2>&1; then
   echo "SERVE_STATE: NO_TAILSCALE"
   echo "PAIR_FAIL: tailscale is not installed" >&2
@@ -64,6 +73,27 @@ fi
 if ! tailscale status >/dev/null 2>&1; then
   echo "SERVE_STATE: LOGGED_OUT"
   echo "PAIR_FAIL: tailscale is logged out" >&2
+  exit 4
+fi
+TS_WEDGE=""
+if command -v python3 >/dev/null 2>&1; then
+  TS_WEDGE="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  online=(d.get("Self") or {}).get("Online")
+  health=d.get("Health") or []
+  if online is False:
+    print("Self.Online is false")
+  for h in health:
+    print(h)
+except Exception:
+  pass' 2>/dev/null || true)"
+fi
+if [ -n "$TS_WEDGE" ]; then
+  echo "SERVE_STATE: DEGRADED"
+  echo "PAIR_FAIL: tailscale control connection is unhealthy:" >&2
+  printf '%s\n' "$TS_WEDGE" | sed 's/^/           /' >&2
+  echo "           Restart tailscaled on this host (sudo systemctl restart tailscaled) and pair again." >&2
   exit 4
 fi
 SERVE_JSON="$(tailscale serve status --json 2>/dev/null || true)"

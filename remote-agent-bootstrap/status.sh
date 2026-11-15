@@ -333,20 +333,23 @@ echo "============================================================"
 # reads one table instead of four.
 case "$GROUP" in
   tailscale)
-    printf "%-18s %-10s %-16s %-20s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "VERSION"
-    printf "%-18s %-10s %-16s %-20s %s\n" "------------------" "----------" "----------------" "--------------------" "-------"
+    printf "%-18s %-10s %-16s %-20s %-8s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "ONLINE" "HEALTH"
+    printf "%-18s %-10s %-16s %-20s %-8s %s\n" "------------------" "----------" "----------------" "--------------------" "--------" "------------------------------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:tailscale 2>/dev/null || echo '0|||')"
-      IFS='|' read -r present state ip ver <<< "$out"
+      out="$(probe_remote group:tailscale 2>/dev/null || echo '0||||')"
+      IFS='|' read -r present state ip ver online health <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-" "-"
       else
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "OK" "${ip:--}" "${state:--}" "${ver:--}"
+        # The backend can report itself Running with a dead control
+        # connection (observed live 2026-11-15), so the Online flag and
+        # Health[] are shown, not the state alone.
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "OK" "${ip:--}" "${state:--}" "${online:--}" "${health:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
