@@ -43,10 +43,9 @@ pi_present=0
 if command -v pi >/dev/null 2>&1; then pi_present=1; fi
 
 # --- magpie ---------------------------------------------------------------
-prov="MISSING"; daemon="MISSING"; agents="0"; magpie_ver=""; sync_sig=""
+daemon="MISSING"; magpie_ver=""
 if [ "$magpie_present" -eq 1 ]; then
   magpie_ver="$(safe "$(magpie --version 2>/dev/null | head -1)")"
-  if magpie provider test hub >/dev/null 2>&1; then prov="OK"; else prov="FAIL"; fi
   # `magpie daemon status` exits 0 even when the service is not installed,
   # so its output decides, not its exit code. The output is captured before
   # it is truncated: piping a multi-line command straight into `head` gives
@@ -57,14 +56,6 @@ if [ "$magpie_present" -eq 1 ]; then
     *"isn't installed"*|*"not installed"*|"") daemon="DOWN" ;;
     *) daemon="OK" ;;
   esac
-  agents="$(magpie ls 2>/dev/null | grep -c 'hub/' || true)"
-  agents="$(printf '%s' "$agents" | tr -d '[:space:]')"
-  [ -n "$agents" ] || agents="0"
-  # `magpie library status` does not exist; `magpie library` lists what the
-  # library holds and is the only summary the CLI offers.
-  sync_sig="$(magpie library 2>&1 | head -1 || true)"
-  if [ -z "$sync_sig" ]; then sync_sig="$(magpie daemon status 2>&1 | head -1 || true)"; fi
-  sync_sig="$(safe "$sync_sig")"
 fi
 
 # --- t3 -------------------------------------------------------------------
@@ -229,12 +220,10 @@ fi
 
 magpie_col="MISSING"
 if [ "$magpie_present" -eq 1 ]; then
-  if [ "$prov" = "OK" ] && [ "$daemon" = "OK" ] && [ "$routing_count" -gt 0 ] 2>/dev/null; then
+  if [ "$daemon" = "OK" ]; then
     magpie_col="OK"
-  elif [ "$prov" = "FAIL" ] || [ "$daemon" = "DOWN" ]; then
-    magpie_col="FAIL"
   else
-    magpie_col="PARTIAL"
+    magpie_col="DOWN"
   fi
 fi
 
@@ -278,8 +267,8 @@ case "$mode" in
     echo "$ts_present|$ts_state|$ts_ip|$ts_ver"
     ;;
   group:magpie)
-    # present|provider|daemon|routing|version|sync
-    echo "$magpie_present|$prov|$daemon|$routing_count|$magpie_ver|$sync_sig"
+    # present|daemon|version
+    echo "$magpie_present|$daemon|$magpie_ver"
     ;;
   group:t3)
     # present|version|service|mode

@@ -274,12 +274,12 @@ if [ "$MODE" = "overview" ]; then
   echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
   echo "============================================================"
 
-  # HOST, SSH, then one column per group with fixed-width alignment.
+  # HOST, then one column per group with fixed-width alignment.
   # Column width is at least max(len(group), 8) + 2 so status strings like
   # MISSING / DEGRADED and group names never collide or misalign columns.
-  fmt="%-18s %-8s"
-  hdr_args=("HOST" "SSH")
-  sep_args=("------------------" "--------")
+  fmt="%-18s"
+  hdr_args=("HOST")
+  sep_args=("------------------")
   for g in "${OVERVIEW_GROUPS[@]}"; do
     w="${#g}"
     [ "$w" -lt 8 ] && w=8
@@ -300,15 +300,15 @@ if [ "$MODE" = "overview" ]; then
     DISPLAY_HOST="$(transport_display_name "$host")"
 
     if ! transport_reachable "$TARGET"; then
-      row_args=("$DISPLAY_HOST" "DOWN")
-      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("-"); done
+      row_args=("$DISPLAY_HOST")
+      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("OFFLINE"); done
       # shellcheck disable=SC2059
       printf "$fmt" "${row_args[@]}"
       OFFLINE=$((OFFLINE + 1))
       continue
     fi
     out="$(probe_remote overview 2>/dev/null || echo '')"
-    row_args=("$DISPLAY_HOST" "UP")
+    row_args=("$DISPLAY_HOST")
     for g in "${OVERVIEW_GROUPS[@]}"; do
       v="$(overview_value "$g" "$out" 2>/dev/null || true)"
       row_args+=("${v:--}")
@@ -338,7 +338,7 @@ case "$GROUP" in
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       out="$(probe_remote group:tailscale 2>/dev/null || echo '0|||')"
@@ -352,39 +352,39 @@ case "$GROUP" in
     done
     ;;
   magpie)
-    printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "HOST" "PRESENT" "PROVIDER" "DAEMON" "ROUTING" "VERSION" "SYNC/MODEL"
-    printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "------------------" "----------" "----------" "----------" "---------" "------------------------" "----------"
+    printf "%-18s %-10s %-10s %s\n" "HOST" "PRESENT" "DAEMON" "VERSION"
+    printf "%-18s %-10s %-10s %s\n" "------------------" "----------" "----------" "------------------------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:magpie 2>/dev/null || echo '0|||||')"
-      IFS='|' read -r present prov daemon routing ver sync_sig <<< "$out"
+      out="$(probe_remote group:magpie 2>/dev/null || echo '0|MISSING|')"
+      IFS='|' read -r present daemon ver <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "MISSING" "MISSING" "-" "-" "-" "-"
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
       else
-        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "OK" "${prov:--}" "${daemon:--}" "${routing:-0}" "${ver:--}" "${sync_sig:--}"
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "OK" "${daemon:--}" "${ver:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
     ;;
   t3)
-    printf "%-18s %-10s %-12s %-8s %s\n" "HOST" "PRESENT" "SERVICE" "MODE" "VERSION"
-    printf "%-18s %-10s %-12s %-8s %s\n" "------------------" "----------" "------------" "--------" "-------"
+    printf "%-18s %-10s %-10s %-8s %s\n" "HOST" "PRESENT" "DAEMON" "MODE" "VERSION"
+    printf "%-18s %-10s %-10s %-8s %s\n" "------------------" "----------" "----------" "--------" "----------------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       out="$(probe_remote group:t3 2>/dev/null || echo '0||||')"
       IFS='|' read -r present ver svc mode <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
       else
-        printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "OK" "${svc:--}" "${mode:--}" "${ver:--}"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "OK" "${svc:--}" "${mode:--}" "${ver:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
@@ -395,7 +395,7 @@ case "$GROUP" in
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       # The expected extension count is what the control machine tracks; the
@@ -419,7 +419,7 @@ case "$GROUP" in
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
+        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       out="$(probe_remote group:dotfiles 2>/dev/null || echo '0|0|0|0|0|')"
