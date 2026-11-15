@@ -3,8 +3,10 @@
 #
 # Runs on the CONTROL machine. For each target it:
 #   1. Tears down the REMOTE (if still reachable): stops the t3code service
-#      and turns off its Tailscale Serve mapping.
-#   2. Drops the LOCAL link: `t3 environment unlink <environment-id>`.
+#      and turns off its Tailscale Serve mapping — scripts/t3-unpair.sh,
+#      delivered by transport_run_script.
+#   2. Drops the LOCAL link: `t3 environment unlink <environment-id>` —
+#      rb_t3_unlink in lib/t3.sh.
 #
 # The local link is the important half. Destroying a machine (e.g. via the
 # Instabox API) removes the server but not the link record, so the operator's
@@ -14,12 +16,12 @@
 # Idempotent: a remote that was already deleted is skipped, and the local
 # link is still removed.
 #
-# This is the counterpart to t3-pair.sh. `deploy.sh --uninstall <target>` runs
-# this script's local-link step as part of a full teardown, so a complete
-# removal is one command. This script stays separate for the cases that are
-# not a deploy teardown: the remote is already gone and only the local link
-# survives, or the operator wants to sweep every unreachable link with
-# --prune-dead. See docs/ADR-004-user-surface.md.
+# This is the counterpart to t3-pair.sh. `deploy.sh --uninstall` runs both
+# halves as part of a full teardown, so a complete removal is one command.
+# This script stays separate for the cases that are not a deploy teardown:
+# the remote is already gone and only the local link survives, or the
+# operator wants to sweep every unreachable link with --prune-dead. See
+# docs/ADR-004-user-surface.md.
 #
 # Usage:
 #   ./t3-unpair.sh                     Unpair every configured host
@@ -30,8 +32,8 @@
 #   ./t3-unpair.sh --dry-run           Print what would happen, change nothing
 #
 # Configuration:
-#   Host list: ~/.config/remote-agent-bootstrap/ssh_config
-#   Override: SSH_CONFIG_FILE=... ./t3-unpair.sh
+#   Host list: resolved by ADR-014: declared machines, then the API, then
+#   ~/.config/remote-agent-bootstrap/ssh_config
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +51,8 @@ source "$DIR/lib/targets.sh"
 source "$DIR/lib/config.sh"
 # shellcheck source=lib/accounts.sh
 source "$DIR/lib/accounts.sh"
+# shellcheck source=lib/t3.sh
+source "$DIR/lib/t3.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
@@ -115,142 +119,30 @@ load_targets() {
   fi
 }
 
-# ---------------------------------------------------------------------------
-# Local T3 Code CLI
-#
-# The same resolution t3-pair.sh uses: PATH first, then ~/.local/bin/t3.
-# ---------------------------------------------------------------------------
-T3_CMD=""
-if command -v t3 >/dev/null 2>&1; then
-  T3_CMD="t3"
-elif [ -x "$HOME/.local/bin/t3" ]; then
-  T3_CMD="$HOME/.local/bin/t3"
-fi
-
-# The CLI can be present but not runnable: a sandbox that denies execution of
-# ~/.t3, a file without the execute bit, a broken launcher. `command -v` says
-# nothing about that, so ask the CLI itself once.
-if [ -n "$T3_CMD" ]; then
-  if ! "$T3_CMD" --version >/dev/null 2>&1; then
-    echo "WARNING: found '$T3_CMD' but it cannot be run." >&2
-    echo "         The local T3 Code CLI is needed to list and unlink links." >&2
-    T3_CMD=""
-  fi
-fi
-
-if [ -z "$T3_CMD" ]; then
-  if [ "$LOCAL_ONLY" = true ]; then
-    echo "[!] No local 't3' CLI found, so no local link can be resolved."
-  else
-    echo "[!] No local 't3' CLI found. Remote teardown still runs, but local"
-    echo "    links cannot be resolved."
-  fi
-  echo "    Finish by hand with:"
-  echo "      t3 environment list"
-  echo "      t3 environment unlink <environment-id>"
-  echo ""
-fi
-
 # The link table, one TSV row per environment: id, label, status, urls.
 #
-# Read once and cached. Tolerates a missing or broken `t3`: the pipeline is
-# wrapped so pipefail does not abort the script when the CLI cannot run.
-# LINKS_LISTED records whether the listing actually produced a table, so
-# "no match" can be told apart from "could not ask".
-#
-# The JSON shape is confirmed against the real CLI (t3 0.1.9):
-#   [{"environmentId":"<uuid>","label":"...","urls":["..."],
-#     "access":"...","linkedAt":"...","expiresAt":"...",
-#     "lastReachedAt":"...","lastError":null,"status":"reachable"}]
-#
-# Note the id is a UUID, not an "env_..." token.
+# Read once and cached (rb_t3_list_links in lib/t3.sh). LINKS_LISTED records
+# whether the listing actually produced a table, so "no match" can be told
+# apart from "could not ask".
 LINKS_TSV=""
 LINKS_LISTED=false
 
 read_links() {
-  [ -n "$T3_CMD" ] || return 0
-  LINKS_TSV="$({ $T3_CMD environment list --json 2>/dev/null || true; } | python3 -c '
-import json, sys
-try:
-    items = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-if not isinstance(items, list):
-    sys.exit(0)
-for i in items:
-    if not isinstance(i, dict):
-        continue
-    print("\t".join([
-        i.get("environmentId", ""),
-        i.get("label", "") or "",
-        i.get("status", "") or "",
-        ",".join(i.get("urls") or []),
-    ]))')"
+  LINKS_TSV="$(rb_t3_list_links)"
   [ -n "$LINKS_TSV" ] && LINKS_LISTED=true
   return 0
 }
 
-# Resolve a host alias to an environment id.
+# unlink_locally ID [LABEL] — drop one local link, with the fallback note.
 #
-# The peer is often already gone, so this cannot ask it anything. It matches on
-# what the local database kept when the link was made: the peer's own label,
-# and the host part of the URL it was linked at. A Tailscale URL is
-# https://<alias>.<tailnet>.ts.net, so the alias is a hostname component.
-#
-# Several spellings of the same host are tried, because the toolkit uses a
-# provider prefix ("instabox:dev-box") while the T3 link records the machine
-# by its own label ("instabox-dev-box") or by the host component of its URL
-# ("dev-box" inside dev-box.tailnet.ts.net).
-resolve_id() {
-  local alias="$1"
-  printf '%s\n' "$LINKS_TSV" | python3 -c '
-import sys
-
-aliases = [a for a in sys.argv[1:] if a]
-
-def url_host(url):
-    if "//" not in url:
-        return ""
-    return url.split("//", 1)[1].split("/", 1)[0].split(":")[0]
-
-def matches(alias, label, hosts):
-    if label == alias:
-        return True
-    return any(h == alias or alias in h.split(".") for h in hosts)
-
-for line in sys.stdin:
-    parts = line.rstrip("\n").split("\t")
-    if len(parts) < 4:
-        continue
-    eid, label, urls = parts[0], parts[1], parts[3]
-    hosts = [url_host(u) for u in urls.split(",") if u]
-    for alias in aliases:
-        if matches(alias, label, hosts):
-            print(eid)
-            break
-    else:
-        continue
-    break' "$@"
-}
-
-# The alias spellings to try for one target.
-#
-# "instabox:dev-box" also has to match a link labelled "instabox-dev-box",
-# and the sandbox's own hostname has that form.
-alias_candidates() {
-  local host="$1"
-  printf '%s\n' "$host"
-  case "$host" in
-    *:*) printf '%s\n' "${host##*:}"; printf '%s\n' "${host%%:*}-${host##*:}" ;;
-  esac
-}
-
+# A target with no usable local t3 CLI cannot be unlinked programmatically;
+# the manual command is printed instead, and the caller continues.
 unlink_locally() {
   local id="$1" label="${2:-$1}"
   if [ -z "$id" ]; then
     return 0
   fi
-  if [ -z "$T3_CMD" ]; then
+  if [ "$(rb_t3_cli)" = "" ]; then
     echo "    [!] No local 't3' CLI. Finish manually: t3 environment unlink $id"
     return 0
   fi
@@ -258,18 +150,18 @@ unlink_locally() {
     echo "    [dry-run] t3 environment unlink $id   ($label)"
     return 0
   fi
-  echo "    [*] Unlinking $label ($id)..."
-  if $T3_CMD environment unlink "$id" 2>&1 | grep -avE "^\s*'" | tail -3; then
-    :
+  if rb_t3_unlink "$id"; then
+    echo "    [OK] unlinked $label ($id)"
   else
-    echo "    [!] unlink failed for $id"
+    echo "    [!] unlink of $label ($id) failed; check: t3 environment list"
   fi
 }
 
-# Stop the remote's T3 server and turn off its Tailscale Serve mapping.
+# teardown_remote HOST — the remote half, on the target.
 #
-# The Serve port is 443 (the tailnet HTTPS port T3 Code publishes on) and the
-# mount is "/", matching what `t3 pair --tailscale` installs.
+# scripts/t3-unpair.sh stops the t3code service and turns off the Tailscale
+# Serve mapping. A host that is unreachable is skipped without failing:
+# "already deleted" is the normal case here, not an error.
 teardown_remote() {
   local host="$1"
   if [ "$DRY_RUN" = true ]; then
@@ -281,27 +173,24 @@ teardown_remote() {
     return 0
   fi
   echo "    Tearing down T3 on $host..."
-  transport_run "$host" '
-    export PATH="$HOME/.local/bin:$PATH"
-    systemctl --user stop t3code 2>/dev/null || true
-    systemctl --user disable t3code 2>/dev/null || true
-    tailscale serve --https=443 --set-path=/ off 2>/dev/null || true
-  ' >/dev/null 2>&1 || true
+  transport_run_script "$host" "$DIR/scripts/t3-unpair.sh" 2>&1 | sed 's/^/    /'
   echo "    [OK] remote T3 surface torn down on $host."
 }
 
+# unpair_host HOST — both halves for one host.
 unpair_host() {
   local host="$1" id
   # shellcheck disable=SC2046  # word splitting into candidate aliases is intended
-  id="$(resolve_id $(alias_candidates "$host") | head -1)"
-  # --local-only is what deploy.sh --uninstall uses: the remote teardown has
-  # already run, and this step only drops the local link.
+  id="$(rb_t3_resolve_id $(rb_t3_alias_candidates "$host") | head -1)"
+  # --local-only is what deploy.sh --uninstall passes when the remote
+  # teardown has already run, and what an operator passes to drop only the
+  # link. Anything else tears the remote surface down too.
   if [ "$LOCAL_ONLY" = false ]; then
     teardown_remote "$host"
   fi
   if [ -n "$id" ]; then
     unlink_locally "$id" "$host"
-  elif [ -z "$T3_CMD" ]; then
+  elif [ "$(rb_t3_cli)" = "" ]; then
     : # Already reported: no local CLI, so no link can be resolved.
   elif [ "$LINKS_LISTED" = false ]; then
     echo "    [!] Could not read the local link table ('t3 environment list')."
@@ -311,6 +200,7 @@ unpair_host() {
   fi
 }
 
+# prune_dead — unlink every link whose peer is unreachable or expired.
 prune_dead() {
   echo "  [*] Pruning unreachable and expired links..."
   printf '%s\n' "$LINKS_TSV" | awk -F'\t' '$3 == "unreachable" || $3 == "expired" { print $1 "\t" $2 }' |

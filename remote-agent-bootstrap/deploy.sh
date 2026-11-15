@@ -24,6 +24,15 @@
 #   ./deploy.sh --account <name>             Pin the account for a new machine
 #   ./deploy.sh --no-create                  Never create a machine; use what exists
 #   ./deploy.sh --skip-preflight             Skip the credential checks (ADR-015)
+#   ./deploy.sh --no-pair <target>           Skip the T3 pairing step
+#   ./deploy.sh --pair-ttl <dur>             Pairing token lifetime (default 15m)
+#   ./deploy.sh --pair-access <mode>         Pairing access (default full-access)
+#
+# A deploy also pairs: after the components are installed, the T3
+# environment is minted on the target and linked into the local T3 Code
+# app, so one command leaves the host usable. --no-pair skips it; see
+# docs/ADR-004-user-surface.md for the inverse (--uninstall drops the
+# link).
 #
 # Configuration (in order of precedence):
 #   1. Environment variables already set in the shell
@@ -70,6 +79,8 @@ source "$DIR/lib/config.sh"
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/preflight.sh
 source "$DIR/lib/preflight.sh"
+# shellcheck source=lib/t3.sh
+source "$DIR/lib/t3.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
@@ -80,6 +91,9 @@ DRY_RUN=false
 UNINSTALL=false
 DO_LIBRARY=false
 CODING_AGENT="${CODING_AGENT:-pi}"
+PAIR=true
+PAIR_TTL="15m"
+PAIR_ACCESS="full-access"
 TARGETS=()
 TARGET=""
 REMOTE_PI_DIR=""
@@ -128,6 +142,11 @@ while [ $# -gt 0 ]; do
     --uninstall)       UNINSTALL=true; shift ;;
     --no-create)       NO_CREATE=true; shift ;;
     --skip-preflight)  SKIP_PREFLIGHT=true; shift ;;
+    --no-pair)         PAIR=false; shift ;;
+    --pair-ttl)        PAIR_TTL="${2:-}"; shift 2 ;;
+    --pair-ttl=*)      PAIR_TTL="${1#*=}"; shift ;;
+    --pair-access)     PAIR_ACCESS="${2:-}"; shift 2 ;;
+    --pair-access=*)   PAIR_ACCESS="${1#*=}"; shift ;;
     --account)         RB_ACCOUNT="${2:-}"; shift 2 ;;
     --account=*)       RB_ACCOUNT="${1#*=}"; shift ;;
     --coding-agent)
@@ -403,10 +422,11 @@ deploy_component() {
 # The sandbox itself is deliberately not touched. Deleting it destroys its
 # disk and stays a separate, explicit command.
 #
-# The local T3 link comes out too. t3-pair.sh writes it into the local T3 Code
-# database, and leaving it behind means the operator's client keeps an
-# environment that can never answer. t3-unpair.sh owns that resolution, so this
-# calls it with --local-only: the remote teardown has already run above.
+# The local T3 link comes out too, and the remote T3 surface is torn down
+# first: the t3code service and the Tailscale Serve mapping that pairing
+# installed (scripts/t3-unpair.sh, run via transport_run_script). Without
+# that teardown the Serve mapping used to survive the uninstall and keep a
+# port published over the tailnet.
 #
 # The link is dropped whether or not the remote teardown succeeded, and
 # whether or not the target was reachable at all: a link to a dead host is
@@ -441,24 +461,40 @@ uninstall_host() {
     echo "    [*] To delete it: providers/instabox.sh delete $TRANSPORT_TARGET"
   fi
 
-  # 5. Drop the local T3 link.
+  # 5. Drop the local T3 link, after tearing the remote T3 surface down.
+  #
+  #    The remote teardown (scripts/t3-unpair.sh) stops the t3code service
+  #    and turns off the Tailscale Serve mapping. It runs through the same
+  #    reachability gate as scripts/uninstall.sh: an unreachable target is
+  #    skipped without failing, because "already deleted" is the normal case
+  #    here. It is best-effort and must not stop the local link from being
+  #    dropped.
   #
   #    Non-fatal: a control machine without a usable local t3 CLI, or a target
-  #    that was never paired, must not fail the uninstall. t3-unpair.sh reports
-  #    the manual recovery command in that case.
+  #    that was never paired, must not fail the uninstall. The library (lib/t3.sh)
+  #    reports the manual recovery command in that case.
   #
   #    $TARGET, not $TRANSPORT_TARGET: the provider prefix is one of the alias
-  #    spellings t3-unpair.sh matches the link label against ("instabox:dev-box"
-  #    also tries "instabox-dev-box", which is what the T3 environment is
-  #    labelled). The bare transport name matches nothing.
+  #    spellings the alias resolver matches the link label against
+  #    ("instabox:dev-box" also tries "instabox-dev-box", which is what the
+  #    T3 environment is labelled). The bare transport name matches nothing.
   if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would drop the local T3 link for $TARGET"
-  elif [ -x "$DIR/t3-unpair.sh" ]; then
-    if ! "$DIR/t3-unpair.sh" --host "$TARGET" --local-only; then
-      echo "    [!] could not drop the local T3 link; run './t3-unpair.sh --host $TARGET' by hand."
-    fi
+    echo "    [dry-run] would tear down the remote T3 surface and drop the local T3 link for $TARGET"
   else
-    echo "    [!] t3-unpair.sh not found; the local T3 link may remain."
+    if transport_run "$TARGET" 'true' >/dev/null 2>&1; then
+      remote_run_script "$SCRIPTS_DIR/t3-unpair.sh" 2>&1 | sed 's/^/    /' || true
+    else
+      echo "    [skip] remote T3 teardown: $TRANSPORT_TARGET is unreachable"
+    fi
+    local t3_id
+    t3_id="$(rb_t3_resolve_id $(rb_t3_alias_candidates "$TARGET") | head -1)"
+    if [ -n "$t3_id" ]; then
+      rb_t3_unlink "$t3_id" && echo "    [OK] dropped the local T3 link for $TARGET"
+    elif [ -z "$(rb_t3_cli)" ]; then
+      echo "    [!] no local 't3' CLI; drop the link by hand: t3 environment list"
+    else
+      echo "    [skip] no local T3 link matched $TARGET"
+    fi
   fi
 
   if [ "$remote_failed" = true ]; then
@@ -580,6 +616,41 @@ deploy_host() {
       return 1
     fi
   done < <(registry_rows)
+
+  # 3. Pair the T3 environment, if T3 was installed and pairing is wanted.
+  #
+  #    Pairing makes the host usable from the operator's T3 Code app: the
+  #    remote mints a token (scripts/t3-pair.sh), this machine consumes it
+  #    (rb_t3_link in lib/t3.sh). It runs after the registry loop so a
+  #    failure in a component does not mint a token for a half-installed
+  #    host, and it is skipped when T3 never came up — a host without T3
+  #    cannot be paired, and that is not a deploy failure.
+  #
+  #    A failed PAIR does not fail the deploy: the stack is fully installed
+  #    and merely unpaired, and the operator can pair later with
+  #    ./t3-pair.sh <target>. The failure is reported loudly instead.
+  if [ "$PAIR" = true ] && [ "$DRY_RUN" != true ]; then
+    echo "  [*] Pairing T3 environment..."
+    pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" 2>&1 || true)"
+    pair_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "URL" {print; exit}')"
+    if [ -n "$pair_row" ]; then
+      pair_url="$(printf '%s' "$pair_row" | awk -F'\t' '{print $2}')"
+      pair_token="$(printf '%s' "$pair_row" | awk -F'\t' '{print $3}')"
+      if rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" >/dev/null 2>&1; then
+        echo "    [OK] paired and linked: $pair_url"
+      else
+        echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
+        printf '           t3 environment link %s --pairing-code %s --access %s\n' \
+          "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
+      fi
+    else
+      pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
+      echo "    [WARN] pairing skipped: ${pair_state:-target unreachable or t3 absent}" >&2
+      printf '%s\n' "$pair_out" | grep -a "PAIR_FAIL:" | sed 's/^/           /' >&2 || true
+    fi
+  elif [ "$PAIR" = true ] && [ "$DRY_RUN" = true ]; then
+    echo "  [dry-run] would pair the T3 environment (mint token on target, link locally)"
+  fi
 
   if [ "$DRY_RUN" = true ]; then
     echo "  [OK] $TRANSPORT_TARGET dry-run complete (nothing changed)"
