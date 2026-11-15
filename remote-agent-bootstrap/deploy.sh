@@ -5,7 +5,6 @@
 # Uses Magpie's native commands instead of re-implementing them:
 #   - magpie provider add remote-magpie  (gateway provider)
 #   - magpie daemon install --web         (Magpie web daemon)
-#   - magpie library sync                 (skills, MCP, instructions; opt-in)
 #   - git archive                         (extensions/, dotfiles/)
 #
 # A target is either a traditional SSH host (read from ssh_config) or a
@@ -22,7 +21,6 @@
 #   ./deploy.sh --dry-run <target>           Show what would run, change nothing
 #   ./deploy.sh --uninstall <target>         Remove what the deploy installed
 #   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
-#   ./deploy.sh --library                    Also run magpie library sync
 #   ./deploy.sh --account <name>             Pin the account for a new machine
 #   ./deploy.sh --no-create                  Never create a machine; use what exists
 #
@@ -141,7 +139,6 @@ while [ $# -gt 0 ]; do
       CODING_AGENT="${1#*=}"
       shift
       ;;
-    --library)         DO_LIBRARY=true; shift ;;
     -h|--help)
       usage
       exit 0
@@ -195,7 +192,7 @@ if [ "$ALL" = true ]; then
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
-  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [--library] [ssh-host...]" >&2
+  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [ssh-host...]" >&2
   echo "  or:  $0 --help" >&2
   exit 1
 fi
@@ -550,23 +547,6 @@ deploy_host() {
       return 1
     fi
   done < <(registry_rows)
-
-  # 3. Magpie library sync (opt-in)
-  if [ "$DO_LIBRARY" = true ]; then
-    echo "  [*] Magpie library sync..."
-    if [ "$DRY_RUN" = true ]; then
-      echo "    [dry-run] would run 'magpie library sync'"
-    else
-      transport_run "$TARGET" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
-        echo "  [WARN] library sync had issues on $TRANSPORT_TARGET"
-      }
-    fi
-  else
-    echo "  [skip] Magpie library sync (pass --library to enable)"
-  fi
-
-  # 4. Agent routing is a registry component (agent-routing), installed
-  #    above. Nothing to do here.
 
   if [ "$DRY_RUN" = true ]; then
     echo "  [OK] $TRANSPORT_TARGET dry-run complete (nothing changed)"
