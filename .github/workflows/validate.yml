@@ -6,7 +6,6 @@ on:
       - "remote-agent-bootstrap/**"
       - ".github/workflows/validate.yml"
   push:
-    branches: [main]
     paths:
       - "remote-agent-bootstrap/**"
       - ".github/workflows/validate.yml"
