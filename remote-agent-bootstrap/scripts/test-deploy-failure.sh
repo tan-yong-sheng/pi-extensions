@@ -36,6 +36,30 @@ check() {
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The Python the deploy uses has to be the one that works.
+#
+# The deploy reads the config with python3's tomllib, which needs Python
+# 3.11 or newer. The test restricts PATH below to "$work/bin:/usr/bin:/bin"
+# so the fake transport wins, but that PATH is not the whole story: on a
+# runner whose /usr/bin/python3 is older than 3.11 (Ubuntu 22.04 ships
+# 3.10), the deploy stops at the Python check and never reaches a
+# component. The deploy then fails for the wrong reason, and the test's
+# "[FAIL]" assertion fails even though the deploy is behaving correctly.
+#
+# So the restricted PATH keeps the python3 that is actually on PATH now,
+# rather than assuming /usr/bin/python3 is new enough.
+REAL_PYTHON="$(command -v python3 || true)"
+if [ -z "$REAL_PYTHON" ]; then
+  echo "FAIL: python3 is not on PATH; the deploy cannot be driven" >&2
+  exit 1
+fi
+if ! "$REAL_PYTHON" -c 'import tomllib' 2>/dev/null; then
+  echo "FAIL: $REAL_PYTHON cannot read TOML (needs Python 3.11+)." >&2
+  echo "      The deploy needs tomllib to load the config, so this test" >&2
+  echo "      cannot exercise a component failure without it." >&2
+  exit 1
+fi
+
 # A config the kit can load. The credentials are placeholders: nothing here
 # reaches a network, because the fake transport fails before that matters.
 # config.toml, in the ADR-009 layout, with the kit's marked region.
@@ -108,7 +132,7 @@ chmod +x "$work/bin/magpie" "$work/bin/t3"
 
 out="$(cd "$DIR" && \
   XDG_CONFIG_HOME="$work" \
-  PATH="$work/bin:/usr/bin:/bin" \
+  PATH="$work/bin:$(dirname "$REAL_PYTHON"):/usr/bin:/bin" \
   timeout 120 ./deploy.sh fake-host 2>&1)"
 rc=$?
 
