@@ -150,13 +150,16 @@ The check will tell you which of these you forgot.
 
 `scripts/validate.sh` runs every check the kit has. It is wired to the
 pre-commit hook, so it runs on every commit. CircleCI is the CI provider for
-this kit. The repository-root `.circleci/config.yml` runs this same script
-when CircleCI is connected to the GitHub repository and configured to trigger
-on branch pushes and pull requests. That CircleCI project setup is not yet
-complete; until then, the local hook is the active gate. Do not add GitHub
-Actions workflows for this kit. The pipeline validates changes; it does not
-deploy hosts. Deployments remain an explicit operator action through
+this kit: the repository-root `.circleci/config.yml` runs this same script in
+a `cimg/python` container, on branch pushes and on pull requests. Do not add
+GitHub Actions workflows for this kit. The pipeline validates changes; it does
+not deploy hosts. Deployments remain an explicit operator action through
 `deploy.sh`.
+
+The CI container's system `python3` may be older than 3.11, so a test must
+not assume `/usr/bin/python3` can read TOML. Keep the working interpreter on
+`PATH` when a test narrows it; `scripts/validate.sh` reports a missing or
+too-old interpreter once, up front, instead of as unrelated failures.
 
 Validate the CircleCI configuration locally with:
 

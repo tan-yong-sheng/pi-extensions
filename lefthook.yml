@@ -35,17 +35,17 @@ pre-commit:
     # the component registry, every relative markdown link resolves, every
     # entrypoint's --help exits 0.
     #
-    # This command exists because the CircleCI project is not yet connected
-    # to this GitHub repository. Once connected, CircleCI will run the same
-    # script from `.circleci/config.yml`, only for the kit's own directory,
-    # and the pre-push chain below resolves
-    # `extensions/package.json`'s `validate` script, so it never sees the
-    # kit. A check that is written but never run is not a check:
-    # `bash -n a.sh b.sh` only checks a.sh, and that shipped.
+    # This command exists because the kit's own checks must run before a
+    # commit, not only on the remote. CircleCI runs the same script from
+    # `.circleci/config.yml`, but only for the kit's own directory, and the
+    # pre-push chain below resolves `extensions/package.json`'s `validate`
+    # script, so it never sees the kit. A check that is written but never
+    # run is not a check: `bash -n a.sh b.sh` only checks a.sh, and that
+    # shipped.
     #
     # The hook and the CI job are different gates, not duplicates: the hook
     # runs on the machine making the commit, with no network round trip; CI
-    # will run on the connected project's configured branch and PR triggers.
+    # runs on the configured branch and PR triggers.
     #
     # `root:` is relative to the git root. The kit is a tracked subdirectory
     # of this repository, so the path is stable.
