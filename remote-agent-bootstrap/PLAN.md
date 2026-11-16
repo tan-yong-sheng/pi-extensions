@@ -237,6 +237,81 @@ hooks and subagents live in `~/.pi/agent` and keep flowing through the
 existing `git archive` of `extensions/` and `dotfiles/`. **One transport
 per tool**, deliberately.
 
+### 4) InstaBox Org Secrets — Direct Secrets selection
+
+> **The target plane is not built, and this section does not build it.** The
+> `[target]` table has never had a production consumer, and this section adds
+> none. Direct Secrets are a provider capability: they do not serve a
+> traditional SSH host, and the credentials the kit delivers today (the
+> Tailscale auth key and the Magpie gateway key) come from `[control]` and
+> are staged over the transport as a mode-0600 file that the component
+> scripts read. Whether the kit must deliver credentials to SSH hosts is a
+> separate product question, not settled here. The `[target]` table stays in
+> the schema; removing it is a schema change with its own compatibility path.
+
+Support references to existing Org Secrets through InstaBox `directSecrets`.
+The operator creates and rotates Secret values outside the kit. The kit stores
+only the Secret name and its destination on each machine. Writing values
+requires `workspace:admin`; selecting them on a machine requires
+`machines:write`, and reading delivery status requires `machines:read`. A
+personal workspace key cannot carry `workspace:admin`, which limits value
+creation through that key but does not prevent selection of an existing Secret.
+InstaBox exposes `env` destinations to login shells, while the current script
+runner invokes `bash` without `-l`; hook visibility must be resolved before the
+kit promises that hooks can consume these variables.
+
+Proposed `config.toml` shape:
+
+```toml
+[accounts.work.direct_secrets]
+dev-box = [
+  { secret = "GH_TOKEN", env = "GH_TOKEN" },
+  { secret = "SSH_KEY", file = ".ssh/id_ed25519" },
+]
+laptop-vm = [{ secret = "GH_TOKEN", env = "GH_TOKEN" }]
+```
+
+`secret` is an existing Org Secret name. Each entry may name an `env`, a
+home-relative `file`, or both; at least one is required. Paths cannot contain
+`..` components. Environment names cannot be reserved or start with
+`INSTABOX_` or `SSH_`. `direct_secrets` is proposed syntax; the current config
+reader does not consume it yet. The example contains no Secret values.
+
+**The table sits outside the managed region, keyed by machine — verified, not
+assumed.** `rb_config_write_machine` buffers each declaration block and, for
+the named machine, drops the whole block and appends a fresh `name = "..."` on
+`add`; a `direct_secrets` field written on that block is therefore erased by
+the kit's own writer. The sibling table survives machine add, machine removal
+and an `auth` account rewrite (all three run against the real writers).
+`[[accounts.<name>.direct_secrets.<machine>]]` is rejected because TOML
+attaches that key inside the *last array element* instead of creating a
+per-machine entry. A key for a machine that no longer exists is inert and is
+reported, not deleted.
+
+Implementation work:
+
+1. Extend config parsing to read and validate the machine-keyed
+   `direct_secrets` table, including references for machines that do not exist.
+2. Pass `directSecrets` through both machine creation paths:
+   `providers/instabox.sh:cmd_create` and `lib/instabox.sh:instabox_ensure_created`.
+3. Reconcile existing machines through `PATCH /v1/machines/{id}/secrets`;
+   the Direct Secrets list is replaced in full, and `[]` clears it.
+4. Report Secret names and delivery status through
+   `GET /v1/machines/{id}/secrets`, without exposing values.
+5. Verify where `env` destinations are visible and resolve the non-login
+   `bash` script runner path before promising hook access.
+6. Keep plain create-time `env` for ordinary machine configuration. Do not
+   implement proxy delivery: its HTTPS port 443 header substitution cannot
+   carry credentials used in request bodies, plain HTTP/private-address calls,
+   or request signing.
+
+Direct delivery puts real values on the machine. File destinations use the
+provider's tmpfs-backed secret store and home-relative symlinks; this supports
+rotation and status visibility, not isolation from processes on the machine.
+Whether a signed-in session can write Secrets on a personal free workspace is
+still unverified, and the InstaBox CLI is absent in this environment. That
+question does not block selecting Secrets created by another authorized path.
+
 ## Implementation phases
 
 Each phase is one commit and ends in a verifiable state.
