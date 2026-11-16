@@ -97,7 +97,12 @@ WantedBy=default.target
 EOF
   systemctl --user daemon-reload || true
   systemctl --user enable --now t3code || true
-  sudo loginctl enable-linger "$USER" 2>/dev/null || true
+  # Lingering lets the user services run without a login session. The marker
+  # records that the deploy is what turned it on, so the teardown can put it
+  # back; a host that already lingered keeps lingering after an uninstall.
+  if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)" != "yes" ]; then
+    sudo loginctl enable-linger "$USER" 2>/dev/null && : > "$HOME/.rb-enabled-linger" || true
+  fi
   # Tailscale Serve config is denied unless this user is a node operator.
   # `t3 pair --tailscale` calls `tailscale serve` as the user, so grant the
   # operator role once or pairing fails with "serve config denied".

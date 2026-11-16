@@ -480,8 +480,15 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 
 - **Uninstall** — `./deploy.sh --uninstall <host>` (or `./uninstall.sh <host>`,
   the same thing as a command of its own) tears down what the deploy
-  installed, including the local T3 link and the remote Tailscale Serve
-  mapping. `magpie uninstall --yes` on the target removes Magpie itself.
+  installed: Magpie and its daemon, pi and its global package, t3, the
+  extension binaries (dcg, pueue, pueued), the synced extensions and
+  mirrored dotfiles, the user services, logind lingering when the deploy
+  turned it on, Tailscale when the deploy installed it, and the
+  control-plane side (the local T3 link and the remote Tailscale Serve
+  mapping). Two things survive on purpose: pi's own data directory
+  (`~/.pi/agent` — settings and session history, so the deploy's
+  `npmCommand` key stays with it), and a `tailscale set --operator` grant on
+  a host whose Tailscale predates the deploy.
 - **Web console** — removed; `status.sh` covers fleet health.
 - **Parallel deployment** — `deploy.sh` stays sequential.
 
