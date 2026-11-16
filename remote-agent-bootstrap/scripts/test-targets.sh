@@ -82,16 +82,79 @@ EOF
 got="$(rb_targets_from_ssh_config "$work/multi.conf" | tr '\n' ' ')"
 check "one Host line yields both names" "alpha beta " "$got"
 
-# --- a Match block's hosts are not targets ---------------------------------
+# --- a Match block's option lines declare nothing -------------------------
+# A Match block applies its options only when the condition holds, so
+# `Match host jump-target` + `User user` names no host of its own.
 cat > "$work/match.conf" << 'EOF'
 Host normal-host
   User user
 Match host jump-target
-  Host conditional-host
   User user
 EOF
 got="$(rb_targets_from_ssh_config "$work/match.conf" | tr '\n' ' ')"
-check "host inside Match is skipped" "normal-host " "$got"
+check "a Match block's options declare no host" "normal-host " "$got"
+
+# --- a Host after a Match block is still a target --------------------------
+# A Match block ends at the next Host or Match keyword. The Host that ends
+# it is a top-level Host that ssh resolves, so it is a target.
+#
+# The shape matters. When the block holds only options, a parser that skips
+# the block and keeps skipping loses the Host that ends it. Both shapes are
+# pinned below.
+cat > "$work/after-match.conf" << 'EOF'
+Host before-match
+  User user
+Match host jump-target
+  User user
+Host after-match
+  User user
+EOF
+got="$(rb_targets_from_ssh_config "$work/after-match.conf" | tr '\n' ' ')"
+check "the Host that ends a Match block is a target" "before-match after-match " "$got"
+
+# --- a Host line inside a Match block ends the block -----------------------
+# OpenSSH applies a Match block "up to the next Host or Match keyword", so
+# a Host written inside one ends it and becomes a top-level Host block.
+# Verified against ssh(1): `ssh -G` applies the options that follow such a
+# Host unconditionally, so the host is real and resolvable.
+#
+# This contradicts an earlier rule in this file, which skipped every Host
+# written under a Match on the belief that ssh would never resolve it.
+# ssh does resolve it. A host the operator can ssh to is a target.
+cat > "$work/after-match-with-host.conf" << 'EOF'
+Host before-match
+  User user
+Match host jump-target
+  Host conditional-host
+  User user
+Host after-match
+  User user
+EOF
+got="$(rb_targets_from_ssh_config "$work/after-match-with-host.conf" | tr '\n' ' ')"
+check "a Host inside Match ends the block and is a target" "before-match conditional-host after-match " "$got"
+
+# --- a second Match block does not swallow the rest of the file -----------
+cat > "$work/two-match.conf" << 'EOF'
+Match host jump-target
+  User user
+Match host other-target
+  User user
+Host plain-host
+  User user
+EOF
+got="$(rb_targets_from_ssh_config "$work/two-match.conf" | tr '\n' ' ')"
+check "two Match blocks do not swallow the hosts after them" "plain-host " "$got"
+
+# --- a Match block's Host is not a wildcard target ------------------------
+cat > "$work/match-wildcard.conf" << 'EOF'
+Match host jump-target
+  Host *
+  ProxyJump bastion
+Host plain-host
+  User user
+EOF
+got="$(rb_targets_from_ssh_config "$work/match-wildcard.conf" | tr '\n' ' ')"
+check "a wildcard Host ending a Match block is still not a target" "plain-host " "$got"
 
 # --- duplicates are removed ------------------------------------------------
 cat > "$work/dup.conf" << 'EOF'

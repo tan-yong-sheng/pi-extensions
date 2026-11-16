@@ -116,6 +116,8 @@ done < <(rows)
 #                          installed on a target
 #   test-targets.sh        the test for lib/targets.sh; runs on the control
 #                          machine, never installed on a target
+#   test-ssh.sh           the test for lib/ssh.sh; runs on the control
+#                          machine, never installed on a target
 #   test-tailscale.sh      the test for scripts/tailscale.sh; runs on the
 #                          control machine, never installed on a target
 #   test-deploy-failure.sh the test for the deploy's failure handling; runs
@@ -140,7 +142,7 @@ done < <(rows)
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh) continue ;;
+    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"

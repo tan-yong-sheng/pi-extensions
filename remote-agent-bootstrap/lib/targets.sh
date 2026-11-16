@@ -17,12 +17,20 @@
 #   Host A B C        one line may name several hosts.
 #   Host *            a wildcard. A wildcard is not a host an operator can
 #                     deploy to, so it is skipped.
-#   Match ...         a conditional block. Its Host lines apply only when the
-#                     condition holds, so they are not fleet targets and are
-#                     skipped.
+#   Match ...         a conditional block. Its option lines apply only when
+#                     the condition holds, so they are not declarations.
 #
-# A host inside a `Match` block would otherwise be reported as a target that
-# ssh would never resolve, which is worse than reporting nothing.
+# A Match block ends at the next Host or Match keyword — that is OpenSSH's
+# own rule, and the Host that ends it is a top-level Host block that ssh
+# resolves. Verified against ssh(1): `ssh -G` applies the options that
+# follow a Host line inside a Match block unconditionally, so that Host
+# names a real, connectable host.
+#
+# The earlier behaviour here skipped the whole Match block and every Host
+# after it, which lost real hosts: a config ending a Match block with
+# `Host after-match` reported no `after-match` at all. The rule that
+# matters is not "was the Host written under a Match" but "does the Host
+# line end the block", and OpenSSH treats that Host as top-level.
 
 # rb_targets_from_ssh_config FILE
 #
@@ -42,6 +50,8 @@ rb_targets_from_ssh_config() {
   local -a hosts=()
   local -a pending_includes=()
   local line host
+  # 1 while the reader is inside a Match block, 0 otherwise.
+  local in_match=0
 
   # Depth-limited include expansion. OpenSSH allows includes to nest; a
   # cycle would otherwise loop forever. The limit is generous for real
@@ -59,64 +69,70 @@ rb_targets_from_ssh_config() {
     line="${line%"${line##*[![:space:]]}"}"
     [ -n "$line" ] || continue
 
-    # --- Include -----------------------------------------------------------
-    # Case-insensitive on the keyword, as OpenSSH is.
     local keyword="${line%% *}"
-    case "$(printf '%s' "$keyword" | tr 'A-Z' 'a-z')" in
-      include)
-        [ "$depth" -lt "$max_depth" ] || continue
-        local pattern rest
-        rest="${line#* }"
-        # An Include may list several patterns. Glob expansion is wanted
-        # here — that is how OpenSSH resolves `ssh.d/*.conf`.
-        local -a matches=()
-        for pattern in $rest; do
-          [ -n "$pattern" ] || continue
-          local expanded
-          # Only a pattern that actually contains a glob character is
-          # expanded. Without this, a literal path would be left alone, and
-          # a path containing '*' would not be silently dropped.
-          case "$pattern" in
-            *\**)
-              for expanded in $pattern; do
-                [ -f "$expanded" ] && matches+=("$expanded")
-              done
-              ;;
-            *)
-              [ -f "$pattern" ] && matches+=("$pattern")
-              ;;
-          esac
-        done
-        for pattern in "${matches[@]:-}"; do
-          [ -n "$pattern" ] && pending_includes+=("$pattern")
-        done
-        continue
-        ;;
-    esac
+    local kwlower
+    kwlower="$(printf '%s' "$keyword" | tr 'A-Z' 'a-z')"
 
-    # --- Match -------------------------------------------------------------
-    # Everything until the next Host/keyword line belongs to the condition.
-    # The Host lines inside it are not targets.
-    case "$(printf '%s' "$keyword" | tr 'A-Z' 'a-z')" in
-      match)
-        # Skip forward to the next top-level keyword. OpenSSH's own rule is
-        # that a Match block ends at the next Host or Match keyword, or at
-        # another keyword that may appear only at the top level.
-        while IFS= read -r line || [ -n "$line" ]; do
-          line="${line%%#*}"
-          line="${line#"${line%%[![:space:]]*}"}"
-          [ -n "$line" ] || continue
-          local kw="${line%% *}"
-          case "$(printf '%s' "$kw" | tr 'A-Z' 'a-z')" in
-            host|match) break ;;
-          esac
-        done
-        continue
-        ;;
-    esac
+    # --- Inside a Match block ---------------------------------------------
+    # The option lines of a Match block are conditional, so they declare
+    # nothing. The block ends at the next Host or Match keyword, and the
+    # Host that ends it is a top-level Host that ssh resolves.
+    if [ "$in_match" = 1 ]; then
+      case "$kwlower" in
+        host)
+          # The block ends here, and this Host is a real declaration. Fall
+          # through to the Host branch below.
+          in_match=0
+          ;;
+        *)
+          # A Match keyword starts a new block; anything else is a
+          # conditional option line. Neither declares a host.
+          continue
+          ;;
+      esac
+    else
+      # --- Include -------------------------------------------------------
+      # Case-insensitive on the keyword, as OpenSSH is.
+      case "$kwlower" in
+        include)
+          [ "$depth" -lt "$max_depth" ] || continue
+          local pattern rest
+          rest="${line#* }"
+          # An Include may list several patterns. Glob expansion is wanted
+          # here — that is how OpenSSH resolves `ssh.d/*.conf`.
+          local -a matches=()
+          for pattern in $rest; do
+            [ -n "$pattern" ] || continue
+            local expanded
+            # Only a pattern that actually contains a glob character is
+            # expanded. Without this, a literal path would be left alone, and
+            # a path containing '*' would not be silently dropped.
+            case "$pattern" in
+              *\**)
+                for expanded in $pattern; do
+                  [ -f "$expanded" ] && matches+=("$expanded")
+                done
+                ;;
+              *)
+                [ -f "$pattern" ] && matches+=("$pattern")
+                ;;
+            esac
+          done
+          for pattern in "${matches[@]:-}"; do
+            [ -n "$pattern" ] && pending_includes+=("$pattern")
+          done
+          continue
+          ;;
+        match)
+          # A Match block runs until the next Host or Match keyword.
+          in_match=1
+          continue
+          ;;
+      esac
+    fi
 
     # --- Host --------------------------------------------------------------
-    case "$(printf '%s' "$keyword" | tr 'A-Z' 'a-z')" in
+    case "$kwlower" in
       host)
         # The names after the keyword are read with the shell's own field
         # splitting, but the wildcard check below must see the literal

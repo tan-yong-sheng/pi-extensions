@@ -42,11 +42,17 @@ pre-commit:
     # the component registry, every relative markdown link resolves, every
     # entrypoint's --help exits 0.
     #
-    # This command exists because nothing else ran these checks. The repo has
-    # no CI (.github/workflows/ does not exist), and the pre-push chain below
-    # resolves `extensions/package.json`'s `validate` script, so it never
-    # sees the kit. A check that is written but never run is not a check:
+    # This command exists because the CircleCI project is not yet connected
+    # to this GitHub repository. Once connected, CircleCI will run the same
+    # script from `.circleci/config.yml`, only for the kit's own directory,
+    # and the pre-push chain below resolves
+    # `extensions/package.json`'s `validate` script, so it never sees the
+    # kit. A check that is written but never run is not a check:
     # `bash -n a.sh b.sh` only checks a.sh, and that shipped.
+    #
+    # The hook and the CI job are different gates, not duplicates: the hook
+    # runs on the machine making the commit, with no network round trip; CI
+    # will run on the connected project's configured branch and PR triggers.
     #
     # `root:` is relative to the git root. The kit is a tracked subdirectory
     # of this repository, so the path is stable.
@@ -118,9 +124,10 @@ pre-push:
         finding is a known-good fixture, annotate it inline with
         `# gitleaks:allow`.
 
-    # Working-tree validation, before an irreversible push. There is no CI in
-    # this repo and no remote, so these hooks are the only automated gate that
-    # will ever run here — and they cover the failure class nothing else sees.
+    # Working-tree validation, before an irreversible push. CircleCI covers
+    # the kit, not `extensions/`, so for the extensions these hooks are the
+    # only automated gate that will ever run here — and they cover the
+    # failure class nothing else sees.
     # jiti never typechecks, so an SDK type error reaches a live session as
     # `undefined`; a child `exclude` in tsconfig.json silently drops every
     # MANAGED_BY_THIRD_PARTY exclusion. `ocr` rules cannot catch either, being

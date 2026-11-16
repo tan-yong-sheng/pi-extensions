@@ -150,10 +150,13 @@ The check will tell you which of these you forgot.
 
 `scripts/validate.sh` runs every check the kit has. It is wired to the
 pre-commit hook, so it runs on every commit. CircleCI is the CI provider for
-this kit: the repository-root `.circleci/config.yml` runs this same script on
-branch pushes and pull requests. Do not add GitHub Actions workflows for this
-kit. The pipeline validates changes; it does not deploy hosts. Deployments
-remain an explicit operator action through `deploy.sh`.
+this kit. The repository-root `.circleci/config.yml` runs this same script
+when CircleCI is connected to the GitHub repository and configured to trigger
+on branch pushes and pull requests. That CircleCI project setup is not yet
+complete; until then, the local hook is the active gate. Do not add GitHub
+Actions workflows for this kit. The pipeline validates changes; it does not
+deploy hosts. Deployments remain an explicit operator action through
+`deploy.sh`.
 
 Validate the CircleCI configuration locally with:
 
@@ -165,22 +168,18 @@ circleci config validate .circleci/config.yml
 ./scripts/validate.sh
 ```
 
-It covers, in order:
+`scripts/validate.sh` is the single source of truth for what the gate
+covers — read it for the current list. It runs, in order: a `bash -n` per
+shell script (one file per invocation, because `bash -n a.sh b.sh` checks
+only `a.sh`), component parity, and then one behavioural test script per
+subsystem (`scripts/test-*.sh`), followed by the markdown link check and
+the entrypoint `--help` checks.
 
-1. every shell script parses — one `bash -n` per file, because
-   `bash -n a.sh b.sh` checks only `a.sh`
-2. component parity (`scripts/check-components.sh`)
-3. target discovery (`scripts/test-targets.sh`)
-4. the Tailscale login step (`scripts/test-tailscale.sh`)
-5. deploy failure handling (`scripts/test-deploy-failure.sh`)
-6. the credential preflight (`scripts/test-preflight.sh`)
-7. marked-region editing (`scripts/test-markedfile.sh`)
-8. `ssh_config` block editing (`scripts/test-sshconfig.sh`)
-9. the provider's ssh_config lifecycle (`scripts/test-instabox-ssh.sh`)
-10. every relative markdown link resolves (`scripts/check-links.py`)
-11. every entrypoint's `--help` exits 0
-
-To run one check on its own, run that script directly.
+To run one check on its own, run that script directly. A new behavioural
+test belongs in `scripts/test-<subsystem>.sh`, and must be added to
+`scripts/validate.sh` and to the exemption list in
+`scripts/check-components.sh` — an unregistered script under `scripts/`
+fails the parity check.
 
 Before submitting or committing changes:
 ```bash

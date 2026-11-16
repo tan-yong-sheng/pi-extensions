@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # validate.sh — run every check the kit has, in one command.
 #
-# The kit ships checks but nothing ran them: the repository has no CI, and the
-# pre-commit hook covered only `extensions/`. This script is that gate, so a
-# reviewer and a hook run the same thing.
+# The local pre-commit hook and CircleCI run the same checks from this script.
+# The CircleCI project still needs to be connected to the GitHub repository;
+# until then, the local hook is the active gate.
 #
 # What it checks:
 #   1. every shell script parses (`bash -n`, one file at a time — `bash -n a b`
@@ -64,6 +64,12 @@ fi
 section "target discovery"
 if ! ./scripts/test-targets.sh; then
   fail "target discovery does not behave as specified"
+fi
+
+# --- 3b. the ssh transport's option vectors -------------------------------
+section "ssh transport options"
+if ! ./scripts/test-ssh.sh; then
+  fail "ssh and scp do not receive the right options for a target"
 fi
 
 # --- 4. tailscale login ---------------------------------------------------
