@@ -24,15 +24,22 @@
 #   ./deploy.sh --account <name>             Pin the account for a new machine
 #   ./deploy.sh --no-create                  Never create a machine; use what exists
 #   ./deploy.sh --skip-preflight             Skip the credential checks (ADR-015)
-#   ./deploy.sh --no-pair <target>           Skip the T3 pairing step
+#   ./deploy.sh --no-pair                    Skip the T3 pairing step
+#   ./deploy.sh --no-open                    Print the app link instead of opening it
 #   ./deploy.sh --pair-ttl <dur>             Pairing token lifetime (default 15m)
 #   ./deploy.sh --pair-access <mode>         Pairing access (default full-access)
 #
-# A deploy also pairs: after the components are installed, the T3
-# environment is minted on the target and linked into the local T3 Code
-# app, so one command leaves the host usable. --no-pair skips it; see
+# A deploy also pairs: after every host is installed, the T3 environment
+# is minted on the target and linked into the local T3 Code app, so one
+# command leaves the host usable. --no-pair skips it; see
 # docs/ADR-004-user-surface.md for the inverse (--uninstall drops the
 # link).
+#
+# Pairing runs as its own phase after all the installs, and asks once per
+# host. The T3 Code app must approve each environment, and several
+# approval dialogs at once cannot be told apart — so the operator is asked
+# which host to pair, one at a time. A host that fails to deploy is never
+# offered.
 #
 # Configuration (in order of precedence):
 #   1. Environment variables already set in the shell
@@ -94,6 +101,12 @@ CODING_AGENT="${CODING_AGENT:-pi}"
 PAIR=true
 PAIR_TTL="15m"
 PAIR_ACCESS="full-access"
+# Whether to hand the app link to the desktop app's URL handler. On by
+# default: a linked environment the app never hears about is exactly the
+# "linked but invisible" state this flag exists to avoid. It still needs one
+# Allow click in the app, so `--no-open` is available for scripted deploys
+# that should not touch the desktop session.
+RB_OPEN_APP_LINKS=true
 TARGETS=()
 TARGET=""
 REMOTE_PI_DIR=""
@@ -143,6 +156,7 @@ while [ $# -gt 0 ]; do
     --no-create)       NO_CREATE=true; shift ;;
     --skip-preflight)  SKIP_PREFLIGHT=true; shift ;;
     --no-pair)         PAIR=false; shift ;;
+    --no-open)         RB_OPEN_APP_LINKS=false; shift ;;
     --pair-ttl)        PAIR_TTL="${2:-}"; shift 2 ;;
     --pair-ttl=*)      PAIR_TTL="${1#*=}"; shift ;;
     --pair-access)     PAIR_ACCESS="${2:-}"; shift 2 ;;
@@ -634,42 +648,12 @@ deploy_host() {
     fi
   done < <(registry_rows)
 
-  # 3. Pair the T3 environment, if T3 was installed and pairing is wanted.
-  #
-  #    Pairing makes the host usable from the operator's T3 Code app: the
-  #    remote mints a token (scripts/t3-pair.sh), this machine consumes it
-  #    (rb_t3_link in lib/t3.sh). It runs after the registry loop so a
-  #    failure in a component does not mint a token for a half-installed
-  #    host, and it is skipped when T3 never came up — a host without T3
-  #    cannot be paired, and that is not a deploy failure.
-  #
-  #    A failed PAIR does not fail the deploy: the stack is fully installed
-  #    and merely unpaired, and the operator can pair later with
-  #    ./t3-pair.sh <target>. The failure is reported loudly instead.
-  if [ "$PAIR" = true ] && [ "$DRY_RUN" != true ]; then
-    echo "  [*] Pairing T3 environment..."
-    pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" 2>&1 || true)"
-    pair_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "URL" {print; exit}')"
-    if [ -n "$pair_row" ]; then
-      pair_url="$(printf '%s' "$pair_row" | awk -F'\t' '{print $2}')"
-      pair_token="$(printf '%s' "$pair_row" | awk -F'\t' '{print $3}')"
-      if rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" >/dev/null 2>&1; then
-        echo "    [OK] paired and linked: $pair_url"
-      else
-        echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
-        printf '           t3 environment link %s --pairing-code %s --access %s\n' \
-          "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
-      fi
-    else
-      pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
-      echo "    [WARN] pairing skipped: ${pair_state:-target unreachable or t3 absent}" >&2
-      printf '%s\n' "$pair_out" | grep -a "PAIR_FAIL:" | sed 's/^/           /' >&2 || true
-      if [ "$pair_state" = "DEGRADED" ]; then
-        echo "           Tailscale on the target is up but wedged; the control connection is dead." >&2
-        echo "           Fix it there: sudo systemctl restart tailscaled — then pair with ./t3-pair.sh $TARGET."
-      fi
-    fi
-  elif [ "$PAIR" = true ] && [ "$DRY_RUN" = true ]; then
+  # 3. Pairing happens AFTER every host is deployed (see pair_host and the
+  #    pairing phase in the run section). Pairing is interactive — the
+  #    desktop app asks the operator to approve each environment — so it
+  #    cannot be interleaved with the installs: several dialogs opening at
+  #    once are indistinguishable from each other.
+  if [ "$DRY_RUN" = true ]; then
     echo "  [dry-run] would pair the T3 environment (mint token on target, link locally)"
   fi
 
@@ -682,11 +666,179 @@ deploy_host() {
 }
 
 # ---------------------------------------------------------------------------
+# Pairing phase
+# ---------------------------------------------------------------------------
+#
+# Pairing makes a deployed host usable from the T3 Code desktop app. It
+# mints a one-time token on the remote (scripts/t3-pair.sh) and consumes it
+# locally (rb_t3_link in lib/t3.sh).
+#
+# Two credentials come out of `t3 pair`, and both are one-time:
+#
+#   - the token, consumed by `t3 environment link` — the peer link, the
+#     "Linked environments" half
+#   - the app link (t3code://), consumed by the desktop app — the
+#     "Environments" half, the one the app's switcher lists
+#
+# The app link has no CLI equivalent: the app's connection catalog is
+# encrypted and app-private, so the only way in is for the app to open the
+# URL and for a human to approve it. That approval is the one interactive
+# step in the whole deploy, which is why pairing runs as its own phase at
+# the end, one host at a time: several approval dialogs opening at once
+# cannot be told apart, and a prompt per host makes the operator's intent
+# explicit.
+
+# pair_host HOST — pair one host. Prints what happened; returns 0 on
+# success, 1 when the host could not be paired.
+pair_host() {
+  local host="$1"
+  local target="${host#instabox:}"
+  local pair_out pair_row app_row pair_url pair_token app_link
+  local pair_state existing_link
+
+  # An existing link means this host is already paired. Re-pairing mints a
+  # fresh token for the same environment and overwrites it, which is
+  # wasted work, and the app link would then try to add an environment the
+  # app already knows. The link id is looked up under every spelling the
+  # toolkit and the T3 link label use for the same machine.
+  existing_link="$(rb_t3_resolve_id "$target" 2>/dev/null || true)"
+  if [ -z "$existing_link" ]; then
+    existing_link="$(rb_t3_resolve_id "instabox-$target" 2>/dev/null || true)"
+  fi
+  if [ -n "$existing_link" ]; then
+    echo "    [OK] already linked: $existing_link"
+    return 0
+  fi
+
+  pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" 2>&1 || true)"
+  pair_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "URL" {print; exit}')"
+
+  if [ -z "$pair_row" ]; then
+    pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
+    echo "    [WARN] pairing skipped: ${pair_state:-target unreachable or t3 absent}" >&2
+    printf '%s\n' "$pair_out" | grep -a "PAIR_FAIL:" | sed 's/^/           /' >&2 || true
+    if [ "$pair_state" = "DEGRADED" ]; then
+      echo "           Tailscale on the target is up but wedged; the control connection is dead." >&2
+      echo "           Fix it there: sudo systemctl restart tailscaled — then pair with ./t3-pair.sh $host."
+    fi
+    return 1
+  fi
+
+  pair_url="$(printf '%s' "$pair_row" | awk -F'\t' '{print $2}')"
+  pair_token="$(printf '%s' "$pair_row" | awk -F'\t' '{print $3}')"
+
+  if ! rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" >/dev/null 2>&1; then
+    echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
+    printf '           t3 environment link %s --pairing-code %s --access %s\n' \
+      "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
+    return 1
+  fi
+  echo "    [OK] linked (Linked environments): $pair_url"
+
+  # The app link: the second credential, for the app's environment switcher.
+  app_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "APP" {print; exit}')"
+  if [ -z "$app_row" ]; then
+    echo "    [skip] no app link in the pairing output (older t3 build)"
+    return 0
+  fi
+  app_link="$(printf '%s' "$app_row" | awk -F'\t' '{print $2}')"
+
+  if [ "$RB_OPEN_APP_LINKS" != true ]; then
+    echo "    [OK] app link (open this in T3 Code, then click Allow):"
+    echo "        $app_link"
+    return 0
+  fi
+
+  # Open the URL with the desktop app's handler. gio handles custom
+  # schemes on GNOME; xdg-open often does not; the binary itself is the
+  # last resort and works everywhere.
+  local opened=false
+  if command -v gio >/dev/null 2>&1 && gio open "$app_link" 2>/dev/null; then
+    opened=true
+  elif command -v xdg-open >/dev/null 2>&1 && xdg-open "$app_link" 2>/dev/null; then
+    opened=true
+  elif [ -x "/opt/T3 Code (Nightly)/t3code" ]; then
+    "/opt/T3 Code (Nightly)/t3code" "$app_link" &
+    opened=true
+  fi
+
+  if [ "$opened" = true ]; then
+    echo "    [*] T3 Code is asking to add this environment — click Allow to finish."
+  else
+    echo "    [WARN] could not open the app link; open this manually:" >&2
+    echo "        $app_link" >&2
+  fi
+  return 0
+}
+
+# pair_phase — the interactive pairing phase, run after every host deployed.
+#
+# Asks once per host, in the order the targets were given. The operator
+# can skip a host (n) and still pair it later with ./t3-pair.sh <host>.
+pair_phase() {
+  local total="${#TARGETS[@]}"
+  local index=0
+  local host answer
+
+  echo ""
+  echo "------------------------------------------------------------"
+  echo "  Pairing T3 environments"
+  echo ""
+  echo "  Each host below becomes an environment in the T3 Code app."
+  echo "  Linking asks you to approve it once, in the app."
+  echo "------------------------------------------------------------"
+
+  for host in "${TARGETS[@]}"; do
+    index=$((index + 1))
+    # A target that failed to deploy has nothing to pair.
+    if ! host_deployed "$host"; then
+      echo ""
+      echo "  [$index/$total] $host — not deployed, skipping"
+      continue
+    fi
+
+    echo ""
+    printf '  [%s/%s] Pair %s? (Y/n) ' "$index" "$total" "$host"
+    if ! read -r answer; then
+      echo ""
+      echo "  (no terminal input; pairing skipped)"
+      return 0
+    fi
+    case "$answer" in
+      [nN]|[nN][oO])
+        echo "  [$index/$total] $host — skipped (pair later with ./t3-pair.sh $host)"
+        continue
+        ;;
+    esac
+
+    TARGET="$host"
+    transport_resolve "$TARGET"
+    TRANSPORT_TARGET="$TARGET"
+    pair_host "$host" || echo "  [$index/$total] $host — pairing failed (see above)" >&2
+  done
+  echo ""
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
+# Hosts that deployed successfully, in order. The pairing phase works from
+# this list, so a host that failed to install is never offered for pairing.
+DEPLOYED_HOSTS=()
+host_deployed() {
+  local h
+  for h in "${DEPLOYED_HOSTS[@]:-}"; do
+    [ "$h" = "$1" ] && return 0
+  done
+  return 1
+}
+
 FAILED=0
 for host in "${TARGETS[@]}"; do
-  if ! deploy_host "$host"; then
+  if deploy_host "$host"; then
+    DEPLOYED_HOSTS+=("$host")
+  else
     FAILED=$((FAILED + 1))
   fi
 done
@@ -699,4 +851,18 @@ else
   echo "  Deploy complete: ${#TARGETS[@]} targets, $FAILED failed"
 fi
 echo "============================================================"
+
+# The pairing phase runs after every host is installed. It is interactive
+# (the desktop app asks the operator to approve each environment), so it
+# needs a terminal and it needs the installs to be done first.
+if [ "$UNINSTALL" != true ] && [ "$PAIR" = true ] && [ "$DRY_RUN" != true ] && [ "${#DEPLOYED_HOSTS[@]}" -gt 0 ]; then
+  if [ -t 0 ]; then
+    pair_phase
+  else
+    echo ""
+    echo "  [*] Not a terminal — pairing skipped."
+    echo "      Pair later with ./t3-pair.sh <host> (one host at a time)."
+  fi
+fi
+
 [ "$FAILED" -eq 0 ]
