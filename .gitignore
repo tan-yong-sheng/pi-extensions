@@ -30,6 +30,9 @@
 # instead of re-implementing them. See remote-agent-bootstrap/README.md.
 !/remote-agent-bootstrap/
 
+# CircleCI runs the remote-agent-bootstrap validation gate.
+!/.circleci/
+
 # Inside the opt-in trees, ignore local build and tool state. The old nested
 # extensions/.gitignore documented each of these; its rules were root-relative
 # to extensions/ and remain correct one level down.
