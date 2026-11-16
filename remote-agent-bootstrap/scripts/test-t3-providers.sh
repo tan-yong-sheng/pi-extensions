@@ -4,6 +4,14 @@
 # Tests the rb_t3_enable_providers function that merges provider instances
 # into ~/.t3/userdata/settings.json so T3 auto-discovers installed CLIs.
 #
+# The function is extracted from scripts/t3.sh rather than copied here.
+# A copy drifts: this file once carried one that lacked the
+# linkedEnvironmentsEnabled write, so it only wrote settings.json when the
+# Pi CLI was on PATH. On a machine without Pi the file was never written
+# and the providerInstances key never appeared — a failure that only
+# showed up where Pi was absent, which is exactly a CI runner. Testing
+# the shipped function removes that class of drift.
+#
 # Usage: scripts/test-t3-providers.sh
 set -uo pipefail
 
@@ -28,50 +36,22 @@ check() {
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Source the function (extracted from t3.sh for testing)
-rb_t3_enable_providers() {
-  local settings_dir="$HOME/.t3/userdata"
-  local settings_file="$settings_dir/settings.json"
-
-  mkdir -p "$settings_dir"
-
-  python3 -c "
-import json, sys, subprocess
-
-settings_file = '$settings_file'
-
-d = {}
-try:
-    with open(settings_file, 'r') as f:
-        d = json.load(f)
-except Exception:
-    pass
-if not isinstance(d, dict):
-    d = {}
-
-if 'providerInstances' not in d or not isinstance(d.get('providerInstances'), dict):
-    d['providerInstances'] = {}
-
-changed = False
-
-if 'pi' not in d['providerInstances'] or not d['providerInstances'].get('pi', {}).get('enabled'):
-    result = subprocess.run(['sh', '-lc', 'command -v pi'], capture_output=True)
-    if result.returncode == 0:
-        d['providerInstances']['pi'] = {
-            'driver': 'pi',
-            'displayName': 'Pi',
-            'enabled': True
-        }
-        changed = True
-        print('    [OK] Pi provider enabled in T3 settings')
-
-if changed:
-    with open(settings_file, 'w') as f:
-        json.dump(d, f, indent=2)
-        f.write('\n')
-sys.exit(0)
-" 2>/dev/null || echo "    [WARN] could not update T3 provider settings"
-}
+# Extract the shipped function from scripts/t3.sh.
+#
+# scripts/t3.sh cannot be sourced: it installs T3, writes a systemd unit
+# and enables a service when it runs. Only the function body is lifted out
+# here, so the test exercises the code that ships.
+#
+# The extraction is a text slice from the definition to its closing brace,
+# so it fails loudly if the function moves or changes shape instead of
+# silently testing a stale copy.
+sed -n '/^rb_t3_enable_providers() {/,/^}/p' "$DIR/scripts/t3.sh" > "$work/function.sh"
+if ! grep -q 'rb_t3_enable_providers' "$work/function.sh"; then
+  echo "FAIL: could not extract rb_t3_enable_providers from scripts/t3.sh" >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+source "$work/function.sh"
 
 # Test 1: creates providerInstances when missing
 echo "Test 1: creates providerInstances when missing"
@@ -84,6 +64,14 @@ rb_t3_enable_providers
 
 got=$(python3 -c "import json; d=json.load(open('$work/.t3/userdata/settings.json')); print('providerInstances' in d)")
 check "providerInstances key exists" "True" "$got"
+
+# Test 1b: the linked-environments gate is turned on
+#
+# A peer without this refuses the registration ("Linked environments is off
+# on that machine"), so the deploy cannot pair a fresh box without it.
+# This assertion does not depend on whether the Pi CLI is installed.
+got=$(python3 -c "import json; d=json.load(open('$work/.t3/userdata/settings.json')); print(d.get('linkedEnvironmentsEnabled'))")
+check "linkedEnvironmentsEnabled is set" "True" "$got"
 
 # Test 2: preserves existing settings
 echo "Test 2: preserves existing settings"
