@@ -167,17 +167,42 @@ EOF
 r="$(rb_ssh_host_bounds "$work/match.conf" real)"
 check "host before a Match block ends at the Match" "1 2" "$r"
 
+# --- a block that starts at line 1 is replaced, not duplicated ----------------
+# `sed -n "1,0p"` is NOT an empty range: GNU sed reads it as "line 1", so
+# the block's first line was printed AND the replacement block appended.
+# The operator's own `Host dev-box` stayed in the file beside the kit's, and
+# OpenSSH merged the two — taking `hostname` from the operator's copy and
+# `port`/`user` from the kit's, so the kit's block did not apply.
+cat > "$work/first.conf" << 'EOF'
+Host dev-box
+    HostName 10.0.0.1
+EOF
+rb_ssh_managed_block dev-box ssh.instabox.sh 2222 ibssh_tok > "$work/devbox.block"
+rb_ssh_host_compose "$work/first.conf" dev-box "$work/devbox.block" > "$work/first.out"
+check "a block at line 1 is replaced, not duplicated" "1" \
+  "$(grep -c '^Host dev-box$' "$work/first.out")"
+check "the operator's hostname is gone" "0" \
+  "$(grep -c 'HostName 10\.0\.0\.1' "$work/first.out")"
+
 # --- a new file gets 0600 ------------------------------------------------------
 rm -f "$work/new.conf"
 rb_ssh_managed_block delta ssh.instabox.sh 2225 ibssh_d > "$work/delta.block"
 rb_ssh_host_compose "$work/new.conf" delta "$work/delta.block" > "$work/new.composed"
+# rb_atomic_write CONSUMES the content file on a successful write, so keep a
+# copy for the second write below. Reusing the consumed file made that call
+# fail on a missing file instead of taking the byte-identical path, and the
+# assertion passed for the wrong reason — the write had errored, so the
+# mtime had not moved.
+cp "$work/new.composed" "$work/new.composed.2"
 rb_sshconfig_replace "$work/new.conf" "$work/new.composed"
 
 # --- byte-identical write is skipped -------------------------------------------
 check "a new ssh_config gets 0600" "600" "$(stat -c '%a' "$work/new.conf")"
 m1="$(stat -c '%Y' "$work/new.conf")"
-rb_sshconfig_replace "$work/new.conf" "$work/new.composed"
+rb_sshconfig_replace "$work/new.conf" "$work/new.composed.2"
+rc=$?
 m2="$(stat -c '%Y' "$work/new.conf")"
+check "the second write succeeds" "0" "$rc"
 check "byte-identical write skipped" "$m1" "$m2"
 
 # --- global defaults ------------------------------------------------------------

@@ -136,7 +136,16 @@ rb_ssh_host_compose() {
   local bounds
   if bounds="$(rb_ssh_host_bounds "$file" "$alias")"; then
     local start="${bounds% *}" end="${bounds#* }"
-    sed -n "1,$((start - 1))p" "$file"
+    # The text before the block. When the block starts at line 1 there is
+    # no text before it, and `sed -n "1,0p"` is NOT an empty range: GNU sed
+    # reads it as "line 1", so it printed the block's first line and the
+    # replacement produced a second copy of it. The operator's own `Host`
+    # block stayed in the file beside the kit's, and OpenSSH merged the
+    # two — taking `hostname` from the operator's copy and `port`/`user`
+    # from the kit's.
+    if [ "$start" -gt 1 ]; then
+      sed -n "1,$((start - 1))p" "$file"
+    fi
     cat "$block_file"
     if [ -s "$block_file" ]; then
       # Replacing: the remainder keeps its own leading blank line, which is
