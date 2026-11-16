@@ -187,10 +187,16 @@ rb_region_replace "$work/mode-test.toml" "$work/acct.toml" 600
 check "a new file gets the requested mode" "600" "$(stat -c '%a' "$work/mode-test.toml")"
 
 # --- a region on an empty file ----------------------------------------------
+# The empty file is created by the shell, so its mode comes from the session
+# umask: 644 under umask 0022, 664 under 0002. The property under test is
+# that a write PRESERVES the file's own mode, so compare the mode before
+# the write with the mode after it. Hardcoding either value asserts the
+# umask of whoever runs the suite, not the behaviour of the writer.
 : > "$work/empty.toml"
+empty_mode_before="$(stat -c '%a' "$work/empty.toml")"
 rb_region_replace "$work/empty.toml" "$work/acct.toml"
 check "empty file gains a region" "k9" "$(rb_region_extract "$work/empty.toml" | head -2 | tail -1 | sed 's/.*= //;s/"//g')"
-check "empty file keeps its own mode" "664" "$(stat -c '%a' "$work/empty.toml")"
+check "empty file keeps its own mode" "$empty_mode_before" "$(stat -c '%a' "$work/empty.toml")"
 
 # --- an unparseable file is quarantined, not overwritten ---------------------
 cat > "$work/broken.toml" << 'EOF'
