@@ -180,3 +180,30 @@ Before submitting or committing changes:
 # 2. Test dry-run execution
 ./deploy.sh --dry-run <target>
 ```
+
+## Agent skills
+
+### Issue tracker
+
+Specs and tickets live as markdown files under `.scratch/` in this directory,
+not as GitHub issues. See `docs/agents/issue-tracker.md`.
+
+Run the skills that read this configuration (`/to-spec`, `/to-tickets`,
+`/triage`, `/wayfinder`) with the working directory set to
+`remote-agent-bootstrap/`. The parent repository keeps its own tracker
+configuration for its extensions; this directory's is the one that applies
+to the kit.
+
+`.scratch/` is versioned, not scratch space in the disposable sense: the
+parent repository's `.gitignore` opts this whole tree in, so a spec lives
+in the same history as the code that implements it.
+
+### Triage labels
+
+The five canonical roles, recorded as a `Status:` line in each issue file.
+See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context. The ADRs are flat in `docs/`, named
+`ADR-NNN-<slug>.md`. See `docs/agents/domain.md`.
