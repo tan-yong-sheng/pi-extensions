@@ -149,7 +149,17 @@ The check will tell you which of these you forgot.
 ## Validation
 
 `scripts/validate.sh` runs every check the kit has. It is wired to the
-pre-commit hook, so it runs on every commit:
+pre-commit hook, so it runs on every commit. CircleCI is the CI provider for
+this kit: the repository-root `.circleci/config.yml` runs this same script on
+branch pushes and pull requests. Do not add GitHub Actions workflows for this
+kit. The pipeline validates changes; it does not deploy hosts. Deployments
+remain an explicit operator action through `deploy.sh`.
+
+Validate the CircleCI configuration locally with:
+
+```bash
+circleci config validate .circleci/config.yml
+```
 
 ```bash
 ./scripts/validate.sh
