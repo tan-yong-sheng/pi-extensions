@@ -38,6 +38,7 @@ scripts=(
   status.sh
   t3-pair.sh
   t3-unpair.sh
+  delete.sh
   providers/instabox.sh
 )
 while IFS= read -r f; do scripts+=("$f"); done < <(ls lib/*.sh scripts/*.sh 2>/dev/null)
@@ -143,6 +144,12 @@ if ! ./scripts/test-t3-providers.sh; then
   fail "T3 provider enablement does not behave as specified"
 fi
 
+# --- 15b. delete.sh --------------------------------------------------------
+section "delete.sh"
+if ! ./scripts/test-delete.sh; then
+  fail "delete.sh does not behave as specified"
+fi
+
 # --- 16. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
@@ -151,7 +158,7 @@ fi
 
 # --- 17. entrypoint help ---------------------------------------------------
 section "entrypoint help"
-for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./providers/instabox.sh; do
+for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./delete.sh ./providers/instabox.sh; do
   if out="$("$cmd" --help 2>&1)"; then
     echo "  ok   $cmd --help"
   else
@@ -159,6 +166,23 @@ for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./
     echo "$out" | head -3 >&2
   fi
 done
+
+# --- 18. uninstall parity ------------------------------------------------
+section "uninstall parity"
+# A persistent marker names a mutation the uninstall has to undo:
+# rb-installed-* records something the deploy installed, rb-enabled-*
+# a setting it turned on. A marker that scripts/teardown.sh never reads
+# leaves that mutation behind, which is how the extension binaries
+# (dcg, pueue, pueued) once survived an uninstall.
+while IFS= read -r marker; do
+  [ -n "$marker" ] || continue
+  if grep -q -- "$marker" scripts/teardown.sh; then
+    echo "  ok   $marker is reverted by the teardown"
+  else
+    fail "$marker is written by the deploy but scripts/teardown.sh never reads it"
+  fi
+done < <(grep -rhoE 'rb-(installed|enabled)-[a-z-]+' \
+  deploy.sh uninstall.sh lib/*.sh scripts/*.sh 2>/dev/null | sort -u)
 
 section "result"
 if [ "$failures" -eq 0 ]; then

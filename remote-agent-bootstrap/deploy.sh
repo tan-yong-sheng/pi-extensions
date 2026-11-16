@@ -493,7 +493,7 @@ uninstall_host() {
       fi
     fi
     echo "    [*] The sandbox itself was left alone."
-    echo "    [*] To delete it: providers/instabox.sh delete $TRANSPORT_TARGET"
+    echo "    [*] To delete it and its disk: ./delete.sh $TRANSPORT_TARGET"
   fi
 
   # 4. Drop the local T3 link.

@@ -20,8 +20,7 @@
 #   4. removes the managed SSH entry from the kit's config directory
 #
 # It stops at the sandbox: deleting an InstaBox sandbox destroys its disk
-# and stays a separate, explicit command
-# (providers/instabox.sh delete <name> --yes).
+# and stays a separate, explicit command (./delete.sh <target>).
 #
 # Usage:
 #   ./uninstall.sh <target> [target...]    Uninstall specific targets
@@ -77,6 +76,9 @@ if [ $# -eq 0 ]; then
     echo "An uninstall is destructive: it tears down the remote T3 surface, removes" >&2
     echo "the deployed components and drops the local T3 links. Name the targets, or" >&2
     echo "type --all to take the whole fleet." >&2
+    echo >&2
+    echo "The VM itself is not touched by an uninstall. To destroy the sandbox and" >&2
+    echo "its disk as well, run './delete.sh <target>'." >&2
   fi
   exit 2
 fi
