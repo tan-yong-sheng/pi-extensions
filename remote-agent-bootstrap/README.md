@@ -36,10 +36,21 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 ## What this does NOT do
 
 - No interactive menus, no web console
-- No removal of Magpie itself (use `magpie uninstall --yes` on the target).
-  `deploy.sh --uninstall <target>` (or `./uninstall.sh <target>`) tears down
-  what the deploy installed, including the local T3 link and the remote
-  Tailscale Serve mapping
+- No removal of the sandbox itself (use `providers/instabox.sh delete <name>
+  --yes`).
+- An uninstall removes what the deploy installed — Magpie and its daemon,
+  pi and its global package, t3, the extension binaries (dcg, pueue,
+  pueued), the synced extensions and mirrored dotfiles, the user services,
+  logind lingering when the deploy turned it on, and Tailscale when the
+  deploy installed it — plus the control-plane side (the local T3 link and
+  the remote Tailscale Serve mapping). Two things survive on purpose:
+  - pi's own data directory, `~/.pi/agent`. The deploy removes the trees it
+    synced into it, but the directory holds the agent's settings, credentials
+    and session history, so the uninstall does not empty it. The
+    `npmCommand` key the deploy backfills into `settings.json` stays with it.
+  - a `tailscale set --operator` grant on a host whose Tailscale predates
+    the deploy. The grant is what lets `t3 pair --tailscale` write the
+    Serve config, and it belongs to Tailscale, not to this kit.
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration

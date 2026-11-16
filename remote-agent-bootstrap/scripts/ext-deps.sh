@@ -40,6 +40,18 @@ else
 fi
 
 echo "    [*] Installing extension binary dependencies with $RUNNER..."
+
+# The teardown has to remove these binaries, and the installer keeps no
+# record of what it put there. Record it here instead: a name that appears
+# in ~/.local/bin during this run is a dependency this deploy installed.
+# The deploy runs this script after magpie, pi and t3 are in place, so the
+# window holds the dependency binaries and nothing else.
+BIN_DIR="$HOME/.local/bin"
+DEP_MARKER="$HOME/.rb-installed-ext-deps"
+list_bin_dir() { ls -1 "$BIN_DIR" 2>/dev/null || true; }
+
+BEFORE_LIST="$(list_bin_dir)"
+
 # pipefail: without it the `if` would see only sed's status, so a failing
 # installer would be recorded as OK and the guard would be left inactive.
 if ( set -o pipefail; "$RUNNER" "$INSTALLER" 2>&1 | sed 's/^/    /' ); then
@@ -50,4 +62,39 @@ else
   echo "    [!] some dependencies could not be installed."
   echo "    [!] If dcg is missing, the destructive-command guard FAILS OPEN:"
   echo "    [!] every command is allowed, and nothing warns the user."
+fi
+
+# Merge with an earlier run's list rather than replacing it: a re-deploy
+# finds most binaries already present, so the diff is empty for them, and
+# overwriting the marker would orphan them at uninstall.
+AFTER_LIST="$(list_bin_dir)"
+if [ "$BEFORE_LIST" = "$AFTER_LIST" ] && [ ! -f "$DEP_MARKER" ]; then
+  exit 0
+fi
+TMP_BEFORE="$(mktemp)"
+TMP_AFTER="$(mktemp)"
+printf '%s\n' "$BEFORE_LIST" > "$TMP_BEFORE"
+printf '%s\n' "$AFTER_LIST" > "$TMP_AFTER"
+NEW_NAMES=""
+if ! NEW_NAMES="$(comm -13 "$TMP_BEFORE" "$TMP_AFTER" | sed '/^$/d')"; then
+  # comm only fails on input it cannot read. Do not fail the deploy over a
+  # booking step: the teardown falls back to the synced extensions tree.
+  echo "    [!] could not diff ~/.local/bin; the uninstall will fall back to"
+  echo "    [!] the synced extensions tree to decide what to remove."
+  NEW_NAMES=""
+fi
+rm -f "$TMP_BEFORE" "$TMP_AFTER"
+
+if [ -n "$NEW_NAMES" ] || [ -f "$DEP_MARKER" ]; then
+  # Write through a temp file: `{ ... } > "$DEP_MARKER"` truncates the
+  # marker before the cat inside the group reads it, and a re-deploy would
+  # erase the list of binaries the first deploy recorded.
+  {
+    [ -f "$DEP_MARKER" ] && cat "$DEP_MARKER"
+    printf '%s\n' "$NEW_NAMES"
+  } | sed '/^$/d' | sort -u > "$DEP_MARKER.tmp"
+  mv "$DEP_MARKER.tmp" "$DEP_MARKER"
+fi
+if [ -n "$NEW_NAMES" ]; then
+  echo "    [OK] recorded $(printf '%s\n' "$NEW_NAMES" | sed '/^$/d' | wc -l | tr -d ' ') installed binaries for the teardown"
 fi

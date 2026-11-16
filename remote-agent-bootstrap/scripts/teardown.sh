@@ -97,8 +97,67 @@ fi
 # The deploy installs pi globally with the target's package manager and
 # symlinks it into ~/.local/bin. Removing the package is the package
 # manager's business; removing our symlink is ours.
+#
+# The global install itself is ours too: coding-agent.sh put it there with
+# `bun add -g` / `npm install -g`, so the teardown removes it with the same
+# package manager. The manager is not always on PATH (bun lives in
+# ~/.bun/bin, which is not in a non-interactive PATH), so the teardown
+# looks it up in the well-known install locations too.
 # ---------------------------------------------------------------------------
 remove "$HOME/.local/bin/pi" "the pi symlink in ~/.local/bin"
+
+# Which package manager installed pi. Recorded by coding-agent.sh, because
+# the answer decides the removal command and the manager may not be on PATH
+# later. Falls back to probing the install locations.
+PI_PKG_MGR=""
+if [ -f "$HOME/.rb-installed-pi" ]; then
+  PI_PKG_MGR="$(head -1 "$HOME/.rb-installed-pi" 2>/dev/null || true)"
+fi
+if [ -z "$PI_PKG_MGR" ]; then
+  for candidate in bun npm pnpm; do
+    if command -v "$candidate" >/dev/null 2>&1 || [ -x "$HOME/.bun/bin/$candidate" ]; then
+      PI_PKG_MGR="$candidate"
+      break
+    fi
+  done
+fi
+
+# bun puts its global binaries in ~/.bun/bin and its global packages in
+# ~/.bun/install/global/node_modules. npm and pnpm put theirs in the
+# prefix's lib/node_modules. Removing the symlink alone leaves `which pi`
+# resolving to the real binary — that is the state this fixes.
+pi_removed=false
+case "$PI_PKG_MGR" in
+  bun)
+    if [ -x "$HOME/.bun/bin/bun" ] || command -v bun >/dev/null 2>&1; then
+      BUN_BIN="$(command -v bun 2>/dev/null || echo "$HOME/.bun/bin/bun")"
+      if "$BUN_BIN" remove -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
+        say "[OK] removed the global pi package (bun)"
+        pi_removed=true
+      fi
+    fi
+    remove "$HOME/.bun/bin/pi" "the pi binary in ~/.bun/bin"
+    ;;
+  npm)
+    if command -v npm >/dev/null 2>&1 && npm uninstall -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
+      say "[OK] removed the global pi package (npm)"
+      pi_removed=true
+    fi
+    ;;
+  pnpm)
+    if command -v pnpm >/dev/null 2>&1 && pnpm remove -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
+      say "[OK] removed the global pi package (pnpm)"
+      pi_removed=true
+    fi
+    ;;
+esac
+if [ "$pi_removed" != true ]; then
+  # The package manager is gone or refused. The global install directory is
+  # still ours; removing it is what makes `which pi` come up empty.
+  remove "$HOME/.bun/install/global/node_modules/@earendil-works/pi-coding-agent" \
+    "the global pi package directory"
+fi
+remove "$HOME/.rb-installed-pi" "the pi install marker"
 
 # ---------------------------------------------------------------------------
 # 3. The synced extensions and dotfiles
@@ -111,16 +170,53 @@ remove "$HOME/.local/bin/pi" "the pi symlink in ~/.local/bin"
 # Those copies are ours too, so they go first — while the payload is still
 # there to say which files they are. Anything under ~/.config the payload
 # did not name is the user's and stays.
+#
+# The manifest (~/.rb-dotfiles-manifest) is the authority for the mirror
+# list, not the payload tree. Reading the payload works only while it is
+# still there: a deploy that synced the mirrors and then lost the payload
+# (or a teardown that already ran once) leaves the mirrors behind with
+# nothing naming them. The manifest is written at sync time, lives outside
+# the payload, and survives until the teardown removes it.
+#
+# The extensions tree is also the evidence that ext-deps.sh ran here, which
+# section 8 needs after the tree is gone. Record it before removing it.
 # ---------------------------------------------------------------------------
+EXTENSIONS_WERE_PRESENT=false
+[ -d "$HOME/.pi/agent/extensions" ] && EXTENSIONS_WERE_PRESENT=true
 remove "$HOME/.pi/agent/extensions" "the synced extensions tree"
 
+remove_mirrored_dotfiles() {
+  local manifest="$HOME/.rb-dotfiles-manifest"
+  local rel dest dir
+  if [ -f "$manifest" ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      dest="$HOME/$rel"
+      remove "$dest" "the mirrored dotfile $rel"
+      # Prune the directory the mirror lived in, when the mirror was the
+      # last thing in it. The deploy created ~/.config/dcg/packs and
+      # ~/.config/nono/profiles for these files; leaving empty shells behind
+      # is residue the operator did not put there. Only directories under
+      # ~/.config are pruned, and only while empty — a directory with
+      # anything else in it is left alone.
+      dir="$(dirname "$dest")"
+      while [ "$dir" != "$HOME/.config" ] && [ "$dir" != "$HOME" ] && [ -d "$dir" ]; do
+        rmdir "$dir" 2>/dev/null || break
+        dir="$(dirname "$dir")"
+      done
+    done < "$manifest"
+  elif [ -d "$payload/.config" ]; then
+    # No manifest (an install predates it). Fall back to the payload tree.
+    while IFS= read -r src; do
+      rel="${src#"$payload"/}"
+      remove "$HOME/$rel" "the mirrored dotfile $rel"
+    done < <(find "$payload/.config" -type f 2>/dev/null | sort)
+  fi
+}
+
 payload="$HOME/.pi/agent/dotfiles"
-if [ -d "$payload/.config" ]; then
-  while IFS= read -r src; do
-    rel="${src#"$payload"/}"
-    remove "$HOME/$rel" "the mirrored dotfile $rel"
-  done < <(find "$payload/.config" -type f 2>/dev/null | sort)
-fi
+remove_mirrored_dotfiles
+remove "$HOME/.rb-dotfiles-manifest" "the dotfiles mirror manifest"
 remove "$payload" "the synced dotfiles tree"
 
 # ---------------------------------------------------------------------------
@@ -160,7 +256,22 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 6. The Magpie binary
+# 6. logind lingering
+#
+# magpie-daemon.sh and t3.sh enable lingering so the user services run
+# without a login session. That is a machine-level setting, not a file, so
+# it is reverted separately — and only when the deploy is what turned it
+# on. A host that already lingered keeps lingering.
+# ---------------------------------------------------------------------------
+if [ -f "$HOME/.rb-enabled-linger" ]; then
+  run "turned lingering back off for $USER" sudo loginctl disable-linger "$USER"
+  remove "$HOME/.rb-enabled-linger" "the linger marker"
+else
+  say "[skip] logind lingering (the deploy did not turn it on)"
+fi
+
+# ---------------------------------------------------------------------------
+# 7. The Magpie binary
 #
 # `magpie uninstall` removes Magpie's service and settings, but the CLI
 # binary itself lives in ~/.local/bin and stays. The deploy put it there.
@@ -168,7 +279,37 @@ fi
 remove "$HOME/.local/bin/magpie" "the magpie binary in ~/.local/bin"
 
 # ---------------------------------------------------------------------------
-# 6. Leftovers from the deploy's own staging
+# 8. Extension binary dependencies
+#
+# ext-deps.sh runs extensions/lib/install-deps.ts, which installs the
+# binaries declared in extensions/lib/binary-deps.ts — pueue, pueued and
+# dcg by default, into ~/.local/bin. They are ours to remove: a stock Linux
+# system does not ship them.
+#
+# The list comes from the marker ext-deps.sh writes at install time, not
+# from a hardcoded list, so a change to binary-deps.ts cannot leave the
+# teardown behind. Without a marker (an install that predates it), the
+# synced extensions tree was here, which says ext-deps.sh ran and installed
+# the required three. With neither, nothing is removed: a dcg the operator
+# built themselves is not ours.
+# ---------------------------------------------------------------------------
+DEP_MARKER="$HOME/.rb-installed-ext-deps"
+if [ -f "$DEP_MARKER" ]; then
+  while IFS= read -r dep_name; do
+    [ -n "$dep_name" ] || continue
+    remove "$HOME/.local/bin/$dep_name" "the $dep_name binary"
+  done < "$DEP_MARKER"
+  remove "$DEP_MARKER" "the extension dependency manifest"
+elif [ "$EXTENSIONS_WERE_PRESENT" = true ]; then
+  for dep_name in pueue pueued dcg; do
+    remove "$HOME/.local/bin/$dep_name" "the $dep_name binary"
+  done
+else
+  say "[skip] extension binary dependencies (no manifest and no synced extensions tree)"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. Leftovers from the deploy's own staging
 # ---------------------------------------------------------------------------
 remove "/tmp/.gw_key" "the staged gateway key"
 remove "/tmp/.ts_key" "the staged Tailscale key"
