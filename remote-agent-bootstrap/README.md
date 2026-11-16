@@ -430,7 +430,7 @@ delete) is managed by `providers/instabox.sh`.
 ./providers/instabox.sh start dev-box
 ./providers/instabox.sh suspend dev-box   # pause, keeping running programs
 ./providers/instabox.sh resume dev-box    # resume where it left off
-./providers/instabox.sh delete dev-box
+./delete.sh instabox:dev-box              # uninstall + destroy sandbox
 
 # Snapshots: save, list, restore, delete
 ./providers/instabox.sh snapshot dev-box --snapshot-name dev-base
@@ -462,6 +462,18 @@ The first `create` mints an SSH token and writes it as a managed `Host`
 block in `ssh_config`; `ssh -F ssh_config <name>` then works as usual. The
 `deploy.sh`, `status.sh` and `t3-pair.sh` scripts accept `instabox:<name>`
 and `name` interchangeably.
+
+### `delete.sh` — uninstall and destroy a sandbox
+
+`delete.sh <target>` runs the uninstall first (remote T3 teardown,
+component removal, local T3 link drop, managed SSH entry removal) and then
+destroys the sandbox and its disk. The uninstall runs while the VM is alive,
+so the cleanup can succeed; deleting the sandbox first would leave stale
+local state behind.
+
+A bare `delete.sh` is refused (exit 2) with usage and the discovered fleet
+— destroying a disk is irreversible, so targets must be named or `--all`
+typed. An absent target is reported and skipped, not a failure.
 
 ## After deploy
 

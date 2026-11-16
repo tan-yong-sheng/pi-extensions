@@ -17,6 +17,10 @@ surface as the pause/resume pair for InstaBox sandboxes, and
 `providers/instabox.sh` gains `suspend`/`resume` for the same reason. See
 "Changes of 2026-11-15: pause and resume" below.
 
+Amended 2026-11-16: `delete.sh` joins the surface as the command that
+destroys a sandbox and its disk, running the uninstall implicitly first.
+See "Changes of 2026-11-16: delete.sh" below.
+
 Amends ADR-001, which dropped the uninstall script; see "Changes to ADR-001".
 
 Renumbered from ADR-003 to ADR-004 on 2026-11-13. ADR-003 is
@@ -98,7 +102,7 @@ lives beside it.** This is the rule that produced `t3-unpair.sh`:
 |---|---|
 | `deploy.sh <target>` | `./deploy.sh --uninstall <target>` |
 | `t3-pair.sh <target>` | `./t3-unpair.sh <target>` |
-| `providers/instabox.sh create` | `providers/instabox.sh delete` |
+| `providers/instabox.sh create` | `./delete.sh <target>` |
 | `providers/instabox.sh snapshot` | `providers/instabox.sh snapshot-delete` |
 
 The inverse is a flag when the same command did the installing, and a
@@ -319,6 +323,49 @@ not linked into the operator's T3 Code app is not usable yet. So:
   their interfaces: pairing outside a deploy, unpairing a host that is
   already gone, and `--prune-dead` are still separate jobs.
 
+## Changes of 2026-11-16: delete.sh
+
+`deploy.sh --uninstall` stops at the sandbox on purpose: deleting it
+destroys its disk, and folding that into a routine teardown flag is how
+accidents happen (see "Making `--uninstall` also delete the sandbox" below).
+But the consequence was that the destructive act was only reachable through
+the provider-internal command, `providers/instabox.sh delete <name> --yes`
+— one level deeper than every other operator command, and easy to forget
+that it needs `--yes`.
+
+So the destroy step gets a top-level name, and it gets the one thing the
+provider command could not offer: the right order.
+
+- **`delete.sh` joins the top level.** It does a job no existing script
+  does — destroy the sandbox and its disk — so it satisfies the rule that
+  a new script needs a job of its own.
+- **The uninstall runs implicitly, first.** The remote T3 surface
+  teardown, the component removal, the local T3 link drop and the managed
+  SSH entry removal can only run cleanly while the VM is alive. Deleting
+  first would leave a local link to a dead environment and a stale SSH
+  entry. So `delete.sh <target>` runs `deploy.sh --uninstall <target>` and
+  only deletes the sandbox when the uninstall succeeded. One command,
+  correct ordering guaranteed.
+- **No fleet default.** Unlike `start.sh` and `stop.sh`, a bare
+  `delete.sh` is refused (exit 2, usage and the discovered fleet). The
+  pause/resume pair defaults to the fleet because pausing is cheap and
+  reversible; destroying a disk is neither. Targets must be named, or
+  `--all` typed out loud.
+- **An absent target is success.** A sandbox that does not exist (already
+  deleted, never created) is reported and skipped, not a failure.
+- **A failed uninstall stops the delete.** The sandbox survives, so the
+  operator can fix the teardown and try again rather than lose a disk to a
+  half-failed cleanup.
+- **The uninstall notices point at it.** `uninstall.sh` names
+  `./delete.sh <target>` in its refusal, and the post-uninstall notice in
+  `deploy.sh` names it too, so the operator-facing name is what the
+  operator is told to type.
+
+`delete.sh` is a dispatcher with a guard, like `uninstall.sh`: the
+uninstall half is `deploy.sh --uninstall` and the destroy half is
+`providers/instabox.sh delete --yes`. It holds no teardown logic of its
+own, so the two cannot drift from what they dispatch to.
+
 ## Alternatives considered
 
 ### A single `rb` entrypoint with subcommands
@@ -355,11 +402,20 @@ Rejected. Deleting a sandbox destroys its disk irreversibly, and folding that
 into a routine teardown flag is how accidents happen. The uninstall stops at
 the boundary and tells the operator exactly what the next command would do.
 
+### A `delete.sh` that only deletes the sandbox
+Rejected in favour of the implicit uninstall. The operator would have to run
+`./uninstall.sh <target>` and then `./delete.sh <target>` and get the order
+right themselves; running them in the wrong order leaves a local T3 link to
+a dead environment and a stale SSH entry behind. Doing both in one command
+guarantees the order. The cost is that the delete is not a single API call
+any more — it is a teardown plus a delete, which is the honest shape of
+"destroy this machine".
+
 ## Consequences
 
-- The operator's surface is seven scripts, six of them at the top level
-  and one in `providers/`, which manages sandboxes; the other six work on
-  any target or manage the pause/resume pair.
+- The operator's surface is eight scripts, seven of them at the top level
+  and one in `providers/`, which manages sandboxes; the other seven work on
+  any target or manage the pause/resume and delete operations.
 - Creating and bootstrapping a sandbox is one command.
 - Every install is undoable, and the undo does not touch the user's own
   files.
