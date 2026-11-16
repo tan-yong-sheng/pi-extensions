@@ -7,9 +7,11 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
-- Pairs the T3 environment: mints a token on the target and links it into
-  the local T3 Code app, so one command leaves the host usable (skip with
-  `--no-pair`; pair later with `./t3-pair.sh <target>`)
+- Pairs the T3 environment: after every host is installed, the deploy asks
+  once per host and links it into the local T3 Code app, so one command
+  leaves the host usable (skip with `--no-pair`; pair later with
+  `./t3-pair.sh <target>`). The T3 Code app asks you to approve each
+  environment, one at a time.
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
@@ -393,6 +395,16 @@ Confirm the result with `t3 environment list`, and drop the link again with
 the last step of a full teardown, so removing a host is one command;
 `t3-unpair.sh` stays useful when the remote is already gone and only the link
 survives.
+
+`deploy.sh` and `t3-pair.sh` turn on the "Linked environments" Labs setting
+on both machines (control and target) when they link, so a fresh install
+pairs without a trip to Settings → Labs.
+
+`t3 pair` mints a second one-time credential alongside the token: an
+`App link` (`t3code://…`) that adds the environment to the desktop app's
+environment switcher. There is no CLI for the app's encrypted connection
+catalog, so `deploy.sh` prints the link for you to open — the app asks for
+one confirmation, then stores the environment itself.
 
 Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.

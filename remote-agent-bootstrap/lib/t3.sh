@@ -14,6 +14,7 @@
 #
 # Functions:
 #   rb_t3_cli                 print the local t3 command, empty when unusable
+#   rb_t3_enable_local_links  turn on the Labs "Linked environments" gate
 #   rb_t3_link URL TOKEN ACCESS LABEL
 #   rb_t3_unlink ENV_ID
 #   rb_t3_list_links          one TSV row per link: id, label, status, urls
@@ -42,13 +43,55 @@ rb_t3_cli() {
   printf '%s\n' "$cmd"
 }
 
+# rb_t3_enable_local_links — turn on the Labs "Linked environments" gate.
+#
+# Peer links are a Labs beta: the server refuses `t3 environment link` with
+# "Linked environments is off on this machine" until the boolean is set in
+# ~/.t3/userdata/settings.json. There is no CLI flag for it, but the file is
+# the server's own settings file (settingsPath in the server config), and a
+# running server watches it and revalidates within ~100ms of a write — so
+# editing the file takes effect live, no restart.
+#
+# Only written when not already true, so an operator who deliberately turned
+# the gate off is not fought on every deploy. JSON-mangled with python3; if
+# python3 is missing or the file is unreadable JSON, the link attempt below
+# will surface the real error and this function stays silent: enabling Labs
+# is a prerequisite, not a feature.
+rb_t3_enable_local_links() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - <<'PY' >/dev/null 2>&1 || return 0
+import json
+import os
+
+path = os.path.expanduser("~/.t3/userdata/settings.json")
+try:
+    with open(path) as f:
+        settings = json.load(f)
+except FileNotFoundError:
+    settings = {}
+except Exception:
+    raise SystemExit(0)
+if settings.get("linkedEnvironmentsEnabled") is True:
+    raise SystemExit(0)
+settings["linkedEnvironmentsEnabled"] = True
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path, "w") as f:
+    json.dump(settings, f, indent=2)
+    f.write("\n")
+PY
+}
+
 # rb_t3_link URL TOKEN [ACCESS] — link an environment into the local app.
 #
 # URL and TOKEN come from the remote's `t3 pair --tailscale` output (see
 # scripts/t3-pair.sh). ACCESS defaults to full-access, the same default
 # t3-pair.sh has always used. Prints the CLI's output; returns the CLI's
-# status.
+# status. Enables the Labs gate first, because a default install has it off
+# and the CLI has no other way to turn it on (verified live 2026-11-16:
+# writing the key into settings.json is picked up by the running server
+# without a restart).
 rb_t3_link() {
+  rb_t3_enable_local_links
   local url="$1" token="$2" access="${3:-full-access}"
   local cmd
   cmd="$(rb_t3_cli)"

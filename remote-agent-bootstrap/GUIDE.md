@@ -236,17 +236,40 @@ which the overview already covers. See
 
 ## Step 7: Pair a T3 environment
 
-The deploy pairs by itself: after installing the stack it mints a token on
-the target and links it into your local T3 Code app, so `deploy.sh` alone
-leaves the environment usable. Skip it with `--no-pair` and pair later
-with `t3-pair.sh`, which is also the way to re-pair when a token has
-expired:
+The deploy pairs by itself: after installing the stack on every host it
+mints a token on each target and links it into your local T3 Code app, so
+`deploy.sh` alone leaves the environment usable. Skip it with `--no-pair`
+and pair later with `t3-pair.sh`, which is also the way to re-pair when a
+token has expired:
 
 ```bash
 ./remote-agent-bootstrap/t3-pair.sh              # every configured host
 ./remote-agent-bootstrap/t3-pair.sh instabox-1   # one host
 ./remote-agent-bootstrap/t3-pair.sh --no-link    # mint the token only
 ```
+
+Pairing is the one interactive step of a deploy. The T3 Code app asks you
+to approve each environment, so the deploy asks first, one host at a time:
+
+```text
+  ------------------------------------------------------------
+    Pairing T3 environments
+
+    Each host below becomes an environment in the T3 Code app.
+    Linking asks you to approve it once, in the app.
+  ------------------------------------------------------------
+
+  [1/2] Pair instabox:work-box-01? (Y/n) Y
+        [OK] linked (Linked environments): https://instabox-work-box-01.tail3260f2.ts.net
+        [*] T3 Code is asking to add this environment — click Allow to finish.
+
+  [2/2] Pair instabox:work-box-02? (Y/n) n
+        [2/2] instabox:work-box-02 — skipped (pair later with ./t3-pair.sh instabox:work-box-02)
+```
+
+Answer `n` to skip a host and pair it later. A host that failed to deploy
+is never offered. Without a terminal (a cron job, a CI run) the pairing
+phase is skipped with a note rather than hanging on a prompt.
 
 Tailscale is required. `t3 pair --tailscale` publishes the server over
 Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.
@@ -259,6 +282,16 @@ The script links the environment into your local T3 Code app itself:
 
   [OK] Linked instabox-1.
 ```
+
+`deploy.sh` and `t3-pair.sh` also turn on the "Linked environments" Labs
+setting on both machines (control and target) when they link, so a fresh
+install pairs without a trip to Settings → Labs.
+
+`t3 pair` mints a second one-time credential alongside the token: an
+`App link` (`t3code://…`) that adds the environment to the desktop app's
+environment switcher. There is no CLI for the app's encrypted connection
+catalog, so deploy prints the link for you to open — the app asks for one
+confirmation, then stores the environment itself.
 
 With `--no-link` it prints the `t3 environment link` command for you to run
 by hand instead:

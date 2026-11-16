@@ -103,12 +103,15 @@ fi
 #
 # --tailscale is not optional: it is what makes the endpoint reachable and
 # what puts a Tailscale HTTPS URL in the output. Output is parsed for
-# `Token:`, `Pairing URL:` and `Expires:` lines, as t3-pair.sh has always
-# parsed it.
+# `Token:`, `Pairing URL:`, `App link:` and `Expires:` lines, as t3-pair.sh
+# has always parsed it. `App link:` is a second, independent one-time
+# credential (t3code:// URL) consumed by the desktop app's "Add environment"
+# dialog — it is minted alongside the token, not derived from it.
 PAIR_OUT="$(timeout 90 t3 pair --tailscale --ttl "$TTL" --label "$LABEL" 2>&1 || true)"
 
 TOKEN="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 PAIR_URL="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Pairing URL:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+APP_LINK="$(printf '%s\n' "$PAIR_OUT" | awk -F': +' '/^[[:space:]]*App link:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 EXPIRES="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Expires:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 
 if [ -z "$TOKEN" ]; then
@@ -133,3 +136,8 @@ case "$BASE_URL" in
 esac
 
 printf 'URL\t%s\t%s\t%s\n' "$BASE_URL" "$TOKEN" "$EXPIRES"
+# Emit the app link only when present: older t3 builds do not mint one, and
+# consumers (deploy.sh) treat a missing row as "app flow unavailable".
+if [ -n "$APP_LINK" ]; then
+  printf 'APP\t%s\t%s\n' "$APP_LINK" "$EXPIRES"
+fi
