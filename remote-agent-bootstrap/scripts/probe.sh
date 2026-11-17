@@ -199,12 +199,21 @@ deps_missing="$(safe "$deps_missing")"
 # --- agent routing ---------------------------------------------------------
 # The agents that were pointed at the hub gateway's routing group. The list
 # mirrors scripts/agent-routing.sh; the check script keeps the two in step.
+#
+# Each agent is asked for its own model rather than grepped out of the
+# table `magpie ls` prints. The table shows the agent's settings file
+# beside its model, so a row can match on the path instead of the agent:
+# "hub/group/router-coding ... ~/.pi/agent/settings.json" contains both
+# "hub/" and "pi", which counted the Pi row for every agent whose name
+# appears in a path. It also misses an agent whose CLI is not installed,
+# because such a row carries "CLI not found" in the model column and no
+# model at all.
 routing_count="0"
 if command -v magpie >/dev/null 2>&1; then
   for a in pi claude codex opencode dsh hermes; do
-    if magpie ls 2>/dev/null | grep -q "hub/.*$a"; then
-      routing_count=$((routing_count + 1))
-    fi
+    case "$(magpie "$a" model 2>&1 | head -1)" in
+      *hub/*) routing_count=$((routing_count + 1)) ;;
+    esac
   done
 fi
 

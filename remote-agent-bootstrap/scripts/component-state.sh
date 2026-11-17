@@ -121,10 +121,21 @@ fi
 # --- agent routing -------------------------------------------------------
 # The agents pointed at the hub's routing group. The list is the one
 # scripts/agent-routing.sh sets up.
+#
+# Each agent is asked for its own model rather than grepped out of the
+# table `magpie ls` prints. The table shows the agent's settings file
+# beside its model, so a row can match on the path instead of the agent:
+# "hub/group/router-coding ... ~/.pi/agent/settings.json" contains both
+# "hub/" and "pi", which counted the Pi row for every agent whose name
+# appears in a path. It also misses an agent whose CLI is not installed,
+# because such a row carries "CLI not found" in the model column and no
+# model at all.
 if command -v magpie >/dev/null 2>&1; then
   routed=0
   for a in pi claude codex opencode dsh hermes; do
-    magpie ls 2>/dev/null | grep -q "hub/.*$a" && routed=$((routed + 1))
+    case "$(magpie "$a" model 2>&1 | head -1)" in
+      *hub/*) routed=$((routed + 1)) ;;
+    esac
   done
   if [ "$routed" -gt 0 ]; then
     report agent-routing installed "$routed/6 agents routed"

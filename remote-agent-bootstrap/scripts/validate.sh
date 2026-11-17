@@ -251,6 +251,18 @@ if ! ./scripts/test-scratch-clean.sh; then
   fail "a run leaves a scratch directory behind"
 fi
 
+# --- 19h. the routing check counts the agents it routes -------------------
+#
+# The agent-routing check used to grep the table that "magpie ls" prints.
+# That table shows an agent's settings file beside its model, so a row
+# can match on the path instead of the agent, and an agent whose CLI is
+# not installed is never counted at all. The count it produced was an
+# accident of the file paths, not of the routing.
+section "the routing check counts the agents it routes"
+if ! ./scripts/test-agent-routing.sh; then
+  fail "the routing check does not count the agents it routes"
+fi
+
 # --- 20. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then

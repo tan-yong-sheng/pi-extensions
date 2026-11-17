@@ -160,6 +160,9 @@ done < <(rows)
 #   test-scratch-clean.sh  the test for a run leaving no scratch
 #                          directory behind; runs on the control machine,
 #                          never installed on a target
+#   test-agent-routing.sh  the test for the agent-routing check; runs on
+#                          the control machine, never installed on a
+#                          target
 #   component-state.sh     the component probe the fleet verifier runs on
 #                          a target; runs on the control machine, never
 #                          installed on a target
@@ -168,7 +171,7 @@ done < <(rows)
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh|test-exec-output.sh|test-pairing-report.sh|test-uninstall.sh|test-verify-fleet-args.sh|test-app-link.sh|test-two-tokens.sh|test-cleanup.sh|test-scratch-clean.sh|component-state.sh|verify-fleet.sh) continue ;;
+    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh|test-exec-output.sh|test-pairing-report.sh|test-uninstall.sh|test-verify-fleet-args.sh|test-app-link.sh|test-two-tokens.sh|test-cleanup.sh|test-scratch-clean.sh|test-agent-routing.sh|component-state.sh|verify-fleet.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"
