@@ -832,17 +832,7 @@ pair_host() {
   # Open the URL with the desktop app's handler. gio handles custom
   # schemes on GNOME; xdg-open often does not; the binary itself is the
   # last resort and works everywhere.
-  local opened=false
-  if command -v gio >/dev/null 2>&1 && gio open "$app_link" 2>/dev/null; then
-    opened=true
-  elif command -v xdg-open >/dev/null 2>&1 && xdg-open "$app_link" 2>/dev/null; then
-    opened=true
-  elif [ -x "/opt/T3 Code (Nightly)/t3code" ]; then
-    "/opt/T3 Code (Nightly)/t3code" "$app_link" &
-    opened=true
-  fi
-
-  if [ "$opened" = true ]; then
+  if rb_t3_open_app_link "$app_link"; then
     echo "    [*] T3 Code is asking to add this environment — click Allow to finish."
     # The app link is what populates the app's environment catalog. Until
     # a human clicks Allow, the host is still missing from the app even

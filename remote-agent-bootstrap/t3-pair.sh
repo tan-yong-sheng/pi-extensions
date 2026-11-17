@@ -179,6 +179,45 @@ if [ "$DRY_RUN" = true ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# pair_app_link REMOTE_OUT — the t3code:// app link in the remote's output.
+#
+# The remote mints two credentials in one run: the peer-link token and
+# the app link. They are separate — only the app link puts a host in the
+# desktop app's "Environments" catalog, and only after a human clicks
+# Allow. So the app link is read here and never dropped.
+#
+# Prints nothing when the remote minted none.
+# ---------------------------------------------------------------------------
+pair_app_link() {
+  printf '%s\n' "$1" | awk -F'\t' '$1 == "APP" {print $2; exit}'
+}
+
+# ---------------------------------------------------------------------------
+# pair_offer_app_link LINK — show the app link and hand it to the app.
+#
+# The link is printed as well as opened: the opener consumes it, and it
+# is one-time, so an operator whose app did not come to the foreground
+# has no other way to use it.
+# ---------------------------------------------------------------------------
+pair_offer_app_link() {
+  local link="$1"
+  if [ -z "$link" ]; then
+    echo "  [note] this t3 build minted no app link; the app's environment list"
+    echo "         will not show this host. Re-pair with a newer t3 to get one."
+    return 0
+  fi
+  echo "  [OK] app link (open this in T3 Code, then click Allow):"
+  echo "        $link"
+  if rb_t3_open_app_link "$link"; then
+    echo "  [*] T3 Code is asking to add this environment — click Allow to finish."
+    echo "      Until then the app's environment list will not show this host."
+  else
+    echo "  [WARN] could not open the app link; open it by hand."
+    echo "         The app's environment list will not show this host until you do."
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # For each host: mint the token on the remote, link it locally.
 #
 # The remote half is scripts/t3-pair.sh, delivered by transport_run_script;
@@ -223,6 +262,14 @@ for host in "${TARGETS[@]}"; do
   TOKEN="$(printf '%s' "$ROW" | awk -F'\t' '{print $3}')"
   EXPIRES="$(printf '%s' "$ROW" | awk -F'\t' '{print $4}')"
 
+  # The app link is a SECOND, one-time credential: the peer link above
+  # makes the host usable from the CLI, but only the app link puts it in
+  # the desktop app's "Environments" catalog. It is minted by the remote
+  # alongside the token, so it arrives in the same output and must not be
+  # dropped here — a host that is peer-linked but missing from the app is
+  # exactly the state that made it look like it had vanished.
+  APP_LINK="$(pair_app_link "$REMOTE_OUT")"
+
   echo "  Environment URL : $BASE_URL"
   echo "  Pairing code    : $TOKEN"
   [ -n "$EXPIRES" ] && echo "  Expires         : $EXPIRES"
@@ -233,6 +280,11 @@ for host in "${TARGETS[@]}"; do
     echo ""
     printf "    t3 environment link %s --pairing-code %s --access %s\n" \
       "$(printf '%q' "$BASE_URL")" "$(printf '%q' "$TOKEN")" "$(printf '%q' "$ACCESS")"
+    echo ""
+    # The app link does not depend on the local peer link, so it is
+    # offered even when the peer link is left for the operator to do by
+    # hand.
+    pair_offer_app_link "$APP_LINK"
     echo ""
     PAIR_OK=$((PAIR_OK + 1))
     continue
@@ -256,6 +308,13 @@ for host in "${TARGETS[@]}"; do
 
   echo "  Unlink it later with: ./t3-unpair.sh --host $DISPLAY_HOST"
   echo ""
+
+  # The app link, offered and opened. It is printed as well as opened,
+  # because the opener consumes it and a one-time link that the app
+  # ignored cannot be reopened from anywhere else.
+  pair_offer_app_link "$APP_LINK"
+  echo ""
+
   PAIR_OK=$((PAIR_OK + 1))
 done
 

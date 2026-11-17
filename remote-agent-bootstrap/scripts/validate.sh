@@ -204,6 +204,25 @@ if ! ./scripts/test-verify-fleet-args.sh; then
   fail "the fleet verifier's argument parser does not behave as specified"
 fi
 
+# --- 19d. the manual pairer surfaces the app link --------------------------
+#
+# The app link is a second credential from the peer link. Only it puts a
+# host in the desktop app's environment list, and the manual pairer is
+# the command an operator runs when they skipped pairing at the prompt.
+section "the manual pairer surfaces the app link"
+if ! ./scripts/test-app-link.sh; then
+  fail "the manual pairer does not surface the app link"
+fi
+
+# --- 19e. the peer link and the app link have different tokens -----------
+#
+# A pairing token is single-use. The peer link and the app each redeem
+# one, so they cannot share.
+section "the peer link and the app link have different tokens"
+if ! ./scripts/test-two-tokens.sh; then
+  fail "the peer link and the app link do not have different tokens"
+fi
+
 # --- 20. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then

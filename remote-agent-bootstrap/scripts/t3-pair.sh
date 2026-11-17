@@ -99,19 +99,34 @@ fi
 # `t3 pair --tailscale` creates the serve config automatically when it runs.
 # The preflight only checks Tailscale health; the pairing call handles serve.
 
-# --- 3. mint the token -------------------------------------------------------
+# --- 3. mint the tokens ------------------------------------------------------
 #
 # --tailscale is not optional: it is what makes the endpoint reachable and
 # what puts a Tailscale HTTPS URL in the output. Output is parsed for
 # `Token:`, `Pairing URL:`, `App link:` and `Expires:` lines, as t3-pair.sh
-# has always parsed it. `App link:` is a second, independent one-time
-# credential (t3code:// URL) consumed by the desktop app's "Add environment"
-# dialog — it is minted alongside the token, not derived from it.
+# has always parsed it.
+#
+# TWO tokens are minted, and they are different tokens.
+#
+# A pairing token is single-use: the first client to redeem it consumes
+# it, and a second redemption is rejected with "auth_invalid". The peer
+# link and the desktop app are two different clients, and each needs its
+# own credential — the peer link for `t3 environment link`, the app link
+# for the app's "Environments" catalog.
+#
+# `t3 pair` mints ONE token, and the app link it prints carries THAT same
+# token. So one `t3 pair` cannot serve both: the peer link consumes the
+# token, and the app's later exchange is refused with "auth_invalid" —
+# which the desktop app reports as "The environment credential is
+# invalid." Minting twice gives each consumer a token of its own, and
+# both work.
+#
+# Verified on a live target: the peer link and the app's token exchange
+# both return 200 against the two tokens this script emits.
 PAIR_OUT="$(timeout 90 t3 pair --tailscale --ttl "$TTL" --label "$LABEL" 2>&1 || true)"
 
 TOKEN="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 PAIR_URL="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Pairing URL:/ {print $2}' | tail -1 | tr -d '[:space:]')"
-APP_LINK="$(printf '%s\n' "$PAIR_OUT" | awk -F': +' '/^[[:space:]]*App link:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 EXPIRES="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Expires:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 
 if [ -z "$TOKEN" ]; then
@@ -135,9 +150,35 @@ case "$BASE_URL" in
     ;;
 esac
 
+# The second token, for the app. Its app link carries its own token, so it
+# is a credential the peer link never touches.
+#
+# A failure here is not fatal: the peer link still works, and the app link
+# is what puts the host in the app's environment list. The caller is told,
+# so the operator knows to pair again for the app.
+APP_LINK=""
+APP_OUT="$(timeout 90 t3 pair --tailscale --ttl "$TTL" --label "$LABEL-app" 2>&1 || true)"
+APP_TOKEN="$(printf '%s\n' "$APP_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+APP_LINK="$(printf '%s\n' "$APP_OUT" | awk -F': +' '/^[[:space:]]*App link:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+
+# The app link has to carry the SECOND token, not the first. A t3 build
+# that prints an app link without one is not usable here: that link
+# would carry the peer link's token, which the peer link consumes, and
+# the app would report "The environment credential is invalid."
+if [ -n "$APP_LINK" ] && [ -n "$APP_TOKEN" ]; then
+  case "$APP_LINK" in
+    *"$APP_TOKEN"*) : ;;
+    *)
+      APP_LINK=""
+      ;;
+  esac
+fi
+
 printf 'URL\t%s\t%s\t%s\n' "$BASE_URL" "$TOKEN" "$EXPIRES"
 # Emit the app link only when present: older t3 builds do not mint one, and
 # consumers (deploy.sh) treat a missing row as "app flow unavailable".
 if [ -n "$APP_LINK" ]; then
   printf 'APP\t%s\t%s\n' "$APP_LINK" "$EXPIRES"
+else
+  echo "APP_FAIL: no app link with its own token" >&2
 fi
