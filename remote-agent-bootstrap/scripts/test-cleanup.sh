@@ -28,6 +28,12 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=lib/cleanup.sh
 source "$DIR/lib/cleanup.sh"
 
+# A file the suite creates and does not remove is a leak like any other:
+# this one survived every run of the suite, and a validation run must
+# leave the scratch directory exactly as it found it.
+calls_file="$(mktemp "${TMPDIR:-/tmp}/tmp.calls.XXXXXX")"
+rb_trap_add "rm -f '$calls_file'"
+
 pass=0
 fail=0
 
@@ -249,8 +255,8 @@ check "lib/accounts.sh leaves no cache directory behind" "$before" "$after"
 
 # The counter file lives outside the work directory: a subshell inherits the
 # parent's EXIT trap, and that trap removes the work directory when the
-# subshell ends.
-calls_file="$work.calls"
+# subshell ends. It is registered with rb_trap_add, so it is removed when
+# this script ends, and not before.
 : > "$calls_file"
 (
   # shellcheck source=lib/config.sh

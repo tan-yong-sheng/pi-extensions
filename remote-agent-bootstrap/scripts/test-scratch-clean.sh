@@ -50,6 +50,13 @@ count() {
   find "${TMPDIR:-/tmp}" -maxdepth 1 -name "$1" -type d 2>/dev/null | wc -l | tr -d ' '
 }
 
+# The suite's own scratch is counted as ANY entry, not only a directory:
+# a leaked counter file is a file, and a counter that only looks at
+# directories cannot see it.
+count_any() {
+  find "${TMPDIR:-/tmp}" -maxdepth 1 -name "$1" 2>/dev/null | wc -l | tr -d ' '
+}
+
 # The library scratch directory is created with a known prefix. A test
 # case gets its own TMPDIR so it cannot see -- or disturb -- the real one.
 count_in() {
@@ -129,8 +136,15 @@ check "two libraries in one shell leave no account cache directory" "0" \
 # --- 4. the kit's own commands leave nothing behind ----------------------
 #
 # The real guard: run the kit's commands and count what they left.
+#
+# Three kinds of scratch are counted, not two. A test script's OWN work
+# directory counts as well: a test that set its trap and then sourced a
+# library which replaced that trap left its directory behind, and the
+# library-level counters could not see it. The suite's own scratch is
+# part of the contract.
 before_api="$(count 'ib-api.*')"
 before_accounts="$(count 'rb-accounts.*')"
+before_own="$(count_any 'tmp.*')"
 
 # These are the commands that touch the API and the account cache. They
 # are read-only and do not reach the network for the config checks.
@@ -141,6 +155,7 @@ before_accounts="$(count 'rb-accounts.*')"
 
 check "the kit's commands leave no api scratch directory" "$before_api" "$(count 'ib-api.*')"
 check "the kit's commands leave no account cache directory" "$before_accounts" "$(count 'rb-accounts.*')"
+check "the kit's commands leave no scratch directory of their own" "$before_own" "$(count_any 'tmp.*')"
 
 echo
 if [ "$fail" -eq 0 ]; then
