@@ -114,6 +114,27 @@ TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional; the auth key secret
 
 Get the Tailscale auth key from the Tailscale admin console → Settings → Keys → Generate auth key.
 
+### The auth key's lifetime matters more than its value
+
+The key must be **reusable**, and its expiry must outlast the gap between
+your deploys. A short-lived or one-off key produces a recurring failure
+that looks like a broken tailnet:
+
+- the node's authorization lapses, so the control plane stops listing it;
+- the node's netmap fetches fail with `404: node not found`, and it drops
+  off the tailnet;
+- the next deploy re-registers it with `tailscale up --reset`, which
+  consumes another registration — so the boxes take turns dropping, and
+  each drop looks like a network fault rather than an expired credential.
+
+Nothing in the kit can see this: `tailscale status --json` reports
+`AuthKeyExpiry: null` for the local node, and no endpoint validates an
+auth key (ADR-015). The symptom to watch for is a node that keeps
+falling off the tailnet hours after a successful deploy. The fix is in
+the admin console — generate a **reusable** key whose expiry is longer
+than your deploy interval, and check the tailnet's own node-key expiry
+policy, which can shorten a key independently of the key's own expiry.
+
 The `config.toml` file lives outside the repo and is never committed.
 
 ---
