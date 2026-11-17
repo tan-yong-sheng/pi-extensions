@@ -211,6 +211,7 @@ kit works on a host. For that, use the fleet verifier:
 
 ```bash
 ./scripts/verify-fleet.sh --doctor <target>   # read-only: config, reachability, tailnet
+./scripts/verify-fleet.sh --doctor --all      # read-only: every target the accounts know
 ./scripts/verify-fleet.sh <target>             # deploy, check, uninstall, check, restore
 ```
 
