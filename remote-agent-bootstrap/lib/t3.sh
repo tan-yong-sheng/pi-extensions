@@ -102,6 +102,31 @@ rb_t3_link() {
   "$cmd" environment link "$url" --pairing-code "$token" --access "$access"
 }
 
+# rb_t3_open_app_link LINK — hand a t3code:// app link to the desktop app.
+#
+# The app link is a second, one-time credential, separate from the peer
+# link. Only the app link populates the desktop app's "Environments"
+# catalog, and only after a human clicks Allow. Opening it is the whole
+# of what the machine can do; the approval is the human's.
+#
+# Returns 0 when something took the URL, 1 when nothing did — the caller
+# then prints the link so the operator can open it by hand.
+rb_t3_open_app_link() {
+  local link="$1"
+  [ -n "$link" ] || return 1
+  if command -v gio >/dev/null 2>&1 && gio open "$link" 2>/dev/null; then
+    return 0
+  fi
+  if command -v xdg-open >/dev/null 2>&1 && xdg-open "$link" 2>/dev/null; then
+    return 0
+  fi
+  if [ -x "/opt/T3 Code (Nightly)/t3code" ]; then
+    "/opt/T3 Code (Nightly)/t3code" "$link" &
+    return 0
+  fi
+  return 1
+}
+
 # rb_t3_unlink ENV_ID — drop one local link.
 #
 # Idempotent: an unknown id prints a note and succeeds, because the caller

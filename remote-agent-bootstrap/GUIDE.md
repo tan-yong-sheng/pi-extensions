@@ -287,6 +287,28 @@ token has expired:
 ./remote-agent-bootstrap/t3-pair.sh --no-link    # mint the token only
 ```
 
+Pairing mints two credentials, and they are separate:
+
+- The **peer link** makes the host usable from the `t3` CLI. It shows up
+  in `t3 environment list`.
+- The **app link** (`t3code://`) puts the host in the T3 Code app's
+  **Environments** list. It is one-time, and a human has to click
+  **Allow**.
+
+Only the app link fills the app's list, so both `deploy.sh` and
+`t3-pair.sh` print it and try to open it. If the app did not come to the
+foreground, the printed link is the way to use it — there is no second
+copy of it.
+
+The two credentials get **different tokens**, because a pairing token is
+single-use: the first client to redeem it consumes it, and a second
+redemption is refused with `auth_invalid`. The peer link and the app are
+two clients, so the kit mints twice — one token for each. `t3 pair`
+mints one token and prints an app link carrying that same token, so
+using a single `t3 pair` output for both would leave one of them dead:
+the peer link consumes the token, and the app then gets `auth_invalid`
+and reports **"The environment credential is invalid."**
+
 Pairing is the one interactive step of a deploy. The T3 Code app asks you
 to approve each environment, so the deploy asks first, one host at a time:
 
