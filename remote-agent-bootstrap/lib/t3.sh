@@ -18,6 +18,7 @@
 #   rb_t3_link URL TOKEN ACCESS LABEL
 #   rb_t3_unlink ENV_ID
 #   rb_t3_list_links          one TSV row per link: id, label, status, urls
+#   rb_t3_link_expiry ALIAS  the expiry timestamp of the link matching ALIAS
 #   rb_t3_resolve_id ALIAS... resolve a host alias to a link id, via the list
 #
 # Dependencies: python3 (for the JSON link table). The t3 CLI itself is
@@ -180,6 +181,57 @@ for i in items:
         i.get("status", "") or "",
         ",".join(i.get("urls") or []),
     ]))'
+}
+
+# rb_t3_link_expiry ALIAS... — print the expiry timestamp of the link that
+# matches any of the aliases.
+#
+# A peer link does not last forever: the CLI records an expiresAt, and when
+# it passes the environment stops being reachable. The operator has no other
+# way to learn the date, because nothing in the deploy output says when the
+# link they just made will die. So the summary reports it.
+#
+# The same alias matching as rb_t3_resolve_id, and the same tolerance for a
+# missing or unreadable list: an expiry that cannot be read prints nothing
+# rather than failing the deploy.
+rb_t3_link_expiry() {
+  local cmd
+  cmd="$(rb_t3_cli)"
+  [ -n "$cmd" ] || return 0
+  { "$cmd" environment list --json 2>/dev/null || true; } | python3 -c '
+import json, sys
+
+try:
+    items = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(items, list):
+    sys.exit(0)
+
+aliases = [a for a in sys.argv[1:] if a]
+
+def url_host(url):
+    if "//" not in url:
+        return ""
+    return url.split("//", 1)[1].split("/", 1)[0].split(":")[0]
+
+def matches(alias, label, hosts):
+    if label == alias:
+        return True
+    return any(h == alias or alias in h.split(".") for h in hosts)
+
+for i in items:
+    if not isinstance(i, dict):
+        continue
+    label = i.get("label", "") or ""
+    hosts = [url_host(u) for u in (i.get("urls") or []) if u]
+    for alias in aliases:
+        if matches(alias, label, hosts):
+            expiry = i.get("expiresAt") or ""
+            if expiry:
+                print(expiry)
+            sys.exit(0)
+' "$@"
 }
 
 # rb_t3_resolve_id ALIAS... — print the link id matching any alias.

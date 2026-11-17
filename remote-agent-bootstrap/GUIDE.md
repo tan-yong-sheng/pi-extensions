@@ -321,6 +321,23 @@ Only the app link fills the app's list, so both `deploy.sh` and
 foreground, the printed link is the way to use it — there is no second
 copy of it.
 
+A **peer link expires**. The CLI records the date, and when it passes the
+environment stops being reachable and the app's list shows an error with
+no explanation. The deploy's final summary therefore prints the expiry of
+every link it made, so the date is in front of you before it matters:
+
+```text
+  ------------------------------------------------------------
+    Peer link expiry — re-pair before these dates
+  ------------------------------------------------------------
+    instabox:work-box-01              2026-12-17T16:30:13.177Z
+    instabox:work-box-02              2026-12-17T16:37:03.151Z
+  ------------------------------------------------------------
+    A peer link that expires needs ./t3-pair.sh <host> to pair again.
+```
+
+Re-pairing is the same command as pairing: `./t3-pair.sh <host>`.
+
 The two credentials get **different tokens**, because a pairing token is
 single-use: the first client to redeem it consumes it, and a second
 redemption is refused with `auth_invalid`. The peer link and the app are

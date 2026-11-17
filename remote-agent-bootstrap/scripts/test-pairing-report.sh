@@ -67,7 +67,8 @@ trap 'rm -rf "$work"' EXIT
 # --- extract the two functions under test -----------------------------------
 sed -n '/^pair_host() {/,/^}/p' "$DIR/deploy.sh" > "$work/pair_host.sh"
 sed -n '/^pair_phase() {/,/^}/p' "$DIR/deploy.sh" > "$work/pair_phase.sh"
-for f in pair_host pair_phase; do
+sed -n '/^report_link_expiry() {/,/^}/p' "$DIR/deploy.sh" > "$work/report_link_expiry.sh"
+for f in pair_host pair_phase report_link_expiry; do
   if [ ! -s "$work/$f.sh" ]; then
     echo "FAIL: could not extract $f() from deploy.sh" >&2
     exit 1
@@ -100,11 +101,14 @@ FAKE_PAIR_OUT=""
 FAKE_LINK_RC=0
 FAKE_LINK_OUT=""
 FAKE_RESOLVED_ID=""
+FAKE_EXPIRY=""
 
 # shellcheck source=/dev/null
 source "$work/pair_host.sh"
 # shellcheck source=/dev/null
 source "$work/pair_phase.sh"
+# shellcheck source=/dev/null
+source "$work/report_link_expiry.sh"
 
 host_deployed() {
   local h
@@ -117,6 +121,8 @@ host_deployed() {
 transport_resolve() { :; }
 remote_run_script() { printf '%s\n' "$FAKE_PAIR_OUT"; }
 rb_t3_resolve_id() { printf '%s' "$FAKE_RESOLVED_ID"; }
+rb_t3_alias_candidates() { printf '%s\n' "$1"; }
+rb_t3_link_expiry() { printf '%s' "$FAKE_EXPIRY"; }
 rb_t3_link() {
   [ "$FAKE_LINK_RC" -eq 0 ] || { printf '%s\n' "$FAKE_LINK_OUT"; return "$FAKE_LINK_RC"; }
   echo "linked"
@@ -273,6 +279,56 @@ summary="$(printf 'y\n' | pair_phase 2>&1)"
 check_contains "a host that did not deploy is counted as skipped" \
   "0 linked, 0 failed, 1 skipped" "$summary"
 check_contains "the summary says it was not deployed" "not deployed" "$summary"
+
+# --- 8. the peer link's expiry is reported ---------------------------------
+#
+# A peer link does not last forever. The CLI records an expiresAt, and
+# when it passes the environment stops being reachable — with no
+# explanation anywhere else. An operator who has not seen the date will
+# find out by the environment going dark.
+FAKE_RESOLVED_ID=""
+FAKE_EXPIRY="2026-12-17T16:30:13.177Z"
+TARGETS=("instabox:box-1")
+DEPLOYED_HOSTS=("instabox:box-1")
+remote_run_script() {
+  printf 'SERVE_STATE: ACTIVE\nURL\thttps://box-1.tail.ts.net\tTOKEN123\t2026-12-16T19:00:00Z\nAPP\tt3code://pair/abc\tTOKEN456\t2026-12-16T19:00:00Z\n'
+}
+summary="$(printf 'y\n' | pair_phase 2>&1)"
+check_contains "the expiry is in the summary" "2026-12-17T16:30:13.177Z" "$summary"
+check_contains "the expiry names the host" "instabox:box-1" "$summary"
+check_contains "the summary says when to re-pair" "re-pair" "$summary"
+check_contains "the re-pair command is given" "./t3-pair.sh" "$summary"
+
+# The expiry is a note, not a failure: a link with no readable expiry
+# still pairs, and the summary does not claim one.
+FAKE_EXPIRY=""
+summary="$(printf 'y\n' | pair_phase 2>&1)"
+check "a link with no readable expiry still pairs" "1 linked, 0 failed, 0 skipped" \
+  "$(printf '%s\n' "$summary" | grep -o '[0-9]* linked, [0-9]* failed, [0-9]* skipped' | head -1)"
+case "$summary" in
+  *"Peer link expiry"*)
+    fail=$((fail + 1))
+    echo "  FAIL no expiry section without an expiry"
+    ;;
+  *)
+    pass=$((pass + 1))
+    echo "  ok   no expiry section without an expiry"
+    ;;
+esac
+
+# --- 9. the expiry report works on its own ---------------------------------
+#
+# A deploy that skips pairing still leaves links on a deadline, so the
+# report has to be usable without the pairing phase.
+FAKE_EXPIRY="2026-12-17T16:30:13.177Z"
+out="$(report_link_expiry instabox:box-1 2>&1)"
+check_contains "the standalone report names the expiry" "2026-12-17T16:30:13.177Z" "$out"
+check_contains "the standalone report names the host" "instabox:box-1" "$out"
+check_contains "the standalone report says when to re-pair" "re-pair" "$out"
+
+FAKE_EXPIRY=""
+out="$(report_link_expiry instabox:box-1 2>&1)"
+check "the standalone report says nothing without an expiry" "" "$out"
 
 echo ""
 if [ "$fail" -eq 0 ]; then
