@@ -357,11 +357,16 @@ for target in "${TARGETS[@]}"; do
   # state would ask the wrong question — on a host that was already
   # deployed, the pre-deploy state is "everything present", which is the
   # opposite of what an uninstall should produce.
-  markers_before="$(markers_for "$(cat "$before")")"
-  echo "    the deploy owned: $(owned_list "$markers_before")"
+  # The markers are read from AFTER the deploy, not before. The deploy
+  # writes them as it installs; a host that had no Tailscale before the
+  # deploy gets .rb-installed-tailscale during it, and reading the
+  # pre-deploy markers would say the deploy owned nothing, when it owned
+  # everything it just installed.
+  markers_after_deploy="$(markers_for "$(cat "$after_deploy")")"
+  echo "    the deploy owned: $(owned_list "$markers_after_deploy")"
   for component in "${COMPONENTS[@]}"; do
     now="$(state_for "$component" "$(cat "$after_uninstall")")"
-    if component_owned "$component" "$markers_before"; then
+    if component_owned "$component" "$markers_after_deploy"; then
       if [ "$now" = "absent" ]; then
         report_pass "$target: $component is gone after the uninstall"
       else

@@ -33,7 +33,9 @@
 #
 # A target is written `<transport>:<name>` (for example `instabox:dev-box`)
 # to select a transport explicitly. A bare name is a traditional SSH host,
-# unless the ssh transport's own config says otherwise.
+# unless the ssh transport's own config says otherwise — or unless the
+# kit knows the name as one of its InstaBox machines, in which case the
+# InstaBox transport is used (see transport_resolve).
 
 # transport_display_name TARGET
 #
@@ -81,13 +83,39 @@ transport_resolve() {
       transport_resolve_key "$TRANSPORT_TARGET" || return 1
       return 0
       ;;
+    # A bare name is an SSH host by default, and that default is wrong
+    # for a machine that only exists in InstaBox. The operator wrote
+    # "work-box-01", and the kit's own fleet declarations and API
+    # discovery both name that machine "instabox:work-box-01".
+    # Resolving the bare name over SSH asks the DNS for a host that has
+    # no DNS name, so the target came back offline and the report said
+    # nothing about why.
+    #
+    # The fix is to try the InstaBox transport before giving up on the
+    # bare name, not to change the default: a bare name that IS an SSH
+    # host still resolves over SSH, and an InstaBox machine with no SSH
+    # route is exactly the case this repairs.
+    #
+    # A bare name is only re-read as an InstaBox machine when the
+    # operator named a machine the kit knows about. An unknown bare name
+    # stays an SSH host, so a typo is still a DNS failure and not a
+    # silent attempt to create a machine.
+    *)
+      if [ -n "${RB_ACCOUNT:-}" ] || rb_account_owns_machine "$raw"; then
+        TRANSPORT="instabox"
+        TRANSPORT_TARGET="$raw"
+        TRANSPORT_ID="$raw"
+        TRANSPORT_KEY=""
+        transport_resolve_key "$raw" || return 1
+        return 0
+      fi
+      TRANSPORT="ssh"
+      TRANSPORT_TARGET="$raw"
+      TRANSPORT_ID="$raw"
+      TRANSPORT_KEY=""
+      return 0
+      ;;
   esac
-
-  TRANSPORT="ssh"
-  TRANSPORT_TARGET="$raw"
-  TRANSPORT_ID="$raw"
-  TRANSPORT_KEY=""
-  return 0
 }
 
 # transport_resolve_key MACHINE

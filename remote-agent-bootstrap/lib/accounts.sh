@@ -431,6 +431,45 @@ rb_account_declaring_machine() {
   return 0
 }
 
+# rb_account_owns_machine NAME
+#
+# True when NAME is a machine one of the configured accounts owns, or a
+# machine the config declares.
+#
+# This answers "is this bare name one of our machines?" without creating
+# anything, and without a network round trip for the negative case: a
+# name no account declares or lists is not one of ours.
+#
+# The transport uses it to decide whether a bare name is an InstaBox
+# machine or an SSH host. The default is SSH, and that default is wrong
+# for a machine that exists only in InstaBox: the kit would ask the DNS
+# for a host that has no DNS name, and the target would come back
+# offline with no explanation.
+rb_account_owns_machine() {
+  local name="$1"
+
+  # A declaration in the config is the operator's own statement that the
+  # machine exists and belongs to an account. It needs no API call.
+  if [ -n "$(rb_account_declaring_machine "$name" 2>/dev/null)" ]; then
+    return 0
+  fi
+
+  # Otherwise the accounts' machine lists are the answer. A machine that
+  # does not exist yet is in no list, so a name that is not declared
+  # stays an SSH host — which is right: a bare name for a machine the
+  # deploy has yet to create is a typo, not an intention.
+  local account
+  while IFS= read -r account; do
+    [ -n "$account" ] || continue
+    ib_account_provider "$account" >/dev/null 2>&1 || continue
+    if ib_account_list_machines "$account" 2>/dev/null | grep -Fxq "$name"; then
+      return 0
+    fi
+  done < <(rb_config_accounts)
+
+  return 1
+}
+
 # ib_account_for_new_machine NAME
 #
 # Print the account that should OWN a machine that does not exist yet.
