@@ -272,6 +272,82 @@ calls_file="$work.calls"
 )
 check "the account cache still avoids the second API call" "1" "$(wc -l < "$calls_file" | tr -d ' ')"
 
+# --- two cleanups in one subshell both run ---
+
+# A subshell that registers two cleanups must run BOTH of them. The
+# subshell branch used to REPLACE the trap on every registration, so the
+# first registration was thrown away and its directory survived. That is
+# exactly what happens when a script sources two cleanup-aware libraries:
+# lib/api.sh registers its scratch directory, lib/accounts.sh registers its
+# cache, and the second replaced the first. The scratch directory was left
+# behind in TMPDIR.
+#
+# The parent's state must still survive: the subshell drops the INHERITED
+# trap, not its own registrations.
+cat > "$work/case-two-in-subshell.sh" << 'CASE'
+DIR="$1"; work="$2"
+# shellcheck source=lib/cleanup.sh
+source "$DIR/lib/cleanup.sh"
+
+parent_state="$work/parent-state"
+first="$work/first"
+second="$work/second"
+mkdir -p "$parent_state" "$first" "$second"
+
+trap 'rm -rf "$parent_state"' EXIT
+
+(
+  rb_trap_add "rm -rf '$first'"
+  rb_trap_add "rm -rf '$second'"
+)
+
+# The parent's state must still be here.
+[ -d "$parent_state" ] || exit 1
+# The subshell's own state must be gone. Both of them.
+[ ! -d "$first" ] || exit 1
+[ ! -d "$second" ] || exit 1
+CASE
+if bash "$work/case-two-in-subshell.sh" "$DIR" "$work"; then
+  pass=$((pass + 1))
+  echo "  ok   two cleanups in one subshell both run"
+else
+  fail=$((fail + 1))
+  echo "  FAIL two cleanups in one subshell both run"
+  echo "       the subshell replaced its first cleanup instead of chaining it"
+fi
+
+# --- sourcing two cleanup-aware libraries leaves nothing behind ---
+
+# The concrete shape of the defect: lib/api.sh and lib/accounts.sh are
+# both sourced, each registering its own temporary directory. Both
+# directories must be gone when the subshell ends.
+acc_home="$work/acc2"
+mkdir -p "$acc_home"
+cat > "$acc_home/config.toml" << 'EOF'
+[accounts.work]
+api_key = "ibk_work"
+EOF
+
+before="$(ls -d "${TMPDIR:-/tmp}"/ib-api.* 2>/dev/null | wc -l | tr -d ' ')"
+(
+  # shellcheck source=lib/config.sh
+  source "$DIR/lib/config.sh"
+  # shellcheck source=lib/api.sh
+  source "$DIR/lib/api.sh"
+  # shellcheck source=lib/accounts.sh
+  source "$DIR/lib/accounts.sh"
+  RB_CONFIG_DEFAULT="$acc_home/config.toml"
+
+  ib_request() {
+    printf '{"machines":[{"name":"dev-box"}]}' > "$(ib_body_file)"
+    printf '200'
+  }
+
+  ib_account_list_machines work >/dev/null 2>&1
+)
+after="$(ls -d "${TMPDIR:-/tmp}"/ib-api.* 2>/dev/null | wc -l | tr -d ' ')"
+check "sourcing two libraries leaves no scratch directory behind" "$before" "$after"
+
 echo ""
 echo "  $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

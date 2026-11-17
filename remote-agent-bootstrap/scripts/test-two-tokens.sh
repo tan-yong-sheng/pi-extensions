@@ -50,14 +50,21 @@ check_contains() {
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# --- a stub `t3` that mints a distinct token each time --------------------
+# --- the stub must win over a real t3 ------------------------------------
 #
-# The stub lives in the work directory and is put first on PATH, so the
-# script under test finds it instead of the real t3.
+# scripts/t3-pair.sh puts $HOME/.local/bin at the front of PATH, so a real
+# t3 installed there wins over the stub. That made this test pass on a
+# machine with no t3 and fail on a machine with one: it was testing the
+# host, not the script.
+#
+# HOME is pointed at the work directory for the runs below, so
+# $HOME/.local/bin holds nothing and the stub is the only t3 found. The
+# stub therefore cannot reach a real T3 server either.
 #
 # Each mint writes its token to a file, so the test can read the tokens
 # back without repeating them as literals.
-mkdir -p "$work/bin"
+STUB_HOME="$work/home"
+mkdir -p "$STUB_HOME/.local/bin" "$work/bin"
 cat > "$work/bin/t3" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
@@ -114,7 +121,7 @@ export T3_STUB_SALT="s4lt"
 # --- the normal case: two mints, two distinct tokens ----------------------
 : > "$T3_STUB_COUNT_FILE"
 
-out="$(PATH="$work/bin:$PATH" bash "$DIR/scripts/t3-pair.sh" "15m" "test-label" 2>&1)"
+out="$(HOME="$STUB_HOME" PATH="$work/bin:$PATH" bash "$DIR/scripts/t3-pair.sh" "15m" "test-label" 2>&1)"
 rc=$?
 
 check "the remote script succeeds" "0" "$rc"
@@ -151,7 +158,7 @@ export T3_STUB_APP_SHARES_FIRST=1
 : > "$T3_STUB_COUNT_FILE"
 rm -f "$T3_STUB_COUNT_FILE".*
 
-out="$(PATH="$work/bin:$PATH" bash "$DIR/scripts/t3-pair.sh" "15m" "test-label" 2>&1)"
+out="$(HOME="$STUB_HOME" PATH="$work/bin:$PATH" bash "$DIR/scripts/t3-pair.sh" "15m" "test-label" 2>&1)"
 app_row="$(printf '%s\n' "$out" | awk -F'\t' '$1 == "APP" {print; exit}')"
 check "an app link without its own token is withheld" "" "$app_row"
 check_contains "the reason is reported" "APP_FAIL" "$out"
