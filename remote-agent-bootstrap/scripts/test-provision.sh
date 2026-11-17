@@ -44,7 +44,10 @@ check() {
 }
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# rb_trap_add, not `trap`: lib/api.sh and lib/accounts.sh registered their
+# own cleanup when they were sourced, and a plain `trap` here would
+# replace it, leaving their scratch directories behind.
+rb_trap_add "rm -rf '$work'"
 
 cat > "$work/config.toml" << 'EOF'
 [accounts.work]

@@ -10,6 +10,13 @@
 
 IB_API_URL="${INSTABOX_API_URL:-https://api.instabox.sh}"
 
+# rb_trap_add — add a command to the EXIT trap without discarding the
+# caller's own cleanup. See lib/cleanup.sh.
+if ! declare -F rb_trap_add >/dev/null 2>&1; then
+  # shellcheck source=lib/cleanup.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cleanup.sh"
+fi
+
 # Scratch directory for response bodies. Removed on exit.
 #
 # The path is fixed for the whole process so a caller can read the response
@@ -23,8 +30,10 @@ ib_tmp_init() {
   [ -n "$IB_TMP" ] && return 0
   IB_TMP="$(mktemp -d "${TMPDIR:-/tmp}/ib-api.XXXXXX")"
   IB_BODY_FILE="$IB_TMP/body"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$IB_TMP'" EXIT INT TERM
+  # The caller's own EXIT trap is kept: rb_trap_add adds to it instead of
+  # replacing it. A trap set before this file was sourced would otherwise
+  # be lost, and whatever it cleaned up would stay on disk.
+  rb_trap_add "rm -rf '$IB_TMP'"
 }
 
 # ib_body_file — print the path of the last response body.

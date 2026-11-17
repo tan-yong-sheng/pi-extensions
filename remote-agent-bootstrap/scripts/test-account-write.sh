@@ -44,7 +44,9 @@ check() {
 }
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# rb_trap_add, not `trap`: lib/accounts.sh registered its own cache cleanup
+# when it was sourced, and a plain `trap` here would replace it.
+rb_trap_add "rm -rf '$work'"
 
 # rb_config_write_account lives in providers/instabox.sh, whose body also
 # runs a command dispatcher. Take just the function.

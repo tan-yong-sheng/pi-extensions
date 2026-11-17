@@ -20,14 +20,38 @@
 # The lookup is a cache for the duration of one command: one list call per
 # account, not one per machine.
 
-# The accounts this command has looked at, and the machines each one lists.
-# Keyed by account name. Empty until the first lookup.
-IB_ACCOUNT_CACHE=""
+# The directory holding the machines each account lists. Created at source
+# time and removed when the command ends.
+IB_ACCOUNT_CACHE_DIR=""
+
+# rb_trap_add — add a command to the EXIT trap without discarding the
+# caller's own cleanup. See lib/cleanup.sh.
+if ! declare -F rb_trap_add >/dev/null 2>&1; then
+  # shellcheck source=lib/cleanup.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cleanup.sh"
+fi
+
+# The cache directory is created here, at source time, so that the path is
+# stable across subshells. A lookup made inside a command substitution
+# writes into the same directory as a lookup made in the parent shell.
+#
+# The directory is removed when the command ends. Without that, every
+# command that lists accounts leaves a directory behind in TMPDIR: a fleet
+# deploy over many hosts accumulated thousands of them.
+IB_ACCOUNT_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rb-accounts.XXXXXX")" || IB_ACCOUNT_CACHE_DIR=""
+if [ -n "$IB_ACCOUNT_CACHE_DIR" ]; then
+  rb_trap_add "rm -rf '$IB_ACCOUNT_CACHE_DIR'"
+fi
 
 # ib_account_cache_reset — forget what was looked up. A new command starts
 # with an empty cache; a test resets it between cases.
+#
+# The cached lists are cleared; the directory itself stays, because it is
+# removed once, when the command ends.
 ib_account_cache_reset() {
-  IB_ACCOUNT_CACHE=""
+  if [ -n "$IB_ACCOUNT_CACHE_DIR" ]; then
+    rm -f "$IB_ACCOUNT_CACHE_DIR"/*.machines 2>/dev/null || true
+  fi
 }
 
 # ib_account_list_machines ACCOUNT
@@ -36,10 +60,11 @@ ib_account_cache_reset() {
 # cached: the second call for the same account costs no API call.
 ib_account_list_machines() {
   local account="$1"
-  if [ -z "$IB_ACCOUNT_CACHE" ]; then
-    IB_ACCOUNT_CACHE="$(mktemp -d "${TMPDIR:-/tmp}/rb-accounts.XXXXXX")"
+  if [ -z "$IB_ACCOUNT_CACHE_DIR" ]; then
+    echo "ERROR: the account cache directory could not be created." >&2
+    return 1
   fi
-  local cached="$IB_ACCOUNT_CACHE/$account.machines"
+  local cached="$IB_ACCOUNT_CACHE_DIR/$account.machines"
   if [ -f "$cached" ]; then
     cat "$cached"
     return 0
