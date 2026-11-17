@@ -846,6 +846,44 @@ pair_host() {
   return 0
 }
 
+# report_link_expiry HOST... — print when each host's peer link expires.
+#
+# A peer link does not last forever. The CLI records an expiresAt, and
+# when it passes the environment stops being reachable and the app's
+# environment list shows an error with no explanation anywhere. An
+# operator who has never seen the date finds out because the
+# environment went dark.
+#
+# This runs on every deploy, not only the ones that pair: a deploy with
+# --no-pair, or one on a machine that is not a terminal, still leaves
+# links on a deadline that the operator has to know about.
+#
+# A host with no link, or a link whose expiry cannot be read, prints
+# nothing. The report is a note, never a failure.
+report_link_expiry() {
+  local host expiry
+  local -a rows=()
+  for host in "$@"; do
+    [ -n "$host" ] || continue
+    expiry="$(rb_t3_link_expiry $(rb_t3_alias_candidates "$host") 2>/dev/null | head -1 || true)"
+    [ -n "$expiry" ] || continue
+    rows+=("$host|$expiry")
+  done
+  [ "${#rows[@]}" -gt 0 ] || return 0
+
+  echo ""
+  echo "------------------------------------------------------------"
+  echo "  Peer link expiry — re-pair before these dates"
+  echo "------------------------------------------------------------"
+  local entry at
+  for entry in "${rows[@]}"; do
+    IFS='|' read -r host at <<< "$entry"
+    printf '  %-28s %s\n' "$host" "$at"
+  done
+  echo "------------------------------------------------------------"
+  echo "  A peer link that expires needs ./t3-pair.sh <host> to pair again."
+}
+
 # pair_phase — the interactive pairing phase, run after every host deployed.
 #
 # Asks once per host, in the order the targets were given. The operator
@@ -930,6 +968,12 @@ pair_phase() {
       echo "  Fix the cause above, then pair again: ./t3-pair.sh <host>" >&2
     fi
   fi
+
+  # The peer links expire. When they do, the environment stops being
+  # reachable and the app's environment list shows an error, with no
+  # explanation. The expiry date is recorded by the CLI and nowhere
+  # else, so the summary is where it belongs.
+  report_link_expiry "${DEPLOYED_HOSTS[@]}"
   echo ""
   return 0
 }
@@ -977,6 +1021,10 @@ if [ "$UNINSTALL" != true ] && [ "$PAIR" = true ] && [ "$DRY_RUN" != true ] && [
     echo "  [*] Not a terminal — pairing skipped."
     echo "      Pair later with ./t3-pair.sh <host> (one host at a time)."
   fi
+elif [ "$UNINSTALL" != true ] && [ "$DRY_RUN" != true ] && [ "${#DEPLOYED_HOSTS[@]}" -gt 0 ]; then
+  # Pairing was skipped, but the links that already exist still have a
+  # deadline. The operator needs it whether or not this run made them.
+  report_link_expiry "${DEPLOYED_HOSTS[@]}"
 fi
 
 [ "$FAILED" -eq 0 ]

@@ -164,6 +164,12 @@ if ! ./scripts/test-pairing-report.sh; then
   fail "a failed pairing does not report its cause"
 fi
 
+# --- 15c2. the peer link expiry ------------------------------------------
+section "peer link expiry"
+if ! ./scripts/test-t3-expiry.sh; then
+  fail "the peer link expiry is not read out of the CLI"
+fi
+
 # --- 15d. the uninstall ---------------------------------------------------
 section "uninstall"
 if ! ./scripts/test-uninstall.sh; then
