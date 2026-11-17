@@ -194,6 +194,16 @@ if ! ./scripts/test-delete.sh; then
   fail "delete.sh does not behave as specified"
 fi
 
+# --- 19c. the fleet verifier's argument parser ----------------------------
+#
+# A flag the parser does not advance makes the verifier spin forever at
+# 100% CPU with no output. It was found by running the documented
+# read-only check and waiting for it to come back.
+section "the fleet verifier's argument parser"
+if ! ./scripts/test-verify-fleet-args.sh; then
+  fail "the fleet verifier's argument parser does not behave as specified"
+fi
+
 # --- 20. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then

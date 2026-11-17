@@ -69,7 +69,7 @@ TARGETS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --all)    TARGETS=(); ALL=true ;;
+    --all)    TARGETS=(); ALL=true; shift ;;
     --dry-run) DRY_RUN=true; shift ;;
     --keep)   KEEP_ONLY=true; shift ;;
     --doctor) DOCTOR=true; shift ;;
