@@ -155,6 +155,8 @@ done < <(rows)
 #   test-two-tokens.sh     the test for the peer link and the app link
 #                          having different tokens; runs on the control
 #                          machine, never installed on a target
+#   test-cleanup.sh        the test for a library's cleanup; runs on the
+#                          control machine, never installed on a target
 #   component-state.sh     the component probe the fleet verifier runs on
 #                          a target; runs on the control machine, never
 #                          installed on a target
@@ -163,7 +165,7 @@ done < <(rows)
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh|test-exec-output.sh|test-pairing-report.sh|test-uninstall.sh|test-verify-fleet-args.sh|test-app-link.sh|test-two-tokens.sh|component-state.sh|verify-fleet.sh) continue ;;
+    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh|test-exec-output.sh|test-pairing-report.sh|test-uninstall.sh|test-verify-fleet-args.sh|test-app-link.sh|test-two-tokens.sh|test-cleanup.sh|component-state.sh|verify-fleet.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"

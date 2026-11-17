@@ -223,6 +223,18 @@ if ! ./scripts/test-two-tokens.sh; then
   fail "the peer link and the app link do not have different tokens"
 fi
 
+# --- 19f. a library does not take the caller's cleanup with it -----------
+#
+# A library that cleans up after itself must not replace the caller's EXIT
+# trap, and must not leave its own temporary directory behind. Both
+# happened: lib/api.sh replaced the trap, and lib/accounts.sh never
+# removed its cache directory. A long-running fleet accumulated thousands
+# of them in TMPDIR.
+section "a library cleans up without taking the caller's cleanup"
+if ! ./scripts/test-cleanup.sh; then
+  fail "a library does not clean up without taking the caller's cleanup"
+fi
+
 # --- 20. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then

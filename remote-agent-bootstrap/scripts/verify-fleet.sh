@@ -201,7 +201,10 @@ owned_list() {
 
 # --- the three phases ---------------------------------------------------
 BASE_DIR="$(mktemp -d)"
-trap 'rm -rf "$BASE_DIR"' EXIT
+# rb_trap_add, not `trap`: the libraries registered their own cleanup when
+# they were sourced above, and a plain `trap` here would replace it,
+# leaving their scratch directories behind in TMPDIR.
+rb_trap_add "rm -rf '$BASE_DIR'"
 
 pass=0
 fail=0

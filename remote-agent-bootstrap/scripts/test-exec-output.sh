@@ -48,7 +48,9 @@ check() {
 }
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# rb_trap_add, not `trap`: lib/api.sh registered its own scratch cleanup
+# when it was sourced, and a plain `trap` here would replace it.
+rb_trap_add "rm -rf '$work'"
 
 # The fake API. It answers the exec route with a fixed body.
 IB_FAKE_STDOUT=""
