@@ -712,11 +712,20 @@ pair_host() {
   PAIR_REASON=""
   PAIR_NOTE=""
 
-  # An existing link means this host is already paired. Re-pairing mints a
-  # fresh token for the same environment and overwrites it, which is
-  # wasted work, and the app link would then try to add an environment the
-  # app already knows. The link id is looked up under every spelling the
-  # toolkit and the T3 link label use for the same machine.
+  # An existing PEER link means this host is already paired for the
+  # CLI. Re-pairing would mint a fresh token for the same environment
+  # and overwrite it, which is wasted work.
+  #
+  # It is NOT the same as the desktop app knowing about the host. The
+  # peer link is one credential; the app's Environments catalog is a
+  # second, separate one-time credential (the t3code:// app link), and
+  # only the app link populates that catalog. So a host that is already
+  # peer-linked can still be missing from the app, and short-circuiting
+  # here is exactly why: the deploy never minted an app link, so the
+  # app never had a reason to list it.
+  #
+  # The two are therefore handled separately. The peer link is left
+  # alone; the app link is minted and offered every time.
   existing_link="$(rb_t3_resolve_id "$target" 2>/dev/null || true)"
   if [ -z "$existing_link" ]; then
     existing_link="$(rb_t3_resolve_id "instabox-$target" 2>/dev/null || true)"
@@ -725,13 +734,32 @@ pair_host() {
     echo "    [OK] already linked: $existing_link"
     PAIR_RESULT="already linked"
     PAIR_REASON="$existing_link"
-    return 0
+    # Fall through to the app link: the app's environment catalog is
+    # populated by a different credential, and this host may not be in it.
+    # set -u is on, so the peer-link fields are set explicitly.
+    pair_peer_linked=true
+  else
+    pair_peer_linked=false
   fi
 
   pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" 2>&1 || true)"
   pair_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "URL" {print; exit}')"
 
   if [ -z "$pair_row" ]; then
+    # The target minted no token. For a host that is already peer-linked
+    # that is not a failure of the peer link — the peer link is there
+    # and works. Only the app link is missing, and the operator needs to
+    # know that, because the app's environment list will not show the
+    # host.
+    if [ "$pair_peer_linked" = true ]; then
+      echo "    [WARN] already peer-linked, but the target minted no app link;" >&2
+      echo "           the app's environment list will not show this host." >&2
+      echo "           Run ./t3-pair.sh $host to mint one by hand." >&2
+      PAIR_RESULT="already linked"
+      PAIR_REASON="$existing_link"
+      PAIR_NOTE="no app link was minted; the app's environment list will not show this host"
+      return 0
+    fi
     pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
     # The remote script names the cause on its PAIR_FAIL line. That line
     # is the diagnosis; the state is the category it falls into.
@@ -750,29 +778,35 @@ pair_host() {
   pair_url="$(printf '%s' "$pair_row" | awk -F'\t' '{print $2}')"
   pair_token="$(printf '%s' "$pair_row" | awk -F'\t' '{print $3}')"
 
-  # The link error is kept, not discarded. The CLI prints the reason
-  # (a PeerLinkError naming the peer and the syscall, for example) and
-  # then a JavaScript stack trace; only the first line is useful to an
-  # operator, and the rest is noise. Discarding the output with
-  # >/dev/null 2>&1 left "the local link failed" with no cause, which is
-  # what made a failed pairing on a live deploy look like an unexplained
-  # failure.
-  link_out=""
-  if ! link_out="$(rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" 2>&1)"; then
-    link_reason="$(printf '%s\n' "$link_out" | grep -a -m1 -E 'PeerLinkError|did not answer|ERROR' || true)"
-    echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
-    if [ -n "$link_reason" ]; then
-      printf '           %s\n' "$link_reason" >&2
+  # The peer link itself. Skipped when the host is already linked: a
+  # fresh link would overwrite a working one.
+  if [ "$pair_peer_linked" = true ]; then
+    echo "    [OK] the peer link is already in place; keeping it"
+  else
+    # The link error is kept, not discarded. The CLI prints the reason
+    # (a PeerLinkError naming the peer and the syscall, for example) and
+    # then a JavaScript stack trace; only the first line is useful to an
+    # operator, and the rest is noise. Discarding the output with
+    # >/dev/null 2>&1 left "the local link failed" with no cause, which is
+    # what made a failed pairing on a live deploy look like an unexplained
+    # failure.
+    link_out=""
+    if ! link_out="$(rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" 2>&1)"; then
+      link_reason="$(printf '%s\n' "$link_out" | grep -a -m1 -E 'PeerLinkError|did not answer|ERROR' || true)"
+      echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
+      if [ -n "$link_reason" ]; then
+        printf '           %s\n' "$link_reason" >&2
+      fi
+      printf '           t3 environment link %s --pairing-code %s --access %s\n' \
+        "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
+      PAIR_RESULT="failed"
+      PAIR_REASON="${link_reason:-the local link failed}"
+      return 1
     fi
-    printf '           t3 environment link %s --pairing-code %s --access %s\n' \
-      "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
-    PAIR_RESULT="failed"
-    PAIR_REASON="${link_reason:-the local link failed}"
-    return 1
+    echo "    [OK] linked (Linked environments): $pair_url"
+    PAIR_RESULT="linked"
+    PAIR_REASON="$pair_url"
   fi
-  echo "    [OK] linked (Linked environments): $pair_url"
-  PAIR_RESULT="linked"
-  PAIR_REASON="$pair_url"
 
   # The app link: the second credential, for the app's environment switcher.
   app_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "APP" {print; exit}')"
@@ -783,9 +817,14 @@ pair_host() {
   fi
   app_link="$(printf '%s' "$app_row" | awk -F'\t' '{print $2}')"
 
+  # The app link is printed as well as opened. The opener consumes it, so
+  # without this the operator has no way to open it again — and the link
+  # is one-time, so "open it again" is exactly what they need when the
+  # app does not come to the foreground.
+  echo "    [OK] app link (open this in T3 Code, then click Allow):"
+  echo "        $app_link"
+
   if [ "$RB_OPEN_APP_LINKS" != true ]; then
-    echo "    [OK] app link (open this in T3 Code, then click Allow):"
-    echo "        $app_link"
     PAIR_NOTE="the app link was not opened (--no-open); the app's environment list will not show it yet"
     return 0
   fi
@@ -805,10 +844,14 @@ pair_host() {
 
   if [ "$opened" = true ]; then
     echo "    [*] T3 Code is asking to add this environment — click Allow to finish."
+    # The app link is what populates the app's environment catalog. Until
+    # a human clicks Allow, the host is still missing from the app even
+    # though the peer link works — and that is the state that made a
+    # peer-linked host look like it had vanished.
+    PAIR_NOTE="the app link was opened; the app's environment list shows this host once Allow is clicked"
   else
-    echo "    [WARN] could not open the app link; open this manually:" >&2
-    echo "        $app_link" >&2
-    PAIR_NOTE="the app link was not opened; the app's environment list will not show it until you open it"
+    echo "    [WARN] could not open the app link; open it manually:" >&2
+    PAIR_NOTE="the app link was not opened; the app's environment list will not show it until you open it and click Allow"
   fi
   return 0
 }

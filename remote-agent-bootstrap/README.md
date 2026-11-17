@@ -415,6 +415,15 @@ environment switcher. There is no CLI for the app's encrypted connection
 catalog, so `deploy.sh` prints the link for you to open — the app asks for
 one confirmation, then stores the environment itself.
 
+The peer link and the app link are separate credentials. The peer link is
+what `t3 environment list` shows; the app link is what puts the host in
+the app's **Environments** list. A host can be peer-linked and still
+missing from the app, so `deploy.sh` mints an app link every time it pairs
+— including for a host that is already peer-linked, where the working
+peer link is left alone. The link is printed as well as opened, so it can
+be opened again. Until a human clicks **Allow**, the host is still
+missing from the app, and the deploy says which hosts are waiting.
+
 Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.
 

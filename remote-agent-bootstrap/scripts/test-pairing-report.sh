@@ -177,6 +177,55 @@ pair_host_to "$work/out" "instabox:box-1"
 check "a successful pair is recorded as linked" "linked" "$PAIR_RESULT"
 check "the environment URL is recorded" "https://box-1.tail.ts.net" "$PAIR_REASON"
 
+# --- 3b. an already peer-linked host still gets an app link -----------------
+#
+# The peer link and the app's environment catalog are two different
+# credentials. A host that is already peer-linked can still be missing
+# from the app, and the reason it was missing is that the deploy
+# short-circuited on the peer link and never minted an app link.
+#
+# So the app link is minted and offered every time. The peer link is
+# left alone: replacing a working one would be the wrong kind of fix.
+FAKE_RESOLVED_ID="env-already-linked"
+FAKE_PAIR_OUT="SERVE_STATE: ACTIVE
+URL	https://box-1.tail.ts.net	TOKEN123	2026-12-16T19:00:00Z
+APP	t3code://pair/fresh	2026-12-16T19:00:00Z"
+FAKE_LINK_RC=0
+pair_host_to "$work/out" "instabox:box-1"
+out="$(cat "$work/out")"
+check "an already linked host is recorded as already linked" \
+  "already linked" "$PAIR_RESULT"
+check_contains "the existing peer link is named" "env-already-linked" "$out"
+check_contains "a fresh app link is still minted" "t3code://pair/fresh" "$out"
+check_contains "the app link is offered to the operator" "click Allow" "$out"
+
+# The peer link must not be re-made. rb_t3_link would print "linked";
+# the stub records that it was called.
+FAKE_RESOLVED_ID="env-already-linked"
+FAKE_PAIR_OUT="SERVE_STATE: ACTIVE
+URL	https://box-1.tail.ts.net	TOKEN123	2026-12-16T19:00:00Z
+APP	t3code://pair/fresh	2026-12-16T19:00:00Z"
+FAKE_LINK_RC=0
+LINK_CALLS=0
+rb_t3_link() { LINK_CALLS=$((LINK_CALLS + 1)); echo "linked"; }
+pair_host_to "$work/out" "instabox:box-1"
+check "the existing peer link is not replaced" "0" "$LINK_CALLS"
+
+# --- 3c. an already linked host whose target minted no app link -------------
+#
+# The peer link is there and works, so this is not a failure. But the
+# app's environment list will not show the host, and the operator has
+# to be told that, with the way to fix it.
+FAKE_RESOLVED_ID="env-already-linked"
+FAKE_PAIR_OUT="SERVE_STATE: ACTIVE"
+FAKE_LINK_RC=0
+pair_host_to "$work/out" "instabox:box-1"
+out="$(cat "$work/out")"
+check "an already linked host with no app link is not a failure" \
+  "already linked" "$PAIR_RESULT"
+check_contains "the missing app link is named" "environment list will not show" "$out"
+check_contains "the way to mint one by hand is given" "t3-pair.sh" "$out"
+
 # --- 4. the summary carries the cause ---------------------------------------
 #
 # This is the property the whole file exists for: the cause has to be in
