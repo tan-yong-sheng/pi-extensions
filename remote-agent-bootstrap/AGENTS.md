@@ -94,6 +94,16 @@ To avoid regressions to the 4,000+ line monolith of PR #106, keep this codebase 
   lives in `lib/t3.sh` as functions (`rb_t3_link`, `rb_t3_unlink`,
   `rb_t3_resolve_id`). The top-level `t3-pair.sh` / `t3-unpair.sh` are
   dispatchers over that seam, and `deploy.sh` pairs through it directly.
+- **Two T3 credentials, not one**: the peer link (`t3 environment link`) is
+  what `t3 environment list` shows; the app link (`t3code://…`) is what
+  puts the host in the desktop app's **Environments** list. They are
+  separate, and a host can have one without the other. `deploy.sh` mints
+  an app link every time it pairs — including for a host that is already
+  peer-linked, where the working peer link is left alone and only the app
+  link is minted. Short-circuiting on the peer link is what left
+  peer-linked hosts missing from the app. The app link is one-time and
+  needs a human **Allow**, so it is printed as well as opened, and the
+  deploy says which hosts are still waiting for that approval.
 - **Pluggable stages (`scripts/`)**:
   - Each deployment step is a small standalone target script under `scripts/` (`scripts/tailscale.sh`, `scripts/magpie.sh`, `scripts/magpie-daemon.sh`, `scripts/provider.sh`, `scripts/agent-routing.sh`, `scripts/t3.sh`, `scripts/coding-agent.sh`, `scripts/ext-deps.sh`, `scripts/probe.sh`).
   - Scripts are executed on the target via `transport_run_script`.

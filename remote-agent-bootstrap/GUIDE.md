@@ -338,6 +338,27 @@ environment switcher. There is no CLI for the app's encrypted connection
 catalog, so deploy prints the link for you to open — the app asks for one
 confirmation, then stores the environment itself.
 
+The two credentials are separate, and a host can have one without the
+other:
+
+| Credential | What it does | How you get it |
+| --- | --- | --- |
+| The peer link | `t3 environment list` shows the host; the CLI can reach it | `t3 environment link`, run by the deploy |
+| The app link | The host appears in the app's **Environments** list | The `t3code://` link, opened in the app, then **Allow** |
+
+So a host can be peer-linked and still missing from the app. The deploy
+mints an app link every time it pairs, including for a host that is
+already peer-linked: the peer link is left alone, because replacing a
+working one would change nothing, and the app link is minted, because
+without it the app has no reason to list the host. The link is printed
+as well as opened, so it can be opened again — it is one-time, and
+"open it again" is exactly what you need when the app does not come to
+the foreground.
+
+Until a human clicks **Allow**, the host is still missing from the app.
+That approval cannot be automated from here, and the deploy does not
+pretend otherwise: it says which hosts are waiting for it.
+
 With `--no-link` it prints the `t3 environment link` command for you to run
 by hand instead:
 
