@@ -146,6 +146,10 @@ The Tailscale auth key is **not** checked. See "Amendment: no Tailscale
 auth-key check" above for why a check that cannot see the secret must not
 gate a deploy.
 
+The key's *lifetime*, however, is a different matter from its value, and
+the distinction is not visible from the target. See "Amendment: the
+auth-key lifetime" below.
+
 ### 3. The preflight is fail-fast with a repair message
 
 Each failure names the key, where it lives (`config.toml` section), and
@@ -175,7 +179,70 @@ operator knows the key is good. It prints a warning naming what was
 skipped. There is no config-file opt-out: a deploy either checks or an
 operator says so on the command line, every time.
 
-## Consequences
+## Amendment: the auth-key lifetime
+
+Removing the auth-key *check* (above) does not remove the auth-key
+*problem*. A key can be accepted at registration and still stop working
+later, and the kit has no way to see that coming. This amendment records
+the diagnosis so it is not re-derived from scratch each time it appears.
+
+**The symptom.** A target that deployed cleanly drops off the tailnet
+hours later. The daemon reports:
+
+```
+PollNetMap: initial fetch failed 404: node not found
+```
+
+The node is not in the tailnet's map, so the control plane reports it as
+absent. The doctor notices, the deploy re-registers with
+`tailscale up --reset`, and the install completes clean — then the other
+target does the same, so the boxes take turns.
+
+**What it is not.** Each of these was measured and ruled out:
+
+- *Network path failure.* IPv4 and IPv6 to `controlplane.tailscale.com`
+  both answer in about a second. The IPv6 timeout in the log is a
+  symptom of a node the server is already refusing.
+- *Sandbox recycle or run-window expiry.* The node's `Created` timestamp
+  is unchanged across a drop, and the machine's uptime is continuous.
+- *Node identity churn.* Re-registration re-authorizes the same node
+  record; it does not mint a new identity.
+- *A one-off key being consumed.* Re-registration re-authorizes the
+  existing node rather than replacing it.
+
+**What it is.** The node's authorization lapses. The daemon's own
+registration responses say so directly:
+
+```
+RegisterReq: got response; nodeKeyExpired=true,  machineAuthorized=true
+RegisterReq: got response; nodeKeyExpired=false, machineAuthorized=false; authURL=true
+```
+
+`nodeKeyExpired=true` means the key's window closed; `machineAuthorized=false`
+with `authURL=true` means the control plane demanded an interactive
+login. On the recorded incident the key expired at `10:01:04` and the
+node was re-created at `10:02:03` — the same minute.
+
+**The consequence.** The configured key's expiry window is shorter than
+the gap between deploys, and each `tailscale up --reset` consumes a
+registration whose window is just as short. The boxes therefore drop in
+turn, and each drop is repaired with the credential that causes the next
+drop.
+
+**The fix is in the admin console, not the kit.** Generate a **reusable**
+key whose expiry outlasts the deploy interval, and check the tailnet's
+own node-key expiry policy, which can shorten a key independently of the
+key's own expiry.
+
+**What the kit deliberately does not do.** It does not check the key's
+expiry, for the reason above: `tailscale status --json` reports
+`AuthKeyExpiry: null` for the local node, and no endpoint validates an
+auth key. A check that cannot see the credential must not gate a deploy.
+What the kit does do is repair the drop — `scripts/tailscale.sh` treats
+a node the control plane has dropped as stale and re-registers it, while
+leaving an online node alone so its identity is preserved.
+
+
 
 - A dead InstaBox key, wrong gateway URL, or revoked gateway key stops
   the deploy in seconds, before any machine is created or started.
