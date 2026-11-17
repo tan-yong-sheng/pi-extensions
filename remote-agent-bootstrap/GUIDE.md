@@ -241,6 +241,7 @@ them, run the fleet verifier:
 ```bash
 cd remote-agent-bootstrap
 ./scripts/verify-fleet.sh --doctor instabox:work-box-01   # read-only: is it worth driving?
+./scripts/verify-fleet.sh --doctor --all                  # read-only: the whole fleet
 ./scripts/verify-fleet.sh instabox:work-box-01             # deploy, check, uninstall, check, restore
 ```
 
@@ -253,7 +254,20 @@ reported as a failure.
 `--doctor` is the cheap first check: it confirms the config is there, the
 target is reachable, and the target is on the tailnet. A stale Tailscale
 node is the most common reason for a whole host failing at once, and the
-doctor names it.
+doctor names it. It changes nothing.
+
+`--doctor --all` reports every target the configured accounts know about:
+
+```
+Discovered targets: instabox:work-box-01 instabox:work-box-02
+  ok   the config is at ~/.config/remote-agent-bootstrap/config.toml
+  ok   instabox:work-box-01 is reachable
+  ok   instabox:work-box-01 is on the tailnet
+  ok   instabox:work-box-02 is reachable
+  ok   instabox:work-box-02 is on the tailnet
+
+OK: the fleet is worth driving
+```
 
 The run is destructive in the middle. Use a disposable host.
 
