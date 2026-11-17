@@ -45,14 +45,19 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
   pueued), the synced extensions and mirrored dotfiles, the user services,
   logind lingering when the deploy turned it on, and Tailscale when the
   deploy installed it — plus the control-plane side (the local T3 link and
-  the remote Tailscale Serve mapping). Two things survive on purpose:
-  - pi's own data directory, `~/.pi/agent`. The deploy removes the trees it
+  the remote Tailscale Serve mapping). Two things survive on purpose:  - pi's own data directory, `~/.pi/agent`. The deploy removes the trees it
     synced into it, but the directory holds the agent's settings, credentials
     and session history, so the uninstall does not empty it. The
     `npmCommand` key the deploy backfills into `settings.json` stays with it.
   - a `tailscale set --operator` grant on a host whose Tailscale predates
     the deploy. The grant is what lets `t3 pair --tailscale` write the
     Serve config, and it belongs to Tailscale, not to this kit.
+
+  When the deploy did install Tailscale, the uninstall removes the whole
+  install: the package, the `tailscaled` unit, the apt repository the
+  installer added, and the keyring it trusted. The purge runs before the
+  repository file is removed and with the source list emptied, so the
+  teardown does not depend on the network.
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration
@@ -124,8 +129,12 @@ An account saved with the older `instabox_api_key` name still works — the
 kit reads both, and `api_key` wins if both are present (ADR-012).
 
 `deploy.sh` reads `[control]` values automatically. Environment variables
-already set in your shell take precedence. The file holds secrets: keep it
-at mode 0600 (`providers/instabox.sh auth` sets it for you).
+already set in your shell take precedence. The preflight does not check
+the Tailscale auth key: no endpoint validates one, and the Admin API never
+returns the key secret, so a check could not prove the secret works. The
+target's own `tailscale up` is the test, and it fails loudly when the key
+is rejected. The file holds secrets: keep it at mode 0600
+(`providers/instabox.sh auth` sets it for you).
 
 ```bash
 # Save an InstaBox key for an account (verifies the key against the API first)
@@ -408,6 +417,21 @@ one confirmation, then stores the environment itself.
 
 Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.
+
+A deploy that cannot pair a host says so, and says why, in a summary at
+the end of the pairing phase. The summary repeats the cause so it
+survives a long run or a piped log:
+
+```text
+  Pairing: 1 linked, 1 failed, 0 skipped
+  instabox:work-box-01         linked         https://instabox-work-box-01.tail3260f2.ts.net
+  instabox:work-box-02         failed         tailscale control connection is unhealthy
+```
+
+The cause comes from the source that knows it: the remote's own
+`PAIR_FAIL` line when the target could not mint a token, and the CLI's
+error line when the local link failed. Pair the host again once the
+cause is fixed: `./t3-pair.sh <host>`.
 
 If pairing fails with `serve config denied`, the Tailscale node has no
 operator set. `deploy.sh` grants it (`sudo tailscale set --operator=$USER`);

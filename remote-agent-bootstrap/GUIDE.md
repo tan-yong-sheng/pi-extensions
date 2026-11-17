@@ -89,12 +89,12 @@ Create `~/.config/remote-agent-bootstrap/config.toml` (parsed, never sourced —
 [control]
 MAGPIE_GATEWAY_KEY = "sk-magpie-abcdef..."
 MAGPIE_GATEWAY_URL = "http://100.94.91.88:3425"
-TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional
+TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional; the auth key secret
 ```
 
 - `MAGPIE_GATEWAY_KEY` — required. `deploy.sh` prompts for it interactively if missing and stdin is a TTY.
 - `MAGPIE_GATEWAY_URL` — optional. Defaults to `http://127.0.0.1:3425` (only right if the target IS the hub).
-- `TAILSCALE_AUTH_KEY` — optional. Without it, `deploy.sh` installs Tailscale but you must run `sudo tailscale up` manually on each target.
+- `TAILSCALE_AUTH_KEY` — optional. Without it, `deploy.sh` installs Tailscale but you must run `sudo tailscale up` manually on each target. The preflight does not check this key: no endpoint validates an auth key, so the target's own `tailscale up` is the test and it fails loudly when the key is rejected.
 - InstaBox keys live under `[accounts.<name>]`, one table per account. Save each with:
 
   ```bash
@@ -232,6 +232,31 @@ The overview shows `SSH` and one column per top-level group (`tailscale`,
 which the overview already covers. See
 [README.md](README.md#status-check) for what each column means.
 
+### Prove the whole install and removal path
+
+The commands above check the stack from the target's side. To prove that the
+deploy installs every component and that the uninstall removes every one of
+them, run the fleet verifier:
+
+```bash
+cd remote-agent-bootstrap
+./scripts/verify-fleet.sh --doctor instabox:work-box-01   # read-only: is it worth driving?
+./scripts/verify-fleet.sh instabox:work-box-01             # deploy, check, uninstall, check, restore
+```
+
+The verifier asks the host what it holds, runs the real `deploy.sh`, asks
+again, runs the real `uninstall.sh`, asks again, and deploys once more to
+restore the host. It compares against what the deploy owned, read from the
+install markers — so a host that already had Tailscale keeps it and is not
+reported as a failure.
+
+`--doctor` is the cheap first check: it confirms the config is there, the
+target is reachable, and the target is on the tailnet. A stale Tailscale
+node is the most common reason for a whole host failing at once, and the
+doctor names it.
+
+The run is destructive in the middle. Use a disposable host.
+
 ---
 
 ## Step 7: Pair a T3 environment
@@ -270,6 +295,26 @@ to approve each environment, so the deploy asks first, one host at a time:
 Answer `n` to skip a host and pair it later. A host that failed to deploy
 is never offered. Without a terminal (a cron job, a CI run) the pairing
 phase is skipped with a note rather than hanging on a prompt.
+
+The phase ends with a summary that names what happened to every host and
+why. The cause is repeated there on purpose: the detail lines above are
+the first thing a long run scrolls away, and a summary that says only
+"failed" sends the operator back through the whole output to find out
+why.
+
+```text
+============================================================
+  Pairing: 1 linked, 1 failed, 0 skipped
+------------------------------------------------------------
+  instabox:work-box-01         linked         https://instabox-work-box-01.tail3260f2.ts.net
+  instabox:work-box-02         failed         tailscale control connection is unhealthy
+============================================================
+  Fix the cause above, then pair again: ./t3-pair.sh <host>
+```
+
+A pairing failure does not fail the deploy: the stack is installed, and
+`./t3-pair.sh <host>` pairs the host later. A failed pairing is still
+reported loudly, and now with its cause.
 
 Tailscale is required. `t3 pair --tailscale` publishes the server over
 Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.

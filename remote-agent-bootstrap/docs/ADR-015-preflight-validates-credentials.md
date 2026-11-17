@@ -14,6 +14,56 @@ Tailscale control connection is wedged, the same don't-spend-on-a-broken-
 endpoint rule one hop earlier than the preflight but after it. See
 "Amendment: the pairing gate" below.
 
+Amended 2026-11-17: the Tailscale auth-key check is **removed**. The
+metadata lookup that replaced the format check could not prove that the
+configured secret matched the record it looked up, and it failed closed on
+an API or OAuth error. A check that cannot see the thing it checks should
+not gate a deploy. See "Amendment: no Tailscale auth-key check" below.
+
+## Amendment: no Tailscale auth-key check
+
+The Tailscale auth key was checked in two generations, and both are gone.
+
+The first was a format check: the key starts with `tskey-auth-`. It could
+reject a typo and nothing else, and it cost nothing.
+
+The second was a metadata check. An OAuth client with `auth_keys:read` can
+read a key *record* — its id, its expiry, whether it is revoked. The
+preflight derived the record id from the secret (`tskey-auth-<keyID>-<secret>`),
+queried the record, and failed the deploy when the record was expired,
+revoked, or unreadable.
+
+That check was removed because it did not check the credential the deploy
+actually uses:
+
+- **The API never returns the auth-key secret.** It returns the record's
+  metadata. The check could prove that *a* record was active; it could
+  never prove that *the configured secret* was that record's secret. An
+  operator who paired a valid record id with a dead secret passed the
+  preflight and failed at the target anyway — the same failure the check
+  was built to prevent, one machine creation later.
+- **It failed closed on unrelated failures.** An expired OAuth token, a
+  missing `auth_keys:read` scope, a Tailscale API outage, a wrong tailnet
+  — each blocked a deploy whose auth key was perfectly good. The check
+  turned an infrastructure hiccup into a dead deploy.
+- **It added configuration to answer a question it could not answer.** A
+  Tailscale OAuth client, a key id, and a tailnet became the price of
+  admission for a check with a known blind spot.
+
+Registration on the target is the only real test, and it already happens
+there: `scripts/tailscale.sh` runs `tailscale up --auth-key=...` and fails
+the step when the key is rejected. That is where the truth lives.
+
+So the preflight no longer looks at the Tailscale auth key at all. It
+still warns when no auth key is configured, because a target without one
+does not join the tailnet — that is a configuration fact, not a
+credential fact.
+
+The honest cost, stated plainly: a dead Tailscale key still costs a
+machine creation, and the failure arrives at the TAILSCALE component with
+the backend's own `invalid key` message. The ADR accepts this gap rather
+than pretending a check that cannot see the secret is more than it is.
+
 ## Amendment: the pairing gate
 
 The same day, a second spend-on-a-broken-endpoint failure showed up one
@@ -34,10 +84,10 @@ A failed pair does not fail the deploy — the stack is installed and merely
 unpaired, as ADR-004 already says — but the reason is now the truth.
 
 This is the preflight's principle applied to the token: validate before
-you spend, and state honestly what a check can and cannot see. The gate
-runs on the target, at mint time, because that is where the truth about
-the control connection lives; the control machine cannot see it (the
-preflight's Tailscale row is format-only for the same reason).
+you spend, and state honestly what a check can and cannot see. The
+control machine cannot see whether a Tailscale auth key is good — no
+endpoint validates an auth key, and the Admin API never returns the key
+secret. Target registration is the final test.
 
 ## Context
 
@@ -65,11 +115,11 @@ permits:
 |---|---|---|
 | InstaBox `api_key` | **Yes, fully** | `GET /v1/machines?limit=1` with the key. Any 2xx proves the key works; 401/403 proves it does not. |
 | Magpie gateway key + URL | **Yes, fully** | `GET $URL/v1/models` with `Authorization: Bearer $KEY`. 200 proves both the key and the URL answer. |
-| Tailscale auth key | **Format only** | No public endpoint accepts an auth key. `api.tailscale.com/api/v2/*` returns 401 `API token invalid` for auth keys and API access tokens alike (probed live: the real stored key and a fake-but-well-shaped key are indistinguishable). Registration — the only real validation — happens on the target, from `tailscaled`, against `controlplane.tailscale.com`. |
+| Tailscale auth key | **No** | No public endpoint accepts an auth key. `api.tailscale.com/api/v2/*` returns 401 `API token invalid` for auth keys and API access tokens alike (probed live: the real stored key and a fake-but-well-shaped key are indistinguishable). The Admin API exposes a key *record*, never the secret, so a record lookup cannot validate the secret the deploy uses. Registration — the only real validation — happens on the target, from `tailscaled`, against `controlplane.tailscale.com`. |
 
 So a preflight cannot promise "your Tailscale key will work." It can
-promise "your Tailscale key is not obviously broken, and your other two
-credentials definitely work."
+promise "your other two credentials definitely work," and it says so
+rather than implying a third check it does not make.
 
 ## Decision
 
@@ -88,11 +138,13 @@ creating a sandbox.
   checked.
 - **The gateway key and URL together** (`GET $URL/v1/models`), because a
   wrong URL with a right key is the same failure as a wrong key.
-- **The Tailscale auth key's format** (`tskey-auth-` prefix, non-empty).
-  Stated as what it is: a format check. The message says so.
 - **The gateway URL is reachable** before any component runs —
   `connection refused` from the hub is discovered in one second, not at
   the HUB step.
+
+The Tailscale auth key is **not** checked. See "Amendment: no Tailscale
+auth-key check" above for why a check that cannot see the secret must not
+gate a deploy.
 
 ### 3. The preflight is fail-fast with a repair message
 
@@ -127,11 +179,12 @@ operator says so on the command line, every time.
 
 - A dead InstaBox key, wrong gateway URL, or revoked gateway key stops
   the deploy in seconds, before any machine is created or started.
-- A dead Tailscale key still costs a machine creation — the preflight
-  cannot see it. The failure arrives at the TAILSCALE component with the
-  backend's `invalid key` message. The ADR accepts this gap rather than
-  pretending a format check is more than it is.
+- A dead Tailscale auth key still costs a machine creation — the
+  preflight cannot see it. The failure arrives at the TAILSCALE component
+  with the backend's `invalid key` message. The ADR accepts this gap
+  rather than pretending a check that cannot see the secret is more than
+  it is.
 - `--uninstall` and `status.sh` behaviour is unchanged: both work with
   broken credentials, by design.
-- The preflight adds two HTTP calls per account plus one to the gateway,
-  ~1–2s on a normal fleet.
+- The preflight adds two HTTP calls per InstaBox account and one to the
+  gateway, ~1–2s on a normal fleet. It makes no Tailscale API call.

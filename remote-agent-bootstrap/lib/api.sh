@@ -469,14 +469,21 @@ ib_exec() {
     [ -n "$remote_tmp" ] && instabox_rm_remote_file "$ref" "$remote_tmp"
     return 1
   fi
-  local body out err code
+  local body code
   body="$(ib_body_file)"
-  out="$(jq -r '.stdout // ""' "$body")"
-  err="$(jq -r '.stderr // ""' "$body")"
   code="$(jq -r '.exitCode // 0' "$body")"
   IB_EXIT_CODE="$code"
-  [ -n "$out" ] && printf '%s' "$out"
-  [ -n "$err" ] && printf '%s' "$err" >&2
+  # The remote's stdout and stderr are printed straight through, without
+  # being captured in a variable first. A command substitution strips
+  # trailing newlines, so a captured stdout lost its last newline and the
+  # next output ran into it. Observed live: a remote script printing
+  # "SERVE_STATE: DEGRADED\n" on stdout and "PAIR_FAIL: ...\n" on stderr
+  # arrived as "DEGRADEDPAIR_FAIL" on one line, and the deploy read
+  # "DEGRADEDPAIR_FAIL" as the serve state. jq -j prints the string
+  # exactly as the API returned it, and writing it directly keeps the
+  # remote's own line structure.
+  jq -j '.stdout // ""' "$body"
+  jq -j '.stderr // ""' "$body" >&2
   [ -n "$remote_tmp" ] && instabox_rm_remote_file "$ref" "$remote_tmp"
   return 0
 }
