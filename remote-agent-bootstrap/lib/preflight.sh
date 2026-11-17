@@ -10,10 +10,7 @@
 #   - InstaBox account keys: fully, with an authenticated API call.
 #   - Magpie gateway key AND URL: together, with a call to /v1/models —
 #     a wrong URL with a right key is the same failure as a wrong key.
-#   - Tailscale auth key: format only. No public endpoint validates an
-#     auth key (probed 2026-11-15: api.tailscale.com answers 401
-#     "API token invalid" for auth keys and API tokens alike). The real
-#     test happens on the target, at registration. The message says so.
+#   - The Tailscale auth key: NOT checked.
 #
 # The preflight is a deploy gate only. status.sh never runs it — a dead
 # key must not blind the tool the operator reaches for when things are
@@ -21,20 +18,6 @@
 # credentials are broken: that is when it is needed most.
 
 PREFLIGHT_SKIP="${PREFLIGHT_SKIP:-false}"
-
-# rb_preflight_tskey_format KEY
-#
-# True when KEY looks like a Tailscale auth key. A format check is the
-# most the control machine can do: auth keys are not API tokens, and no
-# endpoint validates them without registering a machine.
-rb_preflight_tskey_format() {
-  local key="$1"
-  [ -n "$key" ] || return 1
-  case "$key" in
-    tskey-auth-*) return 0 ;;
-    *)            return 1 ;;
-  esac
-}
 
 # rb_preflight_instabox_key ACCOUNT
 #
@@ -121,6 +104,11 @@ rb_preflight_gateway() {
 # Exit 0 only when nothing failed. A WARN (network inconclusive) does not
 # fail the deploy: a dead network must not read as a dead key, and the
 # deploy itself will surface the real failure with better context.
+#
+# The Tailscale auth key is not among the checks: no endpoint validates an
+# auth key, and the Admin API cannot prove that a configured secret
+# matches the record it would look up. Target registration is the only
+# real test, so the preflight does not pretend to have one.
 rb_preflight_deploy() {
   local -a accounts=()
   if [ $# -gt 0 ]; then
@@ -139,16 +127,7 @@ rb_preflight_deploy() {
 
   rb_preflight_gateway "$GATEWAY_URL" "$MAGPIE_GATEWAY_KEY" || rc=1
 
-  if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
-    if rb_preflight_tskey_format "$TAILSCALE_AUTH_KEY"; then
-      echo "  [OK] tailscale key format looks right"
-    else
-      echo "  [FAIL] TAILSCALE_AUTH_KEY does not look like a Tailscale auth key" >&2
-      echo "         (expected to start with 'tskey-auth-')." >&2
-      echo "         Generate one: https://login.tailscale.com/admin/settings/keys" >&2
-      rc=1
-    fi
-  else
+  if [ -z "${TAILSCALE_AUTH_KEY:-}" ]; then
     echo "  [WARN] no TAILSCALE_AUTH_KEY; the target will not join the tailnet" >&2
   fi
 

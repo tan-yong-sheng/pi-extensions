@@ -152,6 +152,24 @@ if ! ./scripts/test-provision.sh; then
   fail "target provisioning does not behave as specified"
 fi
 
+# --- 15b. the remote exec output ------------------------------------------
+section "remote exec output"
+if ! ./scripts/test-exec-output.sh; then
+  fail "the remote exec output does not behave as specified"
+fi
+
+# --- 15c. the pairing report ----------------------------------------------
+section "pairing report"
+if ! ./scripts/test-pairing-report.sh; then
+  fail "a failed pairing does not report its cause"
+fi
+
+# --- 15d. the uninstall ---------------------------------------------------
+section "uninstall"
+if ! ./scripts/test-uninstall.sh; then
+  fail "the uninstall does not remove what the deploy installed"
+fi
+
 # --- 16. target discovery and diagnostics (ADR-014) -----------------------
 section "target discovery"
 if ! ./scripts/test-discovery.sh; then

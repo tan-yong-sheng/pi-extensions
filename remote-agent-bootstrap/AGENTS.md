@@ -63,12 +63,13 @@ account, a broken account, an empty fleet) get three different
 messages.
 
 **ADR-015** makes the deploy validate its credentials before it spends
-money: account keys against the provider API, the gateway key and URL
-against `/v1/models`, and the Tailscale key's format (honestly stated —
-no endpoint can validate an auth key without registering a machine).
+money: account keys against the provider API, and the gateway key and URL
+against `/v1/models`. The Tailscale auth key is not checked — no endpoint
+validates one, and the Admin API never returns the key secret, so a check
+could not prove the secret works. Target registration is the final test.
 A dead credential stops the deploy in seconds, before any machine is
-created. `status.sh` and `--uninstall` never run it: both must work
-when credentials are broken.
+created. `status.sh` and `--uninstall` never run the preflight: both must
+work when credentials are broken.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.
@@ -192,6 +193,24 @@ Before submitting or committing changes:
 # 2. Test dry-run execution
 ./deploy.sh --dry-run <target>
 ```
+
+### Verifying a change against a real target
+
+`./scripts/validate.sh` proves the kit's own rules. It does not prove the
+kit works on a host. For that, use the fleet verifier:
+
+```bash
+./scripts/verify-fleet.sh --doctor <target>   # read-only: config, reachability, tailnet
+./scripts/verify-fleet.sh <target>             # deploy, check, uninstall, check, restore
+```
+
+The verifier asks the host what it holds with `scripts/component-state.sh`
+— an independent answer, not the deploy's own report — and compares the
+uninstall against what the deploy owned, read from the install markers.
+
+The run is destructive in the middle: it uninstalls what it deployed and
+then deploys again to restore the host. Use a disposable host, and read
+`.claude/skills/verify/SKILL.md` for what the phases prove.
 
 ## Agent skills
 

@@ -688,13 +688,29 @@ deploy_host() {
 # cannot be told apart, and a prompt per host makes the operator's intent
 # explicit.
 
+# The outcome of the last pairing attempt: PAIR_RESULT says what
+# happened, PAIR_REASON says why, and PAIR_NOTE carries a caveat that
+# does not stop the pairing but the operator has to know about.
+#
+# The pairing phase prints these in its summary. Without them the only
+# record of a failed pairing was a line in the scrollback above the
+# summary, which is the first thing an operator loses when the run is
+# long or the output is piped.
+PAIR_RESULT=""
+PAIR_REASON=""
+PAIR_NOTE=""
+
 # pair_host HOST — pair one host. Prints what happened; returns 0 on
 # success, 1 when the host could not be paired.
 pair_host() {
   local host="$1"
   local target="${host#instabox:}"
   local pair_out pair_row app_row pair_url pair_token app_link
-  local pair_state existing_link
+  local pair_state pair_fail existing_link
+
+  PAIR_RESULT=""
+  PAIR_REASON=""
+  PAIR_NOTE=""
 
   # An existing link means this host is already paired. Re-pairing mints a
   # fresh token for the same environment and overwrites it, which is
@@ -707,6 +723,8 @@ pair_host() {
   fi
   if [ -n "$existing_link" ]; then
     echo "    [OK] already linked: $existing_link"
+    PAIR_RESULT="already linked"
+    PAIR_REASON="$existing_link"
     return 0
   fi
 
@@ -715,30 +733,52 @@ pair_host() {
 
   if [ -z "$pair_row" ]; then
     pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
+    # The remote script names the cause on its PAIR_FAIL line. That line
+    # is the diagnosis; the state is the category it falls into.
+    pair_fail="$(printf '%s\n' "$pair_out" | grep -a -m1 '^PAIR_FAIL:' | sed 's/^PAIR_FAIL: *//')"
     echo "    [WARN] pairing skipped: ${pair_state:-target unreachable or t3 absent}" >&2
     printf '%s\n' "$pair_out" | grep -a "PAIR_FAIL:" | sed 's/^/           /' >&2 || true
     if [ "$pair_state" = "DEGRADED" ]; then
       echo "           Tailscale on the target is up but wedged; the control connection is dead." >&2
       echo "           Fix it there: sudo systemctl restart tailscaled — then pair with ./t3-pair.sh $host."
     fi
+    PAIR_RESULT="failed"
+    PAIR_REASON="${pair_fail:-${pair_state:-the target did not mint a pairing token}}"
     return 1
   fi
 
   pair_url="$(printf '%s' "$pair_row" | awk -F'\t' '{print $2}')"
   pair_token="$(printf '%s' "$pair_row" | awk -F'\t' '{print $3}')"
 
-  if ! rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" >/dev/null 2>&1; then
+  # The link error is kept, not discarded. The CLI prints the reason
+  # (a PeerLinkError naming the peer and the syscall, for example) and
+  # then a JavaScript stack trace; only the first line is useful to an
+  # operator, and the rest is noise. Discarding the output with
+  # >/dev/null 2>&1 left "the local link failed" with no cause, which is
+  # what made a failed pairing on a live deploy look like an unexplained
+  # failure.
+  link_out=""
+  if ! link_out="$(rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" 2>&1)"; then
+    link_reason="$(printf '%s\n' "$link_out" | grep -a -m1 -E 'PeerLinkError|did not answer|ERROR' || true)"
     echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
+    if [ -n "$link_reason" ]; then
+      printf '           %s\n' "$link_reason" >&2
+    fi
     printf '           t3 environment link %s --pairing-code %s --access %s\n' \
       "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
+    PAIR_RESULT="failed"
+    PAIR_REASON="${link_reason:-the local link failed}"
     return 1
   fi
   echo "    [OK] linked (Linked environments): $pair_url"
+  PAIR_RESULT="linked"
+  PAIR_REASON="$pair_url"
 
   # The app link: the second credential, for the app's environment switcher.
   app_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "APP" {print; exit}')"
   if [ -z "$app_row" ]; then
     echo "    [skip] no app link in the pairing output (older t3 build)"
+    PAIR_NOTE="no app link in the pairing output; the app's environment list will not show it"
     return 0
   fi
   app_link="$(printf '%s' "$app_row" | awk -F'\t' '{print $2}')"
@@ -746,6 +786,7 @@ pair_host() {
   if [ "$RB_OPEN_APP_LINKS" != true ]; then
     echo "    [OK] app link (open this in T3 Code, then click Allow):"
     echo "        $app_link"
+    PAIR_NOTE="the app link was not opened (--no-open); the app's environment list will not show it yet"
     return 0
   fi
 
@@ -767,6 +808,7 @@ pair_host() {
   else
     echo "    [WARN] could not open the app link; open this manually:" >&2
     echo "        $app_link" >&2
+    PAIR_NOTE="the app link was not opened; the app's environment list will not show it until you open it"
   fi
   return 0
 }
@@ -775,10 +817,19 @@ pair_host() {
 #
 # Asks once per host, in the order the targets were given. The operator
 # can skip a host (n) and still pair it later with ./t3-pair.sh <host>.
+#
+# Every host's outcome is recorded with its cause, and the phase ends
+# with a summary that repeats the cause. The detail lines above the
+# summary are the first thing an operator loses in a long run or a
+# piped log, and "pairing failed" without a cause is what sent this
+# investigation in circles: the deploy reported a failure and nothing
+# said why.
 pair_phase() {
   local total="${#TARGETS[@]}"
   local index=0
   local host answer
+  local -a pair_summary=()
+  local linked=0 failed=0 skipped=0
 
   echo ""
   echo "------------------------------------------------------------"
@@ -794,6 +845,8 @@ pair_phase() {
     if ! host_deployed "$host"; then
       echo ""
       echo "  [$index/$total] $host — not deployed, skipping"
+      skipped=$((skipped + 1))
+      pair_summary+=("$host|not deployed|nothing to pair")
       continue
     fi
 
@@ -805,8 +858,10 @@ pair_phase() {
       return 0
     fi
     case "$answer" in
-      [nN]|[nN][oO])
+      [nN]|[nO]|[nN][oO])
         echo "  [$index/$total] $host — skipped (pair later with ./t3-pair.sh $host)"
+        skipped=$((skipped + 1))
+        pair_summary+=("$host|skipped|skipped at the prompt")
         continue
         ;;
     esac
@@ -814,8 +869,34 @@ pair_phase() {
     TARGET="$host"
     transport_resolve "$TARGET"
     TRANSPORT_TARGET="$TARGET"
-    pair_host "$host" || echo "  [$index/$total] $host — pairing failed (see above)" >&2
+    if pair_host "$host"; then
+      linked=$((linked + 1))
+      pair_summary+=("$host|${PAIR_RESULT:-linked}|${PAIR_REASON:-}${PAIR_NOTE:+ — $PAIR_NOTE}")
+    else
+      failed=$((failed + 1))
+      echo "  [$index/$total] $host — pairing failed" >&2
+      pair_summary+=("$host|failed|${PAIR_REASON:-unknown cause}")
+    fi
   done
+
+  # The summary is the record. It names the cause for every host that
+  # did not link, so the reason survives a long run, a piped log, and
+  # a scrollback that has already moved on.
+  if [ "${#pair_summary[@]}" -gt 0 ]; then
+    echo ""
+    echo "============================================================"
+    echo "  Pairing: $linked linked, $failed failed, $skipped skipped"
+    echo "------------------------------------------------------------"
+    local entry host_state host_cause
+    for entry in "${pair_summary[@]}"; do
+      IFS='|' read -r host host_state host_cause <<< "$entry"
+      printf '  %-28s %-14s %s\n' "$host" "$host_state" "$host_cause"
+    done
+    echo "============================================================"
+    if [ "$failed" -gt 0 ]; then
+      echo "  Fix the cause above, then pair again: ./t3-pair.sh <host>" >&2
+    fi
+  fi
   echo ""
   return 0
 }

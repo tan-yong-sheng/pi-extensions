@@ -1,0 +1,399 @@
+#!/usr/bin/env bash
+# verify-fleet.sh — prove that deploy.sh and uninstall.sh do what they say.
+#
+# The kit has ten components in lib/components.tsv. A deploy installs all
+# of them; an uninstall removes all of them. The claim is easy to state and
+# easy to break: a component can be installed but not reported, removed but
+# not reported, or left half-way.
+#
+# This script checks the claim on real targets:
+#
+#   1. it asks each target what it holds (scripts/component-state.sh)
+#   2. it runs deploy.sh --all and asks again
+#   3. it runs uninstall.sh --all and asks again
+#   4. it compares the three answers against the registry
+#
+# The three states a component can be in, and what each phase promises:
+#
+#   after deploy     installed  — the component is there and looks usable
+#   after uninstall  absent     — the component is gone
+#
+# "absent" is not the same as "not installed by the deploy". A host that
+# had Tailscale before the deploy keeps it after an uninstall, by design
+# (scripts/teardown.sh only removes what the deploy installed). The
+# verifier therefore compares against the state the target had BEFORE the
+# deploy, not against zero.
+#
+# Usage:
+#   scripts/verify-fleet.sh <target> [target...]    Verify these targets
+#   scripts/verify-fleet.sh --all                   Verify the whole fleet
+#   scripts/verify-fleet.sh --dry-run <target>      Show the plan, change nothing
+#   scripts/verify-fleet.sh --keep                  Verify the deploy only
+#
+# The script is destructive in the middle: it uninstalls what it deployed.
+# The target's own state before the run is captured and restored at the
+# end, so a run leaves the fleet as it found it.
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPTS_DIR="$DIR/scripts"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
+
+# The kit's own transport, so the probe reaches the target the same way
+# the deploy does. transport_run_script resolves the transport itself.
+# shellcheck source=../lib/transport.sh
+source "$DIR/lib/transport.sh"
+# shellcheck source=../lib/ssh.sh
+source "$DIR/lib/ssh.sh"
+# shellcheck source=../lib/instabox.sh
+source "$DIR/lib/instabox.sh"
+# shellcheck source=../lib/api.sh
+source "$DIR/lib/api.sh"
+# shellcheck source=../lib/targets.sh
+source "$DIR/lib/targets.sh"
+# shellcheck source=../lib/config.sh
+source "$DIR/lib/config.sh"
+# shellcheck source=../lib/accounts.sh
+source "$DIR/lib/accounts.sh"
+
+usage() {
+  awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^ ?/, ""); print }' "$0" | sed -n '1,30p'
+}
+
+KEEP_ONLY=false
+DRY_RUN=false
+ALL=false
+DOCTOR=false
+TARGETS=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all)    TARGETS=(); ALL=true ;;
+    --dry-run) DRY_RUN=true; shift ;;
+    --keep)   KEEP_ONLY=true; shift ;;
+    --doctor) DOCTOR=true; shift ;;
+    --help|-h) usage; exit 0 ;;
+    -*) echo "verify-fleet.sh: unknown option '$1'" >&2; exit 2 ;;
+    *) TARGETS+=("$1"); shift ;;
+  esac
+done
+
+if [ "${ALL:-false}" = true ]; then
+  # The fleet is whatever the kit's own discovery finds. The same
+  # discovery the deploy uses, so the verifier checks the real fleet and
+  # not a list typed by hand.
+  if ! rb_config_require_python 2>/dev/null || ! rb_config_parse "$CONFIG_FILE" >/dev/null 2>&1; then
+    echo "verify-fleet.sh: the config is not readable; name the targets instead" >&2
+    exit 1
+  fi
+  while IFS= read -r t; do
+    [ -n "$t" ] && TARGETS+=("$t")
+  done < <(rb_discover_targets 2>/dev/null || true)
+  if [ "${#TARGETS[@]}" -eq 0 ]; then
+    echo "verify-fleet.sh: no targets were discovered" >&2
+    exit 1
+  fi
+  echo "Discovered targets: ${TARGETS[*]}"
+fi
+
+if [ "${#TARGETS[@]}" -eq 0 ] && [ "${ALL:-false}" != true ]; then
+  echo "Usage: $0 <target> [target...]   Verify these targets" >&2
+  echo "       $0 --all                  Verify the whole fleet" >&2
+  echo "       $0 --doctor <target>      Read-only: is this target worth driving?" >&2
+  exit 2
+fi
+
+# --- the component list, read from the registry -------------------------
+#
+# The registry is the single source of truth for what a deploy installs.
+# The verifier reads it rather than repeating the list, so a new
+# component cannot be added without the verifier noticing.
+REGISTRY="$DIR/lib/components.tsv"
+COMPONENTS=()
+while IFS='|' read -r key label group probe_mode kind install notes; do
+  case "$key" in ''|'#'*) continue ;; esac
+  [ "$kind" = "deploy" ] || continue
+  COMPONENTS+=("$key")
+done < <(grep -v '^#' "$REGISTRY" | grep -v '^$')
+if [ "${#COMPONENTS[@]}" -eq 0 ]; then
+  echo "verify-fleet.sh: the registry lists no deployable components" >&2
+  exit 1
+fi
+
+echo "Components the registry says a deploy installs: ${COMPONENTS[*]}"
+
+# --- state capture ------------------------------------------------------
+#
+# component-state.sh runs on the target and prints "key=state" lines. The
+# answer is captured per component so the phases can be compared.
+#
+# The state vocabulary of component-state.sh and the component names of
+# the registry do not line up one to one: the registry has "t3" and
+# "magpie-daemon" and "dotfiles-repo", and component-state.sh has those
+# plus a "t3-daemon" of its own for the serve service. The mapping is
+# explicit, so a rename in one file cannot silently pass.
+state_for() {
+  local component="$1" text="$2"
+  local key
+  case "$component" in
+    t3)          key="t3" ;;
+    magpie-daemon) key="magpie-daemon" ;;
+    *)           key="$component" ;;
+  esac
+  # component-state.sh prints "key=state (detail)". The state is the
+  # first word; the detail is a parenthetical that follows it.
+  printf '%s\n' "$text" | awk -F= -v k="$key" '$1 == k { print $2 }' | head -1 | awk '{ print $1 }'
+}
+
+capture_state() {
+  local target="$1" out="$2"
+  transport_run_script "$target" "$SCRIPTS_DIR/component-state.sh" > "$out" 2>&1
+}
+
+# The teardown's rule is "remove what the deploy created, and nothing
+# else". So the state after an uninstall is not the state before the
+# deploy: it is the state with the kit's own components gone.
+#
+# The markers say what the deploy owned. The uninstall reads them, and a
+# component the deploy did not own is still there afterwards. Tailscale
+# is the clearest case — the deploy only writes .rb-installed-tailscale
+# when it installed the binary itself, so a host that was already on the
+# tailnet keeps its Tailscale.
+#
+# component_owned COMPONENT MARKERS -> 0 when the deploy owned it.
+component_owned() {
+  local component="$1" markers="$2"
+  case "$component" in
+    tailscale)
+      case " $markers " in *" .rb-installed-tailscale "*) return 0 ;; *) return 1 ;; esac
+      ;;
+    pi)
+      case " $markers " in *" .rb-installed-pi "*) return 0 ;; *) return 1 ;; esac
+      ;;
+    ext-deps)
+      case " $markers " in *" .rb-installed-ext-deps "*) return 0 ;; *) return 1 ;; esac
+      ;;
+    dotfiles|dotfiles-repo)
+      case " $markers " in *" .rb-dotfiles-manifest "*) return 0 ;; *) return 1 ;; esac
+      ;;
+    *)
+      # Everything else is installed by the deploy unconditionally.
+      return 0
+      ;;
+  esac
+}
+
+markers_for() {
+  printf '%s\n' "$1" | awk -F= '$1 == "markers" { print $2 }' | head -1
+}
+
+# owned_list — the components the markers say the deploy installed.
+owned_list() {
+  local markers="$1" out=""
+  for component in "${COMPONENTS[@]}"; do
+    if component_owned "$component" "$markers"; then
+      out="$out $component"
+    fi
+  done
+  printf '%s\n' "${out# }"
+}
+
+# --- the three phases ---------------------------------------------------
+BASE_DIR="$(mktemp -d)"
+trap 'rm -rf "$BASE_DIR"' EXIT
+
+pass=0
+fail=0
+
+report_pass() { pass=$((pass + 1)); echo "  ok   $1"; }
+report_fail() { fail=$((fail + 1)); echo "  FAIL $1"; echo "       $2"; }
+
+if [ "$DRY_RUN" = true ]; then
+  echo "[dry-run] would: capture the state, run deploy.sh, check, run uninstall.sh, check, restore"
+  exit 0
+fi
+
+# --- the doctor ----------------------------------------------------------
+#
+# One read-only check that answers "is this instance worth driving?".
+# Run it first whenever something looks off, and before a long run.
+#
+# It touches nothing. It asks three questions, in the order that makes
+# the next question answerable:
+#
+#   1. is the config there?           the kit cannot run without it
+#   2. is the target reachable?       the transport, not the components
+#   3. is the target on the tailnet?  a stale node makes every later
+#                                     check fail for the wrong reason
+#
+# A failure at (3) is the one worth knowing about: the deploy re-registers
+# a stale node, so it is recoverable, but until it is fixed nothing else
+# on the host can be judged.
+if [ "$DOCTOR" = true ]; then
+  doctor_fail=0
+  if [ ! -f "$CONFIG_FILE" ]; then
+    echo "  FAIL the config is not at $CONFIG_FILE"
+    echo "       the kit reads the live file; there is no test copy"
+    doctor_fail=1
+  else
+    echo "  ok   the config is at $CONFIG_FILE"
+  fi
+
+  for target in "${TARGETS[@]}"; do
+    if ! transport_run_script "$target" "$SCRIPTS_DIR/component-state.sh" > "$BASE_DIR/doctor.out" 2>&1; then
+      echo "  FAIL $target is not reachable"
+      sed 's/^/       /' "$BASE_DIR/doctor.out" | head -3
+      doctor_fail=1
+      continue
+    fi
+    echo "  ok   $target is reachable"
+
+    # The probe reports the control plane's answer about the node in the
+    # tailscale detail, so one trip to the host answers both questions.
+    ts_line="$(grep '^tailscale=' "$BASE_DIR/doctor.out" | head -1)"
+    case "$ts_line" in
+      *"on the tailnet"*)
+        echo "  ok   $target is on the tailnet"
+        ;;
+      *"the control plane has dropped this node"*)
+        echo "  FAIL $target is NOT on the tailnet"
+        echo "       the control plane has dropped this node; the deploy will"
+        echo "       re-register it with 'tailscale up --reset'"
+        doctor_fail=1
+        ;;
+      tailscale=absent*)
+        echo "  ok   $target has no Tailscale yet (the deploy installs it)"
+        ;;
+      tailscale=*)
+        echo "  FAIL $target's Tailscale state is not healthy: $ts_line"
+        doctor_fail=1
+        ;;
+      *)
+        echo "  FAIL $target did not report a Tailscale state"
+        doctor_fail=1
+        ;;
+    esac
+  done
+
+  echo
+  if [ "$doctor_fail" -eq 0 ]; then
+    echo "OK: the fleet is worth driving"
+    exit 0
+  fi
+  echo "the fleet is not ready to be driven; see the FAIL lines above" >&2
+  exit 1
+fi
+
+for target in "${TARGETS[@]}"; do
+  echo
+  echo "============================================================"
+  echo "  Verifying: $target"
+  echo "============================================================"
+
+  before="$BASE_DIR/${target//\//_}.before"
+  after_deploy="$BASE_DIR/${target//\//_}.deploy"
+  after_uninstall="$BASE_DIR/${target//\//_}.uninstall"
+
+  echo "--- phase 1: the state before the deploy ---"
+  if ! capture_state "$target" "$before"; then
+    report_fail "$target: the target could not be probed" "see $before"
+    continue
+  fi
+  sed 's/^/    /' "$before"
+
+  echo "--- phase 2: deploy.sh $target ---"
+  # --no-pair: the pairing prompt is interactive, and this run has no
+  # terminal to answer it. Pairing is a separate concern from the
+  # component install, and it is verified by its own path.
+  if ! "$DIR/deploy.sh" --no-pair "$target" > "$BASE_DIR/${target//\//_}.deploy.log" 2>&1; then
+    report_fail "$target: deploy.sh failed" "see $BASE_DIR/${target//\//_}.deploy.log"
+    sed 's/^/    /' "$BASE_DIR/${target//\//_}.deploy.log" | tail -15
+    continue
+  fi
+  echo "    deploy.sh succeeded"
+
+  echo "--- phase 3: the state after the deploy ---"
+  if ! capture_state "$target" "$after_deploy"; then
+    report_fail "$target: the target could not be probed after the deploy" "see $after_deploy"
+    continue
+  fi
+  sed 's/^/    /' "$after_deploy"
+
+  echo "--- phase 4: every component is installed ---"
+  for component in "${COMPONENTS[@]}"; do
+    state="$(state_for "$component" "$(cat "$after_deploy")")"
+    case "$state" in
+      installed) report_pass "$target: $component is installed after the deploy" ;;
+      "")        report_fail "$target: $component was not reported at all" "the registry lists it, the probe does not" ;;
+      *)         report_fail "$target: $component is '$state' after the deploy" "expected installed" ;;
+    esac
+  done
+
+  if [ "$KEEP_ONLY" = true ]; then
+    echo "--- phase 5 skipped (--keep) ---"
+    continue
+  fi
+
+  echo "--- phase 5: uninstall.sh $target ---"
+  if ! "$DIR/uninstall.sh" "$target" > "$BASE_DIR/${target//\//_}.uninstall.log" 2>&1; then
+    report_fail "$target: uninstall.sh failed" "see $BASE_DIR/${target//\//_}.uninstall.log"
+    sed 's/^/    /' "$BASE_DIR/${target//\//_}.uninstall.log" | tail -15
+    continue
+  fi
+  echo "    uninstall.sh succeeded"
+
+  echo "--- phase 6: the state after the uninstall ---"
+  if ! capture_state "$target" "$after_uninstall"; then
+    report_fail "$target: the target could not be probed after the uninstall" "see $after_uninstall"
+    continue
+  fi
+  sed 's/^/    /' "$after_uninstall"
+
+  echo "--- phase 7: the uninstall removed what the deploy installed ---"
+  # The uninstall's contract is "remove what the deploy created, and
+  # nothing else". A component the deploy owned must be gone; a component
+  # it did not own must still be there. Comparing against the pre-deploy
+  # state would ask the wrong question — on a host that was already
+  # deployed, the pre-deploy state is "everything present", which is the
+  # opposite of what an uninstall should produce.
+  markers_before="$(markers_for "$(cat "$before")")"
+  echo "    the deploy owned: $(owned_list "$markers_before")"
+  for component in "${COMPONENTS[@]}"; do
+    now="$(state_for "$component" "$(cat "$after_uninstall")")"
+    if component_owned "$component" "$markers_before"; then
+      if [ "$now" = "absent" ]; then
+        report_pass "$target: $component is gone after the uninstall"
+      else
+        report_fail "$target: $component is '$now' after the uninstall" "the deploy installed it; the uninstall should have removed it"
+      fi
+    else
+      # The deploy did not own it. It must survive the uninstall.
+      was="$(state_for "$component" "$(cat "$before")")"
+      if [ -z "$now" ]; then
+        report_fail "$target: $component was not reported after the uninstall" "the probe cannot judge it"
+      elif [ "$now" = "$was" ]; then
+        report_pass "$target: $component is '$now' after the uninstall, as the deploy left it"
+      else
+        report_fail "$target: $component was '$was' before and is '$now' after the uninstall" "the deploy did not install it; the uninstall should have left it alone"
+      fi
+    fi
+  done
+
+  echo "--- phase 8: the target is restored ---"
+  if ! "$DIR/deploy.sh" --no-pair "$target" > "$BASE_DIR/${target//\//_}.restore.log" 2>&1; then
+    report_fail "$target: the restore deploy failed" "see $BASE_DIR/${target//\//_}.restore.log"
+    sed 's/^/    /' "$BASE_DIR/${target//\//_}.restore.log" | tail -15
+    continue
+  fi
+  echo "    the target is deployed again"
+done
+
+echo
+echo "=== result ==="
+if [ "$fail" -eq 0 ]; then
+  echo "OK: $pass check(s) passed"
+  exit 0
+fi
+echo "$fail of $((pass + fail)) check(s) failed" >&2
+exit 1

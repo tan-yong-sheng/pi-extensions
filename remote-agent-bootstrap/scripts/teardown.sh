@@ -248,8 +248,34 @@ if [ "$KEEP_TAILSCALE" = true ]; then
   say "[skip] Tailscale (--keep-tailscale)"
 elif [ -f "$HOME/.rb-installed-tailscale" ]; then
   # The deploy leaves this marker only when it installed Tailscale itself.
+  #
+  # The whole install is ours: the package, the apt repository the
+  # installer added, and the keyring it trusted. Stopping the daemon and
+  # dropping the marker left the binary, the unit file, the apt source and
+  # the keyring on the host — a package that the host still offers to
+  # install and still updates. An uninstall that claims to remove what the
+  # deploy installed has to remove it.
+  #
+  # The purge runs before the repository file is removed, so apt still
+  # knows where the package came from. The source list is emptied for the
+  # purge itself: the package is already downloaded, and reaching the
+  # network during a teardown turns an uninstall into a network operation
+  # that can fail for reasons that have nothing to do with the kit.
   run "logged out of Tailscale" tailscale logout
   run "stopped the tailscaled service" sudo systemctl disable --now tailscaled
+  if command -v apt-get >/dev/null 2>&1; then
+    run "purged the Tailscale package" \
+      sudo apt-get purge -y -o Dir::Etc::sourcelist=/dev/null \
+      -o Dir::Etc::sourceparts=/dev/null tailscale
+    run "removed the Tailscale apt repository" \
+      sudo rm -f /etc/apt/sources.list.d/tailscale.list
+    run "removed the Tailscale apt keyring" \
+      sudo rm -f /usr/share/keyrings/tailscale-archive-keyring.gpg
+  else
+    # Without apt the package cannot be purged. Say so rather than
+    # leaving the operator to discover the residue later.
+    say "[!] apt-get is not available; the Tailscale package was not purged"
+  fi
   remove "$HOME/.rb-installed-tailscale" "the Tailscale install marker"
 else
   say "[skip] Tailscale (not installed by the deploy; leaving it alone)"

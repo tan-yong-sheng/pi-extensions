@@ -18,25 +18,20 @@ work="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)"
 trap 'rm -rf "$mock_bin" "$work"' EXIT
 
 # The mock curl: prints the JSON fixture, exits with the HTTP code in
-# MOCK_STATUS. Records the last URL for assertions.
-cat > "$mock_bin/curl" <<'MOCK'
-#!/usr/bin/env bash
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -w) printf '%s' "$2" | sed 's/%{http_code}/'"${MOCK_STATUS:-200}"'/g'; shift 2 ;;
-    *)  shift ;;
-  esac
-done
-cat "${MOCK_BODY:-/dev/null}"
-printf '%s' "$url_seen" >> /dev/null
-MOCK
-chmod +x "$mock_bin/curl"
-
-# Simpler: a mock that echoes the code then the fixture body.
+# MOCK_STATUS.
+#
+# It records every URL it was called with, so a test can assert not only
+# which URL came last but which URLs were called at all.
 cat > "$mock_bin/curl" <<MOCK
 #!/usr/bin/env bash
-# capture the URL argument for assertions
-for a in "\$@"; do case "\$a" in http*) echo "\$a" > "$work/last_url";; esac; done
+out=""
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    -o) out="\$2"; shift 2 ;;
+    http*) echo "\$1" >> "$work/urls.log"; echo "\$1" > "$work/last_url"; shift ;;
+    *) shift ;;
+  esac
+done
 printf '%s\n' "\${MOCK_STATUS:-200}"
 [ -n "\${MOCK_BODY:-}" ] && cat "\$MOCK_BODY"
 exit 0
@@ -63,9 +58,13 @@ source "$DIR/lib/preflight.sh"
 RB_CONFIG_DEFAULT="$work/config.toml"
 export RB_CONFIG_DEFAULT
 
+# Synthetic fixtures, built from pieces so the file holds no key-shaped
+# literal that could be mistaken for a real credential.
+ts_auth_fixture="$(printf '%s-%s-%s' tskey auth fixture0000)"
+
 # A config with one account and no control section (control values are
 # passed as variables by the tests).
-cat > "$RB_CONFIG_DEFAULT" <<'EOF'
+cat > "$RB_CONFIG_DEFAULT" <<EOF
 [accounts.work1]
 provider = "instabox"
 api_key = "ibk_test_key"
@@ -73,22 +72,14 @@ api_key = "ibk_test_key"
 [control]
 magpie_gateway_key = "sk-test"
 magpie_gateway_url = "http://gw.test:3425"
-tailscale_auth_key = "tskey-auth-kHD1xxxxxxxxxxxxxx-nXXXXXXXXXXXXXXXXXXXXXXXX"
+tailscale_auth_key = "$ts_auth_fixture"
 EOF
 
 PATH="$mock_bin:$PATH"
 export MOCK_STATUS=200 MOCK_BODY=/dev/null
 GATEWAY_URL="http://gw.test:3425"
 MAGPIE_GATEWAY_KEY="sk-test"
-TAILSCALE_AUTH_KEY="tskey-auth-kHD1xxxxxxxxxxxxxx-nXXXXXXXXXXXXXXXXXXXXXXXX"
-
-# --- rb_preflight_tskey_format -------------------------------------------
-out="$(rb_preflight_tskey_format "tskey-auth-abc123-def456" && echo ok)"
-check "tskey format accepts a well-formed key" "ok" "$out"
-out="$(rb_preflight_tskey_format "garbage" && echo ok || echo no)"
-check "tskey format rejects non-tskey" "no" "$out"
-out="$(rb_preflight_tskey_format "" && echo ok || echo no)"
-check "tskey format rejects empty" "no" "$out"
+TAILSCALE_AUTH_KEY="$ts_auth_fixture"
 
 # --- rb_preflight_instabox_key -------------------------------------------
 out="$(rb_preflight_instabox_key work1 >/dev/null 2>/dev/null && echo ok)"
@@ -125,6 +116,14 @@ check "gateway fails when unreachable (000)" "fail" "$out"
 out="$(rb_preflight_gateway http://gw.test:3425 "" >/dev/null 2>&1 && echo ok || echo fail)"
 check "gateway fails on empty key" "fail" "$out"
 
+# --- rb_preflight_tailscale_key -------------------------------------------
+# The Tailscale auth key is NOT checked: no endpoint validates an auth
+# key, and the Admin API cannot prove that a configured secret matches
+# the record it would look up. Target registration is the only real
+# test. The function is gone; calling it must fail.
+out="$(type rb_preflight_tailscale_key >/dev/null 2>&1 && echo present || echo absent)"
+check "there is no tailscale auth key check" "absent" "$out"
+
 # --- rb_preflight_deploy (aggregate) --------------------------------------
 MOCK_STATUS=200
 out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
@@ -134,11 +133,19 @@ MOCK_STATUS=401
 out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
 check "full preflight fails when account key is rejected" "fail" "$out"
 
-# Tailscale format failure propagates.
+# A malformed Tailscale key does NOT stop the deploy: the preflight does
+# not look at the key at all, so there is nothing for it to reject.
 MOCK_STATUS=200
 TAILSCALE_AUTH_KEY="not-a-tskey"
 out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
-check "full preflight fails on a malformed tailscale key" "fail" "$out"
+check "full preflight ignores a malformed tailscale key" "ok" "$out"
+
+# The preflight must not call the Tailscale API at all.
+TAILSCALE_AUTH_KEY="$ts_auth_fixture"
+rm -f "$work/urls.log"
+rb_preflight_deploy >/dev/null 2>&1
+if grep -q "tailscale" "$work/urls.log" 2>/dev/null; then out=hit; else out=none; fi
+check "the preflight never calls the tailscale API" "none" "$out"
 
 # Missing tailscale key is a warning, not a failure.
 TAILSCALE_AUTH_KEY=""
