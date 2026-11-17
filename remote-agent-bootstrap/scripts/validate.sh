@@ -235,6 +235,22 @@ if ! ./scripts/test-cleanup.sh; then
   fail "a library does not clean up without taking the caller's cleanup"
 fi
 
+# --- 19g. a run leaves no scratch directory behind ------------------------
+#
+# The library scratch directories (ib-api.*, rb-accounts.*) are the ones
+# that filled TMPDIR. The failure mode is invisible from the inside: a
+# script that sources a cleanup-aware library and THEN sets a plain
+# `trap ... EXIT` replaces the library's cleanup. That script's own trap
+# still runs, nothing fails, and the directory just accumulates.
+#
+# So this is checked behaviorally rather than by reading the source: run
+# the kit's own commands, then count what they left in TMPDIR. A plain
+# trap anywhere in the kit shows up here as a growing count.
+section "a run leaves no scratch directory behind"
+if ! ./scripts/test-scratch-clean.sh; then
+  fail "a run leaves a scratch directory behind"
+fi
+
 # --- 20. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
