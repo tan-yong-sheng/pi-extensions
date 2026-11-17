@@ -192,6 +192,42 @@ check "the display name is the machine name" "dev-box" \
 check "a bare name is its own display name" "dev-box" \
   "$(transport_display_name 'dev-box')"
 
+# --- a bare name that is a known machine resolves to the InstaBox transport ---
+#
+# The operator types the machine name. Without the prefix the kit
+# defaulted to SSH and asked the DNS for a host that has no DNS name,
+# so the target came back offline and the report never said why.
+#
+# A bare name is re-read as an InstaBox machine only when the kit knows
+# the machine. An unknown bare name stays an SSH host, so a typo is
+# still a DNS failure and never a silent attempt to create a machine.
+ib_account_cache_reset
+transport_resolve 'dev-box' >/dev/null 2>&1
+check "a bare name that is a declared machine uses the instabox transport" \
+  "instabox" "$TRANSPORT"
+check "the bare name is kept as the target" \
+  "dev-box" "$TRANSPORT_TARGET"
+
+ib_account_cache_reset
+transport_resolve 'laptop-vm' >/dev/null 2>&1
+check "a bare name that only the API knows uses the instabox transport" \
+  "instabox" "$TRANSPORT"
+
+ib_account_cache_reset
+transport_resolve 'no-such-machine' >/dev/null 2>&1
+check "a bare name that is not a machine stays an ssh host" \
+  "ssh" "$TRANSPORT"
+
+ib_account_cache_reset
+transport_resolve 'instabox:dev-box' >/dev/null 2>&1
+check "the explicit prefix still means instabox" \
+  "instabox" "$TRANSPORT"
+
+ib_account_cache_reset
+transport_resolve 'ssh:traditional-box' >/dev/null 2>&1
+check "the explicit ssh prefix still means ssh" \
+  "ssh" "$TRANSPORT"
+
 # --- an explicit --account wins over an exported INSTABOX_API_KEY ---
 # The provider's key resolution, lifted out of its main body.
 eval "$(sed -n '/^# ib_api_key — the key for this command/,/^}/p' "$DIR/providers/instabox.sh")"
