@@ -113,9 +113,10 @@ export const CARD_MESSAGE_CHARS = 60;
  * `op=read` is ignored by execute(), so showing it would display a
  * payload that never lands.
  *
- * The message is task-derived text reaching a display sink, so terminal
- * escapes are stripped and the body is collapsed to one physical line
- * (a newline inside a card row tears the TUI grid).
+ * The message and the id are task-derived text reaching a display sink, so
+ * terminal escapes are stripped from both, and the message body is
+ * collapsed to one physical line (a newline inside a card row tears the
+ * TUI grid).
  */
 export function renderControlCard(
 	args: { id?: unknown; op?: unknown; message?: unknown },
@@ -127,7 +128,10 @@ export function renderControlCard(
 	// so the card must show what was attempted rather than hide the call.
 	const op = "error" in parsed ? String(args.op) : parsed.op;
 	let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", "inbox");
-	if (id !== undefined) text += theme.fg("muted", ` id=${id}`);
+	// The id is displayed stripped but ADDRESSED raw: controlTargetId()
+	// returned the trimmed id execute() uses to find the task, so
+	// sanitising it here would not change which task is controlled.
+	if (id !== undefined) text += theme.fg("muted", ` id=${stripTerminalEscapes(id)}`);
 	text += theme.fg("muted", ` op=${op}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";

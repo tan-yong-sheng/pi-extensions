@@ -301,8 +301,24 @@ describe("display fidelity (#10 US1-15)", () => {
 // the op nor the message, so a control call and a dispatch were
 // indistinguishable on screen, and the dispatch-only params advertised
 // capabilities the control call does not have.
+
+/** The card fields these cases exercise. Deliberately narrow: a malformed
+ * case must be a compile error, not a silently-typed `any`. */
+type ControlCardArgs = {
+	id?: string;
+	op?: string;
+	message?: string;
+	// Dispatch-only fields, present to prove the card omits them.
+	agent?: string;
+	task?: string;
+	model?: string;
+	thinkingLevel?: string;
+	onCompletion?: string;
+	after?: string;
+};
+
 describe("control-channel call card", () => {
-	function renderSubagent(args: any): string {
+	function renderSubagent(args: ControlCardArgs): string {
 		const [subagent] = captureRegistrations(registerSubagent);
 		return subagent!.renderCall(args, identityTheme, { cwd: "/tmp" }).render(120).join("\n");
 	}
@@ -379,6 +395,16 @@ describe("control-channel call card", () => {
 	test("terminal escapes in the message never reach the card", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "safe\x1b[31mred\x1b[0m" });
 		expect(card).not.toContain("\x1b");
+	});
+
+	test("terminal escapes in the id never reach the card", () => {
+		// The id is LLM-supplied text reaching a TUI display sink, so it
+		// is stripped for display while the raw id still addresses the
+		// task. A control sequence here would otherwise repaint or
+		// reposition the card.
+		const card = renderSubagent({ id: "pueue:\x1b[31m42\x1b[0m", op: "steer", message: "m" });
+		expect(card).not.toContain("\x1b");
+		expect(card).toContain("id=pueue:42");
 	});
 
 	test("an unknown op still renders, so the card shows what was attempted", () => {
