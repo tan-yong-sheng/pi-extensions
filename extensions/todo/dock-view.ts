@@ -41,6 +41,22 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 	let glyph = "";
 	let text = "";
 
+	// The dependency markers are appended after the label, so the label keeps
+	// the room it had and the marker is what gets cut when the line is narrow.
+	// The marker width is known up front, because the label is shortened to
+	// make room for it: a cancelled task keeps its reason, so the marker may
+	// only take space from the label.
+	const blockedBy = options.blockedBy ?? [];
+	const blocks = options.blocks ?? [];
+	const markers = [
+		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
+		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
+	].filter((part) => part.length > 0);
+	const marker = markers.length > 0 ? ` (${markers.join("; ")})` : "";
+	const markerWidth = visibleWidth(marker);
+	const markerFits = markerWidth > 0 && markerWidth + 1 <= width;
+	const markerWidthUsed = markerFits ? markerWidth : 0;
+
 	switch (item.status) {
 		case "completed":
 			glyph = theme.fg("success", "✓ ");
@@ -65,7 +81,7 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 			// and shorten the label instead of letting the line truncation drop it.
 			const idWidth = visibleWidth(`#${item.id} `);
 			const prefixWidth = visibleWidth("  ") + visibleWidth("✕ ") + idWidth;
-			const available = width - prefixWidth;
+			const available = width - prefixWidth - markerWidthUsed;
 			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 1))}]`;
 			const noteWidth = visibleWidth(noteText);
 			const labelWidth = available - noteWidth;
@@ -78,22 +94,7 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 	const idStr = theme.fg("accent", `#${item.id} `);
 	const line = `  ${glyph}${idStr}${text}`;
 
-	// The dependency markers are appended after the label, so the label keeps
-	// the room it had and the marker is what gets cut when the line is narrow.
-	const blockedBy = options.blockedBy ?? [];
-	const blocks = options.blocks ?? [];
-	const markers = [
-		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
-		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
-	].filter((part) => part.length > 0);
-	if (markers.length === 0) {
-		return truncateToWidth(line, width);
-	}
-	// The marker is appended in full only when it fits: a negative remaining
-	// width would otherwise produce a line wider than the dock.
-	const marker = ` (${markers.join("; ")})`;
-	const markerWidth = visibleWidth(marker);
-	if (markerWidth + 1 > width) {
+	if (!markerFits) {
 		return truncateToWidth(line, width);
 	}
 	const markerText = theme.fg("dim", marker);

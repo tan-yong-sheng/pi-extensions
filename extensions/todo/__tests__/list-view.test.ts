@@ -263,3 +263,18 @@ describe("list dependency markers", () => {
 		}
 	});
 });
+
+describe("list dependency markers keep a readable task", () => {
+	test("keeps the task text identifiable", () => {
+		const blockedBy = Array.from({ length: 40 }, (_, index) => index + 1);
+		const state = {
+			nextId: 42,
+			items: [{ id: 41, text: "Do the thing that matters", status: "pending" as const, blockedBy }],
+		};
+		const output = formatTodoList(state);
+		expect(output).toContain("Do the thing");
+		for (const line of output.split("\n")) {
+			expect(line.length).toBeLessThanOrEqual(200);
+		}
+	});
+});

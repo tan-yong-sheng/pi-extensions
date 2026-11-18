@@ -147,3 +147,20 @@ describe("dock dependency markers", () => {
 		}
 	});
 });
+
+describe("dock dependency markers on a cancelled task", () => {
+	test("keeps the cancellation reason visible", () => {
+		const state = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "cancelled" as const, note: "superseded", blockedBy: [2] },
+				{ id: 2, text: "Code", status: "pending" as const, blockedBy: [1] },
+			],
+		};
+		const lines = renderDockLines(state, fakeTheme, 60) ?? [];
+		expect(lines[1]).toContain("superseded");
+		for (const line of lines) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(60);
+		}
+	});
+});

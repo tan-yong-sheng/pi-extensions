@@ -17,6 +17,15 @@ const MAX_TASK_CHARS = 200;
 /** Cap on the whole listing, as context-overflow insurance. */
 const MAX_LIST_CHARS = 2000;
 
+/** Share of a task line the task text always keeps, whatever else is on it. */
+const MIN_TEXT_CHARS = 40;
+
+/** Below this many characters a dependency marker is dropped instead of cut. */
+const MIN_DEP_CHARS = 12;
+
+/** Characters the note wrapper adds around a cancellation reason. */
+const NOTE_WRAPPER_CHARS = " (reason: )".length;
+
 /**
  * Render one task as a single line.
  *
@@ -37,7 +46,17 @@ function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 	// (a replayed snapshot can carry one) is not rendered as one.
 	const note =
 		item.status === "cancelled" && item.note
-			? singleLine(item.note, "task note", Math.floor(MAX_TASK_CHARS / 2))
+			? singleLine(
+					item.note,
+					"task note",
+					Math.max(
+						0,
+						Math.min(
+							Math.floor(MAX_TASK_CHARS / 2),
+							MAX_TASK_CHARS - prefix.length - MIN_TEXT_CHARS - NOTE_WRAPPER_CHARS,
+						),
+					),
+				)
 			: "";
 	const noteSuffix = note ? ` (reason: ${note})` : "";
 	// Dependency markers are informational and bounded by the number of
@@ -49,17 +68,18 @@ function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
 	].filter((part) => part.length > 0);
 	// The dependency markers must fit inside the same per-line budget as the
-	// text, so they are cut before the text is measured: a task that blocks
-	// many others would otherwise push the line past MAX_TASK_CHARS.
-	const depBudget = Math.max(0, MAX_TASK_CHARS - prefix.length - noteSuffix.length - 1);
-	let depSuffix = depParts.length > 0 ? ` [${depParts.join("; ")}]` : "";
-	if (depSuffix.length > depBudget) {
-		depSuffix = `${depSuffix.slice(0, Math.max(0, depBudget - 1)).trimEnd()}…`;
+	// text, and the text keeps a minimum share of it: a task the model cannot
+	// identify is worse than a task whose markers were cut.
+	const depBudget = MAX_TASK_CHARS - prefix.length - noteSuffix.length - MIN_TEXT_CHARS;
+	let depSuffix = "";
+	if (depParts.length > 0 && depBudget >= MIN_DEP_CHARS) {
+		const full = ` [${depParts.join("; ")}]`;
+		depSuffix = full.length > depBudget ? `${full.slice(0, depBudget - 1).trimEnd()}…` : full;
 	}
 	const text = singleLine(
 		item.text,
 		"task text",
-		Math.max(1, MAX_TASK_CHARS - prefix.length - noteSuffix.length - depSuffix.length),
+		MAX_TASK_CHARS - prefix.length - noteSuffix.length - depSuffix.length,
 	);
 	return `${prefix}${text}${noteSuffix}${depSuffix}`;
 }
