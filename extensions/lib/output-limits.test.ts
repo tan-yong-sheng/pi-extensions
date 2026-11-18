@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boundedTail, boundedText, positiveLimit } from "./output-limits.ts";
+import { boundedTail, boundedText, cutByGrapheme, positiveLimit } from "./output-limits.ts";
 
 describe("boundedText", () => {
 	test("returns short text unchanged", () => {
@@ -166,6 +166,46 @@ describe("boundedTail", () => {
 			const first = out.codePointAt(0)!;
 			const loneSurrogate = first >= 0xd800 && first <= 0xdfff;
 			expect(loneSurrogate).toBe(false);
+		}
+	});
+});
+
+describe("cutByGrapheme", () => {
+	test("returns short text unchanged", () => {
+		expect(cutByGrapheme("hello", 10)).toBe("hello");
+	});
+
+	test("returns empty string for a non-positive limit", () => {
+		expect(cutByGrapheme("hello", 0)).toBe("");
+		expect(cutByGrapheme("hello", -1)).toBe("");
+	});
+
+	test("the cut never exceeds the limit", () => {
+		expect(cutByGrapheme("x".repeat(100), 20).length).toBeLessThanOrEqual(20);
+	});
+
+	test("the cut never splits a grapheme cluster", () => {
+		// A code-unit cut can land inside an astral pair, a base character
+		// and its combining mark, or a ZWJ emoji sequence. The cut must
+		// fall BETWEEN clusters, so the result is always a prefix that
+		// the segmenter also produces.
+		const prefixes = (value: string): string[] => {
+			// "" is the empty cluster-aligned prefix: a budget too small
+			// for the first cluster yields it.
+			const out: string[] = [""];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				out.push(current);
+			}
+			return out;
+		};
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30), "\u{1F600}".repeat(30)]) {
+			for (let max = 1; max <= 40; max++) {
+				const out = cutByGrapheme(source, max);
+				expect(out.length).toBeLessThanOrEqual(max);
+				expect(prefixes(source)).toContain(out);
+			}
 		}
 	});
 });

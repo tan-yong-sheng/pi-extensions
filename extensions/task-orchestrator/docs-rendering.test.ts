@@ -318,8 +318,9 @@ describe("display fidelity (#10 US1-15)", () => {
  * Two fields are widened past the schema on purpose. `op` is an enum in
  * the schema, but the card must render an op the schema refuses, and
  * `agentInline` is a nested object the card reads but never renders. */
-type ControlCardArgs = Omit<Partial<Static<typeof SubagentParams>>, "op" | "agentInline"> & {
+type ControlCardArgs = Omit<Partial<Static<typeof SubagentParams>>, "op" | "agentInline" | "id"> & {
 	op?: string;
+	id?: unknown;
 	agentInline?: { name?: string; model?: string };
 };
 
@@ -622,6 +623,70 @@ describe("control-channel call card", () => {
 		// The body is cut to the 60-char budget, so the full 200-char
 		// payload cannot be on the card.
 		expect(card).not.toContain("x".repeat(61));
+	});
+
+	test("a truncated op never splits a grapheme cluster", () => {
+		// The op field is cut by the same grapheme-aware path as the id:
+		// a code-unit cut can land inside a combining mark or a ZWJ
+		// sequence, and the header would show a broken character.
+		const clusterPrefixes = (value: string): string[] => {
+			const prefixes: string[] = [];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				prefixes.push(current);
+			}
+			return prefixes;
+		};
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
+			const card = renderSubagent({ id: "pueue:42", op: source });
+			const shown = card.split("\n")[0]!.trim().match(/ op=(.*)$/)?.[1] ?? "";
+			const visible = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+			expect(clusterPrefixes(source)).toContain(visible);
+		}
+	});
+
+	test("a truncated message never splits a grapheme cluster", () => {
+		// The message preview is cut by firstLineSummary, which the
+		// overlay also uses — the cut must fall between whole clusters,
+		// not inside a combining mark or a ZWJ emoji sequence.
+		const clusterPrefixes = (value: string): string[] => {
+			const prefixes: string[] = [];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				prefixes.push(current);
+			}
+			return prefixes;
+		};
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
+			const card = renderSubagent({ id: "pueue:42", op: "steer", message: source });
+			const row = (card.split("\n")[1] ?? "").trim();
+			const visible = row.replace(/^ {2}/, "").replace(/…$/, "");
+			expect(clusterPrefixes(source)).toContain(visible);
+		}
+	});
+
+	test("an empty op renders no trailing empty op= field", () => {
+		// parseInboxOp refuses a blank op, so "op=" with nothing after
+		// it is noise on the card — and a trailing " op=" makes the
+		// header look like it lost a value.
+		for (const op of ["", "   "]) {
+			const card = renderSubagent({ id: "pueue:42", op });
+			expect(card.split("\n")[0]).not.toContain("op=");
+			expect(card).toContain("id=pueue:42");
+		}
+	});
+
+	test("a non-string id renders no id= field", () => {
+		// controlTargetId() returns undefined for a non-string id, so
+		// the call is not a control call at all — the dispatch card
+		// renders instead of a control card with a broken field.
+		for (const id of [42, true, {}, []]) {
+			const card = renderSubagent({ id, op: "steer", message: "m" });
+			expect(card).not.toContain("inbox");
+			expect(card).not.toContain("id=");
+		}
 	});
 
 	test("an unknown op still renders, so the card shows what was attempted", () => {

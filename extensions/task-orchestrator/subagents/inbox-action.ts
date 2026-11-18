@@ -29,6 +29,7 @@ import { displayId, taskState, type PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
 import { firstLineSummary } from "../ui/overlay-layout.ts";
 import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
+import { cutByGrapheme } from "../../lib/output-limits.ts";
 
 /** The four control-channel operations. */
 export type InboxOp = "read" | "steer" | "followup" | "close";
@@ -146,34 +147,6 @@ function displayField(value: string, maxChars: number): string {
 }
 
 /**
- * Cut a string to at most `max` code units without splitting a grapheme
- * cluster.
- *
- * A code-unit cut can land inside an astral pair (a broken surrogate), a
- * base character and its combining mark (a broken accent), or a ZWJ
- * emoji sequence (a broken family). `Intl.Segmenter` sees the clusters,
- * so the cut falls between them. The surrogate guard of `cutSafely` in
- * `lib/output-limits.ts` covers only the astral case; a cluster-aware cut
- * covers all three.
- */
-function cutByGrapheme(value: string, max: number): string {
-	if (max <= 0) return "";
-	if (value.length <= max) return value;
-	// Segmenter is not available in every runtime this extension runs
-	// under; without it, fall back to the plain code-unit cut.
-	if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") {
-		return value.slice(0, max);
-	}
-	let cut = "";
-	const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-	for (const { segment } of segmenter.segment(value)) {
-		if (cut.length + segment.length > max) break;
-		cut += segment;
-	}
-	return cut;
-}
-
-/**
  * Render the call card for a control-channel call.
  *
  * The card names the target and the op, and — for the two ops that carry
@@ -208,10 +181,12 @@ export function renderControlCard(
 	//
 	// The op is budgeted first (it is the shorter, more important field)
 	// and the id takes what is left, so the header stays on one row.
+	// An empty op renders no "op=" at all — a trailing empty field is
+	// noise, and parseInboxOp refuses a blank op anyway.
 	const opField = displayField(op, CARD_OP_CHARS);
 	const idBudget = Math.max(8, CARD_HEADER_CHARS - CARD_HEADER_FIXED - opField.length);
 	if (id !== undefined) text += theme.fg("muted", ` id=${displayField(id, idBudget)}`);
-	text += theme.fg("muted", ` op=${opField}`);
+	if (opField !== "") text += theme.fg("muted", ` op=${opField}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";
 		// Two emptiness tests, because the message can be non-empty in
