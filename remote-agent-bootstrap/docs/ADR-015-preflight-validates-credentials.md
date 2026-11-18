@@ -20,6 +20,11 @@ configured secret matched the record it looked up, and it failed closed on
 an API or OAuth error. A check that cannot see the thing it checks should
 not gate a deploy. See "Amendment: no Tailscale auth-key check" below.
 
+Amended 2026-11-18: the amendment above is corrected again, because the
+"the node drops off the tailnet" symptom it describes has **two** causes
+with different repairs. See "Amendment: two ways a node leaves the tailnet"
+below.
+
 ## Amendment: no Tailscale auth-key check
 
 The Tailscale auth key was checked in two generations, and both are gone.
@@ -193,8 +198,8 @@ Removing the auth-key *check* (above) does not remove the auth-key
 later, and the kit has no way to see that coming. This amendment records
 the diagnosis so it is not re-derived from scratch each time it appears.
 
-**The symptom.** A target that deployed cleanly drops off the tailnet
-hours later. The daemon reports:
+**The Mode A symptom.** A target that deployed cleanly drops off the
+tailnet hours later. The daemon reports:
 
 ```
 PollNetMap: initial fetch failed 404: node not found
@@ -212,10 +217,10 @@ target does the same, so the boxes take turns.
   symptom of a node the server is already refusing.
 - *Sandbox recycle or run-window expiry.* The node's `Created` timestamp
   is unchanged across a drop, and the machine's uptime is continuous.
-- *Node identity churn.* Re-registration re-authorizes the same node
-  record; it does not mint a new identity.
-- *A one-off key being consumed.* Re-registration re-authorizes the
-  existing node rather than replacing it.
+- *Auth-key consumption.* The configured auth key's lifetime does not
+  explain the node drop; auth-key expiry and node-key expiry are separate.
+  A re-registration may mint a new node id, which is why Mode B must be
+  repaired before the reset step.
 
 **What it is.** The node's authorization lapses. The daemon's own
 registration responses say so directly:
@@ -225,9 +230,11 @@ RegisterReq: got response; nodeKeyExpired=true,  machineAuthorized=true
 RegisterReq: got response; nodeKeyExpired=false, machineAuthorized=false; authURL=true
 ```
 
-`nodeKeyExpired=true` means the key's window closed; `machineAuthorized=false`
-with `authURL=true` means the control plane demanded an interactive
-login.
+`nodeKeyExpired=true` means the node key's window closed;
+`machineAuthorized=false` with `authURL=true` means the control plane
+demanded an interactive login. Those are Mode A signals. Mode B has no
+404: the node stays in the control plane while the daemon's long-poll
+fails.
 
 **Correction (2026-11-17, after a second incident).** The first reading
 of this amendment blamed the *auth key's* lifetime. The recorded
@@ -303,9 +310,104 @@ management page:
 expiry, for the reason above: `tailscale status --json` reports
 `AuthKeyExpiry: null` for the local node, and no endpoint validates an
 auth key. A check that cannot see the credential must not gate a deploy.
-What the kit does do is repair the drop — `scripts/tailscale.sh` treats
-a node the control plane has dropped as stale and re-registers it, while
-leaving an online node alone so its identity is preserved.
+What the kit does do is repair the drop — see the amendment below for the
+recovery order.
+
+## Amendment: two ways a node leaves the tailnet
+
+> **Corrected 2026-11-18.** The amendment above describes one fault. There
+> are **two**, they look the same from outside the box, and their repairs
+> are opposites: one preserves the node's identity and the other changes
+> it. Applying the wrong one is destructive, so the kit now tells them
+> apart.
+
+The amendment above was written from a `404: node not found` incident.
+A later incident looked identical from the outside — the box was off the
+tailnet, the provider timed out, the deploy repaired it — but the cause
+was completely different.
+
+### Mode A — the node is gone from the control plane
+
+As described above. The daemon logs `404: node not found`, `LoggedOut` is
+`true`, and the control plane no longer has the node. The repair is to
+register it again, and the fix is the tailnet's node-key / device-approval
+policy in the admin console.
+
+### Mode B — the daemon is wedged; the node never left
+
+The daemon logs:
+
+```
+control: map response long-poll timed out!
+monitor: time jump detected (slept 7h17m55s), probably wake from sleep
+Received error: PollNetMap: context canceled
+health(warnable=mapresponse-timeout): error: Tailscale hasn't received a network map ...
+```
+
+**The node is still in the control plane.** A peer on the same tailnet
+listed it as offline with `expired: null` and a recent `lastSeen`, which
+is only possible if the control plane still holds the node. The daemon is
+not polling correctly, so it never learns it is connected.
+
+This was reproduced deterministically on `work-box-01`: a 780-second
+suspend and resume left the node `Online=false` with the same node id
+(`n5QEMuRV3j11CNTRL`), the same `Created` timestamp, **zero** 404
+events, and one `PollNetMap` error. A 37-second freeze produced the
+time-jump and the poll reset but did not leave the node offline — the
+wedge needs a long enough freeze to matter.
+
+**The repair is `sudo systemctl restart tailscaled`.** It needs no auth
+key, and the daemon re-runs its login with the node key it already holds:
+
+```
+control: doLogin(regen=false, hasUrl=false)
+control: RegisterReq: onode= node=[5ja3R] fup=false nks=false
+control: RegisterReq: got response; nodeKeyExpired=false, machineAuthorized=true; authURL=false
+```
+
+The same node id came back online in under a second. The `onode=` field
+and the unchanged id are the proof that the identity was reused rather
+than re-minted.
+
+### Why the distinction matters
+
+`tailscale up --reset` is the repair for Mode A, and it is **wrong** for
+Mode B: `--reset` drops the node's identity and mints a new node id. A
+fleet healed by resetting every node has every node's id changed, and the
+peers' view of each other goes stale with it. The earlier heals in this
+fleet did exactly that, which is why the node id was different on every
+incident.
+
+So the recovery order is now:
+
+1. `.Self.Online == true` → do nothing. A healthy node is never touched.
+2. Offline but `LoggedOut == false` → restart `tailscaled`, wait for the
+   same node to come back. This is Mode B, and it needs no auth key.
+3. Still offline, or the daemon has no login to preserve → register the
+   node again with `tailscale up --reset`. This is Mode A, and it is the
+   only step that changes the node's identity.
+
+`scripts/tailscale.sh` implements the ladder and
+`scripts/test-tailscale.sh` covers all four branches — healthy, wedged,
+wedged-with-a-failed-restart, and genuinely deleted.
+
+**The tailnet policy advice does not apply to Mode B.** Mode B needs no
+admin-console change at all: the control plane still has the node and the
+daemon recovers it by itself. Only Mode A points at Key Expiry and
+Device approval.
+
+### Telling the two apart on a live host
+
+```bash
+# LoggedOut=true means the node is gone from the control plane (Mode A).
+tailscale status --json | grep -o '"LoggedOut":[a-z]*'
+
+# The control plane's own view, from a peer on the same tailnet.
+tailscale status --json | grep -o '"expired":[^,}]*'
+```
+
+A peer that reports `expired: null` with a recent `lastSeen` is telling
+you the node is still there.
 
 **A note on measuring this.** Two measurement mistakes produced false
 signals while this was being diagnosed, and both are easy to repeat:
