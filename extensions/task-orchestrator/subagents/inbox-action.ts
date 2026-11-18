@@ -12,6 +12,14 @@
 // read-only `op=read` path so a subagent dispatched by another extension
 // or a chain link can still be inspected (spec requirement 44).
 //
+// This module owns TWO facts about a control call, and both callers read
+// them from here so they cannot disagree:
+//   - which calls are control calls (controlTargetId)
+//   - what a control call looks like on the card (renderControlCard)
+// The card must agree with execute() about those, or the card shows a
+// dispatch form for a steer — which is exactly the display defect this
+// module's card half was written to fix.
+//
 // This module is SDK-free on purpose: it takes the task, the delivery
 // lookup and the pueue log reader as inputs and returns plain text plus
 // a details object. Both callers own their own tool-result shape.
@@ -19,6 +27,8 @@
 import { cancelControlInbox, controlInboxStatus, CONTROL_DEADLINE_MS, followUpTask, steerTask, type ControlClientDeps } from "./control-client.ts";
 import { displayId, taskState, type PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
+import { firstLineSummary } from "../ui/overlay-layout.ts";
+import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
 
 /** The four control-channel operations. */
 export type InboxOp = "read" | "steer" | "followup" | "close";
@@ -60,6 +70,72 @@ export function parseInboxOp(op: string | undefined): { op: InboxOp } | { error:
 	if (op === undefined || op === "read") return { op: "read" };
 	if (op === "steer" || op === "followup" || op === "close") return { op };
 	return { error: `Unknown inbox op "${op}". Use op=read, op=steer, op=followup, or op=close.` };
+}
+
+/**
+ * The control-channel target id carried by a call's args, or undefined when
+ * the call is a dispatch.
+ *
+ * One owner, because the card and execute() must agree on which calls
+ * address an already-dispatched subagent. When they disagree, the card
+ * shows a dispatch form for a steer — the display defect this function
+ * exists to make impossible.
+ */
+export function controlTargetId(args: { id?: unknown }): string | undefined {
+	if (typeof args.id !== "string") return undefined;
+	const trimmed = args.id.trim();
+	return trimmed === "" ? undefined : trimmed;
+}
+
+/**
+ * The theme surface a card needs. Structural rather than an SDK type, so
+ * this module stays SDK-free.
+ */
+export type CardTheme = {
+	fg: (color: string, text: string) => string;
+	bold: (text: string) => string;
+};
+
+/** The control-card preview budget for a message body, in characters. */
+export const CARD_MESSAGE_CHARS = 60;
+
+/**
+ * Render the call card for a control-channel call.
+ *
+ * The card names the target and the op, and — for the two ops that carry
+ * one — the message. It deliberately does NOT show the dispatch-only
+ * params (agent, model, thinking level, wake mode, worktree, after): a
+ * control call does not act on them, so advertising them on the card
+ * would be a lie about the call (ADR-0005 — a parameter that cannot act
+ * must not be advertised).
+ *
+ * Only `steer` and `followup` show a message. A message passed with
+ * `op=read` is ignored by execute(), so showing it would display a
+ * payload that never lands.
+ *
+ * The message is task-derived text reaching a display sink, so terminal
+ * escapes are stripped and the body is collapsed to one physical line
+ * (a newline inside a card row tears the TUI grid).
+ */
+export function renderControlCard(
+	args: { id?: unknown; op?: unknown; message?: unknown },
+	theme: CardTheme,
+): string {
+	const id = controlTargetId(args);
+	const parsed = parseInboxOp(typeof args.op === "string" ? args.op : undefined);
+	// An unknown op still renders: execute() refuses it with the reason,
+	// so the card must show what was attempted rather than hide the call.
+	const op = "error" in parsed ? String(args.op) : parsed.op;
+	let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", "inbox");
+	if (id !== undefined) text += theme.fg("muted", ` id=${id}`);
+	text += theme.fg("muted", ` op=${op}`);
+	if (op === "steer" || op === "followup") {
+		const message = typeof args.message === "string" ? args.message : "";
+		if (message.trim() !== "") {
+			text += `\n  ${theme.fg("dim", firstLineSummary(stripTerminalEscapes(message), CARD_MESSAGE_CHARS))}`;
+		}
+	}
+	return text;
 }
 
 /** Build the pueue log reader the control client needs. The caller

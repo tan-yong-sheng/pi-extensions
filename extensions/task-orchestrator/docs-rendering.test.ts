@@ -296,6 +296,97 @@ describe("display fidelity (#10 US1-15)", () => {
 			});
 	});
 
+// Control-channel call card. The defect: a steer/follow-up call rendered
+// the DISPATCH form — `agent: ...`, `model: inherit` — and showed neither
+// the op nor the message, so a control call and a dispatch were
+// indistinguishable on screen, and the dispatch-only params advertised
+// capabilities the control call does not have.
+describe("control-channel call card", () => {
+	function renderSubagent(args: any): string {
+		const [subagent] = captureRegistrations(registerSubagent);
+		return subagent!.renderCall(args, identityTheme, { cwd: "/tmp" }).render(120).join("\n");
+	}
+
+	test("a steer card names the target, the op, and the message", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "use the raw SQL builder" });
+		expect(card).toContain("id=pueue:42");
+		expect(card).toContain("op=steer");
+		expect(card).toContain("use the raw SQL builder");
+	});
+
+	test("a control card never shows the dispatch-only params", () => {
+		// ADR-0005: a parameter that cannot act must not be advertised.
+		// A control call acts on none of agent/model/thinking/wake/after.
+		const card = renderSubagent({
+			id: "pueue:42",
+			op: "steer",
+			message: "use the raw SQL builder",
+			agent: "scout",
+			model: "provider/model",
+			thinkingLevel: "high",
+			onCompletion: "silent",
+			after: "pueue:1",
+		});
+		expect(card).not.toContain("model:");
+		expect(card).not.toContain("thinking:");
+		expect(card).not.toContain("wake:");
+		expect(card).not.toContain("after:");
+		expect(card).not.toContain("scout");
+	});
+
+	test("every op renders its own name", () => {
+		expect(renderSubagent({ id: "pueue:42", op: "read" })).toContain("op=read");
+		expect(renderSubagent({ id: "pueue:42", op: "steer", message: "m" })).toContain("op=steer");
+		expect(renderSubagent({ id: "pueue:42", op: "followup", message: "m" })).toContain("op=followup");
+		expect(renderSubagent({ id: "pueue:42", op: "close" })).toContain("op=close");
+	});
+
+	test("an absent op defaults to read, matching execute()", () => {
+		// parseInboxOp maps an absent op to read; the card must not print
+		// an empty op=.
+		const card = renderSubagent({ id: "pueue:42" });
+		expect(card).toContain("op=read");
+		expect(card).not.toContain("op= ");
+	});
+
+	test("read and close show no message line — the op takes none", () => {
+		// execute() ignores a message on read/close, so showing one would
+		// display a payload that never lands.
+		const read = renderSubagent({ id: "pueue:42", op: "read", message: "ignored" });
+		expect(read).not.toContain("ignored");
+		const close = renderSubagent({ id: "pueue:42", op: "close", message: "ignored" });
+		expect(close).not.toContain("ignored");
+	});
+
+	test("a dispatch card is unchanged by the control branch", () => {
+		const card = renderSubagent({ agent: "scout", task: "recon the auth flow" });
+		expect(card).toContain("subagent scout");
+		expect(card).toContain("recon the auth flow");
+		expect(card).toContain("model: inherit");
+		expect(card).not.toContain("op=");
+		expect(card).not.toContain("inbox");
+	});
+
+	test("a control card stays on one physical line per row", () => {
+		// A newline inside a card row tears the TUI grid, so a multi-line
+		// message collapses to its first line.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "first line\nsecond line" });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).toContain("first line");
+		expect(card).not.toContain("second line");
+	});
+
+	test("terminal escapes in the message never reach the card", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "safe\x1b[31mred\x1b[0m" });
+		expect(card).not.toContain("\x1b");
+	});
+
+	test("an unknown op still renders, so the card shows what was attempted", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "bogus" });
+		expect(card).toContain("op=bogus");
+	});
+});
+
 describe("multi-wait registration (#9)", () => {
 		test("bg_task schema exposes wait with timeout and no default fill", async () => {
 			// Registration artifact only: execute() needs a live daemon
