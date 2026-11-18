@@ -46,6 +46,15 @@ const TodoParams = Type.Object({
 	id: Type.Optional(Type.Number({ description: "Target task ID (for 'start', 'complete', 'cancel')" })),
 	ids: Type.Optional(Type.Array(Type.Number(), { description: "Optional batch of task IDs for 'start'" })),
 	note: Type.Optional(Type.String({ description: "Optional rationale/reason when cancelling a task" })),
+	blockedBy: Type.Optional(
+		Type.Array(Type.Number(), {
+			description:
+				"IDs of tasks that must be completed before this one can be started (optional, for 'add'). Every ID must already exist.",
+		}),
+	),
+	group: Type.Optional(
+		Type.String({ description: "Optional free-text label for the task, e.g. a phase name (for 'add')" }),
+	),
 });
 
 export default function todoExtension(pi: ExtensionAPI): void {
@@ -195,6 +204,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			"Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. " +
 			"Add one todo per concrete step before you start. Actions: list(), add(text), start(id or ids), complete(id), cancel(id, note?), clear(). " +
 			"Use 'list' to read back the current checklist; it changes nothing. " +
+			"Use add(text, blockedBy=[id]) when a step depends on an earlier one; such a step cannot start until the blocking task is completed. " +
 			"IMPORTANT ANTI-BATCHING RULE: You cannot mark a task as 'complete' while it is still 'pending'. " +
 			"You MUST start the task first via 'start', perform the concrete work, and only then call 'complete'.",
 		promptSnippet: "Manage and update multi-step plan checklist with progress tracking",
@@ -205,6 +215,8 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			"Never mark multiple pending tasks 'completed' in one turn without starting and executing them first.",
 			"Never leave tasks unfinished or unaddressed before settling; if a task cannot proceed, mark it 'cancel' with a note.",
 			"Call todo(action='list') to read back the checklist when you are unsure which tasks exist or what state they are in.",
+			"Set blockedBy=[id] on 'add' when a step depends on an earlier step; the dependent step cannot start until the blocking task is completed.",
+			"Use the optional group label (e.g. 'design') to tag a step with a phase name; it is descriptive only.",
 		],
 		parameters: TodoParams,
 
@@ -215,6 +227,8 @@ export default function todoExtension(pi: ExtensionAPI): void {
 				id: params.id,
 				ids: params.ids,
 				note: params.note,
+				blockedBy: params.blockedBy,
+				group: params.group,
 			});
 
 			if (result.success) {

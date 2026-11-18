@@ -1,6 +1,18 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { buildBlockMap } from "./block-map.ts";
 import type { TodoItem, TodoState } from "./types.ts";
+
+interface DockItemOptions {
+	blockedBy?: number[];
+	blocks?: number[];
+}
+
+/** Columns a task line must keep for its label before a marker is shown. */
+const MIN_LABEL_WIDTH = 8;
+
+/** Columns of a cancelled task's reason the marker may not take. */
+const MIN_NOTE_RESERVE = 10;
 
 export interface DockFormatOptions {
 	collapsed?: boolean;
@@ -24,12 +36,37 @@ export function formatDockHeader(state: TodoState, theme: Theme, collapsed: bool
 	return `${title}  ${counts}  ${chevron}${hint}`;
 }
 
-export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
+function formatDockItem(item: TodoItem, theme: Theme, width: number, options: DockItemOptions = {}): string {
 	// Task text and cancel reasons are caller-controlled; strip terminal control
 	// bytes before they reach the TUI renderer.
 	const rawLabel = replaceControlCharacters(item.text);
 	let glyph = "";
 	let text = "";
+
+	// The dependency markers are appended after the label, so the label keeps
+	// the room it had and the marker is what gets cut when the line is narrow.
+	// The marker width is known up front, because the label is shortened to
+	// make room for it: a cancelled task keeps its reason, so the marker may
+	// only take space from the label.
+	const blockedBy = options.blockedBy ?? [];
+	const blocks = options.blocks ?? [];
+	const markers = [
+		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
+		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
+	].filter((part) => part.length > 0);
+	const marker = markers.length > 0 ? ` (${markers.join("; ")})` : "";
+	const markerWidth = visibleWidth(marker);
+	// A marker that only fits by eating the task itself is worse than no
+	// marker: the line must still show the glyph, the id and a readable
+	// label. A cancelled task reserves room for its reason too, because that
+	// reason is the point of the line.
+	const glyphWidth = 2;
+	const idWidth = visibleWidth(`#${item.id} `);
+	const noteWidth = item.status === "cancelled" && item.note ? visibleWidth(item.note) + 3 : 0;
+	const reservedWidth = 2 + glyphWidth + idWidth + Math.min(noteWidth, MIN_NOTE_RESERVE);
+	const markerFits =
+		markerWidth > 0 && reservedWidth + MIN_LABEL_WIDTH + markerWidth <= width;
+	const markerWidthUsed = markerFits ? markerWidth : 0;
 
 	switch (item.status) {
 		case "completed":
@@ -53,12 +90,13 @@ export function formatDockItem(item: TodoItem, theme: Theme, width: number): str
 			}
 			// The reason is the point of a cancelled task, so reserve room for it
 			// and shorten the label instead of letting the line truncation drop it.
-			const idWidth = visibleWidth(`#${item.id} `);
 			const prefixWidth = visibleWidth("  ") + visibleWidth("✕ ") + idWidth;
-			const available = width - prefixWidth;
-			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 1))}]`;
-			const noteWidth = visibleWidth(noteText);
-			const labelWidth = available - noteWidth;
+			const available = width - prefixWidth - markerWidthUsed;
+			// The wrapper " [ ]" adds 3 columns the note truncation must reserve,
+			// or the closing bracket gets clipped by the final line truncation.
+			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 3))}]`;
+			const noteRenderedWidth = visibleWidth(noteText);
+			const labelWidth = available - noteRenderedWidth;
 			const label = labelWidth > 0 ? truncateToWidth(rawLabel, labelWidth) : "";
 			text = theme.fg("dim", theme.strikethrough(label) + noteText);
 			break;
@@ -67,7 +105,12 @@ export function formatDockItem(item: TodoItem, theme: Theme, width: number): str
 
 	const idStr = theme.fg("accent", `#${item.id} `);
 	const line = `  ${glyph}${idStr}${text}`;
-	return truncateToWidth(line, width);
+
+	if (!markerFits) {
+		return truncateToWidth(line, width);
+	}
+	const markerText = theme.fg("dim", marker);
+	return truncateToWidth(line, Math.max(0, width - markerWidth)) + markerText;
 }
 
 /**
@@ -87,6 +130,8 @@ export function renderDockLines(
 	const lines: string[] = [];
 	const collapsed = options.collapsed ?? false;
 
+	const blocks = buildBlockMap(state.items);
+
 	// Header line
 	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed, options.toggleHint), width));
 
@@ -96,7 +141,8 @@ export function renderDockLines(
 	}
 
 	for (const item of state.items) {
-		lines.push(formatDockItem(item, theme, width));
+		const itemOptions = { blockedBy: item.blockedBy ?? [], blocks: blocks.get(item.id) ?? [] };
+		lines.push(formatDockItem(item, theme, width, itemOptions));
 	}
 
 	return lines;
