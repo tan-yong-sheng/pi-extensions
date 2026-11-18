@@ -18,10 +18,6 @@ export interface DockFormatOptions {
 	collapsed?: boolean;
 	/** Key hint appended to the header, e.g. the shortcut that toggles collapse. */
 	toggleHint?: string;
-	/** IDs of tasks that block the rendered task. */
-	blockedBy?: number[];
-	/** IDs of tasks that the rendered task blocks. */
-	blocks?: number[];
 }
 
 export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean, toggleHint?: string): string {
@@ -96,7 +92,9 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 			// and shorten the label instead of letting the line truncation drop it.
 			const prefixWidth = visibleWidth("  ") + visibleWidth("✕ ") + idWidth;
 			const available = width - prefixWidth - markerWidthUsed;
-			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 1))}]`;
+			// The wrapper " [ ]" adds 3 columns the note truncation must reserve,
+			// or the closing bracket gets clipped by the final line truncation.
+			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 3))}]`;
 			const noteRenderedWidth = visibleWidth(noteText);
 			const labelWidth = available - noteRenderedWidth;
 			const label = labelWidth > 0 ? truncateToWidth(rawLabel, labelWidth) : "";

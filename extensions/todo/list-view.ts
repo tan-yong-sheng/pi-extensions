@@ -86,7 +86,20 @@ function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 			// brackets. When even that does not fit, the marker is dropped
 			// instead of rendered malformed.
 			const innerRoom = depBudget - 4;
-			depSuffix = innerRoom >= MIN_DEP_INNER_CHARS ? ` [${inner.slice(0, innerRoom).trimEnd()}…]` : "";
+			if (innerRoom >= MIN_DEP_INNER_CHARS) {
+				// Cut at a whole "#id" token boundary: a raw character slice can
+				// leave a partial id such as "#12…" for task #123. When no
+				// complete id fits, the marker is dropped instead.
+				let lastEnd = -1;
+				for (const match of inner.matchAll(/#\d+/g)) {
+					const end = match.index + match[0].length;
+					if (end <= innerRoom) lastEnd = end;
+					else break;
+				}
+				if (lastEnd > 0) {
+					depSuffix = ` [${inner.slice(0, lastEnd).replace(/[\s,;]+$/, "")}…]`;
+				}
+			}
 		}
 	}
 	const text = singleLine(

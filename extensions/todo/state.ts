@@ -19,7 +19,7 @@ export function isTodoState(value: unknown): value is TodoState {
 	if (typeof value !== "object" || value === null) return false;
 	const candidate = value as { items?: unknown; nextId?: unknown };
 	if (!Array.isArray(candidate.items)) return false;
-	if (typeof candidate.nextId !== "number" || !Number.isInteger(candidate.nextId) || candidate.nextId < 1) {
+	if (typeof candidate.nextId !== "number" || !Number.isSafeInteger(candidate.nextId) || candidate.nextId < 1) {
 		return false;
 	}
 
@@ -31,7 +31,7 @@ export function isTodoState(value: unknown): value is TodoState {
 	for (const item of candidate.items) {
 		if (typeof item !== "object" || item === null) return false;
 		const id = (item as { id?: unknown }).id;
-		if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || ids.has(id)) return false;
+		if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || ids.has(id)) return false;
 		ids.add(id);
 	}
 
@@ -64,14 +64,14 @@ export function isTodoState(value: unknown): value is TodoState {
 			blockedBy?: unknown;
 			group?: unknown;
 		};
-		if (typeof id !== "number" || !Number.isInteger(id) || seen.has(id)) return false;
+		if (typeof id !== "number" || !Number.isSafeInteger(id) || seen.has(id)) return false;
 		if (typeof text !== "string" || text.length === 0) return false;
 		if (typeof status !== "string" || !STATUSES.has(status)) return false;
 		if (note !== undefined && typeof note !== "string") return false;
 		if (blockedBy !== undefined) {
 			if (!Array.isArray(blockedBy)) return false;
 			for (const blockerId of blockedBy) {
-				if (typeof blockerId !== "number" || !Number.isInteger(blockerId)) return false;
+				if (typeof blockerId !== "number" || !Number.isSafeInteger(blockerId)) return false;
 				if (blockerId === id) return false;
 				// Blockers are always created before the dependent task, so a
 				// blocker with a greater ID names a task that did not exist
