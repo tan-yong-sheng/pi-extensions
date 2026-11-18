@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { Static } from "typebox";
 import { Value } from "typebox/value";
 import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagents/subagent.ts";
+import { controlTargetId } from "./subagents/inbox-action.ts";
 
 // SCOPE — read this before extending.
 //
@@ -520,14 +521,14 @@ describe("control-channel call card", () => {
 		expect(blank.split("\n").length).toBe(2);
 	});
 
-	test("a blank or whitespace-only id falls back to the dispatch card", () => {
-		// controlTargetId() maps a blank id to undefined, so execute()
-		// treats the call as a dispatch. The card must agree, or the card
-		// would show an inbox op for a dispatch that never ran.
-		//
+	test("a blank or whitespace-only id renders the dispatch card", () => {
 		// The dispatch fields are supplied and asserted POSITIVELY: a
 		// negative-only assertion would also pass against a card that
 		// rendered nothing at all.
+		//
+		// This pins the RENDERING only. The execution decision is pinned
+		// by the controlTargetId test below, which asserts the same
+		// helper execute() branches on.
 		for (const blankId of ["", "   "]) {
 			const card = renderSubagent({ id: blankId, op: "steer", message: "m", agent: "scout", task: "recon" });
 			expect(card).toContain("subagent scout");
@@ -536,6 +537,18 @@ describe("control-channel call card", () => {
 			expect(card).not.toContain("inbox");
 			expect(card).not.toContain("op=");
 		}
+	});
+
+	test("controlTargetId maps a blank id to undefined, the way execute() branches", () => {
+		// execute() takes the inbox path only when this helper returns a
+		// value, so a blank id must be undefined — the card and the
+		// execution decision read the same helper and cannot disagree.
+		expect(controlTargetId({ id: "" })).toBeUndefined();
+		expect(controlTargetId({ id: "   " })).toBeUndefined();
+		expect(controlTargetId({ id: "pueue:42" })).toBe("pueue:42");
+		expect(controlTargetId({ id: "  pueue:42  " })).toBe("pueue:42");
+		expect(controlTargetId({})).toBeUndefined();
+		expect(controlTargetId({ id: 42 })).toBeUndefined();
 	});
 
 	test("a blank message on steer omits the second line", () => {
