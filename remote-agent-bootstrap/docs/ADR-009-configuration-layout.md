@@ -2,13 +2,22 @@
 
 ## Status
 
-Proposed (2026-11-14). No implementation yet. Amends ADR-002 decision 6, ADR-006
-decisions 1, 2 and 3, and supersedes the file layout in ADR-006 §1. Merges the
-formerly separate ADR-010 (centralized config.toml) into this document.
+Accepted (2026-11-14). Implemented on this branch (2026-11-16): the config is
+one `config.toml`, parsed with `tomllib` and never sourced; writes are atomic
+and scoped to marked regions; `ssh_config` holds every host, operator's and
+managed.
+
+Amends ADR-002 decision 6, ADR-006 decisions 1, 2 and 3, and supersedes the
+file layout in ADR-006 §1. Merges the formerly separate ADR-010 (centralized
+config.toml) into this document.
 
 Decisions 2 and 3 are amended by `docs/ADR-011-account-resolution.md`, which
 removes the default account and makes a machine's account discovered rather
 than declared.
+
+Decision 6's requirement that the file be parsed rather than sourced holds
+throughout. `docs/ADR-016-direct-secrets.md` adds a table to that file that
+the kit reads but never writes, and keeps it outside the marked region.
 
 ## Context
 

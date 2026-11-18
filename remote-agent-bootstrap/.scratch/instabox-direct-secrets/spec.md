@@ -337,18 +337,51 @@ message. The check is advisory in one direction only: if the org's Secret
 list cannot be read, the deploy continues and the selection step reports the
 problem, because an unreadable list is not proof of a missing Secret.
 
-### 12. Environment visibility to the kit's own scripts is reported, not assumed
+### 12. Environment visibility to the kit's own scripts
 
-Direct Secret environment variables are loaded into login shells. The kit
-runs its scripts over the exec interface, and the script runner invokes
-`bash` on a staged file rather than a login shell, so a Secret's environment
-variable may not be visible to a script the kit runs.
+**Settled, 2026-11-16: on an InstaBox target, a Direct Secret's environment
+variable IS visible to the scripts the kit runs.**
 
-This is not resolved by assumption in either direction. The kit reports
-whether the variables are visible to the scripts it runs, so an operator
-knows whether a hook can read a credential. If the answer is that they are
-not visible, the answer is that a file destination is the way to give a
-script a credential.
+The earlier draft of this spec assumed the opposite, and the assumption was
+wrong. Two facts combine:
+
+- The provider's exec route runs `cmd` with `bash -lc` — a **login shell** as
+  the sandbox's login user, after the login profile (from the provider's
+  OpenAPI, `POST /v1/machines/{id}/exec`: "Runs `cmd` with `bash -lc` as the
+  sandbox's login user… after exporting `envs` and changing to `cwd`").
+- A Direct Secret's `env` destination is exported by login shells (from the
+  OpenAPI's `DirectSecret` schema: "its real value as the variable `env`
+  (exported by login shells)").
+
+A login shell that exports a variable hands it to everything it starts, so the
+kit's staged script inherits it. Reproduced locally with the kit's exact
+shape — a login shell running `bash script.sh`:
+
+```
+$ HOME=… bash -lc 'bash script.sh'
+inner script sees: value-from-profile
+```
+
+So a hook, or any component script, can read a Direct Secret delivered with an
+`env` destination — on an InstaBox target.
+
+**The SSH transport is different.** `ssh host "bash 'script'"` is not a login
+shell, so the same script on a traditional SSH host sees nothing:
+
+```
+$ bash script.sh
+inner script sees: <absent>
+```
+
+That asymmetry is a property of the two transports, not of the Secret. It
+matters because the kit's own credentials are staged over the transport as a
+file, which is why the file destination exists and why the kit's own
+credentials are not Direct-Secret-shaped.
+
+**What the kit does with this.** The kit reports the visibility in its status
+output, because "it depends on the transport" is a fact an operator needs
+before writing a hook that reads a credential — and because a future change
+to the exec route's shell would otherwise silently break that hook.
 
 ### 13. Direct Secrets put real values on the machine
 

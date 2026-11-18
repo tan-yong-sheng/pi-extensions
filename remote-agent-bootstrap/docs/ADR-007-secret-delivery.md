@@ -2,9 +2,57 @@
 
 ## Status
 
-Proposed (2026-11-14). No implementation yet. Amends ADR-002 (secret delivery
+Accepted (2026-11-14). Amended 2026-11-16: the Org Secrets conclusion is
+corrected, and Direct Secrets are specified. Amends ADR-002 (secret delivery
 is a provider capability behind the transport seam, not a branch inside
 `deploy.sh`).
+
+The 2026-11-14 conclusion — "Org Secrets are an optional layer, and without a
+`workspace:admin` key the target plane is the only option" — was right about
+*writing values* and wrong about *selecting* them. Writing a value needs
+`workspace:admin`; selecting an existing value needs `machines:write`, and
+reading delivery status needs `machines:read`. The correction is recorded in
+§Amendment below and in ADR-016.
+
+## Amendment: the block was on writing values, not on selecting them
+
+The 2026-11-14 ADR concluded that Org Secrets were effectively unavailable to
+the reference account, because the only route it had verified for touching
+Secrets was the value-write route, and that route answers `403
+missing_scope` with `requiredScopes:["workspace:admin"]`.
+
+That reasoning does not carry over. There are two separate operations:
+
+| Operation | Route | Scope needed |
+|---|---|---|
+| Create or replace a Secret's **value** | `PUT /v1/orgs/{id}/secrets/{name}` | `workspace:admin` |
+| Select an existing Secret **on a machine** | `directSecrets` on create; `PATCH /v1/machines/{id}/secrets` | `machines:write` |
+| Read a machine's Secret **status** | `GET /v1/machines/{id}/secrets` | `machines:read` |
+
+A personal workspace's key can never carry `workspace:admin`, so the operator
+creates and rotates values outside the kit. It does not need that scope to
+*select* a Secret that already exists. So the split stands: **the operator
+owns the value; the kit names it.**
+
+Three consequences follow, and they are what ADR-016 specifies:
+
+1. The kit never creates, replaces or rotates a Secret value. It has no
+   business holding `workspace:admin`, and it would not use it if it could.
+2. Proxy Secret delivery is not implemented. Proxy delivery substitutes a
+   placeholder into HTTPS port 443 request headers, so it cannot carry a
+   credential used in a request body, a credential sent over plain HTTP to a
+   private address, or a credential used in request signing. The kit's own
+   credentials need all three.
+3. Direct Secret delivery is the mechanism. A Direct Secret's value lands in
+   the machine, as an environment variable, as a file at a home-relative
+   path, or both. The value is on the machine either way — Direct delivery
+   buys rotation and status visibility, not isolation from the machine.
+
+The rest of this ADR's decisions stand. Ordinary create-time `env` stays, for
+ordinary machine configuration that is not a secret. Delivery is declared per
+value, never inferred; there is no fallback tier, because a fallback fails
+inside the sandbox at request time where the deploy is not looking. Secrets
+are selected, never invented.
 
 ## Context
 
@@ -40,29 +88,41 @@ identity, not a workspace's, which a key does not carry. Rejected outright.
 
 ### 2. The baseline is the target plane, not the proxy
 
-> **Deferred, 2026-11-16.** `PLAN.md` §2a records the decision not to build
-> target-plane credential delivery in this work: `[target]` has no production
-> consumer today, and whether the kit should deliver credentials to SSH hosts
-> at all is a separate product question. Decision 2 therefore stays the
-> recorded baseline without a delivery path behind it. Decision 3 — selection
-> of Secrets that already exist, through `directSecrets` — does not depend on
-> it and is the slice that proceeds.
+*Amended 2026-11-16: the target plane is not built. This decision describes
+the mechanism that was designed; the implementation landed differently, and
+the difference is recorded here rather than left to be discovered.*
 
 Every deploy delivers values the operator controls directly:
 
-- **InstaBox:** `env` in `POST /v1/machines`, which is what `create` gains
-  `--env-file` for. This is not a later optimisation: `env` is fixed at
-  create, and `UpdateMachineRequest` has no `env` field (verified), so there is
-  no after-the-fact route to set it.
-- **SSH:** `target.env`, written to a `0600` file over the transport. (ADR-009
-  §3.7 later centralised the config into one `config.toml`, so an
-  implementation would stage from `[target]` rather than from a file of its
-  own.)
+- **InstaBox:** `env` in `POST /v1/machines`. This is not a later optimisation:
+  `env` is fixed at create, and `UpdateMachineRequest` has no `env` field
+  (verified), so there is no after-the-fact route to set it.
+- **SSH:** `target.env`, written to a `0600` file over the transport.
 
 This works on every transport, needs no provider scope, and is the behaviour a
 `deploy.sh` can promise. It also states its cost plainly: **the real value is
 in the box**, readable by every process there, and present in snapshots and
 forks.
+
+**What the implementation actually does.** `create --env-file` was never
+built, and `[target]` has never had a production consumer: the reader
+(`rb_config_get target KEY`) exists, but the only production read of a
+credential is from `[control]`. The Tailscale auth key and the Magpie gateway
+key are staged to the target as a mode-0600 file (`deploy.sh` `stage_secret`)
+and read back by the component scripts from that file. So the value does land
+in the box — the way decision 2 predicts — but it arrives by the transport
+rather than by a target-plane table.
+
+The difference is not cosmetic. A transport-staged file is a value the kit
+carries, so the kit can deliver it to any target it can reach, SSH included.
+A Direct Secret is a value the provider holds, so only the provider can
+deliver it. The two mechanisms are not substitutes, and ADR-016 keeps them
+apart.
+
+Whether the kit must deliver credentials to traditional SSH hosts at all is
+an open product question, decided separately. The `[target]` table stays in
+the configuration schema: removing it is a schema change with its own
+compatibility path, and it is not this ADR's business.
 
 ### 3. Org Secrets are an optional layer, set by the operator, selected by the kit
 
@@ -103,6 +163,15 @@ hook sees it on InstaBox. The transport interface therefore grows an explicit
 env channel (or runs staged scripts as login shells on both transports).
 `deploy.sh` stays provider-neutral either way.
 
+*Amended 2026-11-16:* whether a Direct Secret's environment variable is
+visible to the scripts the kit runs is settled by the provider's own
+contract, not by inference. The exec route runs `cmd` with `bash -lc` — a
+login shell — and a Direct Secret's `env` destination is exported by login
+shells, so on an InstaBox target the kit's staged script inherits it. The SSH
+transport runs `ssh host "bash 'script'"`, which is not a login shell, so the
+same script sees nothing there. ADR-016 records the finding, and the kit
+reports it rather than promising it.
+
 ### 6. What the spec must state per value
 
 - the reference (a `target.env` key, or an org Secret name),
@@ -113,6 +182,9 @@ env channel (or runs staged scripts as login shells on both transports).
 
 ### 7. Preference order, with the exposure named
 
+*Amended 2026-11-16: proxy delivery is not implemented, so this preference
+order is reduced to what remains.*
+
 When a non-personal workspace with a `workspace:admin` key exists, prefer
 proxy for API tokens and `directSecrets` files for login files
 (`~/.config/gh/hosts.yml`, `~/.ssh/id_ed25519`), because neither puts the value
@@ -120,19 +192,46 @@ on disk or in a snapshot. Without one — the reference account's situation —
 the target plane is the only option, and the spec must say so and require a
 fine-grained token rather than a broad one.
 
+**What remains after the amendment.** Proxy is out: it cannot carry a
+credential used in a request body, a credential sent over plain HTTP to a
+private address, or a credential used in request signing, and the kit's own
+credentials need all three. So the order is: **ordinary create-time `env`
+for configuration that is not a secret; Direct Secrets for a credential the
+operator keeps in InstaBox.** Both put the value in the box. The difference is
+that Direct Secrets are selected by name, so the operator rotates them in
+InstaBox and the next deploy installs the new value into a running machine,
+and so the kit can report whether each one landed.
+
 ## Consequences
 
 - The kit gains no session auth. `lib/api.sh` stays one mode.
-- `create --env-file` is required in v1, because `env` is create-only. (Deferred
-  with decision 2.)
-- Tier 1/2 is gated on a capability the operator may not have. `auth` records
-  `personal`/`tier` (ADR-006) and `status.sh` can report "proxy delivery
-  unavailable: personal workspace" instead of surfacing a `403` mid-deploy.
-- A hook that installs a login file from a proxy placeholder needs
-  `gh auth setup-git` (or an equivalent credential helper) to return the
-  placeholder; the token itself never lands.
+- The kit never holds `workspace:admin`, so it can never create or rotate a
+  Secret's value. The operator does that in InstaBox.
+- Direct Secret delivery is a provider capability. The kit selects; the
+  provider delivers; the operator owns the value.
 - Secrets are selected, never invented: the kit cannot create a value, so a
   missing Secret is a deploy failure with a message, not a prompt.
+- A Direct Secret's value is on the machine. Direct delivery buys rotation
+  and status visibility; it does not buy isolation from the machine.
+
+*Superseded by the 2026-11-16 amendment, kept because the reasoning still
+applies to what replaced it:*
+
+- ~~`create --env-file` is required in v1, because `env` is create-only.~~
+  Not built. The create path carries a Direct Secret selection instead
+  (ADR-016), and ordinary create-time `env` remains available for
+  configuration that is not a secret.
+- ~~Tier 1/2 is gated on a capability the operator may not have. `auth`
+  records `personal`/`tier` (ADR-006) and `status.sh` can report "proxy
+  delivery unavailable: personal workspace" instead of surfacing a `403`
+  mid-deploy.~~ Proxy is not implemented at all, so the tier does not exist.
+  The capability the operator may not have — creating values — is reported
+  as a fact about their account instead of surfacing as a `403` mid-deploy.
+- ~~A hook that installs a login file from a proxy placeholder needs
+  `gh auth setup-git` (or an equivalent credential helper) to return the
+  placeholder; the token itself never lands.~~ No placeholder is involved.
+  A Direct Secret's file destination is the mechanism for a credential a
+  script must read.
 
 ## Alternatives Considered
 
@@ -151,6 +250,12 @@ selection half of Org Secrets is cheap and needs no new auth, and it is the
 only path to "the token is never in the box", so it stays as an optional
 layer rather than being deleted.
 
+*Amended 2026-11-16:* Direct Secrets do not keep the token out of the box —
+the value is on the machine, as it is under the target plane. What they buy is
+rotation without rebuilding the machine, and a status the operator can read.
+That is enough to keep them, and the honest version of the case is this one
+rather than the "never in the box" claim above.
+
 ### Automatic fallback from proxy to env
 Rejected as unimplementable: the failure appears in the sandbox at request
 time, not in the deploy.
@@ -162,11 +267,23 @@ time, not in the deploy.
    `workspace:admin`; whether a session may is untested. One command settles
    it: `instabox login && instabox secrets set RB_PROBE --direct < /dev/null`,
    then read the Secret list back with the key.
-2. Is `PATCH /v1/machines/{id}/secrets` with a plain `machines:write` key
-   accepted on a personal workspace? Untested, because no Secret could be
-   written to select.
+2. ~~Is `PATCH /v1/machines/{id}/secrets` with a plain `machines:write` key
+   accepted on a personal workspace?~~ **Settled 2026-11-16.** The route
+   accepts the ordinary machine key; it needs `machines:write` only. The
+   earlier "untested" note was an artefact of the same confusion the amendment
+   corrects: no Secret could be written to select, so the selection route
+   could not be exercised.
 3. Rotation: does a rotated `target.env` value reach a target whose hook did
    not re-run? ADR-008's marker must include the value, or this fails silently.
+   **Partly superseded:** a Direct Secret's rotation reaches a running
+   machine through the provider's re-delivery call, without the hook re-running
+   (ADR-016). A transport-staged value still has the problem.
+4. Is a Direct Secret's environment variable visible to the scripts the kit
+   runs? **Settled 2026-11-16.** On an InstaBox target, yes: the exec route
+   runs a login shell (`bash -lc`), and a Direct Secret's `env` destination is
+   exported by login shells. On an SSH target, no: the transport runs
+   `ssh host "bash 'script'"`, which is not a login shell. The kit reports the
+   visibility rather than assuming it (ADR-016).
 
 ## Verification
 

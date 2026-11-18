@@ -23,8 +23,8 @@ ADR before changing behavior it governs:
 | [ADR-003](docs/ADR-003-component-parity.md) | Every deployed component is a reported component | Implemented |
 | [ADR-004](docs/ADR-004-user-surface.md) | The top-level scripts and their jobs | Implemented |
 | [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area | Implemented |
-| [ADR-006](docs/ADR-006-local-config-and-accounts.md) | Local config layout and multi-account API keys | Superseded by ADR-009 |
-| [ADR-007](docs/ADR-007-secret-delivery.md) | How secrets reach the remote host | Deferred (no target plane) |
+| [ADR-006](docs/ADR-006-local-config-and-accounts.md) | Local config layout and multi-account API keys | Implemented (slice 1a); decisions 1–3 superseded by ADR-009 |
+| [ADR-007](docs/ADR-007-secret-delivery.md) | How secrets reach the remote host | Amended 2026-11-16 (ADR-016 specified) |
 | [ADR-008](docs/ADR-008-lifecycle-hooks.md) | Lifecycle hooks — proposed, no implementation yet (see SPEC §8) | Proposed |
 | [ADR-009](docs/ADR-009-configuration-layout.md) | Configuration layout and two-author editing (merged ADR-009+010); decisions 2–3 amended by ADR-011 | Implemented (slice 1a) |
 | [ADR-011](docs/ADR-011-account-resolution.md) | Account resolution by discovery — no default account, declarations nested per account | Implemented (slice 1a) |
@@ -32,6 +32,7 @@ ADR before changing behavior it governs:
 | [ADR-013](docs/ADR-013-deploy-provisions-the-target.md) | The deploy creates the machine when it does not exist | Implemented |
 | [ADR-014](docs/ADR-014-config-toml-is-the-only-prerequisite.md) | `config.toml` is the only prerequisite; `ssh_config` is a convenience | Implemented |
 | [ADR-015](docs/ADR-015-preflight-validates-credentials.md) | The deploy validates its credentials before it spends money | Implemented |
+| [ADR-016](docs/ADR-016-direct-secrets.md) | Direct Secrets: the operator owns the value, the kit selects it | Specified, not implemented |
 | [SPEC-minimal](docs/SPEC-minimal-remote-agent-bootstrap.md) | Minimal deployment scope | Implemented |
 | [SPEC-secrets](docs/SPEC-secrets-and-hooks.md) | Secrets delivery and lifecycle hooks | Partly deferred (2a) |
 | [PLAN](PLAN.md) | Current work items and open questions | Active |
@@ -42,6 +43,16 @@ Check each ADR's Status line before you rely on one.
 `vms.txt`; **ADR-011** removed the default account and resolves a machine's
 account from the API. Slice 1a implements both: all five entrypoints read
 `config.toml` and discover targets from `ssh_config` only.
+
+**ADR-007** was amended on 2026-11-16. It used to conclude that Org Secrets
+were unavailable to the kit, because the only route it had verified for
+touching Secrets was the value-write route. Writing a value and selecting a
+value need different scopes: writing needs `workspace:admin`, selecting needs
+`machines:write`. **ADR-016** specifies the Direct Secrets design that
+follows from the correction.
+
+**ADR-016** is specified but not yet implemented. Its implementation is
+tracked under `.scratch/instabox-direct-secrets/`.
 
 **ADR-012** gives an account a `provider` field and a provider-independent
 `api_key`; the legacy `instabox_api_key` is still read, and

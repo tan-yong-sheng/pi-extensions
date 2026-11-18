@@ -2,10 +2,16 @@
 
 ## Status
 
-Proposed (2026-11-14). No implementation yet. Amends ADR-002 decision 5.
-Decisions 1, 2 and 3 are amended or superseded by `docs/ADR-009-configuration-layout.md`.
-The account fallback chain in Consequences is further amended by
-`docs/ADR-011-account-resolution.md`: there is no default account.
+Accepted (2026-11-14). Implemented on this branch (2026-11-16): `config.toml`
+is parsed with `tomllib`, never sourced; `config.env` and `target.env` are
+gone; accounts carry a provider-independent `api_key`.
+
+Amends ADR-002 decision 5. Decisions 1, 2 and 3 are amended or superseded by
+`docs/ADR-009-configuration-layout.md`. The account fallback chain in
+Consequences is further amended by `docs/ADR-011-account-resolution.md`: there
+is no default account. Decision 4's `personal`/`tier` record is extended by
+`docs/ADR-016-direct-secrets.md`, which uses it to report whether the operator
+can create Secret values at all.
 
 ## Context
 

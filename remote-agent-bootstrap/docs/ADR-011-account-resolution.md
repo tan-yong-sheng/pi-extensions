@@ -2,8 +2,11 @@
 
 ## Status
 
-Proposed (2026-11-14). No implementation yet. Amends ADR-009 decisions 2 and 3,
-and resolves ADR-009 open question 1.
+Accepted (2026-11-14). Implemented on this branch (2026-11-16): there is no
+default account, and a machine's account is resolved from the API, with a
+declaration pinning it.
+
+Amends ADR-009 decisions 2 and 3, and resolves ADR-009 open question 1.
 
 ## Context
 
