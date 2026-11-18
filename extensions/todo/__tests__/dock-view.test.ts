@@ -51,6 +51,20 @@ describe("dock view formatting", () => {
 		expect(lines?.[3]).toContain("○");
 	});
 
+	test("marks the dependency edges on both sides", () => {
+		const state: TodoState = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "completed" },
+				{ id: 2, text: "Write code", status: "pending", blockedBy: [1] },
+			],
+		};
+
+		const lines = renderDockLines(state, fakeTheme, 80, { collapsed: false });
+		expect(lines?.[1]).toContain("blocks #2");
+		expect(lines?.[2]).toContain("blocked by #1");
+	});
+
 	test("renders only header when collapsed", () => {
 		const lines = renderDockLines(sampleState, fakeTheme, 80, { collapsed: true });
 		expect(lines).toBeDefined();
@@ -113,6 +127,46 @@ describe("dock view formatting", () => {
 		expect(lines).toBeDefined();
 		for (const line of lines ?? []) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+	});
+});
+
+describe("dock dependency markers", () => {
+	test("keeps the line within the width when the marker cannot fit", () => {
+		const state = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "completed" as const, blockedBy: [2] },
+				{ id: 2, text: "Code", status: "pending" as const, blockedBy: [1] },
+			],
+		};
+		const lines = renderDockLines(state, fakeTheme, 20);
+		expect(lines).toBeDefined();
+		for (const line of lines ?? []) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(20);
+		}
+		// The marker must not survive by eating the task: at this width it is
+		// dropped, so the id and a readable label stay on the line.
+		const taskLine = lines?.[2] ?? "";
+		expect(taskLine).not.toContain("blocked by");
+		expect(taskLine).toContain("#2");
+		expect(taskLine.length).toBeGreaterThan(6);
+	});
+});
+
+describe("dock dependency markers on a cancelled task", () => {
+	test("keeps the cancellation reason visible", () => {
+		const state = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "cancelled" as const, note: "superseded", blockedBy: [2] },
+				{ id: 2, text: "Code", status: "pending" as const, blockedBy: [1] },
+			],
+		};
+		const lines = renderDockLines(state, fakeTheme, 60) ?? [];
+		expect(lines[1]).toContain("superseded");
+		for (const line of lines) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(60);
 		}
 	});
 });

@@ -98,6 +98,20 @@ describe("formatTodoList", () => {
 		expect(formatTodoList(state)).not.toContain("reason:");
 	});
 
+	test("shows the dependency edges on both sides", () => {
+		const state: TodoState = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "completed" },
+				{ id: 2, text: "Write code", status: "pending", blockedBy: [1] },
+			],
+		};
+
+		const listing = formatTodoList(state);
+		expect(listing).toContain("#1 [completed] Design [blocks #2]");
+		expect(listing).toContain("#2 [pending] Write code [blocked by #1]");
+	});
+
 	test("bounds the whole listing and says how many tasks were left out", () => {
 		const items = Array.from({ length: 500 }, (_, i) => ({
 			id: i + 1,
@@ -231,5 +245,43 @@ describe("formatTodoList", () => {
 		const body = out.slice(out.indexOf("\n") + 1);
 		expect(body.split("\n")).toHaveLength(1);
 		expect(body).toContain("truncated");
+	});
+});
+
+describe("list dependency markers", () => {
+	test("keeps a long dependency list inside the per-line budget", () => {
+		const blockedBy = Array.from({ length: 40 }, (_, index) => index + 1);
+		const state = {
+			nextId: 42,
+			items: [
+				{ id: 41, text: "Do the thing", status: "pending" as const, blockedBy },
+			],
+		};
+		const output = formatTodoList(state);
+		for (const line of output.split("\n")) {
+			expect(line.length).toBeLessThanOrEqual(200);
+		}
+		// The dependency marker itself is rendered as a complete, closed label,
+		// never as a half-written "[blocked b…".
+		const taskLine = output.split("\n").find((line) => line.includes("Do the thing")) ?? "";
+		expect(taskLine).toMatch(/\[blocked by #1\b[^\[\]]*\]/);
+		expect(taskLine).not.toMatch(/\[[^\[\]]*…(?!\])/);
+	});
+});
+
+describe("list dependency markers keep a readable task", () => {
+	test("keeps the task text identifiable", () => {
+		const blockedBy = Array.from({ length: 40 }, (_, index) => index + 1);
+		const state = {
+			nextId: 42,
+			items: [{ id: 41, text: "Do the thing that matters", status: "pending" as const, blockedBy }],
+		};
+		const output = formatTodoList(state);
+		expect(output).toContain("Do the thing");
+		const taskLine = output.split("\n").find((line) => line.includes("Do the thing")) ?? "";
+		expect(taskLine).toMatch(/\[blocked by #1\b[^\[\]]*\]/);
+		for (const line of output.split("\n")) {
+			expect(line.length).toBeLessThanOrEqual(200);
+		}
 	});
 });

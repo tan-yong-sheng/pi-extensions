@@ -19,6 +19,19 @@ export interface TodoItem {
 	status: TodoStatus;
 	/** Optional rationale or note when cancelled */
 	note?: string;
+	/**
+	 * IDs of tasks that must be completed before this one can be started.
+	 *
+	 * Set when the task is added; every id must already exist, so the graph
+	 * can only grow by pointing a new task at older ones and stays acyclic.
+	 */
+	blockedBy?: number[];
+	/**
+	 * Optional free-text label for the task, e.g. a phase name ("design").
+	 *
+	 * Purely descriptive: the label carries no ordering or dependency meaning.
+	 */
+	group?: string;
 }
 
 export type TodoAction = "list" | "add" | "start" | "complete" | "cancel" | "clear";

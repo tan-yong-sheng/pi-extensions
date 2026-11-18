@@ -1,4 +1,5 @@
 import { boundedText, plainText } from "../lib/output-limits.ts";
+import { buildBlockMap } from "./block-map.ts";
 import type { TodoItem, TodoState } from "./types.ts";
 
 /**
@@ -16,6 +17,18 @@ const MAX_TASK_CHARS = 200;
 /** Cap on the whole listing, as context-overflow insurance. */
 const MAX_LIST_CHARS = 2000;
 
+/** Share of a task line the task text always keeps, whatever else is on it. */
+const MIN_TEXT_CHARS = 40;
+
+/** Below this many characters a dependency marker is dropped instead of cut. */
+const MIN_DEP_CHARS = 12;
+
+/** Below this many characters of label a truncated marker is dropped instead. */
+const MIN_DEP_INNER_CHARS = 8;
+
+/** Characters the note wrapper adds around a cancellation reason. */
+const NOTE_WRAPPER_CHARS = " (reason: )".length;
+
 /**
  * Render one task as a single line.
  *
@@ -26,7 +39,7 @@ const MAX_LIST_CHARS = 2000;
  * again afterwards — otherwise a task over the cap comes back as three lines
  * and the listing claims a task the model cannot see.
  */
-function formatTaskLine(item: TodoItem): string {
+function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 	const prefix = `#${item.id} [${item.status}] `;
 	// The note is bounded first, to at most half the line, so a verbose
 	// cancel reason cannot crowd out the task text entirely; the text then
@@ -36,15 +49,65 @@ function formatTaskLine(item: TodoItem): string {
 	// (a replayed snapshot can carry one) is not rendered as one.
 	const note =
 		item.status === "cancelled" && item.note
-			? singleLine(item.note, "task note", Math.floor(MAX_TASK_CHARS / 2))
+			? singleLine(
+					item.note,
+					"task note",
+					Math.max(
+						0,
+						Math.min(
+							Math.floor(MAX_TASK_CHARS / 2),
+							MAX_TASK_CHARS - prefix.length - MIN_TEXT_CHARS - NOTE_WRAPPER_CHARS,
+						),
+					),
+				)
 			: "";
 	const noteSuffix = note ? ` (reason: ${note})` : "";
+	// Dependency markers are informational and bounded by the number of
+	// blocking tasks, which is small in practice; they are folded onto one
+	// line so a task still occupies exactly one line of the listing.
+	const blockedBy = item.blockedBy ?? [];
+	const depParts = [
+		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
+		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
+	].filter((part) => part.length > 0);
+	// The dependency markers must fit inside the same per-line budget as the
+	// text, and the text keeps a minimum share of it: a task the model cannot
+	// identify is worse than a task whose markers were cut.
+	const depBudget = MAX_TASK_CHARS - prefix.length - noteSuffix.length - MIN_TEXT_CHARS;
+	let depSuffix = "";
+	if (depParts.length > 0 && depBudget >= MIN_DEP_CHARS) {
+		const inner = depParts.join("; ");
+		const full = ` [${inner}]`;
+		if (full.length <= depBudget) {
+			depSuffix = full;
+		} else {
+			// A cut marker would leave a half-written annotation such as
+			// "[blocked b…", so the label is shortened inside intact
+			// brackets. When even that does not fit, the marker is dropped
+			// instead of rendered malformed.
+			const innerRoom = depBudget - 4;
+			if (innerRoom >= MIN_DEP_INNER_CHARS) {
+				// Cut at a whole "#id" token boundary: a raw character slice can
+				// leave a partial id such as "#12…" for task #123. When no
+				// complete id fits, the marker is dropped instead.
+				let lastEnd = -1;
+				for (const match of inner.matchAll(/#\d+/g)) {
+					const end = match.index + match[0].length;
+					if (end <= innerRoom) lastEnd = end;
+					else break;
+				}
+				if (lastEnd > 0) {
+					depSuffix = ` [${inner.slice(0, lastEnd).replace(/[\s,;]+$/, "")}…]`;
+				}
+			}
+		}
+	}
 	const text = singleLine(
 		item.text,
 		"task text",
-		Math.max(1, MAX_TASK_CHARS - prefix.length - noteSuffix.length),
+		MAX_TASK_CHARS - prefix.length - noteSuffix.length - depSuffix.length,
 	);
-	return `${prefix}${text}${noteSuffix}`;
+	return `${prefix}${text}${noteSuffix}${depSuffix}`;
 }
 
 /** Bound a caller-controlled field and fold it onto one line. */
@@ -88,7 +151,10 @@ export function formatTodoList(state: TodoState): string {
 	if (cancelled > 0) counts.push(`${cancelled} cancelled`);
 
 	const header = `${counts.join(", ")}:\n`;
-	const lines = state.items.map(formatTaskLine);
+
+	const blocks = buildBlockMap(state.items);
+
+	const lines = state.items.map((item) => formatTaskLine(item, blocks.get(item.id) ?? []));
 
 	// Reserve room for the footer before it is written: the footer is only
 	// added when something is dropped, and its length depends on the dropped
