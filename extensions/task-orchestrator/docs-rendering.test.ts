@@ -589,6 +589,25 @@ describe("control-channel call card", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "bogus" });
 		expect(card).toContain("op=bogus");
 	});
+
+	test("an omitted message on steer omits the second line", () => {
+		// No message field at all: the card must not render an empty
+		// preview row or the text "undefined".
+		const card = renderSubagent({ id: "pueue:42", op: "steer" });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+		expect(card).not.toContain("undefined");
+	});
+
+	test("a message on an unknown op renders no message row", () => {
+		// Only steer and followup carry a message. An unknown op shows
+		// what was attempted and nothing else, so a supplied message is
+		// not displayed.
+		const card = renderSubagent({ id: "pueue:42", op: "bogus", message: "ignored" });
+		expect(card).toContain("op=bogus");
+		expect(card).not.toContain("ignored");
+		expect(card.split("\n").length).toBe(1);
+	});
 });
 
 describe("multi-wait registration (#9)", () => {
