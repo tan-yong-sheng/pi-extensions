@@ -47,11 +47,24 @@ pre-commit:
     # runs on the machine making the commit, with no network round trip; CI
     # runs on the configured branch and PR triggers.
     #
-    # `root:` is relative to the git root. The kit is a tracked subdirectory
-    # of this repository, so the path is stable.
+    # There is no `root:` here, and that is load-bearing rather than tidy.
+    # `root:` is resolved before the command runs, and lefthook fails the
+    # hook outright when the directory is absent — `fork/exec /usr/bin/sh:
+    # no such file or directory` — so a `root:` that points at a directory
+    # which is not there is worse than no check at all: it breaks the hook.
+    # The kit is a tracked subdirectory of this repository, but a working
+    # tree can still lack it: `main` carries a stray ignored
+    # `remote-agent-bootstrap/` holding only `status.sh`, so the directory
+    # can exist while `deploy.sh` does not. The command therefore checks
+    # for the kit itself and skips when it is not there.
     kit-validate:
-      root: "remote-agent-bootstrap/"
-      run: ./scripts/validate.sh
+      run: |
+        if [ ! -d remote-agent-bootstrap ] || [ ! -f remote-agent-bootstrap/deploy.sh ]; then
+          echo "remote-agent-bootstrap/ has no deploy.sh — skipping the kit check."
+          exit 0
+        fi
+        cd remote-agent-bootstrap || exit 1
+        ./scripts/validate.sh
       fail_text: >-
         The remote-agent-bootstrap kit failed its own checks. Run
         `cd remote-agent-bootstrap && ./scripts/validate.sh` to see which:
