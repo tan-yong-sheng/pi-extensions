@@ -128,10 +128,35 @@ function displayText(value: string): string {
 function displayField(value: string, maxChars: number): string {
 	const flat = displayText(value).replace(/\n+/g, " ").trim();
 	if (flat.length <= maxChars) return flat;
-	// Never split an astral pair — same guard class as firstLineSummary.
-	const cut = flat.slice(0, maxChars - 1);
-	const safe = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
-	return `${safe}…`;
+	return `${cutByGrapheme(flat, maxChars - 1)}…`;
+}
+
+/**
+ * Cut a string to at most `max` code units without splitting a grapheme
+ * cluster.
+ *
+ * A code-unit cut can land inside an astral pair (a broken surrogate), a
+ * base character and its combining mark (a broken accent), or a ZWJ
+ * emoji sequence (a broken family). `Intl.Segmenter` sees the clusters,
+ * so the cut falls between them. The surrogate guard of `cutSafely` in
+ * `lib/output-limits.ts` covers only the astral case; a cluster-aware cut
+ * covers all three.
+ */
+function cutByGrapheme(value: string, max: number): string {
+	if (max <= 0) return "";
+	if (value.length <= max) return value;
+	// Segmenter is not available in every runtime this extension runs
+	// under; without it, fall back to the plain code-unit cut.
+	if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") {
+		return value.slice(0, max);
+	}
+	let cut = "";
+	const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+	for (const { segment } of segmenter.segment(value)) {
+		if (cut.length + segment.length > max) break;
+		cut += segment;
+	}
+	return cut;
 }
 
 /**
@@ -170,12 +195,19 @@ export function renderControlCard(
 	text += theme.fg("muted", ` op=${displayField(op, CARD_FIELD_CHARS)}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";
-		// The SUMMARY decides, not the raw message: a message of only
-		// escape sequences formats to nothing, and appending an empty
-		// preview would leave a trailing blank row on the card.
-		const summary = firstLineSummary(displayText(message), CARD_MESSAGE_CHARS);
-		if (summary !== "") {
-			text += `\n  ${theme.fg("dim", summary)}`;
+		// Two emptiness tests, because the message can be non-empty in
+		// two different ways. A message of only blank lines is non-empty
+		// but has no first line to show, and firstLineSummary would
+		// report that as " (+N lines)" — a stray row for a message
+		// execute() refuses. A message of only escape sequences formats
+		// to nothing. The SUMMARY decides, so neither leaves a blank
+		// preview row behind.
+		const cleaned = displayText(message);
+		if (cleaned.trim() !== "") {
+			const summary = firstLineSummary(cleaned, CARD_MESSAGE_CHARS);
+			if (summary !== "") {
+				text += `\n  ${theme.fg("dim", summary)}`;
+			}
 		}
 	}
 	return text;

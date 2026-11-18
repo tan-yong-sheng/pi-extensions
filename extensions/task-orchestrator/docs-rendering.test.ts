@@ -576,6 +576,43 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("\x1b");
 	});
 
+	test("a message of only blank lines omits the second line", () => {
+		// A message of blank lines has no first line to show, but
+		// firstLineSummary would report the dropped count as
+		// " (+N lines)" — a stray row for a message execute() refuses.
+		for (const blank of ["\n\n", "   \n  ", "\x1b[31m\n\x1b[0m\n"]) {
+			const card = renderSubagent({ id: "pueue:42", op: "steer", message: blank });
+			expect(card.split("\n").length).toBe(1);
+			expect(card).not.toContain("lines)");
+		}
+	});
+
+	test("a truncated id never splits a grapheme cluster", () => {
+		// A code-unit cut can land inside an astral pair, a base
+		// character and its combining mark, or a ZWJ emoji sequence, and
+		// the card would show a broken character. The cut must fall
+		// between whole clusters, so the visible prefix is exactly the
+		// cluster-aligned prefix of the input.
+		const clusters = (value: string): string[] =>
+			[...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)].map((s) => s.segment);
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
+			const card = renderSubagent({ id: source, op: "steer", message: "m" });
+			expect(card).toContain("…");
+			// The 59-code-unit budget the ellipsis leaves: the longest
+			// whole-cluster prefix that fits in it. The ellipsis must
+			// follow that prefix DIRECTLY — a code-unit cut leaves a
+			// partial cluster between the prefix and the ellipsis.
+			const prefix: string[] = [];
+			let used = 0;
+			for (const cluster of clusters(source)) {
+				if (used + cluster.length > 59) break;
+				prefix.push(cluster);
+				used += cluster.length;
+			}
+			expect(card).toContain(`${prefix.join("")}…`);
+		}
+	});
+
 	test("a long single-line message is truncated to keep the card two rows", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(200) });
 		expect(card.split("\n").length).toBe(2);
@@ -587,7 +624,10 @@ describe("control-channel call card", () => {
 
 	test("an unknown op still renders, so the card shows what was attempted", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "bogus" });
+		expect(card).toContain("subagent inbox");
+		expect(card).toContain("id=pueue:42");
 		expect(card).toContain("op=bogus");
+		expect(card.split("\n").length).toBe(1);
 	});
 
 	test("an omitted message on steer omits the second line", () => {
