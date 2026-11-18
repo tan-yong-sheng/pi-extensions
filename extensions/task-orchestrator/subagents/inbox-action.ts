@@ -170,8 +170,12 @@ export function renderControlCard(
 	text += theme.fg("muted", ` op=${displayField(op, CARD_FIELD_CHARS)}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";
-		if (message.trim() !== "") {
-			text += `\n  ${theme.fg("dim", firstLineSummary(displayText(message), CARD_MESSAGE_CHARS))}`;
+		// The SUMMARY decides, not the raw message: a message of only
+		// escape sequences formats to nothing, and appending an empty
+		// preview would leave a trailing blank row on the card.
+		const summary = firstLineSummary(displayText(message), CARD_MESSAGE_CHARS);
+		if (summary !== "") {
+			text += `\n  ${theme.fg("dim", summary)}`;
 		}
 	}
 	return text;

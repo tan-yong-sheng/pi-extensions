@@ -567,6 +567,15 @@ describe("control-channel call card", () => {
 		expect(card.split("\n").length).toBe(1);
 	});
 
+	test("a message of only escape sequences omits the second line", () => {
+		// The raw message is non-empty, but it formats to nothing. The
+		// card must not leave a trailing blank preview row behind.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "\x1b[31m   \x1b[0m" });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+		expect(card).not.toContain("\x1b");
+	});
+
 	test("a long single-line message is truncated to keep the card two rows", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(200) });
 		expect(card.split("\n").length).toBe(2);
