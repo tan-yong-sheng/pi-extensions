@@ -154,6 +154,48 @@ describe("todo extension registration", () => {
 	});
 });
 
+describe("list action", () => {
+	test("returns the checklist as model-visible text without changing the state", async () => {
+		const h = harness();
+
+		await h.tool.execute("call-1", { action: "add", text: "Step 1" }, null, null, h.ctx);
+		await h.tool.execute("call-2", { action: "add", text: "Step 2" }, null, null, h.ctx);
+		await h.tool.execute("call-3", { action: "start", id: 1 }, null, null, h.ctx);
+
+		const res = await h.tool.execute("call-4", { action: "list" }, null, null, h.ctx);
+		expect(res.isError).toBeUndefined();
+
+		const text = res.content[0].text;
+		expect(text).toContain("#1 [in_progress] Step 1");
+		expect(text).toContain("#2 [pending] Step 2");
+		// One line per task: the line breaks in a listing are structure.
+		const body = text.slice(text.indexOf("\n") + 1);
+		expect(body.split("\n")).toHaveLength(2);
+
+		// Read-only: the plan is exactly as it was.
+		expect(res.details.state.items.map((i: { status: string }) => i.status)).toEqual(["in_progress", "pending"]);
+	});
+
+	test("lists an empty plan", async () => {
+		const h = harness();
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.isError).toBeUndefined();
+		expect(res.content[0].text).toBe("No tasks.");
+	});
+
+	test("strips control bytes from the listed task text", async () => {
+		const h = harness();
+
+		await h.tool.execute("call-1", { action: "add", text: "esc\x1b[31m and bel\x07" }, null, null, h.ctx);
+		const res = await h.tool.execute("call-2", { action: "list" }, null, null, h.ctx);
+
+		expect(res.isError).toBeUndefined();
+		expect(res.content[0].text).toContain("#1 [pending] esc[31m and bel");
+		expect(res.content[0].text).not.toContain("\x1b");
+		expect(res.content[0].text).not.toContain("\x07");
+	});
+});
+
 describe("state reconstruction", () => {
 	test("restores the last todo result on the branch", async () => {
 		const prior: TodoState = {

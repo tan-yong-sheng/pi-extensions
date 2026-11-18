@@ -107,6 +107,24 @@ describe("todo reducer", () => {
 		expect(cleared.state.nextId).toBe(1);
 	});
 
+	test("lists the tasks without changing the state", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Task 1" }).state;
+		state = reduceTodo(state, { type: "start", id: 1 }).state;
+
+		const res = reduceTodo(state, { type: "list" });
+		expect(res.success).toBe(true);
+		expect(res.message).toContain("#1 [in_progress] Task 1");
+		// Read-only: the very same state object comes back.
+		expect(res.state).toBe(state);
+	});
+
+	test("lists an empty plan without failing", () => {
+		const res = reduceTodo(emptyState, { type: "list" });
+		expect(res.success).toBe(true);
+		expect(res.message).toBe("No tasks.");
+		expect(res.state).toBe(emptyState);
+	});
+
 	test("attaches a cancellation reason to a task cancelled without one", () => {
 		let state = reduceTodo(emptyState, { type: "add", text: "Obsolete step" }).state;
 		state = reduceTodo(state, { type: "cancel", id: 1 }).state;

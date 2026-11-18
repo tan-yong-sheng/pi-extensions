@@ -21,7 +21,7 @@ export interface TodoItem {
 	note?: string;
 }
 
-export type TodoAction = "add" | "start" | "complete" | "cancel" | "clear";
+export type TodoAction = "list" | "add" | "start" | "complete" | "cancel" | "clear";
 
 export interface TodoState {
 	items: TodoItem[];

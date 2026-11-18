@@ -2,7 +2,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { boundedText, plainText } from "../lib/output-limits.ts";
+import { boundedText, plainText, plainTextMultiline } from "../lib/output-limits.ts";
 import { renderDockLines } from "./dock-view.ts";
 import { reduceTodo } from "./reducer.ts";
 import { isTodoState } from "./state.ts";
@@ -41,7 +41,7 @@ function summarizeTaskText(text: string): string {
 const EMPTY_STATE: TodoState = { items: [], nextId: 1 };
 
 const TodoParams = Type.Object({
-	action: StringEnum(["add", "start", "complete", "cancel", "clear"] as const),
+	action: StringEnum(["list", "add", "start", "complete", "cancel", "clear"] as const),
 	text: Type.Optional(Type.String({ description: "Task description (required for 'add')" })),
 	id: Type.Optional(Type.Number({ description: "Target task ID (for 'start', 'complete', 'cancel')" })),
 	ids: Type.Optional(Type.Array(Type.Number(), { description: "Optional batch of task IDs for 'start'" })),
@@ -193,7 +193,8 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		label: "Plan Todo",
 		description:
 			"Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. " +
-			"Add one todo per concrete step before you start. Actions: add(text), start(id or ids), complete(id), cancel(id, note?), clear(). " +
+			"Add one todo per concrete step before you start. Actions: list(), add(text), start(id or ids), complete(id), cancel(id, note?), clear(). " +
+			"Use 'list' to read back the current checklist; it changes nothing. " +
 			"IMPORTANT ANTI-BATCHING RULE: You cannot mark a task as 'complete' while it is still 'pending'. " +
 			"You MUST start the task first via 'start', perform the concrete work, and only then call 'complete'.",
 		promptSnippet: "Manage and update multi-step plan checklist with progress tracking",
@@ -203,6 +204,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			"Mark a task 'in_progress' when beginning it, and 'completed' as soon as it is verified.",
 			"Never mark multiple pending tasks 'completed' in one turn without starting and executing them first.",
 			"Never leave tasks unfinished or unaddressed before settling; if a task cannot proceed, mark it 'cancel' with a note.",
+			"Call todo(action='list') to read back the checklist when you are unsure which tasks exist or what state they are in.",
 		],
 		parameters: TodoParams,
 
@@ -222,7 +224,15 @@ export default function todoExtension(pi: ExtensionAPI): void {
 					// The message quotes caller-controlled task text and cancel
 					// reasons; it is both model-visible and rendered by renderResult,
 					// so control bytes are stripped at this boundary.
-					content: [{ type: "text", text: plainText(result.message) }],
+					// 'list' is the one action whose message is a multi-line
+					// listing, so its line breaks are kept — the listing renders
+					// one line per task by construction.
+					content: [
+						{
+							type: "text",
+							text: params.action === "list" ? plainTextMultiline(result.message) : plainText(result.message),
+						},
+					],
 					details: { state },
 				};
 			}
