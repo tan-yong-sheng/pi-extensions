@@ -1,3 +1,4 @@
+import { formatTodoList } from "./list-view.ts";
 import type { TodoAction, TodoActionResult, TodoItem, TodoState } from "./types.ts";
 
 export interface ReducerOptions {
@@ -38,7 +39,10 @@ export interface ReducerOptions {
  *    - if already "cancelled", idempotent success
  *    - if "completed", fails
  *
- * 5. clear:
+ * 5. list:
+ *    - read-only: reports the current tasks and leaves the state untouched
+ *
+ * 6. clear:
  *    - empties all tasks
  */
 export function reduceTodo(
@@ -308,6 +312,16 @@ export function reduceTodo(
 				success: true,
 				message: `Cancelled task #${action.id}: "${item.text}"${noteSuffix}`,
 				state: nextState,
+			};
+		}
+
+		case "list": {
+			// Read-only. The state is returned unchanged so a caller can diff it,
+			// and the message is the model-visible rendering of the same list.
+			return {
+				success: true,
+				message: formatTodoList(state),
+				state,
 			};
 		}
 

@@ -36,6 +36,19 @@ export function plainText(value: string): string {
 	return value.replace(CONTROL_BYTES, "");
 }
 
+/**
+ * Strip control bytes but keep line breaks.
+ *
+ * `plainText` strips newlines too, which is right for a single-line value: a
+ * name carrying a newline is not a name. A listing is the opposite case — one
+ * line per item is the whole point — so the line breaks are the structure and
+ * everything else (escape sequences, carriage returns, the rest of the C0
+ * range) still has to go.
+ */
+export function plainTextMultiline(value: string): string {
+	return value.replace(CONTROL_BYTES, (ch) => (ch === "\n" ? ch : ""));
+}
+
 /** Parse a positive environment-configured limit with a safe fallback. */
 export function positiveLimit(
 	value: string | undefined,

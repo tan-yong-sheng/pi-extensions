@@ -1,5 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { boundedTail, boundedText, cutByGrapheme, positiveLimit } from "./output-limits.ts";
+import {
+	boundedTail,
+	boundedText,
+	cutByGrapheme,
+	plainTextMultiline,
+	positiveLimit,
+} from "./output-limits.ts";
+
+describe("plainTextMultiline", () => {
+	test("returns an empty string unchanged", () => {
+		expect(plainTextMultiline("")).toBe("");
+	});
+
+	test("keeps line breaks and strips the other control bytes", () => {
+		expect(plainTextMultiline("a\nb")).toBe("a\nb");
+		expect(plainTextMultiline("esc\x1b[31m")).toBe("esc[31m");
+		expect(plainTextMultiline("bel\x07")).toBe("bel");
+		expect(plainTextMultiline("c1\x9b")).toBe("c1");
+		expect(plainTextMultiline("cr\r")).toBe("cr");
+	});
+});
 
 describe("boundedText", () => {
 	test("returns short text unchanged", () => {
