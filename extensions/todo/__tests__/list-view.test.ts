@@ -247,3 +247,19 @@ describe("formatTodoList", () => {
 		expect(body).toContain("truncated");
 	});
 });
+
+describe("list dependency markers", () => {
+	test("keeps a long dependency list inside the per-line budget", () => {
+		const blockedBy = Array.from({ length: 40 }, (_, index) => index + 1);
+		const state = {
+			nextId: 42,
+			items: [
+				{ id: 41, text: "Do the thing", status: "pending" as const, blockedBy },
+			],
+		};
+		const output = formatTodoList(state);
+		for (const line of output.split("\n")) {
+			expect(line.length).toBeLessThanOrEqual(200);
+		}
+	});
+});

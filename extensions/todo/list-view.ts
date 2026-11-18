@@ -48,7 +48,14 @@ function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
 		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
 	].filter((part) => part.length > 0);
-	const depSuffix = depParts.length > 0 ? ` [${depParts.join("; ")}]` : "";
+	// The dependency markers must fit inside the same per-line budget as the
+	// text, so they are cut before the text is measured: a task that blocks
+	// many others would otherwise push the line past MAX_TASK_CHARS.
+	const depBudget = Math.max(0, MAX_TASK_CHARS - prefix.length - noteSuffix.length - 1);
+	let depSuffix = depParts.length > 0 ? ` [${depParts.join("; ")}]` : "";
+	if (depSuffix.length > depBudget) {
+		depSuffix = `${depSuffix.slice(0, Math.max(0, depBudget - 1)).trimEnd()}…`;
+	}
 	const text = singleLine(
 		item.text,
 		"task text",

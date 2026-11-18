@@ -89,8 +89,15 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 	if (markers.length === 0) {
 		return truncateToWidth(line, width);
 	}
-	const markerText = theme.fg("dim", ` (${markers.join("; ")})`);
-	return truncateToWidth(line, width - visibleWidth(markerText)) + markerText;
+	// The marker is appended in full only when it fits: a negative remaining
+	// width would otherwise produce a line wider than the dock.
+	const marker = ` (${markers.join("; ")})`;
+	const markerWidth = visibleWidth(marker);
+	if (markerWidth + 1 > width) {
+		return truncateToWidth(line, width);
+	}
+	const markerText = theme.fg("dim", marker);
+	return truncateToWidth(line, Math.max(0, width - markerWidth)) + markerText;
 }
 
 /**

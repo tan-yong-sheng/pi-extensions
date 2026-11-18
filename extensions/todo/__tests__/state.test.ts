@@ -79,3 +79,35 @@ describe("isTodoState", () => {
 		expect(isTodoState({ nextId: 1.5, items: [] })).toBe(false);
 	});
 });
+
+describe("isTodoState dependency references", () => {
+	test("rejects a blocker that is not in the snapshot", () => {
+		expect(
+			isTodoState({
+				nextId: 2,
+				items: [{ id: 1, text: "Step", status: "pending", blockedBy: [7] }],
+			}),
+		).toBe(false);
+	});
+
+	test("rejects a self reference", () => {
+		expect(
+			isTodoState({
+				nextId: 2,
+				items: [{ id: 1, text: "Step", status: "pending", blockedBy: [1] }],
+			}),
+		).toBe(false);
+	});
+
+	test("accepts a blocker that is in the snapshot", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "Design", status: "completed" },
+					{ id: 2, text: "Code", status: "pending", blockedBy: [1] },
+				],
+			}),
+		).toBe(true);
+	});
+});

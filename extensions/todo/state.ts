@@ -21,6 +21,18 @@ export function isTodoState(value: unknown): value is TodoState {
 	if (!Array.isArray(candidate.items)) return false;
 	if (typeof candidate.nextId !== "number" || !Number.isInteger(candidate.nextId)) return false;
 
+	// The ID set is known only after every item is read, so the dependency
+	// references are checked in a second pass: a blockedBy that names a task
+	// that is not in the snapshot, or the task itself, would leave the task
+	// permanently unstartable after a replay.
+	const ids = new Set<number>();
+	for (const item of candidate.items) {
+		if (typeof item !== "object" || item === null) return false;
+		const id = (item as { id?: unknown }).id;
+		if (typeof id !== "number" || !Number.isInteger(id) || ids.has(id)) return false;
+		ids.add(id);
+	}
+
 	const seen = new Set<number>();
 	for (const item of candidate.items) {
 		if (typeof item !== "object" || item === null) return false;
@@ -40,6 +52,8 @@ export function isTodoState(value: unknown): value is TodoState {
 			if (!Array.isArray(blockedBy)) return false;
 			for (const blockerId of blockedBy) {
 				if (typeof blockerId !== "number" || !Number.isInteger(blockerId)) return false;
+				if (blockerId === id) return false;
+				if (!ids.has(blockerId)) return false;
 			}
 		}
 		if (group !== undefined && typeof group !== "string") return false;

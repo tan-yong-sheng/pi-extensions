@@ -130,3 +130,20 @@ describe("dock view formatting", () => {
 		}
 	});
 });
+
+describe("dock dependency markers", () => {
+	test("keeps the line within the width when the marker cannot fit", () => {
+		const state = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "completed" as const, blockedBy: [2] },
+				{ id: 2, text: "Code", status: "pending" as const, blockedBy: [1] },
+			],
+		};
+		const lines = renderDockLines(state, fakeTheme, 20);
+		expect(lines).toBeDefined();
+		for (const line of lines ?? []) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(20);
+		}
+	});
+});
