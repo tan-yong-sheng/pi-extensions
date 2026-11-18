@@ -163,4 +163,12 @@ describe("todo dependency guards", () => {
 		expect(res.state.items[0].blockedBy).toBeUndefined();
 		expect(res.message).not.toContain("blocked by");
 	});
+
+	test("rejects add when nextId reaches the safe integer limit", () => {
+		const state: TodoState = { items: [], nextId: Number.MAX_SAFE_INTEGER };
+		const res = reduceTodo(state, { type: "add", text: "Overflow" });
+		expect(res.success).toBe(false);
+		expect(res.error).toContain("ID limit");
+		expect(res.state).toBe(state);
+	});
 });

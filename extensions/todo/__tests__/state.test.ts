@@ -110,6 +110,18 @@ describe("isTodoState dependency references", () => {
 			}),
 		).toBe(true);
 	});
+
+	test("rejects duplicate blocker ids", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "Design", status: "completed" },
+					{ id: 2, text: "Code", status: "pending", blockedBy: [1, 1] },
+				],
+			}),
+		).toBe(false);
+	});
 });
 
 describe("isTodoState dependency graph", () => {

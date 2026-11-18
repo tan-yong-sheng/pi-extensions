@@ -133,6 +133,17 @@ export function reduceTodo(
 
 			const group = action.group?.trim();
 
+			// nextId + 1 must stay a safe integer: past MAX_SAFE_INTEGER the
+			// increment is a no-op and isTodoState would reject the snapshot.
+			if (!Number.isSafeInteger(state.nextId) || state.nextId >= Number.MAX_SAFE_INTEGER) {
+				return {
+					success: false,
+					error: "Task ID limit reached",
+					message: "Failed to add task: task ID limit reached",
+					state,
+				};
+			}
+
 			const newItem: TodoItem = {
 				id: newId,
 				text,

@@ -70,8 +70,13 @@ export function isTodoState(value: unknown): value is TodoState {
 		if (note !== undefined && typeof note !== "string") return false;
 		if (blockedBy !== undefined) {
 			if (!Array.isArray(blockedBy)) return false;
+			const seenBlockers = new Set<number>();
 			for (const blockerId of blockedBy) {
 				if (typeof blockerId !== "number" || !Number.isSafeInteger(blockerId)) return false;
+				// The reducer deduplicates blockedBy on add; a snapshot with
+				// repeats would render duplicated "blocks #…" markers.
+				if (seenBlockers.has(blockerId)) return false;
+				seenBlockers.add(blockerId);
 				if (blockerId === id) return false;
 				// Blockers are always created before the dependent task, so a
 				// blocker with a greater ID names a task that did not exist
