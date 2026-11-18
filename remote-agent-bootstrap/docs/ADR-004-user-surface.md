@@ -5,6 +5,22 @@
 Accepted — implemented as `providers/instabox.sh {snapshot,snapshots,create --bootstrap}`
 and `deploy.sh --uninstall` (2026-11-13).
 
+Amended 2026-11-15: the deploy pairs (the T3 link is part of what a deploy
+installs, `--no-pair` skips it), `deploy.sh --uninstall` tears down the
+remote T3 surface as well as the local link, and `uninstall.sh` exists at
+the top level as a dispatcher over `deploy.sh --uninstall` — a second name
+for one operation, kept thin so the two cannot drift. See "Changes of
+2026-11-15" below.
+
+Amended 2026-11-15 (later the same day): `start.sh` and `stop.sh` join the
+surface as the pause/resume pair for InstaBox sandboxes, and
+`providers/instabox.sh` gains `suspend`/`resume` for the same reason. See
+"Changes of 2026-11-15: pause and resume" below.
+
+Amended 2026-11-16: `delete.sh` joins the surface as the command that
+destroys a sandbox and its disk, running the uninstall implicitly first.
+See "Changes of 2026-11-16: delete.sh" below.
+
 Amends ADR-001, which dropped the uninstall script; see "Changes to ADR-001".
 
 Renumbered from ADR-003 to ADR-004 on 2026-11-13. ADR-003 is
@@ -46,18 +62,20 @@ operator's surface?*
 
 ## Decision
 
-### 1. Five entrypoints, and that is the surface
+### 1. Seven entrypoints, and that is the surface
 
 No `rb` wrapper, no unified dispatcher, no plugin loader. The operator's
 surface is:
 
 | Script | The one job |
 |---|---|
-| `deploy.sh` | Make a target ready, and undo that with `--uninstall` |
+| `deploy.sh` | Make a target ready and usable (install + pair), and undo that with `--uninstall` |
+| `uninstall.sh` | The same undo, as a command of its own (thin dispatcher over `deploy.sh --uninstall`) |
 | `status.sh` | Say what a target has |
 | `t3-pair.sh` | Pair a T3 environment, and link it locally |
 | `t3-unpair.sh` | Drop the local T3 link, and tear down the remote T3 surface |
-| `providers/instabox.sh` | Manage InstaBox sandboxes |
+| `start.sh` / `stop.sh` | Pause and resume InstaBox sandboxes without tearing anything down |
+| `providers/instabox.sh` | Manage InstaBox sandboxes (create, start, stop, pause, resume, delete, snapshots) |
 
 The reasoning is ADR-001's: the toolkit is small, and each script is
 self-contained enough to read top to bottom. A dispatcher would add a layer
@@ -88,7 +106,7 @@ lives beside it.** This is the rule that produced `t3-unpair.sh`:
 |---|---|
 | `deploy.sh <target>` | `./deploy.sh --uninstall <target>` |
 | `t3-pair.sh <target>` | `./t3-unpair.sh <target>` |
-| `providers/instabox.sh create` | `providers/instabox.sh delete` |
+| `providers/instabox.sh create` | `./delete.sh <target>` |
 | `providers/instabox.sh snapshot` | `providers/instabox.sh snapshot-delete` |
 
 The inverse is a flag when the same command did the installing, and a
@@ -183,6 +201,175 @@ is therefore withdrawn, and its "one command per host" consequence is
 extended, not replaced: `deploy.sh` takes `--uninstall` rather than a new
 script.
 
+## Changes of 2026-11-15: pause and resume
+
+A sandbox that only waits between tasks does not need a stop, which ends
+its programs; it needs a pause, which keeps them and costs nothing. The
+InstaBox API has had the verbs all along — `suspend` (pause, processes
+kept) and `resume` (continue where it left off), distinct from `stop` and
+`start`, and distinct again from `wake`, which only wakes a machine the
+service paused itself for idleness. The provider CLI exposed only
+stop/start. So:
+
+- **`providers/instabox.sh` gains `suspend` and `resume`.** The verbs map
+  one-to-one onto the API's. `resume` covers the user-paused case; the
+  API is explicit that `wake` does not wake a machine the operator paused.
+  `start` keeps handling stopped and idle-suspended sandboxes, and now
+  falls back from `wake` to `resume` for a paused one.
+- **`stop.sh` and `start.sh` join the top level** as the pause/resume pair,
+  each a thin dispatcher over the provider CLI's verb — the same shape as
+  `uninstall.sh` over `deploy.sh --uninstall`: no logic of their own, so
+  they cannot drift from what they dispatch to. A traditional SSH host is
+  refused with an explanation, because pausing someone else's machine is
+  not this kit's job.
+- **`start.sh` and `stop.sh` default to the whole fleet.** Pausing or
+  resuming is a batch operation over sandboxes, so with no arguments they
+  act on every target discovery finds (the same rule as `status.sh` and
+  `deploy.sh`, ADR-014 decision 2); an explicit `--all` says the same
+  thing out loud, and naming targets narrows the run. `uninstall.sh` goes
+  the other way on purpose: a deploy is convergent and a status is
+  read-only, but an uninstall is destructive, so a bare invocation is
+  refused with the usage and the discovered fleet — targets must be
+  named, or `--all` typed.
+- **Pause tears nothing down.** No unpair, no link drop, no SSH entry
+  removal — the sandbox keeps its identity, and the T3 environment in the
+  operator's app stays as it is. That is what makes pause the everyday
+  sleep and stop the pre-teardown step.
+- **`start.sh` checks the tailnet after the sandbox is up.** A sandbox
+  coming back from a pause can sit with a wedged tailscaled — the process
+  answers while its control connection is dead (observed live 2026-11-15,
+  see ADR-005's amendment). The check reads the same fields probe.sh
+  reads, and a wedged node is reported with the fix (`sudo systemctl
+  restart tailscaled` on the target) rather than auto-repaired.
+
+The surface passes six entrypoints, the number the earlier amendment
+named as the revisit trigger for a dispatcher. The entrypoints stay
+separate anyway: each still does one job, each is still readable top to
+bottom, and no operator has yet had to ask which script does what — the
+names are the verbs. The trigger for a dispatcher stays the same, and the
+count alone is not it.
+
+## Changes of 2026-11-16: naming a target provisions it; the fleet does not
+
+`start.sh` could not bring up a machine that did not exist. The provider
+answered "no API key resolved", because no account owns a machine that
+was never created — the error named the wrong problem and sent the
+operator looking in the wrong place. The capability was never missing:
+`deploy.sh` creates a machine that is absent (ADR-013 decision 1). What
+was missing was an entry point that uses it.
+
+So `start.sh` asks whether the machine exists, and the answer decides
+what happens:
+
+| the target | the machine does not exist | the machine exists |
+|---|---|---|
+| **named** by the operator | **provision it** — `deploy.sh` creates it, installs the stack and pairs it | resume or start it, then check the tailnet |
+| **discovered** by fleet discovery | **report it, leave it alone** | resume or start it, then check the tailnet |
+
+The line is between naming and listing. Naming a machine is an
+instruction: the operator typed it, and a machine that does not exist is
+a machine the operator asked for and does not have yet. Listing it is
+not an instruction — the machine got into the fleet from a declaration in
+`config.toml` or from what the account can see, and creating it as a
+side effect of a batch command is exactly what ADR-013 decision 2
+forbids (`status.sh` does not create, because a sandbox is billed from
+the moment it exists).
+
+So the rule in one line: **you can create a machine by naming it; you
+cannot create one by listing it.** A discovered machine that does not
+exist is reported with the command that would create it, and the run
+continues with the rest of the fleet.
+
+The existence check is three-valued, because "cannot tell" is not
+"absent": a bad key or a network failure must not be read as absence,
+since the caller would then create a machine that already exists.
+`providers/instabox.sh exists` answers exists / absent / cannot-tell, and
+a machine no account owns is asked about in every configured account —
+"absent" is only true when no account can see it.
+
+`stop.sh` makes the same distinction for the other direction: an absent
+machine is named as absent instead of producing the provider's key
+error. There is nothing to pause, and the operator is told so.
+
+## Changes of 2026-11-15: the deploy pairs, and the uninstall unpairs
+
+A deploy installed the T3 service but left the pairing to a second command.
+ADR-001's contract is one command per host, and a host whose environment is
+not linked into the operator's T3 Code app is not usable yet. So:
+
+- **The deploy pairs.** After the registry components install,
+  `deploy.sh` runs `scripts/t3-pair.sh` on the target (ensure `t3 serve` is
+  up, check the Tailscale Serve mapping, `t3 pair --tailscale`) and links
+  the environment locally through `lib/t3.sh`. `--no-pair` skips it;
+  `--pair-ttl` and `--pair-access` tune it. A failed pair does not fail the
+  deploy — the stack is fully installed and merely unpaired, and
+  `./t3-pair.sh <target>` pairs later — but it is reported loudly.
+- **The uninstall unpairs fully.** `deploy.sh --uninstall` tears the
+  remote T3 surface down (scripts/t3-unpair.sh: stop t3code, turn off the
+  Tailscale Serve mapping) before dropping the local link. Before this
+  change the Serve mapping survived the uninstall and kept a port published
+  over the tailnet. The teardown runs FIRST, before
+  `scripts/teardown.sh`, because that script logs Tailscale out — and a
+  Serve mapping cannot be cleared by a logged-out tailscaled. The local
+  link is still dropped whether or not the remote teardown succeeded (the
+  rule above).
+- **`uninstall.sh` exists at the top level** as a thin dispatcher over
+  `deploy.sh --uninstall` (`exec deploy.sh --uninstall "$@"`). It adds no
+  logic of its own, so the two cannot disagree about what an uninstall
+  does. This is deliberately a second name, not a second implementation:
+  the "two names drift apart" rule is about logic, and a dispatcher has
+  none.
+- **The pairing seam.** The target half lives in `scripts/t3-pair.sh` and
+  `scripts/t3-unpair.sh` (delivered by `transport_run_script`); the control
+  half lives in `lib/t3.sh` (`rb_t3_link`, `rb_t3_unlink`,
+  `rb_t3_resolve_id`). The top-level `t3-pair.sh` / `t3-unpair.sh` call the
+  same seam, so there is one copy of each half. The top-level scripts keep
+  their interfaces: pairing outside a deploy, unpairing a host that is
+  already gone, and `--prune-dead` are still separate jobs.
+
+## Changes of 2026-11-16: delete.sh
+
+`deploy.sh --uninstall` stops at the sandbox on purpose: deleting it
+destroys its disk, and folding that into a routine teardown flag is how
+accidents happen (see "Making `--uninstall` also delete the sandbox" below).
+But the consequence was that the destructive act was only reachable through
+the provider-internal command, `providers/instabox.sh delete <name> --yes`
+— one level deeper than every other operator command, and easy to forget
+that it needs `--yes`.
+
+So the destroy step gets a top-level name, and it gets the one thing the
+provider command could not offer: the right order.
+
+- **`delete.sh` joins the top level.** It does a job no existing script
+  does — destroy the sandbox and its disk — so it satisfies the rule that
+  a new script needs a job of its own.
+- **The uninstall runs implicitly, first.** The remote T3 surface
+  teardown, the component removal, the local T3 link drop and the managed
+  SSH entry removal can only run cleanly while the VM is alive. Deleting
+  first would leave a local link to a dead environment and a stale SSH
+  entry. So `delete.sh <target>` runs `deploy.sh --uninstall <target>` and
+  only deletes the sandbox when the uninstall succeeded. One command,
+  correct ordering guaranteed.
+- **No fleet default.** Unlike `start.sh` and `stop.sh`, a bare
+  `delete.sh` is refused (exit 2, usage and the discovered fleet). The
+  pause/resume pair defaults to the fleet because pausing is cheap and
+  reversible; destroying a disk is neither. Targets must be named, or
+  `--all` typed out loud.
+- **An absent target is success.** A sandbox that does not exist (already
+  deleted, never created) is reported and skipped, not a failure.
+- **A failed uninstall stops the delete.** The sandbox survives, so the
+  operator can fix the teardown and try again rather than lose a disk to a
+  half-failed cleanup.
+- **The uninstall notices point at it.** `uninstall.sh` names
+  `./delete.sh <target>` in its refusal, and the post-uninstall notice in
+  `deploy.sh` names it too, so the operator-facing name is what the
+  operator is told to type.
+
+`delete.sh` is a dispatcher with a guard, like `uninstall.sh`: the
+uninstall half is `deploy.sh --uninstall` and the destroy half is
+`providers/instabox.sh delete --yes`. It holds no teardown logic of its
+own, so the two cannot drift from what they dispatch to.
+
 ## Alternatives considered
 
 ### A single `rb` entrypoint with subcommands
@@ -219,11 +406,20 @@ Rejected. Deleting a sandbox destroys its disk irreversibly, and folding that
 into a routine teardown flag is how accidents happen. The uninstall stops at
 the boundary and tells the operator exactly what the next command would do.
 
+### A `delete.sh` that only deletes the sandbox
+Rejected in favour of the implicit uninstall. The operator would have to run
+`./uninstall.sh <target>` and then `./delete.sh <target>` and get the order
+right themselves; running them in the wrong order leaves a local T3 link to
+a dead environment and a stale SSH entry behind. Doing both in one command
+guarantees the order. The cost is that the delete is not a single API call
+any more — it is a teardown plus a delete, which is the honest shape of
+"destroy this machine".
+
 ## Consequences
 
-- The operator's surface is five scripts, four of them at the top level and
-  one in `providers/`, which manages sandboxes and the other four of which
-  work on any target.
+- The operator's surface is eight scripts, seven of them at the top level
+  and one in `providers/`, which manages sandboxes; the other seven work on
+  any target or manage the pause/resume and delete operations.
 - Creating and bootstrapping a sandbox is one command.
 - Every install is undoable, and the undo does not touch the user's own
   files.

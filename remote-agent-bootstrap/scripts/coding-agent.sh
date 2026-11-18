@@ -67,6 +67,11 @@ case "$AGENT" in
     esac
 
     if [ "$PI_INSTALL_OK" = true ]; then
+      # Record the package manager: the teardown needs it to remove the
+      # global install, and the manager may not be on PATH at teardown time
+      # (bun lives in ~/.bun/bin, outside a non-interactive PATH).
+      printf '%s\n' "$PKG_MGR" > "$HOME/.rb-installed-pi"
+
       # Make sure ~/.local/bin has pi if npm/pnpm put it elsewhere in PATH
       BIN_LOC="$(command -v pi 2>/dev/null || true)"
       if [ -n "$BIN_LOC" ] && [ ! -f "$HOME/.local/bin/pi" ]; then

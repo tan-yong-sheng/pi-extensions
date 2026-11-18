@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# lib/config.sh — read config.toml by parsing it, never by sourcing it.
+#
+# Why this file exists: the old config.env was shell-sourced with
+# `set -a; . "$CONFIG_FILE"`. Sourcing means every variable in the file is
+# exported into every child process, including the target-plane values a
+# deploy stages to remote hosts — deploy.sh:77 exported a GitHub token into
+# every curl, ssh, and jq the deploy ran. ADR-009 decision 6 replaces
+# sourcing with parsing: a value is selected when it is needed, by name,
+# and a target-plane value never becomes an environment variable at all.
+#
+# config.toml has three kinds of table:
+#
+#   [accounts.<name>]          provider keys, selected by --account
+#   [[accounts.<name>.machines]]  optional machine declarations (pin/intent)
+#   [control]                  the kit's own settings (Magpie gateway…)
+#   [target]                   per-target secrets, delivered, never exported
+#
+# Only [control] values may be exported, and only the ones a caller asks
+# for by name. The parser is python3's tomllib (3.11+); its presence is
+# checked with rb_config_require_python.
+
+RB_CONFIG_DEFAULT="${CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap/config.toml}"
+
+# The parsed config, as JSON, for the file it was parsed from.
+#
+# Parsing runs python3 and reads the file, so every call costs a process.
+# Discovery reads the config once per account and once per machine, and a
+# fleet deploy does that for every host: without a cache the same file is
+# parsed dozens of times. The cache holds one entry per file, keyed by
+# path, and rb_config_cache_reset clears it.
+RB_CONFIG_CACHE=""
+RB_CONFIG_CACHE_FILE=""
+
+# rb_config_cache_reset — forget the parsed config.
+rb_config_cache_reset() {
+  RB_CONFIG_CACHE=""
+  RB_CONFIG_CACHE_FILE=""
+}
+
+# rb_config_parsed FILE
+#
+# Print the parsed config as JSON, from the cache when it is already
+# parsed. The cache is per-file: a different file is parsed afresh.
+rb_config_parsed() {
+  local file="${1:-$RB_CONFIG_DEFAULT}"
+  if [ "$RB_CONFIG_CACHE_FILE" = "$file" ] && [ -n "$RB_CONFIG_CACHE" ]; then
+    printf '%s\n' "$RB_CONFIG_CACHE"
+    return 0
+  fi
+  local out
+  out="$(rb_config_parse "$file")" || return $?
+  RB_CONFIG_CACHE="$out"
+  RB_CONFIG_CACHE_FILE="$file"
+  printf '%s\n' "$out"
+}
+
+# rb_config_require_python
+#
+# Fail with a message naming the fix when python3 is missing or older than
+# 3.11 (no tomllib). One check, run once per command at startup.
+rb_config_require_python() {
+  command -v python3 >/dev/null 2>&1 || {
+    echo "ERROR: python3 is required to read $RB_CONFIG_DEFAULT." >&2
+    echo "       Install python3 >= 3.11 (Debian/Ubuntu: apt install python3)." >&2
+    return 1
+  }
+  python3 -c 'import tomllib' 2>/dev/null || {
+    local v
+    v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo unknown)"
+    echo "ERROR: python3 $v has no tomllib (needs >= 3.11)." >&2
+    echo "       Upgrade python3, or install tomli and set PYTHONPATH." >&2
+    return 1
+  }
+}
+
+# rb_config_parse [FILE]
+#
+# Print the parsed config as JSON. The caller selects values from this
+# output with jq. Returns 1 when the file is missing; returns 2 and names
+# the file when it does not parse — a file that does not parse is never
+# silently ignored, because a config the kit cannot read is not a config
+# the kit can deploy with.
+rb_config_parse() {
+  local file="${1:-$RB_CONFIG_DEFAULT}"
+  if [ ! -r "$file" ]; then
+    return 1
+  fi
+  local out
+  if ! out="$(python3 -c '
+import json, sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(json.dumps(tomllib.load(f)))
+' "$file" 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    echo "ERROR: $file is not valid TOML. Fix or remove it; the kit will not overwrite it." >&2
+    return 2
+  fi
+  printf '%s\n' "$out"
+}
+
+# rb_config_accounts [FILE]
+#
+# Print the configured account names, one per line, in file order.
+rb_config_accounts() {
+  local file="${1:-$RB_CONFIG_DEFAULT}"
+  rb_config_parsed "$file" 2>/dev/null | jq -r '.accounts // {} | keys_unsorted[]' 2>/dev/null
+}
+
+# rb_config_get SECTION KEY [FILE]
+#
+# Print one value from one table: `rb_config_get control magpie_gateway_key`.
+# For [accounts.<name>], SECTION is `accounts.<name>`. Prints nothing and
+# returns 1 when the table or the key is absent. The value is printed and
+# captured by the caller; it is never exported here.
+#
+# A key is found under the name asked for, and under its other case when
+# the exact name is absent. The kit's callers name a value by the
+# environment variable they need (`MAGPIE_GATEWAY_KEY`), while ADR-009
+# writes the file's keys in lowercase (`magpie_gateway_key`); without this
+# the lookup missed and the deploy ran with no gateway key. When a file
+# spells the key both ways, the exact match wins.
+rb_config_get() {
+  local section="$1" key="$2" file="${3:-$RB_CONFIG_DEFAULT}"
+  local value
+  value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" \
+    'getpath($s | split(".")) | .[$k] // empty' \
+    2>/dev/null)"
+  if [ -z "$value" ]; then
+    local other
+    other="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
+    [ "$other" = "$key" ] || value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$other" \
+      'getpath($s | split(".")) | .[$k] // empty' \
+      2>/dev/null)"
+  fi
+  printf '%s' "$value"
+}
+
+# rb_config_account_provider NAME [FILE]
+#
+# Print the provider of account NAME ("instabox", "hetzner", ...). Empty
+# when the account declares none.
+#
+# The provider is OPTIONAL. An account without one is an InstaBox account:
+# that was the only provider the kit had when the layout was introduced
+# (ADR-012 decision 1), and a config written before the provider field
+# existed must keep working. An account that names an unknown provider is
+# an error the caller reports, not a silently ignored field.
+rb_config_account_provider() {
+  local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
+  rb_config_get "accounts.$name" provider "$file"
+}
+
+# rb_config_account_key NAME [FILE]
+#
+# Print the API key of account NAME. Returns 1 when the account does not
+# exist or has no key. No fallback chain: a missing key is an error
+# the caller reports (ADR-011 decision 1).
+#
+# Two key names are accepted (ADR-012 decision 2):
+#
+#   api_key            the current name. The provider does not appear in
+#                      the key name, so a second provider needs no new
+#                      field.
+#   instabox_api_key   the legacy name. Still read, so a config written
+#                      before the generalization keeps working, but new
+#                      writes use api_key.
+#
+# When both are present, api_key wins: it is the current name, and the
+# legacy one is on its way out.
+rb_config_account_key() {
+  local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
+  local key
+  key="$(rb_config_get "accounts.$name" api_key "$file")"
+  if [ -z "$key" ]; then
+    key="$(rb_config_get "accounts.$name" instabox_api_key "$file")"
+  fi
+  printf '%s' "$key"
+}
+
+# rb_config_account_machines NAME [FILE]
+#
+# Print the names of the machines declared under account NAME, one per
+# line. Empty when the account declares none — declarations are optional.
+rb_config_account_machines() {
+  local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
+  rb_config_parsed "$file" 2>/dev/null | jq -r --arg n "$name" \
+    '.accounts[$n].machines // [] | .[] | .name' 2>/dev/null
+}
+
+# rb_config_export_control VAR... [FILE]
+#
+# Print `export VAR="value"` lines for the named [control] keys, for eval
+# by the caller. Only [control] — never [target], never [accounts]:
+# exporting a provider key into the environment is how the wrong workspace
+# gets chosen silently, and exporting a target-plane secret leaks it into
+# every child process, which is the bug this module exists to close.
+#
+# Each argument is the ENVIRONMENT VARIABLE NAME the caller wants; the
+# file's key is found under that name or its other case (see rb_config_get).
+rb_config_export_control() {
+  local file="${@: -1}"
+  local -a vars=()
+  if [ "${1:-}" = "$file" ]; then
+    vars=()
+  else
+    vars=("${@:1:$#-1}")
+  fi
+  [ "${1:-}" != "$file" ] || file="$RB_CONFIG_DEFAULT"
+  local v
+  for v in "${vars[@]}"; do
+    local value
+    value="$(rb_config_get control "$v" "$file")" || return 1
+    [ -n "$value" ] || continue
+    # printf %q makes the value safe to eval: quotes, spaces, newlines.
+    printf 'export %s=%q\n' "$v" "$value"
+  done
+}
+
+# rb_config_assert_env_absent VAR...
+#
+# A test helper with production value: fail when VAR is present in this
+# shell's exported environment. The kit's guarantee is that [target]
+# values are never exported; this is how that guarantee is checked.
+rb_config_assert_env_absent() {
+  local v
+  for v in "$@"; do
+    if [ -n "${!v:-}" ]; then
+      echo "ASSERTION FAILED: \$$v is set in the environment." >&2
+      return 1
+    fi
+  done
+}

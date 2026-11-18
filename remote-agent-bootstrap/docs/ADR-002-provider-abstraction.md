@@ -71,6 +71,17 @@ The question is where to put the seam.
    traditional SSH host, so every existing invocation keeps working
    unchanged.
 
+   A bare name the kit already knows as one of its InstaBox machines —
+   declared under an account, or listed by an account's machine list —
+   resolves to the InstaBox transport instead. The reason is that the
+   default is wrong for exactly those names: the kit asked the DNS for a
+   host that has no DNS name, the target came back offline, and the
+   report never said why. The default only changes for names the kit
+   recognises; an unknown bare name is still an SSH host, so a typo is
+   still a DNS failure and never a silent attempt to create a machine.
+   The explicit prefix is unchanged and still the clearest way to write
+   a provider target.
+
 5. **One credential store, one SSH config file.**
    `~/.config/remote-agent-bootstrap/config.env` holds `INSTABOX_API_KEY`
    alongside `MAGPIE_GATEWAY_KEY` and `TAILSCALE_AUTH_KEY`, with the

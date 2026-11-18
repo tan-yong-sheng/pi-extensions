@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# validate.sh — run every check the kit has, in one command.
+#
+# The local pre-commit hook and CircleCI run the same checks from this script,
+# so the two gates cannot drift.
+#
+# What it checks:
+#   1. python3 can read TOML (the kit's config format needs 3.11+)
+#   2. every shell script parses (`bash -n`, one file at a time — `bash -n a b`
+#      checks only `a`)
+#   3. every deployed component is also a reported component
+#   4. every relative markdown link resolves
+#   5. the entrypoints' `--help` exits 0
+#
+# Usage: scripts/validate.sh
+# Exit: 0 when all checks pass, 1 otherwise.
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$DIR" || exit 1
+
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+section() {
+  echo
+  echo "=== $1 ==="
+}
+
+# --- 1. the interpreter the kit reads config.toml with --------------------
+#
+# Every check below depends on it, so a missing or too-old interpreter is
+# reported once, here, instead of as a dozen unrelated failures further
+# down. tomllib arrived in Python 3.11.
+section "python"
+if command -v python3 >/dev/null 2>&1; then
+  if ! python3 -c 'import tomllib' 2>/dev/null; then
+    v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo unknown)"
+    echo "FAIL: python3 $v has no tomllib (needs Python 3.11+); the kit cannot read config.toml" >&2
+    echo "      Install a newer python3, or set PYTHONPATH to a tomli install." >&2
+    failures=$((failures + 1))
+  else
+    echo "  ok   python3 can read TOML"
+  fi
+else
+  echo "FAIL: python3 is not on PATH; the kit cannot read config.toml" >&2
+  failures=$((failures + 1))
+fi
+
+# --- 2. syntax ------------------------------------------------------------
+section "shell syntax"
+scripts=(
+  deploy.sh
+  status.sh
+  t3-pair.sh
+  t3-unpair.sh
+  delete.sh
+  providers/instabox.sh
+)
+while IFS= read -r f; do scripts+=("$f"); done < <(ls lib/*.sh scripts/*.sh 2>/dev/null)
+
+for f in "${scripts[@]}"; do
+  # One file per invocation. `bash -n a.sh b.sh` checks only a.sh, so a
+  # loop is the only form that actually covers the list.
+  if bash -n "$f" 2>/tmp/.rb-syntax-err; then
+    echo "  ok   $f"
+  else
+    fail "$f does not parse: $(cat /tmp/.rb-syntax-err)"
+  fi
+done
+rm -f /tmp/.rb-syntax-err
+
+# --- 3. component parity --------------------------------------------------
+section "component parity"
+if ! ./scripts/check-components.sh; then
+  fail "deploy.sh and status.sh disagree about the component registry"
+fi
+
+# --- 4. target discovery --------------------------------------------------
+section "target discovery"
+if ! ./scripts/test-targets.sh; then
+  fail "target discovery does not behave as specified"
+fi
+
+# --- 5b. the ssh transport's option vectors -------------------------------
+section "ssh transport options"
+if ! ./scripts/test-ssh.sh; then
+  fail "ssh and scp do not receive the right options for a target"
+fi
+
+# --- 6. tailscale login ---------------------------------------------------
+section "tailscale login"
+if ! ./scripts/test-tailscale.sh; then
+  fail "the tailscale login step does not behave as specified"
+fi
+
+# --- 7. deploy failure handling -------------------------------------------
+section "deploy failure handling"
+if ! ./scripts/test-deploy-failure.sh; then
+  fail "a failing component does not fail the deploy"
+fi
+
+# --- 8b. credential preflight ---------------------------------------------
+section "credential preflight"
+if ! ./scripts/test-preflight.sh; then
+  fail "the preflight does not validate credentials as specified"
+fi
+
+# --- 9. marked-region editing ---------------------------------------------
+section "marked-region editing"
+if ! ./scripts/test-markedfile.sh; then
+  fail "a region replace does not preserve the file around it"
+fi
+
+# --- 10. ssh_config block editing -------------------------------------------
+section "ssh_config block editing"
+if ! ./scripts/test-sshconfig.sh; then
+  fail "a Host block replace does not preserve the blocks around it"
+fi
+
+# --- 11. the provider's ssh_config lifecycle ---------------------------------
+section "provider ssh_config lifecycle"
+if ! ./scripts/test-instabox-ssh.sh; then
+  fail "a managed entry write does not preserve the operator's blocks"
+fi
+
+# --- 12. config parsing and accessors --------------------------------------
+section "config parsing"
+if ! ./scripts/test-config.sh; then
+  fail "the config accessors do not behave as specified"
+fi
+
+# --- 13. account resolution (ADR-011 decision 2) -------------------------
+section "account resolution"
+if ! ./scripts/test-accounts.sh; then
+  fail "account resolution does not behave as specified"
+fi
+
+# --- 14. the account writer and its layout migration (ADR-012) -------------
+section "account writing"
+if ! ./scripts/test-account-write.sh; then
+  fail "the account writer does not behave as specified"
+fi
+
+# --- 15. target provisioning (ADR-013) -------------------------------------
+section "target provisioning"
+if ! ./scripts/test-provision.sh; then
+  fail "target provisioning does not behave as specified"
+fi
+
+# --- 15b. the remote exec output ------------------------------------------
+section "remote exec output"
+if ! ./scripts/test-exec-output.sh; then
+  fail "the remote exec output does not behave as specified"
+fi
+
+# --- 15c. the pairing report ----------------------------------------------
+section "pairing report"
+if ! ./scripts/test-pairing-report.sh; then
+  fail "a failed pairing does not report its cause"
+fi
+
+# --- 15c2. the peer link expiry ------------------------------------------
+section "peer link expiry"
+if ! ./scripts/test-t3-expiry.sh; then
+  fail "the peer link expiry is not read out of the CLI"
+fi
+
+# --- 15d. the uninstall ---------------------------------------------------
+section "uninstall"
+if ! ./scripts/test-uninstall.sh; then
+  fail "the uninstall does not remove what the deploy installed"
+fi
+
+# --- 16. target discovery and diagnostics (ADR-014) -----------------------
+section "target discovery"
+if ! ./scripts/test-discovery.sh; then
+  fail "target discovery does not behave as specified"
+fi
+
+# --- 17. the machine declaration writer (ADR-014) -------------------------
+section "machine declarations"
+if ! ./scripts/test-machine-decl.sh; then
+  fail "the machine declaration writer does not behave as specified"
+fi
+
+# --- 18. T3 provider enablement -------------------------------------------
+section "T3 provider enablement"
+if ! ./scripts/test-t3-providers.sh; then
+  fail "T3 provider enablement does not behave as specified"
+fi
+
+# --- 19b. delete.sh --------------------------------------------------------
+section "delete.sh"
+if ! ./scripts/test-delete.sh; then
+  fail "delete.sh does not behave as specified"
+fi
+
+# --- 19c. the fleet verifier's argument parser ----------------------------
+#
+# A flag the parser does not advance makes the verifier spin forever at
+# 100% CPU with no output. It was found by running the documented
+# read-only check and waiting for it to come back.
+section "the fleet verifier's argument parser"
+if ! ./scripts/test-verify-fleet-args.sh; then
+  fail "the fleet verifier's argument parser does not behave as specified"
+fi
+
+# --- 19d. the manual pairer surfaces the app link --------------------------
+#
+# The app link is a second credential from the peer link. Only it puts a
+# host in the desktop app's environment list, and the manual pairer is
+# the command an operator runs when they skipped pairing at the prompt.
+section "the manual pairer surfaces the app link"
+if ! ./scripts/test-app-link.sh; then
+  fail "the manual pairer does not surface the app link"
+fi
+
+# --- 19e. the peer link and the app link have different tokens -----------
+#
+# A pairing token is single-use. The peer link and the app each redeem
+# one, so they cannot share.
+section "the peer link and the app link have different tokens"
+if ! ./scripts/test-two-tokens.sh; then
+  fail "the peer link and the app link do not have different tokens"
+fi
+
+# --- 19f. a library does not take the caller's cleanup with it -----------
+#
+# A library that cleans up after itself must not replace the caller's EXIT
+# trap, and must not leave its own temporary directory behind. Both
+# happened: lib/api.sh replaced the trap, and lib/accounts.sh never
+# removed its cache directory. A long-running fleet accumulated thousands
+# of them in TMPDIR.
+section "a library cleans up without taking the caller's cleanup"
+if ! ./scripts/test-cleanup.sh; then
+  fail "a library does not clean up without taking the caller's cleanup"
+fi
+
+# --- 19g. a run leaves no scratch directory behind ------------------------
+#
+# The library scratch directories (ib-api.*, rb-accounts.*) are the ones
+# that filled TMPDIR. The failure mode is invisible from the inside: a
+# script that sources a cleanup-aware library and THEN sets a plain
+# `trap ... EXIT` replaces the library's cleanup. That script's own trap
+# still runs, nothing fails, and the directory just accumulates.
+#
+# So this is checked behaviorally rather than by reading the source: run
+# the kit's own commands, then count what they left in TMPDIR. A plain
+# trap anywhere in the kit shows up here as a growing count.
+section "a run leaves no scratch directory behind"
+if ! ./scripts/test-scratch-clean.sh; then
+  fail "a run leaves a scratch directory behind"
+fi
+
+# --- 19h. the routing check counts the agents it routes -------------------
+#
+# The agent-routing check used to grep the table that "magpie ls" prints.
+# That table shows an agent's settings file beside its model, so a row
+# can match on the path instead of the agent, and an agent whose CLI is
+# not installed is never counted at all. The count it produced was an
+# accident of the file paths, not of the routing.
+section "the routing check counts the agents it routes"
+if ! ./scripts/test-agent-routing.sh; then
+  fail "the routing check does not count the agents it routes"
+fi
+
+# --- 20. documentation links ----------------------------------------------
+section "documentation links"
+if ! python3 ./scripts/check-links.py .; then
+  fail "a markdown link points at a file that does not exist"
+fi
+
+# --- 21. entrypoint help ---------------------------------------------------
+section "entrypoint help"
+for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./delete.sh ./providers/instabox.sh; do
+  if out="$("$cmd" --help 2>&1)"; then
+    echo "  ok   $cmd --help"
+  else
+    fail "$cmd --help exited non-zero"
+    echo "$out" | head -3 >&2
+  fi
+done
+
+# --- 22. uninstall parity ------------------------------------------------
+section "uninstall parity"
+# A persistent marker names a mutation the uninstall has to undo:
+# rb-installed-* records something the deploy installed, rb-enabled-*
+# a setting it turned on. A marker that scripts/teardown.sh never reads
+# leaves that mutation behind, which is how the extension binaries
+# (dcg, pueue, pueued) once survived an uninstall.
+while IFS= read -r marker; do
+  [ -n "$marker" ] || continue
+  if grep -q -- "$marker" scripts/teardown.sh; then
+    echo "  ok   $marker is reverted by the teardown"
+  else
+    fail "$marker is written by the deploy but scripts/teardown.sh never reads it"
+  fi
+done < <(grep -rhoE 'rb-(installed|enabled)-[a-z-]+' \
+  deploy.sh uninstall.sh lib/*.sh scripts/*.sh 2>/dev/null | sort -u)
+
+section "result"
+if [ "$failures" -eq 0 ]; then
+  echo "OK: all kit checks passed"
+  exit 0
+fi
+echo "$failures check(s) failed" >&2
+exit 1

@@ -33,11 +33,37 @@
 #
 # A target is written `<transport>:<name>` (for example `instabox:dev-box`)
 # to select a transport explicitly. A bare name is a traditional SSH host,
-# unless the ssh transport's own config says otherwise.
+# unless the ssh transport's own config says otherwise — or unless the
+# kit knows the name as one of its InstaBox machines, in which case the
+# InstaBox transport is used (see transport_resolve).
+
+# transport_display_name TARGET
+#
+# Print the name of TARGET without its transport prefix. Discovery emits
+# `instabox:<name>` for a machine reached through the API (ADR-014
+# decision 2), and the operator sees the machine name, not the prefix.
+transport_display_name() {
+  local raw="$1"
+  case "$raw" in
+    *:*) printf '%s' "${raw#*:}" ;;
+    *)   printf '%s' "$raw" ;;
+  esac
+}
 
 # transport_resolve TARGET
 #
 # Sets TRANSPORT, TRANSPORT_TARGET and TRANSPORT_ID.
+#
+# For an InstaBox target this also resolves the API KEY for the account
+# that owns the machine (ADR-011 decision 2) and exports it for the
+# duration of the target's work. The key is resolved once per target,
+# before any API call, so the transport itself stays free of provider and
+# account logic.
+#
+# The operator may pin the account explicitly with RB_ACCOUNT; without it,
+# the account is discovered from the API. A machine that no account lists
+# is an error naming the accounts that were searched, and the transport
+# fails rather than deploying with no key.
 transport_resolve() {
   local raw="$1"
 
@@ -46,32 +72,122 @@ transport_resolve() {
       TRANSPORT="ssh"
       TRANSPORT_TARGET="${raw#ssh:}"
       TRANSPORT_ID="$TRANSPORT_TARGET"
+      TRANSPORT_KEY=""
       return 0
       ;;
     instabox:*)
       TRANSPORT="instabox"
       TRANSPORT_TARGET="${raw#instabox:}"
       TRANSPORT_ID="$TRANSPORT_TARGET"
+      TRANSPORT_KEY=""
+      transport_resolve_key "$TRANSPORT_TARGET" || return 1
+      return 0
+      ;;
+    # A bare name is an SSH host by default, and that default is wrong
+    # for a machine that only exists in InstaBox. The operator wrote
+    # "work-box-01", and the kit's own fleet declarations and API
+    # discovery both name that machine "instabox:work-box-01".
+    # Resolving the bare name over SSH asks the DNS for a host that has
+    # no DNS name, so the target came back offline and the report said
+    # nothing about why.
+    #
+    # The fix is to try the InstaBox transport before giving up on the
+    # bare name, not to change the default: a bare name that IS an SSH
+    # host still resolves over SSH, and an InstaBox machine with no SSH
+    # route is exactly the case this repairs.
+    #
+    # A bare name is only re-read as an InstaBox machine when the
+    # operator named a machine the kit knows about. An unknown bare name
+    # stays an SSH host, so a typo is still a DNS failure and not a
+    # silent attempt to create a machine.
+    *)
+      if [ -n "${RB_ACCOUNT:-}" ] || rb_account_owns_machine "$raw"; then
+        TRANSPORT="instabox"
+        TRANSPORT_TARGET="$raw"
+        TRANSPORT_ID="$raw"
+        TRANSPORT_KEY=""
+        transport_resolve_key "$raw" || return 1
+        return 0
+      fi
+      TRANSPORT="ssh"
+      TRANSPORT_TARGET="$raw"
+      TRANSPORT_ID="$raw"
+      TRANSPORT_KEY=""
       return 0
       ;;
   esac
+}
 
-  TRANSPORT="ssh"
-  TRANSPORT_TARGET="$raw"
-  TRANSPORT_ID="$raw"
+# transport_resolve_key MACHINE
+#
+# Resolve the API key for an InstaBox machine, and export it as
+# INSTABOX_API_KEY for the calls that follow.
+#
+# The key is found by the account that owns the machine:
+#
+#   1. RB_ACCOUNT pins it (the operator's explicit choice).
+#   2. Otherwise the account is discovered from the API (ADR-011 decision 2).
+#
+# The key is exported for the duration of the target's work only, and
+# transport_release_key drops it afterwards: a provider key left in the
+# environment is how the wrong workspace gets chosen silently.
+transport_resolve_key() {
+  local machine="$1"
+  TRANSPORT_KEY=""
+  local key rc
+  if [ -n "${RB_ACCOUNT:-}" ]; then
+    key="$(ib_key_for_account "$RB_ACCOUNT")" || return 1
+  else
+    key="$(ib_key_for_machine "$machine")"
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
+      # No account lists the machine. It may simply not exist yet: the
+      # deploy is about to create it (ADR-013 decision 1). The account
+      # that would OWN it is the only account that can create it.
+      #
+      # That is unambiguous when a single account is configured, and it
+      # asks the operator to name one when several are.
+      local account
+      account="$(ib_account_for_new_machine "$machine")" || return 1
+      key="$(ib_key_for_account "$account")" || return 1
+    elif [ "$rc" -ne 0 ]; then
+      # The machine is ambiguous, or its account is unusable. Creating a
+      # second machine with the same name would be wrong, so this is
+      # never a "create it" case.
+      return 1
+    fi
+  fi
+  TRANSPORT_KEY="$key"
+  export INSTABOX_API_KEY="$key"
   return 0
+}
+
+# transport_release_key
+#
+# Drop the resolved key from the environment. Called after the target's
+# work is done, so the key does not outlive the target it belongs to.
+transport_release_key() {
+  unset INSTABOX_API_KEY
+  TRANSPORT_KEY=""
 }
 
 # transport_ensure_ready TARGET
 #
 # Make the target reachable. For a traditional SSH host this is a no-op
-# (the host is expected to be up). For InstaBox it starts the sandbox if it
-# is stopped and waits until it is running and ready.
+# (the host is expected to be up). For InstaBox it creates the sandbox if
+# it does not exist (ADR-013 decision 1) and starts it if it is stopped,
+# then waits until it is running and ready.
+#
+# Creation is skipped when RB_NO_CREATE is set: the operator asked for a
+# deploy that does not spend money.
 transport_ensure_ready() {
   local target="$1"
   transport_resolve "$target"
   case "$TRANSPORT" in
     instabox)
+      if [ "${RB_NO_CREATE:-false}" != true ]; then
+        instabox_ensure_created "$TRANSPORT_TARGET" >/dev/null || return 1
+      fi
       instabox_ensure_ready "$TRANSPORT_TARGET"
       ;;
     ssh)

@@ -11,7 +11,7 @@
 #   ./status.sh                         # compact overview for all hosts
 #   ./status.sh <host>...               # compact overview for specific hosts
 #   ./status.sh <group> [host...]       # group drill-down
-#   ./status.sh --all                   # all hosts in vms.txt or ssh_config
+#   ./status.sh --all                   # all hosts in ssh_config
 #   ./status.sh --list                  # list the groups and their components
 #
 # Groups: tailscale, magpie, t3, pi, dotfiles
@@ -21,8 +21,8 @@
 # "<transport>:<name>", for example "instabox:dev-box".
 #
 # Configuration:
-#   Host list: ~/.config/remote-agent-bootstrap/ssh_config or vms.txt
-#   Override: SSH_CONFIG_FILE=... VMS_FILE=... ./status.sh
+#   Host list: ~/.config/remote-agent-bootstrap/ssh_config
+#   Override: SSH_CONFIG_FILE=... ./status.sh
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,11 +37,16 @@ source "$DIR/lib/ssh.sh"
 source "$DIR/lib/instabox.sh"
 # shellcheck source=lib/api.sh
 source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 SCRIPTS_DIR="$DIR/scripts"
 REGISTRY="$DIR/lib/components.tsv"
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
@@ -52,17 +57,19 @@ TARGET=""
 LIST_ONLY=false
 
 # ---------------------------------------------------------------------------
-# Load config file if it exists (does not override existing env vars)
+# Load config.toml — parsed, never sourced (ADR-009 decision 6). status.sh
+# needs no credentials: it only resolves targets, so a missing or
+# unparseable file is fatal only when discovery would need it.
+#
+# The python check is unconditional: target discovery now reads the
+# accounts and their declared machines (ADR-014), so it needs a parser.
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  # A config file the user cannot read must not abort the run: --help and
-  # diagnostics still need to work. `if !` disables errexit for the source,
-  # so an unreadable file is reported, not fatal.
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
   fi
-  set +a
-fi
+}
 
 # ---------------------------------------------------------------------------
 # Registry access
@@ -186,24 +193,22 @@ load_targets() {
   if [ ${#TARGETS[@]} -ne 0 ]; then
     return
   fi
-  if [ -r "$VMS_FILE" ]; then
-    while IFS= read -r line; do
-      line="${line%%#*}"; line="$(echo "$line" | xargs)"
-      [ -n "$line" ] && TARGETS+=("$line")
-    done < "$VMS_FILE"
-  elif [ -r "$SSH_CONFIG_FILE" ]; then
-    while IFS= read -r line; do
-      case "$line" in
-        Host\ *|host\ *)
-          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
-            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
-          done ;;
-      esac
-    done < "$SSH_CONFIG_FILE"
-  else
-    echo "No targets. Create $SSH_CONFIG_FILE, $VMS_FILE, or pass hosts as arguments." >&2
+  local discovered
+  # ADR-014 decision 2: declared fleet, then the API, then ssh_config.
+  #
+  # Status never creates anything: it reports, and a sandbox costs money
+  # from the moment it exists (ADR-013 decision 2).
+  ensure_config_parsed
+  discovered="$(rb_discover_targets)" || true
+  if [ -z "$discovered" ]; then
+    # The operator needs to know why nothing was found: no account, a
+    # broken account, or an empty fleet are different problems.
+    rb_account_diagnostics || true
     exit 1
   fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
 }
 
 load_targets
@@ -269,34 +274,47 @@ if [ "$MODE" = "overview" ]; then
   echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
   echo "============================================================"
 
-  # HOST, SSH, then one column per group.
-  header="HOST SSH"
-  sep="------------------ --------"
+  # HOST, then one column per group with fixed-width alignment.
+  # Column width is at least max(len(group), 8) + 2 so status strings like
+  # MISSING / DEGRADED and group names never collide or misalign columns.
+  fmt="%-18s"
+  hdr_args=("HOST")
+  sep_args=("------------------")
   for g in "${OVERVIEW_GROUPS[@]}"; do
-    header="$header $g"
-    sep="$sep ---------"
+    w="${#g}"
+    [ "$w" -lt 8 ] && w=8
+    w=$((w + 2))
+    fmt="$fmt %-${w}s"
+    hdr_args+=("$g")
+    sep_args+=("$(printf "%*s" "$w" "" | tr ' ' '-')")
   done
-  printf "%s\n" "$header"
-  printf "%s\n" "$sep"
+  fmt="$fmt\n"
+
+  # shellcheck disable=SC2059
+  printf "$fmt" "${hdr_args[@]}"
+  # shellcheck disable=SC2059
+  printf "$fmt" "${sep_args[@]}"
 
   for host in "${TARGETS[@]}"; do
     TARGET="$host"
-    DISPLAY_HOST="$host"
+    DISPLAY_HOST="$(transport_display_name "$host")"
 
     if ! transport_reachable "$TARGET"; then
-      row="$DISPLAY_HOST DOWN"
-      for g in "${OVERVIEW_GROUPS[@]}"; do row="$row -"; done
-      printf "%s\n" "$row"
+      row_args=("$DISPLAY_HOST")
+      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("OFFLINE"); done
+      # shellcheck disable=SC2059
+      printf "$fmt" "${row_args[@]}"
       OFFLINE=$((OFFLINE + 1))
       continue
     fi
     out="$(probe_remote overview 2>/dev/null || echo '')"
-    row="$DISPLAY_HOST UP"
+    row_args=("$DISPLAY_HOST")
     for g in "${OVERVIEW_GROUPS[@]}"; do
       v="$(overview_value "$g" "$out" 2>/dev/null || true)"
-      row="$row ${v:--}"
+      row_args+=("${v:--}")
     done
-    printf "%s\n" "$row"
+    # shellcheck disable=SC2059
+    printf "$fmt" "${row_args[@]}"
     ONLINE=$((ONLINE + 1))
   done
   print_summary
@@ -315,58 +333,61 @@ echo "============================================================"
 # reads one table instead of four.
 case "$GROUP" in
   tailscale)
-    printf "%-18s %-10s %-16s %-20s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "VERSION"
-    printf "%-18s %-10s %-16s %-20s %s\n" "------------------" "----------" "----------------" "--------------------" "-------"
+    printf "%-18s %-10s %-16s %-20s %-8s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "ONLINE" "HEALTH"
+    printf "%-18s %-10s %-16s %-20s %-8s %s\n" "------------------" "----------" "----------------" "--------------------" "--------" "------------------------------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:tailscale 2>/dev/null || echo '0|||')"
-      IFS='|' read -r present state ip ver <<< "$out"
+      out="$(probe_remote group:tailscale 2>/dev/null || echo '0||||')"
+      IFS='|' read -r present state ip ver online health <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-" "-"
       else
-        printf "%-18s %-10s %-16s %-20s %s\n" "$DISPLAY_HOST" "OK" "${ip:--}" "${state:--}" "${ver:--}"
+        # The backend can report itself Running with a dead control
+        # connection (observed live 2026-11-15), so the Online flag and
+        # Health[] are shown, not the state alone.
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "OK" "${ip:--}" "${state:--}" "${online:--}" "${health:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
     ;;
   magpie)
-    printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "HOST" "PRESENT" "PROVIDER" "DAEMON" "ROUTING" "VERSION" "SYNC/MODEL"
-    printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "------------------" "----------" "----------" "----------" "---------" "------------------------" "----------"
+    printf "%-18s %-10s %-10s %s\n" "HOST" "PRESENT" "DAEMON" "VERSION"
+    printf "%-18s %-10s %-10s %s\n" "------------------" "----------" "----------" "------------------------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:magpie 2>/dev/null || echo '0|||||')"
-      IFS='|' read -r present prov daemon routing ver sync_sig <<< "$out"
+      out="$(probe_remote group:magpie 2>/dev/null || echo '0|MISSING|')"
+      IFS='|' read -r present daemon ver <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "MISSING" "MISSING" "-" "-" "-" "-"
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
       else
-        printf "%-18s %-10s %-10s %-10s %-9s %-24s %s\n" "$DISPLAY_HOST" "OK" "${prov:--}" "${daemon:--}" "${routing:-0}" "${ver:--}" "${sync_sig:--}"
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "OK" "${daemon:--}" "${ver:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
     ;;
   t3)
-    printf "%-18s %-10s %-12s %-8s %s\n" "HOST" "PRESENT" "SERVICE" "MODE" "VERSION"
-    printf "%-18s %-10s %-12s %-8s %s\n" "------------------" "----------" "------------" "--------" "-------"
+    printf "%-18s %-10s %-10s %-8s %s\n" "HOST" "PRESENT" "DAEMON" "MODE" "VERSION"
+    printf "%-18s %-10s %-10s %-8s %s\n" "------------------" "----------" "----------" "--------" "----------------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       out="$(probe_remote group:t3 2>/dev/null || echo '0||||')"
       IFS='|' read -r present ver svc mode <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
       else
-        printf "%-18s %-10s %-12s %-8s %s\n" "$DISPLAY_HOST" "OK" "${svc:--}" "${mode:--}" "${ver:--}"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "OK" "${svc:--}" "${mode:--}" "${ver:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
@@ -375,9 +396,9 @@ case "$GROUP" in
     printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "DEPENDENCIES" "MISSING" "RUNTIME" "VERSION"
     printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "------------------" "----------" "--------------" "--------------" "----------------------" "------------" "-------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "SSH DOWN"
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       # The expected extension count is what the control machine tracks; the
@@ -399,9 +420,9 @@ case "$GROUP" in
     printf "%-18s %-12s %-14s %s\n" "HOST" "REPO" "SYNC" "DRIFTED"
     printf "%-18s %-12s %-14s %s\n" "------------------" "------------" "--------------" "------------------------------"
     for host in "${TARGETS[@]}"; do
-      TARGET="$host"; DISPLAY_HOST="$host"
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "SSH DOWN"
+        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       out="$(probe_remote group:dotfiles 2>/dev/null || echo '0|0|0|0|0|')"

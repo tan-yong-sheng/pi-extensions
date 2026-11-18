@@ -1,51 +1,94 @@
-# PLAN: Centralized configuration and the secrets/hooks rollout
+# PLAN: Roadmap for the remote-agent bootstrap
 
-> **Status: active (2026-11-14).** This plan supersedes the previous
-> `status.sh` reporting plan, which landed as ADR-005 and ADR-003 and is kept
-> in the history. The work now in front of us is the local configuration
-> layout, the accounts and secrets slices, and the lifecycle hooks.
+> **Status: active (2026-11-18).** This plan records what the kit is being
+> changed to do next, in the order it should be done, and why. It merges the
+> two plans that were in flight: the configuration, accounts, secrets and
+> lifecycle-hooks plan of 2026-11-14, and the pairing, per-service-namespace
+> and Magpie-sync roadmap. The earlier `status.sh` reporting plan landed as
+> ADR-003 and ADR-005 and is kept in the git history; its condensed record is
+> at the bottom of this file.
 
 ## Goal
 
-Make the control machine's configuration **one file a human fills in**, that the
-kit can also work in, without the kit needing a second mechanism for the same
-purpose, and without the kit ever reading or writing `~/.ssh`.
+Make one command produce a host that is *usable*, not merely *installed*, on a
+control machine whose configuration is one file a human fills in.
 
-Outcomes, in priority order:
+Outcomes:
 
-1. **One file the operator edits.** `~/.config/remote-agent-bootstrap/config.toml`
+1. **One command per host.** `./deploy.sh <target>` provisions the machine,
+   installs the stack and leaves the operator's local T3 Code app linked to
+   it; `./deploy.sh --uninstall <target>` reverses that in the same order.
+2. **One file the operator edits.** `~/.config/remote-agent-bootstrap/config.toml`
    holds every account, every credential and the declared fleet.
-   `config.env`, `target.env`, `ssh.d/` and `vms.txt` go away.
-2. **One SSH config file.** Every host — the operator's and the kit's — lives
+   `config.env`, `target.env`, `ssh.d/` and `vms.txt` are gone.
+3. **One SSH config file.** Every host — the operator's and the kit's — lives
    in `~/.config/remote-agent-bootstrap/ssh_config`, in OpenSSH's own format.
    The operator's personal hosts stay there; the kit's blocks are generated.
-3. **Three files in the config directory.** `config.toml`, `ssh_config`,
+4. **Three files in the config directory.** `config.toml`, `ssh_config`,
    `ssh_known_hosts`. Nothing else.
-4. **One account mechanism.** `--account` selects a key on every entrypoint,
+5. **One account mechanism.** `--account` selects a key on every entrypoint,
    without a second config format and without a prefix convention.
-5. **Secrets that reach targets.** A value the operator declares lands where
+6. **Per-service configuration namespaces.** The kit's configuration moves
+   from one flat `[control]` table to `[services.<name>]`, with `[control]`
+   kept readable as a fallback.
+7. **Secrets that reach targets.** A value the operator declares lands where
    the target can use it, over both transports, with its exposure stated.
-6. **Hooks that are visible.** A post-deploy hook runs when its inputs change,
+8. **Hooks that are visible.** A post-deploy hook runs when its inputs change,
    retries when it fails, and is reported by `status.sh`.
+9. **Magpie's native sync** (`magpie s3`) replaces the kit's hand-written
+   Magpie config where they overlap.
 
-## Baseline (2026-11-14)
+## Current state (baseline)
 
-What is true today, verified in the code:
+Verified live on `instabox:work-box-01` (2026-11-15):
 
-| Fact | Evidence |
-|---|---|
-| `--all` reads `ssh_config` only, and never follows its `Include` line | `deploy.sh:129-145`, `status.sh:189-205`, `t3-pair.sh:102-118`, `t3-unpair.sh:97-113` |
-| Managed InstaBox hosts live in `ssh.d/<name>.conf` and are invisible to `--all` | no `ssh.d` reference in any of the four scripts except `deploy.sh:343` |
-| `vms.txt` is read first when present and shadows `ssh_config`, but is never written | no `> "$VMS_FILE"` in the tree |
-| A managed SSH entry is replaced whole on every token rotation | `providers/instabox.sh:184`, `cat > "$path"` |
-| `refresh_known_host` finds its host by taking the *first* `HostName` in the file | `providers/instabox.sh:216-218` — wrong for a multi-host file |
-| `~/.ssh` is never written, but `~/.ssh/known_hosts` and `~/.ssh/id_*` are still *read* for hand-written hosts | `ssh -G` shows the defaults; only `ssh.d/*.conf` sets `UserKnownHostsFile` |
-| The four entrypoints each carry their own copy of the discovery logic | four near-identical `load_targets` bodies |
-| `config.env` is sourced with `set -a`, so every value in it is exported into every child | `deploy.sh:77`, `status.sh:61` |
+- `deploy.sh` runs the whole registry: tailscale, magpie, magpie-daemon,
+  provider, agent-routing, t3, pi, extensions, ext-deps, dotfiles-repo,
+  dotfiles. The deploy completed with 0 failed; `t3code.service` is active
+  in daemon mode (`t3 serve --host 0.0.0.0 --port 3773 --lan`).
+- `t3-pair.sh` already mints a remote pairing token and consumes it locally
+  (`t3 environment link <url> --pairing-code <token>`). It works — it is a
+  **separate command**, so a deploy leaves the operator with a second step
+  to remember.
+- `deploy.sh --uninstall` already drops the local T3 link, by calling
+  `t3-unpair.sh --local-only`. So the teardown half exists; the install half
+  is not in the deploy.
+- `magpie provider add remote-magpie … id=hub` registers the control
+  gateway on the remote, and `scripts/agent-routing.sh` hardcodes six
+  `magpie <agent> hub/group/router-coding` calls.
+- `config.toml` has four table kinds: `[accounts.<name>]`,
+  `[[accounts.<name>.machines]]`, `[control]` (gateway url/key, tailscale
+  key), `[target]` (per-target secrets, never exported).
+- The control machine already runs Magpie's own S3 sync
+  (`s3://magpie-sync` on R2, `auto 30`), carrying providers, keys, settings,
+  profiles, agents' models, library, memory, usage and sign-ins.
 
-The last row is why the target plane must never be sourced into the control
-machine's environment. Splitting the file was a mitigation; ADR-009 removes
-the `set -a` itself, so the split becomes structure rather than convention.
+- The configuration layout landed on `feat/remote-agent-bootstrap-minimal`
+  (slice 1a, ADR-009 and ADR-011): all five entrypoints read `config.toml`,
+  targets are discovered from `ssh_config`, and `config.env`, `ssh.d/` and
+  `vms.txt` are gone. `config.toml` is the only prerequisite (ADR-014).
+- The deploy pairs and the uninstall unpairs (phase 1, landed): `deploy.sh`
+  takes `--no-pair`, `--pair-ttl` and `--pair-access`, and runs the pairing
+  phase after every host is deployed.
+- `delete.sh` exists (phase 5, landed): it runs the uninstall first and then
+  destroys the sandbox.
+
+### Gaps
+
+- **Gap A — closed.** A deploy pairs: the pairing phase runs after every
+  host is deployed, and `deploy.sh --uninstall` tears down the Tailscale
+  Serve mapping as well as the local link (phase 1, landed).
+- **Gap B — closed.** The pairing code, the Tailscale Serve mapping and
+  the local link are all part of the deploy's own lifecycle (phase 1,
+  landed).
+- **Gap C — `[control]` is a mixed bag.** Three unrelated products'
+  credentials share one flat table, and the table's name says nothing about
+  what it holds. This is Phase 2.
+- **Gap D — Magpie configuration is duplicated by hand.** The provider
+  registration and the six agent routings are hardcoded in scripts, while
+  Magpie has a native sync that already carries the same information
+  (agents' models = the routing bindings; providers = the provider
+  registration). This is Phase 3.
 
 ## Decisions
 
@@ -61,6 +104,13 @@ the `set -a` itself, so the split becomes structure rather than convention.
 ## Work items
 
 ### 1a. Centralized configuration (ADR-009)
+
+> **Landed.** Slice 1a is implemented on `feat/remote-agent-bootstrap-minimal`
+> (`lib/config.sh`, `lib/markedfile.sh`, `lib/sshconfig.sh`,
+> `lib/accounts.sh`, `lib/preflight.sh`, `scripts/migrate-config.sh`). The
+> steps below are the record of what was built; the verification list is the
+> acceptance criteria for the change.
+
 
 The largest and the most delicate. It carries a breaking change for existing
 setups, so it goes in its own PR. The merged ADR-009 gives `ssh_config`
@@ -125,7 +175,6 @@ No implementation steps are scheduled under 2a. The former proposal to map
 `[target]` values into create-time `env` and stage them over SSH is withdrawn:
 those mechanisms have different semantics and do not constitute a general
 credential-delivery path.
-
 
 ### 2b. Lifecycle hooks
 
@@ -278,6 +327,285 @@ instabox login
 instabox secrets set RB_PROBE --direct < /dev/null && instabox secrets rm RB_PROBE --yes
 ```
 
+## Roadmap phases
+
+Each phase is one commit and ends in a verifiable state. Phases 1 and 5 have
+landed; phases 2, 3 and 4 are open.
+
+### Phase 1 — the deploy pairs, and the uninstall unpairs
+
+> **Landed.** `deploy.sh` runs the pairing phase after every host is deployed
+> and takes `--no-pair`, `--pair-ttl` and `--pair-access`; `--uninstall` tears
+> down the remote Tailscale Serve mapping as well as the local link. The
+> design below is the record of what was built.
+
+
+**Rule: `deploy.sh` is one command, and the T3 link is part of what it
+installs.** ADR-004 already made the uninstall drop the local link; this
+completes the pair so the two halves live in the same command.
+
+Order inside `deploy.sh`:
+
+```
+… registry components install in file order …
+  T3          (t3.sh: installs t3, writes t3code.service, enables it)
+  PAIRING     (new: mint + link)
+  PI          (pi, extensions, ext-deps)
+  DOTFILES    (dotfiles-repo, dotfiles)
+```
+
+Pairing runs **after** T3 and **before** the Pi steps, because pairing needs
+`t3 serve` to be up, and because a failed pair should not prevent the rest
+of the stack from installing.
+
+What "pairing" means, per host:
+
+1. `t3 serve` must be active. `scripts/t3.sh` already installs it as a
+   `systemd --user` service; the deploy waits for it to be active.
+2. Tailscale Serve must be provisioned. `scripts/t3.sh` already sets the
+   Tailscale operator role (`tailscale set --operator=$USER`) so
+   `t3 pair --tailscale` can publish the endpoint. Pairing fails loudly with
+   the reason (no Tailscale, logged out, no Serve config) rather than
+   minting a URL the operator's machine cannot reach.
+3. `t3 pair --tailscale --ttl <ttl> --label <label>` on the remote; parse
+   `Token:` and `Pairing URL:`.
+4. The URL must be a `https://*.ts.net` URL. Anything else is rejected.
+5. `t3 environment link <url> --pairing-code <token> --access <mode>` on the
+   control machine.
+
+**Reuse, do not rewrite.** `t3-pair.sh` already implements steps 1–5
+(`t3-pair.sh:203-380`), including the retry, the URL guard, and the
+"print the command by hand" fallback. The deploy should call that logic
+rather than have a second copy. Two ways:
+
+| Option | Shape | Cost |
+|---|---|---|
+| **A. `deploy.sh` shells out to `t3-pair.sh`** | `deploy.sh` calls `t3-pair.sh <target>` after the registry loop | smallest diff; the pairing code stays in one file; `t3-pair.sh` keeps its own CLI |
+| **B. extract a library** | move the per-host pairing into `lib/t3pair.sh`, and both `t3-pair.sh` and `deploy.sh` call it | cleaner seam, one copy of the logic; larger diff, touches a working script |
+
+**Recommendation: A for this wave, B when `t3-pair.sh` next changes.** A is
+a few lines in `deploy.sh` and cannot break the proven script. The rule
+against duplication still holds because there is one implementation — the
+deploy calls it.
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--no-pair` | deploy, do not pair |
+| `--pair-ttl <dur>` | token lifetime (default `15m`, same as `t3-pair.sh`) |
+| `--pair-access <mode>` | `read-only`…`full-access` (default `full-access`) |
+
+`--dry-run` prints the pairing plan and changes nothing — it must not mint
+a token or touch the local T3 database.
+
+**Uninstall is the reverse, and now is.**
+`deploy.sh --uninstall` runs the remote T3 teardown (`scripts/t3-unpair.sh`:
+stop the t3code service, turn the Tailscale Serve mapping off) FIRST, then
+`scripts/teardown.sh` for the rest. The T3 teardown must come first because
+`scripts/teardown.sh` logs Tailscale out, and a Serve mapping cannot be
+cleared by a logged-out tailscaled. Then the local link is dropped. That
+fixes Gap B: the Serve mapping no longer survives an uninstall.
+
+Order in the uninstall (reverse of the deploy):
+
+```
+  remote T3 surface teardown   (scripts/t3-unpair.sh: t3code stop, Serve off)
+  remote components removal    (scripts/teardown.sh)
+  local T3 link drop           (lib/t3.sh)
+  …
+```
+
+The rule stays ADR-004's: **the local link is dropped whether or not the
+remote teardown succeeded** — a link to a dead host is the problem the
+operator is trying to solve.
+
+**Verify:** live on a fresh sandbox, one command leaves the environment in
+`t3 environment list`.
+
+### Phase 2 — `config.toml`: `[control]` retired, per-service namespaces
+
+> **Open.** The config reader, the fallback chain, the `[control]`
+> deprecation notice, `provider.sh` and `agent-routing.sh` reading config
+> instead of hardcoded values, and the preflight checks are not implemented.
+
+
+**Goal: one obvious home per product, and one flat table retired.**
+
+```toml
+[services.tailscale]
+auth_key = "tskey-…"                 # fallback: [control].tailscale_auth_key
+
+[services.magpie]
+daemon_flags = "--web --lan"
+
+[services.magpie.hub]                # the peer Magpie the fleet points at
+enabled = true
+url  = "http://100.94.91.88:3425"    # fallback: [control].magpie_gateway_url
+key  = "sk-…"                        # fallback: [control].magpie_gateway_key
+id   = "hub"                         # provider id on the remote
+name = "remote-magpie"               # provider name on the remote
+group = "router-coding"              # used as hub/group/<group>
+agents = ["pi", "claude", "codex", "opencode", "dsh", "hermes"]
+
+[services.magpie.s3]                 # magpie's native sync
+enabled = true
+bucket = "magpie-sync"
+endpoint = "https://<account>.r2.cloudflarestorage.com"
+region = "auto"
+path_style = true
+access_key_id = "…"
+secret_access_key = "…"
+passphrase = "…"                     # same on the control machine and every VM
+sections = ["library"]               # library | providers | keys | agents | …
+follow = true
+auto_minutes = 15
+```
+
+Decisions:
+
+- **`[control]` is deprecated, not deleted.** Its three keys stay readable
+  as fallbacks; the kit prints a one-line notice naming the new location.
+  The table is removed once no config uses it.
+- **Precedence:** `env > [services.*] > [control] legacy > default`.
+- **A table is optional.** A config with no `[services]` behaves exactly as
+  today — no migration is forced.
+- **No per-component toggle framework.** `[services.*]` holds *settings*;
+  it is not a component registry and does not gain `enabled` per component
+  except where a *feature* has one (hub, s3). The registry
+  (`lib/components.tsv`) remains the only list of what exists.
+- **The table names match the product**, not the provider instance:
+  `services.magpie.hub`, not `services.magpie.remote-magpie`. The provider
+  *name* is a value inside it (`name = "remote-magpie"`).
+- **`s3` is named after the backend**, not the word "sync", because
+  `magpie sync` already means "refresh the model catalog", and because
+  Magpie also offers WebDAV and GitHub backends with different fields.
+
+**Verify:** an existing config with only `[control]` deploys identically; a
+config with `[services.magpie.hub]` deploys with the new values.
+
+### Phase 3 — Magpie native sync replaces the hand-written Magpie config
+
+> **Open.** No `magpie-sync` component exists in `lib/components.tsv`, and
+> `magpie provider add remote-magpie` plus the six hardcoded
+> `magpie <agent> hub/group/router-coding` calls are still in place.
+
+
+**`magpie s3` on the remote, `follow on`, pulls the library.**
+
+Magpie's sync sections are `providers, settings, profiles, keys, agents,
+library, memory, usage, sign-ins`. What the kit does by hand today maps
+onto them:
+
+| Kit does by hand | Magpie section | Can the kit drop it? |
+|---|---|---|
+| `magpie provider add remote-magpie … id=hub` | `providers` | yes, if `providers=yes` |
+| `magpie <agent> hub/group/router-coding` ×6 | `agents` | yes, if `agents=yes` |
+| `magpie daemon install --web --lan` | — (not synced) | no, still the kit's job |
+| instructions, MCP servers, skills | `library` | — (not synced today) |
+
+**This is a trust-boundary decision, not a refactor.**
+
+- `sections = ["library"]` → the VM stays a *hub client*: it keeps its own
+  `hub` provider and its own `hub/group/…` bindings, and pulls the library
+  (instructions, MCP servers, skills) from the bucket. **`agent-routing`
+  and `provider` both stay.**
+- `sections = ["providers", "keys", "agents", "library"]` → the VM becomes a
+  *replica*: every cloud API key is replicated to every VM (sealed with the
+  passphrase, but replicated), the local `hub` provider becomes
+  unnecessary, and `agent-routing` and `provider` can be **deleted**.
+
+**Recommendation: ship `library` first** (one new component, no
+deletions), then pilot the full set on **one** VM and check
+`magpie s3 preview` and `magpie pi` on it before touching `agent-routing`.
+The pilot is required because the control machine binds its agents to
+`magpie/group/router-coding` — its *own* group — so a synced binding
+resolves against the VM's own gateway, and the group must exist there.
+
+**What Magpie's library does not carry: Pi's hooks and subagents.**
+`magpie library` covers exactly three categories — instructions, MCP
+servers, skills. There is no `magpie library hooks` or `magpie library
+subagents`, and `magpie --help` has no hook/subagent command at all. Pi's
+hooks and subagents live in `~/.pi/agent` and keep flowing through the
+existing `git archive` of `extensions/` and `dotfiles/`. **One transport
+per tool**, deliberately.
+
+**Verify:** live on a pilot VM, the library is present and the hub still
+routes.
+
+### Phase 4 — decide the replication model
+
+Pilot `sections = ["providers","keys","agents","library"]` on one VM. If the
+bindings resolve, delete the `agent-routing` and `provider` components and
+retire the hub. If they do not, keep the hub and document why. This is the
+second half of Phase 3: Phase 3 ships `sections = ["library"]` first, and the
+pilot decides whether the hub can be retired.
+
+### Phase 5 — `delete.sh`: the third lifecycle command
+
+> **Landed.** `delete.sh` is in the tree: it runs the uninstall first and
+> then destroys the sandbox, refuses a bare invocation, and has no fleet
+> default. The design below is the record of what was built.
+
+
+**Job it owns** (ADR-004: a new script needs a job no existing script does):
+destroy the InstaBox sandbox and its disk. `deploy.sh --uninstall`
+deliberately stops at the sandbox — deleting it destroys the disk and is a
+separate, explicit decision. Today that decision is only reachable through
+the provider-internal command (`providers/instabox.sh delete <name>
+--yes`); `delete.sh` gives it a top-level name like the other lifecycle
+verbs (`deploy`, `uninstall`, `start`, `stop`).
+
+**Shape: a thin dispatcher with uninstall folded in (decided 2026-11-16).**
+
+Per target, in order:
+
+1. **Uninstall runs implicitly, first.** The remote T3 surface teardown
+   (t3code service, Tailscale Serve mapping), the component removal, the
+   local T3 link drop and the managed SSH entry removal can only run
+   cleanly while the VM is alive. Deleting first would leave stale local
+   links and SSH entries. So `delete.sh <target>` runs
+   `deploy.sh --uninstall <target>` and only deletes the sandbox when the
+   uninstall succeeded. One command, correct ordering guaranteed.
+2. **Then the sandbox delete**: the InstaBox API delete call for that
+   machine, confirmation skipped (`--yes` semantics) because the script's
+   own guard is the confirmation.
+3. **Absent is success.** A target that does not exist (already deleted,
+   never created) is reported and skipped, not a failure — the same
+   convention uninstall uses for an already-clean host.
+
+**Guard, mirroring `uninstall.sh` but stricter:** a bare invocation is
+refused (exit 2, usage + discovered fleet). The fleet-default convenience
+of `start.sh`/`stop.sh` does **not** apply: deleting a VM is destructive
+and irreversible — the disk does not come back — so targets must be named,
+or `--all` typed explicitly. The refusal message states that this destroys
+the machines' disks, and that uninstall alone (`./uninstall.sh`) is the
+reversible alternative.
+
+**No preflight.** Deletion must work when credentials are half-broken,
+like an uninstall; only the account's InstaBox key is needed.
+
+**Flags:** `--all`, `--account <name>`, `--dry-run` (pass-through: shows
+the uninstall plan and the delete call, changes nothing).
+
+**Companion change — uninstall notices:**
+
+- The bare-invocation refusal in `uninstall.sh` gains one line: the VM
+  itself is not touched by an uninstall; to destroy it, run
+  `./delete.sh <target>`.
+- The post-uninstall notice in `deploy.sh` ("To delete it:
+  providers/instabox.sh delete …") is reworded to point at
+  `./delete.sh <target>` — the operator-facing name, not the
+  provider-internal command.
+
+**Out of scope:** T3 Connect deregistration (no CLI exists — manual, in
+the T3 Code desktop app); snapshot handling (the provider script already
+owns `snapshot-delete`); no fleet default (see guard above).
+
+*Verify: on a throwaway sandbox, `./delete.sh <target>` runs the uninstall
+and then deletes the machine; the machine disappears from the provider
+list and no local T3 link or SSH entry remains.*
+
 ## Sequencing
 
 > **Reconciled against the implementation on 2026-11-15.** 1a is already
@@ -305,6 +633,11 @@ the kit's selection path uses the ordinary machine API key.
 ADR-009 is one change, not two. It shares the marker and
 atomic-write machinery, and splitting them would write that machinery twice.
 
+The roadmap phases interleave with these work items. Phases 1 and 5 have
+landed. Phases 2 (`[services.*]`) and 3 (Magpie sync) are open and
+independent of the hooks sequence; Phase 4 is decided by the Phase 3 pilot.
+2a remains unscheduled, so 2b and 2c stay blocked.
+
 ## Non-goals / constraints
 
 - No `~/.ssh` read, write, or migration. The kit redirects ssh away from it;
@@ -316,6 +649,12 @@ atomic-write machinery, and splitting them would write that machinery twice.
   Secrets and their destinations; operators create and rotate values outside
   the kit. Target-plane values live in `[target]`.
 - No opt-out flags on a deploy (ADR-003).
+- No `[services.*]`-as-a-component-registry. `lib/components.tsv` stays the
+  single list of what exists and what status reports (ADR-003 parity).
+- No forced migration. `[control]` keeps working until the user moves it.
+- No secret material in output, logs, or committed files.
+- The pairing code and the S3 secret never travel on a command line (ADR-007).
+- One command per host stays the contract (ADR-001).
 
 ## Open questions
 
@@ -346,22 +685,81 @@ atomic-write machinery, and splitting them would write that machinery twice.
 9. **`config.toml` migration scope.** Does `scripts/migrate-config.sh` also
    import existing `ssh.d/*.conf` entries into `[[accounts.<name>.machines]]`,
    or is that a separate step?
+10. **Pairing failure.** Should `deploy.sh` fail when pairing fails, or warn
+    and continue? *Answered by the implementation: a failed pairing counts
+    the host as failed and the deploy exits non-zero.*
+11. **Pairing code storage.** Should the pairing code be stored anywhere so a
+    later `t3 environment list` can be reconciled without the remote?
+    *Unresolved.*
+12. **`magpie s3` on a headless VM.** Does it need the `--lan` daemon flavour,
+    or does the sync need the full app? *Unresolved — test in Phase 3.*
 
 ## Decision record
 
 - **2026-05-29** — capture the extended `status.sh` plan. Landed as ADR-003
   and ADR-005.
-- **2026-11-14** — configuration unification decided: one SSH config file,
-  marked blocks, atomic writes, `~/.ssh` untouched (ADR-009). `ssh.d/` and
-  `vms.txt` are removed. Accounts, secret delivery and hooks are recorded in
-  ADR-006, ADR-007, ADR-008 and the SPEC. ADR-007 is amended to separate Secret
-  value writes from machine selection and to specify Direct Secrets.
-- **2026-11-15** — lifecycle hooks decided (ADR-008). Declarations in
-  `config.toml` as `[[hooks]]`; scripts in `hooks/` next to the config, never
-  in a repo; target selection by `tags` on machine declarations, which amends
-  ADR-006 decision 2's refusal of per-account hook overrides.
-- **2026-11-15** — ADR-008 reconciled against
-  `feat/remote-agent-bootstrap-minimal` (HEAD `33d5cd4`). Three findings
-  change the plan: the target plane does not exist in the implementation, the
-  account key name is now `api_key` (ADR-012), and the two branches merge with
-  three documentation conflicts and no code conflicts.
+- **2026-11-14** — the local configuration layout, the accounts and secrets
+  slices, and the lifecycle hooks become the work in front of the kit. ADR-006
+  records the two-file layout and is superseded by ADR-009; ADR-007 records
+  the secret-delivery options; ADR-008 proposes lifecycle hooks.
+- **2026-11-15** — hooks move into `config.toml` as `[[hooks]]` with scripts in
+  the config directory, operator-controlled and never repo-controlled (ADR-008).
+  Placement of the declaration is decided by experiment: it goes outside the
+  managed region because `rb_config_write_account` and `rb_config_write_machine`
+  preserve `[[hooks]]` and machine `tags`.
+- **2026-11-15** — reconcile the plan against
+  `feat/remote-agent-bootstrap-minimal` (HEAD `33d5cd4`): three documentation
+  conflicts and no code conflicts. Slice 1a is already implemented there.
+- **2026-11-15** — the deploy pairs and the uninstall unpairs, in one command
+  pair; `config.toml` gains per-service namespaces and retires `[control]`;
+  Magpie's native sync is adopted for the library first and the replication
+  model is decided by a pilot, not an assumption.
+- **2026-11-16** — `delete.sh` destroys the sandbox and runs the uninstall
+  implicitly first, in that order; its guard mirrors `uninstall.sh` (no fleet
+  default) because deleting a disk is irreversible.
+- **2026-11-16** — the target plane is not built: no `[target]` credential
+  delivery, and the former `[target]` → create-time `env` proposal is
+  withdrawn. Direct Secrets are selected, not delivered.
+- **2026-11-18** — merge the two plans into this file. Phases 1 and 5 are
+  recorded as landed; phases 2, 3 and 4 stay open; work items 2a, 2b and 2c
+  stay blocked on the unscheduled target plane; work item 3 keeps the Direct
+  Secrets selection and drops the duplicate section the other plan carried.
+
+## Superseded: the extended status-reporting plan
+
+> Retained for the record; it landed as ADR-003 and ADR-005 and is otherwise in
+> the git history.
+
+> the narrow per-component drill-downs are gone, and the deploy has no
+> opt-out flags. What remains open below is marked as such.
+
+### Goal
+
+Expand `status.sh` (and its remote probe) to report operational details that are currently missing but useful for fleet bootstrap and ongoing maintenance:
+
+1. **Coding agent installation** (initially Pi agent) on each target.
+2. **Dotfiles/config sync status** from `~/.pi/agent/dotfiles/.config` to `~/.config` on each target.
+3. **Machine provisioning provenance**: whether a target was created/managed via provider SDK/API key (e.g. InstaBox) or is a manually provisioned/traditional host, with room for future cloud hosting providers.
+
+### Current state (baseline)
+
+- `status.sh` supports:
+  - `overview`: compact `HOST | SSH | MAGPIE | T3 | TAILSCALE`
+  - service drill-downs: `magpie`, `tailscale`, `t3`
+- `scripts/probe.sh` runs remotely and already collects:
+  - Magpie presence/provider/daemon/agents/version/sync signature
+  - T3 presence/version/service/mode
+  - Tailscale presence/state/IP/version
+  - **Pi/coding-agent presence/version/extension count/runtime** (`pi` mode exists; overview/drill-down exposure is partial/inconsistent with README hints)
+- `README.md` documents `./status.sh laptop-vm coding-agent` and `dotfiles` drill-downs, but current implementation does not fully expose these modes/columns.
+- Provisioning metadata today is implicit:
+  - InstaBox targets use `instabox:<name>` transport and managed SSH entries in `ssh.d/`
+  - Traditional hosts are bare SSH names in `ssh_config`/`vms.txt`
+  - No persisted "created by API/SDK" fact is surfaced in status output
+
+### Open questions (from the superseded plan)
+
+- ~~Should `overview` grow columns (`PI`, `DOTFILES`, `PROV`) or remain minimal with stronger drill-down hints?~~ Resolved: the overview has one column per group, and the `PROV` column is gone — provenance is not a group and the overview carries only the reachability fact.
+- Exact "IN_SYNC" definition when local-only files exist in `~/.config` outside the tracked mirror (ignore vs warn).
+- Whether `dotfiles-sync.sh` should emit/write a lightweight "last applied" marker/signature to improve status accuracy.
+- For InstaBox, can/should we distinguish "created by this toolkit via API" vs "adopted existing sandbox" purely from local evidence? (may require metadata at create/adopt time)

@@ -7,6 +7,11 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
+- Pairs the T3 environment: after every host is installed, the deploy asks
+  once per host and links it into the local T3 Code app, so one command
+  leaves the host usable (skip with `--no-pair`; pair later with
+  `./t3-pair.sh <target>`). The T3 Code app asks you to approve each
+  environment, one at a time.
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
@@ -33,9 +38,26 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
 ## What this does NOT do
 
 - No interactive menus, no web console
-- No removal of Magpie itself (use `magpie uninstall --yes` on the target).
-  `deploy.sh --uninstall <target>` tears down what the deploy installed,
-  including the local T3 link
+- No removal of the sandbox itself (use `providers/instabox.sh delete <name>
+  --yes`).
+- An uninstall removes what the deploy installed — Magpie and its daemon,
+  pi and its global package, t3, the extension binaries (dcg, pueue,
+  pueued), the synced extensions and mirrored dotfiles, the user services,
+  logind lingering when the deploy turned it on, and Tailscale when the
+  deploy installed it — plus the control-plane side (the local T3 link and
+  the remote Tailscale Serve mapping). Two things survive on purpose:  - pi's own data directory, `~/.pi/agent`. The deploy removes the trees it
+    synced into it, but the directory holds the agent's settings, credentials
+    and session history, so the uninstall does not empty it. The
+    `npmCommand` key the deploy backfills into `settings.json` stays with it.
+  - a `tailscale set --operator` grant on a host whose Tailscale predates
+    the deploy. The grant is what lets `t3 pair --tailscale` write the
+    Serve config, and it belongs to Tailscale, not to this kit.
+
+  When the deploy did install Tailscale, the uninstall removes the whole
+  install: the package, the `tailscaled` unit, the apt repository the
+  installer added, and the keyring it trusted. The purge runs before the
+  repository file is removed and with the source list emptied, so the
+  teardown does not depend on the network.
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration
@@ -44,38 +66,83 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
 
 ```
 ~/.config/remote-agent-bootstrap/
-  config.env      # env vars (gateway key, URL, tailscale key, InstaBox key)
+  config.toml     # account keys, machine declarations, control settings (ADR-009)
   ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
-  ssh.d/          # one file per InstaBox sandbox (managed; do not edit)
-  vms.txt         # optional simple list; if omitted, hosts are read from ssh_config
 ```
 
-### ssh_config (recommended)
+### ssh_config (optional)
 
 Standard OpenSSH format. Lets you specify per-host keys, ports, users, and aliases without touching `~/.ssh/config`. A full example is in [GUIDE.md](GUIDE.md#step-4-configure-targets-ssh_config).
 
 Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh` when this file exists.
 
-If `vms.txt` is missing, `deploy.sh` and `./status.sh` read the `Host` names directly from `ssh_config`.
-
-### config.env
+**For an InstaBox target, `ssh_config` is not required** (ADR-014). `config.toml` is the only prerequisite. Target discovery reads the declared machines, then the API, and consults `ssh_config` last — for the operator's own SSH hosts, which can carry `ProxyJump` and `Match` that nothing else can express.
 
 ```bash
-# ~/.config/remote-agent-bootstrap/config.env
-MAGPIE_GATEWAY_KEY=sk-magpie-...
-MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
-TAILSCALE_AUTH_KEY=tskey-auth-...    # optional
-INSTABOX_API_KEY=ibk-...              # optional; only for instabox: targets
+./deploy.sh instabox:dev-box                    # creates it if absent, then deploys
+./deploy.sh instabox:dev-box --account work     # name the owning account
+./deploy.sh instabox:dev-box --no-create        # use only what already exists
 ```
 
-`deploy.sh` loads this file automatically. Env vars already set in your shell take precedence.
+### Declaring the fleet
 
-The file holds secrets: keep it at mode 0600.
+```toml
+# ~/.config/remote-agent-bootstrap/config.toml
+[accounts.work]
+provider = "instabox"
+api_key = "ibk-..."
 
-### vms.txt (alternative)
+[[accounts.work.machines]]
+name = "dev-box"
+```
 
-If you prefer a plain list over `ssh_config`, put one SSH target per line in
-`~/.config/remote-agent-bootstrap/vms.txt`. Lines starting with `#` are comments.
+A declared machine is a target. `providers/instabox.sh create` adds the entry; `delete` removes it. A declaration is intent, not proof: the API decides whether the machine is really there.
+
+`providers/instabox.sh sync` reconciles the API's machine list with the declarations — it adds machines the API knows about and reports declarations the API does not. It writes `config.toml`, never `ssh_config`: an SSH block carries a short-lived token that expires, so a synced file of them would be stale the moment it was written.
+
+```bash
+./providers/instabox.sh sync                    # every account
+./providers/instabox.sh sync --account work     # one account
+```
+
+### config.toml
+
+Parsed, never sourced (ADR-009 decision 6). The kit writes account keys into
+a marked region; your own tables live outside it and are never touched.
+
+```toml
+# ~/.config/remote-agent-bootstrap/config.toml
+# The kit manages the region between these markers:
+# remote-agent-bootstrap: managed — do not edit
+[accounts.work]
+provider = "instabox"               # optional; an account without one is an InstaBox account
+api_key = "ibk-..."                 # add with: providers/instabox.sh auth --account work
+# remote-agent-bootstrap: end
+
+[control]
+MAGPIE_GATEWAY_KEY = "sk-magpie-..."
+MAGPIE_GATEWAY_URL = "http://100.x.x.x:3425"
+TAILSCALE_AUTH_KEY = "tskey-auth-..."   # optional
+```
+
+An account saved with the older `instabox_api_key` name still works — the
+kit reads both, and `api_key` wins if both are present (ADR-012).
+
+`deploy.sh` reads `[control]` values automatically. Environment variables
+already set in your shell take precedence. The preflight does not check
+the Tailscale auth key: no endpoint validates one, and the Admin API never
+returns the key secret, so a check could not prove the secret works. The
+target's own `tailscale up` is the test, and it fails loudly when the key
+is rejected. The file holds secrets: keep it at mode 0600
+(`providers/instabox.sh auth` sets it for you).
+
+```bash
+# Save an InstaBox key for an account (verifies the key against the API first)
+./providers/instabox.sh auth --account work ibk-...
+
+# List every account's machines
+./providers/instabox.sh list
+```
 
 ## Usage
 
@@ -92,10 +159,15 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 ./deploy.sh --dry-run --host laptop-vm
 
 # Tear down what the deploy installed, including the local T3 link
+# (both of these do the same thing)
 ./deploy.sh --uninstall laptop-vm
+./uninstall.sh laptop-vm
 
 # Custom coding agent
 ./deploy.sh --coding-agent pi
+
+# Deploy without pairing; pair later with ./t3-pair.sh laptop-vm
+./deploy.sh --no-pair laptop-vm
 
 # Also sync the Magpie library (skills, MCP, instructions)
 ./deploy.sh --library
@@ -112,17 +184,30 @@ If you prefer a plain list over `ssh_config`, put one SSH target per line in
 # Mint T3 pairing tokens for every host
 ./t3-pair.sh
 ./t3-pair.sh laptop-vm
+
+# Pause the whole fleet for the night (programs kept; nothing torn down)
+./stop.sh
+
+# Or pause one sandbox
+./stop.sh instabox:dev-box
+
+# Bring everything back where it left off, and check the tailnets
+./start.sh
 ```
 
 ### Flags
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--all` | on (when no host is given) | Deploy to every host in `vms.txt` or `ssh_config` |
+| `--all` | on (when no host is given) | Deploy to every host in `ssh_config` |
 | `--host <target>` | — | Deploy to one host |
 | `--dry-run` | off | Show what would run, change nothing |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
 | `--library` | off | Also run `magpie library sync` |
+| `--no-pair` | off | Skip the T3 pairing step (pair later with `./t3-pair.sh`) |
+| `--pair-ttl <duration>` | `15m` | Pairing token lifetime |
+| `--pair-access <mode>` | `full-access` | Access granted to the local T3 Code app |
+| `--uninstall` | off | Remove what the deploy installed (or use `./uninstall.sh`) |
 
 There are no opt-out flags. A deploy installs every component in
 `lib/components.tsv`.
@@ -141,7 +226,56 @@ There are no opt-out flags. A deploy installs every component in
 
 Tailscale is required for pairing: there is no LAN-only mode. The script
 publishes the endpoint over Tailscale Serve HTTPS and refuses to mint a
-token when no Serve endpoint is configured.
+token when no Serve endpoint is configured, or when the target's Tailscale
+control connection is wedged (`DEGRADED`) — a token for an endpoint that
+cannot answer would pair a dead environment into the app.
+
+## Pausing and resuming (InstaBox sandboxes)
+
+A sandbox that only waits between tasks can be paused instead of stopped:
+pause keeps its programs, stop ends them. Nothing is torn down by a pause —
+the Tailscale node, the `t3 serve` service and the paired T3 environment
+all come back exactly as they were.
+
+```bash
+./stop.sh                       # pause the whole fleet (programs kept)
+./stop.sh instabox:dev-box      # pause one sandbox
+./start.sh instabox:dev-box     # resume where it left off; checks the tailnet
+./start.sh                      # resume every paused sandbox
+
+# The same verbs, and the rest of the lifecycle, in the provider CLI:
+./providers/instabox.sh suspend dev-box
+./providers/instabox.sh resume dev-box
+./providers/instabox.sh stop dev-box      # deeper: programs end, files kept
+./providers/instabox.sh start dev-box     # fresh boot
+```
+
+`start.sh` runs one check after the sandbox is up: whether its Tailscale
+control connection is actually healthy. A sandbox coming back from a pause
+can sit with a wedged tailscaled — the process answers while its long-poll
+to the control plane is dead — and the check reports that with the fix
+instead of declaring the box up.
+
+### Starting a sandbox that does not exist yet
+
+`start.sh` creates a machine you **name** and that does not exist yet:
+`deploy.sh` creates it, installs the stack and pairs it.
+
+```bash
+./start.sh instabox:new-box     # creates new-box, deploys it, then starts it
+```
+
+A machine that fleet discovery **finds** is never created this way — a
+bare `./start.sh` reports the ones that are missing and moves on:
+
+```
+  [SKIP] new-box is not created. It is in the fleet but does not exist.
+         Creating it costs money; create it deliberately:
+         ./start.sh instabox:new-box
+```
+
+Naming a machine is an instruction; listing one is not. That is why the
+fleet never spends money on your behalf.
 
 ## Environment variables
 
@@ -152,8 +286,7 @@ token when no Serve endpoint is configured.
 | `MAGPIE_DAEMON_FLAGS` | no | `--web --lan` | Flags passed to `magpie daemon install` |
 | `TAILSCALE_AUTH_KEY` | no | — | Tailscale auth key for non-interactive login |
 | `SSH_CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/ssh_config` | Custom OpenSSH config passed via `-F` |
-| `VMS_FILE` | no | `~/.config/remote-agent-bootstrap/vms.txt` | Override host list path (falls back to `ssh_config`) |
-| `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.env` | Override config file path |
+| `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.toml` | Override config file path |
 | `PI_AGENT_DIR` | no | `~/.pi/agent` | Path to this repo (for git archive) |
 | `INSTABOX_API_KEY` | no | — | InstaBox API key; only needed for `instabox:` targets |
 | `INSTABOX_API_URL` | no | `https://api.instabox.sh` | Override the InstaBox API URL (tests) |
@@ -195,7 +328,8 @@ One leading column is not a group:
 
 Group columns:
 
-- **tailscale** — Tailscale status (`OK`, `AUTH` if login/stopped, `MISSING`)
+- **tailscale** — Tailscale status (`OK`, `DEGRADED` when the process is up
+  but its control connection is wedged, `AUTH` if login/stopped, `MISSING`)
 - **magpie** — the Magpie group: provider, daemon and agent routing. `OK`
   only when all three are healthy; `PARTIAL` when the group is up but one
   part is not; `FAIL` when the provider or the daemon is broken
@@ -210,7 +344,7 @@ Group columns:
 Group drill-downs — one wide table per group:
 
 ```bash
-./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, VERSION
+./status.sh tailscale [host...]   # PRESENT, TAILSCALE_IP, STATE, ONLINE, HEALTH
 ./status.sh magpie [host...]      # PRESENT, PROVIDER, DAEMON, ROUTING, VERSION, SYNC/MODEL
 ./status.sh t3 [host...]          # PRESENT, SERVICE, MODE, VERSION
 ./status.sh pi [host...]          # PRESENT, EXTENSIONS, DEPENDENCIES, MISSING, RUNTIME, VERSION
@@ -271,8 +405,42 @@ the last step of a full teardown, so removing a host is one command;
 `t3-unpair.sh` stays useful when the remote is already gone and only the link
 survives.
 
+`deploy.sh` and `t3-pair.sh` turn on the "Linked environments" Labs setting
+on both machines (control and target) when they link, so a fresh install
+pairs without a trip to Settings → Labs.
+
+`t3 pair` mints a second one-time credential alongside the token: an
+`App link` (`t3code://…`) that adds the environment to the desktop app's
+environment switcher. There is no CLI for the app's encrypted connection
+catalog, so `deploy.sh` prints the link for you to open — the app asks for
+one confirmation, then stores the environment itself.
+
+The peer link and the app link are separate credentials. The peer link is
+what `t3 environment list` shows; the app link is what puts the host in
+the app's **Environments** list. A host can be peer-linked and still
+missing from the app, so `deploy.sh` mints an app link every time it pairs
+— including for a host that is already peer-linked, where the working
+peer link is left alone. The link is printed as well as opened, so it can
+be opened again. Until a human clicks **Allow**, the host is still
+missing from the app, and the deploy says which hosts are waiting.
+
 Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.
+
+A deploy that cannot pair a host says so, and says why, in a summary at
+the end of the pairing phase. The summary repeats the cause so it
+survives a long run or a piped log:
+
+```text
+  Pairing: 1 linked, 1 failed, 0 skipped
+  instabox:work-box-01         linked         https://instabox-work-box-01.tail3260f2.ts.net
+  instabox:work-box-02         failed         tailscale control connection is unhealthy
+```
+
+The cause comes from the source that knows it: the remote's own
+`PAIR_FAIL` line when the target could not mint a token, and the CLI's
+error line when the local link failed. Pair the host again once the
+cause is fixed: `./t3-pair.sh <host>`.
 
 If pairing fails with `serve config denied`, the Tailscale node has no
 operator set. `deploy.sh` grants it (`sudo tailscale set --operator=$USER`);
@@ -281,19 +449,21 @@ if you skipped that, run it on the target once.
 ## InstaBox sandboxes
 
 The transport layer accepts `instabox:<name>` targets in addition to plain
-SSH hosts. The machine lifecycle (create, start, stop, delete) is managed
-by `providers/instabox.sh`.
+SSH hosts. The machine lifecycle (create, start, stop, pause, resume,
+delete) is managed by `providers/instabox.sh`.
 
 ```bash
 # Create a sandbox and deploy
 ./providers/instabox.sh create dev-box --vcpus 4 --mem-mib 8192
 ./deploy.sh instabox:dev-box
 
-# Check status / stop / start / delete
+# Check status / stop / start / pause / resume / delete
 ./providers/instabox.sh list
 ./providers/instabox.sh stop dev-box
 ./providers/instabox.sh start dev-box
-./providers/instabox.sh delete dev-box
+./providers/instabox.sh suspend dev-box   # pause, keeping running programs
+./providers/instabox.sh resume dev-box    # resume where it left off
+./delete.sh instabox:dev-box              # uninstall + destroy sandbox
 
 # Snapshots: save, list, restore, delete
 ./providers/instabox.sh snapshot dev-box --snapshot-name dev-base
@@ -309,16 +479,34 @@ by `providers/instabox.sh`.
 created from, because the sandbox's data is cleaned up once no sandbox needs
 the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 
+`suspend` pauses a running sandbox instead of stopping it: its programs are
+kept and `resume` continues them where they left off. `./stop.sh
+instabox:dev-box` and `./start.sh instabox:dev-box` are the same two verbs
+at the top level. A paused sandbox does not wake on use — only `resume`
+(or `start`, which boots fresh) brings it back.
+
 `snapshot-restore` puts a sandbox's disks back to a snapshot's: the sandbox
 keeps its ID, name and SSH configuration, but everything written to its disks
 since the snapshot is gone. It gets new SSH host keys, so the provider
 rewrites the local SSH entry and refreshes the recorded host key afterwards.
 Add `--stopped` to leave the sandbox stopped after the restore.
 
-The first `create` mints an SSH token and writes it into
-`ssh.d/<name>.conf`; `ssh -F ssh_config <name>` then works as usual. The
+The first `create` mints an SSH token and writes it as a managed `Host`
+block in `ssh_config`; `ssh -F ssh_config <name>` then works as usual. The
 `deploy.sh`, `status.sh` and `t3-pair.sh` scripts accept `instabox:<name>`
 and `name` interchangeably.
+
+### `delete.sh` — uninstall and destroy a sandbox
+
+`delete.sh <target>` runs the uninstall first (remote T3 teardown,
+component removal, local T3 link drop, managed SSH entry removal) and then
+destroys the sandbox and its disk. The uninstall runs while the VM is alive,
+so the cleanup can succeed; deleting the sandbox first would leave stale
+local state behind.
+
+A bare `delete.sh` is refused (exit 2) with usage and the discovered fleet
+— destroying a disk is irreversible, so targets must be named or `--all`
+typed. An absent target is reported and skipped, not a failure.
 
 ## After deploy
 

@@ -4,11 +4,18 @@
 # Sourced by lib/instabox.sh and providers/instabox.sh. Not executable on its
 # own. Requires `curl` and `jq` on the control machine.
 #
-# Credentials come from INSTABOX_API_KEY (environment, then config.env via the
-# caller). The key is never written to a log, a config file it did not come
-# from, or a process argument list.
+# Credentials come from INSTABOX_API_KEY (environment, or resolved by the
+# caller from config.toml's [accounts.<name>]). The key is never written to a
+# log, a config file it did not come from, or a process argument list.
 
 IB_API_URL="${INSTABOX_API_URL:-https://api.instabox.sh}"
+
+# rb_trap_add — add a command to the EXIT trap without discarding the
+# caller's own cleanup. See lib/cleanup.sh.
+if ! declare -F rb_trap_add >/dev/null 2>&1; then
+  # shellcheck source=lib/cleanup.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cleanup.sh"
+fi
 
 # Scratch directory for response bodies. Removed on exit.
 #
@@ -23,8 +30,10 @@ ib_tmp_init() {
   [ -n "$IB_TMP" ] && return 0
   IB_TMP="$(mktemp -d "${TMPDIR:-/tmp}/ib-api.XXXXXX")"
   IB_BODY_FILE="$IB_TMP/body"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$IB_TMP'" EXIT INT TERM
+  # The caller's own EXIT trap is kept: rb_trap_add adds to it instead of
+  # replacing it. A trap set before this file was sourced would otherwise
+  # be lost, and whatever it cleaned up would stay on disk.
+  rb_trap_add "rm -rf '$IB_TMP'"
 }
 
 # ib_body_file — print the path of the last response body.
@@ -48,8 +57,8 @@ ib_api_key() {
 ib_require_key() {
   if ! ib_api_key >/dev/null; then
     echo "ERROR: INSTABOX_API_KEY is not set." >&2
-    echo "       Set it in \$CONFIG_FILE (~/.config/remote-agent-bootstrap/config.env)," >&2
-    echo "       export it, or run: providers/instabox.sh auth" >&2
+    echo "       Add it to [accounts.<name>] in $CONFIG_FILE (providers/instabox.sh auth)," >&2
+    echo "       export it, or run: providers/instabox.sh auth --account <name>" >&2
     return 1
   fi
 }
@@ -194,6 +203,81 @@ ib_get_machine() {
     return 1
   fi
   cat "$(ib_body_file)"
+}
+
+# ib_machine_exists REF — true when the account can see a machine named REF.
+#
+# The answer is whether the machine is THERE, not whether it is healthy:
+# a stopped sandbox exists and can be started, and a missing one can be
+# created. The deploy needs the difference between those two.
+#
+# This is a lookup by name, not a resolve-by-id: it must not fail loudly
+# when the machine is simply not there.
+ib_machine_exists() {
+  local ref="$1" status body
+  status="$(ib_request GET "/v1/machines/$ref")"
+  if ib_ok "$status"; then
+    return 0
+  fi
+  # A 404 means "no such machine", which is an answer, not an error.
+  body="$(jq -r '.error // .message // empty' "$(ib_body_file)" 2>/dev/null)"
+  case "$body" in
+    *not_found*|*not\ found*|*no\ such*|*"machine not found"*) return 1 ;;
+  esac
+  # Any other failure (a bad key, a network error) is not "absent": it
+  # means the kit cannot tell, and treating that as absence would create a
+  # machine that already exists.
+  ib_error >&2
+  return 2
+}
+
+# ib_create_machine NAME [CREATE_BODY_JSON]
+#
+# Create a sandbox and print its id. The body is the API's create payload;
+# the caller supplies it because the sizing and template are the caller's
+# decision, not the API's.
+#
+# The API refuses an unknown body key (additionalProperties: false), so a
+# typo here fails server-side with a confusing message. The body is
+# validated before the request is sent.
+#
+# The id is returned in IB_CREATED_MACHINE_ID rather than on stdout: the
+# caller reads it after the call, and a stdout contract would force the
+# call into a subshell, where the caller's own bookkeeping does not
+# survive.
+ib_create_machine() {
+  local name="$1" body="${2:-}" status op_id machine_id
+  IB_CREATED_MACHINE_ID=""
+  if [ -z "$body" ]; then
+    body="$(jq -n --arg n "$name" '{name: $n}')"
+  fi
+  if ! jq -e . >/dev/null 2>&1 <<< "$body"; then
+    echo "ERROR: the create body is not valid JSON." >&2
+    return 1
+  fi
+  if ! jq -e 'has("name")' >/dev/null 2>&1 <<< "$body"; then
+    echo "ERROR: the create body has no 'name'." >&2
+    return 1
+  fi
+
+  status="$(ib_request POST /v1/machines --body "$body" --idem "$(ib_idem_key rb-create)")"
+  if ! ib_ok "$status"; then
+    ib_error
+    return 1
+  fi
+  op_id="$(jq -r '.id // empty' "$(ib_body_file)")"
+  machine_id="$(jq -r '.machineId // empty' "$(ib_body_file)")"
+  [ -n "$machine_id" ] || {
+    echo "ERROR: InstaBox returned no machine id for the create." >&2
+    return 1
+  }
+
+  if ! ib_wait_operation "$op_id" 600 >/dev/null; then
+    echo "ERROR: the create operation failed." >&2
+    return 1
+  fi
+  IB_CREATED_MACHINE_ID="$machine_id"
+  return 0
 }
 
 # ib_list_machines — print the JSON of every sandbox in the caller's orgs.
@@ -394,14 +478,21 @@ ib_exec() {
     [ -n "$remote_tmp" ] && instabox_rm_remote_file "$ref" "$remote_tmp"
     return 1
   fi
-  local body out err code
+  local body code
   body="$(ib_body_file)"
-  out="$(jq -r '.stdout // ""' "$body")"
-  err="$(jq -r '.stderr // ""' "$body")"
   code="$(jq -r '.exitCode // 0' "$body")"
   IB_EXIT_CODE="$code"
-  [ -n "$out" ] && printf '%s' "$out"
-  [ -n "$err" ] && printf '%s' "$err" >&2
+  # The remote's stdout and stderr are printed straight through, without
+  # being captured in a variable first. A command substitution strips
+  # trailing newlines, so a captured stdout lost its last newline and the
+  # next output ran into it. Observed live: a remote script printing
+  # "SERVE_STATE: DEGRADED\n" on stdout and "PAIR_FAIL: ...\n" on stderr
+  # arrived as "DEGRADEDPAIR_FAIL" on one line, and the deploy read
+  # "DEGRADEDPAIR_FAIL" as the serve state. jq -j prints the string
+  # exactly as the API returned it, and writing it directly keeps the
+  # remote's own line structure.
+  jq -j '.stdout // ""' "$body"
+  jq -j '.stderr // ""' "$body" >&2
   [ -n "$remote_tmp" ] && instabox_rm_remote_file "$ref" "$remote_tmp"
   return 0
 }

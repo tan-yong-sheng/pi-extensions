@@ -5,38 +5,64 @@
 # Uses Magpie's native commands instead of re-implementing them:
 #   - magpie provider add remote-magpie  (gateway provider)
 #   - magpie daemon install --web         (Magpie web daemon)
-#   - magpie library sync                 (skills, MCP, instructions; opt-in)
 #   - git archive                         (extensions/, dotfiles/)
 #
 # A target is either a traditional SSH host (read from ssh_config) or a
 # provider target written "<transport>:<name>", for example
 # "instabox:dev-box". See docs/ADR-002-provider-abstraction.md.
 #
+# An InstaBox target that does not exist yet is CREATED before the deploy
+# (ADR-013). The account that owns it must be resolvable: one configured
+# account, or one named with --account.
+#
 # Usage:
 #   ./deploy.sh <target> [target...]         Deploy to specific targets
-#   ./deploy.sh                             Deploy to all targets (vms.txt or ssh_config)
+#   ./deploy.sh                             Deploy to all targets (from ssh_config, else the API)
 #   ./deploy.sh --dry-run <target>           Show what would run, change nothing
 #   ./deploy.sh --uninstall <target>         Remove what the deploy installed
 #   ./deploy.sh --coding-agent [name]        Install coding agent (default: pi)
-#   ./deploy.sh --library                    Also run magpie library sync
+#   ./deploy.sh --account <name>             Pin the account for a new machine
+#   ./deploy.sh --no-create                  Never create a machine; use what exists
+#   ./deploy.sh --skip-preflight             Skip the credential checks (ADR-015)
+#   ./deploy.sh --no-pair                    Skip the T3 pairing step
+#   ./deploy.sh --no-open                    Print the app link instead of opening it
+#   ./deploy.sh --pair-ttl <dur>             Pairing token lifetime (default 15m)
+#   ./deploy.sh --pair-access <mode>         Pairing access (default full-access)
+#
+# A deploy also pairs: after every host is installed, the T3 environment
+# is minted on the target and linked into the local T3 Code app, so one
+# command leaves the host usable. --no-pair skips it; see
+# docs/ADR-004-user-surface.md for the inverse (--uninstall drops the
+# link).
+#
+# Pairing runs as its own phase after all the installs, and asks once per
+# host. The T3 Code app must approve each environment, and several
+# approval dialogs at once cannot be told apart — so the operator is asked
+# which host to pair, one at a time. A host that fails to deploy is never
+# offered.
 #
 # Configuration (in order of precedence):
 #   1. Environment variables already set in the shell
-#   2. ~/.config/remote-agent-bootstrap/config.env
+#   2. ~/.config/remote-agent-bootstrap/config.toml
 #   3. Interactive prompts (for missing required values)
 #
-# Config file: ~/.config/remote-agent-bootstrap/config.env
+# Config file: ~/.config/remote-agent-bootstrap/config.toml
+#   [control]
 #   MAGPIE_GATEWAY_KEY=sk-...
 #   MAGPIE_GATEWAY_URL=http://100.x.x.x:3425
 #   TAILSCALE_AUTH_KEY=tskey-...
-#   INSTABOX_API_KEY=ibk-...     (only for instabox: targets)
+#   [accounts.<name>]
+#   provider = "instabox"
+#   api_key = ibk-...
 #
-# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names) or vms.txt
+# Host list: ~/.config/remote-agent-bootstrap/ssh_config (Host names),
+# or the machines the configured accounts can see.
 #
 # Examples:
 #   ./deploy.sh laptop-vm
 #   ./deploy.sh instabox:dev-box
 #   ./deploy.sh --all
+#   ./deploy.sh instabox:new-box --account work
 #   MAGPIE_GATEWAY_KEY=sk-... ./deploy.sh --host laptop-vm
 set -euo pipefail
 
@@ -52,34 +78,71 @@ source "$DIR/lib/ssh.sh"
 source "$DIR/lib/instabox.sh"
 # shellcheck source=lib/api.sh
 source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
+# shellcheck source=lib/preflight.sh
+source "$DIR/lib/preflight.sh"
+# shellcheck source=lib/t3.sh
+source "$DIR/lib/t3.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
-CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.env}"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
-VMS_FILE="${VMS_FILE:-$CONFIG_DIR/vms.txt}"
 SCRIPTS_DIR="$DIR/scripts"
 DRY_RUN=false
 UNINSTALL=false
 DO_LIBRARY=false
 CODING_AGENT="${CODING_AGENT:-pi}"
+PAIR=true
+PAIR_TTL="15m"
+PAIR_ACCESS="full-access"
+# Whether to hand the app link to the desktop app's URL handler. On by
+# default: a linked environment the app never hears about is exactly the
+# "linked but invisible" state this flag exists to avoid. It still needs one
+# Allow click in the app, so `--no-open` is available for scripted deploys
+# that should not touch the desktop session.
+RB_OPEN_APP_LINKS=true
 TARGETS=()
 TARGET=""
 REMOTE_PI_DIR=""
 
 # ---------------------------------------------------------------------------
-# Load config file if it exists (does not override existing env vars)
+# Load config.toml — parsed, never sourced (ADR-009 decision 6).
+#
+# Only the [control] values the deploy consumes are exported, and only when
+# the environment does not already have them (environment wins, ADR-009
+# decision 5). [target] values are never exported at all; the deploy reads
+# them by name when it stages a secret.
+# A config file that exists but does not parse is fatal: a deploy with a
+# config the kit cannot read would run with half its settings missing.
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  # A config file the user cannot read must not abort the run: --help and
-  # diagnostics still need to work. `if !` disables errexit for the source,
-  # so an unreadable file is reported, not fatal.
-  if ! { set -a; . "$CONFIG_FILE"; } 2>/dev/null; then
-    echo "WARNING: $CONFIG_FILE is not readable; its settings are ignored." >&2
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
   fi
-  set +a
-fi
-
+}
+# load_control — export the [control] values the deploy consumes.
+#
+# The names are the environment variable names the scripts and staged
+# components already use. rb_config_get maps them to the file's keys:
+# `MAGPIE_GATEWAY_KEY` finds `magpie_gateway_key` (ADR-009 writes control
+# keys in lowercase). A value already in the environment wins (ADR-009
+# decision 5), so the operator's shell overrides the file.
+load_control() {
+  local v
+  for v in MAGPIE_GATEWAY_KEY MAGPIE_GATEWAY_URL TAILSCALE_AUTH_KEY; do
+    [ -n "${!v:-}" ] && continue
+    local value
+    value="$(rb_config_get control "$v")" || return 1
+    [ -n "$value" ] && printf 'export %s=%q\n' "$v" "$value"
+  done
+}
 # ---------------------------------------------------------------------------
 # Parse arguments
 # ---------------------------------------------------------------------------
@@ -90,6 +153,16 @@ while [ $# -gt 0 ]; do
     --host=*)          HOST="${1#*=}"; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     --uninstall)       UNINSTALL=true; shift ;;
+    --no-create)       NO_CREATE=true; shift ;;
+    --skip-preflight)  SKIP_PREFLIGHT=true; shift ;;
+    --no-pair)         PAIR=false; shift ;;
+    --no-open)         RB_OPEN_APP_LINKS=false; shift ;;
+    --pair-ttl)        PAIR_TTL="${2:-}"; shift 2 ;;
+    --pair-ttl=*)      PAIR_TTL="${1#*=}"; shift ;;
+    --pair-access)     PAIR_ACCESS="${2:-}"; shift 2 ;;
+    --pair-access=*)   PAIR_ACCESS="${1#*=}"; shift ;;
+    --account)         RB_ACCOUNT="${2:-}"; shift 2 ;;
+    --account=*)       RB_ACCOUNT="${1#*=}"; shift ;;
     --coding-agent)
       if [ $# -ge 2 ] && [[ "$2" != -* ]]; then
         CODING_AGENT="$2"
@@ -103,7 +176,6 @@ while [ $# -gt 0 ]; do
       CODING_AGENT="${1#*=}"
       shift
       ;;
-    --library)         DO_LIBRARY=true; shift ;;
     -h|--help)
       usage
       exit 0
@@ -114,6 +186,15 @@ done
 
 ALL=false
 HOST="${HOST:-}"
+NO_CREATE="${NO_CREATE:-false}"
+RB_ACCOUNT="${RB_ACCOUNT:-}"
+
+# The account pin reaches the transport and the provisioner, which both
+# read it from the environment (ADR-013 decision 4).
+[ -n "$RB_ACCOUNT" ] && export RB_ACCOUNT
+# --no-create reaches the transport, which creates a machine when it is
+# absent (ADR-013 decision 3).
+[ "$NO_CREATE" = true ] && export RB_NO_CREATE=true
 
 # Resolve targets
 if [ -n "$HOST" ]; then
@@ -125,30 +206,30 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
   ALL=true
 fi
 
+# The deploy needs [control] values, so the config is parsed here — after
+# argument parsing, so --help works without a config file.
+ensure_config_parsed
+eval "$(load_control)"
+
 if [ "$ALL" = true ]; then
-  if [ -r "$VMS_FILE" ]; then
-    while IFS= read -r line; do
-      line="${line%%#*}"; line="$(echo "$line" | xargs)"
-      [ -n "$line" ] && TARGETS+=("$line")
-    done < "$VMS_FILE"
-  elif [ -r "$SSH_CONFIG_FILE" ]; then
-    while IFS= read -r line; do
-      case "$line" in
-        Host\ *|host\ *)
-          for h in ${line#*[Hh][Oo][Ss][Tt] }; do
-            [ "$h" != "*" ] && [[ "$h" != *"*"* ]] && TARGETS+=("$h")
-          done ;;
-      esac
-    done < "$SSH_CONFIG_FILE"
-  else
-    echo "ERROR: Neither $VMS_FILE nor $SSH_CONFIG_FILE found." >&2
-    echo "       Create one or use --host <ssh-target>." >&2
+  # ADR-014 decision 2: the declared fleet, then the API, then the
+  # operator's ssh_config hosts. ssh_config is last: it is the only
+  # source that carries route information the others cannot, so it
+  # still serves traditional SSH hosts, but it is not a prerequisite.
+  discovered="$(rb_discover_targets)" || true
+  if [ -z "$discovered" ]; then
+    # Nothing was found. The operator needs to know why: no account, a
+    # broken account, or an empty fleet are different problems.
+    rb_account_diagnostics || true
     exit 1
   fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
 fi
 
 if [ ${#TARGETS[@]} -eq 0 ]; then
-  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [--library] [ssh-host...]" >&2
+  echo "Usage: $0 [--all] [--dry-run] [--host <ssh-target>] [ssh-host...]" >&2
   echo "  or:  $0 --help" >&2
   exit 1
 fi
@@ -190,15 +271,44 @@ if [ "$UNINSTALL" != true ] && [ -z "$MAGPIE_GATEWAY_KEY" ]; then
 fi
 
 GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
+SKIP_PREFLIGHT=false
 # The Magpie web daemon is bound to localhost unless --lan is given. The
 # fleet reaches it over Tailscale, so --lan is the default here.
 MAGPIE_DAEMON_FLAGS="${MAGPIE_DAEMON_FLAGS:---web --lan}"
 
+# Preflight — validate the credentials before anything is created or
+# contacted (ADR-015). A dead key must fail here, in one second, not
+# after the machine was created and money spent. An uninstall skips it:
+# it must work when credentials are broken. --skip-preflight bypasses
+# loudly, for a temporary provider outage with a key the operator knows
+# is good.
+if [ "$UNINSTALL" != true ] && [ "$SKIP_PREFLIGHT" != true ] && [ "$DRY_RUN" != true ]; then
+  echo "[preflight] checking credentials..."
+  if ! rb_preflight_deploy; then
+    echo "[preflight] credential checks failed; the deploy stopped before touching any machine." >&2
+    echo "           Fix the keys above, or run with --skip-preflight to bypass." >&2
+    exit 1
+  fi
+fi
+
 # Stage secrets on the remote via stdin (0600 file) instead of the command
 # line, where they would be visible in `ps` output.
+#
+# The value goes through a temp file and transport_run's STDIN_FILE
+# argument, not a shell pipe. A pipe only works for a transport whose run
+# forwards the caller's stdin (ssh does); the InstaBox exec API takes the
+# command as JSON and never sees the pipe, so `cat > file` read EOF and
+# staged an empty file — observed live: /tmp/.ts_key was 0 bytes after a
+# deploy, and the hub provider registered with an empty gateway key.
 stage_secret() {
   local remote_path="$1" value="$2"
-  printf '%s' "$value" | transport_run "$TARGET" "umask 077; cat > $remote_path"
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/rb-secret.XXXXXX")"
+  printf '%s' "$value" > "$tmp"
+  transport_run "$TARGET" "umask 077; cat > $remote_path" "$tmp"
+  local rc=$?
+  rm -f "$tmp"
+  return "$rc"
 }
 
 # remote_home — print the remote's home directory. The bootstrap writes into
@@ -263,6 +373,7 @@ deploy_component() {
   [ "$install" != "-" ] || return 0
 
   local old_ifs="$IFS"
+  local spec_failed=false
   IFS=','
   for spec in $install; do
     IFS="$old_ifs"
@@ -274,12 +385,21 @@ deploy_component() {
         if [ "$DRY_RUN" = true ]; then
           echo "    [dry-run] would run scripts/$name on the target"
         else
+          # The status is checked explicitly. `set -e` is suspended inside a
+          # function called from an `if` condition, so a failing script would
+          # otherwise be ignored and the step would look successful.
+          local rc=0
           case "$name" in
-            magpie-daemon.sh) remote_run_script "$SCRIPTS_DIR/$name" "$MAGPIE_DAEMON_FLAGS" ;;
-            provider.sh)       remote_run_script "$SCRIPTS_DIR/$name" "$GATEWAY_URL" ;;
-            coding-agent.sh)   remote_run_script "$SCRIPTS_DIR/$name" "$CODING_AGENT" ;;
-            *)                 remote_run_script "$SCRIPTS_DIR/$name" ;;
+            magpie-daemon.sh) remote_run_script "$SCRIPTS_DIR/$name" "$MAGPIE_DAEMON_FLAGS" || rc=$? ;;
+            provider.sh)       remote_run_script "$SCRIPTS_DIR/$name" "$GATEWAY_URL" || rc=$? ;;
+            coding-agent.sh)   remote_run_script "$SCRIPTS_DIR/$name" "$CODING_AGENT" || rc=$? ;;
+            *)                 remote_run_script "$SCRIPTS_DIR/$name" || rc=$? ;;
           esac
+          if [ "$rc" -ne 0 ]; then
+            echo "    [FAIL] scripts/$name failed on $TRANSPORT_TARGET (exit $rc)" >&2
+            spec_failed=true
+            break
+          fi
         fi
         ;;
       archive:*)
@@ -292,8 +412,9 @@ deploy_component() {
           local archive
           archive="$(mktemp "${TMPDIR:-/tmp}/rb-archive.XXXXXX.tar")"
           git -C "$PI_AGENT_DIR" archive --format=tar HEAD "$name" > "$archive"
-          transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR"
+          transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR" || spec_failed=true
           rm -f "$archive"
+          [ "$spec_failed" = false ] || break
         fi
         ;;
       *)
@@ -303,6 +424,7 @@ deploy_component() {
     IFS=','
   done
   IFS="$old_ifs"
+  [ "$spec_failed" = false ]
 }
 
 # ---------------------------------------------------------------------------
@@ -314,10 +436,11 @@ deploy_component() {
 # The sandbox itself is deliberately not touched. Deleting it destroys its
 # disk and stays a separate, explicit command.
 #
-# The local T3 link comes out too. t3-pair.sh writes it into the local T3 Code
-# database, and leaving it behind means the operator's client keeps an
-# environment that can never answer. t3-unpair.sh owns that resolution, so this
-# calls it with --local-only: the remote teardown has already run above.
+# The local T3 link comes out too, and the remote T3 surface is torn down
+# first: the t3code service and the Tailscale Serve mapping that pairing
+# installed (scripts/t3-unpair.sh, run via transport_run_script). Without
+# that teardown the Serve mapping used to survive the uninstall and keep a
+# port published over the tailnet.
 #
 # The link is dropped whether or not the remote teardown succeeded, and
 # whether or not the target was reachable at all: a link to a dead host is
@@ -327,11 +450,32 @@ uninstall_host() {
   echo "  [*] Removing what the deploy installed..."
 
   local remote_failed=false
+
+  # 1. Tear down the remote T3 surface FIRST.
+  #
+  #    Order matters, and it is the reverse of what it looks like.
+  #    scripts/t3-unpair.sh stops the t3code service and turns off the
+  #    Tailscale Serve mapping that pairing installed. scripts/teardown.sh
+  #    logs Tailscale out (step 5 there), and a Serve mapping cannot be
+  #    cleared by a logged-out tailscaled. So the T3 teardown has to happen
+  #    while the tailnet identity is still there.
+  #
+  #    Best-effort: a target that is unreachable is skipped without
+  #    failing, because "already deleted" is the normal case here.
   if [ "$DRY_RUN" = true ]; then
-    echo "    [dry-run] would run scripts/uninstall.sh on the target"
+    echo "    [dry-run] would tear down the remote T3 surface"
+  elif transport_run "$TARGET" 'true' >/dev/null 2>&1; then
+    remote_run_script "$SCRIPTS_DIR/t3-unpair.sh" 2>&1 | sed 's/^/    /' || true
   else
-    if ! remote_run_script "$SCRIPTS_DIR/uninstall.sh"; then
-      echo "  [FAIL] the uninstall script failed on $TRANSPORT_TARGET"
+    echo "    [skip] remote T3 teardown: $TRANSPORT_TARGET is unreachable"
+  fi
+
+  # 2. Remove the rest of what the deploy installed, on the target.
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would run scripts/teardown.sh on the target"
+  else
+    if ! remote_run_script "$SCRIPTS_DIR/teardown.sh"; then
+      echo "  [FAIL] the teardown script failed on $TRANSPORT_TARGET"
       remote_failed=true
     fi
   fi
@@ -349,27 +493,39 @@ uninstall_host() {
       fi
     fi
     echo "    [*] The sandbox itself was left alone."
-    echo "    [*] To delete it: providers/instabox.sh delete $TRANSPORT_TARGET"
+    echo "    [*] To delete it and its disk: ./delete.sh $TRANSPORT_TARGET"
   fi
 
-  # 5. Drop the local T3 link.
+  # 4. Drop the local T3 link.
+  #
+  #    The remote T3 surface was already torn down above (step 1), so this
+  #    is the local half only.
   #
   #    Non-fatal: a control machine without a usable local t3 CLI, or a target
-  #    that was never paired, must not fail the uninstall. t3-unpair.sh reports
-  #    the manual recovery command in that case.
+  #    that was never paired, must not fail the uninstall. The library (lib/t3.sh)
+  #    reports the manual recovery command in that case.
+  #
+  #    The link is dropped whether or not the remote teardown succeeded: a
+  #    link to a dead host is the problem the operator is trying to solve,
+  #    so the local cleanup cannot be conditional on the remote part.
+  #    ADR-004 states this rule.
   #
   #    $TARGET, not $TRANSPORT_TARGET: the provider prefix is one of the alias
-  #    spellings t3-unpair.sh matches the link label against ("instabox:dev-box"
-  #    also tries "instabox-dev-box", which is what the T3 environment is
-  #    labelled). The bare transport name matches nothing.
+  #    spellings the alias resolver matches the link label against
+  #    ("instabox:dev-box" also tries "instabox-dev-box", which is what the
+  #    T3 environment is labelled). The bare transport name matches nothing.
   if [ "$DRY_RUN" = true ]; then
     echo "    [dry-run] would drop the local T3 link for $TARGET"
-  elif [ -x "$DIR/t3-unpair.sh" ]; then
-    if ! "$DIR/t3-unpair.sh" --host "$TARGET" --local-only; then
-      echo "    [!] could not drop the local T3 link; run './t3-unpair.sh --host $TARGET' by hand."
-    fi
   else
-    echo "    [!] t3-unpair.sh not found; the local T3 link may remain."
+    local t3_id
+    t3_id="$(rb_t3_resolve_id $(rb_t3_alias_candidates "$TARGET") | head -1)"
+    if [ -n "$t3_id" ]; then
+      rb_t3_unlink "$t3_id" && echo "    [OK] dropped the local T3 link for $TARGET"
+    elif [ -z "$(rb_t3_cli)" ]; then
+      echo "    [!] no local 't3' CLI; drop the link by hand: t3 environment list"
+    else
+      echo "    [skip] no local T3 link matched $TARGET"
+    fi
   fi
 
   if [ "$remote_failed" = true ]; then
@@ -393,8 +549,9 @@ deploy_host() {
   fi
   echo "============================================================"
 
-  # 1. Check the target answers. A provider-managed target may be stopped;
-  #    ask the transport to bring it up first.
+  # 1. Make the target ready. An InstaBox target may not exist yet, or
+  #    may be stopped; the transport creates it (ADR-013 decision 1) and
+  #    starts it.
   #
   #    An uninstall does not need the target to answer. The remote teardown is
   #    best-effort, and the local cleanup — the SSH entry and the local T3
@@ -402,12 +559,23 @@ deploy_host() {
   #    gone. So an unreachable target fails the remote part, and the local
   #    part still runs. ADR-004: the link is dropped "whether or not the
   #    remote teardown succeeded".
-  if ! transport_reachable "$TARGET"; then
-    if [ "$DRY_RUN" != true ] && transport_ensure_ready "$TARGET" >/dev/null; then
-      echo "  [OK] Target brought up"
+  #
+  #    A dry run never creates anything: it says what it would do and
+  #    stops.
+  if [ "$DRY_RUN" = true ]; then
+    if [ "$TRANSPORT" = "instabox" ]; then
+      if [ "$NO_CREATE" = true ]; then
+        echo "  [dry-run] would use $TRANSPORT_TARGET (existing machine only)"
+      else
+        echo "  [dry-run] would create $TRANSPORT_TARGET if it does not exist, then deploy to it"
+      fi
+    fi
+  elif ! transport_reachable "$TARGET"; then
+    if transport_ensure_ready "$TARGET" >/dev/null; then
+      echo "  [OK] Target ready"
     fi
   fi
-  if ! transport_reachable "$TARGET"; then
+  if [ "$DRY_RUN" != true ] && ! transport_reachable "$TARGET"; then
     if [ "$UNINSTALL" = true ]; then
       echo "  [!] Cannot reach $TRANSPORT_TARGET; continuing with the local cleanup only."
       uninstall_host
@@ -416,10 +584,12 @@ deploy_host() {
     echo "  [FAIL] Cannot reach $TRANSPORT_TARGET"
     return 1
   fi
-  echo "  [OK] Target reachable"
+  if [ "$DRY_RUN" != true ]; then
+    echo "  [OK] Target reachable"
+  fi
 
   # --uninstall stops here: everything below installs, and everything below
-  # has a matching removal in scripts/uninstall.sh.
+  # has a matching removal in scripts/teardown.sh.
   if [ "$UNINSTALL" = true ]; then
     uninstall_host
     return $?
@@ -427,13 +597,22 @@ deploy_host() {
 
   # The remote's home directory differs between providers (an InstaBox
   # sandbox sees /data/home over exec), so ask the target rather than guess.
-  REMOTE_HOME="$(remote_home)"
-  if [ -z "$REMOTE_HOME" ]; then
-    echo "  [FAIL] Could not determine the remote home directory"
-    return 1
+  #
+  # A dry run asks a machine that may not exist. There is nothing to ask,
+  # and that is not a failure of the dry run: the plan was already
+  # printed. So the home directory is only needed for a real deploy.
+  REMOTE_HOME=""
+  if [ "$DRY_RUN" != true ]; then
+    REMOTE_HOME="$(remote_home)"
+    if [ -z "$REMOTE_HOME" ]; then
+      echo "  [FAIL] Could not determine the remote home directory"
+      return 1
+    fi
+    REMOTE_PI_DIR="$REMOTE_HOME/.pi/agent"
+    echo "  [*] Remote home: $REMOTE_HOME"
+  else
+    REMOTE_PI_DIR="/data/home/.pi/agent"
   fi
-  REMOTE_PI_DIR="$REMOTE_HOME/.pi/agent"
-  echo "  [*] Remote home: $REMOTE_HOME"
 
   # 2. Install the components, in the order the registry lists them.
   #
@@ -452,25 +631,31 @@ deploy_host() {
         stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
         ;;
     esac
-    deploy_component "$key"
+    # A component that fails must stop the deploy.
+    #
+    # `set -e` is not enough here. deploy_host is called from
+    # `if ! deploy_host "$host"`, and bash suspends `set -e` for every
+    # command in a function invoked from an `if` condition. A failing
+    # component script would therefore be ignored and the deploy would still
+    # print "[OK] deployed". Verified: a function that calls `false` under an
+    # `if !` continues past it.
+    #
+    # The status is checked explicitly and returned, and the caller counts
+    # the host as failed.
+    if ! deploy_component "$key"; then
+      echo "  [FAIL] component '$key' failed; stopping this host" >&2
+      return 1
+    fi
   done < <(registry_rows)
 
-  # 3. Magpie library sync (opt-in)
-  if [ "$DO_LIBRARY" = true ]; then
-    echo "  [*] Magpie library sync..."
-    if [ "$DRY_RUN" = true ]; then
-      echo "    [dry-run] would run 'magpie library sync'"
-    else
-      transport_run "$TARGET" 'export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"; magpie library sync' || {
-        echo "  [WARN] library sync had issues on $TRANSPORT_TARGET"
-      }
-    fi
-  else
-    echo "  [skip] Magpie library sync (pass --library to enable)"
+  # 3. Pairing happens AFTER every host is deployed (see pair_host and the
+  #    pairing phase in the run section). Pairing is interactive — the
+  #    desktop app asks the operator to approve each environment — so it
+  #    cannot be interleaved with the installs: several dialogs opening at
+  #    once are indistinguishable from each other.
+  if [ "$DRY_RUN" = true ]; then
+    echo "  [dry-run] would pair the T3 environment (mint token on target, link locally)"
   fi
-
-  # 4. Agent routing is a registry component (agent-routing), installed
-  #    above. Nothing to do here.
 
   if [ "$DRY_RUN" = true ]; then
     echo "  [OK] $TRANSPORT_TARGET dry-run complete (nothing changed)"
@@ -481,11 +666,337 @@ deploy_host() {
 }
 
 # ---------------------------------------------------------------------------
+# Pairing phase
+# ---------------------------------------------------------------------------
+#
+# Pairing makes a deployed host usable from the T3 Code desktop app. It
+# mints a one-time token on the remote (scripts/t3-pair.sh) and consumes it
+# locally (rb_t3_link in lib/t3.sh).
+#
+# Two credentials come out of `t3 pair`, and both are one-time:
+#
+#   - the token, consumed by `t3 environment link` — the peer link, the
+#     "Linked environments" half
+#   - the app link (t3code://), consumed by the desktop app — the
+#     "Environments" half, the one the app's switcher lists
+#
+# The app link has no CLI equivalent: the app's connection catalog is
+# encrypted and app-private, so the only way in is for the app to open the
+# URL and for a human to approve it. That approval is the one interactive
+# step in the whole deploy, which is why pairing runs as its own phase at
+# the end, one host at a time: several approval dialogs opening at once
+# cannot be told apart, and a prompt per host makes the operator's intent
+# explicit.
+
+# The outcome of the last pairing attempt: PAIR_RESULT says what
+# happened, PAIR_REASON says why, and PAIR_NOTE carries a caveat that
+# does not stop the pairing but the operator has to know about.
+#
+# The pairing phase prints these in its summary. Without them the only
+# record of a failed pairing was a line in the scrollback above the
+# summary, which is the first thing an operator loses when the run is
+# long or the output is piped.
+PAIR_RESULT=""
+PAIR_REASON=""
+PAIR_NOTE=""
+
+# pair_host HOST — pair one host. Prints what happened; returns 0 on
+# success, 1 when the host could not be paired.
+pair_host() {
+  local host="$1"
+  local target="${host#instabox:}"
+  local pair_out pair_row app_row pair_url pair_token app_link
+  local pair_state pair_fail existing_link
+
+  PAIR_RESULT=""
+  PAIR_REASON=""
+  PAIR_NOTE=""
+
+  # An existing PEER link means this host is already paired for the
+  # CLI. Re-pairing would mint a fresh token for the same environment
+  # and overwrite it, which is wasted work.
+  #
+  # It is NOT the same as the desktop app knowing about the host. The
+  # peer link is one credential; the app's Environments catalog is a
+  # second, separate one-time credential (the t3code:// app link), and
+  # only the app link populates that catalog. So a host that is already
+  # peer-linked can still be missing from the app, and short-circuiting
+  # here is exactly why: the deploy never minted an app link, so the
+  # app never had a reason to list it.
+  #
+  # The two are therefore handled separately. The peer link is left
+  # alone; the app link is minted and offered every time.
+  existing_link="$(rb_t3_resolve_id "$target" 2>/dev/null || true)"
+  if [ -z "$existing_link" ]; then
+    existing_link="$(rb_t3_resolve_id "instabox-$target" 2>/dev/null || true)"
+  fi
+  if [ -n "$existing_link" ]; then
+    echo "    [OK] already linked: $existing_link"
+    PAIR_RESULT="already linked"
+    PAIR_REASON="$existing_link"
+    # Fall through to the app link: the app's environment catalog is
+    # populated by a different credential, and this host may not be in it.
+    # set -u is on, so the peer-link fields are set explicitly.
+    pair_peer_linked=true
+  else
+    pair_peer_linked=false
+  fi
+
+  pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" 2>&1 || true)"
+  pair_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "URL" {print; exit}')"
+
+  if [ -z "$pair_row" ]; then
+    # The target minted no token. For a host that is already peer-linked
+    # that is not a failure of the peer link — the peer link is there
+    # and works. Only the app link is missing, and the operator needs to
+    # know that, because the app's environment list will not show the
+    # host.
+    if [ "$pair_peer_linked" = true ]; then
+      echo "    [WARN] already peer-linked, but the target minted no app link;" >&2
+      echo "           the app's environment list will not show this host." >&2
+      echo "           Run ./t3-pair.sh $host to mint one by hand." >&2
+      PAIR_RESULT="already linked"
+      PAIR_REASON="$existing_link"
+      PAIR_NOTE="no app link was minted; the app's environment list will not show this host"
+      return 0
+    fi
+    pair_state="$(printf '%s\n' "$pair_out" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
+    # The remote script names the cause on its PAIR_FAIL line. That line
+    # is the diagnosis; the state is the category it falls into.
+    pair_fail="$(printf '%s\n' "$pair_out" | grep -a -m1 '^PAIR_FAIL:' | sed 's/^PAIR_FAIL: *//')"
+    echo "    [WARN] pairing skipped: ${pair_state:-target unreachable or t3 absent}" >&2
+    printf '%s\n' "$pair_out" | grep -a "PAIR_FAIL:" | sed 's/^/           /' >&2 || true
+    if [ "$pair_state" = "DEGRADED" ]; then
+      echo "           Tailscale on the target is up but wedged; the control connection is dead." >&2
+      echo "           Fix it there: sudo systemctl restart tailscaled — then pair with ./t3-pair.sh $host."
+    fi
+    PAIR_RESULT="failed"
+    PAIR_REASON="${pair_fail:-${pair_state:-the target did not mint a pairing token}}"
+    return 1
+  fi
+
+  pair_url="$(printf '%s' "$pair_row" | awk -F'\t' '{print $2}')"
+  pair_token="$(printf '%s' "$pair_row" | awk -F'\t' '{print $3}')"
+
+  # The peer link itself. Skipped when the host is already linked: a
+  # fresh link would overwrite a working one.
+  if [ "$pair_peer_linked" = true ]; then
+    echo "    [OK] the peer link is already in place; keeping it"
+  else
+    # The link error is kept, not discarded. The CLI prints the reason
+    # (a PeerLinkError naming the peer and the syscall, for example) and
+    # then a JavaScript stack trace; only the first line is useful to an
+    # operator, and the rest is noise. Discarding the output with
+    # >/dev/null 2>&1 left "the local link failed" with no cause, which is
+    # what made a failed pairing on a live deploy look like an unexplained
+    # failure.
+    link_out=""
+    if ! link_out="$(rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" 2>&1)"; then
+      link_reason="$(printf '%s\n' "$link_out" | grep -a -m1 -E 'PeerLinkError|did not answer|ERROR' || true)"
+      echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
+      if [ -n "$link_reason" ]; then
+        printf '           %s\n' "$link_reason" >&2
+      fi
+      printf '           t3 environment link %s --pairing-code %s --access %s\n' \
+        "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
+      PAIR_RESULT="failed"
+      PAIR_REASON="${link_reason:-the local link failed}"
+      return 1
+    fi
+    echo "    [OK] linked (Linked environments): $pair_url"
+    PAIR_RESULT="linked"
+    PAIR_REASON="$pair_url"
+  fi
+
+  # The app link: the second credential, for the app's environment switcher.
+  app_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "APP" {print; exit}')"
+  if [ -z "$app_row" ]; then
+    echo "    [skip] no app link in the pairing output (older t3 build)"
+    PAIR_NOTE="no app link in the pairing output; the app's environment list will not show it"
+    return 0
+  fi
+  app_link="$(printf '%s' "$app_row" | awk -F'\t' '{print $2}')"
+
+  # The app link is printed as well as opened. The opener consumes it, so
+  # without this the operator has no way to open it again — and the link
+  # is one-time, so "open it again" is exactly what they need when the
+  # app does not come to the foreground.
+  echo "    [OK] app link (open this in T3 Code, then click Allow):"
+  echo "        $app_link"
+
+  if [ "$RB_OPEN_APP_LINKS" != true ]; then
+    PAIR_NOTE="the app link was not opened (--no-open); the app's environment list will not show it yet"
+    return 0
+  fi
+
+  # Open the URL with the desktop app's handler. gio handles custom
+  # schemes on GNOME; xdg-open often does not; the binary itself is the
+  # last resort and works everywhere.
+  if rb_t3_open_app_link "$app_link"; then
+    echo "    [*] T3 Code is asking to add this environment — click Allow to finish."
+    # The app link is what populates the app's environment catalog. Until
+    # a human clicks Allow, the host is still missing from the app even
+    # though the peer link works — and that is the state that made a
+    # peer-linked host look like it had vanished.
+    PAIR_NOTE="the app link was opened; the app's environment list shows this host once Allow is clicked"
+  else
+    echo "    [WARN] could not open the app link; open it manually:" >&2
+    PAIR_NOTE="the app link was not opened; the app's environment list will not show it until you open it and click Allow"
+  fi
+  return 0
+}
+
+# report_link_expiry HOST... — print when each host's peer link expires.
+#
+# A peer link does not last forever. The CLI records an expiresAt, and
+# when it passes the environment stops being reachable and the app's
+# environment list shows an error with no explanation anywhere. An
+# operator who has never seen the date finds out because the
+# environment went dark.
+#
+# This runs on every deploy, not only the ones that pair: a deploy with
+# --no-pair, or one on a machine that is not a terminal, still leaves
+# links on a deadline that the operator has to know about.
+#
+# A host with no link, or a link whose expiry cannot be read, prints
+# nothing. The report is a note, never a failure.
+report_link_expiry() {
+  local host expiry
+  local -a rows=()
+  for host in "$@"; do
+    [ -n "$host" ] || continue
+    expiry="$(rb_t3_link_expiry $(rb_t3_alias_candidates "$host") 2>/dev/null | head -1 || true)"
+    [ -n "$expiry" ] || continue
+    rows+=("$host|$expiry")
+  done
+  [ "${#rows[@]}" -gt 0 ] || return 0
+
+  echo ""
+  echo "------------------------------------------------------------"
+  echo "  Peer link expiry — re-pair before these dates"
+  echo "------------------------------------------------------------"
+  local entry at
+  for entry in "${rows[@]}"; do
+    IFS='|' read -r host at <<< "$entry"
+    printf '  %-28s %s\n' "$host" "$at"
+  done
+  echo "------------------------------------------------------------"
+  echo "  A peer link that expires needs ./t3-pair.sh <host> to pair again."
+}
+
+# pair_phase — the interactive pairing phase, run after every host deployed.
+#
+# Asks once per host, in the order the targets were given. The operator
+# can skip a host (n) and still pair it later with ./t3-pair.sh <host>.
+#
+# Every host's outcome is recorded with its cause, and the phase ends
+# with a summary that repeats the cause. The detail lines above the
+# summary are the first thing an operator loses in a long run or a
+# piped log, and "pairing failed" without a cause is what sent this
+# investigation in circles: the deploy reported a failure and nothing
+# said why.
+pair_phase() {
+  local total="${#TARGETS[@]}"
+  local index=0
+  local host answer
+  local -a pair_summary=()
+  local linked=0 failed=0 skipped=0
+
+  echo ""
+  echo "------------------------------------------------------------"
+  echo "  Pairing T3 environments"
+  echo ""
+  echo "  Each host below becomes an environment in the T3 Code app."
+  echo "  Linking asks you to approve it once, in the app."
+  echo "------------------------------------------------------------"
+
+  for host in "${TARGETS[@]}"; do
+    index=$((index + 1))
+    # A target that failed to deploy has nothing to pair.
+    if ! host_deployed "$host"; then
+      echo ""
+      echo "  [$index/$total] $host — not deployed, skipping"
+      skipped=$((skipped + 1))
+      pair_summary+=("$host|not deployed|nothing to pair")
+      continue
+    fi
+
+    echo ""
+    printf '  [%s/%s] Pair %s? (Y/n) ' "$index" "$total" "$host"
+    if ! read -r answer; then
+      echo ""
+      echo "  (no terminal input; pairing skipped)"
+      return 0
+    fi
+    case "$answer" in
+      [nN]|[nO]|[nN][oO])
+        echo "  [$index/$total] $host — skipped (pair later with ./t3-pair.sh $host)"
+        skipped=$((skipped + 1))
+        pair_summary+=("$host|skipped|skipped at the prompt")
+        continue
+        ;;
+    esac
+
+    TARGET="$host"
+    transport_resolve "$TARGET"
+    TRANSPORT_TARGET="$TARGET"
+    if pair_host "$host"; then
+      linked=$((linked + 1))
+      pair_summary+=("$host|${PAIR_RESULT:-linked}|${PAIR_REASON:-}${PAIR_NOTE:+ — $PAIR_NOTE}")
+    else
+      failed=$((failed + 1))
+      echo "  [$index/$total] $host — pairing failed" >&2
+      pair_summary+=("$host|failed|${PAIR_REASON:-unknown cause}")
+    fi
+  done
+
+  # The summary is the record. It names the cause for every host that
+  # did not link, so the reason survives a long run, a piped log, and
+  # a scrollback that has already moved on.
+  if [ "${#pair_summary[@]}" -gt 0 ]; then
+    echo ""
+    echo "============================================================"
+    echo "  Pairing: $linked linked, $failed failed, $skipped skipped"
+    echo "------------------------------------------------------------"
+    local entry host_state host_cause
+    for entry in "${pair_summary[@]}"; do
+      IFS='|' read -r host host_state host_cause <<< "$entry"
+      printf '  %-28s %-14s %s\n' "$host" "$host_state" "$host_cause"
+    done
+    echo "============================================================"
+    if [ "$failed" -gt 0 ]; then
+      echo "  Fix the cause above, then pair again: ./t3-pair.sh <host>" >&2
+    fi
+  fi
+
+  # The peer links expire. When they do, the environment stops being
+  # reachable and the app's environment list shows an error, with no
+  # explanation. The expiry date is recorded by the CLI and nowhere
+  # else, so the summary is where it belongs.
+  report_link_expiry "${DEPLOYED_HOSTS[@]}"
+  echo ""
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
+# Hosts that deployed successfully, in order. The pairing phase works from
+# this list, so a host that failed to install is never offered for pairing.
+DEPLOYED_HOSTS=()
+host_deployed() {
+  local h
+  for h in "${DEPLOYED_HOSTS[@]:-}"; do
+    [ "$h" = "$1" ] && return 0
+  done
+  return 1
+}
+
 FAILED=0
 for host in "${TARGETS[@]}"; do
-  if ! deploy_host "$host"; then
+  if deploy_host "$host"; then
+    DEPLOYED_HOSTS+=("$host")
+  else
     FAILED=$((FAILED + 1))
   fi
 done
@@ -498,4 +1009,22 @@ else
   echo "  Deploy complete: ${#TARGETS[@]} targets, $FAILED failed"
 fi
 echo "============================================================"
+
+# The pairing phase runs after every host is installed. It is interactive
+# (the desktop app asks the operator to approve each environment), so it
+# needs a terminal and it needs the installs to be done first.
+if [ "$UNINSTALL" != true ] && [ "$PAIR" = true ] && [ "$DRY_RUN" != true ] && [ "${#DEPLOYED_HOSTS[@]}" -gt 0 ]; then
+  if [ -t 0 ]; then
+    pair_phase
+  else
+    echo ""
+    echo "  [*] Not a terminal — pairing skipped."
+    echo "      Pair later with ./t3-pair.sh <host> (one host at a time)."
+  fi
+elif [ "$UNINSTALL" != true ] && [ "$DRY_RUN" != true ] && [ "${#DEPLOYED_HOSTS[@]}" -gt 0 ]; then
+  # Pairing was skipped, but the links that already exist still have a
+  # deadline. The operator needs it whether or not this run made them.
+  report_link_expiry "${DEPLOYED_HOSTS[@]}"
+fi
+
 [ "$FAILED" -eq 0 ]

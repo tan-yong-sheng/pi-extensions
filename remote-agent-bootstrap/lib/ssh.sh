@@ -10,13 +10,20 @@
 
 # ssh_parse_target RAW
 #
-# Split an optional ":port" suffix off a target and set SSH_OPTS and
-# SSH_TARGET_HOST. SSH_OPTS always carries -F when the config file exists.
+# Split an optional ":port" suffix off a target and set SSH_OPTS, SCP_OPTS
+# and SSH_TARGET_HOST. The options carry -F when the config file exists.
+#
+# ssh and scp spell the port option differently: ssh takes -p, scp takes
+# -P, and scp's -p means "preserve attributes" instead. One shared option
+# list sent the wrong flag to one of them, so a host:port transfer used the
+# default port. The two lists are built separately for that reason.
 ssh_parse_target() {
   local raw="$1" port="" suffix=""
   SSH_OPTS=()
+  SCP_OPTS=()
   if [ -r "$SSH_CONFIG_FILE" ]; then
     SSH_OPTS=(-F "$SSH_CONFIG_FILE")
+    SCP_OPTS=(-F "$SSH_CONFIG_FILE")
   fi
   case "$raw" in
     *@*:*)
@@ -30,7 +37,10 @@ ssh_parse_target() {
         port="$suffix"; raw="${raw%:*}"
       fi ;;
   esac
-  if [ -n "$port" ]; then SSH_OPTS+=(-p "$port"); fi
+  if [ -n "$port" ]; then
+    SSH_OPTS+=(-p "$port")
+    SCP_OPTS+=(-P "$port")
+  fi
   SSH_TARGET_HOST="$raw"
 }
 
@@ -38,7 +48,7 @@ ssh_parse_target() {
 ssh_reachable() {
   local target="$1"
   ssh_parse_target "$target"
-  ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET_HOST" 'echo ok' >/dev/null 2>&1
+  ssh -n "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET_HOST" 'echo ok' >/dev/null 2>&1
 }
 
 # ssh_run TARGET COMMAND [STDIN_FILE]
@@ -48,7 +58,7 @@ ssh_run() {
   if [ -n "$stdin_file" ]; then
     ssh "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" "$cmd" < "$stdin_file"
   else
-    ssh "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" "$cmd"
+    ssh -n "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" "$cmd"
   fi
 }
 
@@ -65,8 +75,8 @@ ssh_run_script() {
   for a in "$@"; do
     args+=("$(printf '%q' "$a")")
   done
-  scp "${SSH_OPTS[@]}" "$script_file" "$SSH_TARGET_HOST:$remote_script" || return 1
-  ssh "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" \
+  scp "${SCP_OPTS[@]}" "$script_file" "$SSH_TARGET_HOST:$remote_script" || return 1
+  ssh -n "${SSH_OPTS[@]}" "$SSH_TARGET_HOST" \
     "bash '$remote_script' ${args[*]}; rc=\$?; rm -f '$remote_script'; exit \$rc"
 }
 
@@ -74,14 +84,14 @@ ssh_run_script() {
 ssh_put() {
   local target="$1" local="$2" remote="$3"
   ssh_parse_target "$target"
-  scp "${SSH_OPTS[@]}" "$local" "$SSH_TARGET_HOST:$remote"
+  scp "${SCP_OPTS[@]}" "$local" "$SSH_TARGET_HOST:$remote"
 }
 
 # ssh_get TARGET REMOTE LOCAL
 ssh_get() {
   local target="$1" remote="$2" local="$3"
   ssh_parse_target "$target"
-  scp "${SSH_OPTS[@]}" "$SSH_TARGET_HOST:$remote" "$local"
+  scp "${SCP_OPTS[@]}" "$SSH_TARGET_HOST:$remote" "$local"
 }
 
 # ssh_extract_tar TARGET LOCAL_TAR REMOTE_DIR

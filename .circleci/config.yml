@@ -1,0 +1,16 @@
+version: 2.1
+
+jobs:
+  validate-remote-agent-bootstrap:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Validate remote agent bootstrap
+          command: ./remote-agent-bootstrap/scripts/validate.sh
+
+workflows:
+  validate:
+    jobs:
+      - validate-remote-agent-bootstrap

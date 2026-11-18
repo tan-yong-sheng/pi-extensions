@@ -43,10 +43,9 @@ pi_present=0
 if command -v pi >/dev/null 2>&1; then pi_present=1; fi
 
 # --- magpie ---------------------------------------------------------------
-prov="MISSING"; daemon="MISSING"; agents="0"; magpie_ver=""; sync_sig=""
+daemon="MISSING"; magpie_ver=""
 if [ "$magpie_present" -eq 1 ]; then
   magpie_ver="$(safe "$(magpie --version 2>/dev/null | head -1)")"
-  if magpie provider test hub >/dev/null 2>&1; then prov="OK"; else prov="FAIL"; fi
   # `magpie daemon status` exits 0 even when the service is not installed,
   # so its output decides, not its exit code. The output is captured before
   # it is truncated: piping a multi-line command straight into `head` gives
@@ -57,14 +56,6 @@ if [ "$magpie_present" -eq 1 ]; then
     *"isn't installed"*|*"not installed"*|"") daemon="DOWN" ;;
     *) daemon="OK" ;;
   esac
-  agents="$(magpie ls 2>/dev/null | grep -c 'hub/' || true)"
-  agents="$(printf '%s' "$agents" | tr -d '[:space:]')"
-  [ -n "$agents" ] || agents="0"
-  # `magpie library status` does not exist; `magpie library` lists what the
-  # library holds and is the only summary the CLI offers.
-  sync_sig="$(magpie library 2>&1 | head -1 || true)"
-  if [ -z "$sync_sig" ]; then sync_sig="$(magpie daemon status 2>&1 | head -1 || true)"; fi
-  sync_sig="$(safe "$sync_sig")"
 fi
 
 # --- t3 -------------------------------------------------------------------
@@ -92,22 +83,39 @@ if [ "$t3_present" -eq 1 ]; then
 fi
 
 # --- tailscale ------------------------------------------------------------
-ts_state=""; ts_ip=""; ts_ver=""
+#
+# The backend state alone is not health. A wedged tailscaled answers
+# `tailscale status` with exit 0 and BackendState=Running while its control
+# connection is dead (observed live 2026-11-15: `map response long-poll
+# timed out` for hours, Self.Online=false, non-empty Health[], Serve HTTPS
+# dead — the status still read OK). So the probe also reads Self.Online and
+# Health[] from the same JSON, and the column degrades when either says the
+# control connection is broken.
+ts_state=""; ts_ip=""; ts_ver=""; ts_online=""; ts_health=""
 if [ "$ts_present" -eq 1 ]; then
   ts_ver="$(safe "$(tailscale version 2>/dev/null | head -1)")"
   ts_ip="$(safe "$(tailscale ip -4 2>/dev/null | head -1)")"
   if command -v python3 >/dev/null 2>&1; then
-    ts_state="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys
+    ts_json="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys
 try:
   d=json.load(sys.stdin)
-  print(d.get("BackendState",""))
+  state=d.get("BackendState","")
+  online=(d.get("Self") or {}).get("Online")
+  health=d.get("Health") or []
+  print(state)
+  print("true" if online is True else "false" if online is False else "")
+  print(" | ".join(str(h) for h in health))
 except Exception:
   pass' 2>/dev/null || true)"
+    ts_state="$(printf '%s\n' "$ts_json" | sed -n '1p')"
+    ts_online="$(printf '%s\n' "$ts_json" | sed -n '2p')"
+    ts_health="$(printf '%s\n' "$ts_json" | sed -n '3p')"
   fi
   if [ -z "$ts_state" ]; then
     ts_state="$(tailscale status --peers=false 2>&1 | head -1 || true)"
   fi
   ts_state="$(safe "$ts_state")"
+  ts_health="$(safe "$ts_health")"
 fi
 
 # --- pi coding agent ------------------------------------------------------
@@ -191,12 +199,21 @@ deps_missing="$(safe "$deps_missing")"
 # --- agent routing ---------------------------------------------------------
 # The agents that were pointed at the hub gateway's routing group. The list
 # mirrors scripts/agent-routing.sh; the check script keeps the two in step.
+#
+# Each agent is asked for its own model rather than grepped out of the
+# table `magpie ls` prints. The table shows the agent's settings file
+# beside its model, so a row can match on the path instead of the agent:
+# "hub/group/router-coding ... ~/.pi/agent/settings.json" contains both
+# "hub/" and "pi", which counted the Pi row for every agent whose name
+# appears in a path. It also misses an agent whose CLI is not installed,
+# because such a row carries "CLI not found" in the model column and no
+# model at all.
 routing_count="0"
 if command -v magpie >/dev/null 2>&1; then
   for a in pi claude codex opencode dsh hermes; do
-    if magpie ls 2>/dev/null | grep -q "hub/.*$a"; then
-      routing_count=$((routing_count + 1))
-    fi
+    case "$(magpie "$a" model 2>&1 | head -1)" in
+      *hub/*) routing_count=$((routing_count + 1)) ;;
+    esac
   done
 fi
 
@@ -223,18 +240,25 @@ ts_col="MISSING"
 if [ "$ts_present" -eq 1 ]; then
   case "$ts_state" in
     *NeedsLogin*|*Stopped*|*Logged* ) ts_col="AUTH" ;;
-    * ) ts_col="OK" ;;
+    * )
+      # A backend that reports itself Running can still have a dead control
+      # connection. Online=false, or any Health[] entry, means the tailnet
+      # is not actually working even though the process is up.
+      if [ "$ts_online" = "false" ] || [ -n "$ts_health" ]; then
+        ts_col="DEGRADED"
+      else
+        ts_col="OK"
+      fi
+      ;;
   esac
 fi
 
 magpie_col="MISSING"
 if [ "$magpie_present" -eq 1 ]; then
-  if [ "$prov" = "OK" ] && [ "$daemon" = "OK" ] && [ "$routing_count" -gt 0 ] 2>/dev/null; then
+  if [ "$daemon" = "OK" ]; then
     magpie_col="OK"
-  elif [ "$prov" = "FAIL" ] || [ "$daemon" = "DOWN" ]; then
-    magpie_col="FAIL"
   else
-    magpie_col="PARTIAL"
+    magpie_col="DOWN"
   fi
 fi
 
@@ -275,11 +299,12 @@ case "$mode" in
     echo "tailscale:$ts_col|magpie:$magpie_col|t3:$t3_col|pi:$pi_col|dotfiles:$dotfiles_col"
     ;;
   group:tailscale)
-    echo "$ts_present|$ts_state|$ts_ip|$ts_ver"
+    # present|state|ip|version|online|health
+    echo "$ts_present|$ts_state|$ts_ip|$ts_ver|$ts_online|$ts_health"
     ;;
   group:magpie)
-    # present|provider|daemon|routing|version|sync
-    echo "$magpie_present|$prov|$daemon|$routing_count|$magpie_ver|$sync_sig"
+    # present|daemon|version
+    echo "$magpie_present|$daemon|$magpie_ver"
     ;;
   group:t3)
     # present|version|service|mode
@@ -292,11 +317,10 @@ case "$mode" in
   group:dotfiles)
     # repo-present|repo-files|mirror-present|matched|total|drift
     echo "$dotrepo_present|$dotrepo_count|$dot_present|$dot_matched|$dot_total|$dot_drift"
-    ;;  tailscale)
-    echo "$ts_present|$ts_state|$ts_ip|$ts_ver"
     ;;
   tailscale)
-    echo "$ts_present|$ts_state|$ts_ip|$ts_ver"
+    # present|state|ip|version|online|health
+    echo "$ts_present|$ts_state|$ts_ip|$ts_ver|$ts_online|$ts_health"
     ;;
   magpie)
     echo "$magpie_present|$prov|$daemon|${agents:-0}|$magpie_ver|$sync_sig"

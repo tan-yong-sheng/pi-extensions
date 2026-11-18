@@ -96,18 +96,85 @@ done < <(rows)
 # --- 5. every deployable script is registered -----------------------------
 #
 # A script under scripts/ that no registry row names is dead weight: it can
-# never run from deploy.sh. Two scripts are exempt, and the exemption is
-# narrow on purpose:
+# never run from deploy.sh. A few are exempt, and the exemption is narrow on
+# purpose: each one runs on the CONTROL machine or is a gate, and none of
+# them installs a component on a target.
 #
 #   probe.sh               the inspector, not a component
 #   check-components.sh    this script
-#   uninstall.sh           removes components rather than installing one, so
-#                          it has no registry row; it runs from
+#   teardown.sh            the target-plane payload of the uninstall;
+#                          removes components rather than installing one,
+#                          so it has no registry row; it runs from
 #                          deploy.sh --uninstall, not from the deploy path
+#   t3-pair.sh             the target half of T3 pairing: mints the token,
+#                          installs nothing; runs from deploy.sh's pairing
+#                          step and t3-pair.sh, not from the registry
+#   t3-unpair.sh           the target half of T3 unpairing: stops t3code
+#                          and turns off Tailscale Serve, installs nothing;
+#                          runs from deploy.sh --uninstall and t3-unpair.sh
+#   validate.sh            the control-machine gate; runs the checks, never
+#                          installed on a target
+#   test-targets.sh        the test for lib/targets.sh; runs on the control
+#                          machine, never installed on a target
+#   test-ssh.sh           the test for lib/ssh.sh; runs on the control
+#                          machine, never installed on a target
+#   test-tailscale.sh      the test for scripts/tailscale.sh; runs on the
+#                          control machine, never installed on a target
+#   test-deploy-failure.sh the test for the deploy's failure handling; runs
+#                          on the control machine, never installed
+#   test-config.sh         the test for lib/config.sh; runs on the control
+#                          machine, never installed on a target
+#   test-accounts.sh       the test for lib/accounts.sh; runs on the control
+#                          machine, never installed on a target
+#   test-account-write.sh  the test for the account writer and its layout
+#                          migration; runs on the control machine, never
+#                          installed on a target
+#   test-provision.sh      the test for target provisioning; runs on the
+#   test-discovery.sh      the test for target discovery and the
+#                           diagnostics; runs on the control machine only.
+#   test-machine-decl.sh   the test for the machine declaration writer;
+#                           runs on the control machine only.
+#   test-preflight.sh      the test for the credential preflight; runs on
+#                          the control machine, never installed on a target
+#   test-delete.sh         the test for delete.sh; runs on the control
+#                          machine, never installed on a target
+#   test-exec-output.sh    the test for the remote exec output; runs on the
+#                          control machine, never installed on a target
+#   test-pairing-report.sh the test for the pairing report; runs on the
+#                          control machine, never installed on a target
+#   test-t3-expiry.sh      the test for the peer link expiry lookup;
+#                          runs on the control machine, never installed
+#                          on a target
+#   test-uninstall.sh      the test for the teardown and the component
+#                          probe; runs on the control machine, never
+#                          installed on a target
+#   test-verify-fleet-args.sh
+#                          the test for the fleet verifier's argument
+#                          parser; runs on the control machine, never
+#                          installed on a target
+#   test-app-link.sh       the test for the manual pairer's app link;
+#                          runs on the control machine, never installed
+#                          on a target
+#   test-two-tokens.sh     the test for the peer link and the app link
+#                          having different tokens; runs on the control
+#                          machine, never installed on a target
+#   test-cleanup.sh        the test for a library's cleanup; runs on the
+#                          control machine, never installed on a target
+#   test-scratch-clean.sh  the test for a run leaving no scratch
+#                          directory behind; runs on the control machine,
+#                          never installed on a target
+#   test-agent-routing.sh  the test for the agent-routing check; runs on
+#                          the control machine, never installed on a
+#                          target
+#   component-state.sh     the component probe the fleet verifier runs on
+#                          a target; runs on the control machine, never
+#                          installed on a target
+#   verify-fleet.sh        the fleet verifier; runs on the control
+#                          machine, never installed on a target
 while IFS= read -r script; do
   name="$(basename "$script")"
   case "$name" in
-    probe.sh|check-components.sh|uninstall.sh) continue ;;
+    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh|test-exec-output.sh|test-pairing-report.sh|test-t3-expiry.sh|test-uninstall.sh|test-verify-fleet-args.sh|test-app-link.sh|test-two-tokens.sh|test-cleanup.sh|test-scratch-clean.sh|test-agent-routing.sh|component-state.sh|verify-fleet.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"
