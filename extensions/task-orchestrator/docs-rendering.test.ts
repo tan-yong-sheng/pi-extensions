@@ -315,6 +315,7 @@ type ControlCardArgs = {
 	thinkingLevel?: string;
 	onCompletion?: string;
 	after?: string;
+	worktree?: string;
 };
 
 describe("control-channel call card", () => {
@@ -332,22 +333,27 @@ describe("control-channel call card", () => {
 
 	test("a control card never shows the dispatch-only params", () => {
 		// ADR-0005: a parameter that cannot act must not be advertised.
-		// A control call acts on none of agent/model/thinking/wake/after.
+		// A control call acts on none of agent/task/model/thinking/wake/
+		// after/worktree.
 		const card = renderSubagent({
 			id: "pueue:42",
 			op: "steer",
 			message: "use the raw SQL builder",
 			agent: "scout",
+			task: "ignored dispatch task",
 			model: "provider/model",
 			thinkingLevel: "high",
 			onCompletion: "silent",
 			after: "pueue:1",
+			worktree: "dispatch-only-worktree",
 		});
 		expect(card).not.toContain("model:");
 		expect(card).not.toContain("thinking:");
 		expect(card).not.toContain("wake:");
 		expect(card).not.toContain("after:");
 		expect(card).not.toContain("scout");
+		expect(card).not.toContain("ignored dispatch task");
+		expect(card).not.toContain("dispatch-only-worktree");
 	});
 
 	test("every op renders its own name", () => {
@@ -395,6 +401,7 @@ describe("control-channel call card", () => {
 	test("terminal escapes in the message never reach the card", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "safe\x1b[31mred\x1b[0m" });
 		expect(card).not.toContain("\x1b");
+		expect(card).toContain("safered");
 	});
 
 	test("terminal escapes in the id never reach the card", () => {
@@ -405,6 +412,45 @@ describe("control-channel call card", () => {
 		const card = renderSubagent({ id: "pueue:\x1b[31m42\x1b[0m", op: "steer", message: "m" });
 		expect(card).not.toContain("\x1b");
 		expect(card).toContain("id=pueue:42");
+	});
+
+	test("a newline in the id or op cannot tear the card into extra rows", () => {
+		// stripTerminalEscapes keeps \n, \r and \t by design (they are
+		// legitimate in task text), so the card must flatten them itself.
+		// A newline here would push a second row into the TUI grid and
+		// a CR would return the cursor to the row start.
+		const card = renderSubagent({ id: "pueue:42\nEVIL ROW", op: "steer", message: "m" });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).not.toContain("EVIL ROW\n");
+		expect(card).toContain("id=pueue:42 EVIL ROW");
+		// A newline in the op makes it an unknown op, so no message row
+		// renders and the card stays a single row.
+		const op = renderSubagent({ id: "pueue:42", op: "steer\nEVIL ROW", message: "m" });
+		expect(op.split("\n").length).toBe(1);
+		expect(op).toContain("op=steer EVIL ROW");
+	});
+
+	test("a blank or whitespace-only id falls back to the dispatch card", () => {
+		// controlTargetId() maps a blank id to undefined, so execute()
+		// treats the call as a dispatch. The card must agree, or the card
+		// would show an inbox op for a dispatch that never ran.
+		const card = renderSubagent({ id: "   ", op: "steer", message: "m" });
+		expect(card).not.toContain("inbox");
+		expect(card).not.toContain("op=");
+	});
+
+	test("a blank message on steer omits the second line", () => {
+		// execute() refuses a steer with no message, so the card shows
+		// the op without an empty preview row.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "   " });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("a long single-line message is truncated to keep the card two rows", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(200) });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).toContain("…");
 	});
 
 	test("an unknown op still renders, so the card shows what was attempted", () => {

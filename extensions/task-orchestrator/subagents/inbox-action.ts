@@ -99,6 +99,41 @@ export type CardTheme = {
 /** The control-card preview budget for a message body, in characters. */
 export const CARD_MESSAGE_CHARS = 60;
 
+/** The control-card budget for an identifier (id, op), in characters. */
+export const CARD_FIELD_CHARS = 60;
+
+/**
+ * Prepare task-supplied text for a card row.
+ *
+ * Terminal escapes are stripped, and so are the line breaks that survive
+ * stripping: `stripTerminalEscapes` keeps `\n`, `\r` and `\t`, and a
+ * newline or carriage return inside a card row tears the TUI grid while a
+ * tab shifts the rest of the row.
+ *
+ * `\n` is KEPT here, because the message preview counts the lines it
+ * drops and reports the count — flattening the newlines first would
+ * turn that cut into a silent one.
+ */
+function displayText(value: string): string {
+	return stripTerminalEscapes(value).replace(/[\r\t]+/g, " ");
+}
+
+/**
+ * Flatten a value that must occupy exactly one card row.
+ *
+ * Unlike the message preview, an identifier is not prose: a newline in an
+ * id is not "more content" to report, it is one value that has to fit on
+ * the row. So the line breaks become spaces and the value is bounded.
+ */
+function displayField(value: string, maxChars: number): string {
+	const flat = displayText(value).replace(/\n+/g, " ").trim();
+	if (flat.length <= maxChars) return flat;
+	// Never split an astral pair — same guard class as firstLineSummary.
+	const cut = flat.slice(0, maxChars - 1);
+	const safe = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+	return `${safe}…`;
+}
+
 /**
  * Render the call card for a control-channel call.
  *
@@ -114,9 +149,9 @@ export const CARD_MESSAGE_CHARS = 60;
  * payload that never lands.
  *
  * The message and the id are task-derived text reaching a display sink, so
- * terminal escapes are stripped from both, and the message body is
- * collapsed to one physical line (a newline inside a card row tears the
- * TUI grid).
+ * terminal escapes are stripped from both, and the values are flattened
+ * to one physical row each (a newline inside a card row tears the TUI
+ * grid).
  */
 export function renderControlCard(
 	args: { id?: unknown; op?: unknown; message?: unknown },
@@ -128,15 +163,15 @@ export function renderControlCard(
 	// so the card must show what was attempted rather than hide the call.
 	const op = "error" in parsed ? String(args.op) : parsed.op;
 	let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", "inbox");
-	// The id is displayed stripped but ADDRESSED raw: controlTargetId()
-	// returned the trimmed id execute() uses to find the task, so
-	// sanitising it here would not change which task is controlled.
-	if (id !== undefined) text += theme.fg("muted", ` id=${stripTerminalEscapes(id)}`);
-	text += theme.fg("muted", ` op=${op}`);
+	// The id is displayed flattened and stripped but ADDRESSED raw:
+	// controlTargetId() returned the trimmed id execute() uses to find the
+	// task, so normalizing it here cannot change which task is controlled.
+	if (id !== undefined) text += theme.fg("muted", ` id=${displayField(id, CARD_FIELD_CHARS)}`);
+	text += theme.fg("muted", ` op=${displayField(op, CARD_FIELD_CHARS)}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";
 		if (message.trim() !== "") {
-			text += `\n  ${theme.fg("dim", firstLineSummary(stripTerminalEscapes(message), CARD_MESSAGE_CHARS))}`;
+			text += `\n  ${theme.fg("dim", firstLineSummary(displayText(message), CARD_MESSAGE_CHARS))}`;
 		}
 	}
 	return text;
