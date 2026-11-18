@@ -111,3 +111,27 @@ describe("todo dependency chains", () => {
 		expect(unresolvedBlockers(state, state.items[1]!)).toEqual([]);
 	});
 });
+
+describe("todo dependency guards", () => {
+	const emptyState: TodoState = { items: [], nextId: 1 };
+
+	test("rejects a cancelled blocker, which could never be completed", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Design" }).state;
+		state = reduceTodo(state, { type: "cancel", id: 1, note: "dropped" }).state;
+
+		const res = reduceTodo(state, { type: "add", text: "Write code", blockedBy: [1] });
+		expect(res.success).toBe(false);
+		expect(res.error).toContain("is cancelled");
+		expect(res.state).toBe(state);
+	});
+
+	test("refuses to cancel a task that other tasks depend on", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Design" }).state;
+		state = reduceTodo(state, { type: "add", text: "Write code", blockedBy: [1] }).state;
+
+		const res = reduceTodo(state, { type: "cancel", id: 1, note: "dropped" });
+		expect(res.success).toBe(false);
+		expect(res.error).toContain("blocks #2");
+		expect(res.state).toBe(state);
+	});
+});

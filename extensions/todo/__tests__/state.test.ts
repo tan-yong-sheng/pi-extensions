@@ -111,3 +111,35 @@ describe("isTodoState dependency references", () => {
 		).toBe(true);
 	});
 });
+
+describe("isTodoState dependency graph", () => {
+	test("rejects a snapshot with a dependency cycle", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "A", status: "pending", blockedBy: [2] },
+					{ id: 2, text: "B", status: "pending", blockedBy: [1] },
+				],
+			}),
+		).toBe(false);
+	});
+
+	test("rejects a nextId that is not greater than every existing id", () => {
+		expect(
+			isTodoState({
+				nextId: 2,
+				items: [
+					{ id: 1, text: "A", status: "pending" },
+					{ id: 2, text: "B", status: "pending" },
+				],
+			}),
+		).toBe(false);
+		expect(
+			isTodoState({
+				nextId: 0,
+				items: [],
+			}),
+		).toBe(false);
+	});
+});

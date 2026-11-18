@@ -110,11 +110,22 @@ export function reduceTodo(
 						state,
 					};
 				}
-				if (!state.items.some((item) => item.id === blockerId)) {
+				const blocker = state.items.find((item) => item.id === blockerId);
+				if (!blocker) {
 					return {
 						success: false,
 						error: `blockedBy task #${blockerId} does not exist`,
 						message: `Failed to add task: blockedBy task #${blockerId} not found`,
+						state,
+					};
+				}
+				if (blocker.status === "cancelled") {
+					// A cancelled blocker can never be completed, so a task
+					// depending on it could never start.
+					return {
+						success: false,
+						error: `blockedBy task #${blockerId} is cancelled and can never be completed`,
+						message: `Failed to add task: blockedBy task #${blockerId} is cancelled`,
 						state,
 					};
 				}
@@ -355,6 +366,21 @@ export function reduceTodo(
 					success: false,
 					error: `Task #${action.id} is already completed and cannot be cancelled`,
 					message: `Failed to cancel: task #${action.id} is completed`,
+					state,
+				};
+			}
+
+			// A dependency cannot be edited after the fact, so cancelling a
+			// blocker that other tasks depend on would leave them permanently
+			// unstartable with no way out.
+			const dependents = state.items
+				.filter((t) => t.id !== action.id && (t.blockedBy ?? []).includes(action.id!))
+				.map((t) => t.id);
+			if (dependents.length > 0) {
+				return {
+					success: false,
+					error: `Task #${action.id} blocks ${dependents.map((id) => `#${id}`).join(", ")} and cannot be cancelled`,
+					message: `Failed to cancel: task #${action.id} blocks ${dependents.map((id) => `#${id}`).join(", ")}`,
 					state,
 				};
 			}
