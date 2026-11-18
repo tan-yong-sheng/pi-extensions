@@ -124,7 +124,7 @@ tell them apart before you act.
 | | **Mode A — the node is gone** | **Mode B — the daemon is wedged** |
 |---|---|---|
 | Daemon journal | `404: node not found` | `PollNetMap: ... context canceled`, `health(warnable=not-in-map-poll)`, `mapresponse-timeout` |
-| `tailscale status --json` | `Online: false`, `LoggedOut: true` | `Online: false`, `LoggedOut: false` |
+| `tailscale status --json` | `Online: false`; local status alone is not enough | `Online: false`, `BackendState=Running`, `Self.ID` present |
 | The control plane | no longer has the node | **still has the node** (`expired: null`, a recent `lastSeen` from a peer) |
 | Repair | re-register the node | **restart `tailscaled`** |
 | Node identity | changes | **preserved** |
@@ -136,11 +136,14 @@ map and the request is cancelled before it completes. The node never left
 the tailnet. Restarting the daemon reconnects it in about a second.
 
 **The kit repairs both, in that order.** `scripts/tailscale.sh` checks
-`.Self.Online`; if the node is offline but still logged in, it restarts
+`.Self.Online`; if the node is offline but still has an identity
+(`BackendState` is not `NeedsLogin`/`Stopped`/`NoState` and `Self.ID` is
+present), it restarts
 `tailscaled` first and waits for the *same* node to come back, and it
 only re-registers (`tailscale up --reset`) when the restart did not work
-or the daemon has no login left to preserve. A healthy online node is
-never touched.
+or the daemon has no identity left to preserve (`BackendState` is
+`NeedsLogin`/`Stopped`/`NoState`, or `Self.ID` is empty). A healthy online
+node is never touched.
 
 That order matters: `tailscale up --reset` mints a **new node id**, so
 healing a fleet by resetting every node changes every node's identity and
@@ -190,8 +193,11 @@ its identity is preserved.
 #### Telling the two modes apart on a live host
 
 ```bash
-# Mode A or Mode B? LoggedOut=true means the node is gone (Mode A).
-tailscale status --json | grep -o '"LoggedOut":[a-z]*'
+# What identity does the local daemon think it has? BackendState=Running
+# with a Self.ID means there is an identity to preserve; NeedsLogin or an
+# empty ID means there is not. Neither proves the control plane still has
+# the node — that is the next check.
+tailscale status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("Self") or {}; print("BackendState:", d.get("BackendState")); print("Online:", s.get("Online")); print("ID:", s.get("ID"))'
 
 # Is the node still in the control plane? Ask a peer on the same tailnet.
 tailscale status --json | grep -o '"expired":[^,}]*'
@@ -199,7 +205,8 @@ tailscale status --json | grep -o '"expired":[^,}]*'
 
 A peer that lists the box with `expired: null` and a recent `lastSeen`
 is telling you the control plane still has it — that is Mode B, and a
-daemon restart is the whole fix.
+daemon restart is the whole fix. A daemon journal full of `node not
+found` and a peer that no longer lists the node is Mode A.
 
 **One measurement trap.** Counting `404` in the daemon journal also
 matches the digits inside timing values like `usec=40440858622`. Count

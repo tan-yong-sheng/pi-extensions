@@ -61,28 +61,46 @@ except Exception:
   return 1
 }
 
-# ts_json_logged_out JSON — true when the daemon has no usable login.
+# ts_json_needs_login JSON — true when the daemon has no usable node login.
 #
-# A node that is logged out has no identity worth preserving, so it goes
-# straight to the login step. A node that is logged in but offline still
-# has one, and that is the node a daemon restart can bring back.
-ts_json_logged_out() {
+# `tailscale status --json` does not expose `Self.LoggedOut`. BackendState
+# carries NeedsLogin/Stopped for an unregistered host, and an empty
+# Self.ID means there is no node identity worth preserving. A Running node
+# with an ID is the only case where restarting tailscaled can preserve it.
+ts_json_backend_state() {
   local json="$1"
-  [ -n "$json" ] || return 1
+  [ -n "$json" ] || return 0
   if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$json" | jq -e '.Self.LoggedOut == true' >/dev/null 2>&1
-    return $?
+    printf '%s' "$json" | jq -r '.BackendState // empty' 2>/dev/null
+    return
   fi
   if command -v python3 >/dev/null 2>&1; then
     printf '%s' "$json" | python3 -c 'import json,sys
 try:
-  d=json.load(sys.stdin)
-  sys.exit(0 if (d.get("Self") or {}).get("LoggedOut") is True else 1)
+  print(json.load(sys.stdin).get("BackendState") or "")
 except Exception:
-  sys.exit(1)' 2>/dev/null
-    return $?
+  pass' 2>/dev/null
   fi
-  return 1
+}
+
+ts_json_needs_login() {
+  local json="$1" state id
+  state="$(ts_json_backend_state "$json")"
+  case "$state" in
+    *NeedsLogin*|*NeedsMachineAuth*|*Stopped*|*NoState*) return 0 ;;
+  esac
+  if command -v jq >/dev/null 2>&1; then
+    id="$(printf '%s' "$json" | jq -r '.Self.ID // empty' 2>/dev/null)"
+  elif command -v python3 >/dev/null 2>&1; then
+    id="$(printf '%s' "$json" | python3 -c 'import json,sys
+try:
+  print((json.load(sys.stdin).get("Self") or {}).get("ID") or "")
+except Exception:
+  pass' 2>/dev/null)"
+  else
+    return 1
+  fi
+  [ -z "$id" ]
 }
 
 # ts_self_id JSON — the node's id in the control plane, or nothing.
@@ -183,11 +201,10 @@ else
   # it is tried first: a wedged node is fixed by a restart even on a host
   # the operator has not configured a key for.
   #
-  # Only a node that is still logged in gets here. A logged-out node has
-  # nothing to preserve and needs the login, not a restart.
-  ts_needs_login=false
-  if ts_json_logged_out "$ts_status"; then
-    ts_needs_login=true
+  # Only a node with an identity worth preserving gets the restart. A
+  # node with no login (NeedsLogin/Stopped or no Self.ID) has nothing to
+  # preserve and needs the login, not a restart.
+  if ts_json_needs_login "$ts_status"; then
     if [ -n "$ts_ip" ]; then
       echo "    [*] tailscale is logged out of the control plane (stale IP $ts_ip); logging in again"
     else
@@ -195,9 +212,9 @@ else
     fi
   else
     if [ -n "$ts_ip" ]; then
-      echo "    [*] tailscale is logged in but the control plane does not have the node (stale IP $ts_ip); recovering"
+      echo "    [*] tailscale is offline but still has a node identity (stale IP $ts_ip); restarting tailscaled first"
     else
-      echo "    [*] tailscale is logged in but the control plane does not have the node; recovering"
+      echo "    [*] tailscale is offline but still has a node identity; restarting tailscaled first"
     fi
     echo "    [*] restarting tailscaled (keeps the node's identity)"
     sudo systemctl restart tailscaled >/dev/null 2>&1 || true
@@ -223,7 +240,7 @@ else
   # control plane or no longer authorized. Registering it again is the only
   # repair left, and it needs the auth key.
   if [ ! -s /tmp/.ts_key ]; then
-    echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up' manually if needed"
+    echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up --reset --auth-key=...' manually if needed"
     exit 0
   fi
 
