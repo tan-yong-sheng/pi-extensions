@@ -414,8 +414,17 @@ describe("dock collapse command", () => {
 			return factory({}, h.ctx.ui.theme).render(80);
 		};
 
+		// Expanded dock stays expanded.
 		await h.command.handler("show", h.ctx);
 		expect(render().length).toBeGreaterThan(1);
+		expect(h.notices.at(-1)?.type).toBe("error");
+
+		// Collapsed dock stays collapsed too: the rejection must not touch state.
+		await h.command.handler("collapse", h.ctx);
+		expect(render().length).toBe(1);
+
+		await h.command.handler("show", h.ctx);
+		expect(render().length).toBe(1);
 		expect(h.notices.at(-1)?.type).toBe("error");
 	});
 
