@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Static } from "typebox";
 import { Value } from "typebox/value";
 import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagents/subagent.ts";
 
@@ -302,31 +303,18 @@ describe("display fidelity (#10 US1-15)", () => {
 // indistinguishable on screen, and the dispatch-only params advertised
 // capabilities the control call does not have.
 
-/** The card fields these cases exercise. Deliberately narrow: a malformed
- * case must be a compile error, not a silently-typed `any`.
+/** The card fields these cases exercise.
  *
- * The dispatch-only fields mirror what `renderCall`'s dispatch branch
- * actually formats: agent, task, model, thinking, wake, after, on-done,
- * scope, confirm and the mode badge. */
-type ControlCardArgs = {
-	id?: string;
+ * Derived from the tool's own schema, so a renamed or removed parameter
+ * is a compile error here rather than a silently-unchecked case. Every
+ * field is optional: these cases exercise the card, not the schema.
+ *
+ * Two fields are widened past the schema on purpose. `op` is an enum in
+ * the schema, but the card must render an op the schema refuses, and
+ * `agentInline` is a nested object the card reads but never renders. */
+type ControlCardArgs = Omit<Partial<Static<typeof SubagentParams>>, "op" | "agentInline"> & {
 	op?: string;
-	message?: string;
-	// Dispatch-only fields, present to prove the card omits them.
-	agent?: string;
-	task?: string;
-	model?: string;
-	thinkingLevel?: string;
-	onCompletion?: string;
-	after?: string;
-	completionInstruction?: string;
-	agentScope?: string;
-	confirmProjectAgents?: boolean;
-	background?: boolean;
-	worktree?: string;
 	agentInline?: { name?: string; model?: string };
-	priority?: number;
-	delay?: string;
 };
 
 describe("control-channel call card", () => {
@@ -361,10 +349,7 @@ describe("control-channel call card", () => {
 			agentScope: "project",
 			confirmProjectAgents: false,
 			background: true,
-			worktree: "dispatch-only-worktree",
 			agentInline: { name: "inline-agent", model: "inline/provider" },
-			priority: 99,
-			delay: "7h",
 		});
 		expect(card).not.toContain("model:");
 		expect(card).not.toContain("thinking:");
@@ -377,7 +362,6 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("[inline]");
 		expect(card).not.toContain("scout");
 		expect(card).not.toContain("ignored dispatch task");
-		expect(card).not.toContain("dispatch-only-worktree");
 		// The VALUES too, not just their labels: a regression that renders
 		// the value without the label would slip past the label checks.
 		expect(card).not.toContain("provider/model");
@@ -388,8 +372,6 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("project");
 		expect(card).not.toContain("inline-agent");
 		expect(card).not.toContain("inline/provider");
-		expect(card).not.toContain("99");
-		expect(card).not.toContain("7h");
 	});
 
 	test("every op renders its own name", () => {
@@ -499,6 +481,43 @@ describe("control-channel call card", () => {
 		const op = renderSubagent({ id: "pueue:42", op: "o".repeat(200), message: "m" });
 		expect(op).toContain("…");
 		expect(op).not.toContain("o".repeat(100));
+	});
+
+	test("the field budget boundary is exact: 60 fits, 61 is cut", () => {
+		// CARD_FIELD_CHARS is 60. A 60-char id fits on the row; a 61-char
+		// id is cut to 59 chars plus the ellipsis. Pinning the boundary
+		// stops a budget change from passing unnoticed.
+		const fits = renderSubagent({ id: "p".repeat(60), op: "steer", message: "m" });
+		expect(fits).toContain("p".repeat(60));
+		expect(fits).not.toContain("…");
+		const cut = renderSubagent({ id: "p".repeat(61), op: "steer", message: "m" });
+		expect(cut).toContain("p".repeat(59));
+		expect(cut).toContain("…");
+		expect(cut).not.toContain("p".repeat(60));
+	});
+
+	test("the message budget boundary is exact: 60 fits, 61 is cut", () => {
+		// CARD_MESSAGE_CHARS is 60, with the same boundary as the field
+		// budget: 60 chars fit, 61 are cut to 59 plus the ellipsis.
+		const fits = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(60) });
+		expect(fits).toContain("x".repeat(60));
+		expect(fits).not.toContain("…");
+		const cut = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(61) });
+		expect(cut).toContain("x".repeat(59));
+		expect(cut).toContain("…");
+		expect(cut).not.toContain("x".repeat(60));
+	});
+
+	test("a message with leading blank lines shows its first non-empty line", () => {
+		// firstLineSummary skips blank leading lines and reports the
+		// dropped count, so a leading newline does not render an empty
+		// preview row.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "\nsecond line" });
+		expect(card).toContain("second line");
+		expect(card).toContain("(+1 lines)");
+		const blank = renderSubagent({ id: "pueue:42", op: "steer", message: "   \nsecond line" });
+		expect(blank).toContain("second line");
+		expect(blank.split("\n").length).toBe(2);
 	});
 
 	test("a blank or whitespace-only id falls back to the dispatch card", () => {
