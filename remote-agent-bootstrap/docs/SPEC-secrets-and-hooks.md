@@ -4,7 +4,8 @@ Status: Draft for review, revision 5 (2026-11-18)
 Decisions: `docs/ADR-006-local-config-and-accounts.md`,
 `docs/ADR-007-secret-delivery.md`,
 `docs/ADR-008-lifecycle-hooks.md`,
-`docs/ADR-009-configuration-layout.md`.
+`docs/ADR-009-configuration-layout.md`,
+`docs/ADR-016-direct-secrets.md`.
 Scope: `remote-agent-bootstrap/` in this repository.
 
 This SPEC absorbs the proposal reviewed in session on 2026-11-14 ("R1–R9"), which
@@ -522,7 +523,8 @@ InstaBox's `directSecrets`. The kit stores only Secret names and delivery
 destinations; values are created and rotated by the operator outside the kit.
 The design, the config shape, the placement experiments and the implementation
 steps are in `PLAN.md` §3; this section records what the SPEC settles about
-scope.
+scope. The decision this slice implements is recorded in
+`docs/ADR-016-direct-secrets.md`.
 
 Scope: `directSecrets` on `POST /v1/machines` and
 `PATCH /v1/machines/{id}/secrets`, plus a `status.sh` line reporting selected
