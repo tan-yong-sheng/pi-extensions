@@ -4,14 +4,15 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import todoExtension from "../index.ts";
 import type { TodoState } from "../types.ts";
 
-type RegistrationSurface = Pick<ExtensionAPI, "registerTool" | "registerShortcut" | "on" | "appendEntry">;
+type RegistrationSurface = Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on" | "appendEntry">;
 
 function harness(initialBranch: unknown[] = []) {
 	const registeredTools: any[] = [];
-	const registeredShortcuts: Record<string, any> = {};
+	const registeredCommands: Record<string, any> = {};
 	const listeners: Record<string, Function[]> = {};
 	const widgetCalls: unknown[] = [];
 	const statusCalls: unknown[] = [];
+	const notices: { message: string; type?: string }[] = [];
 	const entries: { type: "custom"; customType: string; data: unknown }[] = [];
 	let branch = initialBranch;
 
@@ -19,8 +20,8 @@ function harness(initialBranch: unknown[] = []) {
 		registerTool(def: any) {
 			registeredTools.push(def);
 		},
-		registerShortcut(key: string, def: any) {
-			registeredShortcuts[key] = def;
+		registerCommand(name: string, def: any) {
+			registeredCommands[name] = def;
 		},
 		on(event: string, fn: Function) {
 			listeners[event] = listeners[event] || [];
@@ -52,7 +53,9 @@ function harness(initialBranch: unknown[] = []) {
 			setStatus(key: string, value: unknown) {
 				statusCalls.push({ key, value });
 			},
-			notify() {},
+			notify(message: string, type?: string) {
+				notices.push({ message, type });
+			},
 		},
 		sessionManager: {
 			getBranch: () => branch,
@@ -62,7 +65,8 @@ function harness(initialBranch: unknown[] = []) {
 	return {
 		ctx,
 		tool: registeredTools[0],
-		shortcut: registeredShortcuts["alt+t"],
+		command: registeredCommands["todos"],
+		notices,
 		entries,
 		setBranch: (next: unknown[]) => {
 			branch = next;
@@ -119,14 +123,14 @@ describe("dock widget", () => {
 });
 
 describe("todo extension registration", () => {
-	test("registers tool, shortcut, and lifecycle listeners", () => {
+	test("registers tool, command, and lifecycle listeners", () => {
 		const h = harness();
 
 		expect(Object.keys(h.listeners)).toEqual(
 			expect.arrayContaining(["session_start", "session_tree", "input"]),
 		);
 		expect(h.tool.name).toBe("todo");
-		expect(h.shortcut).toBeDefined();
+		expect(h.command).toBeDefined();
 	});
 
 	test("executes tool actions and rejects illegal transitions", async () => {
@@ -355,7 +359,7 @@ describe("input auto-clear", () => {
 	});
 });
 
-describe("dock collapse shortcut", () => {
+describe("dock collapse command", () => {
 	test("toggles the dock between expanded and collapsed", async () => {
 		const h = harness([todoResultEntry(allCompleted)]);
 		await h.emit("session_start");
@@ -369,11 +373,60 @@ describe("dock collapse shortcut", () => {
 
 		expect(render().length).toBeGreaterThan(1);
 
-		await h.shortcut.handler(h.ctx);
+		await h.command.handler("", h.ctx);
 		expect(render().length).toBe(1);
 
-		await h.shortcut.handler(h.ctx);
+		await h.command.handler("", h.ctx);
 		expect(render().length).toBeGreaterThan(1);
+	});
+
+	test("collapse and expand set the state explicitly", async () => {
+		const h = harness([todoResultEntry(allCompleted)]);
+		await h.emit("session_start");
+
+		const render = () => {
+			const factory = h.lastWidget()?.factory as (tui: unknown, theme: unknown) => {
+				render(width: number): string[];
+			};
+			return factory({}, h.ctx.ui.theme).render(80);
+		};
+
+		await h.command.handler("collapse", h.ctx);
+		expect(render().length).toBe(1);
+
+		// Expanding an already collapsed dock is idempotent.
+		await h.command.handler("expand", h.ctx);
+		expect(render().length).toBeGreaterThan(1);
+
+		await h.command.handler("collapse", h.ctx);
+		await h.command.handler("expand", h.ctx);
+		expect(render().length).toBeGreaterThan(1);
+	});
+
+	test("rejects an unknown option and leaves the dock unchanged", async () => {
+		const h = harness([todoResultEntry(allCompleted)]);
+		await h.emit("session_start");
+
+		const render = () => {
+			const factory = h.lastWidget()?.factory as (tui: unknown, theme: unknown) => {
+				render(width: number): string[];
+			};
+			return factory({}, h.ctx.ui.theme).render(80);
+		};
+
+		await h.command.handler("show", h.ctx);
+		expect(render().length).toBeGreaterThan(1);
+		expect(h.notices.at(-1)?.type).toBe("error");
+	});
+
+	test("offers only collapse and expand as argument completions", async () => {
+		const h = harness();
+		const completions = await h.command.getArgumentCompletions("");
+
+		expect(completions?.map((c: any) => c.value)).toEqual(["collapse", "expand"]);
+
+		const filtered = await h.command.getArgumentCompletions("col");
+		expect(filtered?.map((c: any) => c.value)).toEqual(["collapse"]);
 	});
 });
 
