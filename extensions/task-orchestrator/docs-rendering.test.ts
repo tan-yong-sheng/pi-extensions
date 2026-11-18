@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Static } from "typebox";
 import { Value } from "typebox/value";
 import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagents/subagent.ts";
-import { controlTargetId } from "./subagents/inbox-action.ts";
+import { CARD_HEADER_CHARS } from "./subagents/inbox-action.ts";
 
 // SCOPE — read this before extending.
 //
@@ -18,6 +18,11 @@ import { controlTargetId } from "./subagents/inbox-action.ts";
 // The Text/component shape of renderCall output is read off the live TUI:
 // render(width) returns string[]; identity theme.fg functions keep the
 // assertions on plain text.
+//
+// The control-channel card cases added later belong here: they pin
+// RENDERED call text, which is this file's scope. The helpers the card
+// and execute() share are unit-tested in subagents/inbox-action.test.ts,
+// next to the code they live in.
 
 type CapturedTool = {
 	name: string;
@@ -484,17 +489,28 @@ describe("control-channel call card", () => {
 		expect(op).not.toContain("o".repeat(100));
 	});
 
-	test("the field budget boundary is exact: 60 fits, 61 is cut", () => {
-		// CARD_FIELD_CHARS is 60. A 60-char id fits on the row; a 61-char
-		// id is cut to 59 chars plus the ellipsis. Pinning the boundary
-		// stops a budget change from passing unnoticed.
-		const fits = renderSubagent({ id: "p".repeat(60), op: "steer", message: "m" });
-		expect(fits).toContain("p".repeat(60));
-		expect(fits).not.toContain("…");
-		const cut = renderSubagent({ id: "p".repeat(61), op: "steer", message: "m" });
-		expect(cut).toContain("p".repeat(59));
-		expect(cut).toContain("…");
-		expect(cut).not.toContain("p".repeat(60));
+	test("the header stays on one row however long the id and op are", () => {
+		// The id and op have independent budgets, so together they could
+		// overflow a terminal row — and Text wraps an overflowing row, so
+		// the card would gain a row it did not intend. The header is
+		// bounded as a whole.
+		for (const width of [80, 120]) {
+			const card = renderSubagent({ id: "p".repeat(300), op: "steer", message: "m" });
+			const header = card.split("\n")[0]!;
+			expect(header.trimEnd().length).toBeLessThanOrEqual(width);
+		}
+	});
+
+	test("the id budget boundary is exact: the header budget is used in full", () => {
+		// The id budget is derived from the header budget, so an id long
+		// enough to hit it fills the header exactly. A short id is not
+		// truncated at all.
+		const long = renderSubagent({ id: "p".repeat(300), op: "steer", message: "m" });
+		expect(long.split("\n")[0]!.trimEnd().length).toBe(CARD_HEADER_CHARS);
+		expect(long).toContain("…");
+		const short = renderSubagent({ id: "p".repeat(20), op: "steer", message: "m" });
+		expect(short).not.toContain("…");
+		expect(short).toContain("p".repeat(20));
 	});
 
 	test("the message budget boundary is exact: 60 fits, 61 is cut", () => {
@@ -527,8 +543,8 @@ describe("control-channel call card", () => {
 		// rendered nothing at all.
 		//
 		// This pins the RENDERING only. The execution decision is pinned
-		// by the controlTargetId test below, which asserts the same
-		// helper execute() branches on.
+		// by the controlTargetId test in inbox-action.test.ts, which
+		// asserts the same helper execute() branches on.
 		for (const blankId of ["", "   "]) {
 			const card = renderSubagent({ id: blankId, op: "steer", message: "m", agent: "scout", task: "recon" });
 			expect(card).toContain("subagent scout");
@@ -537,18 +553,6 @@ describe("control-channel call card", () => {
 			expect(card).not.toContain("inbox");
 			expect(card).not.toContain("op=");
 		}
-	});
-
-	test("controlTargetId maps a blank id to undefined, the way execute() branches", () => {
-		// execute() takes the inbox path only when this helper returns a
-		// value, so a blank id must be undefined — the card and the
-		// execution decision read the same helper and cannot disagree.
-		expect(controlTargetId({ id: "" })).toBeUndefined();
-		expect(controlTargetId({ id: "   " })).toBeUndefined();
-		expect(controlTargetId({ id: "pueue:42" })).toBe("pueue:42");
-		expect(controlTargetId({ id: "  pueue:42  " })).toBe("pueue:42");
-		expect(controlTargetId({})).toBeUndefined();
-		expect(controlTargetId({ id: 42 })).toBeUndefined();
 	});
 
 	test("a blank message on steer omits the second line", () => {
@@ -590,26 +594,24 @@ describe("control-channel call card", () => {
 	test("a truncated id never splits a grapheme cluster", () => {
 		// A code-unit cut can land inside an astral pair, a base
 		// character and its combining mark, or a ZWJ emoji sequence, and
-		// the card would show a broken character. The cut must fall
-		// between whole clusters, so the visible prefix is exactly the
-		// cluster-aligned prefix of the input.
-		const clusters = (value: string): string[] =>
-			[...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)].map((s) => s.segment);
+		// the card would show a broken character. The visible id must
+		// therefore be exactly one of the cluster-aligned prefixes of
+		// the source — never a prefix that ends mid-cluster.
+		const clusterPrefixes = (value: string): string[] => {
+			const prefixes: string[] = [];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				prefixes.push(current);
+			}
+			return prefixes;
+		};
 		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
 			const card = renderSubagent({ id: source, op: "steer", message: "m" });
 			expect(card).toContain("…");
-			// The 59-code-unit budget the ellipsis leaves: the longest
-			// whole-cluster prefix that fits in it. The ellipsis must
-			// follow that prefix DIRECTLY — a code-unit cut leaves a
-			// partial cluster between the prefix and the ellipsis.
-			const prefix: string[] = [];
-			let used = 0;
-			for (const cluster of clusters(source)) {
-				if (used + cluster.length > 59) break;
-				prefix.push(cluster);
-				used += cluster.length;
-			}
-			expect(card).toContain(`${prefix.join("")}…`);
+			const shown = card.split("\n")[0]!.match(/id=(.*) op=/)?.[1] ?? "";
+			const visible = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+			expect(clusterPrefixes(source)).toContain(visible);
 		}
 	});
 
@@ -647,6 +649,34 @@ describe("control-channel call card", () => {
 		expect(card).toContain("op=bogus");
 		expect(card).not.toContain("ignored");
 		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("a non-string op falls back to read, as parseInboxOp does", () => {
+		// The schema only admits the four ops, but the card reads a
+		// runtime value, and a non-string must not print "op=123" for an
+		// op the schema refuses. It falls back to read, matching
+		// parseInboxOp.
+		const card = renderSubagent({ id: "pueue:42", op: 123 as unknown as string });
+		expect(card).toContain("op=read");
+		expect(card).not.toContain("123");
+	});
+
+	test("a non-string message renders no preview row", () => {
+		// A non-string message is not text to preview, so the card shows
+		// the op alone.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: 123 as unknown as string });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+		expect(card).not.toContain("123");
+	});
+
+	test("a multi-line message shows its first line and the dropped count", () => {
+		// The message preview keeps the first line and reports how many
+		// lines it dropped, so the cut is never silent.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "first\nsecond\nthird" });
+		expect(card).toContain("first");
+		expect(card).toContain("(+2 lines)");
+		expect(card).not.toContain("second");
 	});
 });
 

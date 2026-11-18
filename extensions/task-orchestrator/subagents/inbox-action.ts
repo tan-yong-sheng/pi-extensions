@@ -99,8 +99,22 @@ export type CardTheme = {
 /** The control-card preview budget for a message body, in characters. */
 export const CARD_MESSAGE_CHARS = 60;
 
-/** The control-card budget for an identifier (id, op), in characters. */
-export const CARD_FIELD_CHARS = 60;
+/**
+ * The control-card header budget, in characters.
+ *
+ * The header is `subagent inbox id=<id> op=<op>`. Two independent field
+ * budgets could still add up to more than one terminal row, and `Text`
+ * wraps a row that overflows — so the header is bounded as a whole, and
+ * the id absorbs the cut because the op is the shorter, more important
+ * field.
+ */
+export const CARD_HEADER_CHARS = 80;
+
+/** The fixed part of the header: "subagent inbox id=" and " op=". */
+const CARD_HEADER_FIXED = "subagent inbox id=".length + " op=".length;
+
+/** The most an op may take. Every real op is at most "followup". */
+const CARD_OP_CHARS = 24;
 
 /**
  * Prepare task-supplied text for a card row.
@@ -191,8 +205,13 @@ export function renderControlCard(
 	// The id is displayed flattened and stripped but ADDRESSED raw:
 	// controlTargetId() returned the trimmed id execute() uses to find the
 	// task, so normalizing it here cannot change which task is controlled.
-	if (id !== undefined) text += theme.fg("muted", ` id=${displayField(id, CARD_FIELD_CHARS)}`);
-	text += theme.fg("muted", ` op=${displayField(op, CARD_FIELD_CHARS)}`);
+	//
+	// The op is budgeted first (it is the shorter, more important field)
+	// and the id takes what is left, so the header stays on one row.
+	const opField = displayField(op, CARD_OP_CHARS);
+	const idBudget = Math.max(8, CARD_HEADER_CHARS - CARD_HEADER_FIXED - opField.length);
+	if (id !== undefined) text += theme.fg("muted", ` id=${displayField(id, idBudget)}`);
+	text += theme.fg("muted", ` op=${opField}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";
 		// Two emptiness tests, because the message can be non-empty in
