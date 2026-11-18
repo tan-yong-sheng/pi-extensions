@@ -303,7 +303,11 @@ describe("display fidelity (#10 US1-15)", () => {
 // capabilities the control call does not have.
 
 /** The card fields these cases exercise. Deliberately narrow: a malformed
- * case must be a compile error, not a silently-typed `any`. */
+ * case must be a compile error, not a silently-typed `any`.
+ *
+ * The dispatch-only fields mirror what `renderCall`'s dispatch branch
+ * actually formats: agent, task, model, thinking, wake, after, on-done,
+ * scope, confirm and the mode badge. */
 type ControlCardArgs = {
 	id?: string;
 	op?: string;
@@ -315,6 +319,10 @@ type ControlCardArgs = {
 	thinkingLevel?: string;
 	onCompletion?: string;
 	after?: string;
+	completionInstruction?: string;
+	agentScope?: string;
+	confirmProjectAgents?: boolean;
+	background?: boolean;
 	worktree?: string;
 };
 
@@ -334,7 +342,8 @@ describe("control-channel call card", () => {
 	test("a control card never shows the dispatch-only params", () => {
 		// ADR-0005: a parameter that cannot act must not be advertised.
 		// A control call acts on none of agent/task/model/thinking/wake/
-		// after/worktree.
+		// after/on-done/scope/confirm/mode — every field the dispatch
+		// branch formats.
 		const card = renderSubagent({
 			id: "pueue:42",
 			op: "steer",
@@ -345,12 +354,21 @@ describe("control-channel call card", () => {
 			thinkingLevel: "high",
 			onCompletion: "silent",
 			after: "pueue:1",
+			completionInstruction: "ignored on-done instruction",
+			agentScope: "project",
+			confirmProjectAgents: false,
+			background: true,
 			worktree: "dispatch-only-worktree",
 		});
 		expect(card).not.toContain("model:");
 		expect(card).not.toContain("thinking:");
 		expect(card).not.toContain("wake:");
 		expect(card).not.toContain("after:");
+		expect(card).not.toContain("on-done:");
+		expect(card).not.toContain("scope:");
+		expect(card).not.toContain("confirm:");
+		expect(card).not.toContain("[background]");
+		expect(card).not.toContain("[inline]");
 		expect(card).not.toContain("scout");
 		expect(card).not.toContain("ignored dispatch task");
 		expect(card).not.toContain("dispatch-only-worktree");
@@ -360,6 +378,8 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("high");
 		expect(card).not.toContain("silent");
 		expect(card).not.toContain("pueue:1");
+		expect(card).not.toContain("ignored on-done instruction");
+		expect(card).not.toContain("project");
 	});
 
 	test("every op renders its own name", () => {
@@ -445,6 +465,30 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("\r");
 		expect(card).not.toContain("\t");
 		expect(card).toContain("id=pueue:42 EVIL");
+		// The message is flattened too, so its content survives as text.
+		expect(card).toContain("m x");
+	});
+
+	test("escapes and CR/tab in the op are flattened away", () => {
+		// The op is rendered through the same field path as the id, so a
+		// control sequence or a CR in it cannot repaint the card.
+		const card = renderSubagent({ id: "pueue:42", op: "st\x1b[31meer\r\tX", message: "m" });
+		expect(card).not.toContain("\x1b");
+		expect(card).not.toContain("\r");
+		expect(card).not.toContain("\t");
+		expect(card).toContain("op=steer X");
+	});
+
+	test("a long id or op is truncated to fit its field budget", () => {
+		// displayField() bounds an identifier the way firstLineSummary
+		// bounds the message; without it a long id would push the card
+		// past the terminal width.
+		const card = renderSubagent({ id: "p".repeat(200), op: "steer", message: "m" });
+		expect(card).toContain("…");
+		expect(card).not.toContain("p".repeat(100));
+		const op = renderSubagent({ id: "pueue:42", op: "o".repeat(200), message: "m" });
+		expect(op).toContain("…");
+		expect(op).not.toContain("o".repeat(100));
 	});
 
 	test("a blank or whitespace-only id falls back to the dispatch card", () => {
@@ -461,6 +505,14 @@ describe("control-channel call card", () => {
 		// the op without an empty preview row.
 		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "   " });
 		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("a blank message on followup omits the second line too", () => {
+		// followup carries a message exactly like steer, so it suppresses
+		// a blank preview the same way.
+		const card = renderSubagent({ id: "pueue:42", op: "followup", message: "   " });
+		expect(card).toContain("op=followup");
 		expect(card.split("\n").length).toBe(1);
 	});
 
