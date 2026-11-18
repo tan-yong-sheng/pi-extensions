@@ -12,6 +12,14 @@
 // read-only `op=read` path so a subagent dispatched by another extension
 // or a chain link can still be inspected (spec requirement 44).
 //
+// This module owns TWO facts about a control call, and both callers read
+// them from here so they cannot disagree:
+//   - which calls are control calls (controlTargetId)
+//   - what a control call looks like on the card (renderControlCard)
+// The card must agree with execute() about those, or the card shows a
+// dispatch form for a steer — which is exactly the display defect this
+// module's card half was written to fix.
+//
 // This module is SDK-free on purpose: it takes the task, the delivery
 // lookup and the pueue log reader as inputs and returns plain text plus
 // a details object. Both callers own their own tool-result shape.
@@ -19,6 +27,9 @@
 import { cancelControlInbox, controlInboxStatus, CONTROL_DEADLINE_MS, followUpTask, steerTask, type ControlClientDeps } from "./control-client.ts";
 import { displayId, taskState, type PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
+import { firstLineSummary } from "../ui/overlay-layout.ts";
+import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
+import { cutByGrapheme } from "../../lib/output-limits.ts";
 
 /** The four control-channel operations. */
 export type InboxOp = "read" | "steer" | "followup" | "close";
@@ -60,6 +71,144 @@ export function parseInboxOp(op: string | undefined): { op: InboxOp } | { error:
 	if (op === undefined || op === "read") return { op: "read" };
 	if (op === "steer" || op === "followup" || op === "close") return { op };
 	return { error: `Unknown inbox op "${op}". Use op=read, op=steer, op=followup, or op=close.` };
+}
+
+/**
+ * The control-channel target id carried by a call's args, or undefined when
+ * the call is a dispatch.
+ *
+ * One owner, because the card and execute() must agree on which calls
+ * address an already-dispatched subagent. When they disagree, the card
+ * shows a dispatch form for a steer — the display defect this function
+ * exists to make impossible.
+ */
+export function controlTargetId(args: { id?: unknown }): string | undefined {
+	if (typeof args.id !== "string") return undefined;
+	const trimmed = args.id.trim();
+	return trimmed === "" ? undefined : trimmed;
+}
+
+/**
+ * The theme surface a card needs. Structural rather than an SDK type, so
+ * this module stays SDK-free.
+ */
+export type CardTheme = {
+	fg: (color: string, text: string) => string;
+	bold: (text: string) => string;
+};
+
+/** The control-card preview budget for a message body, in characters. */
+export const CARD_MESSAGE_CHARS = 60;
+
+/**
+ * The control-card header budget, in characters.
+ *
+ * The header is `subagent inbox id=<id> op=<op>`. Two independent field
+ * budgets could still add up to more than one terminal row, and `Text`
+ * wraps a row that overflows — so the header is bounded as a whole, and
+ * the id absorbs the cut because the op is the shorter, more important
+ * field.
+ */
+export const CARD_HEADER_CHARS = 80;
+
+/** The fixed part of the header: "subagent inbox id=" and " op=". */
+const CARD_HEADER_FIXED = "subagent inbox id=".length + " op=".length;
+
+/** The most an op may take. Every real op is at most "followup". */
+const CARD_OP_CHARS = 24;
+
+/**
+ * Prepare task-supplied text for a card row.
+ *
+ * Terminal escapes are stripped, and so are the line breaks that survive
+ * stripping: `stripTerminalEscapes` keeps `\n`, `\r` and `\t`, and a
+ * newline or carriage return inside a card row tears the TUI grid while a
+ * tab shifts the rest of the row.
+ *
+ * `\n` is KEPT here, because the message preview counts the lines it
+ * drops and reports the count — flattening the newlines first would
+ * turn that cut into a silent one.
+ */
+function displayText(value: string): string {
+	return stripTerminalEscapes(value).replace(/[\r\t]+/g, " ");
+}
+
+/**
+ * Flatten a value that must occupy exactly one card row.
+ *
+ * Unlike the message preview, an identifier is not prose: a newline in an
+ * id is not "more content" to report, it is one value that has to fit on
+ * the row. So the line breaks become spaces and the value is bounded.
+ */
+function displayField(value: string, maxChars: number): string {
+	const flat = displayText(value).replace(/\n+/g, " ").trim();
+	if (flat.length <= maxChars) return flat;
+	return `${cutByGrapheme(flat, maxChars - 1)}…`;
+}
+
+/**
+ * Render the call card for a control-channel call.
+ *
+ * The card names the target and the op, and — for the two ops that carry
+ * one — the message. It deliberately does NOT show the dispatch-only
+ * params (agent, model, thinking level, wake mode, worktree, after): a
+ * control call does not act on them, so advertising them on the card
+ * would be a lie about the call (ADR-0005 — a parameter that cannot act
+ * must not be advertised).
+ *
+ * Only `steer` and `followup` show a message. A message passed with
+ * `op=read` is ignored by execute(), so showing it would display a
+ * payload that never lands.
+ *
+ * The message and the id are task-derived text reaching a display sink, so
+ * terminal escapes are stripped from both, and the values are flattened
+ * to one physical row each (a newline inside a card row tears the TUI
+ * grid).
+ */
+export function renderControlCard(
+	args: { id?: unknown; op?: unknown; message?: unknown },
+	theme: CardTheme,
+): string {
+	const id = controlTargetId(args);
+	const parsed = parseInboxOp(typeof args.op === "string" ? args.op : undefined);
+	// An unknown op still renders: execute() refuses it with the reason,
+	// so the card must show what was attempted rather than hide the call.
+	const op = "error" in parsed ? String(args.op) : parsed.op;
+	let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", "inbox");
+	// The id is displayed flattened and stripped but ADDRESSED raw:
+	// controlTargetId() returned the trimmed id execute() uses to find the
+	// task, so normalizing it here cannot change which task is controlled.
+	//
+	// The op is budgeted first (it is the shorter, more important field)
+	// and the id takes what is left, so the header stays on one row.
+	// An empty op renders no "op=" at all — a trailing empty field is
+	// noise, and parseInboxOp refuses a blank op anyway.
+	const opField = displayField(op, CARD_OP_CHARS);
+	const idBudget = Math.max(8, CARD_HEADER_CHARS - CARD_HEADER_FIXED - opField.length);
+	// The id is sanitized for display, so an id made only of escapes
+	// sanitizes to nothing — and an empty "id=" would be a dangling
+	// field on the card.
+	const idField = id !== undefined ? displayField(id, idBudget) : "";
+	if (idField !== "") text += theme.fg("muted", ` id=${idField}`);
+	if (opField !== "") text += theme.fg("muted", ` op=${opField}`);
+	if (op === "steer" || op === "followup") {
+		const message = typeof args.message === "string" ? args.message : "";
+		// Two emptiness tests, because the message can be non-empty in
+		// two different ways. A message of only blank lines is non-empty
+		// but has no first line to show, and firstLineSummary would
+		// report that as " (+N lines)" — a stray row for a message
+		// execute() refuses. A message of only escape sequences formats
+		// to nothing. The SUMMARY decides, so neither leaves a blank
+		// preview row behind.
+		const cleaned = displayText(message);
+		if (cleaned.trim() !== "") {
+			const summary = firstLineSummary(cleaned, CARD_MESSAGE_CHARS);
+			if (summary !== "") {
+				text += `\n  ${theme.fg("dim", summary)}`;
+			}
+		}
+	}
+	return text;
 }
 
 /** Build the pueue log reader the control client needs. The caller

@@ -1,4 +1,5 @@
 import { stripTerminalEscapes } from "./terminal-escapes.ts";
+import { cutByGrapheme } from "../../lib/output-limits.ts";
 
 export type OverlayTextMetrics = {
 	visibleWidth: (value: string) => number;
@@ -81,9 +82,10 @@ export function firstLineSummary(value: string, maxChars: number): string {
 	if (suffix.length >= maxChars) return "…";
 	const budget = maxChars - suffix.length;
 	if (first.length <= budget) return first + suffix;
-	const cut = first.slice(0, budget - 1);
-	// Never split an astral pair — same guard class as cutSafely in lib/.
-	const safe = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+	// Cut between whole grapheme clusters: a code-unit cut can land
+	// inside an astral pair, a base character and its combining mark, or
+	// a ZWJ emoji sequence, and the row would show a broken character.
+	const safe = cutByGrapheme(first, budget - 1);
 	return safe + "…" + suffix;
 }
 
