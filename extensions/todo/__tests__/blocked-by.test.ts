@@ -134,4 +134,33 @@ describe("todo dependency guards", () => {
 		expect(res.error).toContain("blocks #2");
 		expect(res.state).toBe(state);
 	});
+
+	test("allows cancelling a blocker whose dependents are already terminal", () => {
+		let state = reduceTodo(emptyState, { type: "add", text: "Design" }).state;
+		state = reduceTodo(state, { type: "add", text: "Write code", blockedBy: [1] }).state;
+		state = reduceTodo(state, { type: "cancel", id: 2, note: "not needed" }).state;
+
+		const res = reduceTodo(state, { type: "cancel", id: 1, note: "dropped" });
+		expect(res.success).toBe(true);
+		expect(res.state.items[0].status).toBe("cancelled");
+	});
+
+	test("trims a padded group label and drops a whitespace-only one", () => {
+		const padded = reduceTodo(emptyState, { type: "add", text: "Design", group: "  design  " });
+		expect(padded.success).toBe(true);
+		expect(padded.state.items[0].group).toBe("design");
+		expect(padded.message).toContain("[design]");
+
+		const blank = reduceTodo(emptyState, { type: "add", text: "Design", group: "   " });
+		expect(blank.success).toBe(true);
+		expect(blank.state.items[0].group).toBeUndefined();
+		expect(blank.message).not.toContain("[");
+	});
+
+	test("normalizes an empty dependency list away", () => {
+		const res = reduceTodo(emptyState, { type: "add", text: "Design", blockedBy: [] });
+		expect(res.success).toBe(true);
+		expect(res.state.items[0].blockedBy).toBeUndefined();
+		expect(res.message).not.toContain("blocked by");
+	});
 });

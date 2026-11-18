@@ -142,4 +142,38 @@ describe("isTodoState dependency graph", () => {
 			}),
 		).toBe(false);
 	});
+
+	test("rejects a live task that depends on a cancelled blocker", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "Design", status: "cancelled" },
+					{ id: 2, text: "Code", status: "pending", blockedBy: [1] },
+				],
+			}),
+		).toBe(false);
+	});
+
+	test("accepts a terminal task that depends on a cancelled blocker", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "Design", status: "cancelled" },
+					{ id: 2, text: "Code", status: "completed", blockedBy: [1] },
+				],
+			}),
+		).toBe(true);
+	});
+
+	test("accepts a long dependency chain without exhausting the call stack", () => {
+		const items = Array.from({ length: 20000 }, (_, index) => ({
+			id: index + 1,
+			text: `Step ${index + 1}`,
+			status: "pending" as const,
+			...(index > 0 ? { blockedBy: [index] } : {}),
+		}));
+		expect(isTodoState({ nextId: items.length + 1, items })).toBe(true);
+	});
 });

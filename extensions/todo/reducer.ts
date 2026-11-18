@@ -374,7 +374,13 @@ export function reduceTodo(
 			// blocker that other tasks depend on would leave them permanently
 			// unstartable with no way out.
 			const dependents = state.items
-				.filter((t) => t.id !== action.id && (t.blockedBy ?? []).includes(action.id!))
+				.filter(
+					(t) =>
+						t.id !== action.id &&
+						(t.blockedBy ?? []).includes(action.id!) &&
+						t.status !== "cancelled" &&
+						t.status !== "completed",
+				)
 				.map((t) => t.id);
 			if (dependents.length > 0) {
 				return {

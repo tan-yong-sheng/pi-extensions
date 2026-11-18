@@ -44,6 +44,15 @@ export function isTodoState(value: unknown): value is TodoState {
 	}
 	if (candidate.nextId <= maxId) return false;
 
+	const statuses = new Map<number, TodoStatus>();
+	for (const item of candidate.items) {
+		if (typeof item !== "object" || item === null) continue;
+		const id = (item as { id?: unknown }).id;
+		const status = (item as { status?: unknown }).status;
+		if (typeof id !== "number" || typeof status !== "string") continue;
+		statuses.set(id, status as TodoStatus);
+	}
+
 	const seen = new Set<number>();
 	for (const item of candidate.items) {
 		if (typeof item !== "object" || item === null) return false;
@@ -65,6 +74,16 @@ export function isTodoState(value: unknown): value is TodoState {
 				if (typeof blockerId !== "number" || !Number.isInteger(blockerId)) return false;
 				if (blockerId === id) return false;
 				if (!ids.has(blockerId)) return false;
+				// A cancelled blocker can never be completed, so a live task
+				// depending on it could never start. A terminal dependent is
+				// harmless: it will never run again.
+				if (
+					status !== "cancelled" &&
+					status !== "completed" &&
+					statuses.get(blockerId) === "cancelled"
+				) {
+					return false;
+				}
 			}
 		}
 		if (group !== undefined && typeof group !== "string") return false;
@@ -77,21 +96,30 @@ export function isTodoState(value: unknown): value is TodoState {
 	for (const item of candidate.items as { id: number; blockedBy?: number[] }[]) {
 		byId.set(item.id, item.blockedBy ?? []);
 	}
-	const visiting = new Set<number>();
+	// The walk is iterative so a long dependency chain cannot exhaust the
+	// JavaScript call stack and throw instead of returning a verdict.
 	const done = new Set<number>();
-	const hasCycle = (id: number): boolean => {
-		if (done.has(id)) return false;
-		if (visiting.has(id)) return true;
-		visiting.add(id);
-		for (const blockerId of byId.get(id) ?? []) {
-			if (hasCycle(blockerId)) return true;
+	for (const start of ids) {
+		if (done.has(start)) continue;
+		const stack: { id: number; blockers: number[]; index: number }[] = [
+			{ id: start, blockers: byId.get(start) ?? [], index: 0 },
+		];
+		const onPath = new Set<number>([start]);
+		while (stack.length > 0) {
+			const frame = stack[stack.length - 1]!;
+			if (frame.index >= frame.blockers.length) {
+				onPath.delete(frame.id);
+				done.add(frame.id);
+				stack.pop();
+				continue;
+			}
+			const blockerId = frame.blockers[frame.index]!;
+			frame.index += 1;
+			if (done.has(blockerId)) continue;
+			if (onPath.has(blockerId)) return false;
+			onPath.add(blockerId);
+			stack.push({ id: blockerId, blockers: byId.get(blockerId) ?? [], index: 0 });
 		}
-		visiting.delete(id);
-		done.add(id);
-		return false;
-	};
-	for (const id of ids) {
-		if (hasCycle(id)) return false;
 	}
 
 	return true;
