@@ -324,6 +324,9 @@ type ControlCardArgs = {
 	confirmProjectAgents?: boolean;
 	background?: boolean;
 	worktree?: string;
+	agentInline?: { name?: string; model?: string };
+	priority?: number;
+	delay?: string;
 };
 
 describe("control-channel call card", () => {
@@ -359,6 +362,9 @@ describe("control-channel call card", () => {
 			confirmProjectAgents: false,
 			background: true,
 			worktree: "dispatch-only-worktree",
+			agentInline: { name: "inline-agent", model: "inline/provider" },
+			priority: 99,
+			delay: "7h",
 		});
 		expect(card).not.toContain("model:");
 		expect(card).not.toContain("thinking:");
@@ -380,6 +386,10 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("pueue:1");
 		expect(card).not.toContain("ignored on-done instruction");
 		expect(card).not.toContain("project");
+		expect(card).not.toContain("inline-agent");
+		expect(card).not.toContain("inline/provider");
+		expect(card).not.toContain("99");
+		expect(card).not.toContain("7h");
 	});
 
 	test("every op renders its own name", () => {
@@ -495,9 +505,18 @@ describe("control-channel call card", () => {
 		// controlTargetId() maps a blank id to undefined, so execute()
 		// treats the call as a dispatch. The card must agree, or the card
 		// would show an inbox op for a dispatch that never ran.
-		const card = renderSubagent({ id: "   ", op: "steer", message: "m" });
-		expect(card).not.toContain("inbox");
-		expect(card).not.toContain("op=");
+		//
+		// The dispatch fields are supplied and asserted POSITIVELY: a
+		// negative-only assertion would also pass against a card that
+		// rendered nothing at all.
+		for (const blankId of ["", "   "]) {
+			const card = renderSubagent({ id: blankId, op: "steer", message: "m", agent: "scout", task: "recon" });
+			expect(card).toContain("subagent scout");
+			expect(card).toContain("recon");
+			expect(card).toContain("model: inherit");
+			expect(card).not.toContain("inbox");
+			expect(card).not.toContain("op=");
+		}
 	});
 
 	test("a blank message on steer omits the second line", () => {
@@ -520,6 +539,9 @@ describe("control-channel call card", () => {
 		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(200) });
 		expect(card.split("\n").length).toBe(2);
 		expect(card).toContain("…");
+		// The body is cut to the 60-char budget, so the full 200-char
+		// payload cannot be on the card.
+		expect(card).not.toContain("x".repeat(61));
 	});
 
 	test("an unknown op still renders, so the card shows what was attempted", () => {
