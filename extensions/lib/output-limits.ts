@@ -55,6 +55,33 @@ function cutSafely(value: string, max: number): string {
 	return HIGH_SURROGATE_AT_END.test(cut) ? cut.slice(0, -1) : cut;
 }
 
+/**
+ * Cut `value` to at most `max` code units without splitting a grapheme
+ * cluster.
+ *
+ * A code-unit cut can land inside an astral pair (a broken surrogate), a
+ * base character and its combining mark (a broken accent), or a ZWJ emoji
+ * sequence (a broken family). `Intl.Segmenter` sees the clusters, so the
+ * cut falls between them and the result is always whole characters.
+ *
+ * Falls back to the plain code-unit cut where `Intl.Segmenter` is
+ * unavailable; the astral guard of `cutSafely` still applies there.
+ */
+export function cutByGrapheme(value: string, max: number): string {
+	if (max <= 0) return "";
+	if (value.length <= max) return value;
+	if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") {
+		return cutSafely(value, max);
+	}
+	let cut = "";
+	const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+	for (const { segment } of segmenter.segment(value)) {
+		if (cut.length + segment.length > max) break;
+		cut += segment;
+	}
+	return cut;
+}
+
 /** A UTF-16 low surrogate sitting at the START of a tail-cut string. */
 const LOW_SURROGATE_AT_START = /^[\uDC00-\uDFFF]/;
 

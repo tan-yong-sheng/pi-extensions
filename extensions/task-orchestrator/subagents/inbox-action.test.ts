@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseInboxOp, runInboxAction } from "./inbox-action.ts";
+import { controlTargetId, parseInboxOp, runInboxAction } from "./inbox-action.ts";
 import type { PueueTask } from "../model/task-state.ts";
 
 // The control-channel action is shared by the `subagent` tool (primary
@@ -26,6 +26,23 @@ describe("parseInboxOp", () => {
 		const parsed = parseInboxOp("sterr");
 		expect("error" in parsed).toBe(true);
 		if ("error" in parsed) expect(parsed.error).toContain("sterr");
+	});
+});
+
+describe("controlTargetId", () => {
+	// execute() takes the inbox path only when this helper returns a
+	// value, so a blank id must be undefined. The call card reads the
+	// same helper, so the card and the execution decision cannot
+	// disagree about which calls are control calls.
+	test("a blank or whitespace-only id means no control call", () => {
+		expect(controlTargetId({ id: "" })).toBeUndefined();
+		expect(controlTargetId({ id: "   " })).toBeUndefined();
+		expect(controlTargetId({})).toBeUndefined();
+		expect(controlTargetId({ id: 42 })).toBeUndefined();
+	});
+	test("a real id is returned trimmed", () => {
+		expect(controlTargetId({ id: "pueue:42" })).toBe("pueue:42");
+		expect(controlTargetId({ id: "  pueue:42  " })).toBe("pueue:42");
 	});
 });
 

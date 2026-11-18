@@ -42,7 +42,7 @@ import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
-import { parseInboxOp, runInboxAction } from "./inbox-action.ts";
+import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
 import { processDelivery } from "../delivery/delivery.ts";
 import { resolveSessionGroups } from "../backend/session-groups.ts";
 import { sessionTasks } from "../backend/task-ops.ts";
@@ -1206,7 +1206,7 @@ export function registerSubagent(pi: any) {
 			// a new one. The inbox exists only for subagents, so this is
 			// where steering belongs — bg_task keeps only a read-only
 			// fallback for subagents dispatched elsewhere (spec req. 44).
-			const inboxId = typeof params.id === "string" ? params.id.trim() : "";
+			const inboxId = controlTargetId(params);
 			if (inboxId) {
 				const parsed = parseInboxOp(typeof params.op === "string" ? params.op : undefined);
 				if ("error" in parsed) {
@@ -1438,6 +1438,16 @@ export function registerSubagent(pi: any) {
 			return { content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }], details: makeDetails([result]) };
 		},
 		renderCall(args: any, theme: any, context: any) {
+			// Control-channel call (id= present): the card names the target
+			// and the op, not the dispatch form. The dispatch branch below
+			// would render `agent: ...` and `model: inherit` — params a
+			// steer does not act on — and would hide the op and the message
+			// entirely, so the two call kinds were indistinguishable.
+			// The card shape lives with the op dispatch (inbox-action.ts) so
+			// it cannot drift from execute()'s notion of a control call.
+			if (controlTargetId(args) !== undefined) {
+				return new Text(renderControlCard(args, theme), 0, 0);
+			}
 			const scope: AgentScope = args.agentScope ?? "user";
 			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";

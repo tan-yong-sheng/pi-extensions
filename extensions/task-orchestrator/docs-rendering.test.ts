@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Static } from "typebox";
 import { Value } from "typebox/value";
 import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } from "./subagents/subagent.ts";
+import { CARD_HEADER_CHARS } from "./subagents/inbox-action.ts";
 
 // SCOPE — read this before extending.
 //
@@ -16,6 +18,11 @@ import { CHAIN_GUIDELINE, DISPATCH_GUIDANCE, registerSubagent, SubagentParams } 
 // The Text/component shape of renderCall output is read off the live TUI:
 // render(width) returns string[]; identity theme.fg functions keep the
 // assertions on plain text.
+//
+// The control-channel card cases added later belong here: they pin
+// RENDERED call text, which is this file's scope. The helpers the card
+// and execute() share are unit-tested in subagents/inbox-action.test.ts,
+// next to the code they live in.
 
 type CapturedTool = {
 	name: string;
@@ -295,6 +302,458 @@ describe("display fidelity (#10 US1-15)", () => {
 				expect(Value.Check(SubagentParams, { task: "t", onCompletion: "silent" })).toBe(true);
 			});
 	});
+
+// Control-channel call card. The defect: a steer/follow-up call rendered
+// the DISPATCH form — `agent: ...`, `model: inherit` — and showed neither
+// the op nor the message, so a control call and a dispatch were
+// indistinguishable on screen, and the dispatch-only params advertised
+// capabilities the control call does not have.
+
+/** The card fields these cases exercise.
+ *
+ * Derived from the tool's own schema, so a renamed or removed parameter
+ * is a compile error here rather than a silently-unchecked case. Every
+ * field is optional: these cases exercise the card, not the schema.
+ *
+ * Two fields are widened past the schema on purpose. `op` is an enum in
+ * the schema, but the card must render an op the schema refuses, and
+ * `agentInline` is a nested object the card reads but never renders. */
+type ControlCardArgs = Omit<Partial<Static<typeof SubagentParams>>, "op" | "agentInline" | "id"> & {
+	op?: string;
+	id?: unknown;
+	agentInline?: { name?: string; model?: string };
+};
+
+describe("control-channel call card", () => {
+	function renderSubagent(args: ControlCardArgs): string {
+		const [subagent] = captureRegistrations(registerSubagent);
+		return subagent!.renderCall(args, identityTheme, { cwd: "/tmp" }).render(120).join("\n");
+	}
+
+	test("a steer card names the target, the op, and the message", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "use the raw SQL builder" });
+		expect(card).toContain("id=pueue:42");
+		expect(card).toContain("op=steer");
+		expect(card).toContain("use the raw SQL builder");
+	});
+
+	test("a control card never shows the dispatch-only params", () => {
+		// ADR-0005: a parameter that cannot act must not be advertised.
+		// A control call acts on none of agent/task/model/thinking/wake/
+		// after/on-done/scope/confirm/mode — every field the dispatch
+		// branch formats.
+		const card = renderSubagent({
+			id: "pueue:42",
+			op: "steer",
+			message: "use the raw SQL builder",
+			agent: "scout",
+			task: "ignored dispatch task",
+			model: "provider/model",
+			thinkingLevel: "high",
+			onCompletion: "silent",
+			after: "pueue:1",
+			completionInstruction: "ignored on-done instruction",
+			agentScope: "project",
+			confirmProjectAgents: false,
+			background: true,
+			agentInline: { name: "inline-agent", model: "inline/provider" },
+		});
+		expect(card).not.toContain("model:");
+		expect(card).not.toContain("thinking:");
+		expect(card).not.toContain("wake:");
+		expect(card).not.toContain("after:");
+		expect(card).not.toContain("on-done:");
+		expect(card).not.toContain("scope:");
+		expect(card).not.toContain("confirm:");
+		expect(card).not.toContain("[background]");
+		expect(card).not.toContain("[inline]");
+		expect(card).not.toContain("scout");
+		expect(card).not.toContain("ignored dispatch task");
+		// The VALUES too, not just their labels: a regression that renders
+		// the value without the label would slip past the label checks.
+		expect(card).not.toContain("provider/model");
+		expect(card).not.toContain("high");
+		expect(card).not.toContain("silent");
+		expect(card).not.toContain("pueue:1");
+		expect(card).not.toContain("ignored on-done instruction");
+		expect(card).not.toContain("project");
+		expect(card).not.toContain("inline-agent");
+		expect(card).not.toContain("inline/provider");
+	});
+
+	test("every op renders its own name", () => {
+		expect(renderSubagent({ id: "pueue:42", op: "read" })).toContain("op=read");
+		expect(renderSubagent({ id: "pueue:42", op: "steer", message: "m" })).toContain("op=steer");
+		expect(renderSubagent({ id: "pueue:42", op: "followup", message: "m" })).toContain("op=followup");
+		expect(renderSubagent({ id: "pueue:42", op: "close" })).toContain("op=close");
+	});
+
+	test("an absent op defaults to read, matching execute()", () => {
+		// parseInboxOp maps an absent op to read; the card must not print
+		// an empty op=.
+		const card = renderSubagent({ id: "pueue:42" });
+		expect(card).toContain("op=read");
+		expect(card).not.toContain("op= ");
+	});
+
+	test("read and close show no message line — the op takes none", () => {
+		// execute() ignores a message on read/close, so showing one would
+		// display a payload that never lands.
+		const read = renderSubagent({ id: "pueue:42", op: "read", message: "ignored" });
+		expect(read).not.toContain("ignored");
+		const close = renderSubagent({ id: "pueue:42", op: "close", message: "ignored" });
+		expect(close).not.toContain("ignored");
+	});
+
+	test("a dispatch card is unchanged by the control branch", () => {
+		const card = renderSubagent({ agent: "scout", task: "recon the auth flow" });
+		expect(card).toContain("subagent scout");
+		expect(card).toContain("recon the auth flow");
+		expect(card).toContain("model: inherit");
+		expect(card).not.toContain("op=");
+		expect(card).not.toContain("inbox");
+	});
+
+	test("a control card stays on one physical line per row", () => {
+		// A newline inside a card row tears the TUI grid, so a multi-line
+		// message collapses to its first line.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "first line\nsecond line" });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).toContain("first line");
+		expect(card).not.toContain("second line");
+	});
+
+	test("terminal escapes in the message never reach the card", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "safe\x1b[31mred\x1b[0m" });
+		expect(card).not.toContain("\x1b");
+		expect(card).toContain("safered");
+	});
+
+	test("terminal escapes in the id never reach the card", () => {
+		// The id is LLM-supplied text reaching a TUI display sink, so it
+		// is stripped for display while the raw id still addresses the
+		// task. A control sequence here would otherwise repaint or
+		// reposition the card.
+		const card = renderSubagent({ id: "pueue:\x1b[31m42\x1b[0m", op: "steer", message: "m" });
+		expect(card).not.toContain("\x1b");
+		expect(card).toContain("id=pueue:42");
+	});
+
+	test("a newline in the id or op cannot tear the card into extra rows", () => {
+		// stripTerminalEscapes keeps \n, \r and \t by design (they are
+		// legitimate in task text), so the card must flatten them itself.
+		// A newline here would push a second row into the TUI grid and
+		// a CR would return the cursor to the row start.
+		const card = renderSubagent({ id: "pueue:42\nEVIL ROW", op: "steer", message: "m" });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).not.toContain("EVIL ROW\n");
+		expect(card).toContain("id=pueue:42 EVIL ROW");
+		// A newline in the op makes it an unknown op, so no message row
+		// renders and the card stays a single row.
+		const op = renderSubagent({ id: "pueue:42", op: "steer\nEVIL ROW", message: "m" });
+		expect(op.split("\n").length).toBe(1);
+		expect(op).toContain("op=steer EVIL ROW");
+	});
+
+	test("a CR or tab in the card values is flattened away", () => {
+		// \r moves the cursor to the row start and \t shifts the rest of
+		// the row; displayText() folds both to spaces so neither can
+		// reposition the card.
+		const card = renderSubagent({ id: "pueue:42\r\tEVIL", op: "steer", message: "m\r\tx" });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).not.toContain("\r");
+		expect(card).not.toContain("\t");
+		expect(card).toContain("id=pueue:42 EVIL");
+		// The message is flattened too, so its content survives as text.
+		expect(card).toContain("m x");
+	});
+
+	test("escapes and CR/tab in the op are flattened away", () => {
+		// The op is rendered through the same field path as the id, so a
+		// control sequence or a CR in it cannot repaint the card.
+		const card = renderSubagent({ id: "pueue:42", op: "st\x1b[31meer\r\tX", message: "m" });
+		expect(card).not.toContain("\x1b");
+		expect(card).not.toContain("\r");
+		expect(card).not.toContain("\t");
+		expect(card).toContain("op=steer X");
+	});
+
+	test("a long id or op is truncated to fit its field budget", () => {
+		// displayField() bounds an identifier the way firstLineSummary
+		// bounds the message; without it a long id would push the card
+		// past the terminal width.
+		const card = renderSubagent({ id: "p".repeat(200), op: "steer", message: "m" });
+		expect(card).toContain("…");
+		expect(card).not.toContain("p".repeat(100));
+		const op = renderSubagent({ id: "pueue:42", op: "o".repeat(200), message: "m" });
+		expect(op).toContain("…");
+		expect(op).not.toContain("o".repeat(100));
+	});
+
+	test("the header stays on one row however long the id and op are", () => {
+		// The id and op have independent budgets, so together they could
+		// overflow a terminal row — and Text wraps an overflowing row, so
+		// the card would gain a row it did not intend. The header is
+		// bounded as a whole.
+		for (const width of [80, 120]) {
+			const card = renderSubagent({ id: "p".repeat(300), op: "steer", message: "m" });
+			const header = card.split("\n")[0]!;
+			expect(header.trimEnd().length).toBeLessThanOrEqual(width);
+		}
+	});
+
+	test("the id budget boundary is exact: the header budget is used in full", () => {
+		// The id budget is derived from the header budget, so an id long
+		// enough to hit it fills the header exactly. A short id is not
+		// truncated at all.
+		const long = renderSubagent({ id: "p".repeat(300), op: "steer", message: "m" });
+		expect(long.split("\n")[0]!.trimEnd().length).toBe(CARD_HEADER_CHARS);
+		expect(long).toContain("…");
+		const short = renderSubagent({ id: "p".repeat(20), op: "steer", message: "m" });
+		expect(short).not.toContain("…");
+		expect(short).toContain("p".repeat(20));
+	});
+
+	test("the message budget boundary is exact: 60 fits, 61 is cut", () => {
+		// CARD_MESSAGE_CHARS is 60, with the same boundary as the field
+		// budget: 60 chars fit, 61 are cut to 59 plus the ellipsis.
+		const fits = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(60) });
+		expect(fits).toContain("x".repeat(60));
+		expect(fits).not.toContain("…");
+		const cut = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(61) });
+		expect(cut).toContain("x".repeat(59));
+		expect(cut).toContain("…");
+		expect(cut).not.toContain("x".repeat(60));
+	});
+
+	test("a message with leading blank lines shows its first non-empty line", () => {
+		// firstLineSummary skips blank leading lines and reports the
+		// dropped count, so a leading newline does not render an empty
+		// preview row.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "\nsecond line" });
+		expect(card).toContain("second line");
+		expect(card).toContain("(+1 lines)");
+		const blank = renderSubagent({ id: "pueue:42", op: "steer", message: "   \nsecond line" });
+		expect(blank).toContain("second line");
+		expect(blank.split("\n").length).toBe(2);
+	});
+
+	test("a blank or whitespace-only id renders the dispatch card", () => {
+		// The dispatch fields are supplied and asserted POSITIVELY: a
+		// negative-only assertion would also pass against a card that
+		// rendered nothing at all.
+		//
+		// This pins the RENDERING only. The execution decision is pinned
+		// by the controlTargetId test in inbox-action.test.ts, which
+		// asserts the same helper execute() branches on.
+		for (const blankId of ["", "   "]) {
+			const card = renderSubagent({ id: blankId, op: "steer", message: "m", agent: "scout", task: "recon" });
+			expect(card).toContain("subagent scout");
+			expect(card).toContain("recon");
+			expect(card).toContain("model: inherit");
+			expect(card).not.toContain("inbox");
+			expect(card).not.toContain("op=");
+		}
+	});
+
+	test("a blank message on steer omits the second line", () => {
+		// execute() refuses a steer with no message, so the card shows
+		// the op without an empty preview row.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "   " });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("a blank message on followup omits the second line too", () => {
+		// followup carries a message exactly like steer, so it suppresses
+		// a blank preview the same way.
+		const card = renderSubagent({ id: "pueue:42", op: "followup", message: "   " });
+		expect(card).toContain("op=followup");
+		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("a message of only escape sequences omits the second line", () => {
+		// The raw message is non-empty, but it formats to nothing. The
+		// card must not leave a trailing blank preview row behind.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "\x1b[31m   \x1b[0m" });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+		expect(card).not.toContain("\x1b");
+	});
+
+	test("a message of only blank lines omits the second line", () => {
+		// A message of blank lines has no first line to show, but
+		// firstLineSummary would report the dropped count as
+		// " (+N lines)" — a stray row for a message execute() refuses.
+		for (const blank of ["\n\n", "   \n  ", "\x1b[31m\n\x1b[0m\n"]) {
+			const card = renderSubagent({ id: "pueue:42", op: "steer", message: blank });
+			expect(card.split("\n").length).toBe(1);
+			expect(card).not.toContain("lines)");
+		}
+	});
+
+	test("a truncated id never splits a grapheme cluster", () => {
+		// A code-unit cut can land inside an astral pair, a base
+		// character and its combining mark, or a ZWJ emoji sequence, and
+		// the card would show a broken character. The visible id must
+		// therefore be exactly one of the cluster-aligned prefixes of
+		// the source — never a prefix that ends mid-cluster.
+		const clusterPrefixes = (value: string): string[] => {
+			const prefixes: string[] = [];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				prefixes.push(current);
+			}
+			return prefixes;
+		};
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
+			const card = renderSubagent({ id: source, op: "steer", message: "m" });
+			expect(card).toContain("…");
+			const shown = card.split("\n")[0]!.match(/id=(.*) op=/)?.[1] ?? "";
+			const visible = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+			expect(clusterPrefixes(source)).toContain(visible);
+		}
+	});
+
+	test("a long single-line message is truncated to keep the card two rows", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "x".repeat(200) });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).toContain("…");
+		// The body is cut to the 60-char budget, so the full 200-char
+		// payload cannot be on the card.
+		expect(card).not.toContain("x".repeat(61));
+	});
+
+	test("a truncated op never splits a grapheme cluster", () => {
+		// The op field is cut by the same grapheme-aware path as the id:
+		// a code-unit cut can land inside a combining mark or a ZWJ
+		// sequence, and the header would show a broken character.
+		const clusterPrefixes = (value: string): string[] => {
+			const prefixes: string[] = [];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				prefixes.push(current);
+			}
+			return prefixes;
+		};
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
+			const card = renderSubagent({ id: "pueue:42", op: source });
+			const shown = card.split("\n")[0]!.trim().match(/ op=(.*)$/)?.[1] ?? "";
+			const visible = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+			expect(clusterPrefixes(source)).toContain(visible);
+		}
+	});
+
+	test("a truncated message never splits a grapheme cluster", () => {
+		// The message preview is cut by firstLineSummary, which the
+		// overlay also uses — the cut must fall between whole clusters,
+		// not inside a combining mark or a ZWJ emoji sequence.
+		const clusterPrefixes = (value: string): string[] => {
+			const prefixes: string[] = [];
+			let current = "";
+			for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
+				current += segment;
+				prefixes.push(current);
+			}
+			return prefixes;
+		};
+		for (const source of ["e\u0301".repeat(60), "\u{1F469}\u200D\u{1F4BB}".repeat(30)]) {
+			const card = renderSubagent({ id: "pueue:42", op: "steer", message: source });
+			const row = (card.split("\n")[1] ?? "").trim();
+			const visible = row.replace(/^ {2}/, "").replace(/…$/, "");
+			expect(clusterPrefixes(source)).toContain(visible);
+		}
+	});
+
+	test("an empty op renders no trailing empty op= field", () => {
+		// parseInboxOp refuses a blank op, so "op=" with nothing after
+		// it is noise on the card — and a trailing " op=" makes the
+		// header look like it lost a value.
+		for (const op of ["", "   "]) {
+			const card = renderSubagent({ id: "pueue:42", op });
+			expect(card.split("\n")[0]).not.toContain("op=");
+			expect(card).toContain("id=pueue:42");
+		}
+	});
+
+	test("an id of only escape sequences renders no dangling id= field", () => {
+		// The id is sanitized for display but ADDRESSED raw, so an id
+		// made only of escapes addresses nothing yet sanitizes to an
+		// empty string. Rendering "id=" with nothing after it would
+		// show a field that lost its value.
+		const card = renderSubagent({ id: "\u001b[31m\u001b[0m", op: "steer" });
+		expect(card.split("\n")[0]).not.toContain("id=");
+		expect(card).toContain("op=steer");
+	});
+
+	test("a non-string id renders no id= field", () => {
+		// controlTargetId() returns undefined for a non-string id, so
+		// the call is not a control call at all — the dispatch card
+		// renders instead of a control card with a broken field.
+		for (const id of [42, true, {}, []]) {
+			const card = renderSubagent({ id, op: "steer", message: "m" });
+			expect(card).not.toContain("inbox");
+			expect(card).not.toContain("id=");
+		}
+	});
+
+	test("an unknown op still renders, so the card shows what was attempted", () => {
+		const card = renderSubagent({ id: "pueue:42", op: "bogus" });
+		expect(card).toContain("subagent inbox");
+		expect(card).toContain("id=pueue:42");
+		expect(card).toContain("op=bogus");
+		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("an omitted message on steer omits the second line", () => {
+		// No message field at all: the card must not render an empty
+		// preview row or the text "undefined".
+		const card = renderSubagent({ id: "pueue:42", op: "steer" });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+		expect(card).not.toContain("undefined");
+	});
+
+	test("a message on an unknown op renders no message row", () => {
+		// Only steer and followup carry a message. An unknown op shows
+		// what was attempted and nothing else, so a supplied message is
+		// not displayed.
+		const card = renderSubagent({ id: "pueue:42", op: "bogus", message: "ignored" });
+		expect(card).toContain("op=bogus");
+		expect(card).not.toContain("ignored");
+		expect(card.split("\n").length).toBe(1);
+	});
+
+	test("a non-string op falls back to read, as parseInboxOp does", () => {
+		// The schema only admits the four ops, but the card reads a
+		// runtime value, and a non-string must not print "op=123" for an
+		// op the schema refuses. It falls back to read, matching
+		// parseInboxOp.
+		const card = renderSubagent({ id: "pueue:42", op: 123 as unknown as string });
+		expect(card).toContain("op=read");
+		expect(card).not.toContain("123");
+	});
+
+	test("a non-string message renders no preview row", () => {
+		// A non-string message is not text to preview, so the card shows
+		// the op alone.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: 123 as unknown as string });
+		expect(card).toContain("op=steer");
+		expect(card.split("\n").length).toBe(1);
+		expect(card).not.toContain("123");
+	});
+
+	test("a multi-line message shows its first line and the dropped count", () => {
+		// The message preview keeps the first line and reports how many
+		// lines it dropped, so the cut is never silent.
+		const card = renderSubagent({ id: "pueue:42", op: "steer", message: "first\nsecond\nthird" });
+		expect(card).toContain("first");
+		expect(card).toContain("(+2 lines)");
+		expect(card).not.toContain("second");
+	});
+});
 
 describe("multi-wait registration (#9)", () => {
 		test("bg_task schema exposes wait with timeout and no default fill", async () => {
