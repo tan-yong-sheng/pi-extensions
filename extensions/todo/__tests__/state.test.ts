@@ -177,3 +177,46 @@ describe("isTodoState dependency graph", () => {
 		expect(isTodoState({ nextId: items.length + 1, items })).toBe(true);
 	});
 });
+
+describe("isTodoState identifier and ordering invariants", () => {
+	test("rejects a task id below one", () => {
+		expect(isTodoState({ nextId: 1, items: [{ id: -1, text: "Step", status: "pending" }] })).toBe(false);
+		expect(isTodoState({ nextId: 1, items: [{ id: 0, text: "Step", status: "pending" }] })).toBe(false);
+	});
+
+	test("rejects a forward reference to a task that does not exist yet", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "A", status: "pending", blockedBy: [2] },
+					{ id: 2, text: "B", status: "completed" },
+				],
+			}),
+		).toBe(false);
+	});
+
+	test("rejects an in-progress task whose blocker is not completed", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "A", status: "pending" },
+					{ id: 2, text: "B", status: "in_progress", blockedBy: [1] },
+				],
+			}),
+		).toBe(false);
+	});
+
+	test("accepts an in-progress task whose blocker is completed", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "A", status: "completed" },
+					{ id: 2, text: "B", status: "in_progress", blockedBy: [1] },
+				],
+			}),
+		).toBe(true);
+	});
+});

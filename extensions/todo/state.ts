@@ -31,7 +31,7 @@ export function isTodoState(value: unknown): value is TodoState {
 	for (const item of candidate.items) {
 		if (typeof item !== "object" || item === null) return false;
 		const id = (item as { id?: unknown }).id;
-		if (typeof id !== "number" || !Number.isInteger(id) || ids.has(id)) return false;
+		if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || ids.has(id)) return false;
 		ids.add(id);
 	}
 
@@ -73,17 +73,22 @@ export function isTodoState(value: unknown): value is TodoState {
 			for (const blockerId of blockedBy) {
 				if (typeof blockerId !== "number" || !Number.isInteger(blockerId)) return false;
 				if (blockerId === id) return false;
+				// Blockers are always created before the dependent task, so a
+				// blocker with a greater ID names a task that did not exist
+				// yet. Such a snapshot cannot come from valid reducer actions.
+				if (blockerId >= id) return false;
 				if (!ids.has(blockerId)) return false;
+				const blockerStatus = statuses.get(blockerId);
 				// A cancelled blocker can never be completed, so a live task
 				// depending on it could never start. A terminal dependent is
 				// harmless: it will never run again.
-				if (
-					status !== "cancelled" &&
-					status !== "completed" &&
-					statuses.get(blockerId) === "cancelled"
-				) {
+				if (status !== "cancelled" && status !== "completed" && blockerStatus === "cancelled") {
 					return false;
 				}
+				// An in-progress task had all of its blockers completed when it
+				// started. A snapshot that says otherwise would let `complete`
+				// skip the dependency check.
+				if (status === "in_progress" && blockerStatus !== "completed") return false;
 			}
 		}
 		if (group !== undefined && typeof group !== "string") return false;

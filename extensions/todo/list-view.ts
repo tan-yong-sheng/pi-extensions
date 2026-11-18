@@ -23,6 +23,9 @@ const MIN_TEXT_CHARS = 40;
 /** Below this many characters a dependency marker is dropped instead of cut. */
 const MIN_DEP_CHARS = 12;
 
+/** Below this many characters of label a truncated marker is dropped instead. */
+const MIN_DEP_INNER_CHARS = 8;
+
 /** Characters the note wrapper adds around a cancellation reason. */
 const NOTE_WRAPPER_CHARS = " (reason: )".length;
 
@@ -73,8 +76,18 @@ function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 	const depBudget = MAX_TASK_CHARS - prefix.length - noteSuffix.length - MIN_TEXT_CHARS;
 	let depSuffix = "";
 	if (depParts.length > 0 && depBudget >= MIN_DEP_CHARS) {
-		const full = ` [${depParts.join("; ")}]`;
-		depSuffix = full.length > depBudget ? `${full.slice(0, depBudget - 1).trimEnd()}…` : full;
+		const inner = depParts.join("; ");
+		const full = ` [${inner}]`;
+		if (full.length <= depBudget) {
+			depSuffix = full;
+		} else {
+			// A cut marker would leave a half-written annotation such as
+			// "[blocked b…", so the label is shortened inside intact
+			// brackets. When even that does not fit, the marker is dropped
+			// instead of rendered malformed.
+			const innerRoom = depBudget - 4;
+			depSuffix = innerRoom >= MIN_DEP_INNER_CHARS ? ` [${inner.slice(0, innerRoom).trimEnd()}…]` : "";
+		}
 	}
 	const text = singleLine(
 		item.text,
