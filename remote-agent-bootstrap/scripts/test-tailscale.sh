@@ -79,13 +79,13 @@ marker="$work/.online"
 case "\$1" in
   status)
     if [ "$connected" = yes ]; then
-      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"BackendState":"Running","Self":{"Online":true,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}'
     elif [ -f "\$marker" ]; then
-      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"BackendState":"Running","Self":{"Online":true,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}'
     else
       case "$connected" in
-        stale) echo '{"Self":{"Online":false,"LoggedOut":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}' ;;
-        *)     echo '{"Self":{"Online":false,"LoggedOut":true,"ID":"","TailscaleIPs":[]}}' ;;
+        stale) echo '{"BackendState":"Running","Self":{"Online":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}' ;;
+        *)     echo '{"BackendState":"NeedsLogin","Self":{"Online":false,"ID":"","TailscaleIPs":[]}}' ;;
       esac
     fi
     exit 0
@@ -138,9 +138,9 @@ restarted="$work/.restarted"
 case "\$1" in
   status)
     if [ -f "\$marker" ]; then
-      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-wedged","TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"BackendState":"Running","Self":{"Online":true,"ID":"node-wedged","TailscaleIPs":["100.64.0.1"]}}'
     else
-      echo '{"Self":{"Online":false,"LoggedOut":false,"ID":"node-wedged","TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"BackendState":"Running","Self":{"Online":false,"ID":"node-wedged","TailscaleIPs":["100.64.0.1"]}}'
     fi
     exit 0
     ;;
@@ -151,7 +151,7 @@ case "\$1" in
   up)
     # A registration mints a NEW node id. The test asserts it never
     # happens for a wedged node.
-    echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-RESET"}}' > "$work/.last-id"
+    echo '{"BackendState":"Running","Self":{"Online":true,"ID":"node-RESET","TailscaleIPs":["100.64.0.1"]}}' > "$work/.last-id"
     touch "\$marker"
     echo "Success."
     exit 0
@@ -184,9 +184,9 @@ marker="$work/.online"
 case "\$1" in
   status)
     if [ -f "\$marker" ]; then
-      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-NEW","TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"BackendState":"Running","Self":{"Online":true,"ID":"node-NEW","TailscaleIPs":["100.64.0.1"]}}'
     else
-      echo '{"Self":{"Online":false,"LoggedOut":true,"ID":"","TailscaleIPs":[]}}'
+      echo '{"BackendState":"NeedsLogin","Self":{"Online":false,"ID":"","TailscaleIPs":[]}}'
     fi
     exit 0
     ;;
@@ -282,13 +282,14 @@ out="$(run_script)"
 rc=$?
 check "a stale node exits 0 after re-registering" "0" "$rc"
 case "$out" in
-  *"stale IP 100.64.0.1"*) check "the stale registration is named" "yes" "yes" ;;
+  *"the node has to be registered again"*) check "the stale registration is named" "yes" "yes" ;;
   *) check "the stale registration is named" "yes" "no" ;;
 esac
-case "$out" in
-  *"node identity preserved"*) check "a stale node is not restarted away" "no" "yes" ;;
-  *) check "a stale node is not restarted away" "no" "no" ;;
-esac
+if [ -f "$work/.restarts" ]; then
+  check "a stale node is restarted before registration" "1" "$(wc -l < "$work/.restarts" | tr -d ' ')"
+else
+  check "a stale node is restarted before registration" "1" "0"
+fi
 case "$out" in
   *"tailscale logged in and the control plane has the node"*) check "the re-registration is confirmed" "yes" "yes" ;;
   *) check "the re-registration is confirmed" "yes" "no" ;;
@@ -315,9 +316,9 @@ marker=/tmp/.ts_fake_online
 case "$1" in
   status)
     if [ -f "$marker" ]; then
-      echo '{"Self":{"Online":true,"TailscaleIPs":[]}}'
+      echo '{"BackendState":"Running","Self":{"Online":true,"ID":"node-transient","TailscaleIPs":[]}}'
     else
-      echo '{"Self":{"Online":false,"TailscaleIPs":[]}}'
+      echo '{"BackendState":"NeedsLogin","Self":{"Online":false,"ID":"","TailscaleIPs":[]}}'
     fi
     exit 0
     ;;

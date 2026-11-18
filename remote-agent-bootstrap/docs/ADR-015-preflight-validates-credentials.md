@@ -328,10 +328,12 @@ was completely different.
 
 ### Mode A — the node is gone from the control plane
 
-As described above. The daemon logs `404: node not found`, `LoggedOut` is
-`true`, and the control plane no longer has the node. The repair is to
-register it again, and the fix is the tailnet's node-key / device-approval
-policy in the admin console.
+As described above. The daemon logs `404: node not found`, and the control
+plane no longer has the node. The kit does not use a `LoggedOut` field:
+`tailscale status --json` does not expose one. `BackendState` and
+`Self.ID` only say whether the daemon still has an identity to try to
+preserve; the control-plane view and the daemon journal are the
+discriminators.
 
 ### Mode B — the daemon is wedged; the node never left
 
@@ -381,11 +383,13 @@ incident.
 So the recovery order is now:
 
 1. `.Self.Online == true` → do nothing. A healthy node is never touched.
-2. Offline but `LoggedOut == false` → restart `tailscaled`, wait for the
-   same node to come back. This is Mode B, and it needs no auth key.
-3. Still offline, or the daemon has no login to preserve → register the
-   node again with `tailscale up --reset`. This is Mode A, and it is the
-   only step that changes the node's identity.
+2. Offline but the daemon still has an identity (`BackendState` is not
+   `NeedsLogin`/`Stopped`/`NoState` and `Self.ID` is present) → restart
+   `tailscaled`, wait for the same node to come back. This is Mode B, and
+   it needs no auth key.
+3. Still offline after the restart, or the daemon has no identity to
+   preserve → register the node again with `tailscale up --reset`. This is
+   Mode A, and it is the only step that changes the node's identity.
 
 `scripts/tailscale.sh` implements the ladder and
 `scripts/test-tailscale.sh` covers all four branches — healthy, wedged,
@@ -399,8 +403,11 @@ Device approval.
 ### Telling the two apart on a live host
 
 ```bash
-# LoggedOut=true means the node is gone from the control plane (Mode A).
-tailscale status --json | grep -o '"LoggedOut":[a-z]*'
+# What identity does the local daemon think it has? BackendState=Running
+# with a Self.ID means there is an identity to preserve; NeedsLogin or an
+# empty ID means there is not. Neither proves the control plane still has
+# the node — that is the next check.
+tailscale status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("Self") or {}; print("BackendState:", d.get("BackendState")); print("Online:", s.get("Online")); print("ID:", s.get("ID"))'
 
 # The control plane's own view, from a peer on the same tailnet.
 tailscale status --json | grep -o '"expired":[^,}]*'
