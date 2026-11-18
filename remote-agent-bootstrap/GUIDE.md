@@ -117,17 +117,41 @@ Get the Tailscale auth key from the Tailscale admin console → Settings → Key
 ### A node keeps falling off the tailnet
 
 If a target deploys cleanly and then drops off the tailnet hours later,
-the daemon reports:
+there are **two different faults** that look the same from the outside.
+They need different repairs, and the repairs are not interchangeable, so
+tell them apart before you act.
 
-```
-PollNetMap: initial fetch failed 404: node not found
-```
+| | **Mode A — the node is gone** | **Mode B — the daemon is wedged** |
+|---|---|---|
+| Daemon journal | `404: node not found` | `PollNetMap: ... context canceled`, `health(warnable=not-in-map-poll)`, `mapresponse-timeout` |
+| `tailscale status --json` | `Online: false`, `LoggedOut: true` | `Online: false`, `LoggedOut: false` |
+| The control plane | no longer has the node | **still has the node** (`expired: null`, a recent `lastSeen` from a peer) |
+| Repair | re-register the node | **restart `tailscaled`** |
+| Node identity | changes | **preserved** |
 
-The next deploy repairs it (`tailscale up --reset`), the install finishes
-clean, and then it happens again — so the boxes take turns.
+Mode B is the common one for a fleet of sandboxes, because the fleet
+auto-suspends when idle (30 minutes) and the daemon comes back holding a
+stale long-poll: it keeps asking the coordination server for the network
+map and the request is cancelled before it completes. The node never left
+the tailnet. Restarting the daemon reconnects it in about a second.
 
-**This is the tailnet's node-key expiry policy, not the auth key's
-expiry.** The two are easy to confuse, and the fix is different:
+**The kit repairs both, in that order.** `scripts/tailscale.sh` checks
+`.Self.Online`; if the node is offline but still logged in, it restarts
+`tailscaled` first and waits for the *same* node to come back, and it
+only re-registers (`tailscale up --reset`) when the restart did not work
+or the daemon has no login left to preserve. A healthy online node is
+never touched.
+
+That order matters: `tailscale up --reset` mints a **new node id**, so
+healing a fleet by resetting every node changes every node's identity and
+leaves the peers' view of each other stale. Mode B needs no reset, so
+Mode B gets no reset.
+
+#### Mode A: the tailnet's node-key policy
+
+Mode A means the control plane dropped the node. It is usually the
+tailnet's **node-key expiry policy**, not the auth key's expiry. The two
+are easy to confuse, and the fix is different:
 
 - The **auth key** is the door: it lets a new node in. Once a node is
   in, the auth key's own expiry stops mattering to it.
@@ -159,9 +183,23 @@ If it is much shorter, the tailnet is shortening it.
 The kit cannot check any of this from the host: `tailscale status --json`
 reports `AuthKeyExpiry: null` for the local node, and no endpoint
 validates an auth key or reports the tailnet's policy (ADR-015). What it
-does do is repair the drop: `scripts/tailscale.sh` re-registers a node
-the control plane has dropped, and leaves an online node alone so its
-identity is preserved.
+does do is repair the drop: it re-registers a node the control plane has
+dropped, restarts a wedged daemon, and leaves an online node alone so
+its identity is preserved.
+
+#### Telling the two modes apart on a live host
+
+```bash
+# Mode A or Mode B? LoggedOut=true means the node is gone (Mode A).
+tailscale status --json | grep -o '"LoggedOut":[a-z]*'
+
+# Is the node still in the control plane? Ask a peer on the same tailnet.
+tailscale status --json | grep -o '"expired":[^,}]*'
+```
+
+A peer that lists the box with `expired: null` and a recent `lastSeen`
+is telling you the control plane still has it — that is Mode B, and a
+daemon restart is the whole fix.
 
 **One measurement trap.** Counting `404` in the daemon journal also
 matches the digits inside timing values like `usec=40440858622`. Count

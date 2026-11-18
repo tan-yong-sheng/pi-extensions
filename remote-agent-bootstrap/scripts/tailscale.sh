@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Tailscale on the target and, when a key was staged, log in.
+# Install Tailscale on the target and make sure the node is on the tailnet.
 #
 # Run on the target by deploy.sh. The auth key is read from a staged file
 # rather than a command line, so it never shows up in `ps` output.
@@ -14,26 +14,33 @@ fi
 if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
   sudo systemctl enable --now tailscaled 2>/dev/null || true
 fi
-# ts_control_plane_online — true when the control plane considers this node
-# connected right now.
+
+# --- reading the control plane's answer ------------------------------------
 #
-# `tailscale ip -4` is NOT the test. It prints the node's cached address even
-# when the node has been deleted from the control plane, so the deploy called
-# a dead node "already logged in" and moved on. Observed live on both fleet
-# boxes: `tailscale ip -4` exited 0 and printed 100.120.234.65 while
-# `tailscale status --json` said Online=false and the daemon logged
-# "PollNetMap: initial fetch failed 404: node not found" every 15 seconds.
+# `tailscale ip -4` is NOT the test for "is this host on the tailnet". It
+# prints the node's cached address even when the control plane has deleted
+# the node, so the deploy called a dead node "already logged in" and moved
+# on. Observed live on both fleet boxes: `tailscale ip -4` exited 0 and
+# printed 100.120.234.65 while `tailscale status --json` said Online=false
+# and the daemon logged "PollNetMap: initial fetch failed 404: node not
+# found" every 15 seconds.
 #
-# The control plane's own answer is the only one that counts. The JSON
-# status is asked for; a missing or unparsable answer counts as "not
-# online", because the point of this check is to notice trouble early.
+# The control plane's own answer is the only one that counts. A missing or
+# unparsable answer counts as "not online", because the point of this check
+# is to notice trouble early.
 #
 # Neither jq nor python3 is a declared dependency of the kit, so both are
 # tried. The answer is the same either way, so which one runs does not
 # matter — only that one of them does.
-ts_control_plane_online() {
-  local json
-  json="$(tailscale status --json 2>/dev/null || true)"
+
+# ts_status_json — the control plane's view of this node, as JSON.
+ts_status_json() {
+  tailscale status --json 2>/dev/null || true
+}
+
+# ts_json_online JSON — true when the JSON says the node is online.
+ts_json_online() {
+  local json="$1"
   [ -n "$json" ] || return 1
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$json" | jq -e '.Self.Online == true' >/dev/null 2>&1
@@ -49,20 +56,186 @@ except Exception:
     return $?
   fi
   # Neither parser is available. The answer is unknown, and unknown is
-  # not online: the next step re-registers, and a login that was not
-  # needed is harmless where a login that was needed is not.
+  # not online: the next step recovers, and a recovery that was not
+  # needed is harmless where a recovery that was needed is not.
   return 1
 }
 
-if [ -s /tmp/.ts_key ]; then
-  # `tailscale up` echoes its own invocation, including --auth-key. Redact it
-  # so the secret never reaches the deploy log.
+# ts_json_logged_out JSON — true when the daemon has no usable login.
+#
+# A node that is logged out has no identity worth preserving, so it goes
+# straight to the login step. A node that is logged in but offline still
+# has one, and that is the node a daemon restart can bring back.
+ts_json_logged_out() {
+  local json="$1"
+  [ -n "$json" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$json" | jq -e '.Self.LoggedOut == true' >/dev/null 2>&1
+    return $?
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$json" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  sys.exit(0 if (d.get("Self") or {}).get("LoggedOut") is True else 1)
+except Exception:
+  sys.exit(1)' 2>/dev/null
+    return $?
+  fi
+  return 1
+}
+
+# ts_self_id JSON — the node's id in the control plane, or nothing.
+#
+# It is how the step tells "the same node came back" from "a different node
+# replaced it".
+ts_self_id() {
+  local json="$1"
+  [ -n "$json" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$json" | jq -r '.Self.ID // empty' 2>/dev/null
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$json" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  print((d.get("Self") or {}).get("ID") or "")
+except Exception:
+  pass' 2>/dev/null
+    return 0
+  fi
+  return 1
+}
+
+# ts_control_plane_online — true when the control plane has this node now.
+ts_control_plane_online() {
+  ts_json_online "$(ts_status_json)"
+}
+
+# ts_wait_online SECONDS — wait up to SECONDS for the node to come online.
+#
+# The wait is bounded and short by default: a reconnected node is in the
+# tailnet within a couple of seconds, and a longer wait only delays the
+# failure. The bound is an environment variable so the test can run it
+# without sleeping.
+ts_wait_online() {
+  local limit="$1" waited=0 step
+  while [ "$waited" -lt "$limit" ]; do
+    if ts_control_plane_online; then
+      return 0
+    fi
+    step=3
+    [ $((waited + step)) -gt "$limit" ] && step=$((limit - waited))
+    [ "$step" -gt 0 ] || break
+    sleep "$step"
+    waited=$((waited + step))
+  done
+  ts_control_plane_online
+}
+
+ts_wait_max="${RB_TS_ONLINE_WAIT:-30}"
+
+# --- the recovery ladder ---------------------------------------------------
+#
+# The node is not on the tailnet. Two different faults look the same from
+# here, and they need different repairs, so the ladder walks from the cheap
+# one to the expensive one.
+#
+# Fault A — the daemon is wedged. The sandbox was suspended (the fleet's
+# idle timeout is 30 minutes) and the daemon came back holding a stale
+# long-poll: it keeps asking the coordination server for the network map
+# and the request is cancelled before it completes.
+#
+# Observed live on work-box-01 after a suspend/resume cycle: `PollNetMap:
+# ... context canceled` every two minutes, `health(warnable=not-in-map-
+# poll)`, and `Online=false` — while the control plane still had the node.
+# A peer on the same tailnet listed it as offline with `expired: null` and
+# a recent `lastSeen`, so the node was never deleted. Restarting tailscaled
+# brought it back within a second, with the SAME node id and the SAME
+# `Created` timestamp.
+#
+# Fault B — the node is gone from the control plane, or its key expired and
+# the tailnet no longer authorizes it. Then the daemon logs "404: node not
+# found" or "machineAuthorized=false", and only a fresh registration brings
+# a node back.
+#
+# The ladder tries A before B, so a wedged node keeps its identity and the
+# `--reset` that mints a new node id is used only when it is the only thing
+# that can work. Healing a fleet by resetting every node changes every
+# node's identity, and the peers' own view of each other goes stale with it.
+
+ts_status="$(ts_status_json)"
+ts_id_before="$(ts_self_id "$ts_status" || true)"
+
+if ts_json_online "$ts_status"; then
+  # A healthy, already-authorized node must not be re-authenticated: the
+  # login changes the machine's identity, and a fleet of boxen that mint a
+  # new node id on every deploy is a fleet whose peers keep disappearing.
+  echo "    [OK] tailscale already logged in"
+else
+  ts_ip="$(tailscale ip -4 2>/dev/null || true)"
+
+  # --- step A: restart the daemon -----------------------------------------
   #
-  # The exit status is read from PIPESTATUS, not from the pipeline. In a
+  # The daemon re-runs its login with the node key it already has, so the
+  # control plane keeps the same node. This needs no auth key, which is why
+  # it is tried first: a wedged node is fixed by a restart even on a host
+  # the operator has not configured a key for.
+  #
+  # Only a node that is still logged in gets here. A logged-out node has
+  # nothing to preserve and needs the login, not a restart.
+  ts_needs_login=false
+  if ts_json_logged_out "$ts_status"; then
+    ts_needs_login=true
+    if [ -n "$ts_ip" ]; then
+      echo "    [*] tailscale is logged out of the control plane (stale IP $ts_ip); logging in again"
+    else
+      echo "    [*] tailscale is not logged in; logging in"
+    fi
+  else
+    if [ -n "$ts_ip" ]; then
+      echo "    [*] tailscale is logged in but the control plane does not have the node (stale IP $ts_ip); recovering"
+    else
+      echo "    [*] tailscale is logged in but the control plane does not have the node; recovering"
+    fi
+    echo "    [*] restarting tailscaled (keeps the node's identity)"
+    sudo systemctl restart tailscaled >/dev/null 2>&1 || true
+    if ts_wait_online "$ts_wait_max"; then
+      ts_id_after="$(ts_self_id "$(ts_status_json)" || true)"
+      if [ -n "$ts_id_before" ] && [ -n "$ts_id_after" ] && [ "$ts_id_before" = "$ts_id_after" ]; then
+        echo "    [OK] tailscale reconnected after the restart (node identity preserved)"
+      elif [ -n "$ts_id_before" ] && [ -n "$ts_id_after" ]; then
+        echo "    [!] tailscale reconnected after the restart, but the node identity changed"
+        echo "    [!] (was $ts_id_before, now $ts_id_after)"
+      else
+        echo "    [OK] tailscale reconnected after the restart"
+      fi
+      rm -f /tmp/.ts_key
+      exit 0
+    fi
+    echo "    [*] the restart did not bring the node back; the node has to be registered again"
+  fi
+
+  # --- step B: register the node ------------------------------------------
+  #
+  # The node is not coming back on its own, so it is either gone from the
+  # control plane or no longer authorized. Registering it again is the only
+  # repair left, and it needs the auth key.
+  if [ ! -s /tmp/.ts_key ]; then
+    echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up' manually if needed"
+    exit 0
+  fi
+
+  # `tailscale up` echoes its own invocation, including --auth-key. Redact
+  # it so the secret never reaches the deploy log.
+  #
+  # The exit status is read from the command, not from the pipeline. In a
   # pipeline the status is the LAST command's, so `... | tail -3` reports
   # tail's success and hides a failed login. With `|| true` on top, the
-  # failure was invisible entirely: the deploy printed "[OK] deployed" while
-  # Tailscale was still "Logged out". A failed login must fail the step.
+  # failure was invisible entirely: the deploy printed "[OK] deployed"
+  # while Tailscale was still "Logged out". A failed login must fail the
+  # step.
   #
   # The login is retried once. On a fresh install, tailscaled may still be
   # starting when the first attempt runs, and the attempt fails with a
@@ -70,77 +243,46 @@ if [ -s /tmp/.ts_key ]; then
   # sandbox: the deploy's attempt left the host logged out, and the same
   # key applied by hand one minute later succeeded.
   #
-  # A host that is already logged in needs no login at all: `tailscale up`
-  # on an already-connected host would change the machine's identity.
-  if ts_control_plane_online; then
-    echo "    [OK] tailscale already logged in"
-  else
-    # The node may be logged out, or it may be a stale registration the
-    # control plane has dropped. The two look the same from here, and the
-    # same login fixes both, so the step says which one it saw and logs in
-    # either way.
-    ts_ip="$(tailscale ip -4 2>/dev/null || true)"
-    if [ -n "$ts_ip" ]; then
-      echo "    [*] tailscale is logged out of the control plane (stale IP $ts_ip); re-registering"
-    else
-      echo "    [*] tailscale is not logged in; logging in"
+  # --reset drops the stale node identity first. Without it, `tailscale up`
+  # on a host whose node the control plane has deleted refuses to
+  # re-register and the login fails where a fresh registration would have
+  # worked. This is the one place a new node id is minted, and it is only
+  # reached when the identity-preserving restart did not work.
+  echo "    [*] registering the node (this gives the host a new node id)"
+  ts_login_ok=false
+  for attempt in 1 2; do
+    [ "$attempt" -gt 1 ] && echo "    [*] retrying tailscale login..."
+    set +e
+    sudo tailscale up --reset --auth-key="$(cat /tmp/.ts_key)" > /tmp/.ts_login_out 2>&1
+    ts_rc=$?
+    set -e
+    # Redact the key from the captured output before printing it.
+    sed -E 's/--auth-key=[^ ]*/--auth-key=***REDACTED***/g' /tmp/.ts_login_out | tail -3
+    if [ "$ts_rc" -eq 0 ]; then
+      ts_login_ok=true
+      break
     fi
-    ts_login_ok=false
-    for attempt in 1 2; do
-      [ "$attempt" -gt 1 ] && echo "    [*] retrying tailscale login..."
-      set +e
-      # --reset drops the stale node identity first. Without it, `tailscale
-      # up` on a host whose node the control plane has deleted refuses to
-      # re-register and the login fails where a fresh registration would
-      # have worked.
-      sudo tailscale up --reset --auth-key="$(cat /tmp/.ts_key)" > /tmp/.ts_login_out 2>&1
-      ts_rc=$?
-      set -e
-      # Redact the key from the captured output before printing it.
-      sed -E 's/--auth-key=[^ ]*/--auth-key=***REDACTED***/g' /tmp/.ts_login_out | tail -3
-      if [ "$ts_rc" -eq 0 ]; then
-        ts_login_ok=true
-        break
-      fi
-      echo "    [!] tailscale up failed (exit $ts_rc)"
-      # Give tailscaled a moment to finish starting before the retry.
-      sleep 3
-    done
-    rm -f /tmp/.ts_login_out
-    if [ "$ts_login_ok" != true ]; then
-      rm -f /tmp/.ts_key
-      echo "    [FAIL] Tailscale login failed. The host is not connected." >&2
-      echo "           Run 'sudo tailscale up --auth-key=...' on the host by hand." >&2
-      exit 1
-    fi
-    # The login can succeed while the node is still not in the tailnet. The
-    # control plane is asked again, so a login that did not take is a
-    # failure of this step rather than a failure discovered three
-    # components later as an unreachable gateway.
-    #
-    # The wait is bounded and short by default: a re-registered node is in
-    # the tailnet within a couple of seconds, and a longer wait only
-    # delays the failure. The bound is an environment variable so the
-    # test can run it without sleeping.
-    ts_wait=0
-    ts_wait_max="${RB_TS_ONLINE_WAIT:-30}"
-    while [ "$ts_wait" -lt "$ts_wait_max" ]; do
-      if ts_control_plane_online; then
-        ts_login_ok=true
-        break
-      fi
-      ts_wait=$((ts_wait + 3))
-      sleep 3
-    done
-    if [ "$ts_login_ok" != true ]; then
-      rm -f /tmp/.ts_key
-      echo "    [FAIL] Tailscale logged in but the control plane does not have the node." >&2
-      echo "           The node may be expired or removed in the Tailscale admin console." >&2
-      exit 1
-    fi
-    echo "    [OK] tailscale logged in and the control plane has the node"
+    echo "    [!] tailscale up failed (exit $ts_rc)"
+    # Give tailscaled a moment to finish starting before the retry.
+    sleep 3
+  done
+  rm -f /tmp/.ts_login_out
+  if [ "$ts_login_ok" != true ]; then
+    rm -f /tmp/.ts_key
+    echo "    [FAIL] Tailscale login failed. The host is not connected." >&2
+    echo "           Run 'sudo tailscale up --auth-key=...' on the host by hand." >&2
+    exit 1
   fi
-  rm -f /tmp/.ts_key
-else
-  echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up' manually if needed"
+  # The login can succeed while the node is still not in the tailnet. The
+  # control plane is asked again, so a login that did not take is a failure
+  # of this step rather than a failure discovered three components later as
+  # an unreachable gateway.
+  if ! ts_wait_online "$ts_wait_max"; then
+    rm -f /tmp/.ts_key
+    echo "    [FAIL] Tailscale logged in but the control plane does not have the node." >&2
+    echo "           The node may be expired or removed in the Tailscale admin console." >&2
+    exit 1
+  fi
+  echo "    [OK] tailscale logged in and the control plane has the node"
 fi
+rm -f /tmp/.ts_key

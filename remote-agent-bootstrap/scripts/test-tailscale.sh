@@ -36,11 +36,29 @@ trap 'rm -rf "$work" /tmp/.ts_key' EXIT
 
 mkdir -p "$work/bin" "$work/home"
 
-cat > "$work/bin/sudo" << 'EOF'
+# The fake sudo records a `systemctl restart tailscaled` and never lets the
+# real systemctl run. Letting it through would restart the real daemon on
+# the machine running the tests.
+write_fake_sudo() {
+  cat > "$work/bin/sudo" << EOF
 #!/bin/sh
-exec "$@"
+case "\$1" in
+  systemctl)
+    if [ "\$2" = restart ]; then
+      echo "restart" >> "$work/.restarts"
+      if [ "\$3" = "tailscaled" ] && [ -f "$work/.restart-works" ]; then
+        touch "$work/.online"
+      fi
+      exit 0
+    fi
+    ;;
+esac
+exec "\$@"
 EOF
-chmod +x "$work/bin/sudo"
+  chmod +x "$work/bin/sudo"
+}
+
+write_fake_sudo
 
 # The fake tailscale models the calls the script makes:
 #   tailscale status --json  the control plane's answer about this node
@@ -61,13 +79,13 @@ marker="$work/.online"
 case "\$1" in
   status)
     if [ "$connected" = yes ]; then
-      echo '{"Self":{"Online":true,"TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}'
     elif [ -f "\$marker" ]; then
-      echo '{"Self":{"Online":true,"TailscaleIPs":["100.64.0.1"]}}'
+      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}'
     else
       case "$connected" in
-        stale) echo '{"Self":{"Online":false,"TailscaleIPs":["100.64.0.1"]}}' ;;
-        *)     echo '{"Self":{"Online":false,"TailscaleIPs":[]}}' ;;
+        stale) echo '{"Self":{"Online":false,"LoggedOut":false,"ID":"node-keep","TailscaleIPs":["100.64.0.1"]}}' ;;
+        *)     echo '{"Self":{"Online":false,"LoggedOut":true,"ID":"","TailscaleIPs":[]}}' ;;
       esac
     fi
     exit 0
@@ -97,6 +115,108 @@ case "\$1" in
 esac
 EOF
   chmod +x "$work/bin/tailscale"
+  # A restart does not bring this node back: it is a stale registration
+  # that only a fresh login fixes.
+  rm -f "$work/.restart-works"
+  write_fake_sudo
+}
+#
+# Fault A: the daemon is wedged after a suspend/resume cycle. The node is
+# still in the control plane — it is logged in, it has an id, but the
+# control plane says Online=false. Restarting tailscaled brings it back
+# with the SAME id.
+#
+# This fake models that: "status" reports offline until the daemon has been
+# restarted, and the restart is what makes it online again. The node id
+# never changes.
+write_fake_wedged_tailscale() {
+  local restart_rc="$1"
+  cat > "$work/bin/tailscale" << EOF
+#!/bin/sh
+marker="$work/.online"
+restarted="$work/.restarted"
+case "\$1" in
+  status)
+    if [ -f "\$marker" ]; then
+      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-wedged","TailscaleIPs":["100.64.0.1"]}}'
+    else
+      echo '{"Self":{"Online":false,"LoggedOut":false,"ID":"node-wedged","TailscaleIPs":["100.64.0.1"]}}'
+    fi
+    exit 0
+    ;;
+  ip)
+    echo "100.64.0.1"
+    exit 0
+    ;;
+  up)
+    # A registration mints a NEW node id. The test asserts it never
+    # happens for a wedged node.
+    echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-RESET"}}' > "$work/.last-id"
+    touch "\$marker"
+    echo "Success."
+    exit 0
+    ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$work/bin/tailscale"
+
+  # The fake "sudo" records the systemctl restart and, when the restart is
+  # supposed to work, makes the node healthy.
+  if [ "$restart_rc" -eq 0 ]; then
+    touch "$work/.restart-works"
+  else
+    rm -f "$work/.restart-works"
+  fi
+  write_fake_sudo
+}
+
+# --- the genuinely-stale fake ----------------------------------------------
+#
+# Fault B: the node is gone from the control plane. The daemon has no login
+# to preserve, so only a fresh registration brings a node back — and the
+# registration mints a new id.
+write_fake_deleted_tailscale() {
+  local up_rc="$1"
+  cat > "$work/bin/tailscale" << EOF
+#!/bin/sh
+marker="$work/.online"
+case "\$1" in
+  status)
+    if [ -f "\$marker" ]; then
+      echo '{"Self":{"Online":true,"LoggedOut":false,"ID":"node-NEW","TailscaleIPs":["100.64.0.1"]}}'
+    else
+      echo '{"Self":{"Online":false,"LoggedOut":true,"ID":"","TailscaleIPs":[]}}'
+    fi
+    exit 0
+    ;;
+  ip)
+    echo "no current Tailscale IPs; state: NeedsLogin" >&2
+    exit 1
+    ;;
+  up)
+    if [ $up_rc -eq 0 ]; then
+      touch "\$marker"
+      echo "Success."
+      exit 0
+    fi
+    echo "error: invalid auth key" >&2
+    exit $up_rc
+    ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$work/bin/tailscale"
+
+  # A restart does NOT bring a deleted node back.
+  rm -f "$work/.restart-works"
+  write_fake_sudo
+}
+
+# run_script_no_key — run the script with no staged auth key.
+run_script_no_key() {
+  rm -f /tmp/.ts_key
+  HOME="$work/home" PATH="$work/bin:/usr/bin:/bin" RB_TS_ONLINE_WAIT=1 bash "$DIR/scripts/tailscale.sh" 2>&1
 }
 
 run_script() {
@@ -166,6 +286,10 @@ case "$out" in
   *) check "the stale registration is named" "yes" "no" ;;
 esac
 case "$out" in
+  *"node identity preserved"*) check "a stale node is not restarted away" "no" "yes" ;;
+  *) check "a stale node is not restarted away" "no" "no" ;;
+esac
+case "$out" in
   *"tailscale logged in and the control plane has the node"*) check "the re-registration is confirmed" "yes" "yes" ;;
   *) check "the re-registration is confirmed" "yes" "no" ;;
 esac
@@ -225,6 +349,127 @@ check "a transient failure is retried and succeeds" "0" "$rc"
 case "$out" in
   *"retrying tailscale login"*) check "the retry is visible" "yes" "yes" ;;
   *) check "the retry is visible" "yes" "no" ;;
+esac
+
+# --- a wedged node is recovered by restarting the daemon --------------------
+#
+# Fault A. The sandbox was suspended and the daemon came back holding a
+# stale long-poll: it is still logged in and still in the control plane, but
+# the control plane says Online=false. Observed live on work-box-01 after a
+# 780-second suspend: the node id stayed n5QEMuRV3j11CNTRL, a peer listed
+# it with expired=null and a recent lastSeen, and `sudo systemctl restart
+# tailscaled` brought it back online in under a second.
+#
+# The restart is the repair, and it is the FIRST repair: it needs no auth
+# key and it keeps the node's identity.
+write_fake_wedged_tailscale 0
+rm -f "$work/.online" "$work/.restarts" "$work/.last-id"
+out="$(run_script)"
+rc=$?
+check "a wedged node exits 0 after the daemon restart" "0" "$rc"
+case "$out" in
+  *"restarting tailscaled"*) check "the daemon is restarted" "yes" "yes" ;;
+  *) check "the daemon is restarted" "yes" "no" ;;
+esac
+case "$out" in
+  *"node identity preserved"*) check "the node identity is reported as preserved" "yes" "yes" ;;
+  *) check "the node identity is reported as preserved" "yes" "no" ;;
+esac
+if [ -f "$work/.last-id" ]; then
+  check "a wedged node is not re-registered" "yes" "no"
+else
+  check "a wedged node is not re-registered" "yes" "yes"
+fi
+check "the daemon was restarted exactly once" "1" "$(wc -l < "$work/.restarts" 2>/dev/null || echo 0 | tr -d ' ')"
+
+# --- a wedged node recovers without any auth key --------------------------
+#
+# The restart needs no secret. A host the operator has not configured a key
+# for must still be able to recover a wedged node, because the wedged node
+# is already logged in.
+write_fake_wedged_tailscale 0
+rm -f "$work/.online" "$work/.restarts" "$work/.last-id"
+out="$(run_script_no_key)"
+rc=$?
+check "a wedged node recovers with no auth key staged" "0" "$rc"
+case "$out" in
+  *"node identity preserved"*) check "the no-key recovery preserves the identity" "yes" "yes" ;;
+  *) check "the no-key recovery preserves the identity" "yes" "no" ;;
+esac
+case "$out" in
+  *"No TAILSCALE_AUTH_KEY"*) check "the no-key path does not claim a missing key" "no" "yes" ;;
+  *) check "the no-key path does not claim a missing key" "no" "no" ;;
+esac
+
+# --- a wedged node whose restart fails falls through to registration --------
+#
+# When the restart does not bring the node back, the node is not merely
+# wedged: it is gone from the control plane, and only a fresh registration
+# can bring one back. The ladder must fall through rather than give up.
+write_fake_wedged_tailscale 1
+rm -f "$work/.online" "$work/.restarts" "$work/.last-id"
+out="$(run_script)"
+rc=$?
+check "a wedged node whose restart fails still recovers" "0" "$rc"
+case "$out" in
+  *"restarting tailscaled"*) check "the restart is tried first" "yes" "yes" ;;
+  *) check "the restart is tried first" "yes" "no" ;;
+esac
+case "$out" in
+  *"the node has to be registered again"*) check "the fall-through is explained" "yes" "yes" ;;
+  *) check "the fall-through is explained" "yes" "no" ;;
+esac
+case "$out" in
+  *"tailscale logged in and the control plane has the node"*) check "the registration then succeeds" "yes" "yes" ;;
+  *) check "the registration then succeeds" "yes" "no" ;;
+esac
+
+# --- a genuinely deleted node is registered again, with a new id -----------
+#
+# Fault B. The node is gone from the control plane; the daemon is logged
+# out. There is no identity to preserve, so the registration is the repair.
+write_fake_deleted_tailscale 0
+rm -f "$work/.online" "$work/.restarts"
+out="$(run_script)"
+rc=$?
+check "a deleted node exits 0 after registering" "0" "$rc"
+case "$out" in
+  *"restarting tailscaled"*) check "a logged-out node is not restarted" "no" "yes" ;;
+  *) check "a logged-out node is not restarted" "no" "no" ;;
+esac
+case "$out" in
+  *"tailscale logged in and the control plane has the node"*) check "the registration is confirmed" "yes" "yes" ;;
+  *) check "the registration is confirmed" "yes" "no" ;;
+esac
+
+# --- a logged-out node with no auth key is reported, not silently skipped --
+write_fake_deleted_tailscale 0
+rm -f "$work/.online" "$work/.restarts"
+out="$(run_script_no_key)"
+rc=$?
+check "a logged-out node with no auth key exits 0" "0" "$rc"
+case "$out" in
+  *"No TAILSCALE_AUTH_KEY"*) check "the missing key is reported" "yes" "yes" ;;
+  *) check "the missing key is reported" "yes" "no" ;;
+esac
+
+# --- a healthy node is never touched ---------------------------------------
+#
+# The regression that keeps the ladder honest: a healthy node must not be
+# restarted and must not be re-authenticated. Re-authenticating changes the
+# machine's identity, and a fleet that mints a new node id on every deploy
+# is a fleet whose peers keep disappearing.
+write_fake_tailscale yes 0
+rm -f "$work/.online" "$work/.restarts"
+out="$(run_script)"
+rc=$?
+check "a healthy node exits 0" "0" "$rc"
+restarts=0
+[ -f "$work/.restarts" ] && restarts="$(wc -l < "$work/.restarts" | tr -d ' ')"
+check "a healthy node is not restarted" "0" "$restarts"
+case "$out" in
+  *"already logged in"*) check "a healthy node is left alone" "yes" "yes" ;;
+  *) check "a healthy node is left alone" "yes" "no" ;;
 esac
 
 echo
