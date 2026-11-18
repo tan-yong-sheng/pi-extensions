@@ -185,7 +185,11 @@ export function renderControlCard(
 	// noise, and parseInboxOp refuses a blank op anyway.
 	const opField = displayField(op, CARD_OP_CHARS);
 	const idBudget = Math.max(8, CARD_HEADER_CHARS - CARD_HEADER_FIXED - opField.length);
-	if (id !== undefined) text += theme.fg("muted", ` id=${displayField(id, idBudget)}`);
+	// The id is sanitized for display, so an id made only of escapes
+	// sanitizes to nothing — and an empty "id=" would be a dangling
+	// field on the card.
+	const idField = id !== undefined ? displayField(id, idBudget) : "";
+	if (idField !== "") text += theme.fg("muted", ` id=${idField}`);
 	if (opField !== "") text += theme.fg("muted", ` op=${opField}`);
 	if (op === "steer" || op === "followup") {
 		const message = typeof args.message === "string" ? args.message : "";

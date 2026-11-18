@@ -678,6 +678,16 @@ describe("control-channel call card", () => {
 		}
 	});
 
+	test("an id of only escape sequences renders no dangling id= field", () => {
+		// The id is sanitized for display but ADDRESSED raw, so an id
+		// made only of escapes addresses nothing yet sanitizes to an
+		// empty string. Rendering "id=" with nothing after it would
+		// show a field that lost its value.
+		const card = renderSubagent({ id: "\u001b[31m\u001b[0m", op: "steer" });
+		expect(card.split("\n")[0]).not.toContain("id=");
+		expect(card).toContain("op=steer");
+	});
+
 	test("a non-string id renders no id= field", () => {
 		// controlTargetId() returns undefined for a non-string id, so
 		// the call is not a control call at all — the dispatch card
