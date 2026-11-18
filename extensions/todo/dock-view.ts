@@ -8,6 +8,12 @@ interface DockItemOptions {
 	blocks?: number[];
 }
 
+/** Columns a task line must keep for its label before a marker is shown. */
+const MIN_LABEL_WIDTH = 8;
+
+/** Columns of a cancelled task's reason the marker may not take. */
+const MIN_NOTE_RESERVE = 10;
+
 export interface DockFormatOptions {
 	collapsed?: boolean;
 	/** Key hint appended to the header, e.g. the shortcut that toggles collapse. */
@@ -54,7 +60,16 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 	].filter((part) => part.length > 0);
 	const marker = markers.length > 0 ? ` (${markers.join("; ")})` : "";
 	const markerWidth = visibleWidth(marker);
-	const markerFits = markerWidth > 0 && markerWidth + 1 <= width;
+	// A marker that only fits by eating the task itself is worse than no
+	// marker: the line must still show the glyph, the id and a readable
+	// label. A cancelled task reserves room for its reason too, because that
+	// reason is the point of the line.
+	const glyphWidth = 2;
+	const idWidth = visibleWidth(`#${item.id} `);
+	const noteWidth = item.status === "cancelled" && item.note ? visibleWidth(item.note) + 3 : 0;
+	const reservedWidth = 2 + glyphWidth + idWidth + Math.min(noteWidth, MIN_NOTE_RESERVE);
+	const markerFits =
+		markerWidth > 0 && reservedWidth + MIN_LABEL_WIDTH + markerWidth <= width;
 	const markerWidthUsed = markerFits ? markerWidth : 0;
 
 	switch (item.status) {
@@ -79,12 +94,11 @@ function formatDockItem(item: TodoItem, theme: Theme, width: number, options: Do
 			}
 			// The reason is the point of a cancelled task, so reserve room for it
 			// and shorten the label instead of letting the line truncation drop it.
-			const idWidth = visibleWidth(`#${item.id} `);
 			const prefixWidth = visibleWidth("  ") + visibleWidth("✕ ") + idWidth;
 			const available = width - prefixWidth - markerWidthUsed;
 			const noteText = ` [${truncateToWidth(note, Math.max(0, available - 1))}]`;
-			const noteWidth = visibleWidth(noteText);
-			const labelWidth = available - noteWidth;
+			const noteRenderedWidth = visibleWidth(noteText);
+			const labelWidth = available - noteRenderedWidth;
 			const label = labelWidth > 0 ? truncateToWidth(rawLabel, labelWidth) : "";
 			text = theme.fg("dim", theme.strikethrough(label) + noteText);
 			break;

@@ -145,6 +145,12 @@ describe("dock dependency markers", () => {
 		for (const line of lines ?? []) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(20);
 		}
+		// The marker must not survive by eating the task: at this width it is
+		// dropped, so the id and a readable label stay on the line.
+		const taskLine = lines?.[2] ?? "";
+		expect(taskLine).not.toContain("blocked by");
+		expect(taskLine).toContain("#2");
+		expect(taskLine.length).toBeGreaterThan(6);
 	});
 });
 

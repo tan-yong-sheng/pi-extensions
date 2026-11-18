@@ -261,10 +261,11 @@ describe("list dependency markers", () => {
 		for (const line of output.split("\n")) {
 			expect(line.length).toBeLessThanOrEqual(200);
 		}
-		// The dependency marker is rendered as a complete, closed label, never
-		// as a half-written "[blocked b…".
-		expect(output).toMatch(/\[[^\[\]]*\]/);
-		expect(output).not.toMatch(/\[[^\[\]]*…(?!\])/);
+		// The dependency marker itself is rendered as a complete, closed label,
+		// never as a half-written "[blocked b…".
+		const taskLine = output.split("\n").find((line) => line.includes("Do the thing")) ?? "";
+		expect(taskLine).toMatch(/\[blocked by #1\b[^\[\]]*\]/);
+		expect(taskLine).not.toMatch(/\[[^\[\]]*…(?!\])/);
 	});
 });
 
@@ -277,7 +278,8 @@ describe("list dependency markers keep a readable task", () => {
 		};
 		const output = formatTodoList(state);
 		expect(output).toContain("Do the thing");
-		expect(output).toMatch(/\[[^\[\]]*\]/);
+		const taskLine = output.split("\n").find((line) => line.includes("Do the thing")) ?? "";
+		expect(taskLine).toMatch(/\[blocked by #1\b[^\[\]]*\]/);
 		for (const line of output.split("\n")) {
 			expect(line.length).toBeLessThanOrEqual(200);
 		}
