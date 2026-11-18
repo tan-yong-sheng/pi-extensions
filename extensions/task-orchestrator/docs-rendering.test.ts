@@ -354,6 +354,12 @@ describe("control-channel call card", () => {
 		expect(card).not.toContain("scout");
 		expect(card).not.toContain("ignored dispatch task");
 		expect(card).not.toContain("dispatch-only-worktree");
+		// The VALUES too, not just their labels: a regression that renders
+		// the value without the label would slip past the label checks.
+		expect(card).not.toContain("provider/model");
+		expect(card).not.toContain("high");
+		expect(card).not.toContain("silent");
+		expect(card).not.toContain("pueue:1");
 	});
 
 	test("every op renders its own name", () => {
@@ -428,6 +434,17 @@ describe("control-channel call card", () => {
 		const op = renderSubagent({ id: "pueue:42", op: "steer\nEVIL ROW", message: "m" });
 		expect(op.split("\n").length).toBe(1);
 		expect(op).toContain("op=steer EVIL ROW");
+	});
+
+	test("a CR or tab in the card values is flattened away", () => {
+		// \r moves the cursor to the row start and \t shifts the rest of
+		// the row; displayText() folds both to spaces so neither can
+		// reposition the card.
+		const card = renderSubagent({ id: "pueue:42\r\tEVIL", op: "steer", message: "m\r\tx" });
+		expect(card.split("\n").length).toBe(2);
+		expect(card).not.toContain("\r");
+		expect(card).not.toContain("\t");
+		expect(card).toContain("id=pueue:42 EVIL");
 	});
 
 	test("a blank or whitespace-only id falls back to the dispatch card", () => {
