@@ -1,11 +1,21 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { buildBlockMap } from "./block-map.ts";
 import type { TodoItem, TodoState } from "./types.ts";
+
+interface DockItemOptions {
+	blockedBy?: number[];
+	blocks?: number[];
+}
 
 export interface DockFormatOptions {
 	collapsed?: boolean;
 	/** Key hint appended to the header, e.g. the shortcut that toggles collapse. */
 	toggleHint?: string;
+	/** IDs of tasks that block the rendered task. */
+	blockedBy?: number[];
+	/** IDs of tasks that the rendered task blocks. */
+	blocks?: number[];
 }
 
 export function formatDockHeader(state: TodoState, theme: Theme, collapsed: boolean, toggleHint?: string): string {
@@ -24,7 +34,7 @@ export function formatDockHeader(state: TodoState, theme: Theme, collapsed: bool
 	return `${title}  ${counts}  ${chevron}${hint}`;
 }
 
-export function formatDockItem(item: TodoItem, theme: Theme, width: number): string {
+function formatDockItem(item: TodoItem, theme: Theme, width: number, options: DockItemOptions = {}): string {
 	// Task text and cancel reasons are caller-controlled; strip terminal control
 	// bytes before they reach the TUI renderer.
 	const rawLabel = replaceControlCharacters(item.text);
@@ -67,7 +77,20 @@ export function formatDockItem(item: TodoItem, theme: Theme, width: number): str
 
 	const idStr = theme.fg("accent", `#${item.id} `);
 	const line = `  ${glyph}${idStr}${text}`;
-	return truncateToWidth(line, width);
+
+	// The dependency markers are appended after the label, so the label keeps
+	// the room it had and the marker is what gets cut when the line is narrow.
+	const blockedBy = options.blockedBy ?? [];
+	const blocks = options.blocks ?? [];
+	const markers = [
+		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
+		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
+	].filter((part) => part.length > 0);
+	if (markers.length === 0) {
+		return truncateToWidth(line, width);
+	}
+	const markerText = theme.fg("dim", ` (${markers.join("; ")})`);
+	return truncateToWidth(line, width - visibleWidth(markerText)) + markerText;
 }
 
 /**
@@ -87,6 +110,8 @@ export function renderDockLines(
 	const lines: string[] = [];
 	const collapsed = options.collapsed ?? false;
 
+	const blocks = buildBlockMap(state.items);
+
 	// Header line
 	lines.push(truncateToWidth(formatDockHeader(state, theme, collapsed, options.toggleHint), width));
 
@@ -96,7 +121,8 @@ export function renderDockLines(
 	}
 
 	for (const item of state.items) {
-		lines.push(formatDockItem(item, theme, width));
+		const itemOptions = { blockedBy: item.blockedBy ?? [], blocks: blocks.get(item.id) ?? [] };
+		lines.push(formatDockItem(item, theme, width, itemOptions));
 	}
 
 	return lines;

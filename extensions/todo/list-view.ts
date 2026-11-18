@@ -1,4 +1,5 @@
 import { boundedText, plainText } from "../lib/output-limits.ts";
+import { buildBlockMap } from "./block-map.ts";
 import type { TodoItem, TodoState } from "./types.ts";
 
 /**
@@ -26,7 +27,7 @@ const MAX_LIST_CHARS = 2000;
  * again afterwards — otherwise a task over the cap comes back as three lines
  * and the listing claims a task the model cannot see.
  */
-function formatTaskLine(item: TodoItem): string {
+function formatTaskLine(item: TodoItem, blocks: number[] = []): string {
 	const prefix = `#${item.id} [${item.status}] `;
 	// The note is bounded first, to at most half the line, so a verbose
 	// cancel reason cannot crowd out the task text entirely; the text then
@@ -39,12 +40,21 @@ function formatTaskLine(item: TodoItem): string {
 			? singleLine(item.note, "task note", Math.floor(MAX_TASK_CHARS / 2))
 			: "";
 	const noteSuffix = note ? ` (reason: ${note})` : "";
+	// Dependency markers are informational and bounded by the number of
+	// blocking tasks, which is small in practice; they are folded onto one
+	// line so a task still occupies exactly one line of the listing.
+	const blockedBy = item.blockedBy ?? [];
+	const depParts = [
+		blockedBy.length > 0 ? `blocked by ${blockedBy.map((id) => `#${id}`).join(", ")}` : "",
+		blocks.length > 0 ? `blocks ${blocks.map((id) => `#${id}`).join(", ")}` : "",
+	].filter((part) => part.length > 0);
+	const depSuffix = depParts.length > 0 ? ` [${depParts.join("; ")}]` : "";
 	const text = singleLine(
 		item.text,
 		"task text",
-		Math.max(1, MAX_TASK_CHARS - prefix.length - noteSuffix.length),
+		Math.max(1, MAX_TASK_CHARS - prefix.length - noteSuffix.length - depSuffix.length),
 	);
-	return `${prefix}${text}${noteSuffix}`;
+	return `${prefix}${text}${noteSuffix}${depSuffix}`;
 }
 
 /** Bound a caller-controlled field and fold it onto one line. */
@@ -88,7 +98,10 @@ export function formatTodoList(state: TodoState): string {
 	if (cancelled > 0) counts.push(`${cancelled} cancelled`);
 
 	const header = `${counts.join(", ")}:\n`;
-	const lines = state.items.map(formatTaskLine);
+
+	const blocks = buildBlockMap(state.items);
+
+	const lines = state.items.map((item) => formatTaskLine(item, blocks.get(item.id) ?? []));
 
 	// Reserve room for the footer before it is written: the footer is only
 	// added when something is dropped, and its length depends on the dropped

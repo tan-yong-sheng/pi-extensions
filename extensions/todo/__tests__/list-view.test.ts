@@ -98,6 +98,20 @@ describe("formatTodoList", () => {
 		expect(formatTodoList(state)).not.toContain("reason:");
 	});
 
+	test("shows the dependency edges on both sides", () => {
+		const state: TodoState = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "completed" },
+				{ id: 2, text: "Write code", status: "pending", blockedBy: [1] },
+			],
+		};
+
+		const listing = formatTodoList(state);
+		expect(listing).toContain("#1 [completed] Design [blocks #2]");
+		expect(listing).toContain("#2 [pending] Write code [blocked by #1]");
+	});
+
 	test("bounds the whole listing and says how many tasks were left out", () => {
 		const items = Array.from({ length: 500 }, (_, i) => ({
 			id: i + 1,

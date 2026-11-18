@@ -32,6 +32,10 @@ describe("isTodoState", () => {
 			{ ...base, items: [{ id: 1.5, text: "Step", status: "pending" }] },
 			{ ...base, items: [{ id: 1, text: "Step", status: "pending", note: 42 }] },
 			{ ...base, items: [{ id: 1, text: "Step", status: "pending", note: null }] },
+			{ ...base, items: [{ id: 1, text: "Step", status: "pending", blockedBy: "1" }] },
+			{ ...base, items: [{ id: 1, text: "Step", status: "pending", blockedBy: [1.5] }] },
+			{ ...base, items: [{ id: 1, text: "Step", status: "pending", blockedBy: ["1"] }] },
+			{ ...base, items: [{ id: 1, text: "Step", status: "pending", group: 7 }] },
 		];
 		for (const value of cases) {
 			expect(isTodoState(value)).toBe(false);
@@ -45,6 +49,18 @@ describe("isTodoState", () => {
 				items: [
 					{ id: 1, text: "Step", status: "cancelled", note: "blocked upstream" },
 					{ id: 2, text: "Other", status: "pending" },
+				],
+			}),
+		).toBe(true);
+	});
+
+	test("accepts a dependency list and a group label", () => {
+		expect(
+			isTodoState({
+				nextId: 3,
+				items: [
+					{ id: 1, text: "Design", status: "completed" },
+					{ id: 2, text: "Write code", status: "pending", blockedBy: [1], group: "build" },
 				],
 			}),
 		).toBe(true);

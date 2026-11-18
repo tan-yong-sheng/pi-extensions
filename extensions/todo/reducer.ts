@@ -45,6 +45,20 @@ export interface ReducerOptions {
  * 6. clear:
  *    - empties all tasks
  */
+/**
+ * IDs of the tasks that must be completed before `item` may be started.
+ *
+ * Only a completed blocker is satisfied: a cancelled blocker is not, because a
+ * cancelled task never ran, so whatever depended on it still has no result.
+ */
+export function unresolvedBlockers(state: TodoState, item: TodoItem): number[] {
+	if (!item.blockedBy || item.blockedBy.length === 0) return [];
+	return item.blockedBy.filter((blockerId) => {
+		const blocker = state.items.find((candidate) => candidate.id === blockerId);
+		return !blocker || blocker.status !== "completed";
+	});
+}
+
 export function reduceTodo(
 	state: TodoState,
 	action: {
@@ -53,6 +67,8 @@ export function reduceTodo(
 		id?: number;
 		ids?: number[];
 		note?: string;
+		blockedBy?: number[];
+		group?: string;
 	},
 	options: ReducerOptions = {},
 ): TodoActionResult {
@@ -70,10 +86,48 @@ export function reduceTodo(
 				};
 			}
 
+			const newId = state.nextId;
+
+			// A dependency must name a task that already exists, and must not
+			// name the task being created. Both checks happen before the item
+			// exists, so the dependency graph only ever gains edges that point
+			// from a new task to older ones and can never contain a cycle.
+			const blockedBy = [...new Set(action.blockedBy ?? [])];
+			for (const blockerId of blockedBy) {
+				if (!Number.isInteger(blockerId)) {
+					return {
+						success: false,
+						error: `blockedBy must contain integer task IDs (got ${blockerId})`,
+						message: "Failed to add task: invalid blockedBy ID",
+						state,
+					};
+				}
+				if (blockerId === newId) {
+					return {
+						success: false,
+						error: `Task #${newId} cannot block itself`,
+						message: "Failed to add task: a task cannot block itself",
+						state,
+					};
+				}
+				if (!state.items.some((item) => item.id === blockerId)) {
+					return {
+						success: false,
+						error: `blockedBy task #${blockerId} does not exist`,
+						message: `Failed to add task: blockedBy task #${blockerId} not found`,
+						state,
+					};
+				}
+			}
+
+			const group = action.group?.trim();
+
 			const newItem: TodoItem = {
-				id: state.nextId,
+				id: newId,
 				text,
 				status: "pending",
+				...(blockedBy.length > 0 ? { blockedBy } : {}),
+				...(group ? { group } : {}),
 			};
 
 			const nextState: TodoState = {
@@ -81,9 +135,12 @@ export function reduceTodo(
 				nextId: state.nextId + 1,
 			};
 
+			const blockedNote = blockedBy.length > 0 ? ` (blocked by ${blockedBy.map((id) => `#${id}`).join(", ")})` : "";
+			const groupNote = group ? ` [${group}]` : "";
+
 			return {
 				success: true,
-				message: `Added task #${newItem.id}: "${newItem.text}"`,
+				message: `Added task #${newItem.id}: "${newItem.text}"${groupNote}${blockedNote}`,
 				state: nextState,
 			};
 		}
@@ -138,6 +195,17 @@ export function reduceTodo(
 						success: false,
 						error: `Task #${id} is cancelled`,
 						message: `Failed to start: task #${id} is cancelled`,
+						state,
+					};
+				}
+				// A task whose blockers are not all completed cannot start yet.
+				const blocked = unresolvedBlockers(state, item);
+				if (blocked.length > 0) {
+					const blockerList = blocked.map((blockerId) => `#${blockerId}`).join(", ");
+					return {
+						success: false,
+						error: `Task #${id} is blocked by ${blockerList}; complete the blocking task(s) first`,
+						message: `Failed to start: task #${id} is blocked by ${blockerList}`,
 						state,
 					};
 				}

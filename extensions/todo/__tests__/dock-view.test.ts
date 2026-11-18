@@ -51,6 +51,20 @@ describe("dock view formatting", () => {
 		expect(lines?.[3]).toContain("○");
 	});
 
+	test("marks the dependency edges on both sides", () => {
+		const state: TodoState = {
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Design", status: "completed" },
+				{ id: 2, text: "Write code", status: "pending", blockedBy: [1] },
+			],
+		};
+
+		const lines = renderDockLines(state, fakeTheme, 80, { collapsed: false });
+		expect(lines?.[1]).toContain("blocks #2");
+		expect(lines?.[2]).toContain("blocked by #1");
+	});
+
 	test("renders only header when collapsed", () => {
 		const lines = renderDockLines(sampleState, fakeTheme, 80, { collapsed: true });
 		expect(lines).toBeDefined();
