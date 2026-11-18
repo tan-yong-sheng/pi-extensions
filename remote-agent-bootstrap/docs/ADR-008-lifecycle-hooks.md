@@ -85,6 +85,16 @@ explicit `[[hooks]]` entry. This matches DCG's "explicit consent" model.
 The `[[hooks]]` array in `config.toml`:
 
 ```toml
+# remote-agent-bootstrap: managed — do not edit
+[accounts.work]
+provider = "instabox"
+api_key = "{{SECRET_work_key}}"
+
+[[accounts.work.machines]]
+name = "dev-box"
+tags = ["linux", "gpu"]
+# remote-agent-bootstrap: end
+
 [[hooks]]
 id = "gh-auth"                         # required, unique
 event = "after-deploy"                 # required, only valid value in v1
@@ -94,6 +104,13 @@ required = false                       # optional, default false
 always = false                         # optional, default false
 targets = { tags = ["gpu"] }           # optional, default all targets
 ```
+
+The declaration sits **outside** the managed region. Both region writers
+preserve it there (verified 2026-11-15 by running
+`rb_config_write_account` and `rb_config_write_machine` against fixture
+configs); the kit never writes `[[hooks]]`, so region membership buys
+nothing, and outside the region survives any future change to the region
+writers.
 
 The `hooks/` directory is created by the operator. It is not populated by
 cloning a repo. The kit never writes to it; it only executes what the operator
@@ -337,7 +354,7 @@ below was checked against the code on that branch, not against the spec.
 
 | Thing | Where | Bearing on this ADR |
 |---|---|---|
-| `config.toml` parsed with `tomllib`, never sourced | `lib/config.sh` | Decision 1's premise holds. `rb_config_get SECTION KEY` already exists and is what a `[[hooks]]` reader would use |
+| `config.toml` parsed with `tomllib`, never sourced | `lib/config.sh` | Decision 1's premise holds. `rb_config_get SECTION KEY` exists, but it cannot read an array-of-tables — it returns empty with exit 0 for `hooks` — so the `[[hooks]]` reader follows `rb_config_account_machines`: `rb_config_parsed "$file"` piped to `jq '.hooks[]'` (verified 2026-11-15) |
 | Atomic marked-region writes, refuses to clobber | `lib/markedfile.sh` | A `[[hooks]]` array can be written the same way a machine declaration is written |
 | Machine declarations written as text, validated before writing | `providers/instabox.sh:395` (`rb_config_write_machine`) | The `tags` field needs no TOML *writer* — same awk-over-the-region approach |
 | `stage_secret` writes a 0600 file over the transport, never a command line | `deploy.sh:289` | Decision 3's staging mechanism already exists and is proven |
@@ -369,6 +386,12 @@ mechanism. Decision 3 assumes a working one. It does not exist yet.
 it is not a hook problem.** The hook runner is a consumer of the target
 plane; the target plane itself is what needs building first. ADR-007
 ("secret delivery") governs that, and it is still unimplemented.
+
+`PLAN.md` records the 2026-11-16 decision **not** to build target-plane
+credential delivery in this work: Direct Secrets are an InstaBox capability
+and do not deliver credentials to traditional SSH hosts, and whether the kit
+should support that is a separate product question. So this gap is deferred,
+not forgotten — the hook runner in Decision 3 stays unimplemented with it.
 
 **2. The account key name moved.**
 
@@ -410,11 +433,18 @@ teardown must therefore live in `deploy.sh --uninstall` or in
 
 **7. The branches are mergeable.**
 
-`git merge-tree` reports three conflicts, all documentation:
-`lefthook.yml`, `remote-agent-bootstrap/AGENTS.md`, and
-`remote-agent-bootstrap/docs/ADR-004-user-surface.md`. No shell script and
-no library conflicts. The ADR-004 conflict is a config-file rename
-(`config.env` → `config.toml`) in a comment block.
+`git merge-tree` reports two conflicts, both documentation:
+`remote-agent-bootstrap/AGENTS.md` and `remote-agent-bootstrap/PLAN.md`.
+No shell script and no library conflicts.
+
+Earlier reconciliations saw three: `lefthook.yml`,
+`remote-agent-bootstrap/AGENTS.md`, and
+`remote-agent-bootstrap/docs/ADR-004-user-surface.md`. Two of them are gone.
+The `lefthook.yml` conflict ended when the kit check moved to the branch
+that adds the kit (`feat/remote-agent-bootstrap-minimal`), which owns the
+`kit-validate` hook; this branch no longer carries a duplicate one. The
+ADR-004 conflict ended when the ADR-004 rename
+(`config.env` → `config.toml`) landed on both sides.
 
 ### Changes this reconciliation makes
 

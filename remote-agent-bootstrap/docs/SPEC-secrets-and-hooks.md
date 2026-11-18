@@ -1,6 +1,6 @@
-# SPEC: Accounts, target-plane env, and lifecycle hooks
+# SPEC: Accounts, Direct Secrets selection, and lifecycle hooks
 
-Status: Draft for review, revision 4 (2026-11-15)
+Status: Draft for review, revision 5 (2026-11-18)
 Decisions: `docs/ADR-006-local-config-and-accounts.md`,
 `docs/ADR-007-secret-delivery.md`,
 `docs/ADR-008-lifecycle-hooks.md`,
@@ -27,6 +27,15 @@ config and outside any git repository, and target selection is by machine
 superseded by that ADR; the reasoning below is kept because it explains what
 the change was reacting to.
 
+Revision 5 (2026-11-18) reconciles this SPEC with the 2026-11-16 decision
+recorded in `PLAN.md` §2a. Target-plane credential delivery (2a) is **not
+scheduled**: `[target]` has no production consumer, Direct Secrets are an
+InstaBox capability and do not reach SSH hosts, and whether the kit should
+deliver credentials to SSH hosts at all is a separate product question. Slice
+2 (hooks) is therefore blocked on 2a rather than ordered before it, and slice
+3 is Direct Secrets selection — the kit selects Secrets that already exist
+and never stores or invents their values.
+
 ## 1. Goal
 
 Give an operator a repeatable way to put the credentials a target needs where the
@@ -38,9 +47,11 @@ Three outcomes, in priority order:
 1. One InstaBox account is not the ceiling: `--account` selects a key, on every
    entrypoint, without a second config format.
 2. A value the operator declares reaches the target and is visible to whatever
-   needs it, over both transports, with a stated exposure.
+   needs it, with a stated exposure. (Direct Secrets reach InstaBox targets
+   only; delivery to SSH hosts is the undecided question §4 records.)
 3. A post-deploy hook runs when its inputs change, is retried when it fails, and
-   is visible in `status.sh` instead of being a silent step.
+   is visible in `status.sh` instead of being a silent step. (Blocked on the
+   delivery path above — see §4.)
 
 ## 2. Constraints this SPEC works under
 
@@ -314,11 +325,23 @@ it and the other account's key did not; the two lists were disjoint. Run
 twice, independently, with cleanup verified (both accounts back to zero
 machines). ADR-011 decision 2's discovery rule therefore stands.
 
-## 4. Slice 2 — target plane and hooks
+## 4. Slice 2 — hooks (target-plane delivery not scheduled)
 
-One PR. 2a and 2b are ordered commits, not separate releases: env delivery with
-no consumer is dead weight, and hooks with nothing to deliver cannot demonstrate
-the mechanism.
+**2a is not scheduled.** The 2026-11-16 decision recorded in `PLAN.md` §2a
+deferred target-plane credential delivery: `[target]` has no production
+consumer today, Direct Secrets are an InstaBox capability and do not deliver
+credentials to traditional SSH hosts, and whether the kit should deliver
+credentials to SSH hosts at all is a separate product question. This section
+keeps the design of 2a on the record; it is not a slice to build.
+
+Slice 2 is the hook runner (2b) and reporting parity (2c). Both consume the
+target plane, so both wait on the question 2a raises — ADR-008
+§Reconciliation finding 1 records this as the largest gap between this
+SPEC and the implementation, and states that deferring the target plane
+leaves the hook runner unimplemented with it.
+
+When it unblocks, 2b and 2c are ordered commits in one PR, not separate
+releases: reporting with no runner to report on is meaningless.
 
 > **Reconciled against the implementation on 2026-11-15.** The implementation
 > branch `feat/remote-agent-bootstrap-minimal` (HEAD `33d5cd4`) has since
@@ -330,14 +353,28 @@ the mechanism.
 >    `lib/config.sh:17` and promised in `deploy.sh:106`, but the only
 >    production `rb_config_get` call reads `control` (`deploy.sh:129`).
 >    `GH_TOKEN` appears in production code nowhere. Slice 2a is therefore not
->    "finish what is started" — it is the whole of the target plane.
+>    "finish what is started" — it is the whole of the target plane. One
+>    part already works: `rb_config_get target KEY` reads `[target]` today
+>    (verified against a fixture), so slice 2a adds the call site, not the
+>    reader.
+>
+>    **Deferred, 2026-11-16.** `PLAN.md` records the decision not to build
+>    target-plane credential delivery in this work. The gap is deferred, not
+>    forgotten, and the hook runner stays unimplemented with it.
 > 2. **The account key name moved.** `api_key` is now the current name and
 >    `instabox_api_key` the legacy one (ADR-012, `lib/config.sh:174`).
 >
 > ADR-008 §Reconciliation carries the full findings and the resulting
 > sequencing.
 
-### 4.1 2a — `target.env` and create-time `env`
+### 4.1 2a — `target.env` and create-time `env` (not scheduled)
+
+> **Not scheduled, 2026-11-16.** See `PLAN.md` §2a: the kit adds no `[target]`
+> call site and no delivery path in this work, and the design below is kept as
+> the record of that decision. It also predates ADR-009's centralization —
+> `target.env` is the separate file ADR-009 §3.7 removed in favour of one
+> `config.toml` — so a future implementation would stage from `[target]`
+> rather than from a file of its own.
 
 Files: `~/.config/remote-agent-bootstrap/target.env` (0600, `KEY=value`),
 `provision/` in git (names values by reference only, never values).
@@ -362,6 +399,10 @@ rewrite of the user's shell startup.
 
 ### 4.2 2b — the hook runner
 
+*Blocked on 2a, 2026-11-16: the runner reads declared values from the target
+plane, which is not built and not scheduled (§4.1). The design below is
+unchanged and is not scheduled with it.*
+
 *Superseded by ADR-008 (2026-11-15): declarations live in `config.toml` as a
 `[[hooks]]` array rather than in a `provision/hooks.tsv` registry, and the
 scripts live in `~/.config/remote-agent-bootstrap/hooks/` rather than
@@ -378,8 +419,8 @@ gh-auth|after-deploy|false|false|GH_TOKEN|provision/hooks/gh-auth.sh|git over HT
 - `events` is `after-deploy` in v1. `after-create` is deferred (§8) because
   `create` without `--bootstrap` does not deploy, and a hook needs the installed
   components.
-- `env` lists the `target.env` names the hook is given. A name that is absent
-  from `target.env` is a hook failure, not an empty string.
+- `env` lists the target-plane names the hook is given. A name that is absent
+  from the target plane is a hook failure, not an empty string.
 - The hook body runs on the target as a staged script, exactly like
   `scripts/*.sh`, so the transport seam is unchanged.
 - The runner stages the declared values into a 0600 file and runs the hook with
@@ -391,7 +432,7 @@ gh-auth|after-deploy|false|false|GH_TOKEN|provision/hooks/gh-auth.sh|git over HT
   `sha256(script bytes || declared name=value lines)`. No value is written to
   the marker, only the digest.
   - written **only** on exit 0, so a failed hook is retried on the next deploy;
-  - a rotated `target.env` value changes the digest, so a rotation re-runs the
+  - a rotated target-plane value changes the digest, so a rotation re-runs the
     hook even when the script is untouched;
   - `always=true` skips the comparison and its marker is not consulted.
 - Exit codes: `deploy.sh` gains 2.
@@ -403,6 +444,9 @@ gh-auth|after-deploy|false|false|GH_TOKEN|provision/hooks/gh-auth.sh|git over HT
   and writes no marker.
 
 ### 4.3 2c — one worked hook
+
+*Blocked on 2a, 2026-11-16, like 2b: the worked hook is the consumer that
+proves delivery, and there is no delivery path yet.*
 
 *Superseded by ADR-008 (2026-11-15): the script is
 `~/.config/remote-agent-bootstrap/hooks/gh-auth.sh` rather than
@@ -419,6 +463,9 @@ extension binary deps). The hook therefore fails, or is `required=false` and
 reports `gh missing`, until a hook installs it. That is the intended seam.
 
 ### 4.4 Reporting (parity)
+
+*Blocked on 2a, 2026-11-16, like 2b: there is nothing to report on until the
+runner exists.*
 
 `lib/components.tsv` gains an **inspect** row, not a deploy row:
 
@@ -449,13 +496,13 @@ Live (needs a target — see §8):
 
 | Check | Expected |
 |---|---|
-| deploy with `target.env` set | InstaBox: value in `GET /v1/machines/{id}` `envNames`, not in any log; SSH: file 0600 on the target |
+| deploy with a target-plane value set (2a) | InstaBox: value in `GET /v1/machines/{id}` `envNames`, not in any log; SSH: file 0600 on the target |
 | second deploy, no change | hook reports `ok`, is not re-run (`WHEN` unchanged) |
-| rotate `GH_TOKEN` | digest changes, hook re-runs |
+| rotate the hook's value | digest changes, hook re-runs |
 | hook exits 1, `required=false` | deploy continues, exit 2, `status.sh hooks` shows `failed` |
 | hook exits 1, `required=true` | deploy exit 1, target counted failed |
 | hook exits 1 then 0 | first deploy writes no marker; second re-runs and writes one |
-| `--uninstall` | hook marker, marker dir and staged `target.env` are removed |
+| `--uninstall` | hook marker, marker dir and staged target-plane values are removed |
 
 ### 4.6 Rollback
 
@@ -468,13 +515,24 @@ Remove the `hooks.tsv` rows and the registry row; the deploy stops running hooks
 and `status.sh` stops reporting them. `--uninstall` already removes the marker
 directory. No data loss: the marker is a cache.
 
-## 5. Slice 3 — Org Secrets, selection only (BLOCKED)
+## 5. Slice 3 — Org Secrets: Direct Secrets selection
 
-Scope if unblocked: `envSecrets` / `directSecrets` on `POST /v1/machines` and
-`PATCH /v1/machines/{id}/secrets`, plus a `status.sh` line
-`SECRETS: unavailable (personal workspace)` or `selected: GH_TOKEN(proxy)`.
+Slice 3 selects Org Secrets that already exist and delivers them through
+InstaBox's `directSecrets`. The kit stores only Secret names and delivery
+destinations; values are created and rotated by the operator outside the kit.
+The design, the config shape, the placement experiments and the implementation
+steps are in `PLAN.md` §3; this section records what the SPEC settles about
+scope.
 
-Blocker: **can a signed-in session write a Secret to a personal workspace?**
+Scope: `directSecrets` on `POST /v1/machines` and
+`PATCH /v1/machines/{id}/secrets`, plus a `status.sh` line reporting selected
+names and delivery status without values. Proxy Secrets are not in this slice:
+the proxy only substitutes HTTPS port 443 request headers.
+
+The blocker below constrains who may create values. It does not block the
+selection this slice implements.
+
+**Can a signed-in session write a Secret to a personal workspace?**
 `PUT /v1/orgs/{id}/secrets/{name}` answers `403 missing_scope`,
 `requiredScopes:["workspace:admin"]` with a personal workspace's API key, and the
 hint says that key can never carry it. Whether a session may is untested. One
@@ -489,8 +547,9 @@ If yes, the operator sets values once (signed in) and the kit only selects. If
 no, slice 3 is deleted, not deferred, and ADR-007's tier 1 is unavailable on this
 account by construction.
 
-Not in scope even if unblocked: writing secret **values** from the kit, any
-Vault call, any session auth.
+Not in scope: writing secret **values** from the kit, any Vault call, any
+session auth, and any fallback from Direct Secrets to proxy or target-plane
+delivery.
 
 ## 6. Files touched, by slice
 
@@ -499,8 +558,9 @@ Vault call, any session auth.
 | 1 | `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
 | 1a | `lib/sshconfig.sh` (new, ADR-009: block-scoped read/write of `ssh_config`), `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `README.md`, `GUIDE.md` |
 | 1b | `lib/config.sh` (new, ADR-009: TOML read, marked-region write, `config_export`/`config_get`), `lib/markedfile.sh` (new, shared marker machinery for `config.toml` and `ssh_config`), `lib/api.sh`, `providers/instabox.sh`, `deploy.sh`, `status.sh`, `t3-pair.sh`, `t3-unpair.sh`, `scripts/migrate-config.sh` (new, one-shot `config.env` + `target.env` → `config.toml`), `README.md`, `GUIDE.md` |
-| 2 | `config.toml` `[[hooks]]` array (new), `hooks/gh-auth.sh` (new), `deploy.sh`, `providers/instabox.sh` (`--env-file`), `lib/components.tsv`, `scripts/probe.sh`, `status.sh`, `scripts/check-components.sh`, `scripts/uninstall.sh`, `docs/ADR-008`, `README.md`, `GUIDE.md` |
-| 3 | `lib/api.sh`, `status.sh`, `providers/instabox.sh`, docs |
+| 2 | `config.toml` `[[hooks]]` array (new), `hooks/gh-auth.sh` (new), `deploy.sh`, `lib/components.tsv`, `scripts/probe.sh`, `status.sh`, `scripts/check-components.sh`, `scripts/uninstall.sh`, `docs/ADR-008`, `README.md`, `GUIDE.md` |
+| 2a (not scheduled) | `providers/instabox.sh` (`--env-file`), `deploy.sh` (read `[target]`, stage a 0600 file), `scripts/uninstall.sh` |
+| 3 | `config.toml` (`[accounts.<name>.direct_secrets]` table, new), `lib/api.sh`, `status.sh`, `providers/instabox.sh`, docs |
 
 Slice 1a is the configuration unification of ADR-009. It is listed separately
 because it touches the four entrypoints and the provider CLI, and because it
@@ -540,7 +600,8 @@ and 1b second would write the block-scoped read/write code twice, once for
 4. **Duplicate machine name.** The server's status code for two machines with one
    name in one workspace is unverified (free plan is 1/1, so a create cannot
    run). The local check in §3.3 does not depend on it.
-5. **Slice 3 session question.** See §5.
+5. **Slice 3 session question.** See §5. It constrains who may create values,
+   not whether the kit can select Secrets that exist.
 6. **Managed block ordering.** ADR-009 open question 2: the kit puts managed
    blocks at the bottom of `ssh_config` so an operator block naming the same
    machine keeps ssh's first-match-wins priority. Decided here, but a reviewer
@@ -553,8 +614,8 @@ and 1b second would write the block-scoped read/write code twice, once for
 
 - A Vault client, session auth, or device-code login in the kit.
 - Writing Secret values from the kit.
-- `after-create` hooks, per-target `target.env` scoping, hook ordering guarantees
-  beyond `hooks.tsv` file order.
+- `after-create` hooks, per-target scoping of delivered values, hook ordering
+  guarantees beyond `hooks.tsv` file order.
 - Editing `~/.profile` or any other file the kit does not own.
 - A `rename` verb; `PATCH` remains the only path.
 - Reading, writing, or moving anything in `~/.ssh`. The kit redirects ssh away

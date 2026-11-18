@@ -40,13 +40,24 @@ identity, not a workspace's, which a key does not carry. Rejected outright.
 
 ### 2. The baseline is the target plane, not the proxy
 
+> **Deferred, 2026-11-16.** `PLAN.md` §2a records the decision not to build
+> target-plane credential delivery in this work: `[target]` has no production
+> consumer today, and whether the kit should deliver credentials to SSH hosts
+> at all is a separate product question. Decision 2 therefore stays the
+> recorded baseline without a delivery path behind it. Decision 3 — selection
+> of Secrets that already exist, through `directSecrets` — does not depend on
+> it and is the slice that proceeds.
+
 Every deploy delivers values the operator controls directly:
 
 - **InstaBox:** `env` in `POST /v1/machines`, which is what `create` gains
   `--env-file` for. This is not a later optimisation: `env` is fixed at
   create, and `UpdateMachineRequest` has no `env` field (verified), so there is
   no after-the-fact route to set it.
-- **SSH:** `target.env`, written to a `0600` file over the transport.
+- **SSH:** `target.env`, written to a `0600` file over the transport. (ADR-009
+  §3.7 later centralised the config into one `config.toml`, so an
+  implementation would stage from `[target]` rather than from a file of its
+  own.)
 
 This works on every transport, needs no provider scope, and is the behaviour a
 `deploy.sh` can promise. It also states its cost plainly: **the real value is
@@ -112,7 +123,8 @@ fine-grained token rather than a broad one.
 ## Consequences
 
 - The kit gains no session auth. `lib/api.sh` stays one mode.
-- `create --env-file` is required in v1, because `env` is create-only.
+- `create --env-file` is required in v1, because `env` is create-only. (Deferred
+  with decision 2.)
 - Tier 1/2 is gated on a capability the operator may not have. `auth` records
   `personal`/`tier` (ADR-006) and `status.sh` can report "proxy delivery
   unavailable: personal workspace" instead of surfacing a `403` mid-deploy.

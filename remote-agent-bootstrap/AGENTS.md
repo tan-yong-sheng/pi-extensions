@@ -18,14 +18,14 @@ ADR before changing behavior it governs:
 
 | Doc | Governs |
 |---|---|
-| [ADR-001](docs/ADR-001-bootstrap-contract.md) | What the kit guarantees after deploy |
+| [ADR-001](docs/ADR-001-minimal-rewrite.md) | What the kit guarantees after deploy |
 | [ADR-002](docs/ADR-002-provider-abstraction.md) | Provider interface and lifecycle |
 | [ADR-003](docs/ADR-003-component-parity.md) | Every deployed component is a reported component |
 | [ADR-004](docs/ADR-004-user-surface.md) | Top-level scripts and their jobs |
 | [ADR-005](docs/ADR-005-grouped-status-surface.md) | Status output grouped by product area |
 | [ADR-006](docs/ADR-006-local-config-and-accounts.md) | Local config layout and multi-account API keys |
 | [ADR-007](docs/ADR-007-secret-delivery.md) | How secrets reach the remote host |
-| ADR-008 (not yet written) | Lifecycle hooks — blocked, see SPEC §8 |
+| [ADR-008](docs/ADR-008-lifecycle-hooks.md) | Lifecycle hooks — proposed, no implementation yet (see SPEC §8) |
 | [ADR-009](docs/ADR-009-configuration-layout.md) | Configuration layout and two-author editing (merged ADR-009+010); decisions 2–3 amended by ADR-011 |
 | [ADR-011](docs/ADR-011-account-resolution.md) | Account resolution by discovery — no default account, declarations nested per account |
 | [SPEC-minimal](docs/SPEC-minimal-remote-agent-bootstrap.md) | Minimal deployment scope |
