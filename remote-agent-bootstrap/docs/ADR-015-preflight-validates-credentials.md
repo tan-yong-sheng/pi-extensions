@@ -181,6 +181,13 @@ operator says so on the command line, every time.
 
 ## Amendment: the auth-key lifetime
 
+> **Corrected 2026-11-17.** This amendment originally blamed the auth
+> key's own expiry. The registration history shows that was wrong: the
+> nodes carry the default 180-day node-key expiry, and each heal was
+> followed by a *different* node id that lapsed again within the hour.
+> The cause is the tailnet's node-key expiry / device-approval policy,
+> not the auth key. Read the correction below before acting on it.
+
 Removing the auth-key *check* (above) does not remove the auth-key
 *problem*. A key can be accepted at registration and still stop working
 later, and the kit has no way to see that coming. This amendment records
@@ -220,19 +227,77 @@ RegisterReq: got response; nodeKeyExpired=false, machineAuthorized=false; authUR
 
 `nodeKeyExpired=true` means the key's window closed; `machineAuthorized=false`
 with `authURL=true` means the control plane demanded an interactive
-login. On the recorded incident the key expired at `10:01:04` and the
-node was re-created at `10:02:03` — the same minute.
+login.
 
-**The consequence.** The configured key's expiry window is shorter than
-the gap between deploys, and each `tailscale up --reset` consumes a
-registration whose window is just as short. The boxes therefore drop in
-turn, and each drop is repaired with the credential that causes the next
-drop.
+**Correction (2026-11-17, after a second incident).** The first reading
+of this amendment blamed the *auth key's* lifetime. The recorded
+registration history says otherwise, and the correction matters because
+the two lead to different admin-console actions.
 
-**The fix is in the admin console, not the kit.** Generate a **reusable**
-key whose expiry outlasts the deploy interval, and check the tailnet's
-own node-key expiry policy, which can shorten a key independently of the
-key's own expiry.
+The node-key expiry that Tailscale applies to a node is **180 days**
+(the tailnet default), measured directly on both boxes:
+
+```
+Self.Created    = 2026-11-17T10:02:03Z
+Self.KeyExpiry  = 2027-05-16T10:02:03Z     (+180.0 days exactly)
+```
+
+A node whose key expires in 180 days cannot be the thing that lapses
+twice inside a single morning. And the healed nodes carry that same
+180-day expiry, yet have been stable for hours across several sandbox
+suspend/wake cycles.
+
+What the registration history actually shows, on `work-box-01`:
+
+```
+08:53:10  node=VKQQy   authorized=true
+09:03:59  node=VKQQy   nodeKeyExpired=true
+09:04:39  node=5ja3R   authorized=true
+10:01:04  node=5ja3R   nodeKeyExpired=true
+10:01:07  node=5ja3R   machineAuthorized=false; authURL=true
+10:02:03  node=5ja3R   authorized=true     <- stable for the rest of the day
+```
+
+Each healing produced a **different node id** (`VKQQy` -> `5ja3R`), and
+each healed node lapsed again **49 and 56 minutes later**. That is not
+a key expiring; that is the control plane repeatedly deciding that the
+credential it just accepted is not good enough, and the daemon retrying
+until the *latest* registration sticks.
+
+**What it most likely is.** The tailnet's key-expiry policy, not the
+auth key's own expiry. Tailscale's own documentation distinguishes the
+two:
+
+> If an auth key expires, any device authorized by it remains authorized
+> until its node key expires. [...] By default, node keys automatically
+> expire every 180 days. You can change the default node key expiry from
+> the Key Expiry section of the Device management page.
+
+The auth key is only the *door*; the node key is the device's ongoing
+identity, and *that* is what the tailnet can shorten independently. A
+node that is re-registered every time it drops restarts its 180-day
+countdown from the registration, which is exactly the pattern observed:
+each heal grants a fresh window, and the node is dropped again before
+that window means anything.
+
+**The consequence.** The configured auth key's own expiry is not the
+lever here. The lever is the **tailnet's node-key expiry policy** (and
+the device approval setting that goes with it), which the local client
+cannot read and the kit cannot see.
+
+**The fix is in the admin console, not the kit.** In the Device
+management page:
+
+1. Check the tailnet's **Key Expiry** setting. If it is set to days or
+   hours rather than 180 days, that is the cause.
+2. Check **Device approval**. If approval is required, every
+   re-registration lands in a pending state until a human approves it,
+   which is what `machineAuthorized=false; authURL=true` looks like from
+   the daemon.
+3. For these two fleet boxes, consider **disabling key expiry for the
+   device** (available on all plans, and the documented answer for
+   headless infrastructure), or moving them to an ACL tag, which has key
+   expiry disabled by default.
 
 **What the kit deliberately does not do.** It does not check the key's
 expiry, for the reason above: `tailscale status --json` reports
@@ -241,6 +306,21 @@ auth key. A check that cannot see the credential must not gate a deploy.
 What the kit does do is repair the drop — `scripts/tailscale.sh` treats
 a node the control plane has dropped as stale and re-registers it, while
 leaving an online node alone so its identity is preserved.
+
+**A note on measuring this.** Two measurement mistakes produced false
+signals while this was being diagnosed, and both are easy to repeat:
+
+- Counting `404` in the daemon journal matches the digits inside timing
+  values such as `usec=40440858622`. One such grep reported "18 404s
+  in the last 3 hours" on a box that had none; the correct count of
+  `node not found` was **0**.
+- The `node not found` window **starts exactly at a sandbox wake**
+  (`time jump detected`, `slept 14m20s`). The InstaBox sandbox
+  auto-suspends after 1800 seconds and resumes on demand, so the drops
+  are wake-triggered, not clock-triggered. The 180-day node-key expiry
+  is what the node *carries*; the wake is what *exposes* it, because a
+  resumed daemon re-registers and is judged against the tailnet's
+  current policy.
 
 
 

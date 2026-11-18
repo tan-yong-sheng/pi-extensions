@@ -114,26 +114,61 @@ TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional; the auth key secret
 
 Get the Tailscale auth key from the Tailscale admin console → Settings → Keys → Generate auth key.
 
-### The auth key's lifetime matters more than its value
+### A node keeps falling off the tailnet
 
-The key must be **reusable**, and its expiry must outlast the gap between
-your deploys. A short-lived or one-off key produces a recurring failure
-that looks like a broken tailnet:
+If a target deploys cleanly and then drops off the tailnet hours later,
+the daemon reports:
 
-- the node's authorization lapses, so the control plane stops listing it;
-- the node's netmap fetches fail with `404: node not found`, and it drops
-  off the tailnet;
-- the next deploy re-registers it with `tailscale up --reset`, which
-  consumes another registration — so the boxes take turns dropping, and
-  each drop looks like a network fault rather than an expired credential.
+```
+PollNetMap: initial fetch failed 404: node not found
+```
 
-Nothing in the kit can see this: `tailscale status --json` reports
-`AuthKeyExpiry: null` for the local node, and no endpoint validates an
-auth key (ADR-015). The symptom to watch for is a node that keeps
-falling off the tailnet hours after a successful deploy. The fix is in
-the admin console — generate a **reusable** key whose expiry is longer
-than your deploy interval, and check the tailnet's own node-key expiry
-policy, which can shorten a key independently of the key's own expiry.
+The next deploy repairs it (`tailscale up --reset`), the install finishes
+clean, and then it happens again — so the boxes take turns.
+
+**This is the tailnet's node-key expiry policy, not the auth key's
+expiry.** The two are easy to confuse, and the fix is different:
+
+- The **auth key** is the door: it lets a new node in. Once a node is
+  in, the auth key's own expiry stops mattering to it.
+- The **node key** is the device's ongoing identity, and *that* is what
+  the tailnet expires. The default is 180 days, and the admin console
+  can shorten it to as little as a day.
+
+You can see what the node carries on the host:
+
+```bash
+tailscale status --json | grep -o '"KeyExpiry":"[^"]*"'
+```
+
+On a healthy box that reads about 180 days after the node was created.
+If it is much shorter, the tailnet is shortening it.
+
+**The fix is in the admin console**, under Device management:
+
+1. Check **Key Expiry**. If it is set to days rather than 180 days, that
+   is the cause.
+2. Check **Device approval**. If it is required, a re-registration waits
+   for a human to approve it, which the daemon shows as
+   `machineAuthorized=false; authURL=true`.
+3. For fleet boxes, **disable key expiry for the device** (available on
+   every plan) or move it to an ACL tag, which has key expiry disabled
+   by default. These are headless servers; a browser login nobody sees
+   is not a recovery plan.
+
+The kit cannot check any of this from the host: `tailscale status --json`
+reports `AuthKeyExpiry: null` for the local node, and no endpoint
+validates an auth key or reports the tailnet's policy (ADR-015). What it
+does do is repair the drop: `scripts/tailscale.sh` re-registers a node
+the control plane has dropped, and leaves an online node alone so its
+identity is preserved.
+
+**One measurement trap.** Counting `404` in the daemon journal also
+matches the digits inside timing values like `usec=40440858622`. Count
+`node not found` instead, and remember that the drop window opens exactly
+when the sandbox resumes from its auto-suspend — a resumed daemon
+re-registers and is judged against the tailnet's current policy, so a
+wake is what exposes a policy problem that was already there.
 
 The `config.toml` file lives outside the repo and is never committed.
 
