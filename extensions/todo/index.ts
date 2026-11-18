@@ -11,8 +11,8 @@ import type { TodoAction, TodoState } from "./types.ts";
 const TODO_TOOL_NAME = "todo";
 const WIDGET_KEY = "todo-dock";
 const STATUS_KEY = "todo";
-/** Keyboard shortcut that collapses/expands the dock; also shown in the dock header. */
-const TOGGLE_SHORTCUT = "alt+t";
+/** Slash command that collapses/expands the dock; also shown in the dock header. */
+const TOGGLE_COMMAND = "/todos";
 /** Custom entry type carrying a checklist reset that has no tool result of its own. */
 const CLEAR_ENTRY_TYPE = "todo-clear";
 
@@ -66,7 +66,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 					render: (width: number) =>
 						renderDockLines(state, theme, width, {
 							collapsed: dockCollapsed,
-							toggleHint: TOGGLE_SHORTCUT,
+							toggleHint: TOGGLE_COMMAND,
 						}) ?? [],
 					invalidate: () => {},
 				};
@@ -265,13 +265,29 @@ export default function todoExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	// The dock is the single todo UI, so collapse/expand lives on a shortcut
-	// (listed by /hotkeys) rather than a slash command.
-	pi.registerShortcut(TOGGLE_SHORTCUT, {
-		description: "Collapse or expand the todo dock",
-		handler: async (ctx) => {
+	// The dock is the single todo UI, so collapse/expand is a slash command:
+	// it works from any terminal, unlike a keypress the terminal may eat.
+	pi.registerCommand("todos", {
+		description: "Collapse or expand the todo dock: /todos, /todos collapse, /todos expand",
+		getArgumentCompletions: (prefix: string) => {
+			const keyword = prefix.trim().toLowerCase();
+			return ["collapse", "expand"]
+				.filter((k) => k.startsWith(keyword))
+				.map((k) => ({ value: k, label: k, description: k === "collapse" ? "Hide the todo dock" : "Show the todo dock" }));
+		},
+		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;
-			dockCollapsed = !dockCollapsed;
+			const keyword = args.trim().toLowerCase();
+			if (keyword === "collapse") {
+				dockCollapsed = true;
+			} else if (keyword === "expand") {
+				dockCollapsed = false;
+			} else if (keyword === "") {
+				dockCollapsed = !dockCollapsed;
+			} else {
+				ctx.ui.notify(`Unknown option '${args.trim()}'. Use: ${TOGGLE_COMMAND}, ${TOGGLE_COMMAND} collapse, ${TOGGLE_COMMAND} expand`, "error");
+				return;
+			}
 			updateUI(ctx);
 			ctx.ui.notify(dockCollapsed ? "Todo dock collapsed" : "Todo dock expanded", "info");
 		},
