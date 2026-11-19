@@ -84,24 +84,35 @@ exec_to() {
   ib_exec "m-1" "true" "" 30 > "$out_file" 2> "$err_file"
 }
 
+# bytes FILE / last_byte FILE — the exact byte count and the final byte.
+# `sed -n l` and `$(cat ...)` cannot show a missing final newline: both
+# report the same text either way, so a regression that drops the byte
+# passes every text comparison.
+bytes() { wc -c < "$1" | tr -d ' '; }
+last_byte() { tail -c 1 "$1" | od -An -c | tr -d ' \n'; }
+
 # --- stdout keeps its trailing newline --------------------------------------
 IB_FAKE_STDOUT=$'SERVE_STATE: DEGRADED\n'
 IB_FAKE_STDERR=""
 exec_to "$work/out" "$work/err"
-check "stdout keeps its trailing newline" 'SERVE_STATE: DEGRADED$' "$(sed -n l "$work/out")"
+check "stdout is exactly 22 bytes" "22" "$(bytes "$work/out")"
+check "stdout ends with a newline byte" '\n' "$(last_byte "$work/out")"
 
 # --- stderr keeps its trailing newline --------------------------------------
 IB_FAKE_STDOUT=""
 IB_FAKE_STDERR=$'PAIR_FAIL: boom\n'
 exec_to "$work/out" "$work/err"
-check "stderr keeps its trailing newline" 'PAIR_FAIL: boom$' "$(sed -n l "$work/err")"
+check "stderr is exactly 16 bytes" "16" "$(bytes "$work/err")"
+check "stderr ends with a newline byte" '\n' "$(last_byte "$work/err")"
 
 # --- stdout and stderr stay separate ---------------------------------------
 IB_FAKE_STDOUT=$'SERVE_STATE: ACTIVE\n'
 IB_FAKE_STDERR=$'PAIR_FAIL: boom\n'
 exec_to "$work/out" "$work/err"
-check "stdout is not polluted by stderr" 'SERVE_STATE: ACTIVE$' "$(sed -n l "$work/out")"
-check "stderr is not polluted by stdout" 'PAIR_FAIL: boom$' "$(sed -n l "$work/err")"
+check "stdout carries only its own line" "SERVE_STATE: ACTIVE" "$(cat "$work/out")"
+check "stdout is not polluted by stderr" "20" "$(bytes "$work/out")"
+check "stderr carries only its own line" "PAIR_FAIL: boom" "$(cat "$work/err")"
+check "stderr is not polluted by stdout" "16" "$(bytes "$work/err")"
 
 # --- a line-based parse finds the line it expects ---------------------------
 #

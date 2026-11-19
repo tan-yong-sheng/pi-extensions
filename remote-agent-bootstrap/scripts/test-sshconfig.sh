@@ -216,10 +216,14 @@ rb_sshconfig_replace "$work/new.conf" "$work/new.composed"
 
 # --- byte-identical write is skipped -------------------------------------------
 check "a new ssh_config gets 0600" "600" "$(stat -c '%a' "$work/new.conf")"
-m1="$(stat -c '%Y' "$work/new.conf")"
+# `stat -c %Y` has one-second resolution and is GNU-only, so a rewrite
+# in the same second passes. A marker file plus `find -newer` compares
+# the full timestamp the filesystem actually keeps.
+touch "$work/marker"
+m1=""
 rb_sshconfig_replace "$work/new.conf" "$work/new.composed.2"
 rc=$?
-m2="$(stat -c '%Y' "$work/new.conf")"
+m2="$(find "$work/new.conf" -newer "$work/marker" 2>/dev/null)"
 check "the second write succeeds" "0" "$rc"
 check "byte-identical write skipped" "$m1" "$m2"
 

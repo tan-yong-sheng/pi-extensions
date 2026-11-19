@@ -94,17 +94,28 @@ else
   bad "the old table grep was expected to miscount (got $old_count)"
 fi
 
-# --- 2. the new per-agent query counts all six ----------------------------
-new_count=0
-for a in pi claude codex opencode dsh hermes; do
-  case "$(magpie "$a" model 2>&1 | head -1)" in
-    *hub/*) new_count=$((new_count + 1)) ;;
-  esac
-done
-if [ "$new_count" -eq 6 ]; then
-  ok "the per-agent query counts all six agents (got $new_count)"
+# routed_count FILE — run the counting loop out of FILE and print "R/N".
+# The loop is extracted, not copied, so a regression in the shipped code
+# changes what this test executes.
+routed_count() {
+  local snippet
+  snippet="$(awk '/^  routed=0$/{f=1} f{print} f&&/^  done$/{exit}' "$1")"
+  if [ -z "$snippet" ]; then
+    echo "loop-not-found"
+    return 1
+  fi
+  routed=-1
+  total=-1
+  eval "$snippet" >/dev/null 2>&1
+  printf '%s/%s\n' "$routed" "$total"
+}
+
+# --- 2. the shipped counting loop counts all six --------------------------
+new_count="$(routed_count scripts/component-state.sh)"
+if [ "$new_count" = "6/6" ]; then
+  ok "the shipped loop counts all six agents (got $new_count)"
 else
-  bad "the per-agent query should count six agents (got $new_count)"
+  bad "the shipped loop should count six agents (got $new_count)"
 fi
 
 # --- 3. an agent that is not on the hub is not counted -------------------
@@ -124,16 +135,11 @@ exit 0
 STUB
 chmod +x "$work/bin/magpie"
 
-one_count=0
-for a in pi claude codex opencode dsh hermes; do
-  case "$(magpie "$a" model 2>&1 | head -1)" in
-    *hub/*) one_count=$((one_count + 1)) ;;
-  esac
-done
-if [ "$one_count" -eq 1 ]; then
-  ok "only the agent on the hub is counted (got $one_count)"
+one_count="$(routed_count scripts/component-state.sh)"
+if [ "$one_count" = "1/6" ]; then
+  ok "the shipped loop counts only the agent on the hub (got $one_count)"
 else
-  bad "only one agent should be counted (got $one_count)"
+  bad "the shipped loop should count one agent (got $one_count)"
 fi
 
 # --- 4. the shipped scripts use the per-agent query ----------------------

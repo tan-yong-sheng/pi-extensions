@@ -122,6 +122,7 @@ out="$(bash -c '
   source "'"$DIR"'/lib/config.sh"; RB_CONFIG_DEFAULT="'"$work"'/no-decl.toml"
   source "'"$DIR"'/lib/api.sh"; source "'"$DIR"'/lib/accounts.sh"
   source "'"$DIR"'/lib/targets.sh"
+  ib_request() { printf "%s" "{\"machines\":[],\"nextCursor\":null}" > "$(ib_body_file)"; printf "200"; }
   RB_API_EMPTY=1 SSH_CONFIG_FILE="'"$work"'/cfg/ssh_config" rb_discover_targets 2>/dev/null
 ')"
 check "ssh_config hosts are used when nothing else found anything" \

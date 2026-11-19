@@ -164,11 +164,14 @@ check "a wildcard Host ending a Match block is still not a target" "plain-host "
 cat > "$work/dup.conf" << 'EOF'
 Host same
   User a
-Host same
+Host samebox
   User b
+Host same
+  User c
 EOF
 got="$(rb_targets_from_ssh_config "$work/dup.conf" | tr '\n' ' ')"
-check "a repeated host appears once" "same " "$got"
+# The decoy catches a prefix-based dedup that would also swallow `samebox`.
+check "a repeated host appears once and keeps its decoy" "same samebox " "$got"
 
 # --- a comment does not create a host -------------------------------------
 cat > "$work/comment.conf" << 'EOF'

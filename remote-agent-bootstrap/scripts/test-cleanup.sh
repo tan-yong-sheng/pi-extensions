@@ -78,11 +78,11 @@ rb_trap_add "echo 'a path with spaces'"
 CASE
 out="$(bash "$work/case-roundtrip.sh" "$DIR" 2>&1)"
 check "a body with a single quote survives" "1" \
-  "$(printf '%s' "$out" | grep -c "it's here")"
+  "$(printf '%s' "$out" | grep -o "it's here" | wc -l | tr -d ' ')"
 check "a variable in a body expands when the trap runs" "1" \
-  "$(printf '%s' "$out" | grep -c 'marker=expanded-at-run-time')"
+  "$(printf '%s' "$out" | grep -o 'marker=expanded-at-run-time' | wc -l | tr -d ' ')"
 check "a body with spaces survives" "1" \
-  "$(printf '%s' "$out" | grep -c 'a path with spaces')"
+  "$(printf '%s' "$out" | grep -o 'a path with spaces' | wc -l | tr -d ' ')"
 
 # --- the subshell test works on Bash 3.2 ---------------------------------
 
@@ -188,7 +188,7 @@ body="$(bash "$work/case-dup.sh" "$DIR" "$work")"
 # `trap -p EXIT` prints the body in shell-quoted form, so the path in the
 # output is quoted differently than it was written. The count is taken on
 # the path itself, not on the whole command.
-count="$(printf '%s' "$body" | grep -c "dup")"
+count="$(printf '%s' "$body" | grep -o "dup" | wc -l | tr -d ' ')"
 check "the same command is added once" "1" "$count"
 
 # --- lib/api.sh leaves no scratch directory behind ---

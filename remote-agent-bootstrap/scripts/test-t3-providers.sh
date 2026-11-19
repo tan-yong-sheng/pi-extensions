@@ -103,6 +103,7 @@ rb_t3_enable_providers 2>&1 | grep -q "Pi provider enabled" && found=true || fou
 
 got=$(python3 -c "import json; d=json.load(open('$work/.t3/userdata/settings.json')); print(d.get('providerInstances', {}).get('pi', {}).get('enabled', False))")
 check "pi enabled when CLI present" "True" "$got"
+check "the enable step reports the Pi provider" "true" "$found"
 
 # Test 5: existing enabled provider is not overwritten
 echo "Test 5: existing enabled provider preserved"

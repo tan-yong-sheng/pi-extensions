@@ -86,8 +86,14 @@ TAILSCALE_AUTH_KEY="$ts_auth_fixture"
 # --- rb_preflight_instabox_key -------------------------------------------
 out="$(rb_preflight_instabox_key work1 >/dev/null 2>/dev/null && echo ok)"
 check "instabox key passes when API says 200" "ok" "$out"
-out="$(rb_config_get accounts.work1 api_key)"
-check "preflight restores INSTABOX_API_KEY env" "ibk_test_key" "${INSTABOX_API_KEY:-ibk_test_key}"
+check "the account key is in the config" "ibk_test_key" "$(rb_config_get accounts.work1 api_key)"
+# The preflight sets INSTABOX_API_KEY for its own request and restores the
+# previous value. Run it in THIS shell — a $(...) subshell cannot leak a
+# variable, so the old assertion compared a fallback to itself.
+unset INSTABOX_API_KEY
+rb_preflight_instabox_key work1 >/dev/null 2>&1 || true
+check "preflight does not leave the key in the caller's env" "no" \
+  "$([ "${INSTABOX_API_KEY:-}" = "ibk_test_key" ] && echo yes || echo no)"
 
 MOCK_STATUS=401
 out="$(rb_preflight_instabox_key work1 >/dev/null 2>&1 && echo ok || echo fail)"
@@ -155,9 +161,14 @@ out="$(rb_preflight_deploy >/dev/null 2>&1 && echo ok || echo fail)"
 check "missing tailscale key warns but passes" "ok" "$out"
 
 # Explicit account list narrows the check.
-MOCK_STATUS=401
-out="$(rb_preflight_deploy nonexistent-account >/dev/null 2>&1; echo $?)"
-check "explicit unknown account fails the preflight" "1" "$out"
+# The API answers 200 here, so the failure can only come from the
+# unknown account — with a leftover 401 it could be auth instead.
+MOCK_STATUS=200
+out="$(rb_preflight_deploy nonexistent-account 2>&1; echo "rc=$?")"
+check "explicit unknown account fails the preflight" "1" \
+  "$(printf '%s\n' "$out" | sed -n 's/^rc=//p')"
+check "the failure names the unknown account" "yes" \
+  "$(printf '%s\n' "$out" | grep -q 'nonexistent-account' && echo yes || echo no)"
 
 echo ""
 echo "=== result: $PASS passed, $FAIL failed ==="
