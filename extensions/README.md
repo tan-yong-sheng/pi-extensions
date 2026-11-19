@@ -94,7 +94,8 @@ Rules (per [Pi docs](https://pi.dev)):
 > `task-orchestrator/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
-> nothing.
+> nothing. `git-repo-gates.ts` needs more: it imports both `lib/repo-gates.ts`
+> and the sibling `git-trunk-commit-guard.ts`, so copy all three.
 
 - Extra locations can be listed in the `extensions` array in
   `~/.pi/agent/settings.json` (supports `!exclusion` globs).
@@ -118,6 +119,7 @@ binary either degrades or blocks.
 | Extension | What it does | You'll see | Needs | If the binary is missing |
 |---|---|---|---|---|
 | `git-trunk-commit-guard.ts` | Blocks `git commit` directly on `main`, `master`, `release`, `production` | a refusal instead of the commit | `git` | — |
+| `git-repo-gates.ts` | Applies the repo gates to the agent's own `git commit`/`git push`: 5,000-token file limit, PR size, divergence from the base | a refusal, or a steer message naming the fix | `git` ≥ 2.38, `lib/repo-gates.ts`, `git-trunk-commit-guard.ts` | — |
 | `git-branch-move-guard.ts` | Blocks `git switch`/`git checkout` moving a checkout off `main`, `master`, `release`, `production`; steers to a worktree | a refusal naming the worktree alternative | `git` | — |
 | `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |

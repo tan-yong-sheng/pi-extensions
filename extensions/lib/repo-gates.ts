@@ -166,22 +166,56 @@ export interface FileSizeVerdict {
   warned: FileSizeWarned[];
 }
 
-/** Staged paths, added/copied/modified/renamed only. Deletions have no blob. */
-async function stagedPaths(runGit: GitRunner): Promise<string[]> {
-  const out = (await git(runGit, ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"])) ?? "";
-  return out.split("\0").filter((entry) => entry.length > 0);
+/** Staged file plus the path it was renamed/copied from, if any. */
+interface StagedFile {
+  path: string;
+  from: string | null;
+}
+
+/**
+ * Staged files, added/copied/modified/renamed only. Deletions have no blob.
+ * Renames carry their source path so the size check compares against the old
+ * blob instead of mistaking the destination for a new file.
+ */
+async function stagedFiles(runGit: GitRunner): Promise<StagedFile[]> {
+  const out =
+    (await git(runGit, ["diff", "--cached", "--name-status", "-z", "--diff-filter=ACMR", "-M"])) ?? "";
+  const fields = out.split("\0").filter((entry) => entry.length > 0);
+  const files: StagedFile[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const status = fields[i];
+    if (status.startsWith("R") || status.startsWith("C")) {
+      // `R100\0old\0new\0` — the new path is what the index holds.
+      files.push({ path: fields[i + 2] ?? "", from: fields[i + 1] ?? null });
+      i += 2;
+      continue;
+    }
+    files.push({ path: fields[i + 1] ?? "", from: null });
+    i += 1;
+  }
+  return files.filter((file) => file.path.length > 0);
 }
 
 /** Staged paths git considers binary (numstat reports "-" for both columns). */
 async function binaryPaths(runGit: GitRunner): Promise<Set<string>> {
-  const out = await git(runGit, ["diff", "--cached", "--numstat", "-z"], true);
+  const out = await git(runGit, ["diff", "--cached", "--numstat", "-z", "-M"], true);
   if (out === null) return new Set();
+  const fields = out.split("\0");
   const binaries = new Set<string>();
-  for (const record of out.split("\0")) {
-    if (!record) continue;
-    const parts = record.split("\t");
-    if (parts.length < 3) continue;
-    if (parts[0] === "-" || parts[1] === "-") binaries.add(parts.slice(2).join("\t"));
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (!field) continue;
+    const parts = field.split("\t");
+    if (parts.length < 2) continue;
+    const binary = parts[0] === "-" || parts[1] === "-";
+    if (parts.length >= 3 && parts[2] === "") {
+      // Rename/copy: `add\tdel\t` with the two paths as separate NUL fields.
+      const newPath = fields[i + 2];
+      i += 2;
+      if (binary && newPath) binaries.add(newPath);
+      continue;
+    }
+    if (parts.length >= 3 && binary) binaries.add(parts.slice(2).join("\t"));
   }
   return binaries;
 }
@@ -201,7 +235,8 @@ export async function checkFileSize(runGit: GitRunner, config: FileSizeConfig): 
   const blocked: FileSizeBlocked[] = [];
   const warned: FileSizeWarned[] = [];
 
-  for (const path of await stagedPaths(runGit)) {
+  for (const file of await stagedFiles(runGit)) {
+    const path = file.path;
     if (config.skip.some((pattern) => matchesGlob(pattern, path))) continue;
     if (binaries.has(path)) continue;
 
@@ -224,13 +259,18 @@ export async function checkFileSize(runGit: GitRunner, config: FileSizeConfig): 
       continue;
     }
 
-    const before = await blobSize(runGit, `HEAD:${path}`);
+    // A rename is judged against the blob it came from, not treated as new.
+    const before = await blobSize(runGit, `HEAD:${file.from ?? path}`);
     const isNew = before === null;
-    const grew = before !== null && size > before + config.legacyGrowthToleranceBytes;
+    // The tolerance only relaxes files already over the limit at HEAD. A file
+    // that was under it must not cross the limit on tolerance alone.
+    const legacy = before !== null && before > maxBytes;
+    const crossed = before !== null && before <= maxBytes && size > maxBytes;
+    const grew = legacy && size > before + config.legacyGrowthToleranceBytes;
 
-    if (isNew || grew) {
+    if (isNew || crossed || grew) {
       blocked.push({ path, tokens, size, before, isNew });
-    } else if (before !== null && size > before) {
+    } else if (legacy && size > before) {
       // Legacy oversize file nudged up within the tolerance: allowed, but it is
       // moving away from the limit, so say so.
       warned.push({ path, tokens, reason: "legacy file grew within tolerance" });
@@ -329,16 +369,17 @@ export async function checkPrSize(
   runGit: GitRunner,
   envBase?: string,
   exceptionReason?: string,
+  sourceRef = "HEAD",
 ): Promise<PrSizeVerdict> {
   const none: PrSizeVerdict = { status: "ok", base: null, lines: 0, files: 0, excludedLines: 0, excludedFiles: 0, reasons: [] };
   const base = await resolveBase(runGit, envBase);
   if (!base) return none;
 
-  const mergeBase = (await git(runGit, ["merge-base", base, "HEAD"], true))?.trim();
+  const mergeBase = (await git(runGit, ["merge-base", base, sourceRef], true))?.trim();
   if (!mergeBase) return none;
 
-  const numstat = (await git(runGit, ["diff", "--numstat", `${mergeBase}...HEAD`])) ?? "";
-  const nameOnly = (await git(runGit, ["diff", "--name-only", `${mergeBase}...HEAD`])) ?? "";
+  const numstat = (await git(runGit, ["diff", "--numstat", `${mergeBase}...${sourceRef}`])) ?? "";
+  const nameOnly = (await git(runGit, ["diff", "--name-only", `${mergeBase}...${sourceRef}`])) ?? "";
 
   const skipped = (path: string): boolean =>
     PR_SIZE_SKIP.some((pattern) => matchesGlob(pattern, path));
@@ -416,7 +457,11 @@ export interface DivergenceVerdict {
   conflicts: string[];
 }
 
-export async function checkDivergence(runGit: GitRunner, envBase?: string): Promise<DivergenceVerdict> {
+export async function checkDivergence(
+  runGit: GitRunner,
+  envBase?: string,
+  sourceRef = "HEAD",
+): Promise<DivergenceVerdict> {
   const none: DivergenceVerdict = { status: "ok", base: null, behind: 0, conflicts: [] };
   const base = await resolveBase(runGit, envBase);
   if (!base) return none;
@@ -425,14 +470,14 @@ export async function checkDivergence(runGit: GitRunner, envBase?: string): Prom
   if (!baseCommit) return none;
 
   const behind = Number.parseInt(
-    (await git(runGit, ["rev-list", "--count", `HEAD..${base}`], true))?.trim() ?? "0",
+    (await git(runGit, ["rev-list", "--count", `${sourceRef}..${base}`], true))?.trim() ?? "0",
     10,
   ) || 0;
 
   // merge-tree computes the merge without touching the worktree. Exit 1 means
   // conflicts; the output names them. Any other failure (old git, unusable
   // repo) means the gate cannot prove a conflict, so it must not block.
-  const merge = await runGit(["merge-tree", "--write-tree", baseCommit, "HEAD"]);
+  const merge = await runGit(["merge-tree", "--write-tree", baseCommit, sourceRef]);
   if (merge.code === 1) {
     const info = merge.stdout + merge.stderr;
     const conflicts = info

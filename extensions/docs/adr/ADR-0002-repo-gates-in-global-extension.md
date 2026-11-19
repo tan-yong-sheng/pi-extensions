@@ -11,7 +11,10 @@ may land on a branch that has diverged:
 
 - **File size** — a staged file over 5,000 tokens (`ceil(bytes / 4)`) is
   blocked when new or grown past a small legacy tolerance; a file already
-  over the limit at HEAD that did not grow is only warned (ratchet).
+  over the limit at HEAD that did not grow is allowed silently (the ratchet
+  only reports growth), and a file that was under the limit is blocked as soon
+  as it crosses it — the tolerance never applies to files that were not
+  already oversized. Renames are judged against their source blob.
 - **PR size** — a `git push` whose diff against the base exceeds 1,000 changed
   lines or 20 files is blocked; 501+ lines or 16+ files warns, with stronger
   wording past 800 lines. Generated paths never count, and

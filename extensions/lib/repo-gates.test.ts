@@ -8,7 +8,7 @@ import {
   type GitResult,
   type GitRunner,
 } from "./repo-gates.ts";
-import { findPushSites } from "../git-trunk-commit-guard.ts";
+import { findPushSites, pushSourceRef } from "../git-trunk-commit-guard.ts";
 
 // The gates are only as trustworthy as their decision logic, so these tests
 // drive each verdict through a fake git runner keyed on the exact argv the
@@ -81,12 +81,12 @@ describe("resolveFileSizeConfig", () => {
 });
 
 describe("checkFileSize", () => {
-  const staged = "diff --cached --name-only --diff-filter=ACMR -z";
-  const numstat = "diff --cached --numstat -z";
+  const staged = "diff --cached --name-status -z --diff-filter=ACMR -M";
+  const numstat = "diff --cached --numstat -z -M";
 
   test("blocks a new staged file over the token limit", async () => {
     const map: Record<string, GitResult> = {
-      [staged]: ok("big.ts\u0000"),
+      [staged]: ok("A\u0000big.ts\u0000"),
       [numstat]: ok("1\t1\tbig.ts\u0000"),
       "cat-file -s :big.ts": ok(String(5001 * 4)),
       "cat-file -s HEAD:big.ts": fail(),
@@ -101,7 +101,7 @@ describe("checkFileSize", () => {
   test("warns but does not block an allowlisted over-limit file", async () => {
     const cfg = resolveFileSizeConfig({ allowlist: { "plan.md": "history" } });
     const map: Record<string, GitResult> = {
-      [staged]: ok("plan.md\u0000"),
+      [staged]: ok("A\u0000plan.md\u0000"),
       [numstat]: ok("1\t1\tplan.md\u0000"),
       "cat-file -s :plan.md": ok(String(5001 * 4)),
       "cat-file -s HEAD:plan.md": fail(),
@@ -114,7 +114,7 @@ describe("checkFileSize", () => {
 
   test("blocks a file that grew past the legacy tolerance", async () => {
     const map: Record<string, GitResult> = {
-      [staged]: ok("big.ts\u0000"),
+      [staged]: ok("A\u0000big.ts\u0000"),
       [numstat]: ok("1\t1\tbig.ts\u0000"),
       "cat-file -s :big.ts": ok(String(20000 + 513)),
       "cat-file -s HEAD:big.ts": ok("20000"),
@@ -126,7 +126,7 @@ describe("checkFileSize", () => {
 
   test("warns (ratchet) for an over-limit file that grew within tolerance", async () => {
     const map: Record<string, GitResult> = {
-      [staged]: ok("big.ts\u0000"),
+      [staged]: ok("A\u0000big.ts\u0000"),
       [numstat]: ok("1\t1\tbig.ts\u0000"),
       "cat-file -s :big.ts": ok("30100"),
       "cat-file -s HEAD:big.ts": ok("30000"),
@@ -138,7 +138,7 @@ describe("checkFileSize", () => {
 
   test("is silent for an over-limit file that did not grow at all", async () => {
     const map: Record<string, GitResult> = {
-      [staged]: ok("big.ts\u0000"),
+      [staged]: ok("A\u0000big.ts\u0000"),
       [numstat]: ok("1\t1\tbig.ts\u0000"),
       "cat-file -s :big.ts": ok("30000"),
       "cat-file -s HEAD:big.ts": ok("30000"),
@@ -150,8 +150,13 @@ describe("checkFileSize", () => {
 
   test("skips lockfiles and binaries", async () => {
     const map: Record<string, GitResult> = {
-      [staged]: ok("bun.lock\u0000img.png\u0000small.ts\u0000"),
+      [staged]: ok("A\u0000bun.lock\u0000A\u0000img.png\u0000A\u0000small.ts\u0000"),
       [numstat]: ok("-\t-\timg.png\u0000"),
+      // Oversized and new: only the skip rules keep these out of `blocked`.
+      "cat-file -s :bun.lock": ok(String(6000 * 4)),
+      "cat-file -s HEAD:bun.lock": fail(),
+      "cat-file -s :img.png": ok(String(6000 * 4)),
+      "cat-file -s HEAD:img.png": fail(),
       "cat-file -s :small.ts": ok("100"),
       "cat-file -s HEAD:small.ts": ok("100"),
     };
@@ -160,9 +165,48 @@ describe("checkFileSize", () => {
     expect(v.warned).toHaveLength(0);
   });
 
+  test("judges a rename against its source blob instead of calling it new", async () => {
+    const map: Record<string, GitResult> = {
+      [staged]: ok("R100\u0000old.ts\u0000new.ts\u0000"),
+      [numstat]: ok("0\t0\t\u0000old.ts\u0000new.ts\u0000"),
+      "cat-file -s :new.ts": ok("30000"),
+      "cat-file -s HEAD:old.ts": ok("30000"),
+    };
+    const v = await checkFileSize(runner(map), DEFAULTS);
+    expect(v.blocked).toHaveLength(0);
+    expect(v.warned).toHaveLength(0);
+  });
+
+  test("blocks a rename that grows past the tolerance", async () => {
+    const map: Record<string, GitResult> = {
+      [staged]: ok("R090\u0000old.ts\u0000new.ts\u0000"),
+      [numstat]: ok("10\t2\t\u0000old.ts\u0000new.ts\u0000"),
+      "cat-file -s :new.ts": ok("30000"),
+      "cat-file -s HEAD:old.ts": ok("20000"),
+    };
+    const v = await checkFileSize(runner(map), DEFAULTS);
+    expect(v.blocked).toHaveLength(1);
+    expect(v.blocked[0]?.path).toBe("new.ts");
+    expect(v.blocked[0]?.isNew).toBe(false);
+  });
+
+  test("blocks a file that crosses the limit from under it", async () => {
+    // Under the limit at HEAD, over it now: the growth tolerance must not
+    // apply to files that were not already oversized.
+    const map: Record<string, GitResult> = {
+      [staged]: ok("A\u0000near.ts\u0000"),
+      [numstat]: ok("1\t1\tnear.ts\u0000"),
+      "cat-file -s :near.ts": ok(String(20000 + 100)),
+      "cat-file -s HEAD:near.ts": ok("19000"),
+    };
+    const v = await checkFileSize(runner(map), DEFAULTS);
+    expect(v.blocked).toHaveLength(1);
+    expect(v.blocked[0]?.isNew).toBe(false);
+  });
+
   test("warns when approaching the limit but under it", async () => {
     const map: Record<string, GitResult> = {
-      [staged]: ok("mid.ts\u0000"),
+      [staged]: ok("A\u0000mid.ts\u0000"),
       [numstat]: ok("1\t1\tmid.ts\u0000"),
       "cat-file -s :mid.ts": ok(String(4500 * 4)),
       "cat-file -s HEAD:mid.ts": ok("100"),
@@ -247,6 +291,18 @@ describe("checkPrSize", () => {
     expect(v.status).toBe("ok");
   });
 
+  test("measures the pushed source ref, not HEAD", async () => {
+    const map: Record<string, GitResult> = {
+      "rev-parse --verify trunk^{commit}": ok("d34db33f\n"),
+      "merge-base trunk side": ok("d34db33f\n"),
+      "diff --numstat d34db33f...side": ok("2000\t0\tonly.ts"),
+      "diff --name-only d34db33f...side": ok("only.ts"),
+    };
+    const v = await checkPrSize(runner(map), "trunk", undefined, "side");
+    expect(v.status).toBe("block");
+    if (v.status === "block") expect(v.reasons.join(" ")).toContain("2000 changed lines");
+  });
+
   test("counts binary files as one file with no lines", async () => {
     const v = await checkPrSize(runner(prMap(0, 25, true)), "trunk");
     expect(v.status).toBe("block");
@@ -299,6 +355,35 @@ describe("checkDivergence", () => {
   test("does not block when merge-tree fails for a non-conflict reason", async () => {
     const v = await checkDivergence(runner(divMap("0\n", fail())), "origin/main");
     expect(v.status).toBe("ok");
+  });
+
+  test("checks divergence of the pushed source ref", async () => {
+    const map: Record<string, GitResult> = {
+      "rev-parse --verify origin/main^{commit}": ok("abc\n"),
+      "rev-parse origin/main^{commit}": ok("abc123\n"),
+      "rev-list --count side..origin/main": ok("1\n"),
+      "merge-tree --write-tree abc123 side": ok(""),
+    };
+    const v = await checkDivergence(runner(map), "origin/main", "side");
+    expect(v.status).toBe("warn");
+  });
+});
+
+describe("pushSourceRef", () => {
+  test("uses the refspec source side", () => {
+    expect(pushSourceRef(["origin", "feature"])).toBe("feature");
+    expect(pushSourceRef(["origin", "feature:main"])).toBe("feature");
+    expect(pushSourceRef(["origin", "+HEAD:refs/heads/new"])).toBe("HEAD");
+  });
+
+  test("falls back to HEAD when the push does not name one ref", () => {
+    expect(pushSourceRef(["origin"])).toBe("HEAD");
+    expect(pushSourceRef(["origin", "a", "b"])).toBe("HEAD");
+  });
+
+  test("skips push options and their values", () => {
+    expect(pushSourceRef(["-o", "ci.skip", "origin", "main"])).toBe("main");
+    expect(pushSourceRef(["--force-with-lease", "origin", "main"])).toBe("main");
   });
 });
 

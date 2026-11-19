@@ -200,13 +200,19 @@ export default function repoGates(pi: ExtensionAPI) {
       // Command-prefix env (PI_PR_SIZE_EXCEPTION="why" git push ...) wins
       // over the pi process env, matching shell semantics.
       const siteEnv = site.env ?? {};
+      // Judge the commit the push actually sends, not whatever HEAD is.
+      const sourceRef = site.source ?? "HEAD";
 
       // Divergence first: a conflict means the push must not happen regardless
       // of size. env override order matches the original hook. Each gate fails
       // open on its own error so one bad measurement never blocks the push.
       let div: DivergenceVerdict | null = null;
       try {
-        div = await checkDivergence(runner, siteEnv.PI_PUSH_BASE || siteEnv.PI_PR_SIZE_BASE || process.env.PI_PUSH_BASE || process.env.PI_PR_SIZE_BASE);
+        div = await checkDivergence(
+          runner,
+          siteEnv.PI_PUSH_BASE || siteEnv.PI_PR_SIZE_BASE || process.env.PI_PUSH_BASE || process.env.PI_PR_SIZE_BASE,
+          sourceRef,
+        );
       } catch {
         div = null;
       }
@@ -219,7 +225,12 @@ export default function repoGates(pi: ExtensionAPI) {
 
       let pr: PrSizeVerdict | null = null;
       try {
-        pr = await checkPrSize(runner, siteEnv.PI_PR_SIZE_BASE || process.env.PI_PR_SIZE_BASE, siteEnv.PI_PR_SIZE_EXCEPTION || process.env.PI_PR_SIZE_EXCEPTION);
+        pr = await checkPrSize(
+          runner,
+          siteEnv.PI_PR_SIZE_BASE || process.env.PI_PR_SIZE_BASE,
+          siteEnv.PI_PR_SIZE_EXCEPTION || process.env.PI_PR_SIZE_EXCEPTION,
+          sourceRef,
+        );
       } catch {
         pr = null;
       }

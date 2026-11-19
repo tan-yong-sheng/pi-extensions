@@ -423,6 +423,13 @@ export interface CommitSite {
    */
   unresolvedTarget?: string;
   /**
+   * For `git push` sites: the single refspec's source side, i.e. the commit the
+   * push actually sends. `HEAD` when the push has no refspec (pushes the
+   * current branch) or lists several, because then the shape is not statically
+   * known.
+   */
+  source?: string;
+  /**
    * `VAR=value` assignments that prefixed this command segment (e.g.
    * `PI_PR_SIZE_EXCEPTION="why" git push`). The repo-gates handler honors
    * these over the pi process env, matching shell semantics.
@@ -490,6 +497,9 @@ export function findCommitSites(command: string, sessionCwd: string): CommitSite
  */
 const PUSH_SKIP_TOKENS = new Set(["--dry-run", "-n", "--delete", "-d", "--tags", "--all", "--mirror"]);
 
+/** Push options that consume the next argv entry as their value. */
+const PUSH_OPTS_WITH_VALUE = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
+
 function isPushSkippable(rest: string[]): boolean {
   for (const a of rest) {
     if (a === "--") break;
@@ -499,6 +509,33 @@ function isPushSkippable(rest: string[]): boolean {
     if (refspec.startsWith(":")) return true;
   }
   return false;
+}
+
+/**
+ * The commit a `git push` sends: the source side of its one refspec. `HEAD`
+ * when the push has no refspec (pushes the current branch) or lists several.
+ */
+export function pushSourceRef(rest: string[]): string {
+  const refspecs: string[] = [];
+  let sawRemote = false;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--") break;
+    if (arg.startsWith("-")) {
+      if (PUSH_OPTS_WITH_VALUE.has(arg)) i++;
+      continue;
+    }
+    if (!sawRemote) {
+      sawRemote = true; // remote name or URL
+      continue;
+    }
+    refspecs.push(arg);
+  }
+  if (refspecs.length !== 1) return "HEAD";
+  const refspec = refspecs[0].startsWith("+") ? refspecs[0].slice(1) : refspecs[0];
+  const colon = refspec.indexOf(":");
+  const source = colon === -1 ? refspec : refspec.slice(0, colon);
+  return source.length > 0 ? source : "HEAD";
 }
 
 /**
@@ -558,6 +595,7 @@ function findGitCallSitesIn(command: string, start: CwdState, accept: (git: GitC
     const site: CommitSite = { cwd: cur.path, globals: [...git.globals, ...target.globals] };
     if (unresolved) site.unresolvedTarget = unresolved;
     if (Object.keys(env).length > 0) site.env = env;
+    if (git.subcommand === "push") site.source = pushSourceRef(git.rest);
     sites.push(site);
   }
   return sites;
