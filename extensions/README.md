@@ -88,13 +88,14 @@ Rules (per [Pi docs](https://pi.dev)):
   Example: copy the whole `task-orchestrator/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
-> **Most extensions need `lib/` too.** Ten of the fifteen copyable extensions
-> import a helper from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
-> `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `protected-paths.ts`, `pr-size-guard.ts`,
-> `push-divergence-guard.ts`, `task-orchestrator/`, `web-browser/`. Copy the
+> **Several copyable extensions need `lib/` too.** They import a helper
+> from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
+> `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `protected-paths.ts`,
+> `task-orchestrator/`, `web-browser/`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
-> nothing.
+> nothing. `git-repo-gates.ts` needs more: it imports both `lib/repo-gates.ts`
+> and the sibling `git-trunk-commit-guard.ts`, so copy all three.
 
 - Extra locations can be listed in the `extensions` array in
   `~/.pi/agent/settings.json` (supports `!exclusion` globs).
@@ -118,13 +119,12 @@ binary either degrades or blocks.
 | Extension | What it does | You'll see | Needs | If the binary is missing |
 |---|---|---|---|---|
 | `git-trunk-commit-guard.ts` | Blocks `git commit` directly on `main`, `master`, `release`, `production` | a refusal instead of the commit | `git` | — |
+| `git-repo-gates.ts` | Applies the repo gates to the agent's own `git commit`/`git push`: 5,000-token file limit, PR size, divergence from the base | a refusal, or a steer message naming the fix | `git` ≥ 2.38, `lib/repo-gates.ts`, `git-trunk-commit-guard.ts` | — |
 | `git-branch-move-guard.ts` | Blocks `git switch`/`git checkout` moving a checkout off `main`, `master`, `release`, `production`; steers to a worktree | a refusal naming the worktree alternative | `git` | — |
 | `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+ | a refusal explaining the alternatives | nothing | — |
-| `pr-size-guard.ts` | Warns before `git push` when the PR diff exceeds 800 changed lines or 20 files; never blocks | a warning in the TUI/stderr | `git`; `gh` for a stacked PR's base | warns once at startup, falls back to the remote default branch |
-| `push-divergence-guard.ts` | Warns before `git push` when the pushed branch is behind its base AND would conflict; never blocks; warning reaches the LLM via `pi.sendMessage` | a warning in the LLM's context and on the TUI/stderr | `git` | warns when it cannot determine the push target or its check fails; stays silent on unsuccessful git subprocess results — push is never blocked; warns once at startup if `git` is missing |
 | `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | nothing | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` | a refusal on the command | `dcg` | warns, runs without (fails open) |
@@ -179,11 +179,11 @@ Binaries resolve lazily: an env-var override wins, then known bin dirs and
 | `orca-ide` | `WEB_BROWSER_TOOL_ORCA_BIN` |
 | `dcg` | `DCG_BIN` |
 | `vp` | `VP_BIN` |
-| `gh` | `GH_BIN` |
 
 Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_SLEEP_GUARD_MIN_S` (seconds, 0 disables the foreground-sleep block, default 2),
-`PI_PR_SIZE_BASE` (the revision `pr-size-guard.ts` compares against; also settable per
+`PI_PR_SIZE_BASE` (the revision the `pr-size` repo gate —
+`git-repo-gates.ts` — compares against; also settable per
 branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked
 PR needs), `WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
 (see header of `task-orchestrator/index.ts`). Backend/selection details:
@@ -221,7 +221,7 @@ bun run sync-sdk       # after `pi update`: align node_modules to the running Pi
 bun run watch-sdk      # contract drift check (read-only unless --accept)
 bun test
 bun run validate       # all of the above, the pre-push chain
-lefthook install       # pre-commit secret scan + pre-push validation (once, from the repo root)
+lefthook install       # pre-commit + pre-push secret scan, pre-push validate (once, from the repo root); the repo gates live in the extension, not here
 ```
 
 `lefthook install` must run from the repository root: the hook config lives in

@@ -148,10 +148,9 @@ export function runGitIn(
 /**
  * Run any command in `cwd` with `gitChildEnv()`.
  *
- * Separate from `runGitIn` for the one caller that is not git itself but still
- * reads a repository through it: `pr-size-guard.ts` runs `gh`, which shells out
- * to git and is retargeted by the same inherited variable. Same environment, same
- * never-throw contract.
+ * The generic form of `runGitIn`: same environment, same never-throw
+ * contract, for a caller that is not git itself but still reads a repository
+ * through a child process.
  */
 export function runIn(
   command: string,

@@ -28,6 +28,13 @@
 min_version: "2.0.0"
 colors: true
 
+#
+# NOTE: the deterministic repo gates (file-size, PR-size, divergence) are no
+# longer here. They moved into the global `git-repo-gates` Pi extension
+# (extensions/git-repo-gates.ts), which enforces them on `tool_call` in EVERY
+# workspace — not just this repository. What remains below is what is
+# genuinely repository-specific: secret scanning and the build gate.
+
 pre-commit:
   parallel: false
   commands:
@@ -143,12 +150,3 @@ pre-push:
         then `bun run watch-sdk -- --accept` once
         the gate is clean), `test`. Fix the cause rather than skipping the push;
         `LEFTHOOK=0 git push` is the escape hatch.
-
-    # The divergence warning moved to extensions/push-divergence-guard.ts.
-    # The hook version printed to stderr, which the TUI saw but the LLM
-    # never did — a warning the model cannot see is a warning nobody reads.
-    # The extension runs inside Pi and delivers the warning via
-    # `pi.sendMessage`, so it lands in the LLM's context as a real message.
-    # It also works on every repository regardless of whether lefthook or
-    # husky is installed, because it hooks `tool_call`/`user_bash` instead
-    # of git's hook chain.
