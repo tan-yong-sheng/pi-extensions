@@ -12,8 +12,13 @@
  *     over the limit at HEAD that did not grow is only warned (ratchet).
  *   - push   → divergence gate: a push that would conflict with its base is
  *     blocked; one that is merely behind but merges cleanly warns.
- *   - push   → PR-size gate: a push whose merge-base diff exceeds 800 changed
- *     lines or 20 files is blocked; within 80% of the budget it warns.
+ *   - push   → PR-size gate: a push whose merge-base diff exceeds 1,000
+ *     changed lines or 20 files is blocked; 501+ lines / 16+ files warns,
+ *     with stronger wording past 800 lines. Generated paths never count.
+ *     PI_PR_SIZE_EXCEPTION="<justification>" (as a command prefix or pi
+ *     env) downgrades a block to a warn.
+ *     Known gap: a human running `git push` in a terminal bypasses this
+ *     extension — it only intercepts the agent's own tool calls.
  *
  * Warnings are injected into the model's context with `deliverAs: "steer"` and
  * `triggerTurn: false` so they are seen without starting a turn. Blocks return
@@ -83,8 +88,12 @@ function fileSizeBlockReason(verdict: FileSizeVerdict, config: FileSizeConfig): 
 }
 
 function prSizeBlockReason(verdict: PrSizeVerdict): string {
+  const excluded = verdict.excludedLines > 0 || verdict.excludedFiles > 0
+    ? [`  (excluded as generated: ${verdict.excludedLines} lines / ${verdict.excludedFiles} files)`]
+    : [];
   return [
     `pr-size gate: this push is over the PR budget vs ${verdict.base} — ${verdict.reasons.join(", ")}.`,
+    ...excluded,
     "",
     SPLIT_INSTRUCTIONS,
   ].join("\n");
@@ -105,7 +114,13 @@ function divergenceBlockReason(verdict: DivergenceVerdict): string {
 }
 
 function prSizeWarnReason(verdict: PrSizeVerdict): string {
-  return `pr-size gate: ${verdict.lines} changed lines across ${verdict.files} files vs ${verdict.base} — close to the 800-line / 20-file budget.`;
+  const excluded = verdict.excludedLines > 0 || verdict.excludedFiles > 0
+    ? [`  (excluded as generated: ${verdict.excludedLines} lines / ${verdict.excludedFiles} files)`]
+    : [];
+  return [
+    `pr-size gate: ${verdict.reasons.join("; ")} (base ${verdict.base}).`,
+    ...excluded,
+  ].join("\n");
 }
 
 function divergenceWarnReason(verdict: DivergenceVerdict): string {
@@ -161,13 +176,16 @@ export default function repoGates(pi: ExtensionAPI) {
     for (const site of findPushSites(command, ctx.cwd)) {
       if (site.unresolvedTarget) continue;
       const runner = runnerFor(site);
+      // Command-prefix env (PI_PR_SIZE_EXCEPTION="why" git push ...) wins
+      // over the pi process env, matching shell semantics.
+      const siteEnv = site.env ?? {};
 
       // Divergence first: a conflict means the push must not happen regardless
       // of size. env override order matches the original hook. Each gate fails
       // open on its own error so one bad measurement never blocks the push.
       let div: DivergenceVerdict | null = null;
       try {
-        div = await checkDivergence(runner, process.env.PI_PUSH_BASE || process.env.PI_PR_SIZE_BASE);
+        div = await checkDivergence(runner, siteEnv.PI_PUSH_BASE || siteEnv.PI_PR_SIZE_BASE || process.env.PI_PUSH_BASE || process.env.PI_PR_SIZE_BASE);
       } catch {
         div = null;
       }
@@ -180,7 +198,7 @@ export default function repoGates(pi: ExtensionAPI) {
 
       let pr: PrSizeVerdict | null = null;
       try {
-        pr = await checkPrSize(runner, process.env.PI_PR_SIZE_BASE);
+        pr = await checkPrSize(runner, siteEnv.PI_PR_SIZE_BASE || process.env.PI_PR_SIZE_BASE, siteEnv.PI_PR_SIZE_EXCEPTION || process.env.PI_PR_SIZE_EXCEPTION);
       } catch {
         pr = null;
       }

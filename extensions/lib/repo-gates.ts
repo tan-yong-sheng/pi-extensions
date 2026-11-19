@@ -15,8 +15,11 @@
  *     blocked when it is new or grew past a small legacy tolerance; a file
  *     already over the limit at HEAD that did not grow is only warned
  *     (ratchet). Lockfiles, snapshots and node_modules are never measured.
- *   - PR size (pre-push): a push whose merge-base diff exceeds 800 changed
- *     lines or 20 files is blocked; within 80% of the budget it warns.
+ *   - PR size (pre-push): a push whose merge-base diff exceeds 1,000 changed
+ *     lines or 20 files is blocked; 501+ lines or 16+ files warns, with
+ *     stronger wording past 800 lines. Generated paths (lockfiles, snapshots,
+ *     node_modules) never count toward the budget. A documented
+ *     PI_PR_SIZE_EXCEPTION downgrades a block to a warning.
  *   - Divergence (pre-push): a push that would conflict with its base is
  *     blocked; one that is merely behind but merges cleanly warns.
  *
@@ -277,18 +280,38 @@ export async function resolveBase(runGit: GitRunner, envBase?: string): Promise<
 // PR size (pre-push)
 // ---------------------------------------------------------------------------
 
-export const MAX_CHANGED_LINES = 800;
+export const MAX_CHANGED_LINES = 1000;
 export const MAX_CHANGED_FILES = 20;
-export const WARN_RATIO = 0.8;
+/** Warn tiers (policy: target ≤300, 301–500 normal, 501–800 review scope,
+ *  801–1000 actively split, >1000 blocked). */
+export const WARN_CHANGED_LINES = 500;
+export const SPLIT_CHANGED_LINES = 800;
+export const WARN_CHANGED_FILES = 16;
+
+/** Paths excluded from the PR-size budget: the same machine-generated set the
+ *  file-size gate never measures. Their size is not a review concern. */
+export const PR_SIZE_SKIP = DEFAULT_FILE_SIZE_CONFIG.skip;
 
 export const SPLIT_INSTRUCTIONS = [
-  "How to split this change:",
-  "  1. Split by RESPONSIBILITY, not by line count. Each commit one reason to change.",
+  "PR size policy (changed lines vs base; target ≤300, 301–500 normal,",
+  "501–800 review scope, 801–1000 actively split, >1000 blocked):",
+  "  1. Split by RESPONSIBILITY and logical boundaries, never by line count.",
+  "     Each commit or PR gets one clear reason to change.",
   "  2. Name the parts for what they DO. No part1.ts / part2.ts / utils2.ts.",
-  "  3. Move code, do not rewrite it. Preserve behaviour exactly.",
-  "  4. Update the import sites and keep the public surface intact.",
-  "  5. If the change is genuinely one thing, say so in the PR body — that is",
-  "     the split assessment AGENTS.md asks for, and it is a valid answer.",
+  "  3. Prefer independently functional, testable changes; sequence dependent",
+  "     ones when necessary.",
+  "  4. Separate unrelated refactoring from feature implementation.",
+  "  5. When moving code, move it — do not rewrite it. Preserve behaviour and",
+  "     the public surface unless an API change is intentional.",
+  "  6. Update imports, callers and tests so each commit stays coherent.",
+  "  7. Generated files (lockfiles, snapshots) are already excluded from the",
+  "     budget; do not count them by hand.",
+  "  8. If the change is genuinely one thing, document why in the PR body —",
+  "     that is the split assessment, and it is a valid answer.",
+  "  9. If the block is wrong for this push, re-run the push with",
+  "     PI_PR_SIZE_EXCEPTION=\"<justification>\" prefixed to the command —",
+  "     the reason is recorded in the transcript. Never weaken the check",
+  "     or use --no-verify to pass.",
 ].join("\n");
 
 export interface PrSizeVerdict {
@@ -296,11 +319,18 @@ export interface PrSizeVerdict {
   base: string | null;
   lines: number;
   files: number;
+  /** Lines/files excluded as generated (lockfiles, snapshots, node_modules). */
+  excludedLines: number;
+  excludedFiles: number;
   reasons: string[];
 }
 
-export async function checkPrSize(runGit: GitRunner, envBase?: string): Promise<PrSizeVerdict> {
-  const none: PrSizeVerdict = { status: "ok", base: null, lines: 0, files: 0, reasons: [] };
+export async function checkPrSize(
+  runGit: GitRunner,
+  envBase?: string,
+  exceptionReason?: string,
+): Promise<PrSizeVerdict> {
+  const none: PrSizeVerdict = { status: "ok", base: null, lines: 0, files: 0, excludedLines: 0, excludedFiles: 0, reasons: [] };
   const base = await resolveBase(runGit, envBase);
   if (!base) return none;
 
@@ -310,34 +340,69 @@ export async function checkPrSize(runGit: GitRunner, envBase?: string): Promise<
   const numstat = (await git(runGit, ["diff", "--numstat", `${mergeBase}...HEAD`])) ?? "";
   const nameOnly = (await git(runGit, ["diff", "--name-only", `${mergeBase}...HEAD`])) ?? "";
 
+  const skipped = (path: string): boolean =>
+    PR_SIZE_SKIP.some((pattern) => matchesGlob(pattern, path));
+
   let lines = 0;
   let files = 0;
+  let excludedLines = 0;
+  let excludedFiles = 0;
   for (const row of numstat.split("\n")) {
     if (!row) continue;
-    const [added, deleted] = row.split("\t");
-    if (added === "-" || deleted === "-") {
-      files += 1; // binary file: one file, no line count
+    const parts = row.split("\t");
+    const added = parts[0];
+    const deleted = parts[1];
+    // Everything after the second tab is the path. Renames keep both sides in
+    // one field ("old => new"), which still ends with the new path, so the
+    // skip patterns match either way.
+    const path = parts.slice(2).join("\t");
+    const isBinary = added === "-" || deleted === "-";
+    const rowLines = isBinary
+      ? 0
+      : (Number.parseInt(added, 10) || 0) + (Number.parseInt(deleted, 10) || 0);
+    if (path && skipped(path)) {
+      excludedLines += rowLines;
+      excludedFiles += 1;
       continue;
     }
-    lines += (Number.parseInt(added, 10) || 0) + (Number.parseInt(deleted, 10) || 0);
+    lines += rowLines;
     files += 1;
   }
 
-  const changedFiles = nameOnly.split("\n").filter((line) => line.length > 0).length;
+  const changedFiles = nameOnly
+    .split("\n")
+    .filter((line) => line.length > 0 && !skipped(line)).length;
   if (changedFiles > files) files = changedFiles;
 
-  if (lines <= MAX_CHANGED_LINES * WARN_RATIO && files <= MAX_CHANGED_FILES * WARN_RATIO) {
-    return { status: "ok", base, lines, files, reasons: [] };
-  }
-
-  if (lines <= MAX_CHANGED_LINES && files <= MAX_CHANGED_FILES) {
-    return { status: "warn", base, lines, files, reasons: [] };
+  const overLines = lines > MAX_CHANGED_LINES;
+  const overFiles = files > MAX_CHANGED_FILES;
+  if (overLines || overFiles) {
+    const reasons: string[] = [];
+    if (overLines) reasons.push(`${lines} changed lines (hard gate ${MAX_CHANGED_LINES})`);
+    if (overFiles) reasons.push(`${files} changed files (hard gate ${MAX_CHANGED_FILES})`);
+    // A documented exception downgrades the block to a warning so the reason
+    // stays visible in the transcript instead of silently passing.
+    const exception = exceptionReason?.trim();
+    if (exception) {
+      reasons.push(`exception: ${exception}`);
+      return { status: "warn", base, lines, files, excludedLines, excludedFiles, reasons };
+    }
+    return { status: "block", base, lines, files, excludedLines, excludedFiles, reasons };
   }
 
   const reasons: string[] = [];
-  if (lines > MAX_CHANGED_LINES) reasons.push(`${lines} changed lines (budget ${MAX_CHANGED_LINES})`);
-  if (files > MAX_CHANGED_FILES) reasons.push(`${files} changed files (budget ${MAX_CHANGED_FILES})`);
-  return { status: "block", base, lines, files, reasons };
+  if (lines > SPLIT_CHANGED_LINES) {
+    reasons.push(`${lines} changed lines — over the ${SPLIT_CHANGED_LINES}-line split threshold; actively consider splitting by responsibility`);
+  } else if (lines > WARN_CHANGED_LINES) {
+    reasons.push(`${lines} changed lines — over the ${WARN_CHANGED_LINES}-line target; review the change scope and assess decomposition`);
+  }
+  if (files > WARN_CHANGED_FILES) {
+    reasons.push(`${files} changed files — over the ${WARN_CHANGED_FILES}-file review threshold`);
+  }
+  if (reasons.length > 0) {
+    return { status: "warn", base, lines, files, excludedLines, excludedFiles, reasons };
+  }
+  return { status: "ok", base, lines, files, excludedLines, excludedFiles, reasons: [] };
 }
 
 // ---------------------------------------------------------------------------

@@ -186,10 +186,10 @@ describe("checkPrSize", () => {
     };
   }
 
-  test("blocks when changed lines exceed 800", async () => {
-    const v = await checkPrSize(runner(prMap(900, 1)), "trunk");
+  test("blocks when changed lines exceed 1000", async () => {
+    const v = await checkPrSize(runner(prMap(1100, 1)), "trunk");
     expect(v.status).toBe("block");
-    if (v.status === "block") expect(v.reasons.join(" ")).toContain("900 changed lines");
+    if (v.status === "block") expect(v.reasons.join(" ")).toContain("1100 changed lines");
   });
 
   test("blocks when changed files exceed 20", async () => {
@@ -198,9 +198,48 @@ describe("checkPrSize", () => {
     if (v.status === "block") expect(v.reasons.join(" ")).toContain("25 changed files");
   });
 
-  test("warns past 80% of the line budget but within the hard limit", async () => {
-    const v = await checkPrSize(runner(prMap(700, 1)), "trunk"); // 700 > 640, <= 800
+  test("warns over the 500-line target but under the split threshold", async () => {
+    const v = await checkPrSize(runner(prMap(700, 1)), "trunk"); // 700 > 500, <= 800
     expect(v.status).toBe("warn");
+    if (v.status === "warn") expect(v.reasons.join(" ")).toContain("500-line target");
+  });
+
+  test("warns over the 800-line split threshold but under the hard gate", async () => {
+    const v = await checkPrSize(runner(prMap(900, 1)), "trunk"); // 900 > 800, <= 1000
+    expect(v.status).toBe("warn");
+    if (v.status === "warn") expect(v.reasons.join(" ")).toContain("800-line split threshold");
+  });
+
+  test("warns when changed files exceed the 16-file review threshold", async () => {
+    const v = await checkPrSize(runner(prMap(1, 17)), "trunk"); // 17 > 16, <= 20
+    expect(v.status).toBe("warn");
+    if (v.status === "warn") expect(v.reasons.join(" ")).toContain("17 changed files");
+  });
+
+  test("excludes generated paths from the budget", async () => {
+    const map: Record<string, GitResult> = {
+      "rev-parse --verify trunk^{commit}": ok("d34db33f\n"),
+      "merge-base trunk HEAD": ok("d34db33f\n"),
+      "diff --numstat d34db33f...HEAD": ok("1200\t0\tpackage-lock.json\n50\t0\tsrc.ts"),
+      "diff --name-only d34db33f...HEAD": ok("package-lock.json\nsrc.ts"),
+    };
+    const v = await checkPrSize(runner(map), "trunk");
+    expect(v.status).toBe("ok");
+    expect(v.excludedLines).toBe(1200);
+    expect(v.excludedFiles).toBe(1);
+    expect(v.lines).toBe(50);
+    expect(v.files).toBe(1);
+  });
+
+  test("a documented exception downgrades a block to a warning", async () => {
+    const v = await checkPrSize(runner(prMap(1100, 1)), "trunk", "single generated-file move, reviewed");
+    expect(v.status).toBe("warn");
+    if (v.status === "warn") expect(v.reasons.join(" ")).toContain("exception: single generated-file move, reviewed");
+  });
+
+  test("an empty exception string does not downgrade the block", async () => {
+    const v = await checkPrSize(runner(prMap(1100, 1)), "trunk", "   ");
+    expect(v.status).toBe("block");
   });
 
   test("passes under budget", async () => {
@@ -287,5 +326,18 @@ describe("findPushSites", () => {
   test("finds push inside a shell -c payload and a subshell", () => {
     expect(findPushSites('sh -c "git push origin HEAD"', "/repo")).toHaveLength(1);
     expect(findPushSites("(cd /sub && git push origin HEAD)", "/repo")).toHaveLength(1);
+  });
+
+  test("carries command-prefix env assignments on the site", () => {
+    const sites = findPushSites('PI_PR_SIZE_EXCEPTION="one reason" git push origin HEAD', "/repo");
+    expect(sites).toHaveLength(1);
+    expect(sites[0]?.env).toEqual({ PI_PR_SIZE_EXCEPTION: "one reason" });
+  });
+
+  test("env prefix does not leak to a later push in the same command", () => {
+    const sites = findPushSites('PI_PR_SIZE_EXCEPTION=x git push origin a && git push origin b', "/repo");
+    expect(sites).toHaveLength(2);
+    expect(sites[0]?.env).toEqual({ PI_PR_SIZE_EXCEPTION: "x" });
+    expect(sites[1]?.env).toBeUndefined();
   });
 });

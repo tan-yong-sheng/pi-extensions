@@ -422,6 +422,12 @@ export interface CommitSite {
    * out, and the old behavior then allowed the commit.
    */
   unresolvedTarget?: string;
+  /**
+   * `VAR=value` assignments that prefixed this command segment (e.g.
+   * `PI_PR_SIZE_EXCEPTION="why" git push`). The repo-gates handler honors
+   * these over the pi process env, matching shell semantics.
+   */
+  env?: Record<string, string>;
 }
 
 /**
@@ -546,6 +552,7 @@ function findGitCallSitesIn(command: string, start: CwdState, accept: (git: GitC
     const unresolved = target.unresolved ?? cur.unresolved;
     const site: CommitSite = { cwd: cur.path, globals: [...git.globals, ...target.globals] };
     if (unresolved) site.unresolvedTarget = unresolved;
+    if (Object.keys(env).length > 0) site.env = env;
     sites.push(site);
   }
   return sites;
