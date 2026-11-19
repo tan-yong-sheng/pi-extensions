@@ -291,7 +291,7 @@ for i in items:
 # rb_t3_alias_candidates), because the toolkit uses a provider prefix
 # ("instabox:dev-box") while the T3 link records the machine by its own
 # label ("instabox-dev-box") or by the host component of its URL.
-rb_t3_resolve_id() {
+rb_t3_resolve_ids() {
   rb_t3_list_links | python3 -c '
 import sys
 
@@ -307,19 +307,29 @@ def matches(alias, label, hosts):
         return True
     return any(h == alias or alias in h.split(".") for h in hosts)
 
+seen = set()
 for line in sys.stdin:
     parts = line.rstrip("\n").split("\t")
     if len(parts) < 4:
         continue
     eid, label, urls = parts[0], parts[1], parts[3]
+    if not eid or eid in seen:
+        continue
     hosts = [url_host(u) for u in urls.split(",") if u]
     for alias in aliases:
         if matches(alias, label, hosts):
             print(eid)
-            break
-    else:
-        continue
-    break' "$@"
+            seen.add(eid)
+            break' "$@"
+}
+
+# rb_t3_resolve_id ALIAS... — print the first link id matching any alias.
+#
+# Callers that must not guess between several matches want
+# rb_t3_resolve_ids instead: this one keeps the historical first-match
+# behaviour for deploy.sh's best-effort cleanup path.
+rb_t3_resolve_id() {
+  rb_t3_resolve_ids "$@" | head -1
 }
 
 # rb_t3_alias_candidates HOST — the alias spellings to try for one target.

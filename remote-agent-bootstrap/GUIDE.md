@@ -474,9 +474,9 @@ Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.
 The script links the environment into your local T3 Code app itself:
 
 ```text
-  Environment URL : https://instabox-tys203831.tail3260f2.ts.net
-  Pairing code    : KNFFAHPYM4Y5
-  Expires         : 2026-11-13T13:02:01.650Z
+  Environment URL : https://instabox-<host>.tail3260f2.ts.net
+  Pairing code    : <PAIRING_CODE>
+  Expires         : <ISO-8601 timestamp>
 
   [OK] Linked instabox-1.
 ```
@@ -516,7 +516,7 @@ With `--no-link` it prints the `t3 environment link` command for you to run
 by hand instead:
 
 ```text
-  t3 environment link https://instabox-tys203831.tail3260f2.ts.net --pairing-code KNFFAHPYM4Y5 --access full-access
+  t3 environment link https://instabox-<host>.tail3260f2.ts.net --pairing-code <PAIRING_CODE> --access full-access
 ```
 
 Confirm the result with `t3 environment list`, and drop the link again with

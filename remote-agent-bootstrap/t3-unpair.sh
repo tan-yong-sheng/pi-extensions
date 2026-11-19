@@ -172,8 +172,10 @@ unlink_locally() {
   fi
   if rb_t3_unlink "$id"; then
     echo "    [OK] unlinked $label ($id)"
+    return 0
   else
     echo "    [!] unlink of $label ($id) failed; check: t3 environment list"
+    return 1
   fi
 }
 
@@ -203,9 +205,18 @@ teardown_remote() {
 
 # unpair_host HOST — both halves for one host.
 unpair_host() {
-  local host="$1" id
+  local host="$1" ids id id_count
+  # Resolve locally first: ambiguity must fail before remote teardown.
   # shellcheck disable=SC2046  # word splitting into candidate aliases is intended
-  id="$(rb_t3_resolve_id $(rb_t3_alias_candidates "$host") | head -1)"
+  ids="$(rb_t3_resolve_ids $(rb_t3_alias_candidates "$host"))"
+  id_count="$(printf '%s\n' "$ids" | grep -c . || true)"
+  if [ "$id_count" -gt 1 ]; then
+    echo "    [FAIL] '$host' matches $id_count local links; refusing to guess." >&2
+    printf '%s\n' "$ids" | sed 's/^/        /'
+    echo "        Re-run with --id <environmentId> to pick one." >&2
+    return 1
+  fi
+  id="$(printf '%s\n' "$ids" | head -1)"
   # --local-only is what deploy.sh --uninstall passes when the remote
   # teardown has already run, and what an operator passes to drop only the
   # link. Anything else tears the remote surface down too.
@@ -213,7 +224,7 @@ unpair_host() {
     teardown_remote "$host" || return 1
   fi
   if [ -n "$id" ]; then
-    unlink_locally "$id" "$host"
+    unlink_locally "$id" "$host" || return 1
   elif [ "$(rb_t3_cli)" = "" ]; then
     : # Already reported: no local CLI, so no link can be resolved.
   elif [ "$LINKS_LISTED" = false ]; then

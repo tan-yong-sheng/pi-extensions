@@ -180,6 +180,11 @@ transport_resolve_key() {
   TRANSPORT_KEY=""
   local key rc
   if [ -n "${RB_ACCOUNT:-}" ]; then
+    # An account for a provider this kit cannot drive must not have its
+    # key exported as INSTABOX_API_KEY: that key belongs to another
+    # system, and sending it to InstaBox is how the wrong workspace gets
+    # used silently. Check the provider before the key is resolved.
+    ib_account_provider "$RB_ACCOUNT" >/dev/null || return 1
     key="$(ib_key_for_account "$RB_ACCOUNT")" || return 1
   else
     key="$(ib_key_for_machine "$machine")"

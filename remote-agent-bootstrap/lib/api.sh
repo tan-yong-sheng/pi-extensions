@@ -430,6 +430,11 @@ ib_wait_operation() {
 # ib_wait_state MACHINE_ID STATE [TIMEOUT_SECONDS]
 #
 # Poll a sandbox until its `state` reaches STATE. Prints the machine JSON.
+#
+# Waiting for `running` also waits for `.runtime.ready`: the machine state
+# flips to running before the runtime inside it accepts commands, so a
+# state-only wait lets the next exec fail on a sandbox that is still
+# booting. Other states have no ready flag and match on state alone.
 ib_wait_state() {
   # waited measures real elapsed time (request latency plus the sleep),
   # not a nominal per-iteration count.
@@ -445,8 +450,10 @@ ib_wait_state() {
     local state
     state="$(jq -r '.state // empty' "$body")"
     if [ "$state" = "$want" ]; then
-      cat "$body"
-      return 0
+      if [ "$want" != running ] || [ "$(jq -r '.runtime.ready // false' "$body")" = true ]; then
+        cat "$body"
+        return 0
+      fi
     fi
     case "$state" in
       error|deleted)

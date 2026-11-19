@@ -438,6 +438,12 @@ rb_declared_target_list() {
   local account
   while IFS= read -r account; do
     [ -n "$account" ] || continue
+    # A machine declared under an account for a provider this kit cannot
+    # drive is not an InstaBox target: emitting it as `instabox:<name>`
+    # would send the declaration to the InstaBox API and, worse, could
+    # match an unrelated InstaBox machine of the same name. Skip the
+    # account; ib_account_provider's own error names the bad provider.
+    ib_account_provider "$account" >/dev/null || continue
     rb_config_account_machines "$account" 2>/dev/null
   done < <(rb_config_accounts) | awk 'NF && !seen[$0]++'
 }

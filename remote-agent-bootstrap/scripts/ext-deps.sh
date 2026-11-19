@@ -26,9 +26,10 @@ do
 done
 
 if [ -z "$INSTALLER" ]; then
-  echo "    [!] extensions/lib/install-deps.ts not found on the target; skipped extension binary deps."
-  echo "    [!] If dcg is missing, the destructive-command guard FAILS OPEN: every command is allowed."
-  exit 0
+  echo "    [FAIL] extensions/lib/install-deps.{js,ts} not found on the target." >&2
+  echo "    [FAIL] The extensions sync did not include the installer; without it" >&2
+  echo "    [FAIL] dcg may be missing and the destructive-command guard FAILS OPEN." >&2
+  exit 1
 fi
 
 # The installer needs a JS runtime. Pi ships one, but a headless target may
@@ -38,9 +39,9 @@ if command -v bun >/dev/null 2>&1; then
 elif command -v node >/dev/null 2>&1; then
   RUNNER="node"
 else
-  echo "    [!] No bun or node on the target; skipped extension binary deps."
-  echo "    [!] If dcg is missing, the destructive-command guard FAILS OPEN: every command is allowed."
-  exit 0
+  echo "    [FAIL] No bun or node on the target; cannot run the extension dependency installer." >&2
+  echo "    [FAIL] Install node or bun, or the dcg guard may be missing and FAIL OPEN." >&2
+  exit 1
 fi
 
 RUNNER_FLAGS=()
@@ -79,11 +80,14 @@ trap 'rm -f "$INSTALL_LOG"' EXIT
 if ( set -o pipefail; "$RUNNER" ${RUNNER_FLAGS[@]+"${RUNNER_FLAGS[@]}"} "$INSTALLER" 2>&1 | tee "$INSTALL_LOG" | sed 's/^/    /' ); then
   echo "    [OK] extension binary dependencies installed"
 else
-  # Not fatal: the target is still usable, but dcg's absence means the
-  # destructive-command guard is inactive. Say so loudly.
-  echo "    [!] some dependencies could not be installed."
-  echo "    [!] If dcg is missing, the destructive-command guard FAILS OPEN:"
-  echo "    [!] every command is allowed, and nothing warns the user."
+  # The installer exits nonzero when a required binary (dcg) could not be
+  # installed. That is not survivable: without dcg the destructive-command
+  # guard FAILS OPEN, so a green component would lie about the target's
+  # safety. Fail the deploy instead of reporting a partial success.
+  echo "    [FAIL] the extension dependency installer failed; a required binary" >&2
+  echo "    [FAIL] could not be installed. If dcg is missing, the destructive-command" >&2
+  echo "    [FAIL] guard FAILS OPEN and every command is allowed." >&2
+  exit 1
 fi
 
 # Merge with an earlier run's list rather than replacing it: a re-deploy

@@ -16,6 +16,7 @@
  * Exit codes: 0 everything required is present, 1 a required binary could not
  * be installed, 2 usage error.
  */
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -98,6 +99,13 @@ function releaseUrl(dep: BinaryDependency, asset: string): string {
 	return `${dep.source}/releases/download/${dep.version}/${asset}`;
 }
 
+/** spawnSync wrapper — Bun.spawnSync made this file bun-only; node runs it too. */
+function runHelper(command: string, commandArgs: string[]): { code: number; stderr: string } {
+	const proc = spawnSync(command, commandArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+	if (proc.error) return { code: 127, stderr: proc.error.message };
+	return { code: proc.status ?? 1, stderr: proc.stderr ?? "" };
+}
+
 async function download(url: string): Promise<Uint8Array> {
 	const res = await fetch(url, { redirect: "follow" });
 	if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
@@ -151,9 +159,9 @@ async function installGithubRelease(dep: BinaryDependency, asset: string): Promi
 		try {
 			const tmp = join(tmpDir, `${dep.name}.tar.xz`);
 			writeFileSync(tmp, data, { mode: 0o600 });
-			const out = Bun.spawnSync(["tar", "-xJf", tmp, "-C", tmpDir], { stderr: "pipe" });
-			if (out.exitCode !== 0) {
-				return { name: dep.name, status: "failed", detail: `tar failed: ${out.stderr.toString()}` };
+			const out = runHelper("tar", ["-xJf", tmp, "-C", tmpDir]);
+			if (out.code !== 0) {
+				return { name: dep.name, status: "failed", detail: `tar failed: ${out.stderr}` };
 			}
 			const extracted = join(tmpDir, dep.name);
 			if (!existsSync(extracted)) {
@@ -208,24 +216,24 @@ async function installGithubReleaseDeb(dep: BinaryDependency, asset: string): Pr
 	const extractDir = join(tmpDir, "extract");
 	mkdirSync(extractDir, { recursive: true });
 	try {
-		const ex = Bun.spawnSync(["dpkg-deb", "-x", tmp, extractDir], { stderr: "pipe" });
-		if (ex.exitCode !== 0) {
+		const ex = runHelper("dpkg-deb", ["-x", tmp, extractDir]);
+		if (ex.code !== 0) {
 			return {
 				name: dep.name,
 				status: "failed",
-				detail: `dpkg-deb extract failed: ${ex.stderr.toString().trim() || "dpkg-deb missing"}`,
+				detail: `dpkg-deb extract failed: ${ex.stderr.trim() || "dpkg-deb missing"}`,
 			};
 		}
 		const binary = join(extractDir, "usr", "bin", dep.name);
 		if (!existsSync(binary)) {
 			return { name: dep.name, status: "failed", detail: `deb did not contain usr/bin/${dep.name}` };
 		}
-		const install = Bun.spawnSync(["sudo", "dpkg", "-i", tmp], { stderr: "pipe", stdout: "pipe" });
-		if (install.exitCode !== 0) {
+		const install = runHelper("sudo", ["dpkg", "-i", tmp]);
+		if (install.code !== 0) {
 			return {
 				name: dep.name,
 				status: "failed",
-				detail: `dpkg -i failed (needs sudo): ${install.stderr.toString().trim().slice(0, 120)}`,
+				detail: `dpkg -i failed (needs sudo): ${install.stderr.trim().slice(0, 120)}`,
 			};
 		}
 	} finally {

@@ -455,10 +455,18 @@ deploy_component() {
         if [ "$DRY_RUN" = true ]; then
           echo "    [dry-run] would extract 'git archive HEAD $name' into the remote ~/.pi/agent"
         else
-          local archive
+          local archive manifest
           archive="$(mktemp "${TMPDIR:-/tmp}/rb-archive.XXXXXX.tar")"
           git -C "$PI_AGENT_DIR" archive --format=tar HEAD "$name" > "$archive"
           transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR" || spec_failed=true
+          if [ "$spec_failed" = false ]; then
+            manifest="$(mktemp "${TMPDIR:-/tmp}/rb-manifest.XXXXXX")"
+            tar -tf "$archive" | grep '/' | grep -v '/$' | sed "s|^|rm -f -- $REMOTE_PI_DIR/|" > "$manifest"
+            if [ -s "$manifest" ]; then
+              transport_put "$TARGET" "$manifest" "$REMOTE_HOME/.rb-installed-$name" || spec_failed=true
+            fi
+            rm -f "$manifest"
+          fi
           rm -f "$archive"
           [ "$spec_failed" = false ] || break
         fi

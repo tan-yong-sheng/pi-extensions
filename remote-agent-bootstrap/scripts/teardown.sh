@@ -85,6 +85,15 @@ run() {
   fi
 }
 
+# remove_synced_tree MANIFEST LABEL — source deploy's recorded removal script.
+remove_synced_tree() {
+  [ -f "$1" ] || { say "[skip] $2 (no record)"; kept=$((kept + 1)); return 0; }
+  [ "$DRY_RUN" = true ] && { say "[dry-run] would remove $2"; removed=$((removed + 1)); return 0; }
+  . "$1" || failures=$((failures + 1))
+  find "$HOME/.pi/agent/${1##*.rb-installed-}" -depth -type d -empty -delete 2>/dev/null
+  remove "$1" "$2 install record"
+}
+
 # ---------------------------------------------------------------------------
 # 1. Magpie: agents, daemon, then Magpie itself
 #
@@ -249,7 +258,7 @@ EXTENSIONS_WERE_PRESENT=false
 [ -d "$HOME/.pi/agent/extensions" ] && EXTENSIONS_WERE_PRESENT=true
 
 if [ "$MAGPIE_RESTORED" = true ]; then
-  remove "$HOME/.pi/agent/extensions" "the synced extensions tree"
+  remove_synced_tree "$HOME/.rb-installed-extensions" "the synced extensions tree"
 else
   say "[skip] the synced extensions and dotfiles (Magpie uninstall failed; leaving agent trees in place)"
 fi
@@ -307,7 +316,7 @@ if [ "$MAGPIE_RESTORED" = true ]; then
   payload="$HOME/.pi/agent/dotfiles"
   remove_mirrored_dotfiles
   remove "$HOME/.rb-dotfiles-manifest" "the dotfiles mirror manifest"
-  remove "$payload" "the synced dotfiles tree"
+  remove_synced_tree "$HOME/.rb-installed-dotfiles" "the synced dotfiles tree"
 fi
 
 # ---------------------------------------------------------------------------
