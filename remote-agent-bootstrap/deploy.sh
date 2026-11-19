@@ -271,7 +271,8 @@ if [ "$UNINSTALL" != true ] && [ -z "$MAGPIE_GATEWAY_KEY" ]; then
 fi
 
 GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
-SKIP_PREFLIGHT=false
+# --skip-preflight sets this during argument parsing; keep that value.
+SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-false}"
 # The Magpie web daemon is bound to localhost unless --lan is given. The
 # fleet reaches it over Tailscale, so --lan is the default here.
 MAGPIE_DAEMON_FLAGS="${MAGPIE_DAEMON_FLAGS:---web --lan}"
@@ -305,7 +306,14 @@ stage_secret() {
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/rb-secret.XXXXXX")"
   printf '%s' "$value" > "$tmp"
-  transport_run "$TARGET" "umask 077; cat > $remote_path" "$tmp"
+  # Remove the destination first. The staged paths are fixed, so a
+  # regular file left from an earlier run — or a symlink planted by
+  # another local user — would otherwise be followed, and `cat >` would
+  # write the secret through the link into a file we did not choose.
+  # `rm -f` unlinks a symlink itself rather than its target, and the
+  # write is chained so a failed unlink stops it instead of silently
+  # falling back to the old path.
+  transport_run "$TARGET" "umask 077; rm -f $remote_path && cat > $remote_path" "$tmp"
   local rc=$?
   rm -f "$tmp"
   return "$rc"
@@ -539,8 +547,20 @@ uninstall_host() {
 
 deploy_host() {
   local host="$1"
+  # Secrets staged on the remote for a component (the Tailscale auth key and
+  # the gateway key). The component script removes its own copy on success;
+  # when a later component fails, these were never consumed and would sit on
+  # the remote until an uninstall. A failed deploy clears them below.
+  local staged=""
   TARGET="$host"
-  transport_resolve "$TARGET"
+  # transport_resolve returns 1 without setting TRANSPORT_TARGET when it
+  # cannot tell what the target is (an unreadable machine list and no SSH
+  # route). Check the status: the banner below would crash on the unset
+  # name under `set -u` instead of reporting the failure.
+  if ! transport_resolve "$TARGET"; then
+    echo "  [FAIL] $TARGET: could not resolve a transport" >&2
+    return 1
+  fi
   echo "============================================================"
   if [ "$UNINSTALL" = true ]; then
     echo "  Uninstalling from: $TRANSPORT_TARGET ($TRANSPORT transport)"
@@ -621,14 +641,22 @@ deploy_host() {
   # the secret never reaches the remote command line.
   while IFS='|' read -r key label group probe_mode kind install notes; do
     [ -n "$key" ] || continue
+    # A dry run only reports what it would do, so it must not stage a
+    # secret: the target is live, and writing the gateway key and the
+    # Tailscale auth key into its /tmp is exactly the change a dry run
+    # promises not to make.
     case "$key" in
       tailscale)
-        if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
-          stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"
+        if [ "$DRY_RUN" != true ] && [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
+          if stage_secret /tmp/.ts_key "$TAILSCALE_AUTH_KEY"; then
+            staged="$staged /tmp/.ts_key"
+          fi
         fi
         ;;
       provider)
-        stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"
+        if [ "$DRY_RUN" != true ] && stage_secret /tmp/.gw_key "$MAGPIE_GATEWAY_KEY"; then
+          staged="$staged /tmp/.gw_key"
+        fi
         ;;
     esac
     # A component that fails must stop the deploy.
@@ -644,6 +672,9 @@ deploy_host() {
     # the host as failed.
     if ! deploy_component "$key"; then
       echo "  [FAIL] component '$key' failed; stopping this host" >&2
+      if [ -n "$staged" ]; then
+        transport_run "$TARGET" "rm -f$staged" >/dev/null 2>&1 || true
+      fi
       return 1
     fi
   done < <(registry_rows)

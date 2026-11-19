@@ -66,6 +66,9 @@ transport_display_name() {
 # fails rather than deploying with no key.
 transport_resolve() {
   local raw="$1"
+  # A key exported for a previous target must not leak into this one:
+  # an SSH target would otherwise still carry the last InstaBox key.
+  unset INSTABOX_API_KEY
 
   case "$raw" in
     ssh:*)
@@ -100,8 +103,26 @@ transport_resolve() {
     # operator named a machine the kit knows about. An unknown bare name
     # stays an SSH host, so a typo is still a DNS failure and not a
     # silent attempt to create a machine.
+    #
+    # A pinned account is an exception with a limit: it says which
+    # account to use, and a machine that does not exist yet is in no
+    # account's list, so the pin is the only way to name its owner
+    # (ADR-013 decision 1). It does not make an SSH host an InstaBox
+    # machine — a bare name the SSH config declares stays SSH, so
+    # `--account` cannot reroute `user@host` into a machine-create
+    # attempt.
     *)
-      if [ -n "${RB_ACCOUNT:-}" ] || rb_account_owns_machine "$raw"; then
+      local owns_rc=0
+      rb_account_owns_machine "$raw" || owns_rc=$?
+      # rc=2 is ownership UNKNOWN — an account's machine list could not be
+      # read — not "not ours". Falling through to SSH would report an
+      # unexplained DNS failure for a machine that may well be ours.
+      if [ "$owns_rc" -eq 2 ] && ! rb_transport_ssh_host "$raw"; then
+        echo "ERROR: cannot tell whether '$raw' is an InstaBox machine: its account's machine list could not be read." >&2
+        return 1
+      fi
+      if [ "$owns_rc" -eq 0 ] ||
+         { [ -n "${RB_ACCOUNT:-}" ] && ! rb_transport_ssh_host "$raw"; }; then
         TRANSPORT="instabox"
         TRANSPORT_TARGET="$raw"
         TRANSPORT_ID="$raw"
@@ -116,6 +137,29 @@ transport_resolve() {
       return 0
       ;;
   esac
+}
+
+# rb_transport_ssh_host NAME
+#
+# True when NAME is declared in the operator's SSH config, i.e. the bare
+# name is an SSH host and must not be re-read as an InstaBox machine.
+#
+# lib/sshconfig.sh is not a dependency of this file, and the config need
+# not exist yet; when either is missing nothing declares the name, so it
+# is not an SSH host.
+rb_transport_ssh_host() {
+  local name="$1"
+  [ -n "${SSH_CONFIG_FILE:-}" ] || return 1
+  [ -f "$SSH_CONFIG_FILE" ] || return 1
+  # lib/sshconfig.sh reads the managed-block markers, which
+  # lib/markedfile.sh defines. Load them when this file is used without
+  # that module, so a marker the caller did not source cannot turn into
+  # an unbound-variable abort inside the probe.
+  local lib
+  lib="$(dirname "${BASH_SOURCE[0]}")"
+  ( if [ -f "$lib/markedfile.sh" ]; then . "$lib/markedfile.sh"; fi
+    if [ -f "$lib/sshconfig.sh" ]; then . "$lib/sshconfig.sh"; fi
+    rb_ssh_host_extract "$SSH_CONFIG_FILE" "$name" >/dev/null 2>&1 )
 }
 
 # transport_resolve_key MACHINE
@@ -182,7 +226,7 @@ transport_release_key() {
 # deploy that does not spend money.
 transport_ensure_ready() {
   local target="$1"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       if [ "${RB_NO_CREATE:-false}" != true ]; then
@@ -206,7 +250,7 @@ transport_ensure_ready() {
 # check before a deploy starts.
 transport_reachable() {
   local target="$1"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_reachable "$TRANSPORT_TARGET"
@@ -227,7 +271,7 @@ transport_reachable() {
 # callers that parse it stay happy.
 transport_run() {
   local target="$1" cmd="$2" stdin_file="${3:-}"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_run "$TRANSPORT_TARGET" "$cmd" "$stdin_file"
@@ -253,7 +297,7 @@ transport_run() {
 transport_run_script() {
   local target="$1" script_file="$2"
   shift 2
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_run_script "$TRANSPORT_TARGET" "$script_file" "$@"
@@ -271,7 +315,7 @@ transport_run_script() {
 # transport_put TARGET LOCAL REMOTE
 transport_put() {
   local target="$1" local="$2" remote="$3"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_put "$TRANSPORT_TARGET" "$local" "$remote"
@@ -289,7 +333,7 @@ transport_put() {
 # transport_get TARGET REMOTE LOCAL
 transport_get() {
   local target="$1" remote="$2" local="$3"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_get "$TRANSPORT_TARGET" "$remote" "$local"
@@ -309,7 +353,7 @@ transport_get() {
 # Extract a local tar archive into a directory on the target.
 transport_extract_tar() {
   local target="$1" local_tar="$2" remote_dir="$3"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_extract_tar "$TRANSPORT_TARGET" "$local_tar" "$remote_dir"
@@ -334,7 +378,7 @@ transport_extract_tar() {
 # ssh_config fragment for it, so no permanent credential is needed.
 transport_ssh_argv() {
   local target="$1"
-  transport_resolve "$target"
+  transport_resolve "$target" || return 1
   case "$TRANSPORT" in
     instabox)
       instabox_ssh_argv "$TRANSPORT_TARGET"
