@@ -42,6 +42,19 @@ groups() {
 
 echo "=== component parity check ==="
 
+# --- 0. component keys are unique -----------------------------------------
+# Two rows sharing a key would silently collapse into one component: the
+# later row's label, group and probe mode would never be reached, so a
+# typo in the key hides a whole component instead of failing the check.
+dup_keys="$(rows | cut -d'|' -f1 | sed 's/[[:space:]]*$//' | sort | uniq -d)"
+if [ -n "$dup_keys" ]; then
+  while IFS= read -r dup_key; do
+    [ -n "$dup_key" ] && fail "duplicate component key '$dup_key'"
+  done <<EOF
+$dup_keys
+EOF
+fi
+
 # --- 1. every registry row has a probe mode -------------------------------
 while IFS='|' read -r key label group probe_mode kind install notes; do
   [ -n "$key" ] || continue

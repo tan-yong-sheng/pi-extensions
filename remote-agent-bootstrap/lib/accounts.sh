@@ -98,7 +98,7 @@ ib_account_list_machines() {
   : > "$tmp"
   while :; do
     if [ -n "$cursor" ]; then
-      status="$(ib_request GET /v1/machines --query "limit=100" --query "cursor=$(ib_urlencode "$cursor")")"
+      status="$(ib_request GET /v1/machines --query "limit=100" --query "cursor=$cursor")"
     else
       status="$(ib_request GET /v1/machines --query "limit=100")"
     fi

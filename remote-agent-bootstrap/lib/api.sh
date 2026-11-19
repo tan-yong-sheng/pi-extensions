@@ -315,7 +315,7 @@ ib_list_machines() {
   echo '{"machines":[],"nextCursor":null}' > "$IB_TMP/machines.json"
   while :; do
     if [ -n "$cursor" ]; then
-      status="$(ib_request GET /v1/machines --query "limit=100" --query "cursor=$(ib_urlencode "$cursor")")"
+      status="$(ib_request GET /v1/machines --query "limit=100" --query "cursor=$cursor")"
     else
       status="$(ib_request GET /v1/machines --query "limit=100")"
     fi
@@ -367,7 +367,7 @@ ib_resolve_snapshot() {
   local cursor="" page
   while :; do
     if [ -n "$cursor" ]; then
-      status="$(ib_request GET /v1/snapshots --query "cursor=$(ib_urlencode "$cursor")")"
+      status="$(ib_request GET /v1/snapshots --query "cursor=$cursor")"
     else
       status="$(ib_request GET /v1/snapshots)"
     fi
@@ -511,7 +511,6 @@ ib_exec() {
   local body code
   body="$(ib_body_file)"
   code="$(jq -r '.exitCode // 0' "$body")"
-  IB_EXIT_CODE="$code"
   # The remote's stdout and stderr are printed straight through, without
   # being captured in a variable first. A command substitution strips
   # trailing newlines, so a captured stdout lost its last newline and the
@@ -524,6 +523,10 @@ ib_exec() {
   jq -j '.stdout // ""' "$body"
   jq -j '.stderr // ""' "$body" >&2
   [ -n "$remote_tmp" ] && instabox_rm_remote_file "$ref" "$remote_tmp"
+  # Set IB_EXIT_CODE only after the remote_tmp cleanup: the cleanup runs
+  # its own ib_exec, which resets and overwrites IB_EXIT_CODE, so an
+  # earlier assignment would report the rm's exit code, not the command's.
+  IB_EXIT_CODE="$code"
   return 0
 }
 

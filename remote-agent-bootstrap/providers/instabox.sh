@@ -849,6 +849,15 @@ cmd_list() {
 
   local acct status
   for acct in "${accounts[@]}"; do
+    # ADR-012: only an InstaBox account's key may be sent to the InstaBox
+    # API. An account naming another (or an unknown) provider is skipped
+    # here rather than leaking its key to the wrong service.
+    if ! ib_account_provider "$acct" >/dev/null 2>&1; then
+      echo ""
+      echo "ACCOUNT  $acct"
+      echo "  SKIP: this account's provider is not instaBox." >&2
+      continue
+    fi
     local key
     key="$(rb_config_account_key "$acct")" || key=""
     if [ -z "$key" ]; then
@@ -858,18 +867,19 @@ cmd_list() {
       continue
     fi
     INSTABOX_API_KEY="$key"
-    status="$(ib_request GET /v1/machines)"
+    # ib_list_machines walks every page of the list route; a single
+    # request would show only the first page and hide the rest.
+    local machines_json
+    machines_json="$(ib_list_machines)" || {
+      # One unusable key must not hide another account's fleet.
+      continue
+    }
     echo ""
     echo "ACCOUNT  $acct"
-    if ! ib_ok "$status"; then
-      # One unusable key must not hide another account's fleet.
-      ib_error
-      continue
-    fi
     printf "%-24s %-30s %-12s %-10s %s\n" "NAME" "ID" "STATE" "DESIRED" "SSH CONFIG"
     printf "%-24s %-30s %-12s %-10s %s\n" \
       "------------------------" "------------------------------" "------------" "----------" "-----------"
-    jq -r '(.machines // [])[] | [.name, .id, .state, .desiredState] | @tsv' "$(ib_body_file)" | while IFS=$'\t' read -r n i s d; do
+    jq -r '(.machines // [])[] | [.name, .id, .state, .desiredState] | @tsv' <<<"$machines_json" | while IFS=$'\t' read -r n i s d; do
       local marker="-"
       rb_ssh_host_extract "$SSH_CONFIG_FILE" "$n" >/dev/null 2>&1 && marker="$SSH_CONFIG_FILE"
       printf "%-24s %-30s %-12s %-10s %s\n" "$n" "$i" "$s" "$d" "$marker"
@@ -1151,19 +1161,33 @@ cmd_snapshot_restore() {
 cmd_snapshots() {
   ensure_config_parsed
   ib_require_key || exit 1
-  local status
-  status="$(ib_request GET /v1/snapshots)"
-  if ! ib_ok "$status"; then
-    ib_error
-    exit 1
-  fi
+  # The list route is paginated: one call returns a single page, and
+  # snapshots past it would be invisible. Walk the cursor the same way
+  # ib_list_machines does.
+  local status cursor="" page acc
+  acc='{"snapshots":[]}'
+  while :; do
+    if [ -n "$cursor" ]; then
+      status="$(ib_request GET /v1/snapshots --query \"cursor=$cursor\")"
+    else
+      status="$(ib_request GET /v1/snapshots)"
+    fi
+    if ! ib_ok "$status"; then
+      ib_error
+      exit 1
+    fi
+    page="$(ib_body_file)"
+    acc="$(jq -c --argjson page "$(jq -c '.snapshots // []' "$page")" \
+      '{snapshots: (.snapshots + $page)}' <<<"$acc")"
+    cursor="$(jq -r '.nextCursor // empty' "$page")"
+    [ -n "$cursor" ] || break
+  done
   printf "%-28s %-30s %-10s %s\n" "NAME" "ID" "STATUS" "SOURCE"
   printf "%-28s %-30s %-10s %s\n" \
     "----------------------------" "------------------------------" "----------" "------------------"
-  jq -r '(.snapshots // [])[] | [.name, .id, .status, (.sourceMachineId // "-")] | @tsv' \
-    "$(ib_body_file)" | while IFS=$'\t' read -r n i s src; do
-      printf "%-28s %-30s %-10s %s\n" "$n" "$i" "$s" "$src"
-    done
+  jq -r '(.snapshots // [])[] | [.name, .id, .status, (.sourceMachineId // "-")] | @tsv' <<<"$acc" | while IFS=$'\t' read -r n i s src; do
+    printf "%-28s %-30s %-10s %s\n" "$n" "$i" "$s" "$src"
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -1195,6 +1219,16 @@ cmd_create() {
     echo "ERROR: use --template or --snapshot, not both." >&2
     exit 1
   fi
+  # The API's snapshotId field takes the snapshot ID, not its name.
+  # ib_resolve_snapshot accepts either, so a documented name works here
+  # the same way it does for snapshot-restore.
+  local snap_id=""
+  if [ -n "$SNAPSHOT" ]; then
+    snap_id="$(ib_resolve_snapshot "$SNAPSHOT")" || {
+      echo "ERROR: could not resolve snapshot '$SNAPSHOT'." >&2
+      exit 1
+    }
+  fi
   # The API refuses an unknown body key (additionalProperties: false), so a
   # typo here would fail server-side with a confusing message.
   ib_check_positive_int "$VCPUS" "vcpus"
@@ -1211,7 +1245,7 @@ cmd_create() {
   body="$(jq -n \
     --arg name "$NAME" \
     --arg template "$TEMPLATE" \
-    --arg snapshot "$SNAPSHOT" \
+    --arg snapshot "$snap_id" \
     --arg org "$ORG" \
     --arg desired "$DESIRED_STATE" \
     --arg vcpus "$VCPUS" \
