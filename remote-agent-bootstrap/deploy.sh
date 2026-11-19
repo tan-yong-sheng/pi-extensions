@@ -270,6 +270,45 @@ if [ "$UNINSTALL" != true ] && [ -z "$MAGPIE_GATEWAY_KEY" ]; then
 fi
 
 GATEWAY_URL="${MAGPIE_GATEWAY_URL:-http://127.0.0.1:3425}"
+
+# hub_tailnet_ip — print this machine's own tailnet address, or fail.
+#
+# `tailscale ip -4` is not the test: it answers from a cached address even
+# when the node is wedged or logged out (see scripts/tailscale.sh). The
+# control plane's own record only counts while the daemon is Running.
+hub_tailnet_ip() {
+  command -v tailscale >/dev/null 2>&1 || return 1
+  tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+if status.get("BackendState") != "Running":
+    sys.exit(1)
+addresses = (status.get("Self") or {}).get("TailscaleIPs") or []
+if not addresses:
+    sys.exit(1)
+print(addresses[0])
+' 2>/dev/null || return 1
+}
+
+# A loopback gateway is right for a single-machine deploy and wrong for
+# every other kind: on a remote target 127.0.0.1 is the target, so the
+# provider the deploy registers can never answer. The hub's tailnet
+# address is reachable from both, so it replaces the default whenever the
+# hub is actually on a running tailnet. When it is not, say what will
+# break instead of minting a provider nothing can reach.
+case "$GATEWAY_URL" in
+  http://127.0.0.1:* | http://localhost:*)
+    if hub_ip="$(hub_tailnet_ip)"; then
+      GATEWAY_URL="http://$hub_ip:${GATEWAY_URL##*:}"
+      echo "[config] gateway: $GATEWAY_URL (this machine's tailnet address; loopback is unreachable from a remote target)"
+    else
+      echo "  [!] GATEWAY_URL is $GATEWAY_URL and this machine is not on a running tailnet." >&2
+      echo "      A remote target will record a provider it cannot reach." >&2
+      echo "      Set MAGPIE_GATEWAY_URL to the hub's tailnet address in $CONFIG_FILE." >&2
+    fi
+    ;;
+esac
+
 # --skip-preflight sets this during argument parsing; keep that value.
 SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-false}"
 # The Magpie web daemon is bound to localhost unless --lan is given. The
@@ -590,7 +629,10 @@ deploy_host() {
       fi
     fi
   elif ! transport_reachable "$TARGET"; then
-    if transport_ensure_ready "$TARGET" >/dev/null; then
+    # An uninstall must never create the thing it was asked to remove: a
+    # missing target is the case the local cleanup exists for, and
+    # creating a machine only to tear it down is billed work for nothing.
+    if [ "$UNINSTALL" != true ] && transport_ensure_ready "$TARGET" >/dev/null; then
       echo "  [OK] Target ready"
     fi
   fi
@@ -734,7 +776,9 @@ PAIR_NOTE=""
 # success, 1 when the host could not be paired.
 pair_host() {
   local host="$1"
-  local target="${host#instabox:}"
+  # Any transport spelling: the fleet keeps a target as it was declared,
+  # and "ssh:box" is as valid as "instabox:box" (lib/transport.sh:74).
+  local target="${host#*:}"
   local pair_out pair_row app_row pair_url pair_token app_link
   local pair_state pair_fail existing_link
 

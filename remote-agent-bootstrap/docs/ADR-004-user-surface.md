@@ -71,7 +71,7 @@ surface is:
 | `t3-pair.sh` | Pair a T3 environment, and link it locally |
 | `t3-unpair.sh` | Drop the local T3 link, and tear down the remote T3 surface |
 | `start.sh` / `stop.sh` | Pause and resume InstaBox sandboxes without tearing anything down |
-| `providers/instabox.sh` | Manage InstaBox sandboxes (create, start, stop, pause, resume, delete, snapshots) |
+| `providers/instabox.sh` | Manage InstaBox sandboxes (create, start, stop, suspend, resume, delete, snapshots) |
 
 The reasoning is ADR-001's: the toolkit is small, and each script is
 self-contained enough to read top to bottom. A dispatcher would add a layer
@@ -135,13 +135,13 @@ target and in the local config, in reverse order:
 
 | Order | What | How |
 |---|---|---|
-| 1 | Magpie agents and settings | `magpie uninstall --yes` (native; restores each agent's own settings) |
-| 2 | Magpie web daemon | `magpie daemon uninstall` |
+| 1 | Magpie web daemon | `magpie daemon uninstall` (the service goes first, explicitly) |
+| 2 | Magpie agents and settings | `magpie uninstall --yes` (native; restores each agent's own settings) |
 | 3 | Pi coding agent runtime | remove the install the deploy made |
 | 4 | Synced extensions and dotfiles | remove the synced trees only |
 | 5 | T3 Code and its service | `systemctl --user disable --now t3code`, remove the runtime |
 | 6 | Tailscale | `tailscale logout`, stop the service |
-| 7 | Local SSH config entry | remove `ssh.d/<name>.conf` |
+| 7 | Local SSH config entry | remove `ssh.d/<name>.conf` (InstaBox targets only; the sandbox is the reason the entry exists) |
 | 8 | The local T3 Code link | `t3 environment unlink <environment-id>` |
 | 9 | The sandbox itself | `providers/instabox.sh delete` (only for `instabox:` targets, and only with `--yes`) |
 

@@ -77,6 +77,13 @@ else
   failures=$((failures + 1))
 fi
 
+# Nothing below reads config.toml correctly without it, and a dozen
+# unrelated failures bury the one that matters.
+if [ "$failures" -gt 0 ]; then
+  echo "FAIL: fix the interpreter above before the other checks can mean anything" >&2
+  exit 1
+fi
+
 # --- 2. syntax ------------------------------------------------------------
 section "shell syntax"
 scripts=(
@@ -85,6 +92,9 @@ scripts=(
   t3-pair.sh
   t3-unpair.sh
   delete.sh
+  start.sh
+  stop.sh
+  uninstall.sh
   providers/instabox.sh
 )
 while IFS= read -r f; do scripts+=("$f"); done < <(ls lib/*.sh scripts/*.sh 2>/dev/null)

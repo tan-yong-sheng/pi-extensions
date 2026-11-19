@@ -161,7 +161,8 @@ The check will tell you which of these you forgot.
 
 `scripts/validate.sh` runs every check the kit has. It is wired to the
 pre-commit hook, so it runs on every commit. CircleCI is the CI provider for
-this kit: the repository-root `.circleci/config.yml` runs this same script in
+this kit: the repository root's `.circleci/config.yml` (one level above this
+directory) runs this same script in
 a `cimg/python` container, on branch pushes and on pull requests. Do not add
 GitHub Actions workflows for this kit. The pipeline validates changes; it does
 not deploy hosts. Deployments remain an explicit operator action through

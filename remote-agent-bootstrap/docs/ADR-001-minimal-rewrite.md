@@ -60,7 +60,9 @@ script and ADR is preserved there for cherry-picking if a real fleet returns.
 ## Consequences
 
 - Deploy is one command per host: `MAGPIE_GATEWAY_KEY=... ./deploy.sh <host>`
-- Re-deploy is safe (idempotent): provider re-add, extensions re-sync, agents re-route
+- Re-deploy is safe to re-run: provider re-add, extensions re-sync, agents re-route.
+  It is not a mirror: the extension payload is extracted over the existing tree
+  (`ssh_extract_tar`), so a file deleted from the payload survives on the host.
 - If Magpie adds native fleet deploy, this script becomes unnecessary
 - The old kit remains on `feat/remote-agent-bootstrap-kit` for reference
 
