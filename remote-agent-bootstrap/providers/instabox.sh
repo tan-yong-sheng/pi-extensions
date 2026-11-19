@@ -264,7 +264,16 @@ while [ $# -gt 0 ]; do
     --deploy-args=*)   DEPLOY_ARGS="${1#*=}"; shift ;;
     -h|--help)         usage; exit 0 ;;
     -*)                echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
-    *)                 TARGET="${1:-}"; shift ;;
+    *)
+      # A second positional would silently replace the target. The
+      # confirmation prompt names the machine from the API, so an operator
+      # who typed two names would never see which one was dropped.
+      if [ -n "$TARGET" ]; then
+        echo "ERROR: unexpected argument '$1' (target is already '$TARGET')." >&2
+        usage >&2
+        exit 1
+      fi
+      TARGET="${1:-}"; shift ;;
   esac
 done
 
@@ -324,13 +333,24 @@ write_ssh_entry() {
     ensure_ssh_defaults
     block="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-block.XXXXXX")" || exit 1
     composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; exit 1; }
-    rb_ssh_managed_block "$alias" "$host" "$port" "$user" > "$block"
+    # rb_ssh_managed_block prints nothing and fails on an empty alias,
+    # host, or user, or a non-numeric port. Composing with that empty
+    # block would DELETE the existing entry and still report success.
+    if ! rb_ssh_managed_block "$alias" "$host" "$port" "$user" > "$block"; then
+      echo "ERROR: cannot build the SSH config block for '$alias': alias, host, and user must be non-empty and port numeric." >&2
+      rm -f "$block" "$composed"
+      exit 1
+    fi
     if ! rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"; then
       rm -f "$block" "$composed"
       exit 1
     fi
     rm -f "$block"
-    rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
+    if ! rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"; then
+      echo "ERROR: cannot replace $SSH_CONFIG_FILE." >&2
+      rm -f "$composed"
+      exit 1
+    fi
     rm -f "$composed"
     echo "  Wrote SSH config: $SSH_CONFIG_FILE (Host $alias)"
   )
@@ -383,19 +403,26 @@ refresh_known_host() {
   # leaves the stale line behind and the next ssh still fails. awk does
   # the match because a grep pattern cannot be anchored AND fixed-string
   # at the same time, and $host may contain regex metacharacters.
+  # The rewrite is atomic. An awk failure used to leave the temp file
+  # empty and the following `cat` then wiped every other host's key; the
+  # temp file is created beside the target so the rename stays on one
+  # filesystem.
   local tmp
-  tmp="$(mktemp)"
+  tmp="$(mktemp "$(dirname "$SSH_KNOWN_HOSTS")/.rb-known-hosts.XXXXXX")" || return 1
   if [ -f "$SSH_KNOWN_HOSTS" ]; then
-    RB_H="$host" RB_P="$port" awk '
+    if ! RB_H="$host" RB_P="$port" awk '
       index($0, "[" ENVIRON["RB_H"] "]:" ENVIRON["RB_P"] " ") == 1 { next }
       ENVIRON["RB_P"] == "22" && index($0, ENVIRON["RB_H"] " ") == 1 { next }
       { print }
-    ' "$SSH_KNOWN_HOSTS" > "$tmp" 2>/dev/null || true
+    ' "$SSH_KNOWN_HOSTS" > "$tmp"; then
+      echo "WARNING: cannot rewrite $SSH_KNOWN_HOSTS; the host key was not refreshed." >&2
+      rm -f "$tmp"
+      return 1
+    fi
   fi
   printf '%s\n' "$scanned" >> "$tmp"
-  cat "$tmp" > "$SSH_KNOWN_HOSTS"
-  rm -f "$tmp"
-  chmod 600 "$SSH_KNOWN_HOSTS"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$SSH_KNOWN_HOSTS"
   echo "  Refreshed the host key for $host:$port."
 }
 
@@ -914,10 +941,18 @@ cmd_snapshot() {
     while [ "$snap_state" != "ready" ] && [ "$waited" -lt 300 ]; do
       sleep 5
       waited=$((waited + 5))
-      snap_state="$(ib_request GET "/v1/snapshots/$snap_id" >/dev/null 2>&1; jq -r '.status // "unknown"' "$(ib_body_file)")"
+      # A failed status read used to look like "unknown", kept the loop
+      # running for the full five minutes, and still exited 0.
+      if ! ib_request GET "/v1/snapshots/$snap_id" >/dev/null 2>&1; then
+        echo "ERROR: cannot read the status of snapshot $snap_id." >&2
+        exit 1
+      fi
+      snap_state="$(jq -r '.status // "unknown"' "$(ib_body_file)")"
     done
     if [ "$snap_state" != "ready" ]; then
-      echo "WARNING: snapshot $snap_id is '$snap_state', not 'ready'. Check 'snapshots'." >&2
+      echo "ERROR: snapshot $snap_id is '$snap_state', not 'ready' after 300s." >&2
+      echo "  Check '$0 snapshots'." >&2
+      exit 1
     fi
   fi
 
@@ -1231,13 +1266,14 @@ cmd_create() {
     exit 1
   fi
 
-  cmd_write_ssh_entry "$resolved"
-
   # The declaration in config.toml is the operator's stated fleet
   # (ADR-014 decision 3): a declared machine is a target, so
   # `deploy.sh --all` finds it without an ssh_config. The account is
   # the one the machine belongs to — the operator's --account, or the
   # sole configured account.
+  #
+  # It comes before the token mint below: a mint failure then leaves a
+  # running sandbox that stays visible to `deploy.sh --all`.
   local owner
   owner="$ACCOUNT"
   if [ -z "$owner" ]; then
@@ -1250,6 +1286,8 @@ cmd_create() {
       echo "  [!] could not declare '$NAME' in $CONFIG_FILE; add it by hand." >&2
     fi
   fi
+
+  cmd_write_ssh_entry "$resolved" || return 1
 
   # The name is what the operator uses everywhere else (the SSH alias, the
   # deploy target), so the instructions must name it, not the ID.
@@ -1267,7 +1305,7 @@ cmd_create() {
     set -f
     # shellcheck disable=SC2206
     dargs=( $DEPLOY_ARGS )
-    [ "$had_f" = 0 ] && set +f
+    if [ "$had_f" = 0 ]; then set +f; fi
     "$DIR/deploy.sh" "instabox:$NAME" ${dargs[@]+"${dargs[@]}"}
     return $?
   fi
@@ -1294,7 +1332,7 @@ cmd_write_ssh_entry() {
   port="$(jq -r '.port // 22' "$(ib_body_file)")"
   [ -n "$token" ] || { echo "ERROR: InstaBox returned no SSH token." >&2; return 1; }
 
-  write_ssh_entry "$name" "$host" "$port" "$token"
+  write_ssh_entry "$name" "$host" "$port" "$token" || return 1
   echo "  SSH entry: $SSH_CONFIG_FILE (Host $name)"
   echo "  ssh $name   (token expires $((SSH_TTL / 86400))d)"
 }
@@ -1611,7 +1649,7 @@ cmd_exists() {
       continue
     fi
     INSTABOX_API_KEY="$key"
-    status="$(ib_request GET "/v1/machines/$TARGET")"
+    status="$(ib_request GET "/v1/machines/$(ib_urlencode "$TARGET")")"
     if ib_ok "$status"; then
       jq -r '.state // "unknown"' "$(ib_body_file)" 2>/dev/null
       return 0
@@ -1673,13 +1711,7 @@ cmd_delete() {
     fi
   fi
 
-  # Revoke the SSH tokens first, so the credential dies with the sandbox.
   local status
-  status="$(ib_request DELETE "/v1/machines/$id/ssh-tokens")"
-  if ib_ok "$status"; then
-    echo "  Revoked SSH tokens."
-  fi
-
   status="$(ib_request DELETE "/v1/machines/$id" \
     --idem "$(ib_idem_key rb-delete)" \
     --header "X-Confirm-Delete: $id")"
@@ -1691,6 +1723,15 @@ cmd_delete() {
   op_id="$(jq -r '.id // empty' "$(ib_body_file)")"
   echo "Delete accepted (operation $op_id). Waiting..."
   ib_wait_operation "$op_id" 300 >/dev/null || { echo "ERROR: the delete operation failed." >&2; exit 1; }
+
+  # The tokens go only after the machine is gone. Revoking them first left
+  # a still-running sandbox with dead credentials whenever the delete then
+  # failed, which reads as a broken key on the operator's side. A sandbox
+  # deleted with live tokens takes them with it.
+  status="$(ib_request DELETE "/v1/machines/$id/ssh-tokens")"
+  if ib_ok "$status"; then
+    echo "  Revoked SSH tokens."
+  fi
 
   remove_ssh_entry "$name"
 
