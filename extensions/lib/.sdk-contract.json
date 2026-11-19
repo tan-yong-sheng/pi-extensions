@@ -1,13 +1,13 @@
 {
   "format": 2,
   "sdkVersion": "1.5.2",
-  "capturedAt": "2026-11-19T10:33:12.713Z",
+  "capturedAt": "2026-11-19T17:16:40.981Z",
   "packages": {
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@earendil-works/pi-tui": "1.5.2",
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-agent-core": "1.5.2",
-    "typebox": "1.3.34"
+    "typebox": "1.4.7"
   },
   "symbols": {
     "@earendil-works/pi-coding-agent": {
@@ -60,7 +60,7 @@
     },
     "typebox": {
       "Type": "typeof import(\"<ROOT>/node_modules/typebox/build/typebox\")  // typebox.d.mts",
-      "Static": "Result  // static.d.mts"
+      "Static": "Static<Type, Context, Result>  // static.d.mts"
     },
     "@earendil-works/pi-ai": {
       "StringEnum": "<T extends readonly string[]>(values: T, options?: { description?: string | undefined; default?: T[number] | undefined; } | undefined): Schema<T[number]>  // string-enum.d.ts"

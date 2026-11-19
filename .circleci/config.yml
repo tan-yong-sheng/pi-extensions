@@ -1,0 +1,35 @@
+version: 2.1
+
+jobs:
+  verify:
+    docker:
+      - image: oven/bun:1.4
+    working_directory: ~/project
+    steps:
+      - checkout
+      - run:
+          name: Install git
+          command: |
+            if ! command -v git >/dev/null 2>&1; then
+              apt-get update && apt-get install -y --no-install-recommends git
+            fi
+            # Tests commit in repos that only set a local identity (or none,
+            # for `git commit-tree` in a bare clone), so provide the ambient
+            # identity a developer machine has.
+            git config --global user.email "ci@example.com"
+            git config --global user.name "CircleCI"
+      - run:
+          name: Install dependencies
+          command: cd extensions && bun install
+      - run:
+          name: Typecheck
+          command: cd extensions && bun run typecheck
+      - run:
+          name: Test
+          command: cd extensions && bun test
+
+workflows:
+  version: 2
+  build:
+    jobs:
+      - verify

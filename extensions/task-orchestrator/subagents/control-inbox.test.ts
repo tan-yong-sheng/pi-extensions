@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -405,9 +405,11 @@ describe("consumeControlInbox", () => {
 			// rejected surface.
 			mkdirSync(join(dir, "steer"), { recursive: true });
 			writeFileSync(join(dir, "steer", "bad-json.json"), "{not json");
-			// Make the destination unwritable so the claim fails.
-			mkdirSync(join(dir, "rejected"), { recursive: true, mode: 0o700 });
-			mkdirSync(join(dir, "rejected", "steer"), { mode: 0o500 });
+			// Make the claim fail deterministically for any uid: a directory already
+			// occupies the claim destination, so link(2) fails EEXIST even for root
+			// (CI containers run as root, which ignores the chmod-based unwritable
+			// directory this test used before).
+			mkdirSync(join(dir, "rejected", "steer", "bad-json.json"), { recursive: true });
 			const first = consumeControlInbox(dir);
 			// Not reported as a rejection: the move never happened.
 			expect(first.rejected).toEqual([]);
@@ -423,12 +425,6 @@ describe("consumeControlInbox", () => {
 			// The file is still in the live lane (it was never moved).
 			expect(laneFiles(dir, "steer")).toEqual(["bad-json.json"]);
 		} finally {
-			// Restore write permission so the cleanup can remove the tree.
-			try {
-				chmodSync(join(dir, "rejected", "steer"), 0o700);
-			} catch {
-				// Best-effort: the cleanup removes the tree recursively anyway.
-			}
 			cleanup();
 		}
 	});
