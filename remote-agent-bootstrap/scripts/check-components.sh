@@ -45,7 +45,16 @@ echo "=== component parity check ==="
 # --- 1. every registry row has a probe mode -------------------------------
 while IFS='|' read -r key label group probe_mode kind install notes; do
   [ -n "$key" ] || continue
-  if ! grep -qE "^[[:space:]]*(${probe_mode}|${probe_mode}\|)" "$PROBE"; then
+  # probe_mode is interpolated into an ERE below; restrict it to the
+  # character set real modes use so a malformed row cannot widen the match
+  # (an empty mode once made the pattern match every line of probe.sh).
+  case "$probe_mode" in
+    ''|*[!a-z0-9:-]*)
+      fail "$key: probe_mode '$probe_mode' is empty or unsafe"
+      continue
+      ;;
+  esac
+  if ! grep -qE "^[[:space:]]*${probe_mode}\)" "$PROBE"; then
     fail "$key: probe.sh has no '$probe_mode' mode"
   fi
 done < <(rows)
@@ -56,10 +65,17 @@ done < <(rows)
 # drill-down is a component the operator cannot inspect in one place.
 while IFS= read -r group; do
   [ -n "$group" ] || continue
+  # group is interpolated into EREs below; keep it to the group-name charset.
+  case "$group" in
+    *[!a-z0-9_-]*)
+      fail "group '$group': unsafe characters in group name"
+      continue
+      ;;
+  esac
   if ! grep -qE "^[[:space:]]*group:${group}\)" "$PROBE"; then
     fail "group '$group': probe.sh has no 'group:$group' mode"
   fi
-  if ! grep -qE "^[[:space:]]*${group}\)" "$STATUS"; then
+  if ! grep -qE "^[[:space:]]*${group}\)[[:space:]]*(#.*)?$" "$STATUS"; then
     fail "group '$group': status.sh has no '$group' drill-down"
   fi
 done < <(groups)
@@ -68,7 +84,13 @@ done < <(groups)
 while IFS='|' read -r key label group probe_mode kind install notes; do
   [ -n "$key" ] || continue
   [ "$install" != "-" ] || continue
+  # An empty install field is a malformed row, not "nothing to install":
+  # '-' is the explicit opt-out.
+  [ -n "$install" ] || { fail "$key: empty install spec"; continue; }
   old_ifs="$IFS"; IFS=','
+  # Disable globbing so an install spec containing glob characters cannot
+  # be expanded against the caller's cwd before the split.
+  set -f
   for spec in $install; do
     IFS="$old_ifs"
     case "$spec" in
@@ -90,13 +112,15 @@ while IFS='|' read -r key label group probe_mode kind install notes; do
     esac
     IFS=','
   done
+  set +f
   IFS="$old_ifs"
 done < <(rows)
 
 # --- 5. every deployable script is registered -----------------------------
 #
-# A script under scripts/ that no registry row names is dead weight: it can
-# never run from deploy.sh. A few are exempt, and the exemption is narrow on
+# A top-level *.sh script under scripts/ that no registry row names is
+# dead weight: it can never run from deploy.sh. A few are exempt, and the
+# exemption is narrow on
 # purpose: each one runs on the CONTROL machine or is a gate, and none of
 # them installs a component on a target.
 #
@@ -130,6 +154,7 @@ done < <(rows)
 #                          migration; runs on the control machine, never
 #                          installed on a target
 #   test-provision.sh      the test for target provisioning; runs on the
+#                          control machine, never installed on a target
 #   test-discovery.sh      the test for target discovery and the
 #                           diagnostics; runs on the control machine only.
 #   test-machine-decl.sh   the test for the machine declaration writer;
@@ -166,6 +191,17 @@ done < <(rows)
 #   test-agent-routing.sh  the test for the agent-routing check; runs on
 #                          the control machine, never installed on a
 #                          target
+#   test-markedfile.sh     the test for lib/markedfile.sh; runs on the
+#                          control machine, never installed on a target
+#   test-sshconfig.sh      the test for lib/sshconfig.sh; runs on the
+#                          control machine, never installed on a target
+#   test-instabox-ssh.sh   the test for the ssh_config lifecycle in
+#                          providers/instabox.sh; runs on the control
+#                          machine, never installed on a target
+#   test-t3-providers.sh   the test for T3 provider enablement; runs on
+#                          the control machine, never installed on a target
+#   test-t3-unpair.sh      the test for the T3 unpair flow; runs on the
+#                          control machine, never installed on a target
 #   component-state.sh     the component probe the fleet verifier runs on
 #                          a target; runs on the control machine, never
 #                          installed on a target
@@ -173,8 +209,44 @@ done < <(rows)
 #                          machine, never installed on a target
 while IFS= read -r script; do
   name="$(basename "$script")"
+  # One name per line so the list can be diffed against the documented
+  # rationale above.
   case "$name" in
-    probe.sh|check-components.sh|teardown.sh|t3-pair.sh|t3-unpair.sh|validate.sh|test-targets.sh|test-ssh.sh|test-tailscale.sh|test-deploy-failure.sh|test-markedfile.sh|test-sshconfig.sh|test-instabox-ssh.sh|test-config.sh|test-accounts.sh|test-account-write.sh|test-provision.sh|test-discovery.sh|test-machine-decl.sh|test-preflight.sh|test-t3-providers.sh|test-delete.sh|test-exec-output.sh|test-pairing-report.sh|test-t3-expiry.sh|test-uninstall.sh|test-verify-fleet-args.sh|test-app-link.sh|test-two-tokens.sh|test-cleanup.sh|test-scratch-clean.sh|test-agent-routing.sh|component-state.sh|verify-fleet.sh) continue ;;
+    probe.sh) continue ;;
+    check-components.sh) continue ;;
+    teardown.sh) continue ;;
+    t3-pair.sh) continue ;;
+    t3-unpair.sh) continue ;;
+    validate.sh) continue ;;
+    test-targets.sh) continue ;;
+    test-ssh.sh) continue ;;
+    test-tailscale.sh) continue ;;
+    test-deploy-failure.sh) continue ;;
+    test-markedfile.sh) continue ;;
+    test-sshconfig.sh) continue ;;
+    test-instabox-ssh.sh) continue ;;
+    test-config.sh) continue ;;
+    test-accounts.sh) continue ;;
+    test-account-write.sh) continue ;;
+    test-provision.sh) continue ;;
+    test-discovery.sh) continue ;;
+    test-machine-decl.sh) continue ;;
+    test-preflight.sh) continue ;;
+    test-t3-providers.sh) continue ;;
+    test-delete.sh) continue ;;
+    test-exec-output.sh) continue ;;
+    test-pairing-report.sh) continue ;;
+    test-t3-expiry.sh) continue ;;
+    test-uninstall.sh) continue ;;
+    test-verify-fleet-args.sh) continue ;;
+    test-app-link.sh) continue ;;
+    test-two-tokens.sh) continue ;;
+    test-cleanup.sh) continue ;;
+    test-scratch-clean.sh) continue ;;
+    test-agent-routing.sh) continue ;;
+    test-t3-unpair.sh) continue ;;
+    component-state.sh) continue ;;
+    verify-fleet.sh) continue ;;
   esac
   if ! grep -q "script:$name" "$REGISTRY"; then
     fail "scripts/$name is not registered in lib/components.tsv"
@@ -187,18 +259,23 @@ done < <(find "$DIR/scripts" -maxdepth 1 -type f -name '*.sh' | sort)
 # reports a group the operator cannot see in the overview, and no deploy
 # step can install it. That is the same drift the ADR forbids, read from
 # the other end.
-probe_modes="$(grep -oE '^[[:space:]]+(group:)?[a-z][a-z0-9|_-]*\)' "$PROBE" | tr -d ' )' | sort -u)"
+probe_modes="$(grep -oE '^[[:space:]]+(group:)?[a-z][a-z0-9_-]*\)' "$PROBE" | tr -d '[:blank:]()' | sort -u)" || true
+if [ -z "$probe_modes" ]; then
+  fail "probe.sh has no recognizable case arms"
+fi
 for pm in $probe_modes; do
-  [ "$pm" = "overview" ] && continue
+  if [ "$pm" = "overview" ]; then continue; fi
   case "$pm" in
     group:*)
       g="${pm#group:}"
-      if ! groups | grep -qx "$g"; then
+      if ! groups | grep -qxF "$g"; then
         fail "group probe mode '$pm' has no registry group '$g'"
       fi
       ;;
     *)
-      if ! grep -q "|${pm}|" "$REGISTRY"; then
+      # Compare against field 4 only; a substring match anywhere in the row
+      # would pass for a mode that is not the registered probe mode.
+      if ! awk -F'|' -v m="$pm" '!/^[[:space:]]*#/ && $4 == m {found=1} END {exit !found}' "$REGISTRY"; then
         fail "probe mode '$pm' is not registered in lib/components.tsv"
       fi
       ;;
@@ -206,10 +283,12 @@ for pm in $probe_modes; do
 done
 
 # --- 7. both scripts read the same registry -------------------------------
-if ! grep -q 'lib/components.tsv' "$STATUS"; then
+# Require a non-comment reference: both files mention the registry path in
+# comments, so a bare substring grep would pass even if the read were gone.
+if ! grep -qE '^[[:space:]]*[^#]*lib/components\.tsv' "$STATUS"; then
   fail "status.sh does not read lib/components.tsv"
 fi
-if ! grep -q 'lib/components.tsv' "$DEPLOY"; then
+if ! grep -qE '^[[:space:]]*[^#]*lib/components\.tsv' "$DEPLOY"; then
   fail "deploy.sh does not read lib/components.tsv"
 fi
 
@@ -221,7 +300,9 @@ fi
 while IFS='|' read -r key label group probe_mode kind install notes; do
   [ -n "$key" ] || continue
   [ "$install" != "-" ] || continue
+  [ -n "$install" ] || { fail "$key: empty install spec"; continue; }
   old_ifs="$IFS"; IFS=','
+  set -f
   for spec in $install; do
     IFS="$old_ifs"
     case "$spec" in
@@ -229,6 +310,7 @@ while IFS='|' read -r key label group probe_mode kind install notes; do
     esac
     IFS=','
   done
+  set +f
   IFS="$old_ifs"
 done < <(rows)
 

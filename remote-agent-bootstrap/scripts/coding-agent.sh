@@ -18,17 +18,29 @@ case "$AGENT" in
       exit 0
     fi
 
-    # Detect package manager
+    # Detect package manager. settings.json's npmCommand may name a wrapper
+    # or an absolute path ("/opt/homebrew/bin/npm"); only the basename of a
+    # supported manager is accepted, and the resolved command is kept
+    # separately so the install runs the binary the user configured.
     PKG_MGR=""
+    PKG_MGR_CMD=""
     if [ -f "$HOME/.pi/agent/settings.json" ]; then
-      CMD_VAL="$(python3 -c "import json; d=json.load(open('$HOME/.pi/agent/settings.json')); c=d.get('npmCommand'); print(c[0] if isinstance(c, list) and c else '')" 2>/dev/null || true)"
-      if [ -n "$CMD_VAL" ] && command -v "$CMD_VAL" >/dev/null 2>&1; then
-        PKG_MGR="$CMD_VAL"
-      fi
+      CMD_VAL="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); c=d.get('npmCommand'); print(c[0] if isinstance(c, list) and c else '')" "$HOME/.pi/agent/settings.json" 2>/dev/null || true)"
+      case "${CMD_VAL##*/}" in
+        bun|pnpm|npm)
+          if command -v "$CMD_VAL" >/dev/null 2>&1; then
+            PKG_MGR="${CMD_VAL##*/}"
+            PKG_MGR_CMD="$(command -v "$CMD_VAL")"
+          fi
+          ;;
+      esac
     fi
 
     if [ -z "$PKG_MGR" ]; then
-      if command -v bun >/dev/null 2>&1; then
+      # bun lives in ~/.bun/bin, which a non-interactive PATH usually lacks;
+      # check the well-known location before giving up on it.
+      if command -v bun >/dev/null 2>&1 || [ -x "$HOME/.bun/bin/bun" ]; then
+        export PATH="$HOME/.bun/bin:$PATH"
         PKG_MGR="bun"
       elif command -v pnpm >/dev/null 2>&1; then
         PKG_MGR="pnpm"
@@ -36,6 +48,7 @@ case "$AGENT" in
         PKG_MGR="npm"
       fi
     fi
+    PKG_MGR_CMD="${PKG_MGR_CMD:-$PKG_MGR}"
 
     if [ -z "$PKG_MGR" ]; then
       echo "    [!] No supported package manager found (bun, pnpm, npm); skipped pi coding agent."
@@ -46,21 +59,17 @@ case "$AGENT" in
     PI_INSTALL_OK=false
     case "$PKG_MGR" in
       bun)
-        if bun add -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
+        if "$PKG_MGR_CMD" add -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
           PI_INSTALL_OK=true
-          if [ -f "$HOME/.bun/bin/pi" ]; then
-            mkdir -p "$HOME/.local/bin"
-            ln -sf "$HOME/.bun/bin/pi" "$HOME/.local/bin/pi"
-          fi
         fi
         ;;
       pnpm)
-        if pnpm add -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
+        if "$PKG_MGR_CMD" add -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
           PI_INSTALL_OK=true
         fi
         ;;
       npm)
-        if npm install -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
+        if "$PKG_MGR_CMD" install -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
           PI_INSTALL_OK=true
         fi
         ;;
@@ -72,33 +81,65 @@ case "$AGENT" in
       # (bun lives in ~/.bun/bin, outside a non-interactive PATH).
       printf '%s\n' "$PKG_MGR" > "$HOME/.rb-installed-pi"
 
-      # Make sure ~/.local/bin has pi if npm/pnpm put it elsewhere in PATH
-      BIN_LOC="$(command -v pi 2>/dev/null || true)"
-      if [ -n "$BIN_LOC" ] && [ ! -f "$HOME/.local/bin/pi" ]; then
+      # Find the real binary: the package manager's global bin dir is often
+      # not on a non-interactive PATH (nvm, Homebrew, pnpm's own bin dir).
+      PI_BIN="$(command -v pi 2>/dev/null || true)"
+      if [ -z "$PI_BIN" ]; then
+        for cand in "$HOME/.local/bin/pi" "$HOME/.bun/bin/pi"; do
+          if [ -x "$cand" ]; then PI_BIN="$cand"; break; fi
+        done
+      fi
+      if [ -z "$PI_BIN" ]; then
+        case "$PKG_MGR" in
+          npm)
+            npm_prefix="$("$PKG_MGR_CMD" prefix -g 2>/dev/null || true)"
+            if [ -n "$npm_prefix" ] && [ -x "$npm_prefix/bin/pi" ]; then
+              PI_BIN="$npm_prefix/bin/pi"
+            fi
+            ;;
+          pnpm)
+            pnpm_bin="$("$PKG_MGR_CMD" bin -g 2>/dev/null || true)"
+            if [ -n "$pnpm_bin" ] && [ -x "$pnpm_bin/pi" ]; then
+              PI_BIN="$pnpm_bin/pi"
+            fi
+            ;;
+        esac
+      fi
+      # Link into ~/.local/bin, which is on PATH; never clobber a regular
+      # file a user put there.
+      if [ -n "$PI_BIN" ] && { [ ! -e "$HOME/.local/bin/pi" ] || [ -L "$HOME/.local/bin/pi" ]; }; then
         mkdir -p "$HOME/.local/bin"
-        ln -sf "$BIN_LOC" "$HOME/.local/bin/pi" 2>/dev/null || true
+        ln -sf "$PI_BIN" "$HOME/.local/bin/pi"
       fi
 
       # Backfill npmCommand in settings.json if present
       if [ -f "$HOME/.pi/agent/settings.json" ]; then
-        python3 -c "
-import json
-p = '$HOME/.pi/agent/settings.json'
+        python3 - "$HOME/.pi/agent/settings.json" "$PKG_MGR" <<'PY' 2>/dev/null || true
+import json, sys
+p, mgr = sys.argv[1], sys.argv[2]
 try:
     with open(p, 'r') as f:
         d = json.load(f)
     if 'npmCommand' not in d:
-        d['npmCommand'] = ['$PKG_MGR']
+        d['npmCommand'] = [mgr]
         with open(p, 'w') as f:
             json.dump(d, f, indent=2)
             f.write('\n')
 except Exception:
     pass
-" 2>/dev/null || true
+PY
       fi
-      echo "    [OK] pi installed: $(pi --version 2>/dev/null | head -1 || echo 'ok')"
+
+      PI_VERIFY="$(command -v pi 2>/dev/null || true)"
+      [ -n "$PI_VERIFY" ] || PI_VERIFY="$HOME/.local/bin/pi"
+      if ! "$PI_VERIFY" --version >/dev/null 2>&1; then
+        echo "    [!] pi installed via $PKG_MGR but 'pi --version' failed; the binary is not runnable."
+        exit 1
+      fi
+      echo "    [OK] pi installed: $("$PI_VERIFY" --version 2>/dev/null | head -1 || echo 'present')"
     else
       echo "    [!] Failed to install @earendil-works/pi-coding-agent via $PKG_MGR"
+      exit 1
     fi
     ;;
   none)

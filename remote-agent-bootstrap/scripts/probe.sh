@@ -54,7 +54,12 @@ if [ "$magpie_present" -eq 1 ]; then
   daemon_out="$(printf '%s' "$daemon_out" | head -1)"
   case "$daemon_out" in
     *"isn't installed"*|*"not installed"*|"") daemon="DOWN" ;;
-    *) daemon="OK" ;;
+    # OK only on an explicit running signal. Any other nonempty output —
+    # an error, a usage message, an unexpected status line — is DOWN, not
+    # OK: the probe must not launder a broken daemon into a healthy one.
+    *running*|*Running*|*active*|*Active*|*healthy*|*Healthy*|*ready*|*Ready*)
+      daemon="OK" ;;
+    *) daemon="DOWN" ;;
   esac
 fi
 
@@ -91,7 +96,7 @@ fi
 # dead — the status still read OK). So the probe also reads Self.Online and
 # Health[] from the same JSON, and the column degrades when either says the
 # control connection is broken.
-ts_state=""; ts_ip=""; ts_ver=""; ts_online=""; ts_health=""
+ts_state=""; ts_ip=""; ts_ver=""; ts_online=""; ts_health=""; ts_via_json="0"
 if [ "$ts_present" -eq 1 ]; then
   ts_ver="$(safe "$(tailscale version 2>/dev/null | head -1)")"
   ts_ip="$(safe "$(tailscale ip -4 2>/dev/null | head -1)")"
@@ -110,6 +115,9 @@ except Exception:
     ts_state="$(printf '%s\n' "$ts_json" | sed -n '1p')"
     ts_online="$(printf '%s\n' "$ts_json" | sed -n '2p')"
     ts_health="$(printf '%s\n' "$ts_json" | sed -n '3p')"
+    # Only the JSON path carries Self.Online and Health[]; the text
+    # fallback below cannot prove the control connection is alive.
+    [ -n "$ts_state" ] && ts_via_json="1"
   fi
   if [ -z "$ts_state" ]; then
     ts_state="$(tailscale status --peers=false 2>&1 | head -1 || true)"
@@ -154,9 +162,10 @@ ext_expected="${2:-}"
 # drift as well as the drill-down.
 dot_present=0
 [ -d "$HOME/.config" ] && dot_present=1
-dot_matched="0"; dot_total="0"; dot_drift=""
+dot_matched="0"; dot_total="0"; dot_drift=""; dot_payload_present="0"
 dot_payload="$HOME/.pi/agent/dotfiles/.config"
 if [ -d "$dot_payload" ]; then
+  dot_payload_present="1"
   dot_total="$(find "$dot_payload" -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
   matched=0
   drift=""
@@ -243,8 +252,10 @@ if [ "$ts_present" -eq 1 ]; then
     * )
       # A backend that reports itself Running can still have a dead control
       # connection. Online=false, or any Health[] entry, means the tailnet
-      # is not actually working even though the process is up.
-      if [ "$ts_online" = "false" ] || [ -n "$ts_health" ]; then
+      # is not actually working even though the process is up. Without the
+      # JSON fields there is no evidence either way, so the state degrades
+      # rather than claiming OK.
+      if [ "$ts_via_json" != "1" ] || [ "$ts_online" = "false" ] || [ -n "$ts_health" ]; then
         ts_col="DEGRADED"
       else
         ts_col="OK"
@@ -264,9 +275,17 @@ fi
 
 t3_col="MISSING"; [ "$t3_present" -eq 1 ] && t3_col="OK"
 
+# A partial extension sync (fewer tracked extensions than expected) is
+# PARTIAL, not OK: the directory existing does not mean it holds what the
+# control machine sent.
+pi_ext_count_ok="1"
+if [ -n "$ext_expected" ] && [ "$ext_count" != "$ext_expected" ]; then
+  pi_ext_count_ok="0"
+fi
+
 pi_col="MISSING"
 if [ "$pi_present" -eq 1 ]; then
-  if [ "$ext_present" -eq 1 ] && [ "$deps_present" -eq "$deps_total" ]; then
+  if [ "$ext_present" -eq 1 ] && [ "$deps_present" -eq "$deps_total" ] && [ "$pi_ext_count_ok" -eq 1 ]; then
     pi_col="OK"
   elif [ "$ext_present" -eq 1 ] || [ "$deps_present" -gt 0 ]; then
     pi_col="PARTIAL"
@@ -277,10 +296,17 @@ fi
 
 dot_col="MISSING"
 if [ "$dot_present" -eq 1 ]; then
-  if [ "$dot_total" -gt 0 ] 2>/dev/null; then
-    if [ "$dot_matched" = "$dot_total" ]; then dot_col="OK"; else dot_col="DRIFT"; fi
+  if [ "$dot_payload_present" -eq 1 ]; then
+    if [ "$dot_total" -gt 0 ] 2>/dev/null; then
+      if [ "$dot_matched" = "$dot_total" ]; then dot_col="OK"; else dot_col="DRIFT"; fi
+    else
+      dot_col="OK"
+    fi
   else
-    dot_col="OK"
+    # ~/.config exists but the synced payload that would verify it is
+    # gone. Missing is not the same as an empty payload: the mirror
+    # cannot be checked, so this stays MISSING rather than claiming OK.
+    dot_col="MISSING"
   fi
 fi
 
@@ -289,7 +315,15 @@ fi
 # mirror does not match the payload.
 dotfiles_col="MISSING"
 if [ "$dotrepo_present" -eq 1 ] && [ "$dot_present" -eq 1 ]; then
-  if [ "$dot_col" = "OK" ]; then dotfiles_col="OK"; else dotfiles_col="DRIFT"; fi
+  if [ "$dot_col" = "OK" ]; then
+    dotfiles_col="OK"
+  elif [ "$dot_col" = "MISSING" ]; then
+    # The tree synced and ~/.config exists, but the payload needed to
+    # verify the mirror is absent: partially verifiable, not drifted.
+    dotfiles_col="PARTIAL"
+  else
+    dotfiles_col="DRIFT"
+  fi
 elif [ "$dotrepo_present" -eq 1 ] || [ "$dot_present" -eq 1 ]; then
   dotfiles_col="PARTIAL"
 fi
@@ -323,13 +357,13 @@ case "$mode" in
     echo "$ts_present|$ts_state|$ts_ip|$ts_ver|$ts_online|$ts_health"
     ;;
   magpie)
-    echo "$magpie_present|$prov|$daemon|${agents:-0}|$magpie_ver|$sync_sig"
+    echo "$magpie_present|${prov:-}|$daemon|${agents:-0}|$magpie_ver|${sync_sig:-}"
     ;;
   magpie-daemon)
     echo "$magpie_present|$daemon|$magpie_ver"
     ;;
   provider)
-    echo "$magpie_present|$prov|$sync_sig"
+    echo "$magpie_present|${prov:-}|${sync_sig:-}"
     ;;
   t3)
     echo "$t3_present|$t3_ver|$t3_svc|$t3_mode"

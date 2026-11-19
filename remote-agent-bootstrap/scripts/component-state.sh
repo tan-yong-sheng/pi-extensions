@@ -36,6 +36,17 @@ report() {
   fi
 }
 
+# sha256_of FILE — portable digest: sha256sum on Linux, shasum -a 256 on
+# macOS. Prints nothing when the file cannot be read or no tool exists;
+# callers must treat an empty result as "cannot compare", never as a match.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1
+  fi
+}
+
 # --- tailscale ------------------------------------------------------------
 # The binary, the daemon and the node are three different things. The
 # deploy installs the binary and logs the node in; the teardown removes
@@ -107,9 +118,30 @@ fi
 
 # --- provider (the hub gateway registration) -----------------------------
 # The provider is a Magpie configuration entry, not a file. It is asked
-# of Magpie itself, because that is where it lives.
+# of Magpie's own store, because that is where it lives: `magpie ls` lists
+# agents and their settings, so a substring match there misses a provider
+# no agent uses yet and false-positives on any name or path containing
+# "hub".
 if command -v magpie >/dev/null 2>&1; then
-  if magpie ls 2>/dev/null | grep -qi 'hub'; then
+  provider_json="${XDG_CONFIG_HOME:-$HOME/.config}/magpie/providers.json"
+  provider_found=0
+  if [ -f "$provider_json" ]; then
+    if command -v jq >/dev/null 2>&1; then
+      jq -e 'any(.providers[]?; .id == "hub")' "$provider_json" >/dev/null 2>&1 && provider_found=1
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c 'import json,sys
+try:
+  d=json.load(open(sys.argv[1]))
+  sys.exit(0 if any(p.get("id") == "hub" for p in d.get("providers", [])) else 1)
+except Exception:
+  sys.exit(1)' "$provider_json" && provider_found=1
+    else
+      # Last resort on a host with neither jq nor python3. The pattern can
+      # also match a group's id, which is a known, accepted imprecision.
+      grep -qE '"id"[[:space:]]*:[[:space:]]*"hub"' "$provider_json" && provider_found=1
+    fi
+  fi
+  if [ "$provider_found" = 1 ]; then
     report provider installed "hub registered"
   else
     report provider absent "no hub provider"
@@ -132,13 +164,20 @@ fi
 # model at all.
 if command -v magpie >/dev/null 2>&1; then
   routed=0
+  total=0
   for a in pi claude codex opencode dsh hermes; do
+    total=$((total + 1))
     case "$(magpie "$a" model 2>&1 | head -1)" in
       *hub/*) routed=$((routed + 1)) ;;
     esac
   done
-  if [ "$routed" -gt 0 ]; then
-    report agent-routing installed "$routed/6 agents routed"
+  # All or nothing: the deploy points every agent it knows at the group,
+  # so a partial count means some routings failed — half-configured is
+  # broken, not installed.
+  if [ "$routed" -eq "$total" ]; then
+    report agent-routing installed "$routed/$total agents routed"
+  elif [ "$routed" -gt 0 ]; then
+    report agent-routing broken "only $routed/$total agents routed"
   else
     report agent-routing absent "no agent routed at the hub"
   fi
@@ -230,6 +269,10 @@ fi
 payload="$HOME/.pi/agent/dotfiles/.config"
 if [ ! -d "$payload" ]; then
   report dotfiles absent "no payload to mirror"
+elif ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  # Without a digest tool every comparison would be "" = "" — a silent
+  # pass. Say so instead.
+  report dotfiles broken "no sha256sum or shasum on this host"
 else
   total=0; matched=0; drifted=""
   while IFS= read -r f; do
@@ -237,9 +280,9 @@ else
     total=$((total + 1))
     rel="${f#"$payload"/}"
     if [ -f "$HOME/.config/$rel" ]; then
-      want="$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)"
-      got="$(sha256sum "$HOME/.config/$rel" 2>/dev/null | cut -d' ' -f1)"
-      [ "$want" = "$got" ] && matched=$((matched + 1)) || drifted="$drifted $rel"
+      want="$(sha256_of "$f")"
+      got="$(sha256_of "$HOME/.config/$rel")"
+      [ -n "$want" ] && [ "$want" = "$got" ] && matched=$((matched + 1)) || drifted="$drifted $rel"
     else
       drifted="$drifted $rel"
     fi

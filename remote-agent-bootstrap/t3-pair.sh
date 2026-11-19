@@ -187,9 +187,29 @@ fi
 # Allow. So the app link is read here and never dropped.
 #
 # Prints nothing when the remote minted none.
+#
+# The link goes straight to the platform opener (lib/t3.sh rb_t3_open_app_link),
+# so anything the remote prints in that field would be handed to the OS. The
+# remote is a separate machine and this output is not trusted to name a scheme:
+# only a t3code:// link with no whitespace or control characters is passed on.
+# A rejected link is reported rather than silently dropped, because an operator
+# whose app link vanished would otherwise have nothing to act on.
 # ---------------------------------------------------------------------------
 pair_app_link() {
-  printf '%s\n' "$1" | awk -F'\t' '$1 == "APP" {print $2; exit}'
+  local link
+  link="$(printf '%s\n' "$1" | awk -F'\t' '$1 == "APP" {print $2; exit}')"
+  [ -n "$link" ] || return 0
+  case "$link" in
+    *[[:space:][:cntrl:]]*)
+      echo "  [WARN] ignoring a malformed app link from the remote" >&2
+      return 0
+      ;;
+    t3code://*) printf '%s' "$link" ;;
+    *)
+      echo "  [WARN] ignoring an app link from the remote that is not a t3code:// link" >&2
+      return 0
+      ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -236,7 +256,13 @@ for host in "${TARGETS[@]}"; do
   echo "  Target: $DISPLAY_HOST"
   echo "------------------------------------------------------------"
 
-  REMOTE_OUT="$(transport_run_script "$TARGET" "$DIR/scripts/t3-pair.sh" "$TTL" "$LABEL" 2>&1 || true)"
+  # The remote's exit status is kept rather than discarded: a run that prints a
+  # code but then fails (for example while recording the link) still has to be
+  # reported, so the operator knows to re-pair instead of debugging the app.
+  # The output is collected even on failure because SERVE_STATE and PAIR_FAIL:
+  # on stderr are what explain the failure.
+  REMOTE_RC=0
+  REMOTE_OUT="$(transport_run_script "$TARGET" "$DIR/scripts/t3-pair.sh" "$TTL" "$LABEL" 2>&1)" || REMOTE_RC=$?
 
   STATE="$(printf '%s\n' "$REMOTE_OUT" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
   ROW="$(printf '%s\n' "$REMOTE_OUT" | awk -F'\t' '$1 == "URL" {print; exit}')"
@@ -261,6 +287,11 @@ for host in "${TARGETS[@]}"; do
   BASE_URL="$(printf '%s' "$ROW" | awk -F'\t' '{print $2}')"
   TOKEN="$(printf '%s' "$ROW" | awk -F'\t' '{print $3}')"
   EXPIRES="$(printf '%s' "$ROW" | awk -F'\t' '{print $4}')"
+
+  if [ "$REMOTE_RC" -ne 0 ]; then
+    echo "  [WARN] the remote minted a pairing code but its script exited $REMOTE_RC."
+    echo "         If linking fails, pair again — the code may not be recorded there."
+  fi
 
   # The app link is a SECOND, one-time credential: the peer link above
   # makes the host usable from the CLI, but only the app link puts it in

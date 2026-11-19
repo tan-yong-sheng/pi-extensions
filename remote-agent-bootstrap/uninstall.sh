@@ -54,7 +54,60 @@ SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 # The guard needs the fleet count only when it refuses, so the lib sources
 # and the parse run on that path alone — --help and named targets must not
 # require a parseable config (deploy.sh will report its own config errors).
-if [ $# -eq 0 ]; then
+#
+# "No arguments" is not the only dangerous call: ./uninstall.sh --account
+# prod passes deploy.sh --uninstall a flag list with no target, which
+# deploy.sh resolves to ALL=true — the whole fleet. Scan the arguments the
+# way deploy.sh's parser will and refuse unless a target selector (a bare
+# operand, --all, --host, or --help) is present. deploy.sh treats every
+# unrecognized word, including unknown dash-flags, as a target; mirroring
+# that here would let a typo like --dryrun through, so unknown -words do
+# not count as selectors.
+uninstall_has_target=false
+uninstall_args=("$@")
+uninstall_i=0
+while [ "$uninstall_i" -lt "${#uninstall_args[@]}" ]; do
+  uninstall_word="${uninstall_args[$uninstall_i]}"
+  case "$uninstall_word" in
+    --all)
+      uninstall_has_target=true ;;
+    --host)
+      # deploy.sh takes the next word unconditionally; a missing or
+      # dash-prefixed value leaves HOST bogus/empty and TARGETS empty,
+      # which falls through to ALL=true — so --host only counts as a
+      # selector when a real hostname follows it.
+      if [ $((uninstall_i + 1)) -lt "${#uninstall_args[@]}" ] \
+         && [[ "${uninstall_args[$((uninstall_i + 1))]}" != -* ]]; then
+        uninstall_has_target=true
+        uninstall_i=$((uninstall_i + 1))
+      fi ;;
+    --host=?*)
+      uninstall_has_target=true ;;
+    --pair-ttl|--pair-access|--account)
+      # These consume the next word as their value in deploy.sh.
+      uninstall_i=$((uninstall_i + 1)) ;;
+    --pair-ttl=*|--pair-access=*|--account=*|--coding-agent=*)
+      ;;
+    --coding-agent)
+      # deploy.sh consumes the next word only when it is not an option.
+      if [ $((uninstall_i + 1)) -lt "${#uninstall_args[@]}" ] \
+         && [[ "${uninstall_args[$((uninstall_i + 1))]}" != -* ]]; then
+        uninstall_i=$((uninstall_i + 1))
+      fi ;;
+    -h|--help)
+      uninstall_has_target=true ;;
+    --dry-run|--uninstall|--no-create|--skip-preflight|--no-pair|--no-open)
+      ;;
+    *)
+      # A bare operand is a target; an unknown dash-word is a typo deploy.sh
+      # would misread as one, so it does not count as a selector either.
+      [[ "$uninstall_word" != -* ]] && uninstall_has_target=true ;;
+  esac
+  uninstall_i=$((uninstall_i + 1))
+done
+unset uninstall_args uninstall_i uninstall_word
+
+if [ "$uninstall_has_target" = false ]; then
   discovered=""
   if [ -f "$CONFIG_FILE" ]; then
     # shellcheck source=lib/accounts.sh

@@ -55,6 +55,7 @@ GROUP=""
 TARGETS=()
 TARGET=""
 LIST_ONLY=false
+ALL=false
 
 # ---------------------------------------------------------------------------
 # Load config.toml — parsed, never sourced (ADR-009 decision 6). status.sh
@@ -80,25 +81,6 @@ ensure_config_parsed() {
 # registry_rows — print the registry rows, comments and blank lines removed.
 registry_rows() {
   grep -v '^[[:space:]]*#' "$REGISTRY" | grep -v '^[[:space:]]*$'
-}
-
-# registry_field KEY FIELD — print one field of the row whose key is KEY.
-registry_field() {
-  local want_key="$1" want_field="$2" row
-  while IFS='|' read -r key label group probe_mode kind install notes; do
-    [ "$key" = "$want_key" ] || continue
-    case "$want_field" in
-      key) printf '%s' "$key" ;;
-      label) printf '%s' "$label" ;;
-      group) printf '%s' "$group" ;;
-      probe_mode) printf '%s' "$probe_mode" ;;
-      kind) printf '%s' "$kind" ;;
-      install) printf '%s' "$install" ;;
-      notes) printf '%s' "$notes" ;;
-    esac
-    return 0
-  done < "$REGISTRY"
-  return 1
 }
 
 # registry_groups — print every group, in registry order, without repeats.
@@ -129,11 +111,9 @@ retired_component() {
     [ -n "$key" ] || continue
     if [ "$key" = "$cand" ]; then
       # The component still exists, but it is not a drill-down on its own.
-      case "$cand" in
-        provider|magpie-daemon|agent-routing) printf '%s' "magpie"; return 0 ;;
-        extensions|ext-deps) printf '%s' "pi"; return 0 ;;
-        dotfiles-repo) printf '%s' "dotfiles"; return 0 ;;
-      esac
+      # Field 3 is the group that owns it, so a new retired component
+      # needs no code change here.
+      printf '%s' "$grp"; return 0
     fi
   done < "$REGISTRY"
   return 1
@@ -149,6 +129,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     --all)
+      ALL=true
       shift
       ;;
     --list)
@@ -162,14 +143,18 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       # The first bare word is a group if it names one; anything else is
-      # a host.
+      # a host. Once a group is chosen every later bare word is a host —
+      # a second group name or a retired component name is a mistake, not
+      # a target.
       if [ "$MODE" = "overview" ] && registry_is_group "$1"; then
         MODE="group"
         GROUP="$1"
-      elif [ "$MODE" = "overview" ] && retired_component "$1" >/dev/null; then
-        owner="$(retired_component "$1")"
+      elif owner="$(retired_component "$1")"; then
         echo "'$1' is no longer a drill-down; it is part of the '$owner' group." >&2
         echo "Run './status.sh $owner' for the wide table that includes it." >&2
+        exit 2
+      elif [ "$MODE" = "group" ] && registry_is_group "$1"; then
+        echo "'$1' names a group; a group drill-down takes hosts, not groups." >&2
         exit 2
       else
         TARGETS+=("$1")
@@ -178,6 +163,20 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$ALL" = true ] && [ ${#TARGETS[@]} -gt 0 ]; then
+  echo "--all cannot be combined with explicit hosts." >&2
+  exit 2
+fi
+if [ "$LIST_ONLY" = true ] && [ ${#TARGETS[@]} -gt 0 ]; then
+  echo "--list cannot be combined with explicit hosts." >&2
+  exit 2
+fi
+
+if [ ! -r "$REGISTRY" ]; then
+  echo "Registry not found or unreadable: $REGISTRY" >&2
+  exit 1
+fi
 
 if [ "$LIST_ONLY" = true ]; then
   printf "%-12s %-12s %s\n" "GROUP" "COMPONENTS"
@@ -256,12 +255,13 @@ overview_value() {
 
 print_summary() {
   echo "============================================================"
-  echo "  $ONLINE online, $OFFLINE offline, ${#TARGETS[@]} total"
+  echo "  $ONLINE online, $OFFLINE offline, $ERRORS error, ${#TARGETS[@]} total"
   echo "============================================================"
 }
 
 ONLINE=0
 OFFLINE=0
+ERRORS=0
 
 if [ "$MODE" = "overview" ]; then
   # The overview has one column per group, in registry order. The header is
@@ -307,7 +307,14 @@ if [ "$MODE" = "overview" ]; then
       OFFLINE=$((OFFLINE + 1))
       continue
     fi
-    out="$(probe_remote overview 2>/dev/null || echo '')"
+    if ! out="$(probe_remote overview 2>/dev/null)"; then
+      row_args=("$DISPLAY_HOST")
+      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("ERROR"); done
+      # shellcheck disable=SC2059
+      printf "$fmt" "${row_args[@]}"
+      ERRORS=$((ERRORS + 1))
+      continue
+    fi
     row_args=("$DISPLAY_HOST")
     for g in "${OVERVIEW_GROUPS[@]}"; do
       v="$(overview_value "$g" "$out" 2>/dev/null || true)"
@@ -341,7 +348,10 @@ case "$GROUP" in
         printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:tailscale 2>/dev/null || echo '0||||')"
+      if ! out="$(probe_remote group:tailscale 2>/dev/null)"; then
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
       IFS='|' read -r present state ip ver online health <<< "$out"
       if [ "${present:-0}" != "1" ]; then
         printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-" "-"
@@ -363,7 +373,10 @@ case "$GROUP" in
         printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:magpie 2>/dev/null || echo '0|MISSING|')"
+      if ! out="$(probe_remote group:magpie 2>/dev/null)"; then
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
       IFS='|' read -r present daemon ver <<< "$out"
       if [ "${present:-0}" != "1" ]; then
         printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
@@ -382,7 +395,10 @@ case "$GROUP" in
         printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:t3 2>/dev/null || echo '0||||')"
+      if ! out="$(probe_remote group:t3 2>/dev/null)"; then
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
       IFS='|' read -r present ver svc mode <<< "$out"
       if [ "${present:-0}" != "1" ]; then
         printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
@@ -395,16 +411,24 @@ case "$GROUP" in
   pi)
     printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "DEPENDENCIES" "MISSING" "RUNTIME" "VERSION"
     printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "------------------" "----------" "--------------" "--------------" "----------------------" "------------" "-------"
+    # The expected extension count is what the control machine tracks; the
+    # probe compares it with what the target holds. It is the same for
+    # every host, so derive it once before the loop.
+    if ! expected="$(git -C "$PI_AGENT_DIR" ls-files 'extensions/*' 2>/dev/null | awk -F/ '{print $2}' | sort -u | wc -l | tr -d ' ')" || [ -z "$expected" ]; then
+      echo "Cannot derive the expected extension count from $PI_AGENT_DIR" >&2
+      echo "Is $PI_AGENT_DIR a git checkout of the kit?" >&2
+      exit 1
+    fi
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
         printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      # The expected extension count is what the control machine tracks; the
-      # probe compares it with what the target holds.
-      expected="$(git -C "$PI_AGENT_DIR" ls-files 'extensions/*' 2>/dev/null | awk -F/ '{print $2}' | sort -u | wc -l | tr -d ' ')"
-      out="$(probe_remote group:pi "$expected" 2>/dev/null || echo '0||||||')"
+      if ! out="$(probe_remote group:pi "$expected" 2>/dev/null)"; then
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
       IFS='|' read -r present ver ext_count exp runtime deps_have deps_total deps_missing <<< "$out"
       if [ "${present:-0}" != "1" ]; then
         printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "MISSING" "${ext_count:-0}" "-" "-" "-" "-"
@@ -425,7 +449,10 @@ case "$GROUP" in
         printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      out="$(probe_remote group:dotfiles 2>/dev/null || echo '0|0|0|0|0|')"
+      if ! out="$(probe_remote group:dotfiles 2>/dev/null)"; then
+        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
       IFS='|' read -r repo_present repo_files mirror_present matched total drift <<< "$out"
       if [ "${repo_present:-0}" = "1" ]; then repo="OK(${repo_files:-0})"; else repo="MISSING"; fi
       if [ "${mirror_present:-0}" = "1" ]; then sync="${matched:-0}/${total:-0}"; else sync="MISSING"; fi

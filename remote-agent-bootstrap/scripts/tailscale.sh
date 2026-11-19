@@ -3,7 +3,16 @@
 #
 # Run on the target by deploy.sh. The auth key is read from a staged file
 # rather than a command line, so it never shows up in `ps` output.
-set -e
+# pipefail: the install pipe must fail when curl fails — without it an
+# empty stdin makes `sh` exit 0 and the installed-marker below is touched
+# on a host where nothing was installed.
+set -eo pipefail
+
+# The staged auth key and any captured login output must not outlive the
+# script, on any exit path — including the ones a trap covers. The login
+# output file is only assigned later; the guard handles that.
+ts_login_out=""
+trap 'rm -f /tmp/.ts_key; [ -z "$ts_login_out" ] || rm -f "$ts_login_out"' EXIT
 
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh
@@ -12,7 +21,13 @@ if ! command -v tailscale >/dev/null 2>&1; then
   touch "$HOME/.rb-installed-tailscale"
 fi
 if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
-  sudo systemctl enable --now tailscaled 2>/dev/null || true
+  # A failed start leaves `tailscale status` empty, which the ladder
+  # below can misread as "needs login" and answer with --reset —
+  # minting a new node id for a daemon that only needed starting.
+  # Surface the failure instead of swallowing it.
+  if ! sudo systemctl enable --now tailscaled 2>/dev/null; then
+    echo "    [!] could not start tailscaled; the status check below may misread the daemon" >&2
+  fi
 fi
 
 # --- reading the control plane's answer ------------------------------------
@@ -34,8 +49,13 @@ fi
 # matter — only that one of them does.
 
 # ts_status_json — the control plane's view of this node, as JSON.
+#
+# The exit status is meaningful: an unreadable answer (daemon down,
+# binary broken) is NOT the same as "no node login", and the recovery
+# ladder below repairs them differently. Callers that only want the text
+# get an empty string on failure.
 ts_status_json() {
-  tailscale status --json 2>/dev/null || true
+  tailscale status --json 2>/dev/null
 }
 
 # ts_json_online JSON — true when the JSON says the node is online.
@@ -55,18 +75,27 @@ except Exception:
   sys.exit(1)' 2>/dev/null
     return $?
   fi
-  # Neither parser is available. The answer is unknown, and unknown is
-  # not online: the next step recovers, and a recovery that was not
-  # needed is harmless where a recovery that was needed is not.
-  return 1
+  # Neither jq nor python3 is guaranteed on a minimal target, so the
+  # answer is read textually as a last resort instead of always reporting
+  # "not online" — which would send every deploy down the --reset path
+  # and mint a new node id on a healthy node.
+  #
+  # `status --json` lays the Self object out before the Peer and User
+  # members, so the Self block is what remains after cutting everything
+  # up to `"Self":{` and everything from the next top-level member on.
+  # Newlines are folded first because the output may be pretty-printed.
+  # A `"Self": null` (no node identity) leaves no `"Online":true` behind
+  # once Peer is cut, so it correctly reads as not online.
+  local self_json
+  self_json="$(printf '%s' "$json" \
+    | tr -d '\n' \
+    | sed -e 's/.*"Self"[[:space:]]*:[[:space:]]*{//' \
+          -e 's/"Peer"[[:space:]]*:[[:space:]]*{.*//' \
+          -e 's/"User"[[:space:]]*:[[:space:]]*{.*//')"
+  printf '%s' "$self_json" | grep -q '"Online"[[:space:]]*:[[:space:]]*true'
 }
 
-# ts_json_needs_login JSON — true when the daemon has no usable node login.
-#
-# `tailscale status --json` does not expose `Self.LoggedOut`. BackendState
-# carries NeedsLogin/Stopped for an unregistered host, and an empty
-# Self.ID means there is no node identity worth preserving. A Running node
-# with an ID is the only case where restarting tailscaled can preserve it.
+# ts_json_backend_state JSON — print .BackendState, empty when absent.
 ts_json_backend_state() {
   local json="$1"
   [ -n "$json" ] || return 0
@@ -83,6 +112,12 @@ except Exception:
   fi
 }
 
+# ts_json_needs_login JSON — true when the daemon has no usable node login.
+#
+# `tailscale status --json` does not expose `Self.LoggedOut`. BackendState
+# carries NeedsLogin/Stopped for an unregistered host, and an empty
+# Self.ID means there is no node identity worth preserving. A Running node
+# with an ID is the only case where restarting tailscaled can preserve it.
 ts_json_needs_login() {
   local json="$1" state id
   state="$(ts_json_backend_state "$json")"
@@ -153,6 +188,11 @@ ts_wait_online() {
 }
 
 ts_wait_max="${RB_TS_ONLINE_WAIT:-30}"
+# A non-numeric override makes the arithmetic in ts_wait_online error out
+# (or, for a negative, skip the wait entirely). Clamp to the default.
+case "$ts_wait_max" in
+  ''|*[!0-9]*) ts_wait_max=30 ;;
+esac
 
 # --- the recovery ladder ---------------------------------------------------
 #
@@ -183,7 +223,9 @@ ts_wait_max="${RB_TS_ONLINE_WAIT:-30}"
 # that can work. Healing a fleet by resetting every node changes every
 # node's identity, and the peers' own view of each other goes stale with it.
 
-ts_status="$(ts_status_json)"
+ts_status=""
+ts_status_rc=0
+ts_status="$(ts_status_json)" || ts_status_rc=$?
 ts_id_before="$(ts_self_id "$ts_status" || true)"
 
 if ts_json_online "$ts_status"; then
@@ -204,7 +246,17 @@ else
   # Only a node with an identity worth preserving gets the restart. A
   # node with no login (NeedsLogin/Stopped or no Self.ID) has nothing to
   # preserve and needs the login, not a restart.
-  if ts_json_needs_login "$ts_status"; then
+  # An unreadable status answer is its own case: it says nothing about
+  # whether a node identity exists, so it must not be conflated with
+  # "needs login" (which skips the restart) nor trusted as "has an
+  # identity". The identity-preserving restart is still the cheapest
+  # first step — if the daemon was merely down the node returns with its
+  # identity, and --reset is reached only when that fails.
+  ts_restart_first=false
+  if [ "$ts_status_rc" -ne 0 ]; then
+    echo "    [*] tailscale status could not be read; the daemon may be down"
+    ts_restart_first=true
+  elif ts_json_needs_login "$ts_status"; then
     if [ -n "$ts_ip" ]; then
       echo "    [*] tailscale is logged out of the control plane (stale IP $ts_ip); logging in again"
     else
@@ -216,6 +268,10 @@ else
     else
       echo "    [*] tailscale is offline but still has a node identity; restarting tailscaled first"
     fi
+    ts_restart_first=true
+  fi
+
+  if [ "$ts_restart_first" = true ]; then
     echo "    [*] restarting tailscaled (keeps the node's identity)"
     sudo systemctl restart tailscaled >/dev/null 2>&1 || true
     if ts_wait_online "$ts_wait_max"; then
@@ -240,12 +296,23 @@ else
   # control plane or no longer authorized. Registering it again is the only
   # repair left, and it needs the auth key.
   if [ ! -s /tmp/.ts_key ]; then
-    echo "    [!] No TAILSCALE_AUTH_KEY; run 'sudo tailscale up --reset --auth-key=...' manually if needed"
+    # Exit 0 on purpose: a key-less deploy is a supported degraded mode
+    # (preflight warns, deploy.sh continues). But the node is NOT on the
+    # tailnet — say that plainly so "deployed" is not read as "connected".
+    echo "    [!] No TAILSCALE_AUTH_KEY; this host is NOT on the tailnet." >&2
+    echo "        Run 'sudo tailscale up --reset --auth-key=...' on the host to connect it." >&2
     exit 0
   fi
 
-  # `tailscale up` echoes its own invocation, including --auth-key. Redact
-  # it so the secret never reaches the deploy log.
+  # The captured login output goes to a private mktemp file, not a fixed
+  # /tmp path: a predictable name can be pre-created as a symlink and the
+  # redirect would write through it. mktemp also creates it 0600, so the
+  # plaintext key tailscale echoes never sits world-readable.
+  ts_login_out="$(mktemp /tmp/.ts_login_out.XXXXXX)"
+  # `tailscale up` echoes its own invocation. --auth-key=file: reads the
+  # key from the staged file, so the secret is in neither the process
+  # list nor the echoed command line. The sed below stays as a second
+  # layer in case a future tailscale version echoes the resolved key.
   #
   # The exit status is read from the command, not from the pipeline. In a
   # pipeline the status is the LAST command's, so `... | tail -3` reports
@@ -270,20 +337,23 @@ else
   for attempt in 1 2; do
     [ "$attempt" -gt 1 ] && echo "    [*] retrying tailscale login..."
     set +e
-    sudo tailscale up --reset --auth-key="$(cat /tmp/.ts_key)" > /tmp/.ts_login_out 2>&1
+    sudo tailscale up --reset --auth-key="file:/tmp/.ts_key" > "$ts_login_out" 2>&1
     ts_rc=$?
     set -e
     # Redact the key from the captured output before printing it.
-    sed -E 's/--auth-key=[^ ]*/--auth-key=***REDACTED***/g' /tmp/.ts_login_out | tail -3
+    sed -E 's/--auth-key=[^ ]*/--auth-key=***REDACTED***/g' "$ts_login_out" | tail -3
     if [ "$ts_rc" -eq 0 ]; then
       ts_login_ok=true
       break
     fi
     echo "    [!] tailscale up failed (exit $ts_rc)"
-    # Give tailscaled a moment to finish starting before the retry.
-    sleep 3
+    # Give tailscaled a moment to finish starting before the retry — but
+    # not after the last attempt, where nothing follows the sleep.
+    if [ "$attempt" -lt 2 ]; then
+      sleep 3
+    fi
   done
-  rm -f /tmp/.ts_login_out
+  rm -f "$ts_login_out"
   if [ "$ts_login_ok" != true ]; then
     rm -f /tmp/.ts_key
     echo "    [FAIL] Tailscale login failed. The host is not connected." >&2

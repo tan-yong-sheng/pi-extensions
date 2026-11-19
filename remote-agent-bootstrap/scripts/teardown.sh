@@ -38,6 +38,11 @@ done
 
 removed=0
 kept=0
+failures=0
+# False when `magpie uninstall` fails: the agents' own settings were then
+# not restored, so the synced extensions, dotfiles and their binary
+# dependencies must stay too.
+MAGPIE_RESTORED=true
 
 say() { printf '    %s\n' "$1"; }
 
@@ -54,11 +59,17 @@ remove() {
     removed=$((removed + 1))
     return 0
   fi
-  rm -rf "$path" 2>/dev/null && say "[OK] removed $label" || say "[!] could not remove $path"
-  removed=$((removed + 1))
+  if rm -rf "$path" 2>/dev/null; then
+    say "[OK] removed $label"
+    removed=$((removed + 1))
+  else
+    say "[!] could not remove $path"
+    failures=$((failures + 1))
+  fi
 }
 
-# run CMD... — run a cleanup command, tolerating its absence.
+# run CMD... — run a cleanup command and report its exit status. Callers
+# decide whether a nonzero status is a teardown failure.
 run() {
   local label="$1"; shift
   if [ "$DRY_RUN" = true ]; then
@@ -67,8 +78,10 @@ run() {
   fi
   if "$@" >/dev/null 2>&1; then
     say "[OK] $label"
+    return 0
   else
     say "[!] $label (nothing to do, or it failed)"
+    return 1
   fi
 }
 
@@ -83,9 +96,16 @@ if [ "$KEEP_MAGPIE" = true ]; then
   say "[skip] Magpie (--keep-magpie)"
 else
   if command -v magpie >/dev/null 2>&1; then
-    run "removed the Magpie web daemon service" magpie daemon uninstall
+    run "removed the Magpie web daemon service" magpie daemon uninstall || true
     # --yes: this is a teardown, and the prompt has no terminal here.
-    run "uninstalled Magpie and restored each agent's own settings" magpie uninstall --yes
+    # A failed uninstall leaves the agents' own settings unrestored, so
+    # the synced trees stay too (sections 3 and 8 check MAGPIE_RESTORED).
+    if run "uninstalled Magpie and restored each agent's own settings" magpie uninstall --yes; then
+      MAGPIE_RESTORED=true
+    else
+      MAGPIE_RESTORED=false
+      failures=$((failures + 1))
+    fi
   else
     say "[skip] Magpie (not installed)"
   fi
@@ -110,7 +130,9 @@ remove "$HOME/.local/bin/pi" "the pi symlink in ~/.local/bin"
 # the answer decides the removal command and the manager may not be on PATH
 # later. Falls back to probing the install locations.
 PI_PKG_MGR=""
+PI_MARKER_PRESENT=false
 if [ -f "$HOME/.rb-installed-pi" ]; then
+  PI_MARKER_PRESENT=true
   PI_PKG_MGR="$(head -1 "$HOME/.rb-installed-pi" 2>/dev/null || true)"
 fi
 if [ -z "$PI_PKG_MGR" ]; then
@@ -151,11 +173,37 @@ case "$PI_PKG_MGR" in
     fi
     ;;
 esac
-if [ "$pi_removed" != true ]; then
+
+# Where the global package lives for the manager that installed it. The
+# fallback below removes this directory when the package manager itself is
+# gone or refused — for npm and pnpm that is NOT the bun path.
+pi_pkg_dir=""
+case "$PI_PKG_MGR" in
+  bun)
+    pi_pkg_dir="$HOME/.bun/install/global/node_modules/@earendil-works/pi-coding-agent"
+    ;;
+  npm)
+    npm_root="$(npm root -g 2>/dev/null || true)"
+    [ -n "$npm_root" ] && pi_pkg_dir="$npm_root/@earendil-works/pi-coding-agent"
+    ;;
+  pnpm)
+    pnpm_root="$(pnpm root -g 2>/dev/null || true)"
+    [ -n "$pnpm_root" ] && pi_pkg_dir="$pnpm_root/@earendil-works/pi-coding-agent"
+    ;;
+esac
+if [ "$DRY_RUN" != true ] && [ "$pi_removed" != true ] && [ -n "$pi_pkg_dir" ]; then
   # The package manager is gone or refused. The global install directory is
   # still ours; removing it is what makes `which pi` come up empty.
-  remove "$HOME/.bun/install/global/node_modules/@earendil-works/pi-coding-agent" \
+  remove "$pi_pkg_dir" \
     "the global pi package directory"
+fi
+if [ "$DRY_RUN" != true ] && [ "$pi_removed" != true ] && [ "$PI_MARKER_PRESENT" = true ]; then
+  # The deploy recorded a global install and nothing above could confirm
+  # its removal (unknown manager, or the package directory is still there).
+  if [ -z "$pi_pkg_dir" ] || [ -d "$pi_pkg_dir" ]; then
+    say "[!] the global pi package may remain (could not confirm removal)"
+    failures=$((failures + 1))
+  fi
 fi
 remove "$HOME/.rb-installed-pi" "the pi install marker"
 
@@ -183,7 +231,12 @@ remove "$HOME/.rb-installed-pi" "the pi install marker"
 # ---------------------------------------------------------------------------
 EXTENSIONS_WERE_PRESENT=false
 [ -d "$HOME/.pi/agent/extensions" ] && EXTENSIONS_WERE_PRESENT=true
-remove "$HOME/.pi/agent/extensions" "the synced extensions tree"
+
+if [ "$MAGPIE_RESTORED" = true ]; then
+  remove "$HOME/.pi/agent/extensions" "the synced extensions tree"
+else
+  say "[skip] the synced extensions and dotfiles (Magpie uninstall failed; leaving agent trees in place)"
+fi
 
 remove_mirrored_dotfiles() {
   local manifest="$HOME/.rb-dotfiles-manifest"
@@ -191,6 +244,26 @@ remove_mirrored_dotfiles() {
   if [ -f "$manifest" ]; then
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
+      # The manifest is data read back from disk: confine every entry to a
+      # file under ~/.config. Anything else — an absolute path, a .. or .
+      # segment, a trailing slash, the .config directory itself — is
+      # skipped, never deleted.
+      unsafe=0
+      case "$rel" in
+        .config/?*) ;;
+        *) unsafe=1 ;;
+      esac
+      case "$rel" in
+        */) unsafe=1 ;;
+      esac
+      case "/$rel/" in
+        */../*|*/./*) unsafe=1 ;;
+      esac
+      if [ "$unsafe" = 1 ]; then
+        say "[!] ignoring unsafe manifest entry: $rel"
+        failures=$((failures + 1))
+        continue
+      fi
       dest="$HOME/$rel"
       remove "$dest" "the mirrored dotfile $rel"
       # Prune the directory the mirror lived in, when the mirror was the
@@ -214,10 +287,12 @@ remove_mirrored_dotfiles() {
   fi
 }
 
-payload="$HOME/.pi/agent/dotfiles"
-remove_mirrored_dotfiles
-remove "$HOME/.rb-dotfiles-manifest" "the dotfiles mirror manifest"
-remove "$payload" "the synced dotfiles tree"
+if [ "$MAGPIE_RESTORED" = true ]; then
+  payload="$HOME/.pi/agent/dotfiles"
+  remove_mirrored_dotfiles
+  remove "$HOME/.rb-dotfiles-manifest" "the dotfiles mirror manifest"
+  remove "$payload" "the synced dotfiles tree"
+fi
 
 # ---------------------------------------------------------------------------
 # 4. T3 Code and its user service
@@ -266,11 +341,11 @@ elif [ -f "$HOME/.rb-installed-tailscale" ]; then
   if command -v apt-get >/dev/null 2>&1; then
     run "purged the Tailscale package" \
       sudo apt-get purge -y -o Dir::Etc::sourcelist=/dev/null \
-      -o Dir::Etc::sourceparts=/dev/null tailscale
+      -o Dir::Etc::sourceparts=/dev/null tailscale || failures=$((failures + 1))
     run "removed the Tailscale apt repository" \
-      sudo rm -f /etc/apt/sources.list.d/tailscale.list
+      sudo rm -f /etc/apt/sources.list.d/tailscale.list || failures=$((failures + 1))
     run "removed the Tailscale apt keyring" \
-      sudo rm -f /usr/share/keyrings/tailscale-archive-keyring.gpg
+      sudo rm -f /usr/share/keyrings/tailscale-archive-keyring.gpg || failures=$((failures + 1))
   else
     # Without apt the package cannot be purged. Say so rather than
     # leaving the operator to discover the residue later.
@@ -290,7 +365,7 @@ fi
 # on. A host that already lingered keeps lingering.
 # ---------------------------------------------------------------------------
 if [ -f "$HOME/.rb-enabled-linger" ]; then
-  run "turned lingering back off for $USER" sudo loginctl disable-linger "$USER"
+  run "turned lingering back off for $USER" sudo loginctl disable-linger "$USER" || failures=$((failures + 1))
   remove "$HOME/.rb-enabled-linger" "the linger marker"
 else
   say "[skip] logind lingering (the deploy did not turn it on)"
@@ -320,7 +395,9 @@ remove "$HOME/.local/bin/magpie" "the magpie binary in ~/.local/bin"
 # built themselves is not ours.
 # ---------------------------------------------------------------------------
 DEP_MARKER="$HOME/.rb-installed-ext-deps"
-if [ -f "$DEP_MARKER" ]; then
+if [ "$MAGPIE_RESTORED" != true ]; then
+  say "[skip] extension binary dependencies (extensions left in place)"
+elif [ -f "$DEP_MARKER" ]; then
   while IFS= read -r dep_name; do
     [ -n "$dep_name" ] || continue
     remove "$HOME/.local/bin/$dep_name" "the $dep_name binary"
@@ -341,3 +418,7 @@ remove "/tmp/.gw_key" "the staged gateway key"
 remove "/tmp/.ts_key" "the staged Tailscale key"
 
 printf '    %s removed, %s left in place\n' "$removed" "$kept"
+if [ "$failures" -gt 0 ]; then
+  printf '    %s cleanup failure(s); the target may have residue\n' "$failures"
+  exit 1
+fi

@@ -8,9 +8,21 @@
 set -e
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 GATEWAY_URL="${1:?gateway url required}"
+GW_KEY_FILE="/tmp/.gw_key"
+# The staged key is removed on every exit path. Without the trap a failed
+# `provider add` under set -e would leave the gateway key on the target.
+trap 'rm -f "$GW_KEY_FILE"' EXIT
+# Validate before touching the existing registration: a missing key must
+# not strip a working provider on its way to a failure exit.
+GATEWAY_KEY="$(cat "$GW_KEY_FILE" 2>/dev/null || true)"
+if [ -z "${GATEWAY_KEY//[[:space:]]/}" ]; then
+  echo "    [!] $GW_KEY_FILE is missing or empty; cannot register the provider" >&2
+  exit 1
+fi
+rm -f "$GW_KEY_FILE"
 magpie provider rm hub 2>/dev/null || true
-magpie provider add remote-magpie "$(cat /tmp/.gw_key)" url="$GATEWAY_URL" id=hub
-rm -f /tmp/.gw_key
+magpie provider add remote-magpie "$GATEWAY_KEY" url="$GATEWAY_URL" id=hub
+unset GATEWAY_KEY
 
 # The test talks to the gateway over the tailnet, so a timeout usually
 # means the tailnet, not the provider. The error says only "context

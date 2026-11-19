@@ -11,12 +11,16 @@
 # real files. Re-running is idempotent — a file is only rewritten when the
 # payload differs.
 #
+# Scope: only the $PAYLOAD/.config subtree is mirrored into $HOME/.config.
+# Other top-level entries in the payload are ignored.
+#
 # Every mirrored file is recorded in a manifest outside the payload
 # (~/.rb-dotfiles-manifest). The teardown needs that list to remove the
 # mirrors, and the payload is not a reliable source for it: the payload tree
 # can be gone by the time the teardown runs (a previous partial uninstall,
 # a manual cleanup), and then the mirrors would be orphaned with nothing
-# naming them.
+# naming them. The manifest is rebuilt beside the old one and swapped in
+# atomically, so an abort mid-sync never leaves a partial list behind.
 set -euo pipefail
 
 PAYLOAD="$HOME/.pi/agent/dotfiles"
@@ -25,18 +29,46 @@ MANIFEST="$HOME/.rb-dotfiles-manifest"
 
 copied=0
 skipped=0
-: > "$MANIFEST"
+
+# Build the new manifest next to the old one and swap it in only after every
+# copy has succeeded: a mid-loop abort must not truncate the authoritative
+# list the teardown relies on.
+tmp_manifest="$(mktemp "${MANIFEST}.XXXXXX")"
+trap 'rm -f "$tmp_manifest"' EXIT
+
+dotfiles="$(find "$PAYLOAD/.config" -type f | sort)"
 while IFS= read -r src; do
+  [ -n "$src" ] || continue
   rel="${src#"$PAYLOAD"/}"          # .config/<path>
   dest="$HOME/$rel"                # $HOME/.config/<path>
-  printf '%s\n' "$rel" >> "$MANIFEST"
+  # A symlinked destination would be followed by cmp and cp, writing
+  # outside ~/.config; replace the link, never its target.
+  if [ -L "$dest" ]; then
+    rm -f "$dest"
+  fi
   if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+    printf '%s\n' "$rel" >> "$tmp_manifest"
     skipped=$((skipped + 1))
     continue
   fi
   mkdir -p "$(dirname "$dest")"
-  cp -f "$src" "$dest"
+  cp -fp "$src" "$dest"
+  printf '%s\n' "$rel" >> "$tmp_manifest"
   copied=$((copied + 1))
-done < <(find "$PAYLOAD/.config" -type f | sort)
+done <<< "$dotfiles"
+
+# Keep entries whose mirror still exists but whose payload file is gone:
+# the teardown needs the name to remove the orphan.
+if [ -f "$MANIFEST" ]; then
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if { [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ]; } && ! grep -qxF "$rel" "$tmp_manifest"; then
+      printf '%s\n' "$rel" >> "$tmp_manifest"
+    fi
+  done < "$MANIFEST"
+fi
+
+mv "$tmp_manifest" "$MANIFEST"
+trap - EXIT
 
 echo "    [OK] mirrored $copied dotfile(s) into ~/.config ($skipped unchanged)"

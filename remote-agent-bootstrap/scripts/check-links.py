@@ -15,9 +15,22 @@ import os
 import re
 import sys
 
-# Only .md targets are checked. Anchors, images and bare URLs are out of
-# scope: the kit's docs link to files, not to line fragments.
-LINK = re.compile(r"\]\(([^)#\s]+\.md)\)")
+# Only .md file targets are checked. Anchors (the #fragment), images and
+# bare URLs are out of scope: the kit's docs link to files, not to line
+# fragments.
+#
+# The destination may be a bare word, an angle-bracketed path (which can
+# contain spaces), optionally followed by a quoted or parenthesised link
+# title:
+#   [a](guide.md)  [a](guide.md "Setup")  [a](<my guide.md>)  [a](guide.md#install)
+LINK = re.compile(
+    r"\]\(\s*(<[^>\n]*>|[^\s)]+)"
+    r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?"
+    r"\s*\)"
+)
+
+# Any URI scheme (https:, mailto:, …) is external and skipped.
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 SKIP_DIRS = {".git", "node_modules", ".worktrees"}
 
@@ -32,6 +45,20 @@ def markdown_files(root: str) -> list[str]:
     return sorted(found)
 
 
+def link_target(raw: str) -> str | None:
+    """Return the file an inline link points at, or None to skip it."""
+    dest = raw
+    if dest.startswith("<") and dest.endswith(">"):
+        dest = dest[1:-1]
+    # Drop the fragment; anchors are out of scope for a file checker. An
+    # escaped \\# is part of the name, not a fragment marker.
+    dest = re.split(r"(?<!\\)#", dest, maxsplit=1)[0]
+    if not dest.endswith(".md") or SCHEME.match(dest):
+        return None
+    # Markdown backslash escapes: \\  is a literal space in the filename.
+    return re.sub(r"\\(.)", r"\1", dest)
+
+
 def main() -> int:
     root = sys.argv[1] if len(sys.argv) > 1 else "."
     broken: list[tuple[str, str]] = []
@@ -39,8 +66,9 @@ def main() -> int:
     for path in markdown_files(root):
         with open(path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
-        for target in LINK.findall(text):
-            if target.startswith(("http://", "https://", "mailto:")):
+        for match in LINK.finditer(text):
+            target = link_target(match.group(1))
+            if target is None:
                 continue
             base = os.path.dirname(path)
             candidates = [

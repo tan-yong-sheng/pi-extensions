@@ -111,11 +111,29 @@ fi
 # component cannot be added without the verifier noticing.
 REGISTRY="$DIR/lib/components.tsv"
 COMPONENTS=()
-while IFS='|' read -r key label group probe_mode kind install notes; do
+registry_bad=""
+while IFS='|' read -r key label group probe_mode kind install notes extra; do
   case "$key" in ''|'#'*) continue ;; esac
+  # The registry documents seven fields per row. A row with a missing or
+  # extra field is a typo that silently changes what a deploy installs —
+  # reject it here rather than discover it as a missing component check.
+  if [ -n "$extra" ] \
+    || [ -z "$label" ] || [ -z "$group" ] || [ -z "$probe_mode" ] \
+    || [ -z "$kind" ] || [ -z "$install" ] || [ -z "$notes" ]; then
+    registry_bad="$registry_bad  $key (malformed fields)"
+    continue
+  fi
+  case "$kind" in
+    deploy|inspect) ;;
+    *) registry_bad="$registry_bad  $key (unknown kind '$kind')"; continue ;;
+  esac
   [ "$kind" = "deploy" ] || continue
   COMPONENTS+=("$key")
 done < <(grep -v '^#' "$REGISTRY" | grep -v '^$')
+if [ -n "$registry_bad" ]; then
+  echo "verify-fleet.sh: malformed registry rows in $REGISTRY:$registry_bad" >&2
+  exit 1
+fi
 if [ "${#COMPONENTS[@]}" -eq 0 ]; then
   echo "verify-fleet.sh: the registry lists no deployable components" >&2
   exit 1
@@ -288,42 +306,29 @@ if [ "$DOCTOR" = true ]; then
   exit 1
 fi
 
-for target in "${TARGETS[@]}"; do
-  echo
-  echo "============================================================"
-  echo "  Verifying: $target"
-  echo "============================================================"
-
-  before="$BASE_DIR/${target//\//_}.before"
-  after_deploy="$BASE_DIR/${target//\//_}.deploy"
-  after_uninstall="$BASE_DIR/${target//\//_}.uninstall"
-
-  echo "--- phase 1: the state before the deploy ---"
-  if ! capture_state "$target" "$before"; then
-    report_fail "$target: the target could not be probed" "see $before"
-    continue
-  fi
-  sed 's/^/    /' "$before"
-
-  echo "--- phase 2: deploy.sh $target ---"
-  # --no-pair: the pairing prompt is interactive, and this run has no
-  # terminal to answer it. Pairing is a separate concern from the
-  # component install, and it is verified by its own path.
-  if ! "$DIR/deploy.sh" --no-pair "$target" > "$BASE_DIR/${target//\//_}.deploy.log" 2>&1; then
-    report_fail "$target: deploy.sh failed" "see $BASE_DIR/${target//\//_}.deploy.log"
-    sed 's/^/    /' "$BASE_DIR/${target//\//_}.deploy.log" | tail -15
-    continue
-  fi
-  echo "    deploy.sh succeeded"
+# verify_deployed TARGET TARGET_ID BEFORE AFTER_DEPLOY AFTER_UNINSTALL
+#
+# Phases 3-7 of the per-target check: probe the state after the deploy,
+# verify every registry component, exercise the uninstall, and probe
+# again. A failed probe or uninstall reports through report_fail and
+# returns early — the caller's restore phase still runs, so a failure
+# here can no longer strand the target half-deployed.
+verify_deployed() {
+  local target="$1" target_id="$2" before="$3" after_deploy="$4" after_uninstall="$5"
+  local markers_after_deploy component state was now
 
   echo "--- phase 3: the state after the deploy ---"
   if ! capture_state "$target" "$after_deploy"; then
     report_fail "$target: the target could not be probed after the deploy" "see $after_deploy"
-    continue
+    return 0
   fi
   sed 's/^/    /' "$after_deploy"
 
   echo "--- phase 4: every component is installed ---"
+  # The markers are read from AFTER the deploy, not before: the deploy
+  # writes them as it installs, so a host that had no Tailscale before
+  # the deploy gets .rb-installed-tailscale during it.
+  markers_after_deploy="$(markers_for "$(cat "$after_deploy")")"
   for component in "${COMPONENTS[@]}"; do
     state="$(state_for "$component" "$(cat "$after_deploy")")"
     case "$state" in
@@ -331,25 +336,37 @@ for target in "${TARGETS[@]}"; do
       "")        report_fail "$target: $component was not reported at all" "the registry lists it, the probe does not" ;;
       *)         report_fail "$target: $component is '$state' after the deploy" "expected installed" ;;
     esac
+    # Ownership cross-check. A component that was absent before the
+    # deploy and is installed now must carry a deploy marker. Without
+    # one the uninstall treats it as pre-existing: a leftover orphan is
+    # only caught later in phase 7 (or, when the uninstall happens to
+    # remove it anyway, not caught at all), so the partial install is
+    # reported here where it happened.
+    if [ "$state" = "installed" ] && ! component_owned "$component" "$markers_after_deploy"; then
+      was="$(state_for "$component" "$(cat "$before")")"
+      if [ "$was" = "absent" ]; then
+        report_fail "$target: $component was installed by the deploy but has no ownership marker" "the uninstall will treat it as pre-existing and leave it behind"
+      fi
+    fi
   done
 
   if [ "$KEEP_ONLY" = true ]; then
-    echo "--- phase 5 skipped (--keep) ---"
-    continue
+    echo "--- phases 5-7 skipped (--keep) ---"
+    return 0
   fi
 
   echo "--- phase 5: uninstall.sh $target ---"
-  if ! "$DIR/uninstall.sh" "$target" > "$BASE_DIR/${target//\//_}.uninstall.log" 2>&1; then
-    report_fail "$target: uninstall.sh failed" "see $BASE_DIR/${target//\//_}.uninstall.log"
-    sed 's/^/    /' "$BASE_DIR/${target//\//_}.uninstall.log" | tail -15
-    continue
+  if ! "$DIR/uninstall.sh" "$target" > "$BASE_DIR/$target_id.uninstall.log" 2>&1; then
+    report_fail "$target: uninstall.sh failed" "see $BASE_DIR/$target_id.uninstall.log"
+    sed 's/^/    /' "$BASE_DIR/$target_id.uninstall.log" | tail -15
+    return 0
   fi
   echo "    uninstall.sh succeeded"
 
   echo "--- phase 6: the state after the uninstall ---"
   if ! capture_state "$target" "$after_uninstall"; then
     report_fail "$target: the target could not be probed after the uninstall" "see $after_uninstall"
-    continue
+    return 0
   fi
   sed 's/^/    /' "$after_uninstall"
 
@@ -360,12 +377,12 @@ for target in "${TARGETS[@]}"; do
   # state would ask the wrong question — on a host that was already
   # deployed, the pre-deploy state is "everything present", which is the
   # opposite of what an uninstall should produce.
-  # The markers are read from AFTER the deploy, not before. The deploy
-  # writes them as it installs; a host that had no Tailscale before the
-  # deploy gets .rb-installed-tailscale during it, and reading the
-  # pre-deploy markers would say the deploy owned nothing, when it owned
-  # everything it just installed.
-  markers_after_deploy="$(markers_for "$(cat "$after_deploy")")"
+  # The markers say what the deploy owned (read from the after-deploy
+  # capture in phase 4). The uninstall reads them, and a component the
+  # deploy did not own is still there afterwards. Tailscale is the
+  # clearest case — the deploy only writes .rb-installed-tailscale when
+  # it installed the binary itself, so a host that was already on the
+  # tailnet keeps its Tailscale.
   echo "    the deploy owned: $(owned_list "$markers_after_deploy")"
   for component in "${COMPONENTS[@]}"; do
     now="$(state_for "$component" "$(cat "$after_uninstall")")"
@@ -387,11 +404,62 @@ for target in "${TARGETS[@]}"; do
       fi
     fi
   done
+}
+
+target_index=0
+for target in "${TARGETS[@]}"; do
+  target_index=$((target_index + 1))
+  # Opaque per-run id for the capture and log filenames: a target name can
+  # contain '/' (a path-like alias) or '..' (escaping BASE_DIR), and two
+  # different targets can sanitize to the same filename.
+  target_id="target_$target_index"
+  echo
+  echo "============================================================"
+  echo "  Verifying: $target"
+  echo "============================================================"
+
+  before="$BASE_DIR/$target_id.before"
+  after_deploy="$BASE_DIR/$target_id.deploy"
+  after_uninstall="$BASE_DIR/$target_id.uninstall"
+
+  echo "--- phase 1: the state before the deploy ---"
+  if ! capture_state "$target" "$before"; then
+    report_fail "$target: the target could not be probed" "see $before"
+    continue
+  fi
+  sed 's/^/    /' "$before"
+
+  echo "--- phase 2: deploy.sh $target ---"
+  # --no-pair: the pairing prompt is interactive, and this run has no
+  # terminal to answer it. Pairing is a separate concern from the
+  # component install, and it is verified by its own path.
+  deploy_failed=false
+  if ! "$DIR/deploy.sh" --no-pair "$target" > "$BASE_DIR/$target_id.deploy.log" 2>&1; then
+    report_fail "$target: deploy.sh failed" "see $BASE_DIR/$target_id.deploy.log"
+    sed 's/^/    /' "$BASE_DIR/$target_id.deploy.log" | tail -15
+    deploy_failed=true
+  else
+    echo "    deploy.sh succeeded"
+  fi
+
+  # Once the deploy has been attempted the target must be restored,
+  # whatever the probes find — the phases used to `continue` past the
+  # restore and leave the target half-deployed. The restore re-runs
+  # deploy.sh, which is also the cleanup for a failed deploy: it finishes
+  # or retries the install the first run started.
+  if [ "$deploy_failed" = false ]; then
+    verify_deployed "$target" "$target_id" "$before" "$after_deploy" "$after_uninstall"
+  fi
+
+  if [ "$KEEP_ONLY" = true ]; then
+    # --keep leaves the target as the deploy left it; nothing to restore.
+    continue
+  fi
 
   echo "--- phase 8: the target is restored ---"
-  if ! "$DIR/deploy.sh" --no-pair "$target" > "$BASE_DIR/${target//\//_}.restore.log" 2>&1; then
-    report_fail "$target: the restore deploy failed" "see $BASE_DIR/${target//\//_}.restore.log"
-    sed 's/^/    /' "$BASE_DIR/${target//\//_}.restore.log" | tail -15
+  if ! "$DIR/deploy.sh" --no-pair "$target" > "$BASE_DIR/$target_id.restore.log" 2>&1; then
+    report_fail "$target: the restore deploy failed" "see $BASE_DIR/$target_id.restore.log"
+    sed 's/^/    /' "$BASE_DIR/$target_id.restore.log" | tail -15
     continue
   fi
   echo "    the target is deployed again"

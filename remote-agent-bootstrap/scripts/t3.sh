@@ -23,24 +23,33 @@ rb_t3_enable_providers() {
   mkdir -p "$settings_dir"
 
   # Merge provider instances into settings.json. Creates the file if missing.
-  # Reads existing content, adds enabled providers, writes back merged.
-  python3 -c "
-import json, sys, subprocess
+  #
+  # The path is passed as an argument instead of being spliced into the
+  # program text: a home directory containing a quote used to break the whole
+  # program, and the file was then silently left untouched.
+  #
+  # A settings.json that exists but is not valid JSON is reported and left
+  # alone. Treating it as empty and writing the result back would discard
+  # every setting the user has.
+  python3 - "$settings_file" <<'PY'
+import json, os, subprocess, sys, tempfile
 
-settings_file = '$settings_file'
+path = sys.argv[1]
 
-# Read existing settings or start fresh
-d = {}
 try:
-    with open(settings_file, 'r') as f:
+    with open(path) as f:
         d = json.load(f)
-except Exception:
-    pass
-if not isinstance(d, dict):
+except FileNotFoundError:
     d = {}
+except (OSError, ValueError) as e:
+    sys.stderr.write("    [WARN] %s cannot be read as JSON (%s); left unchanged\n" % (path, e))
+    sys.exit(1)
+if not isinstance(d, dict):
+    sys.stderr.write("    [WARN] %s does not hold a JSON object; left unchanged\n" % path)
+    sys.exit(1)
 
 # Ensure providerInstances exists
-if 'providerInstances' not in d or not isinstance(d.get('providerInstances'), dict):
+if not isinstance(d.get('providerInstances'), dict):
     d['providerInstances'] = {}
 
 changed = False
@@ -53,34 +62,76 @@ if d.get('linkedEnvironmentsEnabled') is not True:
     print('    [OK] linkedEnvironmentsEnabled=true in T3 settings')
 
 # Pi: enable if the CLI is on PATH (same probe T3 uses: non-interactive login shell)
-if 'pi' not in d['providerInstances'] or not d['providerInstances'].get('pi', {}).get('enabled'):
+#
+# Only the keys this function owns are set. Replacing the whole entry used to
+# throw away anything the user had configured on the instance (a model, an
+# endpoint) every time the deploy ran.
+pi = d['providerInstances'].get('pi')
+if not isinstance(pi, dict) or pi.get('enabled') is not True:
     result = subprocess.run(['sh', '-lc', 'command -v pi'], capture_output=True)
     if result.returncode == 0:
-        d['providerInstances']['pi'] = {
-            'driver': 'pi',
-            'displayName': 'Pi',
-            'enabled': True
-        }
+        instance = pi if isinstance(pi, dict) else {}
+        instance.setdefault('driver', 'pi')
+        instance.setdefault('displayName', 'Pi')
+        instance['enabled'] = True
+        d['providerInstances']['pi'] = instance
         changed = True
         print('    [OK] Pi provider enabled in T3 settings')
 
-# Always write if we changed something
+# Write through a temporary file in the same directory and rename it into
+# place, so a crash mid-write cannot leave a truncated settings.json. The file
+# can carry credentials (provider keys), so it is created 0600; an existing
+# file keeps its own mode.
 if changed:
-    with open(settings_file, 'w') as f:
-        json.dump(d, f, indent=2)
-        f.write('\n')
-sys.exit(0)
-" 2>/dev/null || echo "    [WARN] could not update T3 provider settings"
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except FileNotFoundError:
+        mode = 0o600
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix='.settings.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(d, f, indent=2)
+            f.write('\n')
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+PY
 }
 
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v t3 >/dev/null 2>&1; then
-  curl -fsSL https://t3.codes/install.sh | bash
+  # Install only what was actually downloaded: piping a failed `curl` into
+  # `bash` runs an empty script and exits 0, so the deploy went on believing
+  # T3 was installed.
+  installer="$(curl -fsSL https://t3.codes/install.sh 2>/dev/null || true)"
+  if [ -z "$installer" ]; then
+    echo "    [ERROR] could not download the T3 installer from https://t3.codes/install.sh" >&2
+    exit 1
+  fi
+  printf '%s\n' "$installer" | bash
   export PATH="$HOME/.local/bin:$PATH"
 fi
+if ! command -v t3 >/dev/null 2>&1; then
+  echo "    [ERROR] T3 is not on PATH after the install; see https://t3.codes" >&2
+  exit 1
+fi
 if command -v t3 >/dev/null 2>&1; then
+  t3_bin="$(command -v t3)"
   echo "    [OK] t3 installed: $(t3 --version 2>/dev/null | head -1)"
   mkdir -p "$HOME/.config/systemd/user"
+  # ExecStart names the binary that was actually installed: a copy outside
+  # ~/.local/bin used to be installed and then not started, because the unit
+  # hardcoded ~/.local/bin/t3.
+  #
+  # PATH is set for the service: a user unit starts with a minimal PATH, so
+  # provider CLIs (pi, node) installed under the user's home were invisible to
+  # the T3 server it launches.
+  unit_path="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
   cat <<EOF > "$HOME/.config/systemd/user/t3code.service"
 [Unit]
 Description=T3 Code Headless Server
@@ -88,15 +139,24 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=$HOME/.local/bin/t3 serve --host 0.0.0.0 --port 3773 --lan
+Environment=PATH=$unit_path
+ExecStart=$t3_bin serve --host 0.0.0.0 --port 3773 --lan
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=default.target
 EOF
-  systemctl --user daemon-reload || true
-  systemctl --user enable --now t3code || true
+  # Neither of these is best-effort: without them the unit is not loaded and
+  # not running, and a swallowed failure would report a working T3 server.
+  if ! systemctl --user daemon-reload; then
+    echo "    [ERROR] systemctl --user daemon-reload failed; the t3code unit is not loaded" >&2
+    exit 1
+  fi
+  if ! systemctl --user enable --now t3code; then
+    echo "    [ERROR] could not enable the t3code service (see 'systemctl --user status t3code')" >&2
+    exit 1
+  fi
   # Lingering lets the user services run without a login session. The marker
   # records that the deploy is what turned it on, so the teardown can put it
   # back; a host that already lingered keeps lingering after an uninstall.

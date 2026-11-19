@@ -52,9 +52,15 @@ list_bin_dir() { ls -1 "$BIN_DIR" 2>/dev/null || true; }
 
 BEFORE_LIST="$(list_bin_dir)"
 
+# Keep the installer's own output. It prints one "[ok]"/"[FAIL]" line per
+# dependency, which is the only reliable way to tell a binary the installer
+# placed from anything else that appeared in ~/.local/bin during the run.
+INSTALL_LOG="$(mktemp)"
+trap 'rm -f "$INSTALL_LOG"' EXIT
+
 # pipefail: without it the `if` would see only sed's status, so a failing
 # installer would be recorded as OK and the guard would be left inactive.
-if ( set -o pipefail; "$RUNNER" "$INSTALLER" 2>&1 | sed 's/^/    /' ); then
+if ( set -o pipefail; "$RUNNER" "$INSTALLER" 2>&1 | tee "$INSTALL_LOG" | sed 's/^/    /' ); then
   echo "    [OK] extension binary dependencies installed"
 else
   # Not fatal: the target is still usable, but dcg's absence means the
@@ -84,6 +90,31 @@ if ! NEW_NAMES="$(comm -13 "$TMP_BEFORE" "$TMP_AFTER" | sed '/^$/d')"; then
   NEW_NAMES=""
 fi
 rm -f "$TMP_BEFORE" "$TMP_AFTER"
+
+# Narrow the diff to the names the installer reported. install-deps.ts marks
+# each dependency "[ok]" (installed or already present) or "[FAIL]"; only
+# those names may enter the teardown's removal list. "[ok]" also covers
+# dependencies that were already present, but those were in BEFORE_LIST and
+# so are not in NEW_NAMES anyway.
+OUTCOME_NAMES="$(sed -nE 's/^[[:space:]]*\[(ok|FAIL)\][[:space:]]*([^[:space:]]*).*/\2/p' "$INSTALL_LOG" | sed '/^$/d' | sort -u)"
+if [ -n "$NEW_NAMES" ] && [ -n "$OUTCOME_NAMES" ]; then
+  TMP_NEW="$(mktemp)"
+  TMP_OUT="$(mktemp)"
+  printf '%s\n' "$NEW_NAMES" | sed '/^$/d' | sort -u > "$TMP_NEW"
+  printf '%s\n' "$OUTCOME_NAMES" > "$TMP_OUT"
+  NEW_NAMES="$(comm -12 "$TMP_NEW" "$TMP_OUT")"
+  rm -f "$TMP_NEW" "$TMP_OUT"
+elif [ -n "$NEW_NAMES" ]; then
+  # The installer printed no per-dependency lines (an older version, or a
+  # crash before the summary). The new entries cannot be attributed, and
+  # the teardown's fallback — the synced extensions tree — already names
+  # the required binaries, so record nothing rather than risk removing a
+  # file the deploy did not install.
+  echo "    [!] the installer printed no per-dependency lines; new entries"
+  echo "    [!] in ~/.local/bin cannot be attributed and were not recorded."
+  echo "    [!] The uninstall will fall back to the synced extensions tree."
+  NEW_NAMES=""
+fi
 
 if [ -n "$NEW_NAMES" ] || [ -f "$DEP_MARKER" ]; then
   # Write through a temp file: `{ ... } > "$DEP_MARKER"` truncates the

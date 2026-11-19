@@ -43,13 +43,32 @@ ALL=false
 DRY_RUN=false
 PASS_ARGS=()
 TARGETS=()
+PINNED_ACCOUNT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help)   usage; exit 0 ;;
     --all)       ALL=true ;;
     --dry-run)   DRY_RUN=true; PASS_ARGS+=(--dry-run) ;;
-    --account)   PASS_ARGS+=(--account "${2:-}"); shift ;;
-    --account=*) PASS_ARGS+=("--account=${1#*=}") ;;
+    --account)
+      if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
+        echo "--account requires a non-empty account name." >&2
+        usage >&2
+        exit 2
+      fi
+      PASS_ARGS+=(--account "$2")
+      PINNED_ACCOUNT="$2"
+      shift
+      ;;
+    --account=*)
+      acct="${1#*=}"
+      if [ -z "$acct" ] || [ "${acct#-}" != "$acct" ]; then
+        echo "--account requires a non-empty account name." >&2
+        usage >&2
+        exit 2
+      fi
+      PASS_ARGS+=("--account=$acct")
+      PINNED_ACCOUNT="$acct"
+      ;;
     -*)          echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     *)           TARGETS+=("$1") ;;
   esac
@@ -76,7 +95,9 @@ if [ "$ALL" = false ] && [ ${#TARGETS[@]} -eq 0 ]; then
   if [ -n "$discovered" ]; then
     echo >&2
     echo "The configured fleet is:" >&2
-    printf '  %s\n' $discovered >&2
+    while IFS= read -r dline; do
+      [ -n "$dline" ] && printf '  %s\n' "$dline" >&2
+    done <<< "$discovered"
     echo >&2
     echo "A delete is destructive and irreversible: it uninstalls the target, then" >&2
     echo "destroys the sandbox and its disk. To remove the software without losing" >&2
@@ -108,9 +129,40 @@ if [ "$ALL" = true ]; then
     rb_account_diagnostics 2>/dev/null || true
     exit 1
   fi
+  other_accounts=0
   while IFS= read -r line; do
-    [ -n "$line" ] && TARGETS+=("$line")
+    [ -n "$line" ] || continue
+    if [ -n "$PINNED_ACCOUNT" ]; then
+      # Discovery is fleet-wide, but the account pin scopes what may be
+      # deleted: a declared machine owned by another account can never
+      # match `exists --account`, so skip it here instead of reporting a
+      # misleading "does not exist".
+      m="${line#instabox:}"
+      owner=""
+      owner_rc=0
+      if owner="$(rb_account_declaring_machine "$m")"; then
+        :
+      else
+        owner_rc=$?
+        owner=""
+      fi
+      # A double declaration is a config bug, not an ownership answer:
+      # skip the machine rather than let the pinned account delete it.
+      # The function's ERROR stays on stderr.
+      if [ "$owner_rc" -eq 2 ]; then
+        other_accounts=$((other_accounts + 1))
+        continue
+      fi
+      if [ -n "$owner" ] && [ "$owner" != "$PINNED_ACCOUNT" ]; then
+        other_accounts=$((other_accounts + 1))
+        continue
+      fi
+    fi
+    TARGETS+=("$line")
   done <<< "$discovered"
+  if [ "$other_accounts" -gt 0 ]; then
+    echo "  ($other_accounts machine(s) belong to other accounts and were skipped; --account $PINNED_ACCOUNT is pinned.)" >&2
+  fi
 fi
 
 FAILED=0
@@ -129,6 +181,14 @@ for target in "${TARGETS[@]}"; do
     *)
       name="$target"
       deploy_target="instabox:$target"
+      ;;
+  esac
+
+  case "$name" in
+    *[[:space:]]*|"")
+      echo "ERROR: '$target' has no usable sandbox name." >&2
+      FAILED=$((FAILED + 1))
+      continue
       ;;
   esac
 

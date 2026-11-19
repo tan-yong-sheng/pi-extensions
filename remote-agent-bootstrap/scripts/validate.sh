@@ -31,6 +31,32 @@ section() {
   echo "=== $1 ==="
 }
 
+# rb_bounded LIMIT COMMAND [ARGS...]
+#
+# Run COMMAND with a wall-clock bound. The `timeout` command is not
+# portable to macOS, so the bound is a background job plus a poll: the
+# command is killed once LIMIT seconds have passed and the function
+# returns 124, the same status `timeout` uses, so callers cannot tell
+# the difference.
+rb_bounded() {
+  local limit="$1"; shift
+  "$@" &
+  local pid=$!
+  local waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$limit" ]; then
+      kill "$pid" 2>/dev/null
+      sleep 1
+      kill -9 "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid"
+}
+
 # --- 1. the interpreter the kit reads config.toml with --------------------
 #
 # Every check below depends on it, so a missing or too-old interpreter is
@@ -66,13 +92,18 @@ while IFS= read -r f; do scripts+=("$f"); done < <(ls lib/*.sh scripts/*.sh 2>/d
 for f in "${scripts[@]}"; do
   # One file per invocation. `bash -n a.sh b.sh` checks only a.sh, so a
   # loop is the only form that actually covers the list.
-  if bash -n "$f" 2>/tmp/.rb-syntax-err; then
+  #
+  # The error file is private: a predictable name under /tmp lets another
+  # local user pre-create it as a symlink and have this run truncate a file
+  # it can write to.
+  errfile="$(mktemp "${TMPDIR:-/tmp}/rb-syntax-err.XXXXXX")" || fail "cannot create a temporary file"
+  if bash -n "$f" 2>"$errfile"; then
     echo "  ok   $f"
   else
-    fail "$f does not parse: $(cat /tmp/.rb-syntax-err)"
+    fail "$f does not parse: $(cat "$errfile")"
   fi
+  rm -f "$errfile"
 done
-rm -f /tmp/.rb-syntax-err
 
 # --- 3. component parity --------------------------------------------------
 section "component parity"
@@ -82,121 +113,121 @@ fi
 
 # --- 4. target discovery --------------------------------------------------
 section "target discovery"
-if ! ./scripts/test-targets.sh; then
+if ! rb_bounded 120 ./scripts/test-targets.sh; then
   fail "target discovery does not behave as specified"
 fi
 
 # --- 5b. the ssh transport's option vectors -------------------------------
 section "ssh transport options"
-if ! ./scripts/test-ssh.sh; then
+if ! rb_bounded 120 ./scripts/test-ssh.sh; then
   fail "ssh and scp do not receive the right options for a target"
 fi
 
 # --- 6. tailscale login ---------------------------------------------------
 section "tailscale login"
-if ! ./scripts/test-tailscale.sh; then
+if ! rb_bounded 120 ./scripts/test-tailscale.sh; then
   fail "the tailscale login step does not behave as specified"
 fi
 
 # --- 7. deploy failure handling -------------------------------------------
 section "deploy failure handling"
-if ! ./scripts/test-deploy-failure.sh; then
+if ! rb_bounded 120 ./scripts/test-deploy-failure.sh; then
   fail "a failing component does not fail the deploy"
 fi
 
 # --- 8b. credential preflight ---------------------------------------------
 section "credential preflight"
-if ! ./scripts/test-preflight.sh; then
+if ! rb_bounded 120 ./scripts/test-preflight.sh; then
   fail "the preflight does not validate credentials as specified"
 fi
 
 # --- 9. marked-region editing ---------------------------------------------
 section "marked-region editing"
-if ! ./scripts/test-markedfile.sh; then
+if ! rb_bounded 120 ./scripts/test-markedfile.sh; then
   fail "a region replace does not preserve the file around it"
 fi
 
 # --- 10. ssh_config block editing -------------------------------------------
 section "ssh_config block editing"
-if ! ./scripts/test-sshconfig.sh; then
+if ! rb_bounded 120 ./scripts/test-sshconfig.sh; then
   fail "a Host block replace does not preserve the blocks around it"
 fi
 
 # --- 11. the provider's ssh_config lifecycle ---------------------------------
 section "provider ssh_config lifecycle"
-if ! ./scripts/test-instabox-ssh.sh; then
+if ! rb_bounded 120 ./scripts/test-instabox-ssh.sh; then
   fail "a managed entry write does not preserve the operator's blocks"
 fi
 
 # --- 12. config parsing and accessors --------------------------------------
 section "config parsing"
-if ! ./scripts/test-config.sh; then
+if ! rb_bounded 120 ./scripts/test-config.sh; then
   fail "the config accessors do not behave as specified"
 fi
 
 # --- 13. account resolution (ADR-011 decision 2) -------------------------
 section "account resolution"
-if ! ./scripts/test-accounts.sh; then
+if ! rb_bounded 120 ./scripts/test-accounts.sh; then
   fail "account resolution does not behave as specified"
 fi
 
 # --- 14. the account writer and its layout migration (ADR-012) -------------
 section "account writing"
-if ! ./scripts/test-account-write.sh; then
+if ! rb_bounded 120 ./scripts/test-account-write.sh; then
   fail "the account writer does not behave as specified"
 fi
 
 # --- 15. target provisioning (ADR-013) -------------------------------------
 section "target provisioning"
-if ! ./scripts/test-provision.sh; then
+if ! rb_bounded 120 ./scripts/test-provision.sh; then
   fail "target provisioning does not behave as specified"
 fi
 
 # --- 15b. the remote exec output ------------------------------------------
 section "remote exec output"
-if ! ./scripts/test-exec-output.sh; then
+if ! rb_bounded 120 ./scripts/test-exec-output.sh; then
   fail "the remote exec output does not behave as specified"
 fi
 
 # --- 15c. the pairing report ----------------------------------------------
 section "pairing report"
-if ! ./scripts/test-pairing-report.sh; then
+if ! rb_bounded 120 ./scripts/test-pairing-report.sh; then
   fail "a failed pairing does not report its cause"
 fi
 
 # --- 15c2. the peer link expiry ------------------------------------------
 section "peer link expiry"
-if ! ./scripts/test-t3-expiry.sh; then
+if ! rb_bounded 120 ./scripts/test-t3-expiry.sh; then
   fail "the peer link expiry is not read out of the CLI"
 fi
 
 # --- 15d. the uninstall ---------------------------------------------------
 section "uninstall"
-if ! ./scripts/test-uninstall.sh; then
+if ! rb_bounded 120 ./scripts/test-uninstall.sh; then
   fail "the uninstall does not remove what the deploy installed"
 fi
 
 # --- 16. target discovery and diagnostics (ADR-014) -----------------------
 section "target discovery"
-if ! ./scripts/test-discovery.sh; then
+if ! rb_bounded 120 ./scripts/test-discovery.sh; then
   fail "target discovery does not behave as specified"
 fi
 
 # --- 17. the machine declaration writer (ADR-014) -------------------------
 section "machine declarations"
-if ! ./scripts/test-machine-decl.sh; then
+if ! rb_bounded 120 ./scripts/test-machine-decl.sh; then
   fail "the machine declaration writer does not behave as specified"
 fi
 
 # --- 18. T3 provider enablement -------------------------------------------
 section "T3 provider enablement"
-if ! ./scripts/test-t3-providers.sh; then
+if ! rb_bounded 120 ./scripts/test-t3-providers.sh; then
   fail "T3 provider enablement does not behave as specified"
 fi
 
 # --- 19b. delete.sh --------------------------------------------------------
 section "delete.sh"
-if ! ./scripts/test-delete.sh; then
+if ! rb_bounded 120 ./scripts/test-delete.sh; then
   fail "delete.sh does not behave as specified"
 fi
 
@@ -206,7 +237,7 @@ fi
 # 100% CPU with no output. It was found by running the documented
 # read-only check and waiting for it to come back.
 section "the fleet verifier's argument parser"
-if ! ./scripts/test-verify-fleet-args.sh; then
+if ! rb_bounded 120 ./scripts/test-verify-fleet-args.sh; then
   fail "the fleet verifier's argument parser does not behave as specified"
 fi
 
@@ -216,7 +247,7 @@ fi
 # host in the desktop app's environment list, and the manual pairer is
 # the command an operator runs when they skipped pairing at the prompt.
 section "the manual pairer surfaces the app link"
-if ! ./scripts/test-app-link.sh; then
+if ! rb_bounded 120 ./scripts/test-app-link.sh; then
   fail "the manual pairer does not surface the app link"
 fi
 
@@ -225,7 +256,7 @@ fi
 # A pairing token is single-use. The peer link and the app each redeem
 # one, so they cannot share.
 section "the peer link and the app link have different tokens"
-if ! ./scripts/test-two-tokens.sh; then
+if ! rb_bounded 120 ./scripts/test-two-tokens.sh; then
   fail "the peer link and the app link do not have different tokens"
 fi
 
@@ -237,7 +268,7 @@ fi
 # removed its cache directory. A long-running fleet accumulated thousands
 # of them in TMPDIR.
 section "a library cleans up without taking the caller's cleanup"
-if ! ./scripts/test-cleanup.sh; then
+if ! rb_bounded 120 ./scripts/test-cleanup.sh; then
   fail "a library does not clean up without taking the caller's cleanup"
 fi
 
@@ -253,7 +284,7 @@ fi
 # the kit's own commands, then count what they left in TMPDIR. A plain
 # trap anywhere in the kit shows up here as a growing count.
 section "a run leaves no scratch directory behind"
-if ! ./scripts/test-scratch-clean.sh; then
+if ! rb_bounded 120 ./scripts/test-scratch-clean.sh; then
   fail "a run leaves a scratch directory behind"
 fi
 
@@ -265,7 +296,7 @@ fi
 # not installed is never counted at all. The count it produced was an
 # accident of the file paths, not of the routing.
 section "the routing check counts the agents it routes"
-if ! ./scripts/test-agent-routing.sh; then
+if ! rb_bounded 120 ./scripts/test-agent-routing.sh; then
   fail "the routing check does not count the agents it routes"
 fi
 
@@ -278,7 +309,7 @@ fi
 # --- 21. entrypoint help ---------------------------------------------------
 section "entrypoint help"
 for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./delete.sh ./providers/instabox.sh; do
-  if out="$("$cmd" --help 2>&1)"; then
+  if out="$(rb_bounded 30 "$cmd" --help 2>&1)"; then
     echo "  ok   $cmd --help"
   else
     fail "$cmd --help exited non-zero"
@@ -295,7 +326,7 @@ section "uninstall parity"
 # (dcg, pueue, pueued) once survived an uninstall.
 while IFS= read -r marker; do
   [ -n "$marker" ] || continue
-  if grep -q -- "$marker" scripts/teardown.sh; then
+  if grep -v '^[[:space:]]*#' scripts/teardown.sh | grep -q -- "$marker"; then
     echo "  ok   $marker is reverted by the teardown"
   else
     fail "$marker is written by the deploy but scripts/teardown.sh never reads it"
