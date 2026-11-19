@@ -22,10 +22,19 @@ if [ -z "${GATEWAY_KEY//[[:space:]]/}" ]; then
   exit 1
 fi
 rm -f "$GW_KEY_FILE"
-magpie provider rm hub 2>/dev/null || true
-if ! magpie provider add remote-magpie "$GATEWAY_KEY" url="$GATEWAY_URL" id=hub; then
+# Update in place when hub already exists. `provider rm` + `add` leaves the
+# target with no working provider when the add fails (daemon down, rejected
+# URL), and `rm` would also wipe operator customizations such as models and
+# fallback that `set` preserves.
+if magpie provider hub >/dev/null 2>&1; then
+  if ! magpie provider set hub url="$GATEWAY_URL" key="$GATEWAY_KEY"; then
+    unset GATEWAY_KEY
+    echo "    [!] could not update the hub provider; the previous registration is kept" >&2
+    exit 1
+  fi
+elif ! magpie provider add remote-magpie "$GATEWAY_KEY" url="$GATEWAY_URL" id=hub; then
   unset GATEWAY_KEY
-  echo "    [!] could not register the hub provider; hub is now unregistered" >&2
+  echo "    [!] could not register the hub provider" >&2
   exit 1
 fi
 unset GATEWAY_KEY

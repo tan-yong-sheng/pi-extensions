@@ -70,7 +70,7 @@ if command -v tailscale >/dev/null 2>&1; then
   proxy_count="$(printf '%s\n' "$serve_json" | grep -o '"Proxy"' 2>/dev/null | wc -l | tr -d ' ')"
   if [ -z "$serve_json" ] || [ "${proxy_count:-0}" -eq 0 ]; then
     echo "TS_STATE: no serve mapping"
-  elif [ "$proxy_count" -ne 1 ] || ! printf '%s\n' "$serve_json" | grep -Eq '127\.0\.0\.1:3773|localhost:3773'; then
+  elif [ "$proxy_count" -ne 1 ] || ! printf '%s\n' "$serve_json" | grep -Eq '127\.0\.0\.1:3773|localhost:3773|\[::1\]:3773|0\.0\.0\.0:3773'; then
     echo "TS_STATE: serve mapping on 443 is not T3's alone, left alone"
   elif tailscale serve --https=443 --set-path=/ off >/dev/null 2>&1; then
     echo "TS_STATE: serve mapping off"
