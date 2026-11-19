@@ -252,6 +252,31 @@ state="$(probe_state | grep '^ext-deps=' | head -1)"
 check_contains "a dependency the probe never heard of is still checked" \
   "somefuturedep" "$state"
 
+# --- 5. --dry-run does not run the package manager ------------------------
+#
+# The pi package is removed by calling bun/npm/pnpm directly, not through
+# the dry-run-aware remove() helper, so this is the one place a dry run
+# could still uninstall something.
+echo "--- --dry-run does not uninstall the pi package"
+cat > "$work/bin/bun" << EOF
+#!/bin/sh
+echo "bun \$*" >> "$work/bun.log"
+exit 0
+EOF
+chmod +x "$work/bin/bun"
+rm -f "$work/bun.log"
+printf 'bun\n' > "$HOME/.rb-installed-pi"
+
+out="$(run_teardown --dry-run)"
+
+check "the package manager is not run under --dry-run" "no" \
+  "$([ -s "$work/bun.log" ] && echo yes || echo no)"
+check_contains "the dry run says it would remove the pi package" \
+  "would remove the global pi package (bun)" "$out"
+check "the pi install marker survives --dry-run" "present" \
+  "$([ -f "$HOME/.rb-installed-pi" ] && echo present || echo absent)"
+rm -f "$HOME/.rb-installed-pi" "$work/bin/bun"
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "OK: $pass check(s) passed"

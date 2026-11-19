@@ -157,9 +157,13 @@ fi
 # prefix's lib/node_modules. Removing the symlink alone leaves `which pi`
 # resolving to the real binary — that is the state this fixes.
 pi_removed=false
+# The package-manager calls are direct, not through remove(), so each
+# branch guards --dry-run itself: a dry run must not uninstall anything.
 case "$PI_PKG_MGR" in
   bun)
-    if [ -x "$HOME/.bun/bin/bun" ] || command -v bun >/dev/null 2>&1; then
+    if [ "$DRY_RUN" = true ]; then
+      say "[dry-run] would remove the global pi package (bun)"
+    elif [ -x "$HOME/.bun/bin/bun" ] || command -v bun >/dev/null 2>&1; then
       BUN_BIN="$(command -v bun 2>/dev/null || echo "$HOME/.bun/bin/bun")"
       if "$BUN_BIN" remove -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
         say "[OK] removed the global pi package (bun)"
@@ -169,13 +173,17 @@ case "$PI_PKG_MGR" in
     remove "$HOME/.bun/bin/pi" "the pi binary in ~/.bun/bin"
     ;;
   npm)
-    if command -v npm >/dev/null 2>&1 && npm uninstall -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
+    if [ "$DRY_RUN" = true ]; then
+      say "[dry-run] would remove the global pi package (npm)"
+    elif command -v npm >/dev/null 2>&1 && npm uninstall -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
       say "[OK] removed the global pi package (npm)"
       pi_removed=true
     fi
     ;;
   pnpm)
-    if command -v pnpm >/dev/null 2>&1 && pnpm remove -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
+    if [ "$DRY_RUN" = true ]; then
+      say "[dry-run] would remove the global pi package (pnpm)"
+    elif command -v pnpm >/dev/null 2>&1 && pnpm remove -g @earendil-works/pi-coding-agent >/dev/null 2>&1; then
       say "[OK] removed the global pi package (pnpm)"
       pi_removed=true
     fi
