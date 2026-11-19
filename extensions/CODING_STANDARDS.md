@@ -111,8 +111,8 @@ A type error is erased at load and arrives in a live session as `undefined`.
   override name from the contract — do not repeat a literal such as
   `process.env.GIT_BIN` in a test or a helper.
 - A **feature configuration** variable is a different thing: it configures a
-  guard's behaviour (`PI_PR_SIZE_BASE` names the branch a diff is measured
+  check's behaviour (`PI_PR_SIZE_BASE` names the branch a diff is measured
   against), not the path of a binary. The contract describes binaries, so
-  such a name belongs to the guard that reads it and has no contract field.
+  such a name belongs to the check that reads it and has no contract field.
 - Secrets are never written to a file, a log, a test fixture, or a commit
   message. If one is found, rotate it before removing it.

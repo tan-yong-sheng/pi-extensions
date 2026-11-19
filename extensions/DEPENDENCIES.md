@@ -30,10 +30,8 @@ destructive command runs unguarded and the user is never told. That is why
 |---|---|---|---|---|
 | `task-orchestrator/` | `pueue` + `pueued` (plus `git` for worktree paths) | `required` / `required` | https://github.com/Nukesor/pueue | `brew install pueue` on the hub; on a target without Homebrew, `bun run install-deps` (pinned GitHub release, sha256-verified) |
 | `dcg-guard.ts` | `dcg` CLI | `required` | https://github.com/Dicklesworthstone/destructive_command_guard | `brew install dicklesworthstone/tap/dcg` on the hub; on a target, `bun run install-deps` |
-| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `pr-size-guard.ts`, `push-divergence-guard.ts` | `git` | `required` | https://github.com/git/git | System tool; already present. `push-divergence-guard.ts` reports a missing `git` once at `session_start` (CODING_STANDARDS §3); the other guards in this row degrade by staying quiet. |
+| `git-trunk-commit-guard.ts`, `git-branch-move-guard.ts`, `git-repo-gates.ts`, `dirty-repo-guard.ts` | `git` | `required` | https://github.com/git/git | System tool; already present. The guards in this row degrade by staying quiet. |
 | `task-orchestrator/subagents/runner.ts` | `node` (>=22.19) or `bun` — runs the runner script for background subagents when the pi host is a compiled binary | `optional` | https://nodejs.org | System tool, usually already present. The host's own runtime is used when pi runs under node or bun; only a compiled pi binary needs one on `PATH`, and then the dispatch refuses with an actionable message if neither is found. A foreground subagent does not use the runner script and needs no runtime on `PATH`. This dependency is reported at dispatch time, not at `session_start`: the host's own runtime covers every normal pi install, so there is nothing to warn about until a dispatch actually needs one. |
-| `pr-size-guard.ts` | `gh` (optional — resolves an existing PR's base) | `optional` | https://github.com/cli/cli | Optional. `brew install gh`; without it a stacked PR's real base is undiscoverable, so set `PI_PR_SIZE_BASE` or `git config branch.<branch>.piPrBase <parent>`. |
-| `__tests__/pr-size-guard.oracle.test.ts` | `bash` (test-only — the oracle asks the shell which directory a push runs in) | test-only | https://www.gnu.org/software/bash/ | System tool; the test skips itself when `bash` is absent. |
 | `herdr-agent-state.ts` | `herdr` CLI | `managed` | https://github.com/herdrdev/herdr | Managed by `herdr` (reinstall/update of the integration overwrites this file). Binary installable via `bun run install-deps --include-managed`, but the extension is inert without `HERDR_ENV=1` and `HERDR_SOCKET_PATH` — which only a herdr-hosted session sets. |
 | `nono-sandbox.ts` | `nono` CLI | `managed` | https://github.com/nolabs-ai/nono | Managed by `nono` (reinstall/update of the integration overwrites this file). Installable via `bun run install-deps --include-managed` (a `.deb`, needs `sudo`), but the extension only activates under `NONO_CAP_FILE`, which the sandbox itself sets — installing the binary does not sandbox a session by itself. |
 | `orca-agent-status.ts`, `orca-prefill.ts`, `orca-titlebar-spinner.ts` | None (managed by Orca runtime) | — | — | Installed/managed by Orca IDE (`@orca-managed-pi-extension`) |
@@ -71,20 +69,12 @@ existing one alone.
   |---|---|
   | `pueue` / `pueued` | `BG_TASKS_PUEUE_BIN` / `BG_TASKS_PUEUED_BIN` |
   | `dcg` | `DCG_BIN` |
-  | `gh` | `GH_BIN` |
   | `git` | `GIT_BIN` |
 
   The `node` / `bun` runtime has no override: it is not one binary but two
   interchangeable ones, and the runtime resolver picks whichever it finds
   (preferring a `node` new enough to strip TypeScript, falling back to
   `bun`). Put the one you want on `PATH`.
-
-- `pr-size-guard.ts` treats `gh` as optional and never blocks a push. With no `gh` it warns once at `session_start` and falls back to the remote default branch, which is wrong for a stacked PR — that is what `PI_PR_SIZE_BASE` and `branch.<branch>.piPrBase` are for. Warnings go through `ctx.ui.notify` in the TUI/RPC and to stderr in print/json (where the UI is a no-op), so a headless push still reports an oversized diff.
-
-- `pr-size-guard.ts` resolves `git` through the same policy as every other CLI (`resolveExecutable`, so `GIT_BIN` wins over the known bin directories and `PATH`). A missing `git` is reported once at `session_start` — the guard cannot measure a diff without it — and the push is allowed either way.
-- `push-divergence-guard.ts` resolves `git` the same way and likewise reports a missing `git` once at `session_start`. Without it every check fails open in silence; with it the guard stays quiet and the push is always allowed.
-
-- The `pr-size-guard` oracle test (`__tests__/pr-size-guard.oracle.test.ts`) compares the guard against a real `bash`, because the shell's own rules are the contract. It is a test-only dependency: the test skips itself when `bash` is absent, and the extension itself needs no shell.
 
 - `task-orchestrator/subagents/subagent.ts` re-invokes the coding agent for subagents: it re-runs the current script with `process.execPath` and falls back to `pi` from `PATH` when running under a generic `node`/`bun` runtime — no extra install.
 - A **background** subagent runs `task-orchestrator/subagents/runner.ts` (the control-channel runner) under a JavaScript runtime, not under `pi`. The host's own `process.execPath` is used when it is `node` or `bun` — pi itself requires Node.js >=22.19, so that host is always able to strip the runner's types. A compiled `pi` binary cannot execute TypeScript, so the runtime is then resolved from `PATH`: `node` first, and only if it reports a version of at least 22.19, because an older `node` cannot strip types either and would fail inside the runner with the same opaque error this check removes. `bun` is the fallback when `node` is absent or too old, since it strips TypeScript natively at any version. When no usable runtime is found the dispatch is **refused** with an actionable message naming the host, instead of falling back to a bare `node` that would fail to spawn with an opaque `ENOENT`. A foreground subagent (no `background:true`) does not use the runner script and needs no JS runtime on `PATH`.

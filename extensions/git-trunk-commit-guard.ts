@@ -206,7 +206,7 @@ function expandPrefixes(toks: string[]): { tokens: string[] } | { scan: string }
  * `eval flock …`). Terminates: each pass strictly shortens the list or
  * returns a rescan string.
  */
-function unwrapPrefixes(toks: string[]): { rest: string[]; scans: string[]; env: Record<string, string> } {
+export function unwrapPrefixes(toks: string[]): { rest: string[]; scans: string[]; env: Record<string, string> } {
   let cur = toks;
   const scans: string[] = [];
   let merged: Record<string, string> = {};
@@ -242,7 +242,7 @@ const KEYWORDS = new Set([
   "!",
 ]);
 
-const SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "fish"]);
+export const SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "fish"]);
 
 /** `git commit` short options that consume a following value token. */
 const COMMIT_SHORT_WITH_VALUE = new Set(["-m", "-F", "-t", "-C", "-c"]);
@@ -321,7 +321,7 @@ function stripPrefixes(toks: string[]): { rest: string[]; env: Record<string, st
   return { rest: toks.slice(i), env };
 }
 
-interface GitCall {
+export interface GitCall {
   globals: string[];
   subcommand: string | null;
   rest: string[];
@@ -337,7 +337,7 @@ export { expandCommandAlias };
  * instead of looping. `!`-prefixed shell bodies and aliases not defined in
  * the command line are a documented ceiling and are not expanded.
  */
-function parseGitCall(toks: string[]): GitCall | null {
+export function parseGitCall(toks: string[]): GitCall | null {
   if (toks.length === 0 || base(toks[0]) !== "git") return null;
   const globals: string[] = [];
   let j = 1;
@@ -362,7 +362,7 @@ function parseGitCall(toks: string[]): GitCall | null {
 }
 
 /** Extract the inline script from `sh -c <script>` (incl. bundled `-lc`). */
-function shellPayload(toks: string[]): string | null {
+export function shellPayload(toks: string[]): string | null {
   for (let i = 1; i < toks.length; i++) {
     const a = toks[i];
     if (a === "-c" || a === "--command") return toks[i + 1] ?? null;
@@ -471,10 +471,40 @@ export { applyCd, type CwdState };
  * via splitting. Comments (`# …`) are stripped per segment.
  */
 export function findCommitSites(command: string, sessionCwd: string): CommitSite[] {
-  return findCommitSitesIn(command, { path: sessionCwd });
+  return findGitCallSites(command, { path: sessionCwd }, (git) => git.subcommand === "commit" && !isDryRun(git.rest));
 }
 
-function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
+/**
+ * Push dry-run / delete / whole-repo refspecs push nothing measurable against
+ * HEAD, so they are skipped. `-n`/`--dry-run` create no ref update; `-d`/
+ * `--delete` removes one; `--tags`/`--all`/`--mirror` push refs that are not
+ * the current branch. Matched as whole tokens only.
+ */
+const PUSH_SKIP_TOKENS = new Set(["--dry-run", "-n", "--delete", "-d", "--tags", "--all", "--mirror"]);
+
+function isPushSkippable(rest: string[]): boolean {
+  for (const a of rest) {
+    if (a === "--") break;
+    if (PUSH_SKIP_TOKENS.has(a)) return true;
+  }
+  return false;
+}
+
+/**
+ * Find every `git push` site in a command line, with the working directory and
+ * git globals needed to judge the repository it targets. Mirrors
+ * `findCommitSites`: same cwd tracking, subshell scoping, prefix unwrapping
+ * and fail-closed unresolved-target reporting.
+ */
+export function findPushSites(command: string, sessionCwd: string): CommitSite[] {
+  return findGitCallSites(command, { path: sessionCwd }, (git) => git.subcommand === "push" && !isPushSkippable(git.rest));
+}
+
+function findGitCallSites(command: string, start: CwdState, accept: (git: GitCall) => boolean): CommitSite[] {
+  return findGitCallSitesIn(command, start, accept);
+}
+
+function findGitCallSitesIn(command: string, start: CwdState, accept: (git: GitCall) => boolean): CommitSite[] {
   const sites: CommitSite[] = [];
   let cur: CwdState = { ...start };
   const stack: CwdState[] = [];
@@ -482,12 +512,12 @@ function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
   const scan = (cmd: string): void => {
     // A subshell's `cd` must not leak into the parent segment stream.
     const saved = cur;
-    for (const site of findCommitSitesIn(cmd, cur)) sites.push(site);
+    for (const site of findGitCallSitesIn(cmd, cur, accept)) sites.push(site);
     cur = saved;
   };
 
   for (const seg of splitSegments(command)) {
-    // Subshell scope: `(cd /x && git commit)` leaves the parent cwd alone.
+    // Subshell scope: `(cd /x && git push)` leaves the parent cwd alone.
     if (seg === "(") {
       stack.push(cur);
       continue;
@@ -511,7 +541,7 @@ function findCommitSitesIn(command: string, start: CwdState): CommitSite[] {
       continue;
     }
     const git = parseGitCall(stripped);
-    if (!git || git.subcommand !== "commit" || isDryRun(git.rest)) continue;
+    if (!git || !accept(git)) continue;
     const target = envToGlobals(env);
     const unresolved = target.unresolved ?? cur.unresolved;
     const site: CommitSite = { cwd: cur.path, globals: [...git.globals, ...target.globals] };

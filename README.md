@@ -16,7 +16,12 @@ Two entries, and nothing else:
 ```
 settings.json     Pi settings: default model/provider, compaction, tools
 extensions/       the extension collection (see extensions/README.md)
+lefthook.yml      the git-hook wiring (see "The gates" below)
 ```
+
+`.opencodereview/` and `dotfiles/` are tracked too — review rules and a mirror
+of selected `$HOME` dotfiles — but they are configuration for other tools rather
+than part of the agent runtime.
 
 The count is deliberate. `.gitignore` is an **allowlist** — its first rule is
 `/*`, so a new top-level path is untracked until someone opts it in. The
@@ -42,6 +47,37 @@ per-machine material, and they are gitignored:
 | `auth.json`, `mcp-auth.json`, `peers/` | Credentials and peer state. |
 
 Nothing in that table belongs in a commit. Do not `git add -f` into it.
+
+## The gates
+
+Safety rules live in two layers, and they are enforced at different points:
+
+**Global extension gates** — `extensions/git-repo-gates.ts`. These run inside
+Pi on `tool_call`, so they apply to **every workspace**, not just this
+repository. They are the deterministic half of the repo-gate rules:
+
+| Gate | What it does |
+|---|---|
+| File size | Blocks a staged file over 5,000 tokens (`ceil(bytes / 4)`). Legacy files already over the limit may be committed if they did not grow more than 512 bytes; new files and grown files are blocked. Config: `.pi/repo-gates.json` in the target repo. |
+| PR size | Blocks a `git push` whose diff against the base exceeds 800 changed lines or 20 files. Base resolution: `PI_PR_SIZE_BASE` → `branch.<name>.piPrBase` → `origin/HEAD` → `main`/`master`. |
+| Divergence | Blocks a `git push` that would conflict with the base, using `git merge-tree --write-tree` (computes the merge without touching the working tree). Warns, without blocking, when the branch is merely behind the base. |
+
+The split instructions in each block message are the point: a gate that says
+"too big" and stops is a nuisance, and a gate that says which responsibility to
+extract is a fix. `AGENTS.md` states the same 5,000-token rule in prose; the
+extension is what enforces it — and, because it is global, it enforces it in
+every project, which is why these rules do not live in a per-repo hook.
+
+**Repository hooks** — `lefthook.yml`. What remains here is genuinely
+repo-specific: `betterleaks` (secret scanning, pre-commit and pre-push) and
+`validate` (the build/test gate, pre-push). These run inside git, so they apply
+to a commit or push whether or not an agent is driving — a property a Pi
+extension cannot have, because an extension only sees commands an agent issues.
+
+`lefthook install` writes the hooks. It is deliberately not a `prepare` script:
+installing a blocking hook as a side effect of `npm install` is surprising. Run
+it once from the repository root — lefthook only looks for `lefthook.yml` at the
+git root.
 
 ## The extensions
 

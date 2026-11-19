@@ -208,18 +208,6 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 			"A background subagent is refused at dispatch: install Node.js (>=22.19) or Bun and ensure one is on PATH. A foreground subagent is unaffected.",
 	},
 	{
-		name: "gh",
-		label: "gh",
-		purpose: "Resolves the base branch of an existing PR; optional for the size guard.",
-		consumers: ["pr-size-guard.ts"],
-		severity: "optional",
-		envVar: "GH_BIN",
-		install: "none",
-		source: "https://github.com/cli/cli",
-		degradeMode:
-			"The guard falls back to the remote default branch, which is wrong for a stacked PR. Set PI_PR_SIZE_BASE or branch.<branch>.piPrBase.",
-	},
-	{
 		name: "rtk",
 		label: "rtk",
 		purpose: "Command-compression runtime; its rules live in the rtk Rust registry.",
@@ -279,12 +267,12 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 	{
 		name: "git",
 		label: "git",
-		purpose: "Version control; required by four of the repository guards.",
+		purpose: "Version control; required by the repository guards.",
 		consumers: [
 			"git-trunk-commit-guard.ts",
 			"git-branch-move-guard.ts",
+			"git-repo-gates.ts",
 			"dirty-repo-guard.ts",
-			"pr-size-guard.ts",
 			"ai-memory-pi.ts",
 		],
 		severity: "required",
