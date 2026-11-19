@@ -8,6 +8,12 @@ jobs:
     steps:
       - checkout
       - run:
+          name: Install git
+          command: |
+            if ! command -v git >/dev/null 2>&1; then
+              apt-get update && apt-get install -y --no-install-recommends git
+            fi
+      - run:
           name: Install dependencies
           command: cd extensions && bun install
       - run:
