@@ -124,8 +124,6 @@ fi
 # ~/.bun/bin, which is not in a non-interactive PATH), so the teardown
 # looks it up in the well-known install locations too.
 # ---------------------------------------------------------------------------
-remove "$HOME/.local/bin/pi" "the pi symlink in ~/.local/bin"
-
 # Which package manager installed pi. Recorded by coding-agent.sh, because
 # the answer decides the removal command and the manager may not be on PATH
 # later. Falls back to probing the install locations.
@@ -135,7 +133,17 @@ if [ -f "$HOME/.rb-installed-pi" ]; then
   PI_MARKER_PRESENT=true
   PI_PKG_MGR="$(head -1 "$HOME/.rb-installed-pi" 2>/dev/null || true)"
 fi
-if [ -z "$PI_PKG_MGR" ]; then
+
+# Ownership gate. The deploy records the marker only when it performs the
+# install, so without it pi was already on the machine and is not ours to
+# remove: leave the package, its symlink and every manager alone.
+if [ "$PI_MARKER_PRESENT" = false ]; then
+  say "[skip] pi (not installed by the deploy; leaving it alone)"
+else
+  remove "$HOME/.local/bin/pi" "the pi symlink in ~/.local/bin"
+fi
+
+if [ "$PI_MARKER_PRESENT" = true ] && [ -z "$PI_PKG_MGR" ]; then
   for candidate in bun npm pnpm; do
     if command -v "$candidate" >/dev/null 2>&1 || [ -x "$HOME/.bun/bin/$candidate" ]; then
       PI_PKG_MGR="$candidate"
@@ -301,18 +309,25 @@ if [ "$DRY_RUN" = true ]; then
   say "[dry-run] would disable and remove the t3code user service"
 else
   if systemctl --user list-unit-files 2>/dev/null | grep -q '^t3code.service'; then
-    systemctl --user disable --now t3code >/dev/null 2>&1 || true
-    rm -f "$HOME/.config/systemd/user/t3code.service"
-    rm -f "$HOME/.config/systemd/user/default.target.wants/t3code.service"
-    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user disable --now t3code >/dev/null 2>&1 || failures=$((failures + 1))
+    rm -f "$HOME/.config/systemd/user/t3code.service" || failures=$((failures + 1))
+    rm -f "$HOME/.config/systemd/user/default.target.wants/t3code.service" || failures=$((failures + 1))
+    systemctl --user daemon-reload >/dev/null 2>&1 || failures=$((failures + 1))
     say "[OK] removed the t3code user service"
   else
     say "[skip] the t3code user service (not installed)"
   fi
 fi
-remove "$HOME/.t3" "the T3 Code runtime"
-remove "$HOME/.local/bin/t3" "the t3 symlink in ~/.local/bin"
-
+# Ownership gate, same rule as Tailscale below: scripts/t3.sh writes the
+# marker only when it performs the install, so a host that already had t3
+# keeps its runtime and launcher.
+if [ -f "$HOME/.rb-installed-t3" ]; then
+  remove "$HOME/.t3" "the T3 Code runtime"
+  remove "$HOME/.local/bin/t3" "the t3 symlink in ~/.local/bin"
+  remove "$HOME/.rb-installed-t3" "the t3 install marker"
+else
+  say "[skip] t3 (not installed by the deploy; leaving it alone)"
+fi
 # ---------------------------------------------------------------------------
 # 5. Tailscale
 #

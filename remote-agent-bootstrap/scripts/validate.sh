@@ -300,6 +300,15 @@ if ! rb_bounded 120 ./scripts/test-agent-routing.sh; then
   fail "the routing check does not count the agents it routes"
 fi
 
+# --- 19i. t3 unpair removes what t3 pair installed ------------------------
+#
+# t3-unpair.sh is the target half of unpairing: it stops t3code and removes
+# the service unit. It had no gate, so a regression there shipped silently.
+section "t3 unpair removes what t3 pair installed"
+if ! rb_bounded 120 ./scripts/test-t3-unpair.sh; then
+  fail "t3 unpair does not remove what t3 pair installed"
+fi
+
 # --- 20. documentation links ----------------------------------------------
 section "documentation links"
 if ! python3 ./scripts/check-links.py .; then
@@ -308,7 +317,7 @@ fi
 
 # --- 21. entrypoint help ---------------------------------------------------
 section "entrypoint help"
-for cmd in ./deploy.sh ./status.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./delete.sh ./providers/instabox.sh; do
+for cmd in ./deploy.sh ./status.sh ./start.sh ./stop.sh ./t3-pair.sh ./t3-unpair.sh ./uninstall.sh ./delete.sh ./providers/instabox.sh; do
   if out="$(rb_bounded 30 "$cmd" --help 2>&1)"; then
     echo "  ok   $cmd --help"
   else

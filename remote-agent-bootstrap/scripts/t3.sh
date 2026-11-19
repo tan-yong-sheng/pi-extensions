@@ -103,6 +103,7 @@ if changed:
 PY
 }
 
+t3_installed_by_us=false
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v t3 >/dev/null 2>&1; then
   # Install only what was actually downloaded: piping a failed `curl` into
@@ -115,6 +116,7 @@ if ! command -v t3 >/dev/null 2>&1; then
   fi
   printf '%s\n' "$installer" | bash
   export PATH="$HOME/.local/bin:$PATH"
+  t3_installed_by_us=true
 fi
 if ! command -v t3 >/dev/null 2>&1; then
   echo "    [ERROR] T3 is not on PATH after the install; see https://t3.codes" >&2
@@ -123,6 +125,11 @@ fi
 if command -v t3 >/dev/null 2>&1; then
   t3_bin="$(command -v t3)"
   echo "    [OK] t3 installed: $(t3 --version 2>/dev/null | head -1)"
+  if [ "$t3_installed_by_us" = true ]; then
+    # Ownership marker: scripts/teardown.sh removes ~/.t3 and the launcher
+    # only when this file is present, so a pre-existing t3 survives.
+    printf 't3\n' > "$HOME/.rb-installed-t3"
+  fi
   mkdir -p "$HOME/.config/systemd/user"
   # ExecStart names the binary that was actually installed: a copy outside
   # ~/.local/bin used to be installed and then not started, because the unit

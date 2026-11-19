@@ -39,6 +39,7 @@ magpie-daemon|MGDM|magpie|magpie-daemon|deploy|script:magpie-daemon.sh|Magpie we
 provider|HUB|magpie|provider|deploy|script:provider.sh|remote-magpie provider pointing at the hub gateway
 agent-routing|ROUTING|magpie|agent-routing|deploy|script:agent-routing.sh|Points the key agents at the hub gateway routing group
 t3|T3|t3|t3|deploy|script:t3.sh|T3 Code CLI and the t3 serve user service
+t3-daemon|T3SVC|t3|t3-daemon|deploy|-|the t3code.service user service installed by script:t3.sh
 pi|PI|pi|pi|deploy|script:coding-agent.sh|Pi coding agent runtime
 extensions|EXT|pi|extensions|deploy|archive:extensions|Tracked Pi extensions synced into ~/.pi/agent/extensions
 ext-deps|DEPS|pi|ext-deps|deploy|script:ext-deps.sh|External binaries the synced extensions need (dcg, pueue); without dcg the destructive-command guard fails open

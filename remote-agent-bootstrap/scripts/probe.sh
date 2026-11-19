@@ -45,7 +45,7 @@ if command -v pi >/dev/null 2>&1; then pi_present=1; fi
 # --- magpie ---------------------------------------------------------------
 daemon="MISSING"; magpie_ver=""
 if [ "$magpie_present" -eq 1 ]; then
-  magpie_ver="$(safe "$(magpie --version 2>/dev/null | head -1)")"
+  magpie_ver="$(safe "$(magpie --version 2>/dev/null | head -1 || true)")"
   # `magpie daemon status` exits 0 even when the service is not installed,
   # so its output decides, not its exit code. The output is captured before
   # it is truncated: piping a multi-line command straight into `head` gives
@@ -66,7 +66,7 @@ fi
 # --- t3 -------------------------------------------------------------------
 t3_ver=""; t3_svc=""; t3_mode=""
 if [ "$t3_present" -eq 1 ]; then
-  t3_ver="$(safe "$(t3 --version 2>/dev/null | head -1)")"
+  t3_ver="$(safe "$(t3 --version 2>/dev/null | head -1 || true)")"
   if pgrep -f 't3 serve' >/dev/null 2>&1; then
     t3_svc="active"
   elif pgrep -x t3 >/dev/null 2>&1; then
@@ -98,8 +98,8 @@ fi
 # control connection is broken.
 ts_state=""; ts_ip=""; ts_ver=""; ts_online=""; ts_health=""; ts_via_json="0"
 if [ "$ts_present" -eq 1 ]; then
-  ts_ver="$(safe "$(tailscale version 2>/dev/null | head -1)")"
-  ts_ip="$(safe "$(tailscale ip -4 2>/dev/null | head -1)")"
+  ts_ver="$(safe "$(tailscale version 2>/dev/null | head -1 || true)")"
+  ts_ip="$(safe "$(tailscale ip -4 2>/dev/null | head -1 || true)")"
   if command -v python3 >/dev/null 2>&1; then
     ts_json="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys
 try:
@@ -129,14 +129,14 @@ fi
 # --- pi coding agent ------------------------------------------------------
 pi_ver=""; pi_ext_count="0"; pi_runtime=""
 if [ "$pi_present" -eq 1 ]; then
-  pi_ver="$(safe "$(pi --version 2>/dev/null | head -1)")"
+  pi_ver="$(safe "$(pi --version 2>/dev/null | head -1 || true)")"
   if [ -d "$HOME/.pi/agent/extensions" ]; then
     pi_ext_count="$(find "$HOME/.pi/agent/extensions" -maxdepth 1 -mindepth 1 \( -type d -o -name '*.ts' -o -name '*.js' \) 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
   fi
   if command -v bun >/dev/null 2>&1; then
-    pi_runtime="bun $(bun --version 2>/dev/null | head -1)"
+    pi_runtime="bun $(bun --version 2>/dev/null | head -1 || true)"
   elif command -v node >/dev/null 2>&1; then
-    pi_runtime="node $(node --version 2>/dev/null | head -1)"
+    pi_runtime="node $(node --version 2>/dev/null | head -1 || true)"
   fi
   pi_runtime="$(safe "$pi_runtime")"
 fi
@@ -367,6 +367,21 @@ case "$mode" in
     ;;
   t3)
     echo "$t3_present|$t3_ver|$t3_svc|$t3_mode"
+    ;;
+  t3-daemon)
+    # present|state — the t3code.service user unit, or the bare process
+    # when the unit file is gone but `t3 serve` still runs.
+    if systemctl --user list-unit-files 2>/dev/null | grep -q '^t3code.service'; then
+      if systemctl --user is-active --quiet t3code 2>/dev/null; then
+        echo "1|active"
+      else
+        echo "1|inactive"
+      fi
+    elif pgrep -f 't3 serve' >/dev/null 2>&1; then
+      echo "1|process"
+    else
+      echo "0|-"
+    fi
     ;;
   pi)
     echo "$pi_present|$pi_ver|$pi_ext_count|$pi_runtime"

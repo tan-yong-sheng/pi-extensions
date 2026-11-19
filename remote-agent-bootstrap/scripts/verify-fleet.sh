@@ -156,6 +156,7 @@ state_for() {
   local key
   case "$component" in
     t3)          key="t3" ;;
+    t3-daemon)   key="t3-daemon" ;;
     magpie-daemon) key="magpie-daemon" ;;
     *)           key="$component" ;;
   esac
@@ -229,6 +230,14 @@ fail=0
 
 report_pass() { pass=$((pass + 1)); echo "  ok   $1"; }
 report_fail() { fail=$((fail + 1)); echo "  FAIL $1"; echo "       $2"; }
+
+# The plan is only worth printing when the run it describes can start.
+# --all parsed the config during discovery; explicit targets have not, so
+# parse it here for both before anything prints a plan or drives a host.
+if ! rb_config_require_python 2>/dev/null || ! rb_config_parse "$CONFIG_FILE" >/dev/null 2>&1; then
+  echo "verify-fleet.sh: the config is not readable at $CONFIG_FILE" >&2
+  exit 1
+fi
 
 if [ "$DRY_RUN" = true ]; then
   echo "[dry-run] would: capture the state, run deploy.sh, check, run uninstall.sh, check, restore"
