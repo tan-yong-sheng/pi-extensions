@@ -31,8 +31,9 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work" /tmp/.ts_key' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}" /tmp/.ts_key' EXIT
 
 mkdir -p "$work/bin" "$work/home"
 
@@ -53,7 +54,19 @@ case "\$1" in
     fi
     ;;
 esac
-exec "\$@"
+# Only faked commands may run; anything else is reported as successful
+# without executing, so a test can never run a real systemctl/tailscale
+# through this shim.
+case "\$1" in
+  tailscale)
+    if [ -x "$work/bin/\$1" ]; then
+      cmd="\$1"
+      shift
+      exec "$work/bin/\$cmd" "\$@"
+    fi
+    ;;
+esac
+exit 0
 EOF
   chmod +x "$work/bin/sudo"
 }

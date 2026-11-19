@@ -13,9 +13,11 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0
 FAIL=0
 
-mock_bin="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)"
-work="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)"
-trap 'rm -rf "$mock_bin" "$work"' EXIT
+mock_bin="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)" || exit 1
+[ -n "$mock_bin" ] && [ -d "$mock_bin" ] || exit 1
+work="$(mktemp -d /tmp/rb-preflight-test.XXXXXX)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${mock_bin:-/nonexistent}" "${work:-/nonexistent}"' EXIT
 
 # The mock curl: prints the JSON fixture, exits with the HTTP code in
 # MOCK_STATUS.

@@ -47,7 +47,8 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
 # rb_trap_add, not `trap`: lib/api.sh registered its own scratch cleanup
 # when it was sourced, and a plain `trap` here would replace it.
 rb_trap_add "rm -rf '$work'"
@@ -87,20 +88,20 @@ exec_to() {
 IB_FAKE_STDOUT=$'SERVE_STATE: DEGRADED\n'
 IB_FAKE_STDERR=""
 exec_to "$work/out" "$work/err"
-check "stdout keeps its trailing newline" 'SERVE_STATE: DEGRADED$' "$(cat -A "$work/out")"
+check "stdout keeps its trailing newline" 'SERVE_STATE: DEGRADED$' "$(sed -n l "$work/out")"
 
 # --- stderr keeps its trailing newline --------------------------------------
 IB_FAKE_STDOUT=""
 IB_FAKE_STDERR=$'PAIR_FAIL: boom\n'
 exec_to "$work/out" "$work/err"
-check "stderr keeps its trailing newline" 'PAIR_FAIL: boom$' "$(cat -A "$work/err")"
+check "stderr keeps its trailing newline" 'PAIR_FAIL: boom$' "$(sed -n l "$work/err")"
 
 # --- stdout and stderr stay separate ---------------------------------------
 IB_FAKE_STDOUT=$'SERVE_STATE: ACTIVE\n'
 IB_FAKE_STDERR=$'PAIR_FAIL: boom\n'
 exec_to "$work/out" "$work/err"
-check "stdout is not polluted by stderr" 'SERVE_STATE: ACTIVE$' "$(cat -A "$work/out")"
-check "stderr is not polluted by stdout" 'PAIR_FAIL: boom$' "$(cat -A "$work/err")"
+check "stdout is not polluted by stderr" 'SERVE_STATE: ACTIVE$' "$(sed -n l "$work/out")"
+check "stderr is not polluted by stdout" 'PAIR_FAIL: boom$' "$(sed -n l "$work/err")"
 
 # --- a line-based parse finds the line it expects ---------------------------
 #

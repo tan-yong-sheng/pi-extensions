@@ -46,7 +46,8 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
 trap 'rm -rf "$work"' EXIT
 
 # The captured shape of `t3 environment list --json` (t3 0.1.9).
@@ -113,8 +114,8 @@ check "a link with no expiresAt returns nothing" "" "$got"
 # --- 6. malformed JSON returns nothing rather than failing ------------------
 printf 'not json at all' > "$work/bad.json"
 got="$(FAKE_T3_JSON="$work/bad.json" rb_t3_link_expiry instabox-work-box-01)"
-check "malformed JSON returns nothing" "" "$got"
 rc=$?
+check "malformed JSON returns nothing" "" "$got"
 check "malformed JSON does not fail the caller" "0" "$rc"
 
 # --- 7. both spellings of the same host match ------------------------------

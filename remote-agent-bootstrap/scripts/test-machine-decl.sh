@@ -12,8 +12,9 @@
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # shellcheck source=lib/config.sh
 source "$DIR/lib/config.sh"
@@ -23,9 +24,20 @@ source "$DIR/lib/markedfile.sh"
 CONFIG_FILE="$work/config.toml"
 
 # The writer is a function in the provider. The provider's main body
-# would run on a plain source, so the function is lifted out of it.
-eval "$(sed -n '/^# rb_config_write_machine ACCOUNT NAME \[FILE\]/,/^cmd_auth() {/p' \
-  "$DIR/providers/instabox.sh" | sed '$d')"
+# would run on a plain source, so the function is lifted out of it. The
+# range ends at the first top-level `}` — the function's own close — so
+# neighbouring functions (cmd_sync sits between it and cmd_auth) stay out
+# of the eval.
+eval "$(sed -n '/^# rb_config_write_machine ACCOUNT NAME \[FILE\]/,/^}/p' \
+  "$DIR/providers/instabox.sh")"
+
+# If the lift above matched nothing (the function moved or was renamed),
+# rb_config_write_machine is undefined and every call below dies under
+# `set -u` with a confusing error. Fail loudly here instead.
+if ! declare -F rb_config_write_machine >/dev/null; then
+  echo "FAIL: could not lift rb_config_write_machine from providers/instabox.sh" >&2
+  exit 1
+fi
 
 pass=0
 fail=0

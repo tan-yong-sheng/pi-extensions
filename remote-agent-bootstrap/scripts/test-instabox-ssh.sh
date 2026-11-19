@@ -35,8 +35,9 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # Extract just the local-ssh-config functions from the provider script.
 # Everything from "ensure_ssh_defaults()" to the end of refresh_known_host

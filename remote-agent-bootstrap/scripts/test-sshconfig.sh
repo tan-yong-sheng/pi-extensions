@@ -32,8 +32,9 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # --- the fixture: one operator block, two managed blocks ---------------------
 rb_ssh_managed_block alpha ssh.instabox.sh 2222 ibssh_a > "$work/alpha.block"
@@ -167,22 +168,39 @@ EOF
 r="$(rb_ssh_host_bounds "$work/match.conf" real)"
 check "host before a Match block ends at the Match" "1 2" "$r"
 
-# --- a block that starts at line 1 is replaced, not duplicated ----------------
-# `sed -n "1,0p"` is NOT an empty range: GNU sed reads it as "line 1", so
-# the block's first line was printed AND the replacement block appended.
-# The operator's own `Host dev-box` stayed in the file beside the kit's, and
-# OpenSSH merged the two — taking `hostname` from the operator's copy and
-# `port`/`user` from the kit's, so the kit's block did not apply.
+# --- the ownership gate: unmanaged blocks are never rewritten ---------------
+# A `Host` block without the managed marker is the operator's own. Compose
+# must leave the file byte-identical and refuse (rc=1) rather than rewrite
+# a block it does not own — rewriting it is how a stale HostName/Port pair
+# silently overrides the operator's intent.
 cat > "$work/first.conf" << 'EOF'
 Host dev-box
     HostName 10.0.0.1
 EOF
 rb_ssh_managed_block dev-box ssh.instabox.sh 2222 ibssh_tok > "$work/devbox.block"
 rb_ssh_host_compose "$work/first.conf" dev-box "$work/devbox.block" > "$work/first.out"
-check "a block at line 1 is replaced, not duplicated" "1" \
-  "$(grep -c '^Host dev-box$' "$work/first.out")"
-check "the operator's hostname is gone" "0" \
+rc=$?
+check "an unmanaged block is left untouched" "1" "$rc"
+check "the operator's hostname survives" "1" \
   "$(grep -c 'HostName 10\.0\.0\.1' "$work/first.out")"
+check "no managed block was added" "0" \
+  "$(grep -c "$RB_MANAGED_MARKER" "$work/first.out")"
+
+# The same fixture WITH the marker is replaced, not duplicated: a block at
+# line 1 must not hit the `sed -n "1,0p"` off-by-one that kept the old
+# `Host dev-box` beside the kit's and let OpenSSH merge the two.
+cat > "$work/first-managed.conf" << EOF
+$RB_MANAGED_MARKER
+Host dev-box
+    HostName 10.0.0.1
+EOF
+rb_ssh_host_compose "$work/first-managed.conf" dev-box "$work/devbox.block" > "$work/first-managed.out"
+check "a managed block at line 1 is replaced, not duplicated" "1" \
+  "$(grep -c '^Host dev-box$' "$work/first-managed.out")"
+check "the managed block's old hostname is gone" "0" \
+  "$(grep -c 'HostName 10\.0\.0\.1' "$work/first-managed.out")"
+check "the replacement block applied" "1" \
+  "$(grep -c 'ssh.instabox.sh' "$work/first-managed.out")"
 
 # --- a new file gets 0600 ------------------------------------------------------
 rm -f "$work/new.conf"

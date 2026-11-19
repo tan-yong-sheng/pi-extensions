@@ -16,8 +16,9 @@
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 RB_CONFIG_DEFAULT="$work/config.toml"
 
@@ -206,8 +207,11 @@ check "an ssh target resolves no key" "" "${INSTABOX_API_KEY:-}"
 INSTABOX_FAKE_MODE="empty"
 ib_account_cache_reset
 unset INSTABOX_API_KEY
-out="$(transport_resolve "instabox:no-such-box" 2>&1)"
-rc=$?
+# The resolve runs in THIS shell, not a command substitution: a key
+# exported on the failure path would land in this shell's environment,
+# where the check below can see it. In a subshell the assert was vacuous.
+rc=0
+transport_resolve "instabox:no-such-box" >"$work/resolve-fail.out" 2>&1 || rc=$?
 check "an unknown InstaBox machine fails transport_resolve" "1" "$rc"
 check "a failed resolve exports no key" "" "${INSTABOX_API_KEY:-}"
 

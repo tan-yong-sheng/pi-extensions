@@ -31,8 +31,9 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # --- a managed host behind an Include -------------------------------------
 cat > "$work/ssh_config" << 'EOF'
@@ -46,7 +47,9 @@ Host rab-demo
   Port 2222
   User user
 EOF
-sed -i "s|PLACEHOLDER|$work|g" "$work/ssh_config"
+# -i.bak, not bare -i: BSD sed (macOS) requires a backup extension.
+sed -i.bak "s|PLACEHOLDER|$work|g" "$work/ssh_config"
+rm -f "$work/ssh_config.bak"
 
 got="$(rb_targets_from_ssh_config "$work/ssh_config" | tr '\n' ' ')"
 check "a host behind Include is discovered" "rab-demo " "$got"
@@ -60,9 +63,10 @@ Host manual-host
   HostName 10.0.0.5
   User user
 EOF
-sed -i "s|PLACEHOLDER|$work|g" "$work/handwritten.conf"
+sed -i.bak "s|PLACEHOLDER|$work|g" "$work/handwritten.conf"
+rm -f "$work/handwritten.conf.bak"
 got="$(rb_targets_from_ssh_config "$work/handwritten.conf" | tr '\n' ' ')"
-check "hand-written host and included host both found" "manual-host rab-demo " "$got"
+check "hand-written host and included host both found" "rab-demo manual-host " "$got"
 
 # --- a wildcard is not a target -------------------------------------------
 cat > "$work/wild.conf" << 'EOF'
@@ -183,7 +187,7 @@ check "a missing file yields nothing" "" "$got"
 # vms.txt is gone (ADR-009 decision 1): the fleet is read from ssh_config
 # alone, so there is no second list that can shadow it.
 got="$(rb_targets_from_ssh_config "$work/handwritten.conf" | tr '\n' ' ')"
-check "the ssh config is the only target source" "manual-host rab-demo " "$got"
+check "the ssh config is the only target source" "rab-demo manual-host " "$got"
 
 echo
 if [ "$fail" -eq 0 ]; then

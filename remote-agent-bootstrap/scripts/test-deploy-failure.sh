@@ -10,12 +10,23 @@
 # connected.
 #
 # The test drives deploy.sh against a fake target whose component script
-# fails, and asserts that the deploy reports the failure.
+# fails, and asserts that the deploy reports the failure. It also pins two
+# flags the deploy got wrong: --skip-preflight must actually bypass the
+# preflight, and --dry-run must stage no secret on the live target.
 #
 # Usage: scripts/test-deploy-failure.sh
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# `timeout` is GNU coreutils and is absent on a stock macOS. Resolve it
+# once and fail loudly: without it the deploy run below exits 127, which
+# would masquerade as the failure this test asserts on.
+TIMEOUT_BIN="$(command -v timeout || true)"
+if [ -z "$TIMEOUT_BIN" ]; then
+  echo "FAIL: 'timeout' not found (GNU coreutils); install coreutils or run on Linux" >&2
+  exit 1
+fi
 
 pass=0
 fail=0
@@ -33,8 +44,9 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # The Python the deploy uses has to be the one that works.
 #
@@ -76,29 +88,37 @@ MAGPIE_GATEWAY_URL = "http://127.0.0.1:1"
 TAILSCALE_AUTH_KEY = "dummy"
 EOF
 
+# The deploy resolves a bare host name through ssh_config; without this
+# fixture 'fake-host' is not an SSH host and transport_resolve fails
+# before any component runs.
+cat > "$work/remote-agent-bootstrap/ssh_config" << 'EOF'
+Host fake-host
+    HostName fake-host
+    User test
+EOF
+
 # The fake ssh transport. The reachability probe must SUCCEED, or the
 # deploy stops before it reaches any component and the component failure
 # is never exercised. A script execution must FAIL.
 mkdir -p "$work/bin"
 cat > "$work/bin/ssh" << 'EOF'
 #!/bin/sh
-# `ssh host 'bash /tmp/script.sh'` — the fake runs the script and fails.
-# A plain command succeeds, so the reachability probe passes and the
-# deploy proceeds to the components. The remote-home probe is answered
-# with a path, so the deploy gets as far as the component scripts.
-script=""
+# Record the remote command when the caller asks for a transcript: the
+# dry-run test asserts that no secret-staging command appears in it.
+[ -n "${SSH_LOG:-}" ] && printf '%s\n' "$*" >> "$SSH_LOG"
+# `ssh host 'bash /tmp/script.sh'` — ssh_run_script wraps the remote
+# script in `bash '<path>' ; rc=$?; rm -f '<path>'; exit $rc`, so the
+# last argument always begins with `bash '`. Fail on that: it is how a
+# component failure is exercised. A plain command succeeds, so the
+# reachability probe passes and the deploy proceeds to the components.
+# The remote-home probe is answered with a path, so the deploy gets as
+# far as the component scripts.
 last=""
 for a in "$@"; do
   last="$a"
-  case "$a" in
-    bash\ *) script="${a#bash }" ;;
-  esac
 done
-if [ -n "$script" ] && [ -f "$script" ]; then
-  bash "$script" >/dev/null 2>&1
-  exit 1
-fi
 case "$last" in
+  "bash '"*) exit 1 ;;
   *'printf %s "$HOME"'*) printf '/data/home'; exit 0 ;;
 esac
 exit 0
@@ -130,10 +150,15 @@ exit 0
 EOF
 chmod +x "$work/bin/magpie" "$work/bin/t3"
 
+# The preflight is bypassed so this run reaches the components: it used to
+# stop at a credential rejection (a network round trip against a placeholder
+# key), and the component assertions below then passed for the wrong reason
+# on any machine where that rejection happened to be the first failure.
 out="$(cd "$DIR" && \
   XDG_CONFIG_HOME="$work" \
+  SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config" \
   PATH="$work/bin:$(dirname "$REAL_PYTHON"):/usr/bin:/bin" \
-  timeout 120 ./deploy.sh fake-host 2>&1)"
+  "$TIMEOUT_BIN" 120 ./deploy.sh --skip-preflight fake-host 2>&1)"
 rc=$?
 
 check "a failing component makes the deploy exit non-zero" "1" "$rc"
@@ -144,6 +169,37 @@ esac
 case "$out" in
   *"deployed"*) check "the deploy does not claim success" "no" "yes" ;;
   *) check "the deploy does not claim success" "no" "no" ;;
+esac
+case "$out" in
+  *"[preflight] checking credentials"*) check "--skip-preflight bypasses the preflight" "no" "yes" ;;
+  *) check "--skip-preflight bypasses the preflight" "no" "no" ;;
+esac
+
+# A dry run reports and stops; it must not stage a secret on a live target.
+# The component loop staged the gateway key and the Tailscale auth key even
+# with --dry-run, which is the one change a dry run promises not to make.
+# The fake transport records every remote command, so a staged path shows.
+ssh_log="$work/ssh-dry.log"
+: > "$ssh_log"
+out_dry="$(cd "$DIR" && \
+  XDG_CONFIG_HOME="$work" \
+  SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config" \
+  SSH_LOG="$ssh_log" \
+  PATH="$work/bin:$(dirname "$REAL_PYTHON"):/usr/bin:/bin" \
+  "$TIMEOUT_BIN" 120 ./deploy.sh --dry-run fake-host 2>&1)"
+rc_dry=$?
+check "a dry run succeeds without touching the target" "0" "$rc_dry"
+case "$out_dry" in
+  *"dry-run complete"*) check "a dry run says what it did not do" "yes" "yes" ;;
+  *) check "a dry run says what it did not do" "yes" "no" ;;
+esac
+case "$(cat "$ssh_log")" in
+  *"/tmp/.gw_key"*) check "a dry run stages no gateway key" "no" "yes" ;;
+  *) check "a dry run stages no gateway key" "no" "no" ;;
+esac
+case "$(cat "$ssh_log")" in
+  *"/tmp/.ts_key"*) check "a dry run stages no Tailscale key" "no" "yes" ;;
+  *) check "a dry run stages no Tailscale key" "no" "no" ;;
 esac
 
 if [ "${VERBOSE:-0}" = "1" ]; then

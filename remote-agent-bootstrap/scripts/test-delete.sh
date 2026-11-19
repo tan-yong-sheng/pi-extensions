@@ -14,8 +14,11 @@
 #      operator can retry the uninstall and try again.
 #   6. A traditional SSH target is refused.
 #
-# The provider and the deploy are faked with stubs on PATH, so no test
-# touches a network and no sandbox is ever deleted.
+# The provider and the deploy are faked with stubs on PATH, so no sandbox
+# is ever deleted. The bare invocation still asks the fleet-discovery code
+# for the API's machine list; that call is pinned to a dead local address
+# (INSTABOX_API_URL in run_delete below), so nothing leaves the machine
+# and a real key in the environment is never sent anywhere.
 #
 # Usage: scripts/test-delete.sh
 set -uo pipefail
@@ -38,8 +41,9 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # --- 1. the guard -----------------------------------------------------------
 #
@@ -108,6 +112,8 @@ run_delete() {
     STUB_ABSENT="${STUB_ABSENT:-0}" \
     STUB_UNKNOWN="${STUB_UNKNOWN:-0}" \
     STUB_UNINSTALL_FAILS="${STUB_UNINSTALL_FAILS:-0}" \
+    INSTABOX_API_URL="http://127.0.0.1:1" \
+    INSTABOX_API_KEY="" \
     ./delete.sh "$@" 2>&1 )
 }
 

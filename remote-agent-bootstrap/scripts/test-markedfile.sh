@@ -29,7 +29,8 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
 trap 'rm -rf "$work"' EXIT
 
 # --- a region is extracted whole -------------------------------------------
@@ -142,11 +143,18 @@ check "operator's [target] table survives" "t" \
 check "operator's comment survives" "# operator comment" "$(sed -n '1p' "$work/config.toml")"
 
 # --- mode is preserved -------------------------------------------------------
-# The fixture was written with the session umask; whatever mode it has is
-# what a write must preserve. Force 0600 first, the mode config.toml needs.
-chmod 600 "$work/config.toml"
-rb_region_replace "$work/config.toml" "$work/new.toml"
-check "mode preserved across the write" "600" "$(stat -c '%a' "$work/config.toml")"
+# The write must actually happen for the mode check to mean anything:
+# rb_atomic_write skips a byte-identical file, so the region content has
+# to change. 0640 is deliberate — it differs from both the file's
+# previous mode and the usual 0600, so a write that reset the mode would
+# be caught.
+cat > "$work/newer.toml" << 'EOF'
+[accounts.work]
+instabox_api_key = "k4"
+EOF
+chmod 640 "$work/config.toml"
+rb_region_replace "$work/config.toml" "$work/newer.toml"
+check "mode preserved across the write" "640" "$(stat -c '%a' "$work/config.toml")"
 
 # --- a .bak was kept ---------------------------------------------------------
 if [ -f "$work/config.toml.bak" ] && grep -q 'k1' "$work/config.toml.bak"; then
@@ -156,10 +164,18 @@ else
 fi
 
 # --- a byte-identical write is skipped --------------------------------------
+# The mtime check alone can false-pass: stat reports seconds, and a real
+# write landing in the same second looks identical. Pin the mtime to
+# 2020 and record the inode too — the writer is atomic (temp file +
+# rename), so a real write changes the inode as well as the mtime.
+touch -t 202001010000 "$work/config.toml"
+inode_before="$(ls -i "$work/config.toml" | awk '{print $1}')"
 mtime_before="$(stat -c '%Y' "$work/config.toml")"
-rb_region_replace "$work/config.toml" "$work/new.toml" 600
+rb_region_replace "$work/config.toml" "$work/newer.toml" 600
 mtime_after="$(stat -c '%Y' "$work/config.toml")"
+inode_after="$(ls -i "$work/config.toml" | awk '{print $1}')"
 check "byte-identical write is skipped" "$mtime_before" "$mtime_after"
+check "byte-identical write keeps the inode" "$inode_before" "$inode_after"
 
 # --- a new region is appended to a file that has none ------------------------
 cat > "$work/fresh.toml" << 'EOF'

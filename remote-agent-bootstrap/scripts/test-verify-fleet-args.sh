@@ -18,6 +18,15 @@ set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$DIR/scripts/verify-fleet.sh"
 
+# `timeout` is GNU coreutils and is absent on a stock macOS. Resolve it
+# once here and fail loudly: without it every run_bounded call exits 127
+# and the hung() checks would read that as "the script did not hang".
+TIMEOUT_BIN="$(command -v timeout || true)"
+if [ -z "$TIMEOUT_BIN" ]; then
+  echo "FAIL: 'timeout' not found (GNU coreutils); install coreutils or run on Linux" >&2
+  exit 1
+fi
+
 pass=0
 fail=0
 ok()   { echo "  [PASS] $1"; pass=$((pass + 1)); }
@@ -36,7 +45,7 @@ bad()  { echo "  [FAIL] $1"; fail=$((fail + 1)); }
 # a core. SIGTERM would leave the test itself hanging forever.
 run_bounded() {
   local out timeout_rc=0
-  out="$(timeout -s KILL 20 "$SCRIPT" "$@" 2>&1)" || timeout_rc=$?
+  out="$("$TIMEOUT_BIN" -s KILL 20 "$SCRIPT" "$@" 2>&1)" || timeout_rc=$?
   printf '%s' "$out"
   return "$timeout_rc"
 }

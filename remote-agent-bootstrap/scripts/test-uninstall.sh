@@ -60,8 +60,9 @@ check_contains() {
   esac
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # --- the fake environment ------------------------------------------------
 #
@@ -71,7 +72,19 @@ mkdir -p "$work/bin" "$work/home"
 cat > "$work/bin/sudo" << EOF
 #!/bin/sh
 echo "sudo \$*" >> "$work/sudo.log"
-exec "\$@"
+# Only commands the test faked may run; anything else is recorded and
+# reported as successful without executing, so a test can never run a
+# real apt-get/systemctl/rm through this shim.
+case "\$1" in
+  apt-get|systemctl|tailscale|magpie|dcg|pueue)
+    if [ -x "$work/bin/\$1" ]; then
+      cmd="\$1"
+      shift
+      exec "$work/bin/\$cmd" "\$@"
+    fi
+    ;;
+esac
+exit 0
 EOF
 chmod +x "$work/bin/sudo"
 

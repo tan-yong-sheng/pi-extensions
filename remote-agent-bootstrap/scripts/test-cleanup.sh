@@ -22,8 +22,9 @@
 # Usage: scripts/test-cleanup.sh
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # shellcheck source=lib/cleanup.sh
 source "$DIR/lib/cleanup.sh"
@@ -31,7 +32,8 @@ source "$DIR/lib/cleanup.sh"
 # A file the suite creates and does not remove is a leak like any other:
 # this one survived every run of the suite, and a validation run must
 # leave the scratch directory exactly as it found it.
-calls_file="$(mktemp "${TMPDIR:-/tmp}/tmp.calls.XXXXXX")"
+calls_file="$(mktemp "${TMPDIR:-/tmp}/tmp.calls.XXXXXX")" || exit 1
+[ -n "$calls_file" ] && [ -f "$calls_file" ] || exit 1
 rb_trap_add "rm -f '$calls_file'"
 
 pass=0
@@ -67,8 +69,11 @@ DIR="$1"
 source "$DIR/lib/cleanup.sh"
 
 rb_trap_add "echo 'it'\"'\"'s here'"
-marker="expanded-at-run-time"
 rb_trap_add 'echo "marker=$marker"'
+# The marker is set AFTER registration on purpose: a body that expanded
+# its variables eagerly would capture the unset value and the check below
+# would read "marker=" instead of the expanded one.
+marker="expanded-at-run-time"
 rb_trap_add "echo 'a path with spaces'"
 CASE
 out="$(bash "$work/case-roundtrip.sh" "$DIR" 2>&1)"
@@ -199,6 +204,8 @@ before="$(ls -d "${TMPDIR:-/tmp}"/ib-api.* 2>/dev/null | wc -l | tr -d ' ')"
   # shellcheck source=lib/api.sh
   source "$DIR/lib/api.sh"
 )
+source_rc=$?
+check "lib/api.sh sources cleanly" "0" "$source_rc"
 after="$(ls -d "${TMPDIR:-/tmp}"/ib-api.* 2>/dev/null | wc -l | tr -d ' ')"
 check "lib/api.sh leaves no scratch directory behind" "$before" "$after"
 
@@ -248,6 +255,8 @@ before="$(ls -d "${TMPDIR:-/tmp}"/rb-accounts.* 2>/dev/null | wc -l | tr -d ' ')
 
   ib_account_list_machines work >/dev/null 2>&1
 )
+setup_rc=$?
+check "the account-cache setup ran cleanly" "0" "$setup_rc"
 after="$(ls -d "${TMPDIR:-/tmp}"/rb-accounts.* 2>/dev/null | wc -l | tr -d ' ')"
 check "lib/accounts.sh leaves no cache directory behind" "$before" "$after"
 
@@ -351,6 +360,8 @@ before="$(ls -d "${TMPDIR:-/tmp}"/ib-api.* 2>/dev/null | wc -l | tr -d ' ')"
 
   ib_account_list_machines work >/dev/null 2>&1
 )
+setup_rc=$?
+check "sourcing the two libraries ran cleanly" "0" "$setup_rc"
 after="$(ls -d "${TMPDIR:-/tmp}"/ib-api.* 2>/dev/null | wc -l | tr -d ' ')"
 check "sourcing two libraries leaves no scratch directory behind" "$before" "$after"
 

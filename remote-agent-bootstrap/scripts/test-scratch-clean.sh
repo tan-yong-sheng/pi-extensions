@@ -23,8 +23,9 @@
 # Exit: 0 when every check passes, 1 otherwise.
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # shellcheck source=lib/cleanup.sh
 source "$DIR/lib/cleanup.sh"

@@ -61,8 +61,9 @@ check_contains() {
   esac
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # --- extract the two functions under test -----------------------------------
 sed -n '/^pair_host() {/,/^}/p' "$DIR/deploy.sh" > "$work/pair_host.sh"

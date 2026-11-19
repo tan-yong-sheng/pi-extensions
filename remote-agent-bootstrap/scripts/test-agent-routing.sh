@@ -23,8 +23,9 @@ failed=0
 ok() { passed=$((passed + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { failed=$((failed + 1)); printf '  [FAIL] %s\n' "$1"; }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 mkdir -p "$work/bin" "$work/home"
 
 # A magpie whose table has the shape that broke the old check: the Pi row

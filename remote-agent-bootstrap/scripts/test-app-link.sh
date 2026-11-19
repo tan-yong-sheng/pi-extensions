@@ -45,8 +45,9 @@ check_contains() {
   fi
 }
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+trap 'rm -rf "${work:-/nonexistent}"' EXIT
 
 # --- extract the two functions under test -----------------------------------
 sed -n '/^pair_app_link() {/,/^}/p' "$DIR/t3-pair.sh" > "$work/fns.sh"

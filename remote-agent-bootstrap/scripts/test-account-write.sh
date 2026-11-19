@@ -43,7 +43,8 @@ check() {
   fi
 }
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
+[ -n "$work" ] && [ -d "$work" ] || exit 1
 # rb_trap_add, not `trap`: lib/accounts.sh registered its own cache cleanup
 # when it was sourced, and a plain `trap` here would replace it.
 rb_trap_add "rm -rf '$work'"
