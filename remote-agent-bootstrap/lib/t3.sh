@@ -63,6 +63,7 @@ rb_t3_enable_local_links() {
   python3 - <<'PY' >/dev/null 2>&1 || return 0
 import json
 import os
+import tempfile
 
 path = os.path.expanduser("~/.t3/userdata/settings.json")
 try:
@@ -76,9 +77,26 @@ if settings.get("linkedEnvironmentsEnabled") is True:
     raise SystemExit(0)
 settings["linkedEnvironmentsEnabled"] = True
 os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w") as f:
-    json.dump(settings, f, indent=2)
-    f.write("\n")
+# Write-then-rename: a crash mid-dump must not leave a truncated
+# settings.json behind. mkstemp gives a unique name in the same directory
+# (same filesystem, so os.replace is atomic), then the original mode is
+# copied across before the rename.
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings-", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(settings, f, indent=2)
+        f.write("\n")
+    try:
+        os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PY
 }
 
@@ -115,6 +133,17 @@ rb_t3_link() {
 rb_t3_open_app_link() {
   local link="$1"
   [ -n "$link" ] || return 1
+  # The link must be a t3code:// URI: this value goes straight to
+  # gio / xdg-open / the t3code binary, and deploy.sh passes whatever the
+  # remote half printed. Anything else is refused before it can become an
+  # arbitrary handler invocation.
+  case "$link" in
+    t3code://*) ;;
+    *) return 1 ;;
+  esac
+  case "$link" in
+    *[[:cntrl:]]*) return 1 ;;
+  esac
   if command -v gio >/dev/null 2>&1 && gio open "$link" 2>/dev/null; then
     return 0
   fi
@@ -130,48 +159,57 @@ rb_t3_open_app_link() {
 
 # rb_t3_unlink ENV_ID — drop one local link.
 #
-# Idempotent: an unknown id prints a note and succeeds, because the caller
-# usually cannot tell "already gone" from "never was" and does not need to.
+# Returns 1 when the CLI is unusable or the id is still listed afterwards.
+# An id that is already absent from the link table counts as success: the
+# desired end state is reached, and the caller cannot tell "already gone"
+# from "never was" anyway.
 rb_t3_unlink() {
   local id="$1"
-  local cmd
+  local cmd links
   cmd="$(rb_t3_cli)"
   if [ -z "$cmd" ]; then
     echo "    [!] No local 't3' CLI. Finish manually: t3 environment unlink $id"
-    return 0
+    return 1
   fi
   if "$cmd" environment unlink "$id" >/dev/null 2>&1; then
     return 0
   fi
-  # Unlink of an id the database does not know fails; that is the
-  # "already gone" case, not an error.
-  echo "    [!] could not unlink $id (maybe already gone); check: t3 environment list"
-  return 0
+  # The unlink failed. That is only acceptable when the id is genuinely
+  # gone from the link table; confirm before reporting success.
+  if ! links="$(rb_t3_list_links)"; then
+    echo "    [!] could not unlink $id and could not list links to confirm; check: t3 environment list"
+    return 1
+  fi
+  if ! printf '%s\n' "$links" | awk -F '\t' -v id="$id" '$1 == id { found=1 } END { exit(found ? 0 : 1) }'; then
+    return 0
+  fi
+  echo "    [!] could not unlink $id; check: t3 environment list"
+  return 1
 }
 
 # rb_t3_list_links — the local link table, one TSV row per environment.
 #
-# Columns: environmentId, label, status, comma-joined urls. Empty output
-# and status 0 when the CLI is missing or the JSON is unreadable — the
-# caller distinguishes "no match" from "could not ask" by capturing the
-# output, exactly as t3-unpair.sh always has.
+# Columns: environmentId, label, status, comma-joined urls. Returns 1
+# when the CLI is missing, the list command fails, or the JSON cannot be
+# parsed; an empty successful listing still returns 0.
 #
 # The JSON shape is confirmed against the real CLI (t3 0.1.9):
 #   [{"environmentId":"<uuid>","label":"...","urls":["..."],
 #     "access":"...","linkedAt":"...","expiresAt":"...",
 #     "lastReachedAt":"...","lastError":null,"status":"reachable"}]
 rb_t3_list_links() {
-  local cmd
+  local cmd json
   cmd="$(rb_t3_cli)"
-  [ -n "$cmd" ] || return 0
-  { "$cmd" environment list --json 2>/dev/null || true; } | python3 -c '
+  [ -n "$cmd" ] || return 1
+  json="$("$cmd" environment list --json 2>/dev/null)" || return 1
+  printf '%s\n' "$json" | python3 -c '
 import json, sys
 try:
     items = json.load(sys.stdin)
 except Exception:
-    sys.exit(0)
+    sys.exit(1)
 if not isinstance(items, list):
-    sys.exit(0)
+    sys.exit(1)
 for i in items:
     if not isinstance(i, dict):
         continue
@@ -192,13 +230,15 @@ for i in items:
 # link they just made will die. So the summary reports it.
 #
 # The same alias matching as rb_t3_resolve_id, and the same tolerance for a
-# missing or unreadable list: an expiry that cannot be read prints nothing
-# rather than failing the deploy.
+# missing CLI or a failed list command — those are real errors the caller
+# can act on. An unparseable or matchless list still prints nothing and
+# returns 0: an expiry that cannot be read is a note, never a failure.
 rb_t3_link_expiry() {
-  local cmd
+  local cmd json
   cmd="$(rb_t3_cli)"
-  [ -n "$cmd" ] || return 0
-  { "$cmd" environment list --json 2>/dev/null || true; } | python3 -c '
+  [ -n "$cmd" ] || return 1
+  json="$("$cmd" environment list --json 2>/dev/null)" || return 1
+  printf '%s\n' "$json" | python3 -c '
 import json, sys
 
 try:
@@ -240,6 +280,12 @@ for i in items:
 # on what the local database kept when the link was made: the peer's own
 # label, and the host part of the URL it was linked at. A Tailscale URL is
 # https://<alias>.<tailnet>.ts.net, so the alias is a hostname component.
+#
+# Returns 0 with empty output when the list cannot be read: deploy.sh calls
+# this under `set -e` in a bare assignment, so a lookup failure must not
+# abort the caller — "no match" and "could not ask" are the same answer
+# here, and the caller checks rb_t3_cli separately when it needs to tell
+# them apart.
 #
 # Several spellings of the same host are tried by the caller (see
 # rb_t3_alias_candidates), because the toolkit uses a provider prefix

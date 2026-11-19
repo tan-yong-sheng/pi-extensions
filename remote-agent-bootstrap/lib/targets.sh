@@ -32,13 +32,15 @@
 # matters is not "was the Host written under a Match" but "does the Host
 # line end the block", and OpenSSH treats that Host as top-level.
 
-# rb_targets_from_ssh_config FILE
+# rb_targets_from_ssh_config FILE [DEPTH]
 #
 # Print one host name per line, in the order the file names them, with
 # duplicates removed. Prints nothing when the file is missing or unreadable.
 #
 # The file argument is required: an omitted file would silently read the
 # operator's own ~/.ssh/config, which the kit never touches (ADR-009).
+# DEPTH is internal: the recursive include expansion passes it so a
+# include cycle terminates instead of recursing forever.
 rb_targets_from_ssh_config() {
   local file="${1:-}"
   if [ -z "$file" ]; then
@@ -47,8 +49,12 @@ rb_targets_from_ssh_config() {
   fi
   [ -r "$file" ] || return 0
 
+  local depth="${2:-0}"
+  case "$depth" in
+    ''|*[!0-9]*) depth=0 ;;
+  esac
+
   local -a hosts=()
-  local -a pending_includes=()
   local line host
   # 1 while the reader is inside a Match block, 0 otherwise.
   local in_match=0
@@ -56,7 +62,6 @@ rb_targets_from_ssh_config() {
   # Depth-limited include expansion. OpenSSH allows includes to nest; a
   # cycle would otherwise loop forever. The limit is generous for real
   # configs and still terminates.
-  local depth=0
   local max_depth=10
 
   while IFS= read -r line || [ -n "$line" ]; do
@@ -96,30 +101,62 @@ rb_targets_from_ssh_config() {
       case "$kwlower" in
         include)
           [ "$depth" -lt "$max_depth" ] || continue
-          local pattern rest
+          local pattern rest expanded inc
           rest="${line#* }"
+          # Split the pattern list WITHOUT globbing: `Include ssh.d/*.conf`
+          # must reach the per-pattern expansion below unresolved, or the
+          # shell would glob it against the caller's cwd before the path is
+          # made relative to this file's directory.
+          local noglob=0
+          case $- in *f*) noglob=1 ;; esac
+          set -f
+          local -a pats=()
+          # Word splitting is wanted here; globbing is suppressed by set -f.
+          # shellcheck disable=SC2206
+          pats=($rest)
+          [ "$noglob" = 1 ] || set +f
           # An Include may list several patterns. Glob expansion is wanted
-          # here — that is how OpenSSH resolves `ssh.d/*.conf`.
+          # per pattern — that is how OpenSSH resolves `ssh.d/*.conf`.
+          # Patterns resolve the way OpenSSH resolves them: `~` is the home
+          # directory, and a relative path is relative to the directory
+          # holding THIS file, not the caller's working directory.
+          #
+          # Includes take effect where the directive appears: each file's
+          # hosts are emitted now, in order, so a host declared after the
+          # Include still sorts after the included ones — the same order
+          # OpenSSH applies. The recursion carries the depth so a cycle
+          # terminates.
+          local base_dir
+          base_dir="$(dirname -- "$file")"
           local -a matches=()
-          for pattern in $rest; do
+          for pattern in "${pats[@]+"${pats[@]}"}"; do
             [ -n "$pattern" ] || continue
-            local expanded
-            # Only a pattern that actually contains a glob character is
-            # expanded. Without this, a literal path would be left alone, and
-            # a path containing '*' would not be silently dropped.
+            local full_pattern
             case "$pattern" in
-              *\**)
-                for expanded in $pattern; do
+              '~') full_pattern="$HOME" ;;
+              '~/'*) full_pattern="$HOME/${pattern#~/}" ;;
+              /*) full_pattern="$pattern" ;;
+              *) full_pattern="$base_dir/$pattern" ;;
+            esac
+            case "$full_pattern" in
+              *\**|*\?*|*\[*)
+                # A real glob: let the shell expand it against the
+                # resolved path.
+                for expanded in $full_pattern; do
                   [ -f "$expanded" ] && matches+=("$expanded")
                 done
                 ;;
               *)
-                [ -f "$pattern" ] && matches+=("$pattern")
+                [ -f "$full_pattern" ] && matches+=("$full_pattern")
                 ;;
             esac
           done
-          for pattern in "${matches[@]:-}"; do
-            [ -n "$pattern" ] && pending_includes+=("$pattern")
+          local inc_host next_depth=$((depth + 1))
+          for inc in "${matches[@]+"${matches[@]}"}"; do
+            [ -n "$inc" ] || continue
+            while IFS= read -r inc_host; do
+              [ -n "$inc_host" ] && hosts+=("$inc_host")
+            done < <(rb_targets_from_ssh_config "$inc" "$next_depth" </dev/null)
           done
           continue
           ;;
@@ -156,16 +193,6 @@ rb_targets_from_ssh_config() {
         ;;
     esac
   done < "$file"
-
-  # Expand the includes we collected. Each included file is parsed with the
-  # same rules, so a nested Include is handled the same way.
-  local inc
-  for inc in "${pending_includes[@]:-}"; do
-    [ -n "$inc" ] || continue
-    while IFS= read -r host; do
-      [ -n "$host" ] && hosts+=("$host")
-    done < <(rb_targets_from_ssh_config "$inc")
-  done
 
   # Deduplicate, preserving first-seen order.
   if [ ${#hosts[@]} -gt 0 ]; then

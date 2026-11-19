@@ -7,6 +7,8 @@
 #
 # Usage:
 #   ./providers/instabox.sh auth --account <name>    Save an API key to config.toml
+#                                                    (prompted, or INSTABOX_API_KEY,
+#                                                    or piped on stdin — never an argument)
 #   ./providers/instabox.sh list                     List sandboxes and local state
 #   ./providers/instabox.sh sync                     Reconcile the API's machines with
 #                                                    the declarations in config.toml
@@ -83,6 +85,41 @@ ensure_config_parsed() {
   fi
 }
 
+# ib_config_lock PATH — serialize a read-modify-write cycle on a managed
+# file (config.toml, ssh_config). flock does not exist on stock macOS, so
+# the lock is a directory created with mkdir, which is atomic on every
+# filesystem the kit runs on. The directory holds the owner's PID so a
+# lock left behind by a dead process is broken automatically.
+#
+# The writes themselves are already atomic (temp file + rename); the lock
+# is what keeps two kit processes from reading the same base and then
+# overwriting each other's change — a lost declaration or SSH block.
+ib_config_lock() {
+  local lock="$1" tries=0 owner
+  while ! mkdir "$lock" 2>/dev/null; do
+    owner="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+      # The owner is gone: move the stale lock aside atomically so only
+      # one contender breaks it, then retry the mkdir.
+      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$"
+      continue
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -ge 300 ]; then
+      echo "ERROR: timed out waiting for the config lock $lock" >&2
+      return 1
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  printf '%s\n' "$$" > "$lock/pid" 2>/dev/null || true
+}
+
+ib_config_unlock() {
+  local lock="$1"
+  [ -d "$lock" ] && rm -rf "$lock" 2>/dev/null
+  return 0
+}
+
 # ib_api_key — the key for this command's account (ADR-011 decision 1).
 #
 # ACCOUNT is resolved by the argument parser: --account NAME sets it
@@ -103,7 +140,14 @@ ensure_config_parsed() {
 # not be overridden by it.
 ib_api_key() {
   if [ -n "${ACCOUNT:-}" ]; then
-    rb_config_account_key "$ACCOUNT"
+    # rb_config_account_key prints an empty value for a missing key rather
+    # than failing, so the exit status alone cannot be trusted: an account
+    # with no api_key must fail here, or callers send an empty X-API-Key
+    # and report success.
+    local key
+    key="$(rb_config_account_key "$ACCOUNT")" || key=""
+    [ -n "$key" ] || return 1
+    printf '%s' "$key"
     return 0
   fi
   # A machine target without --account: discover the account that declares
@@ -116,14 +160,20 @@ ib_api_key() {
   # the guard this recurses until the stack gives out — observed live
   # 2026-11-16: `resume no-such-box` ran for over three minutes instead
   # of failing with "not found".
-  if [ -z "${_IB_KEY_DISCOVERY_ACTIVE:-}" ] && [ -n "${TARGET:-}" ] && [ "$CMD" != auth ] && [ "$CMD" != create ]; then
+  # snapshot-delete's TARGET is a snapshot name/id, not a machine: sending
+  # it through machine discovery would either fail to resolve an account
+  # or match a machine that happens to share the snapshot's name.
+  if [ -z "${_IB_KEY_DISCOVERY_ACTIVE:-}" ] && [ -n "${TARGET:-}" ] && [ "$CMD" != auth ] && [ "$CMD" != create ] && [ "$CMD" != snapshot-delete ]; then
     local discovered
     _IB_KEY_DISCOVERY_ACTIVE=1
     discovered="$(ib_account_for_machine "$TARGET" 2>/dev/null)" || discovered=""
     unset _IB_KEY_DISCOVERY_ACTIVE
     if [ -n "$discovered" ]; then
       ACCOUNT="$discovered"
-      rb_config_account_key "$ACCOUNT"
+      local key
+      key="$(rb_config_account_key "$ACCOUNT")" || key=""
+      [ -n "$key" ] || return 1
+      printf '%s' "$key"
       return 0
     fi
   fi
@@ -256,36 +306,54 @@ ensure_ssh_defaults() {
 }
 
 # write_ssh_entry ALIAS HOST PORT USER
+#
+# The compose+replace below is a read-modify-write on ssh_config; the lock
+# keeps two kit processes from losing each other's block.
 write_ssh_entry() {
   local alias="$1" host="$2" port="$3" user="$4"
-  ensure_ssh_defaults
   local block composed
-  block="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-block.XXXXXX")" || return 1
-  composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; return 1; }
-  rb_ssh_managed_block "$alias" "$host" "$port" "$user" > "$block"
-  if ! rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"; then
-    rm -f "$block" "$composed"
-    return 1
-  fi
-  rm -f "$block"
-  rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
-  rm -f "$composed"
-  echo "  Wrote SSH config: $SSH_CONFIG_FILE (Host $alias)"
+  (
+    # Serialize the read-modify-write on ssh_config. The lock helpers are
+    # defined later in this file; function-extraction test harnesses pull
+    # this function out alone, so the lock is optional. The body runs in
+    # a subshell so the EXIT trap releases the lock on every exit path.
+    if declare -F ib_config_lock >/dev/null 2>&1; then
+      ib_config_lock "$SSH_CONFIG_FILE.lock" || exit 1
+      trap 'ib_config_unlock "$SSH_CONFIG_FILE.lock"' EXIT
+    fi
+    ensure_ssh_defaults
+    block="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-block.XXXXXX")" || exit 1
+    composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; exit 1; }
+    rb_ssh_managed_block "$alias" "$host" "$port" "$user" > "$block"
+    if ! rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"; then
+      rm -f "$block" "$composed"
+      exit 1
+    fi
+    rm -f "$block"
+    rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
+    rm -f "$composed"
+    echo "  Wrote SSH config: $SSH_CONFIG_FILE (Host $alias)"
+  )
 }
 
 # remove_ssh_entry ALIAS
 remove_ssh_entry() {
-  local alias="$1"
-  if rb_ssh_host_extract "$SSH_CONFIG_FILE" "$alias" >/dev/null 2>&1; then
-    local block composed
-    block="$(mktemp)" && : > "$block"
-    composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; return 1; }
-    rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"
-    rm -f "$block"
-    rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
-    rm -f "$composed"
-    echo "  Removed SSH config entry: Host $alias (in $SSH_CONFIG_FILE)"
-  fi
+  local alias="$1" block composed
+  (
+    if declare -F ib_config_lock >/dev/null 2>&1; then
+      ib_config_lock "$SSH_CONFIG_FILE.lock" || exit 1
+      trap 'ib_config_unlock "$SSH_CONFIG_FILE.lock"' EXIT
+    fi
+    if rb_ssh_host_extract "$SSH_CONFIG_FILE" "$alias" >/dev/null 2>&1; then
+      block="$(mktemp)" && : > "$block"
+      composed="$(mktemp "$(dirname "$SSH_CONFIG_FILE")/.rb-compose.XXXXXX")" || { rm -f "$block"; exit 1; }
+      rb_ssh_host_compose "$SSH_CONFIG_FILE" "$alias" "$block" > "$composed"
+      rm -f "$block"
+      rb_sshconfig_replace "$SSH_CONFIG_FILE" "$composed"
+      rm -f "$composed"
+      echo "  Removed SSH config entry: Host $alias (in $SSH_CONFIG_FILE)"
+    fi
+  )
 }
 
 # refresh_known_host ALIAS — re-record the host key of a managed sandbox.
@@ -309,11 +377,20 @@ refresh_known_host() {
   scanned="$(ssh-keyscan -p "$port" -T 10 "$host" 2>/dev/null | grep -v '^#' || true)"
   [ -n "$scanned" ] || return 0
 
-  # Drop the old line for this host, keep every other one.
+  # Drop the old line for this host, keep every other one. ssh-keyscan
+  # writes "[host]:port" for non-default ports but a bare "host" line for
+  # 22, so both forms have to go — otherwise a port-22 host-key change
+  # leaves the stale line behind and the next ssh still fails. awk does
+  # the match because a grep pattern cannot be anchored AND fixed-string
+  # at the same time, and $host may contain regex metacharacters.
   local tmp
   tmp="$(mktemp)"
   if [ -f "$SSH_KNOWN_HOSTS" ]; then
-    grep -v -F "[$host]:$port " "$SSH_KNOWN_HOSTS" > "$tmp" 2>/dev/null || true
+    RB_H="$host" RB_P="$port" awk '
+      index($0, "[" ENVIRON["RB_H"] "]:" ENVIRON["RB_P"] " ") == 1 { next }
+      ENVIRON["RB_P"] == "22" && index($0, ENVIRON["RB_H"] " ") == 1 { next }
+      { print }
+    ' "$SSH_KNOWN_HOSTS" > "$tmp" 2>/dev/null || true
   fi
   printf '%s\n' "$scanned" >> "$tmp"
   cat "$tmp" > "$SSH_KNOWN_HOSTS"
@@ -348,33 +425,55 @@ refresh_known_host() {
 # the kit never overwrites a file it cannot read back.
 rb_config_write_account() {
   local account="$1" key="$2" file="${3:-$CONFIG_FILE}"
+  local key_toml content composed existing
+  (
+    if declare -F ib_config_lock >/dev/null 2>&1; then
+      ib_config_lock "$file.lock" || exit 1
+      trap 'ib_config_unlock "$file.lock"' EXIT
+    fi
+  # The account name lands in a TOML table header and a grep pattern;
+  # keep it to characters that cannot corrupt either.
+  case "$account" in
+    ''|*[!a-zA-Z0-9_-]*)
+      echo "ERROR: invalid account name '$account' (letters, digits, '_' and '-' only; a '.' would nest the TOML table)." >&2
+      exit 1
+      ;;
+  esac
   mkdir -p "$(dirname "$file")"
   chmod 700 "$(dirname "$file")" 2>/dev/null || true
 
   if [ -f "$file" ] && ! rb_config_parse "$file" >/dev/null 2>&1; then
     echo "ERROR: $file does not parse; it will not be modified." >&2
     rb_region_quarantine "$file"
-    return 1
+    exit 1
   fi
 
-  local content composed
-  content="$(mktemp "$(dirname "$file")/.rb-acct.XXXXXX")" || return 1
-  composed="$(mktemp "$(dirname "$file")/.rb-acct.XXXXXX")" || { rm -f "$content"; return 1; }
+  # TOML basic-string escaping for the key: backslash first, then quote.
+  # Anything left over (control characters) fails the tomllib check below
+  # rather than writing a corrupt file.
+  key_toml="${key//\\/\\\\}"
+  key_toml="${key_toml//\"/\\\"}"
+
+  content="$(mktemp "$(dirname "$file")/.rb-acct.XXXXXX")" || exit 1
+  composed="$(mktemp "$(dirname "$file")/.rb-acct.XXXXXX")" || { rm -f "$content"; exit 1; }
 
   # The region content: one account table, or several. Compose the new
   # content for THIS account out of the existing region, replacing that
   # account's table if it is already there.
-  local existing=""
+  existing=""
   rb_region_extract "$file" > "$content" 2>/dev/null && existing=1 || : > "$content"
 
   if [ "$existing" = 1 ] && grep -q "^\\[accounts\\.$account\\]\$" "$content"; then
     # Replace that account's whole table inside the region: from its header
-    # to the line before the next table header.
-    awk -v acct="$account" -v key="$key" '
-      $0 == "[accounts." acct "]" {
-        print "[accounts." acct "]"
+    # to the line before the next table header. The key goes through
+    # ENVIRON, not `awk -v`: a -v value sits in the process argument list,
+    # readable by every local user through ps, which is exactly what
+    # ib_request avoids by writing the key to a 0600 header file.
+    RB_ACCT="$account" RB_KEY="$key_toml" awk '
+      $0 == "[accounts." ENVIRON["RB_ACCT"] "]" {
+        print "[accounts." ENVIRON["RB_ACCT"] "]"
         print "provider = \"instabox\""
-        print "api_key = " "\"" key "\""
+        print "api_key = " "\"" ENVIRON["RB_KEY"] "\""
         skip=1; next
       }
       skip && /^\[/ { skip=0 }
@@ -384,7 +483,7 @@ rb_config_write_account() {
     # Append the new account after any existing accounts in the region.
     cp "$content" "$content.new"
     [ -s "$content.new" ] && printf '\n' >> "$content.new"
-    printf '[accounts.%s]\nprovider = "instabox"\napi_key = "%s"\n' "$account" "$key" >> "$content.new"
+    printf '[accounts.%s]\nprovider = "instabox"\napi_key = "%s"\n' "$account" "$key_toml" >> "$content.new"
   fi
   mv "$content.new" "$content"
 
@@ -393,11 +492,12 @@ rb_config_write_account() {
   if ! python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$composed" 2>/dev/null; then
     echo "ERROR: the composed config.toml does not parse; nothing was written." >&2
     rm -f "$content" "$composed"
-    return 1
+    exit 1
   fi
   rb_atomic_write "$file" "$composed" 600
   rm -f "$content"
-  return 0
+  exit 0
+  )
 }
 
 # rb_config_write_machine ACCOUNT NAME [FILE]
@@ -418,18 +518,39 @@ rb_config_write_account() {
 # Usage: rb_config_write_machine ACCOUNT NAME add|remove [FILE]
 rb_config_write_machine() {
   local account="$1" name="$2" action="$3" file="${4:-$CONFIG_FILE}"
+  local name_toml content composed
+  (
+    if declare -F ib_config_lock >/dev/null 2>&1; then
+      ib_config_lock "$file.lock" || exit 1
+      trap 'ib_config_unlock "$file.lock"' EXIT
+    fi
+  # The account name lands in a TOML table header; keep it to characters
+  # that cannot corrupt the header (a '.' would nest the table).
+  case "$account" in
+    ''|*[!a-zA-Z0-9_-]*)
+      echo "ERROR: invalid account name '$account' (letters, digits, '_' and '-' only)." >&2
+      exit 1
+      ;;
+  esac
+  case "$action" in
+    add|remove) : ;;
+    *) echo "ERROR: rb_config_write_machine action must be add or remove, got '$action'." >&2; exit 1 ;;
+  esac
+  # The machine name is written as a TOML string; escape it the same way
+  # the api_key is escaped in rb_config_write_account.
+  name_toml="${name//\\/\\\\}"
+  name_toml="${name_toml//\"/\\\"}"
   mkdir -p "$(dirname "$file")"
   chmod 700 "$(dirname "$file")" 2>/dev/null || true
 
   if [ -f "$file" ] && ! rb_config_parse "$file" >/dev/null 2>&1; then
     echo "ERROR: $file does not parse; it will not be modified." >&2
     rb_region_quarantine "$file"
-    return 1
+    exit 1
   fi
 
-  local content composed
-  content="$(mktemp "$(dirname "$file")/.rb-mach.XXXXXX")" || return 1
-  composed="$(mktemp "$(dirname "$file")/.rb-mach.XXXXXX")" || { rm -f "$content"; return 1; }
+  content="$(mktemp "$(dirname "$file")/.rb-mach.XXXXXX")" || exit 1
+  composed="$(mktemp "$(dirname "$file")/.rb-mach.XXXXXX")" || { rm -f "$content"; exit 1; }
 
   rb_region_extract "$file" > "$content" 2>/dev/null || : > "$content"
 
@@ -447,14 +568,16 @@ rb_config_write_machine() {
   # table header. Every block is copied through except the one named by
   # `name`, which is dropped. An addition appends a new block at the end
   # of the region, so adding the same machine twice is idempotent.
-  awk -v acct="$account" -v name="$name" -v action="$action" '
+  # Values go through ENVIRON, not `awk -v`: a -v value sits in the
+  # process argument list, readable by every local user through ps.
+  RB_ACCT="$account" RB_NAME="$name_toml" RB_ACTION="$action" awk '
     # A declaration block starts at a `[[accounts.<who>.machines]]` header
     # and runs to the next table header. The whole block is buffered so
     # it can be kept or dropped as a unit — dropping only the `name =`
     # line would leave a header with no name under it.
     function flush(   keep) {
       keep = 1
-      if (is_ours && block_name == name) keep = 0
+      if (is_ours && block_name == ENVIRON["RB_NAME"]) keep = 0
       if (keep) printf "%s", buf
       buf = ""
       is_ours = 0
@@ -462,7 +585,7 @@ rb_config_write_machine() {
     }
     /^\[\[accounts\.[^]]+\.machines\]\]$/ {
       flush()
-      is_ours = ($0 == "[[accounts." acct ".machines]]")
+      is_ours = ($0 == "[[accounts." ENVIRON["RB_ACCT"] ".machines]]")
       in_block = 1
       buf = $0 "\n"
       next
@@ -486,10 +609,10 @@ rb_config_write_machine() {
     { print }
     END {
       if (in_block) flush()
-      if (action == "add") {
+      if (ENVIRON["RB_ACTION"] == "add") {
         print ""
-        print "[[accounts." acct ".machines]]"
-        print "name = \"" name "\""
+        print "[[accounts." ENVIRON["RB_ACCT"] ".machines]]"
+        print "name = \"" ENVIRON["RB_NAME"] "\""
       }
     }
   ' "$content" > "$content.new"
@@ -499,11 +622,12 @@ rb_config_write_machine() {
   if ! python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$composed" 2>/dev/null; then
     echo "ERROR: the composed config.toml does not parse; nothing was written." >&2
     rm -f "$content" "$content.new" "$composed"
-    return 1
+    exit 1
   fi
   rb_atomic_write "$file" "$composed" 600
   rm -f "$content" "$content.new"
-  return 0
+  exit 0
+  )
 }
 
 # ---------------------------------------------------------------------------
@@ -533,7 +657,11 @@ cmd_sync() {
   if [ -n "$ACCOUNT" ]; then
     accounts=("$ACCOUNT")
   else
-    mapfile -t accounts < <(rb_config_accounts)
+    # mapfile needs bash 4; the kit runs on macOS's bash 3.2.
+    local acct
+    while IFS= read -r acct; do
+      [ -n "$acct" ] && accounts+=("$acct")
+    done < <(rb_config_accounts)
   fi
   if [ ${#accounts[@]} -eq 0 ]; then
     echo "No accounts configured in $CONFIG_FILE." >&2
@@ -567,10 +695,19 @@ cmd_sync() {
     done < <(jq -r '.machines[]?.name // empty' "$(ib_body_file)")
     INSTABOX_API_KEY="$saved"
 
+    # Read this account's declarations once. rb_config_account_machines
+    # re-parses the whole config file (python3 + jq) on every call, so
+    # asking it per live machine costs two processes per machine.
+    local -a declared=()
+    local dn
+    while IFS= read -r dn; do
+      [ -n "$dn" ] && declared+=("$dn")
+    done < <(rb_config_account_machines "$acct")
+
     echo "ACCOUNT  $acct"
     local n
     for n in "${live[@]}"; do
-      if rb_config_account_machines "$acct" | grep -Fxq "$n"; then
+      if printf '%s\n' "${declared[@]:-}" | grep -Fxq "$n"; then
         printf '  %-24s declared\n' "$n"
         continue
       fi
@@ -587,14 +724,15 @@ cmd_sync() {
     done
 
     # A declaration the API does not know is reported, not removed.
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      if printf '%s\n' "${live[@]:-}" | grep -Fxq "$n"; then
+    # ${declared[@]+...} keeps an empty array safe under set -u on bash 3.2.
+    for dn in ${declared[@]+"${declared[@]}"}; do
+      [ -n "$dn" ] || continue
+      if printf '%s\n' "${live[@]:-}" | grep -Fxq "$dn"; then
         continue
       fi
-      printf '  %-24s MISSING (declared, but the API does not know it)\n' "$n"
+      printf '  %-24s MISSING (declared, but the API does not know it)\n' "$dn"
       missing=$((missing + 1))
-    done < <(rb_config_account_machines "$acct")
+    done
   done
 
   echo ""
@@ -607,36 +745,54 @@ cmd_sync() {
 
 cmd_auth() {
   ensure_config_parsed
-  local key="${1:-}"
-  if [ -z "$key" ]; then
-    if [ -t 0 ]; then
-      read -r -s -p "InstaBox API key (ibk_...): " key
-      echo ""
-    else
-      echo "ERROR: no API key given and stdin is not a TTY." >&2
-      exit 1
-    fi
+  # The API key never travels as an argument: argv is visible to every
+  # local user through ps and the value lands in shell history. Sources,
+  # in order: a TTY prompt, INSTABOX_API_KEY, or one line of piped stdin.
+  if [ -n "${TARGET:-}" ]; then
+    echo "ERROR: the API key is not accepted as an argument." >&2
+    echo "       Export INSTABOX_API_KEY, pipe the key on stdin, or let auth prompt." >&2
+    exit 1
   fi
+  local key=""
+  if [ -t 0 ]; then
+    read -r -s -p "InstaBox API key (ibk_...): " key
+    echo ""
+  elif [ -n "${INSTABOX_API_KEY:-}" ]; then
+    key="$INSTABOX_API_KEY"
+  else
+    IFS= read -r key || true
+    key="${key%$'\r'}"
+  fi
+  [ -n "$key" ] || {
+    echo "ERROR: no API key given (set INSTABOX_API_KEY or pipe it on stdin)." >&2
+    exit 1
+  }
   case "$key" in
     ibk_*) : ;;
     *) echo "ERROR: that does not look like an InstaBox API key (expected ibk_...)." >&2; exit 1 ;;
   esac
   [ -n "$ACCOUNT" ] || {
-    echo "ERROR: auth needs an account. Run: providers/instabox.sh auth --account <name> [key]" >&2
+    echo "ERROR: auth needs an account. Run: providers/instabox.sh auth --account <name>" >&2
     exit 1
   }
 
-  # Verify before saving, so a typo is not written to disk.
-  local saved="${INSTABOX_API_KEY:-}"
+  # Verify before saving, so a typo is not written to disk. ACCOUNT has to
+  # be cleared for the check: ib_api_key prefers a configured account key
+  # over INSTABOX_API_KEY, so leaving it set validates the OLD stored key —
+  # or an empty one on first auth — instead of the candidate.
+  local saved_key="${INSTABOX_API_KEY:-}"
+  local saved_account="${ACCOUNT:-}"
   INSTABOX_API_KEY="$key"
+  ACCOUNT=""
   local status
   status="$(ib_request GET /v1/me)"
+  ACCOUNT="$saved_account"
+  INSTABOX_API_KEY="$saved_key"
   if ! ib_ok "$status"; then
     echo "ERROR: the API key was rejected." >&2
     ib_error
     exit 1
   fi
-  INSTABOX_API_KEY="$saved"
 
   rb_config_write_account "$ACCOUNT" "$key" || exit 1
   chmod 600 "$CONFIG_FILE"
@@ -653,7 +809,10 @@ cmd_list() {
   if [ -n "$ACCOUNT" ]; then
     accounts=("$ACCOUNT")
   else
-    mapfile -t accounts < <(rb_config_accounts)
+    local acct
+    while IFS= read -r acct; do
+      [ -n "$acct" ] && accounts+=("$acct")
+    done < <(rb_config_accounts)
   fi
   if [ ${#accounts[@]} -eq 0 ]; then
     echo "No accounts configured in $CONFIG_FILE." >&2
@@ -683,7 +842,7 @@ cmd_list() {
     printf "%-24s %-30s %-12s %-10s %s\n" "NAME" "ID" "STATE" "DESIRED" "SSH CONFIG"
     printf "%-24s %-30s %-12s %-10s %s\n" \
       "------------------------" "------------------------------" "------------" "----------" "-----------"
-    jq -r '.machines[] | [.name, .id, .state, .desiredState] | @tsv' "$(ib_body_file)" | while IFS=$'\t' read -r n i s d; do
+    jq -r '(.machines // [])[] | [.name, .id, .state, .desiredState] | @tsv' "$(ib_body_file)" | while IFS=$'\t' read -r n i s d; do
       local marker="-"
       rb_ssh_host_extract "$SSH_CONFIG_FILE" "$n" >/dev/null 2>&1 && marker="$SSH_CONFIG_FILE"
       printf "%-24s %-30s %-12s %-10s %s\n" "$n" "$i" "$s" "$d" "$marker"
@@ -799,7 +958,7 @@ cmd_snapshot_delete() {
   local machines_json dependents
   machines_json="$(ib_list_machines)" || exit 1
   dependents="$(printf '%s' "$machines_json" | jq -r --arg s "$snap_id" \
-    '[.machines[] | select((.snapshot.id // "") == $s) | {id: .id, name: .name, state: .state}]')"
+    '[(.machines // [])[] | select((.snapshot.id // "") == $s) | {id: .id, name: .name, state: .state}]')"
 
   echo "About to DELETE InstaBox snapshot '$snap_name' ($snap_id, $snap_status)."
   local n
@@ -926,12 +1085,11 @@ cmd_snapshot_restore() {
     exit 1
   fi
 
-  # A restore gives the sandbox new SSH host keys, so the key this tool
-  # recorded no longer matches. Both paths refresh it: a stopped sandbox
-  # is started later, and by then the stale key would fail the connection.
-  refresh_known_host "$name" || true
-
   if [ "$STOPPED_AFTER" = true ]; then
+    # A restore gives the sandbox new SSH host keys, so the key this tool
+    # recorded no longer matches. It is refreshed when the sandbox is next
+    # started (cmd_start), not now: ssh-keyscan against a stopped sandbox
+    # prints nothing and would leave the stale line in place anyway.
     echo "  Restored. The sandbox is left stopped."
     return 0
   fi
@@ -941,6 +1099,11 @@ cmd_snapshot_restore() {
     return 1
   }
   echo "  Restored and running."
+
+  # A restore gives the sandbox new SSH host keys, so the key this tool
+  # recorded no longer matches. Refresh it now that the sandbox is
+  # reachable; the stopped path above defers this to cmd_start.
+  refresh_known_host "$name" || true
 
   # The SSH token is minted fresh as well, so the entry never points at a
   # credential that outlived the restore.
@@ -1094,7 +1257,18 @@ cmd_create() {
   if [ "$BOOTSTRAP" = true ]; then
     echo
     echo "Bootstrapping $NAME ..."
-    "$DIR/deploy.sh" "instabox:$NAME" ${DEPLOY_ARGS:+"$DEPLOY_ARGS"}
+    # DEPLOY_ARGS is one string; pass it as separate words, not a single
+    # quoted argument. set -f keeps a glob character in it from expanding
+    # against the local filesystem. Quoting inside DEPLOY_ARGS is not
+    # processed — the value is whitespace-split like unquoted shell words.
+    local -a dargs=()
+    local had_f=0
+    case $- in *f*) had_f=1 ;; esac
+    set -f
+    # shellcheck disable=SC2206
+    dargs=( $DEPLOY_ARGS )
+    [ "$had_f" = 0 ] && set +f
+    "$DIR/deploy.sh" "instabox:$NAME" ${dargs[@]+"${dargs[@]}"}
     return $?
   fi
   echo "Run: $DIR/deploy.sh instabox:$NAME"
@@ -1203,6 +1377,13 @@ cmd_start() {
 
   ib_wait_state "$id" running 300 >/dev/null || { echo "ERROR: the sandbox did not reach the running state." >&2; exit 1; }
   echo "  Running."
+
+  # A snapshot restore replaces the sandbox's SSH host keys while it is
+  # stopped, so the key this tool recorded can be stale by the time it
+  # runs again. Refresh it now that the sandbox is reachable.
+  local mname
+  mname="$(ib_get_machine "$id" | jq -r '.name // empty')"
+  [ -n "$mname" ] && refresh_known_host "$mname" || true
 
   # Refresh the SSH entry: the old token may have expired while the sandbox
   # was stopped.
@@ -1411,7 +1592,10 @@ cmd_exists() {
   if [ -n "${ACCOUNT:-}" ]; then
     accounts=("$ACCOUNT")
   else
-    mapfile -t accounts < <(rb_config_accounts)
+    local acct
+    while IFS= read -r acct; do
+      [ -n "$acct" ] && accounts+=("$acct")
+    done < <(rb_config_accounts)
   fi
   if [ ${#accounts[@]} -eq 0 ]; then
     echo "ERROR: no accounts configured in $CONFIG_FILE." >&2
@@ -1433,14 +1617,13 @@ cmd_exists() {
       return 0
     fi
 
-    # A 404 is the answer "absent", not a failure.
-    local body
-    body="$(jq -r '.error // .message // empty' "$(ib_body_file)" 2>/dev/null)"
-    case "$body" in
-      *not_found*|*not\ found*|*no\ such*|*"machine not found"*)
-        continue
-        ;;
-    esac
+    # A 404 is the answer "absent", not a failure. The HTTP status is the
+    # signal: matching on the error body's wording reported proxy and
+    # gateway errors that happened to say "not found" as absent, which
+    # would let a caller create a machine that already exists.
+    if [ "$status" = "404" ]; then
+      continue
+    fi
 
     # Any other failure (a bad key, a network error) is not "absent":
     # the kit cannot tell, and treating that as absence would report a
@@ -1549,7 +1732,7 @@ cmd_ssh_config() {
 }
 
 case "$CMD" in
-  auth)       cmd_auth "${TARGET:-}" ;;
+  auth)       cmd_auth ;;
   list)       cmd_list ;;
   sync)       cmd_sync ;;
   create)     cmd_create ;;

@@ -45,56 +45,138 @@ RB_MANAGED_END='# remote-agent-bootstrap: end'
 # Replace FILE with the contents of CONTENT_FILE atomically, preserving
 # FILE's mode (or applying MODE when FILE does not exist yet). Writes a
 # <FILE>.bak first, and skips the write when the content is byte-identical.
+# CONTENT_FILE is consumed: it is removed on every exit path, success or
+# failure, so secret-bearing staging files never accumulate.
 #
 # The temp file is created with mktemp in the target's directory, so the
 # rename stays on one filesystem and a pre-existing staging file is never
 # truncated. On failure the temp file is removed and FILE is untouched.
+#
+# The compare/backup/write section runs under a per-directory mkdir lock so
+# two writers cannot both pass the byte-identical check and then have the
+# second rename silently discard the first writer's update (which would
+# also leave .bak describing a state that was never the final one).
 rb_atomic_write() {
   local file="$1" content="$2" mode="${3:-}"
   local dir
+
+  # Resolve symlinks before touching the file. cmp and cp would follow the
+  # link while mv would replace the link itself with a regular file,
+  # silently severing an operator-managed symlink (e.g. a dotfiles-managed
+  # ~/.ssh/config). Writing through to the target keeps the link intact.
+  # The hop count is capped: a symlink loop must not spin forever.
+  local hops=0
+  while [ -L "$file" ]; do
+    hops=$((hops + 1))
+    if [ "$hops" -gt 40 ]; then
+      echo "ERROR: too many levels of symbolic links: $1" >&2
+      return 1
+    fi
+    local link
+    link="$(readlink "$file" 2>/dev/null)" || break
+    case "$link" in
+      /*) file="$link" ;;
+      *) file="$(dirname "$file")/$link" ;;
+    esac
+  done
+
+  # A link that could not be resolved, or a non-regular destination
+  # (directory, fifo, device), is never a safe write target.
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    echo "ERROR: refusing to replace non-regular file: $file" >&2
+    rm -f "$content"
+    return 1
+  fi
+
   dir="$(dirname "$file")"
 
   if [ ! -f "$file" ]; then
-    mkdir -p "$dir" || return 1
+    mkdir -p "$dir" || { rm -f "$content"; return 1; }
   fi
+
+  # Per-directory lock. mkdir is atomic on every POSIX filesystem; the
+  # holder's pid is recorded so a lock left behind by a killed process can
+  # be stolen instead of blocking every later write for the full timeout.
+  local lock="$dir/.rb-atomic.lock"
+  local tries=0 holder=""
+  while ! mkdir "$lock" 2>/dev/null; do
+    if [ -f "$lock/pid" ]; then
+      holder="$(cat "$lock/pid" 2>/dev/null)"
+      if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+        rm -f "$lock/pid"
+        rmdir "$lock" 2>/dev/null
+        continue
+      fi
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -gt 600 ]; then
+      echo "ERROR: timed out waiting for the write lock on $file." >&2
+      return 1
+    fi
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+  echo $$ > "$lock/pid" 2>/dev/null || true
+
+  local tmp=""
 
   # Byte-identical: nothing to do. Repeated deploys do not churn the mtime.
   if [ -f "$file" ] && cmp -s "$file" "$content"; then
-    rm -f "$content"
+    rm -f "$content" "$lock/pid"
+    rmdir "$lock"
     return 0
   fi
 
-  # Backup before the first change. If a .bak already exists it is left
-  # alone: it holds the state before the most recent write and a second
-  # backup would just duplicate it.
-  if [ -f "$file" ]; then
-    cp -p "$file" "$file.bak" || return 1
+  # Backup before the first change. An existing .bak is left alone: it
+  # holds the state before the first managed write, the point a user would
+  # want to restore, and overwriting it with each write would destroy that.
+  if [ -f "$file" ] && [ ! -f "$file.bak" ]; then
+    if ! cp -p "$file" "$file.bak"; then
+      rm -f "$content" "$lock/pid"
+      rmdir "$lock"
+      return 1
+    fi
   fi
 
-  local tmp
-  tmp="$(mktemp "$dir/.rb-atomic.XXXXXX")" || return 1
+  tmp="$(mktemp "$dir/.rb-atomic.XXXXXX")" || {
+    rm -f "$content" "$lock/pid"
+    rmdir "$lock"
+    return 1
+  }
 
   if ! cat "$content" > "$tmp"; then
-    rm -f "$tmp"
+    rm -f "$tmp" "$content" "$lock/pid"
+    rmdir "$lock"
     return 1
   fi
 
-  # Mode: preserve the existing file's, or apply the requested one.
+  # Mode: preserve the existing file's, or apply the requested one. A chmod
+  # failure is fatal — reporting success with the wrong mode would leave a
+  # secret-bearing file readable.
   if [ -f "$file" ]; then
-    chmod --reference="$file" "$tmp" 2>/dev/null || {
+    if ! chmod --reference="$file" "$tmp" 2>/dev/null; then
       local perms
       perms="$(stat -c '%a' "$file" 2>/dev/null || stat -f '%Lp' "$file" 2>/dev/null || echo 600)"
-      chmod "$perms" "$tmp"
-    }
+      if ! chmod "$perms" "$tmp"; then
+        rm -f "$tmp" "$content" "$lock/pid"
+        rmdir "$lock"
+        return 1
+      fi
+    fi
   elif [ -n "$mode" ]; then
-    chmod "$mode" "$tmp"
+    if ! chmod "$mode" "$tmp"; then
+      rm -f "$tmp" "$content" "$lock/pid"
+      rmdir "$lock"
+      return 1
+    fi
   fi
 
   if ! mv "$tmp" "$file"; then
-    rm -f "$tmp"
+    rm -f "$tmp" "$content" "$lock/pid"
+    rmdir "$lock"
     return 1
   fi
-  rm -f "$content"
+  rm -f "$content" "$lock/pid"
+  rmdir "$lock"
   return 0
 }
 
@@ -105,29 +187,30 @@ rb_atomic_write() {
 # rb_region_bounds FILE
 #
 # Print "START END" — the 1-based line numbers of the managed marker and the
-# managed end marker in FILE. Prints nothing and returns 1 when the file has
-# no complete region (marker without end, or end without marker). With more
-# than one region, the first is used and the others are ignored — the kit
-# currently owns one region per file.
+# managed end marker in FILE. Returns 1 when the file has no complete region
+# (marker without end, or end without marker). Returns 2 when the file
+# contains more than one managed region: the kit owns exactly one region per
+# file, and silently keeping the first while stale extras remain would let
+# old content survive every later replace.
 rb_region_bounds() {
   local file="$1"
   [ -r "$file" ] || return 1
 
-  local start="" end="" n=0
+  local rstart="" rend="" n=0 state=0
+  # state: 0 = before the region, 1 = inside it, 2 = after its end marker.
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    if [ -z "$start" ] && [ "$line" = "$RB_MANAGED_MARKER" ]; then
-      start=$n
-    elif [ -n "$start" ] && [ -z "$end" ] && [ "$line" = "$RB_MANAGED_END" ]; then
-      end=$n
-      break
-    fi
+    case "$state" in
+      0) [ "$line" = "$RB_MANAGED_MARKER" ] && { rstart=$n; state=1; } ;;
+      1) [ "$line" = "$RB_MANAGED_END" ] && { rend=$n; state=2; } ;;
+      2) [ "$line" = "$RB_MANAGED_MARKER" ] && return 2 ;;
+    esac
   done < "$file"
 
-  if [ -z "$start" ] || [ -z "$end" ] || [ "$end" -le "$start" ]; then
+  if [ -z "$rstart" ] || [ -z "$rend" ] || [ "$rend" -le "$rstart" ]; then
     return 1
   fi
-  printf '%s %s\n' "$start" "$end"
+  printf '%s %s\n' "$rstart" "$rend"
 }
 
 # rb_region_extract FILE
@@ -136,8 +219,12 @@ rb_region_bounds() {
 # markers. Empty when the region is empty. Returns 1 when there is no
 # region.
 rb_region_extract() {
-  local file="$1" bounds
-  bounds="$(rb_region_bounds "$file")" || return 1
+  local file="$1" bounds brc=0
+  bounds="$(rb_region_bounds "$file")" || brc=$?
+  if [ "$brc" -ne 0 ]; then
+    [ "$brc" -eq 2 ] && echo "ERROR: $file contains more than one managed region." >&2
+    return 1
+  fi
   local start="${bounds% *}" end="${bounds#* }"
   # An EMPTY region (the markers on adjacent lines) has no content. The
   # range would be "2,1", which sed reads as an error rather than an
@@ -148,7 +235,23 @@ rb_region_extract() {
   sed -n "$((start + 1)),$((end - 1))p" "$file"
 }
 
-# rb_region_replace FILE NEW_CONTENT_FILE MODE
+# rb_region_emit_content CONTENT_FILE
+#
+# Print CONTENT_FILE and guarantee the output ends with a newline, so a
+# marker printed right after it always starts on its own line. Without this,
+# region content lacking a trailing newline would swallow the end marker
+# onto its last line and the file would never parse as a region again.
+rb_region_emit_content() {
+  local content_file="$1"
+  cat "$content_file" || return 1
+  # Command substitution strips trailing newlines: an empty result means
+  # the last byte was already a newline (or the file is empty).
+  if [ -n "$(tail -c 1 "$content_file" 2>/dev/null)" ]; then
+    printf '\n'
+  fi
+}
+
+# rb_region_replace FILE NEW_CONTENT_FILE MODE [VALIDATED_FILE]
 #
 # Replace the managed region's content with the text in NEW_CONTENT_FILE.
 # The markers themselves stay. When FILE has no region, the region is
@@ -158,22 +261,37 @@ rb_region_extract() {
 # NEW_CONTENT_FILE is a path, not a string, so content never passes through
 # a command substitution or an argument list — a secret in it stays off `ps`.
 #
-# Before writing, the caller must validate the composed result (see
-# rb_region_compose); a file that would not parse is never written.
+# VALIDATED_FILE, when given, is a complete file image the caller already
+# produced with rb_region_compose AND validated (parsed, linted, ...). It is
+# written verbatim instead of recomposing from the current FILE, so the
+# bytes that were checked are exactly the bytes that land — a destination
+# that changed between validation and write cannot smuggle in unchecked
+# content. It is consumed like any content file (removed on success).
+#
+# Before writing via the recompute path, the caller must validate the
+# composed result (see rb_region_compose); a file that would not parse is
+# never written.
 rb_region_replace() {
-  local file="$1" content_file="$2" mode="${3:-}"
+  local file="$1" content_file="$2" mode="${3:-}" validated="${4:-}"
 
-  local composed
-  composed="$(mktemp "$(dirname "$file")/.rb-region.XXXXXX")" || return 1
-
-  if ! rb_region_compose "$file" "$content_file" > "$composed"; then
-    rm -f "$composed"
-    return 1
+  local composed rc
+  if [ -n "$validated" ]; then
+    [ -f "$validated" ] || return 1
+    composed="$validated"
+  else
+    composed="$(mktemp "$(dirname "$file")/.rb-region.XXXXXX")" || return 1
+    if ! rb_region_compose "$file" "$content_file" > "$composed"; then
+      rm -f "$composed"
+      return 1
+    fi
   fi
 
   rb_atomic_write "$file" "$composed" "$mode"
-  local rc=$?
-  [ "$rc" -eq 0 ] && rm -f "$composed"
+  rc=$?
+  # The temp file is ours to remove on every path; a caller-supplied
+  # VALIDATED_FILE is left for the caller (rb_atomic_write consumes it on
+  # success, as with any content file).
+  [ -n "$validated" ] || rm -f "$composed"
   return "$rc"
 }
 
@@ -189,23 +307,27 @@ rb_region_compose() {
   if [ ! -f "$file" ]; then
     # A new file: markers and content, nothing else.
     printf '%s\n' "$RB_MANAGED_MARKER"
-    cat "$content_file"
+    rb_region_emit_content "$content_file" || return 1
     printf '%s\n' "$RB_MANAGED_END"
     return 0
   fi
 
-  local bounds
-  if bounds="$(rb_region_bounds "$file")"; then
+  local bounds brc=0
+  bounds="$(rb_region_bounds "$file")" || brc=$?
+  if [ "$brc" -eq 2 ]; then
+    echo "ERROR: $file contains more than one managed region; refusing to compose." >&2
+    return 1
+  elif [ "$brc" -eq 0 ]; then
     local start="${bounds% *}" end="${bounds#* }"
     sed -n "1,${start}p" "$file"
-    cat "$content_file"
+    rb_region_emit_content "$content_file" || return 1
     sed -n "${end},\$p" "$file"
   else
     # No region yet: append one after a blank line.
     cat "$file"
     [ -s "$file" ] && printf '\n'
     printf '%s\n' "$RB_MANAGED_MARKER"
-    cat "$content_file"
+    rb_region_emit_content "$content_file" || return 1
     printf '%s\n' "$RB_MANAGED_END"
   fi
 }

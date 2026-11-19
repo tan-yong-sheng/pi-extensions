@@ -106,16 +106,38 @@ ib_request() {
   done
 
   [ -n "$out" ] || out="$IB_BODY_FILE"
-  : > "$out"
+
   local key
   if ! key="$(ib_api_key)"; then
     ib_require_key >&2
     return 3
   fi
 
+  # The body file and the key-header file are shared by every request this
+  # process makes: a command-substitution subshell cannot hand a fresh path
+  # back to the caller, so ib_body_file has to name one stable location.
+  # The lock keeps two in-flight requests (background jobs, nested calls)
+  # from overwriting each other's response body or key header mid-flight.
+  # IB_TMP is per-process, so the lock only serializes this process.
+  local lock="$IB_TMP/.req-lock" tries=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 600 ]; then
+      echo "ERROR: timed out waiting for the API request lock." >&2
+      return 5
+    fi
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+
+  : > "$out"
   local -a args=(
     -sS -o "$out" -w '%{http_code}'
     -X "$method"
+    # Bounded waits: a stalled connection must not hang a deploy forever.
+    # --max-time covers the whole transfer; the wait=25s long-poll in
+    # ib_wait_operation fits well under the default. Override with
+    # IB_CURL_TIMEOUT for unusually slow links or large uploads.
+    --connect-timeout 10 --max-time "${IB_CURL_TIMEOUT:-120}"
     -H "Accept: application/json"
   )
   # The key goes through a file, not argv: a header passed as an argument
@@ -149,9 +171,11 @@ ib_request() {
   local status
   status="$(curl "${args[@]}" "$url")" || {
     local rc=$?
+    rmdir "$lock"
     echo "ERROR: request to $url failed (curl exit $rc)." >&2
     return 4
   }
+  rmdir "$lock"
 
   IB_OUT="$out"
   printf '%s' "$status"
@@ -186,7 +210,7 @@ ib_ok() {
 # first and use the ID.
 ib_resolve_id() {
   local ref="$1" status
-  status="$(ib_request GET "/v1/machines/$ref")"
+  status="$(ib_request GET "/v1/machines/$(ib_urlencode "$ref")")"
   if ! ib_ok "$status"; then
     ib_error
     return 1
@@ -197,7 +221,7 @@ ib_resolve_id() {
 # ib_get_machine REF — print the machine JSON to stdout.
 ib_get_machine() {
   local ref="$1" status
-  status="$(ib_request GET "/v1/machines/$ref")"
+  status="$(ib_request GET "/v1/machines/$(ib_urlencode "$ref")")"
   if ! ib_ok "$status"; then
     ib_error
     return 1
@@ -214,16 +238,18 @@ ib_get_machine() {
 # This is a lookup by name, not a resolve-by-id: it must not fail loudly
 # when the machine is simply not there.
 ib_machine_exists() {
-  local ref="$1" status body
-  status="$(ib_request GET "/v1/machines/$ref")"
+  local ref="$1" status
+  status="$(ib_request GET "/v1/machines/$(ib_urlencode "$ref")")"
   if ib_ok "$status"; then
     return 0
   fi
-  # A 404 means "no such machine", which is an answer, not an error.
-  body="$(jq -r '.error // .message // empty' "$(ib_body_file)" 2>/dev/null)"
-  case "$body" in
-    *not_found*|*not\ found*|*no\ such*|*"machine not found"*) return 1 ;;
-  esac
+  # Absence is a 404 and only a 404. Inferring it from the body's wording
+  # would call a machine absent on any error page that happens to contain
+  # "not found", and a 404 phrased differently would look like a hard
+  # failure; either way the deploy could create a duplicate machine.
+  if [ "$status" = "404" ]; then
+    return 1
+  fi
   # Any other failure (a bad key, a network error) is not "absent": it
   # means the kit cannot tell, and treating that as absence would create a
   # machine that already exists.
@@ -311,7 +337,7 @@ ib_list_machines() {
 # ib_get_snapshot REF — print the snapshot JSON to stdout.
 ib_get_snapshot() {
   local ref="$1" status
-  status="$(ib_request GET "/v1/snapshots/$ref")"
+  status="$(ib_request GET "/v1/snapshots/$(ib_urlencode "$ref")")"
   if ! ib_ok "$status"; then
     ib_error
     return 1
@@ -328,7 +354,7 @@ ib_resolve_snapshot() {
   # An ID is used as-is: the list may not carry a snapshot the caller can see.
   case "$ref" in
     sn_*|im_*)
-      status="$(ib_request GET "/v1/snapshots/$ref")"
+      status="$(ib_request GET "/v1/snapshots/$(ib_urlencode "$ref")")"
       if ib_ok "$status"; then
         jq -r '.id // empty' "$(ib_body_file)"
         return 0
@@ -367,10 +393,12 @@ ib_resolve_snapshot() {
 # operation JSON. Returns non-zero when the operation failed or the wait
 # timed out.
 ib_wait_operation() {
-  local op_id="$1" timeout="${2:-300}" waited=0
+  # waited measures real elapsed time, not the nominal server-side wait:
+  # a slow or retried request must still hit the timeout.
+  local op_id="$1" timeout="${2:-300}" waited=0 started=$SECONDS
   while :; do
     local status body
-    status="$(ib_request GET "/v1/operations/$op_id" --query "wait=25s")"
+    status="$(ib_request GET "/v1/operations/$(ib_urlencode "$op_id")" --query "wait=25s")"
     if ! ib_ok "$status"; then
       ib_error
       return 1
@@ -390,7 +418,7 @@ ib_wait_operation() {
         return 1
         ;;
     esac
-    waited=$((waited + 25))
+    waited=$((SECONDS - started))
     if [ "$waited" -ge "$timeout" ]; then
       echo "Timed out after ${timeout}s waiting for operation $op_id (state=$state phase=$phase)." >&2
       cat "$body" >&2
@@ -403,10 +431,12 @@ ib_wait_operation() {
 #
 # Poll a sandbox until its `state` reaches STATE. Prints the machine JSON.
 ib_wait_state() {
-  local id="$1" want="$2" timeout="${3:-300}" waited=0
+  # waited measures real elapsed time (request latency plus the sleep),
+  # not a nominal per-iteration count.
+  local id="$1" want="$2" timeout="${3:-300}" waited=0 started=$SECONDS
   while :; do
     local status body
-    status="$(ib_request GET "/v1/machines/$id")"
+    status="$(ib_request GET "/v1/machines/$(ib_urlencode "$id")")"
     if ! ib_ok "$status"; then
       ib_error
       return 1
@@ -426,7 +456,7 @@ ib_wait_state() {
         ;;
     esac
     sleep 2
-    waited=$((waited + 2))
+    waited=$((SECONDS - started))
     if [ "$waited" -ge "$timeout" ]; then
       echo "Timed out after ${timeout}s waiting for $id to reach '$want' (state=$state)." >&2
       return 1
@@ -459,7 +489,7 @@ ib_exec() {
   else
     # Too large or not UTF-8: upload it and pipe it in remotely.
     remote_tmp="/tmp/.rb-stdin-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-    status="$(ib_request PUT "/v1/machines/$ref/files" \
+    status="$(ib_request PUT "/v1/machines/$(ib_urlencode "$ref")/files" \
       --query "path=$remote_tmp" --query "parents=true" --body-file "$stdin_file")"
     if ! ib_ok "$status"; then
       ib_error
@@ -472,7 +502,7 @@ ib_exec() {
       '{cmd: $cmd, timeoutSeconds: $timeout}' > "$body_file"
   fi
 
-  status="$(ib_request POST "/v1/machines/$ref/exec" --body-file "$body_file")"
+  status="$(ib_request POST "/v1/machines/$(ib_urlencode "$ref")/exec" --body-file "$body_file")"
   if ! ib_ok "$status"; then
     ib_error
     [ -n "$remote_tmp" ] && instabox_rm_remote_file "$ref" "$remote_tmp"

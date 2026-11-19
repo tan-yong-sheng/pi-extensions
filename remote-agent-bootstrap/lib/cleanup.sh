@@ -58,7 +58,21 @@
 # The shell depth that the registrations in this shell belong to. Empty
 # until the first registration. A subshell inherits the parent's value,
 # which is how a subshell recognizes an ancestor's registrations.
-RB_TRAP_SHELL_DEPTH=""
+# Set only when unset: a second source of this file must not reset the
+# bookkeeping a first source (or an earlier registration) already made.
+if [ -z "${RB_TRAP_SHELL_DEPTH+set}" ]; then
+  RB_TRAP_SHELL_DEPTH=""
+fi
+
+# The commands this shell registered through rb_trap_add, one per line.
+# Duplicate detection is an exact line match against this list, not a
+# substring match against the whole trap body: a substring test skipped
+# a registration whenever its text appeared inside a longer command.
+# Reset whenever the trap body is not this shell's own (a foreign
+# subshell), because the inherited registrations do not apply there.
+if [ -z "${RB_TRAP_COMMANDS+set}" ]; then
+  RB_TRAP_COMMANDS=""
+fi
 
 # rb_trap_body — print the body of the current EXIT trap, unquoted.
 #
@@ -82,7 +96,12 @@ rb_trap_body() {
 }
 
 rb_trap_add() {
-  local command="$1" body depth
+  local command="${1:-}" body depth
+
+  if [ -z "$command" ]; then
+    echo "rb_trap_add: empty command" >&2
+    return 1
+  fi
 
   depth="${BASH_SUBSHELL:-0}"
 
@@ -95,16 +114,39 @@ rb_trap_add() {
     body="$(rb_trap_body)"
   else
     body=""
+    # A foreign subshell does not own the inherited trap, so the commands
+    # registered here start a fresh list.
+    RB_TRAP_COMMANDS=""
   fi
   RB_TRAP_SHELL_DEPTH="$depth"
 
-  # Already registered: nothing to add.
-  case "$body" in
-    *"$command"*) return 0 ;;
+  # Already registered by this shell: nothing to add. The comparison is
+  # line-exact against RB_TRAP_COMMANDS; the whole-body equality check
+  # covers a caller that set the identical trap itself.
+  if [ "$body" = "$command" ]; then
+    return 0
+  fi
+  case "
+${RB_TRAP_COMMANDS-}
+" in
+    *"
+$command
+"*) return 0 ;;
   esac
 
+  local added="$command"
   if [ -n "$body" ]; then
-    command="$body; $command"
+    # Join with a newline, not "; ": a caller trap that ends in "&" or a
+    # trailing comment would otherwise swallow or break the addition.
+    command="$body
+$command"
+  fi
+
+  if [ -n "${RB_TRAP_COMMANDS-}" ]; then
+    RB_TRAP_COMMANDS="$RB_TRAP_COMMANDS
+$added"
+  else
+    RB_TRAP_COMMANDS="$added"
   fi
 
   # shellcheck disable=SC2064

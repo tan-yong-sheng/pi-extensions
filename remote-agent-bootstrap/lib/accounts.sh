@@ -64,7 +64,11 @@ ib_account_list_machines() {
     echo "ERROR: the account cache directory could not be created." >&2
     return 1
   fi
-  local cached="$IB_ACCOUNT_CACHE_DIR/$account.machines"
+  # The account name comes from config.toml and is free-form: reduce it
+  # to a safe filename before it becomes a path component, so a name
+  # containing '/' or '..' cannot leave the cache directory.
+  local safe_account="${account//[^A-Za-z0-9._-]/_}"
+  local cached="$IB_ACCOUNT_CACHE_DIR/$safe_account.machines"
   if [ -f "$cached" ]; then
     cat "$cached"
     return 0
@@ -78,22 +82,48 @@ ib_account_list_machines() {
   # The key goes into the environment only for this call, and it is unset
   # again immediately: a provider key in the environment is how the wrong
   # workspace gets chosen silently.
+  # The list route is paginated: one call returns a single page, and
+  # machines past it would be invisible to discovery. Walk the cursor
+  # like ib_list_machines does. Names accumulate in a temp file and the
+  # cache is written only after the last page, so a partial list is
+  # never cached.
   local saved="${INSTABOX_API_KEY:-}"
   INSTABOX_API_KEY="$key"
-  local status
-  status="$(ib_request GET "/v1/machines?limit=200")"
-  local machines
-  machines="$(jq -r '.machines[]?.name' "$(ib_body_file)" 2>/dev/null)"
-  INSTABOX_API_KEY="$saved"
-
-  if ! ib_ok "$status"; then
-    # One unusable key must not hide another account's fleet. The failure
-    # is reported, and the account contributes no machines.
-    ib_error >&2
+  local status cursor="" page tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/rb-acct-machines.XXXXXX")" || tmp=""
+  if [ -z "$tmp" ] || [ ! -f "$tmp" ]; then
+    INSTABOX_API_KEY="$saved"
     return 1
   fi
+  : > "$tmp"
+  while :; do
+    if [ -n "$cursor" ]; then
+      status="$(ib_request GET /v1/machines --query "limit=100" --query "cursor=$(ib_urlencode "$cursor")")"
+    else
+      status="$(ib_request GET /v1/machines --query "limit=100")"
+    fi
+    if ! ib_ok "$status"; then
+      # One unusable key must not hide another account's fleet. The
+      # failure is reported, and the account contributes no machines.
+      ib_error >&2
+      rm -f "$tmp"
+      INSTABOX_API_KEY="$saved"
+      return 1
+    fi
+    page="$(ib_body_file)"
+    if ! jq -r '.machines[]?.name' "$page" >> "$tmp" 2>/dev/null; then
+      echo "ERROR: account '$account' returned an unreadable machine list." >&2
+      rm -f "$tmp"
+      INSTABOX_API_KEY="$saved"
+      return 1
+    fi
+    cursor="$(jq -r '.nextCursor // empty' "$page" 2>/dev/null)"
+    [ -n "$cursor" ] || break
+  done
+  INSTABOX_API_KEY="$saved"
 
-  printf '%s\n' "$machines" | grep -v '^$' > "$cached" || true
+  grep -v '^$' "$tmp" > "$cached" || true
+  rm -f "$tmp"
   cat "$cached"
 }
 
@@ -139,34 +169,61 @@ ib_account_provider() {
 #
 # Print the account that DECLARES MACHINE, when one does. A declaration is
 # optional; the empty answer means "no pin", not "no owner".
+#
+# Two accounts declaring the same machine is an ERROR (return 2): machine
+# names are unique fleet-wide, so a double declaration is a config bug,
+# and answering with the first match would be a coin flip.
 ib_account_pinned_machine() {
   local machine="$1" account
+  local -a declarers=()
   while IFS= read -r account; do
     [ -n "$account" ] || continue
-    if rb_config_account_machines "$account" | grep -Fxq "$machine"; then
-      printf '%s' "$account"
-      return 0
+    if rb_config_account_machines "$account" | grep -Fxq -- "$machine"; then
+      declarers+=("$account")
     fi
   done < <(rb_config_accounts)
-  return 1
+  case "${#declarers[@]}" in
+    0)
+      return 1
+      ;;
+    1)
+      printf '%s' "${declarers[0]}"
+      return 0
+      ;;
+    *)
+      echo "ERROR: '$machine' is declared by both the '${declarers[0]}' and the '${declarers[1]}' account." >&2
+      echo "       A machine belongs to one account; remove the duplicate declaration." >&2
+      return 2
+      ;;
+  esac
 }
 
 # ib_account_for_machine MACHINE
 #
 # Print the account that owns MACHINE. Order of resolution:
 #
-#   1. A declaration pins it (decision 3) — the search stops there.
+#   1. A declaration pins it (decision 3) — the search stops there. Two
+#      accounts declaring it is an error, and both are named.
 #   2. Otherwise each configured account's machine list is searched. The
 #      account that lists it owns it.
 #   3. Two accounts listing it is an error, and both are named.
 #   4. No account listing it is an error, and every searched account is
-#      named.
+#      named, along with any skipped for an unsupported provider.
+#
+# Returns 2 when an account's machine list could not be read or a
+# declaration is duplicated: that is an outage or a config bug, not an
+# absence, and the caller must not read it as "create it".
 #
 # Returns 1 with an explanation on stderr when the machine is not resolved.
 ib_account_for_machine() {
   local machine="$1"
-  local pinned
-  if pinned="$(ib_account_pinned_machine "$machine")"; then
+  local pinned pin_rc
+  pinned="$(ib_account_pinned_machine "$machine")"
+  pin_rc=$?
+  if [ "$pin_rc" -eq 2 ]; then
+    return 2
+  fi
+  if [ "$pin_rc" -eq 0 ]; then
     ib_account_provider "$pinned" >/dev/null || return 2
     printf '%s' "$pinned"
     return 0
@@ -174,15 +231,29 @@ ib_account_for_machine() {
 
   local -a owners=()
   local -a searched=()
-  local account
+  local -a skipped=()
+  local account listed
   while IFS= read -r account; do
     [ -n "$account" ] || continue
     # An account for an unsupported provider is not searched: the kit
     # cannot drive it, and listing its machines would only produce a
-    # key the transport cannot use.
-    ib_account_provider "$account" >/dev/null 2>&1 || continue
+    # key the transport cannot use. The provider's own error stays on
+    # stderr, and the account is named in the summary below.
+    if ! ib_account_provider "$account" >/dev/null; then
+      skipped+=("$account")
+      continue
+    fi
     searched+=("$account")
-    if ib_account_list_machines "$account" 2>/dev/null | grep -Fxq "$machine"; then
+    # The list is read on its own line so its status is the one tested: a
+    # pipeline that ended in grep reported a failed API call as "machine
+    # not listed", and the caller reads that as "it does not exist yet, go
+    # ahead and create it" — a duplicate machine from a transient outage.
+    if ! listed="$(ib_account_list_machines "$account" 2>/dev/null)"; then
+      echo "ERROR: the machine list for the '$account' account could not be read," >&2
+      echo "       so '$machine' cannot be resolved. No machine was created." >&2
+      return 2
+    fi
+    if printf '%s\n' "$listed" | grep -Fxq -- "$machine"; then
       owners+=("$account")
     fi
   done < <(rb_config_accounts)
@@ -191,6 +262,9 @@ ib_account_for_machine() {
     echo "ERROR: '$machine' was not found in any configured account." >&2
     if [ ${#searched[@]} -gt 0 ]; then
       echo "       Searched: ${searched[*]}" >&2
+    fi
+    if [ ${#skipped[@]} -gt 0 ]; then
+      echo "       Skipped (unsupported provider): ${skipped[*]}" >&2
     fi
     echo "       Add it to the account that owns it, or check the machine name." >&2
     return 1
@@ -269,7 +343,7 @@ rb_api_target_list() {
   local -a seen=()
   while IFS= read -r account; do
     [ -n "$account" ] || continue
-    ib_account_provider "$account" >/dev/null 2>&1 || continue
+    ib_account_provider "$account" >/dev/null || continue
     key="$(ib_account_key "$account")" || {
       echo "WARNING: account '$account' has no key; skipping it." >&2
       continue
@@ -442,18 +516,36 @@ rb_account_diagnostics() {
 #
 # Print the account that declares NAME under [[accounts.<name>.machines]],
 # or nothing when the machine is not declared.
+#
+# Two accounts declaring the same machine is an ERROR (return 2), as in
+# ib_account_pinned_machine: a double declaration is a config bug, and
+# answering with the first match would be a coin flip.
 rb_account_declaring_machine() {
-  local name="$1" account
+  local name="$1" account m
+  local -a declarers=()
   while IFS= read -r account; do
     [ -n "$account" ] || continue
     local machines
     machines="$(rb_config_account_machines "$account")" || continue
     [ -n "$machines" ] || continue
     while IFS= read -r m; do
-      [ "$m" = "$name" ] && { printf '%s' "$account"; return 0; }
+      [ "$m" = "$name" ] && { declarers+=("$account"); break; }
     done <<< "$machines"
   done < <(rb_config_accounts)
-  return 0
+  case "${#declarers[@]}" in
+    0)
+      return 1
+      ;;
+    1)
+      printf '%s' "${declarers[0]}"
+      return 0
+      ;;
+    *)
+      echo "ERROR: '$name' is declared by both the '${declarers[0]}' and the '${declarers[1]}' account." >&2
+      echo "       A machine belongs to one account; remove the duplicate declaration." >&2
+      return 2
+      ;;
+  esac
 }
 
 # rb_account_owns_machine NAME
@@ -470,6 +562,11 @@ rb_account_declaring_machine() {
 # for a machine that exists only in InstaBox: the kit would ask the DNS
 # for a host that has no DNS name, and the target would come back
 # offline with no explanation.
+#
+# Exit codes: 0 the name is ours, 1 it is not (or cannot be told without
+# a declaration), 2 at least one account's machine list could not be
+# read, so ownership is UNKNOWN — not absent. Callers that treat every
+# nonzero as "not ours" lose the distinction; check for 2 explicitly.
 rb_account_owns_machine() {
   local name="$1"
 
@@ -483,15 +580,22 @@ rb_account_owns_machine() {
   # does not exist yet is in no list, so a name that is not declared
   # stays an SSH host — which is right: a bare name for a machine the
   # deploy has yet to create is a typo, not an intention.
-  local account
+  local account listed list_failed=0
   while IFS= read -r account; do
     [ -n "$account" ] || continue
-    ib_account_provider "$account" >/dev/null 2>&1 || continue
-    if ib_account_list_machines "$account" 2>/dev/null | grep -Fxq "$name"; then
+    ib_account_provider "$account" >/dev/null || continue
+    if ! listed="$(ib_account_list_machines "$account" 2>/dev/null)"; then
+      echo "WARNING: the machine list for the '$account' account could not be read;" >&2
+      echo "         whether '$name' is an InstaBox machine is unknown." >&2
+      list_failed=1
+      continue
+    fi
+    if printf '%s\n' "$listed" | grep -Fxq -- "$name"; then
       return 0
     fi
   done < <(rb_config_accounts)
 
+  [ "$list_failed" -eq 1 ] && return 2
   return 1
 }
 
@@ -511,6 +615,14 @@ rb_account_owns_machine() {
 ib_account_for_new_machine() {
   local name="$1" accounts=() account
   if [ -n "${RB_ACCOUNT:-}" ]; then
+    # The pin must name a configured account: ib_account_provider
+    # defaults an unknown name to "instabox", so without this check
+    # `--account typo` would be accepted as the owner of a new machine.
+    if ! rb_config_accounts | grep -Fxq -- "$RB_ACCOUNT"; then
+      echo "ERROR: --account '$RB_ACCOUNT' is not a configured account." >&2
+      echo "       Configured: $(rb_config_accounts | paste -sd' ' -)" >&2
+      return 1
+    fi
     if ! ib_account_provider "$RB_ACCOUNT" >/dev/null; then
       return 1
     fi
@@ -529,7 +641,7 @@ ib_account_for_new_machine() {
 
   while IFS= read -r account; do
     [ -n "$account" ] || continue
-    ib_account_provider "$account" >/dev/null 2>&1 || continue
+    ib_account_provider "$account" >/dev/null || continue
     accounts+=("$account")
   done < <(rb_config_accounts)
 

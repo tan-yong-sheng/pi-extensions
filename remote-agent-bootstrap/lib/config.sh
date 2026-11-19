@@ -27,24 +27,33 @@ RB_CONFIG_DEFAULT="${CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent
 # Parsing runs python3 and reads the file, so every call costs a process.
 # Discovery reads the config once per account and once per machine, and a
 # fleet deploy does that for every host: without a cache the same file is
-# parsed dozens of times. The cache holds one entry per file, keyed by
-# path, and rb_config_cache_reset clears it.
+# parsed dozens of times. The cache holds the most recently parsed file —
+# one entry, not one per file — and RB_CONFIG_CACHE_SIG fingerprints that
+# file's bytes (cksum) so an edited config is reparsed instead of serving
+# stale credentials. When cksum is unavailable the cache is bypassed
+# rather than trusted. rb_config_cache_reset clears it.
 RB_CONFIG_CACHE=""
 RB_CONFIG_CACHE_FILE=""
+RB_CONFIG_CACHE_SIG=""
 
 # rb_config_cache_reset — forget the parsed config.
 rb_config_cache_reset() {
   RB_CONFIG_CACHE=""
   RB_CONFIG_CACHE_FILE=""
+  RB_CONFIG_CACHE_SIG=""
 }
 
 # rb_config_parsed FILE
 #
-# Print the parsed config as JSON, from the cache when it is already
-# parsed. The cache is per-file: a different file is parsed afresh.
+# Print the parsed config as JSON, from the cache when the same file is
+# unchanged since it was parsed. The cache is a single entry: a different
+# file, or the same file after an edit, is parsed afresh.
 rb_config_parsed() {
   local file="${1:-$RB_CONFIG_DEFAULT}"
-  if [ "$RB_CONFIG_CACHE_FILE" = "$file" ] && [ -n "$RB_CONFIG_CACHE" ]; then
+  local sig
+  sig="$(cksum "$file" 2>/dev/null || true)"
+  if [ -n "$sig" ] && [ "$RB_CONFIG_CACHE_FILE" = "$file" ] \
+     && [ "$RB_CONFIG_CACHE_SIG" = "$sig" ] && [ -n "$RB_CONFIG_CACHE" ]; then
     printf '%s\n' "$RB_CONFIG_CACHE"
     return 0
   fi
@@ -52,6 +61,7 @@ rb_config_parsed() {
   out="$(rb_config_parse "$file")" || return $?
   RB_CONFIG_CACHE="$out"
   RB_CONFIG_CACHE_FILE="$file"
+  RB_CONFIG_CACHE_SIG="$sig"
   printf '%s\n' "$out"
 }
 
@@ -87,12 +97,14 @@ rb_config_parse() {
     return 1
   fi
   local out
+  # stderr stays attached: tomllib's own diagnostics (line numbers, the
+  # offending line) are more useful than anything captured here, and
+  # merging them into $out would corrupt the JSON on stdout.
   if ! out="$(python3 -c '
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as f:
     print(json.dumps(tomllib.load(f)))
-' "$file" 2>&1)"; then
-    printf '%s\n' "$out" >&2
+' "$file")"; then
     echo "ERROR: $file is not valid TOML. Fix or remove it; the kit will not overwrite it." >&2
     return 2
   fi
@@ -110,29 +122,32 @@ rb_config_accounts() {
 # rb_config_get SECTION KEY [FILE]
 #
 # Print one value from one table: `rb_config_get control magpie_gateway_key`.
-# For [accounts.<name>], SECTION is `accounts.<name>`. Prints nothing and
-# returns 1 when the table or the key is absent. The value is printed and
-# captured by the caller; it is never exported here.
+# For [accounts.<name>], SECTION is `accounts.<name>`. Prints nothing when
+# the table or the key is absent; the return status is always 0, so
+# callers test the output, not $?. The value is printed and captured by
+# the caller; it is never exported here.
 #
 # A key is found under the name asked for, and under its other case when
-# the exact name is absent. The kit's callers name a value by the
-# environment variable they need (`MAGPIE_GATEWAY_KEY`), while ADR-009
+# the exact name is absent — in both directions: a lowercase request finds
+# an UPPERCASE file key and vice versa. The kit's callers name a value by
+# the environment variable they need (`MAGPIE_GATEWAY_KEY`), while ADR-009
 # writes the file's keys in lowercase (`magpie_gateway_key`); without this
 # the lookup missed and the deploy ran with no gateway key. When a file
-# spells the key both ways, the exact match wins.
+# spells the key both ways, the exact match wins. A JSON false is a real
+# value and is printed as "false", not treated as absent.
 rb_config_get() {
   local section="$1" key="$2" file="${3:-$RB_CONFIG_DEFAULT}"
   local value
-  value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" \
-    'getpath($s | split(".")) | .[$k] // empty' \
-    2>/dev/null)"
-  if [ -z "$value" ]; then
-    local other
-    other="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
-    [ "$other" = "$key" ] || value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$other" \
-      'getpath($s | split(".")) | .[$k] // empty' \
-      2>/dev/null)"
-  fi
+  value="$(rb_config_parsed "$file" 2>/dev/null | jq -r --arg s "$section" --arg k "$key" '
+    getpath($s | split(".")) as $t
+    | if ($t | type) != "object" then empty
+      elif $t | has($k) then $t[$k]
+      else
+        ($t | keys_unsorted
+         | map(select(ascii_downcase == ($k | ascii_downcase)))
+         | .[0]) as $m
+        | if $m == null then empty else $t[$m] end
+      end' 2>/dev/null)"
   printf '%s' "$value"
 }
 

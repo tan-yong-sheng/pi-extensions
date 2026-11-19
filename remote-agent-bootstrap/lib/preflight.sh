@@ -60,34 +60,44 @@ rb_preflight_instabox_key() {
 # True when the gateway answers /v1/models with KEY. URL and key are
 # checked together: the hub component fails the same way for either.
 rb_preflight_gateway() {
-  local url="$1" key="$2" status body
+  local url="$1" key="$2" status body probe
   if [ -z "$key" ]; then
     echo "  [FAIL] no Magpie gateway key (MAGPIE_GATEWAY_KEY)." >&2
     echo "         Set magpie_gateway_key in $RB_CONFIG_DEFAULT [control]," >&2
     echo "         or mint one: magpie gateway-key add <name>" >&2
     return 1
   fi
-  status="$(curl -sS --max-time 10 -o /tmp/.rb-gw-probe -w '%{http_code}' \
-    -H "Authorization: Bearer $key" "$url/v1/models" 2>/dev/null)"
+  # The key must not travel in curl's argv (visible to `ps` for the whole
+  # request) nor in a predictable /tmp path. curl -K - reads its config
+  # from stdin, so the header is piped, not passed as an argument, and the
+  # body lands in a private mktemp file.
+  probe="$(mktemp "${TMPDIR:-/tmp}/.rb-gw-probe.XXXXXX")" || return 1
+  status="$(printf 'header = "Authorization: Bearer %s"\n' "$key" \
+    | curl -sS --max-time 10 -o "$probe" -w '%{http_code}' -K - \
+      "$url/v1/models" 2>/dev/null)"
   case "$status" in
     200)
+      rm -f "$probe"
       echo "  [OK] gateway $url answers with the configured key"
       return 0
       ;;
     401|403)
+      rm -f "$probe"
       echo "  [FAIL] the gateway key was rejected (HTTP $status) at $url." >&2
       echo "         Replace magpie_gateway_key in $RB_CONFIG_DEFAULT [control]," >&2
       echo "         or mint one: magpie gateway-key add <name>" >&2
       return 1
       ;;
     000)
+      rm -f "$probe"
       echo "  [FAIL] the gateway $url is unreachable (connection failed)." >&2
       echo "         Check magpie_gateway_url in $RB_CONFIG_DEFAULT [control]" >&2
       echo "         and that the hub machine is up." >&2
       return 1
       ;;
     *)
-      body="$(head -c 200 /tmp/.rb-gw-probe 2>/dev/null)"
+      body="$(head -c 200 "$probe" 2>/dev/null)"
+      rm -f "$probe"
       echo "  [FAIL] the gateway $url answered HTTP $status." >&2
       [ -n "$body" ] && echo "         $body" >&2
       return 1

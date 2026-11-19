@@ -49,62 +49,75 @@ rb_ssh_host_bounds() {
   local file="$1" alias="$2"
   [ -r "$file" ] || return 1
 
-  local start="" n=0 line
+  # One pass, no per-line subprocesses. `found` latches on the first Host
+  # block naming the alias; everything after that is the block body until
+  # the next Host/Match keyword, a managed marker line, or EOF.
+  # `content_end` tracks the last non-blank line seen inside the block, so
+  # trailing blank separator lines are never part of the range — and a
+  # file without a trailing newline still counts its last line.
+  local n=0 line start="" end="" found="" prev="" content_end=0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    local kw
-    kw="$(printf '%s' "${line%%[[:space:]]*}" | tr 'A-Z' 'a-z')"
-    if [ "$kw" = "host" ]; then
-      # The names after the keyword, split without globbing.
-      local -a names=()
-      local rest="${line#*[[:space:]]}"
-      set -f
-      # shellcheck disable=SC2086 # deliberate field splitting
-      names=($rest)
-      set +f
-      local name found=""
-      for name in "${names[@]:-}"; do
-        case "$name" in
-          # A pattern name is not a block this file may edit.
-          *[*]*|*\?*) continue ;;
-        esac
-        [ "$name" = "$alias" ] && found=1
-      done
-      if [ -n "$found" ]; then
-        # Managed blocks carry the marker comment directly above the Host
-        # line; it belongs to the block.
-        local prev
-        prev="$(sed -n "$((n - 1))p" "$file" 2>/dev/null)"
-        if [ "$prev" = "$RB_MANAGED_MARKER" ]; then
-          start=$((n - 1))
-        else
-          start=$n
-        fi
+    if [ -z "$found" ]; then
+      local stripped="${line#"${line%%[![:space:]]*}"}"
+      local kw="${stripped%%[[:space:]]*}"
+      case "$kw" in
+        [Hh][Oo][Ss][Tt])
+          # The names after the keyword, split without globbing. OpenSSH
+          # permits leading whitespace before a keyword, so the keyword
+          # and the names are read from the stripped line.
+          local -a names=()
+          local rest="${stripped#*[[:space:]]}"
+          set -f
+          # shellcheck disable=SC2086 # deliberate field splitting
+          names=($rest)
+          set +f
+          local name hit=""
+          for name in "${names[@]:-}"; do
+            case "$name" in
+              # A pattern name is not a block this file may edit.
+              *[*]*|*\?*) continue ;;
+            esac
+            [ "$name" = "$alias" ] && hit=1
+          done
+          if [ -n "$hit" ]; then
+            # Managed blocks carry the marker comment directly above the
+            # Host line; it belongs to the block.
+            if [ "$prev" = "$RB_MANAGED_MARKER" ]; then
+              start=$((n - 1))
+            else
+              start=$n
+            fi
+            found=1
+            content_end=$n
+          fi
+          ;;
+      esac
+    else
+      if [ "$line" = "$RB_MANAGED_MARKER" ] || [ "$line" = "$RB_MANAGED_END" ]; then
+        end=$content_end
         break
       fi
+      case "$line" in
+        *[![:space:]]*)
+          local stripped2="${line#"${line%%[![:space:]]*}"}"
+          local kw2="${stripped2%%[[:space:]]*}"
+          case "$kw2" in
+            [Hh][Oo][Ss][Tt]|[Mm][Aa][Tt][Cc][Hh])
+              end=$content_end
+              break
+              ;;
+          esac
+          content_end=$n
+          ;;
+      esac
     fi
+    prev="$line"
   done < "$file"
-  [ -n "$start" ] || return 1
 
-  # The block ends before the next Host/Match keyword, before the next
-  # managed marker (that marker opens the next managed block), or at EOF.
-  local total k end line2 kw2
-  total="$(wc -l < "$file")" || total=0
-  end=$total
-  for ((k = n + 1; k <= total; k++)); do
-    line2="$(sed -n "${k}p" "$file")"
-    [ "$line2" = "$RB_MANAGED_MARKER" ] || [ "$line2" = "$RB_MANAGED_END" ] && { end=$((k - 1)); break; }
-    kw2="$(printf '%s' "${line2%%[[:space:]]*}" | tr 'A-Z' 'a-z')"
-    case "$kw2" in
-      host|match) end=$((k - 1)); break ;;
-    esac
-  done
-  # Trailing blank lines separate blocks; they are not part of one.
-  while [ "$end" -gt "$start" ]; do
-    line2="$(sed -n "${end}p" "$file")"
-    [ -n "$(printf '%s' "$line2" | tr -d '[:space:]')" ] || end=$((end - 1)) || break
-    break
-  done
+  [ -n "$found" ] || return 1
+  # EOF ended the block; content_end already excludes trailing blanks.
+  [ -n "$end" ] || end=$content_end
   printf '%s %s\n' "$start" "$end"
 }
 
@@ -136,6 +149,16 @@ rb_ssh_host_compose() {
   local bounds
   if bounds="$(rb_ssh_host_bounds "$file" "$alias")"; then
     local start="${bounds% *}" end="${bounds#* }"
+    # Ownership: only a block carrying the managed marker may be replaced
+    # or removed. An operator's own `Host <alias>` block is not the kit's
+    # to touch — composing it away would silently delete the operator's
+    # hostname/port/user. Emit the file unchanged and fail, so callers
+    # that check the status abort and callers that do not still write a
+    # byte-identical file.
+    if [ "$(sed -n "${start}p" "$file")" != "$RB_MANAGED_MARKER" ]; then
+      cat "$file"
+      return 1
+    fi
     # The text before the block. When the block starts at line 1 there is
     # no text before it, and `sed -n "1,0p"` is NOT an empty range: GNU sed
     # reads it as "line 1", so it printed the block's first line and the
@@ -181,6 +204,14 @@ rb_sshconfig_replace() {
 # global defaults never decide how the kit connects.
 rb_ssh_managed_block() {
   local alias="$1" hostname="$2" port="$3" user="$4"
+  # Every value lands on its own directive line inside the heredoc, so a
+  # whitespace or newline in one would inject extra OpenSSH directives
+  # into the operator's ssh_config. Reject them rather than write a block
+  # that does something other than what the caller asked for.
+  case "$alias" in ''|*[[:space:]]*) return 1 ;; esac
+  case "$hostname" in ''|*[[:space:]]*) return 1 ;; esac
+  case "$user" in ''|*[[:space:]]*) return 1 ;; esac
+  case "$port" in ''|*[!0-9]*) return 1 ;; esac
   cat <<EOF
 $RB_MANAGED_MARKER
 Host $alias
@@ -194,12 +225,13 @@ Host $alias
 EOF
 }
 
-# rb_ssh_global_defaults FILE_CONTENT_FILE
+# rb_ssh_global_defaults
 #
-# Ensure the three top-level directives — IdentityFile none,
-# UserKnownHostsFile, GlobalKnownHostsFile — appear at the top of the
-# composed file, inside the managed marker. Idempotent: a file that already
-# carries them passes through unchanged.
+# Print the managed top-level defaults block — IdentityFile none plus the
+# kit's UserKnownHostsFile/GlobalKnownHostsFile — inside the managed
+# markers. The function takes no arguments and always emits the block;
+# the caller decides whether the file already carries it and how to merge
+# the output (see ensure_ssh_defaults in lib/instabox.sh).
 #
 # `IdentityFile none` is a global default, so a host that needs a key names
 # one explicitly (ADR-009 decision 12). This is the breaking change recorded

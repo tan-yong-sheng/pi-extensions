@@ -181,7 +181,14 @@ instabox_run_script() {
   done
   local q_script
   q_script="$(printf '%q' "$remote_script")"
-  ib_exec "$id" "bash $q_script ${args[*]}; rc=\$?; rm -f $q_script; exit \$rc" "" 300
+  # ib_exec's return status is the transport's; IB_EXIT_CODE is the remote
+  # command's. Reading only IB_EXIT_CODE turned an API failure into a
+  # successful run. When the exec never reached the command, the staged
+  # script is still on the sandbox: remove it best-effort.
+  if ! ib_exec "$id" "bash $q_script ${args[*]}; rc=\$?; rm -f $q_script; exit \$rc" "" "${INSTABOX_EXEC_TIMEOUT:-300}"; then
+    instabox_rm_remote_file "$id" "$remote_script" 2>/dev/null || true
+    return 1
+  fi
   local rc=$IB_EXIT_CODE
   return "$rc"
 }
@@ -234,7 +241,7 @@ instabox_get() {
 # stdin cap of 1 MiB.
 instabox_extract_tar() {
   local ref="$1" local_tar="$2" remote_dir="$3"
-  local id status remote_tmp quoted
+  local id status remote_tmp quoted quoted_tmp
   id="$(instabox_resolve "$ref")" || return 1
 
   remote_tmp="/tmp/.rb-archive-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n').tar"
@@ -256,12 +263,21 @@ instabox_extract_tar() {
   fi
 }
 
+# rb_trap_add — remove the token directory when the calling shell exits,
+# without discarding the caller's own cleanup. See lib/cleanup.sh.
+if ! declare -F rb_trap_add >/dev/null 2>&1; then
+  # shellcheck source=lib/cleanup.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cleanup.sh"
+fi
+
 # instabox_ssh_argv TARGET — print an ssh invocation, one argument per line.
 #
 # Mints a short-lived SSH token, writes a throwaway ssh_config for it, and
 # points known_hosts at a throwaway file too, so the control machine's
 # ~/.ssh/known_hosts is never touched. The token is short-lived on purpose:
-# no long-lived credential is written to disk.
+# no long-lived credential is written to disk. The directory holding the
+# token is removed when the calling shell exits (rb_trap_add), so it lives
+# exactly as long as the SSH session it serves.
 instabox_ssh_argv() {
   local ref="$1" id status token host port dir
   id="$(instabox_resolve "$ref")" || return 1
@@ -291,6 +307,7 @@ Host ib-instabox
     PasswordAuthentication no
 EOF
   chmod 600 "$dir/ssh_config"
+  rb_trap_add "rm -rf '$dir'"
 
   printf '%s\n' ssh
   printf '%s\n' -F
