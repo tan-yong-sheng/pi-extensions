@@ -33,7 +33,7 @@ ib_tmp_init() {
   # The caller's own EXIT trap is kept: rb_trap_add adds to it instead of
   # replacing it. A trap set before this file was sourced would otherwise
   # be lost, and whatever it cleaned up would stay on disk.
-  rb_trap_add "rm -rf '$IB_TMP'"
+  rb_trap_add "rm -rf $(printf '%q' "$IB_TMP")"
 }
 
 # ib_body_file — print the path of the last response body.

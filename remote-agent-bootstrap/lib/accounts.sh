@@ -40,7 +40,7 @@ fi
 # deploy over many hosts accumulated thousands of them.
 IB_ACCOUNT_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rb-accounts.XXXXXX")" || IB_ACCOUNT_CACHE_DIR=""
 if [ -n "$IB_ACCOUNT_CACHE_DIR" ]; then
-  rb_trap_add "rm -rf '$IB_ACCOUNT_CACHE_DIR'"
+  rb_trap_add "rm -rf $(printf '%q' "$IB_ACCOUNT_CACHE_DIR")"
 fi
 
 # ib_account_cache_reset — forget what was looked up. A new command starts

@@ -307,7 +307,7 @@ Host ib-instabox
     PasswordAuthentication no
 EOF
   chmod 600 "$dir/ssh_config"
-  rb_trap_add "rm -rf '$dir'"
+  rb_trap_add "rm -rf $(printf '%q' "$dir")"
 
   printf '%s\n' ssh
   printf '%s\n' -F

@@ -223,7 +223,7 @@ BASE_DIR="$(mktemp -d)"
 # rb_trap_add, not `trap`: the libraries registered their own cleanup when
 # they were sourced above, and a plain `trap` here would replace it,
 # leaving their scratch directories behind in TMPDIR.
-rb_trap_add "rm -rf '$BASE_DIR'"
+rb_trap_add "rm -rf $(printf '%q' "$BASE_DIR")"
 
 pass=0
 fail=0

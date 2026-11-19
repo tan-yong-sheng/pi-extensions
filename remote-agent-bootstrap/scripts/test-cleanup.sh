@@ -34,7 +34,7 @@ source "$DIR/lib/cleanup.sh"
 # leave the scratch directory exactly as it found it.
 calls_file="$(mktemp "${TMPDIR:-/tmp}/tmp.calls.XXXXXX")" || exit 1
 [ -n "$calls_file" ] && [ -f "$calls_file" ] || exit 1
-rb_trap_add "rm -f '$calls_file'"
+rb_trap_add "rm -f $(printf '%q' "$calls_file")"
 
 pass=0
 fail=0
@@ -102,7 +102,7 @@ trap 'rm -rf "$parent_state"' EXIT
 unset BASHPID
 
 (
-  rb_trap_add "rm -rf '$work/sub-added'"
+  rb_trap_add "rm -rf $(printf '%q' "$work/sub-added")"
   mkdir -p "$work/sub-added"
 )
 
@@ -133,7 +133,7 @@ added="$work/added"
 mkdir -p "$caller" "$added"
 
 trap 'rm -rf "$caller"' EXIT
-rb_trap_add "rm -rf '$added'"
+rb_trap_add "rm -rf $(printf '%q' "$added")"
 CASE
 bash "$work/case-caller.sh" "$DIR" "$work"
 check "the caller's cleanup still runs" "no" "$(exists "$work/caller")"
@@ -155,7 +155,7 @@ trap 'rm -rf "$parent_state"' EXIT
 
 (
   # The subshell adds its own cleanup. The parent's state must survive.
-  rb_trap_add "rm -rf '$work/sub-added'"
+  rb_trap_add "rm -rf $(printf '%q' "$work/sub-added")"
   mkdir -p "$work/sub-added"
 )
 
@@ -180,8 +180,8 @@ DIR="$1"; work="$2"
 source "$DIR/lib/cleanup.sh"
 
 dup="$work/dup"
-rb_trap_add "rm -rf '$dup'"
-rb_trap_add "rm -rf '$dup'"
+rb_trap_add "rm -rf $(printf '%q' "$dup")"
+rb_trap_add "rm -rf $(printf '%q' "$dup")"
 trap -p EXIT
 CASE
 body="$(bash "$work/case-dup.sh" "$DIR" "$work")"
@@ -312,8 +312,8 @@ mkdir -p "$parent_state" "$first" "$second"
 trap 'rm -rf "$parent_state"' EXIT
 
 (
-  rb_trap_add "rm -rf '$first'"
-  rb_trap_add "rm -rf '$second'"
+  rb_trap_add "rm -rf $(printf '%q' "$first")"
+  rb_trap_add "rm -rf $(printf '%q' "$second")"
 )
 
 # The parent's state must still be here.

@@ -176,6 +176,10 @@ if [ -n "$APP_LINK" ] && [ -n "$APP_TOKEN" ]; then
       APP_LINK=""
       ;;
   esac
+elif [ -n "$APP_LINK" ]; then
+  # A link with no parseable Token: cannot be proven to carry the second
+  # token, so it is dropped rather than emitted unvalidated.
+  APP_LINK=""
 fi
 
 printf 'URL\t%s\t%s\t%s\n' "$BASE_URL" "$TOKEN" "$EXPIRES"
