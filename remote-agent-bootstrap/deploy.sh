@@ -96,7 +96,6 @@ SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 SCRIPTS_DIR="$DIR/scripts"
 DRY_RUN=false
 UNINSTALL=false
-DO_LIBRARY=false
 CODING_AGENT="${CODING_AGENT:-pi}"
 PAIR=true
 PAIR_TTL="15m"
@@ -149,7 +148,7 @@ load_control() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --all)             ALL=true; shift ;;
-    --host)            HOST="${2:-}"; shift 2 ;;
+    --host)            [ $# -ge 2 ] || { echo "ERROR: --host requires a value." >&2; usage >&2; exit 2; }; HOST="$2"; shift 2 ;;
     --host=*)          HOST="${1#*=}"; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     --uninstall)       UNINSTALL=true; shift ;;
@@ -157,11 +156,11 @@ while [ $# -gt 0 ]; do
     --skip-preflight)  SKIP_PREFLIGHT=true; shift ;;
     --no-pair)         PAIR=false; shift ;;
     --no-open)         RB_OPEN_APP_LINKS=false; shift ;;
-    --pair-ttl)        PAIR_TTL="${2:-}"; shift 2 ;;
+    --pair-ttl)        [ $# -ge 2 ] || { echo "ERROR: --pair-ttl requires a value." >&2; usage >&2; exit 2; }; PAIR_TTL="$2"; shift 2 ;;
     --pair-ttl=*)      PAIR_TTL="${1#*=}"; shift ;;
-    --pair-access)     PAIR_ACCESS="${2:-}"; shift 2 ;;
+    --pair-access)     [ $# -ge 2 ] || { echo "ERROR: --pair-access requires a value." >&2; usage >&2; exit 2; }; PAIR_ACCESS="$2"; shift 2 ;;
     --pair-access=*)   PAIR_ACCESS="${1#*=}"; shift ;;
-    --account)         RB_ACCOUNT="${2:-}"; shift 2 ;;
+    --account)         [ $# -ge 2 ] || { echo "ERROR: --account requires a value." >&2; usage >&2; exit 2; }; RB_ACCOUNT="$2"; shift 2 ;;
     --account=*)       RB_ACCOUNT="${1#*=}"; shift ;;
     --coding-agent)
       if [ $# -ge 2 ] && [[ "$2" != -* ]]; then

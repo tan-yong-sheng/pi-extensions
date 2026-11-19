@@ -57,13 +57,14 @@ ensure_config_parsed() {
 ALL=false
 PASS_ARGS=()
 TARGETS=()
+ACCOUNT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help)   usage; exit 0 ;;
     --all)       ALL=true ;;
     --dry-run)   PASS_ARGS+=(--dry-run) ;;
-    --account)   PASS_ARGS+=(--account "${2:-}"); shift ;;
-    --account=*) PASS_ARGS+=("--account=${1#*=}") ;;
+    --account)   [ $# -ge 2 ] || { echo "ERROR: --account requires a value." >&2; usage >&2; exit 2; }; ACCOUNT="$2"; PASS_ARGS+=(--account "$2"); shift ;;
+    --account=*) ACCOUNT="${1#*=}"; PASS_ARGS+=("--account=${1#*=}") ;;
     -*)          echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     *)           TARGETS+=("$1") ;;
   esac
@@ -85,6 +86,16 @@ if [ "$ALL" = true ] || [ ${#TARGETS[@]} -eq 0 ]; then
 fi
 
 FAILED=0
+
+# ib_exists NAME — three-valued machine lookup that honours --account.
+ib_exists() {
+  local n="$1"
+  if [ -n "$ACCOUNT" ]; then
+    "$DIR/providers/instabox.sh" exists --account "$ACCOUNT" "$n" >/dev/null 2>&1
+  else
+    "$DIR/providers/instabox.sh" exists "$n" >/dev/null 2>&1
+  fi
+}
 for target in "${TARGETS[@]}"; do
   case "$target" in
     instabox:*)
@@ -93,7 +104,7 @@ for target in "${TARGETS[@]}"; do
       # A machine that does not exist cannot be paused. Saying so is
       # clearer than the provider's "no API key" error, which is what an
       # absent machine used to produce (no account owns it yet).
-      "$DIR/providers/instabox.sh" exists "$name" >/dev/null 2>&1
+      ib_exists "$name"
       exists_rc=$?
       if [ "$exists_rc" -ne 0 ]; then
         case "$exists_rc" in

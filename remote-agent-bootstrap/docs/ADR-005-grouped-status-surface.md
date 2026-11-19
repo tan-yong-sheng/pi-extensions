@@ -191,7 +191,8 @@ The four per-component opt-out flags are removed:
 | `--no-ext-deps` | none. The binary dependencies are always installed. |
 
 `--coding-agent <name>` stays: it selects an agent, it does not opt out of
-one. `--library` stays: it is additive, not an opt-out.
+one. `--library` stays: it is additive, not an opt-out. (Planned; not yet
+implemented — `deploy.sh` has no `--library` flag yet.)
 
 The registry's install specs lose their flag suffix, so a spec is now
 `script:<name>` or `archive:<path>` and nothing more.

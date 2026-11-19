@@ -307,7 +307,7 @@ ib_key_for_machine() {
   fi
   key="$(ib_account_key "$account")" || {
     echo "ERROR: account '$account' has no api_key in the config." >&2
-    echo "       Add one: providers/instabox.sh auth --account $account <key>" >&2
+    echo "       Add one: providers/instabox.sh auth --account $account" >&2
     return 2
   }
   printf '%s' "$key"
@@ -322,7 +322,7 @@ ib_key_for_account() {
   local account="$1" key
   key="$(ib_account_key "$account")" || {
     echo "ERROR: account '$account' has no api_key in the config." >&2
-    echo "       Add one: providers/instabox.sh auth --account $account <key>" >&2
+    echo "       Add one: providers/instabox.sh auth --account $account" >&2
     return 1
   }
   printf '%s' "$key"

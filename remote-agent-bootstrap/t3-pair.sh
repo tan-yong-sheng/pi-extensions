@@ -80,15 +80,26 @@ usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
 }
 
+# A flag that takes a separate value must have one. Without this guard,
+# `shift 2` on a trailing flag fails under `set -u` (this script runs
+# without `set -e`), $1 is never consumed, and the loop below never ends.
+need_value() {
+  if [ "$2" -lt 2 ]; then
+    echo "ERROR: $1 requires a value." >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --host)            TARGETS+=("${2:-}"); shift 2 ;;
+    --host)            need_value "$1" "$#"; TARGETS+=("$2"); shift 2 ;;
     --host=*)          TARGETS+=("${1#*=}"); shift ;;
-    --ttl)             TTL="${2:-}"; shift 2 ;;
+    --ttl)             need_value "$1" "$#"; TTL="$2"; shift 2 ;;
     --ttl=*)           TTL="${1#*=}"; shift ;;
-    --access)          ACCESS="${2:-}"; shift 2 ;;
+    --access)          need_value "$1" "$#"; ACCESS="$2"; shift 2 ;;
     --access=*)        ACCESS="${1#*=}"; shift ;;
-    --label)           LABEL="${2:-}"; shift 2 ;;
+    --label)           need_value "$1" "$#"; LABEL="$2"; shift 2 ;;
     --label=*)         LABEL="${1#*=}"; shift ;;
     --no-link)         DO_LINK=false; shift ;;
     --link)            DO_LINK=true; shift ;;
@@ -98,6 +109,15 @@ while [ $# -gt 0 ]; do
     -*)                echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     *)                 TARGETS+=("$1"); shift ;;
   esac
+done
+
+# `--host=` (an empty value) would otherwise be treated as a real target.
+for t in ${TARGETS[@]+"${TARGETS[@]}"}; do
+  if [ -z "$t" ]; then
+    echo "ERROR: empty target name." >&2
+    usage >&2
+    exit 1
+  fi
 done
 
 # ---------------------------------------------------------------------------

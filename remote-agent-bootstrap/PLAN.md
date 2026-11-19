@@ -404,8 +404,7 @@ list and no local T3 link or SSH entry remains.*
   single list of what exists and what status reports (ADR-003 parity).
 - No forced migration. `[control]` keeps working until the user moves it.
 - No secret material in output, logs, or committed files.
-- The pairing code and the S3 secret never travel on a command line
-  (ADR-007).
+- The pairing code and the S3 secret never travel on a command line.
 - One command per host stays the contract (ADR-001).
 
 ## Open questions

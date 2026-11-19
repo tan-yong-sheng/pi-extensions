@@ -50,6 +50,8 @@ SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/config.sh
 source "$DIR/lib/config.sh"
+# shellcheck source=lib/transport.sh
+source "$DIR/lib/transport.sh"
 
 ensure_config_parsed() {
   rb_config_require_python || exit 1
@@ -65,13 +67,14 @@ TARGETS=()
 # operator named it. A named target may be created when it does not
 # exist; a discovered one never is (ADR-004: the provisioning amendment).
 TARGETS=()
+ACCOUNT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help)   usage; exit 0 ;;
     --all)       ALL=true ;;
     --dry-run)   PASS_ARGS+=(--dry-run) ;;
-    --account)   PASS_ARGS+=(--account "${2:-}"); shift ;;
-    --account=*) PASS_ARGS+=("--account=${1#*=}") ;;
+    --account)   [ $# -ge 2 ] || { echo "ERROR: --account requires a value." >&2; usage >&2; exit 2; }; ACCOUNT="$2"; PASS_ARGS+=(--account "$2"); shift ;;
+    --account=*) ACCOUNT="${1#*=}"; PASS_ARGS+=("--account=${1#*=}") ;;
     -*)          echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     *)           TARGETS+=("$1|named") ;;
   esac
@@ -100,6 +103,16 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
 fi
 
 FAILED=0
+
+# ib_exists NAME — three-valued machine lookup that honours --account.
+ib_exists() {
+  local n="$1"
+  if [ -n "$ACCOUNT" ]; then
+    "$DIR/providers/instabox.sh" exists --account "$ACCOUNT" "$n" >/dev/null 2>&1
+  else
+    "$DIR/providers/instabox.sh" exists "$n" >/dev/null 2>&1
+  fi
+}
 for record in "${TARGETS[@]}"; do
   target="${record%%|*}"
   may_provision="no"
@@ -128,7 +141,7 @@ for record in "${TARGETS[@]}"; do
   # (a bad key, a network failure). "Cannot tell" is not "absent" — the
   # kit does not create a machine it could not look up.
   exists_state=""
-  "$DIR/providers/instabox.sh" exists "$name" >/dev/null 2>&1
+  ib_exists "$name"
   exists_rc=$?
   case "$exists_rc" in
     0) exists_state="yes" ;;
@@ -155,7 +168,7 @@ for record in "${TARGETS[@]}"; do
       # A dry-run deploy changed nothing, so the machine is still absent
       # and there is nothing to resume. Saying so is the honest result;
       # resuming it anyway would print a not_found error.
-      if ! "$DIR/providers/instabox.sh" exists "$name" >/dev/null 2>&1; then
+      if ! ib_exists "$name"; then
         echo "  [dry-run] $name would be created and deployed; nothing was changed." >&2
         continue
       fi
@@ -171,26 +184,21 @@ for record in "${TARGETS[@]}"; do
     continue
   fi
 
-  # The sandbox answers again. Now check the tailnet, through the same
-  # drill-down status.sh renders: the row whose first word is the host's
-  # display name. awk matches the rendered row, so no quoting tricks here.
+  # The sandbox answers again. Now check the tailnet directly: probe.sh's
+  # group:tailscale row is pipe-delimited (present|state|ip|version|online|
+  # health), so no padded-table column math can mis-split a multi-word
+  # state. Report-only, same as before: a wedge is flagged, not repaired.
   echo "  Checking the Tailscale control connection..."
-  out="$("$DIR/status.sh" tailscale "$target" 2>/dev/null | awk -v h="$(printf '%s' "$name" | cut -c1-18)" '$1 == h {print}')"
-  if [ -n "$out" ]; then
-    echo "$out" | sed 's/^/    /'
-    # The drill-down row carries the raw fields, not the overview's cell
-    # word: ONLINE=false or a non-empty HEALTH field is the wedge. awk
-    # split the row on whitespace, so the fields are compared by position
-    # (PRESENT TAILSCALE_IP STATE ONLINE HEALTH).
-    online="$(printf '%s\n' "$out" | awk '{print $5}')"
-    health="$(printf '%s\n' "$out" | awk '{for (i=6; i<=NF; i++) printf "%s ", $i; print ""}')"
-    if [ "$online" != "true" ] || [ -n "$(printf '%s' "$health" | tr -d ' ' | tr -d '-')" ]; then
-      echo "  [WARN] Tailscale on $name is up but wedged (control connection unhealthy)." >&2
-      echo "         Fix it there: ssh -F ~/.config/remote-agent-bootstrap/ssh_config $name 'sudo systemctl restart tailscaled'" >&2
-      FAILED=$((FAILED + 1))
-    fi
-  else
-    echo "  [WARN] could not probe $name's Tailscale state (status.sh tailscale drill-down found no row)." >&2
+  probe_out="$(transport_run_script "$name" "$DIR/scripts/probe.sh" group:tailscale 2>/dev/null)" || probe_out=""
+  if [ -z "$probe_out" ]; then
+    echo "  [WARN] could not probe $name's Tailscale state." >&2
+    FAILED=$((FAILED + 1))
+    continue
+  fi
+  IFS='|' read -r ts_present ts_state ts_ip ts_ver ts_online ts_health <<< "$probe_out"
+  if [ "$ts_present" != "yes" ] || [ "$ts_online" != "true" ] || [ -n "$(printf '%s' "$ts_health" | tr -d ' ' | tr -d '-')" ]; then
+    echo "  [WARN] Tailscale on $name is up but wedged (present=$ts_present online=$ts_online state=$ts_state health=$ts_health)." >&2
+    echo "         Fix it there: ssh -F ~/.config/remote-agent-bootstrap/ssh_config $name 'sudo systemctl restart tailscaled'" >&2
     FAILED=$((FAILED + 1))
   fi
 done

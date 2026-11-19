@@ -15,7 +15,6 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
-- Optionally runs `magpie library sync` for skills/MCP/instructions (`--library`)
 - Sets agent models to route through the hub gateway
 
 A deploy is deterministic: it installs every component in the registry.
@@ -66,7 +65,7 @@ All config lives in `~/.config/remote-agent-bootstrap/` — outside the repo, so
 
 ```
 ~/.config/remote-agent-bootstrap/
-  config.toml     # account keys, machine declarations, control settings (ADR-009)
+  config.toml     # account keys, machine declarations, control settings
   ssh_config      # standard OpenSSH config (hosts, keys, ports, users)
 ```
 
@@ -90,7 +89,7 @@ Both `deploy.sh` and `status.sh` automatically pass `-F ~/.config/remote-agent-b
 # ~/.config/remote-agent-bootstrap/config.toml
 [accounts.work]
 provider = "instabox"
-api_key = "ibk-..."
+api_key = "ibk_..."
 
 [[accounts.work.machines]]
 name = "dev-box"
@@ -107,7 +106,7 @@ A declared machine is a target. `providers/instabox.sh create` adds the entry; `
 
 ### config.toml
 
-Parsed, never sourced (ADR-009 decision 6). The kit writes account keys into
+Parsed, never sourced. The kit writes account keys into
 a marked region; your own tables live outside it and are never touched.
 
 ```toml
@@ -116,7 +115,7 @@ a marked region; your own tables live outside it and are never touched.
 # remote-agent-bootstrap: managed — do not edit
 [accounts.work]
 provider = "instabox"               # optional; an account without one is an InstaBox account
-api_key = "ibk-..."                 # add with: providers/instabox.sh auth --account work
+api_key = "ibk_..."                  # add with: providers/instabox.sh auth --account work
 # remote-agent-bootstrap: end
 
 [control]
@@ -137,8 +136,10 @@ is rejected. The file holds secrets: keep it at mode 0600
 (`providers/instabox.sh auth` sets it for you).
 
 ```bash
-# Save an InstaBox key for an account (verifies the key against the API first)
-./providers/instabox.sh auth --account work ibk-...
+# Save an InstaBox key for an account (verifies the key against the API first;
+# the key itself is never an argument — auth prompts for it, or read
+# INSTABOX_API_KEY / one line of stdin)
+./providers/instabox.sh auth --account work
 
 # List every account's machines
 ./providers/instabox.sh list
@@ -168,9 +169,6 @@ is rejected. The file holds secrets: keep it at mode 0600
 
 # Deploy without pairing; pair later with ./t3-pair.sh laptop-vm
 ./deploy.sh --no-pair laptop-vm
-
-# Also sync the Magpie library (skills, MCP, instructions)
-./deploy.sh --library
 
 # Check fleet status
 ./status.sh
@@ -203,7 +201,6 @@ is rejected. The file holds secrets: keep it at mode 0600
 | `--host <target>` | — | Deploy to one host |
 | `--dry-run` | off | Show what would run, change nothing |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
-| `--library` | off | Also run `magpie library sync` |
 | `--no-pair` | off | Skip the T3 pairing step (pair later with `./t3-pair.sh`) |
 | `--pair-ttl <duration>` | `15m` | Pairing token lifetime |
 | `--pair-access <mode>` | `full-access` | Access granted to the local T3 Code app |

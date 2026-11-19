@@ -71,3 +71,7 @@ lib/.probes/
 
 .DS_Store
 *.swp
+
+# Python bytecode from the kit helper scripts (check-links.py etc.)
+__pycache__/
+*.pyc

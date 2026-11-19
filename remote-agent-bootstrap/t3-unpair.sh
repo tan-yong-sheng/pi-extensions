@@ -81,11 +81,22 @@ usage() {
   awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
 }
 
+# A flag that takes a separate value must have one. Without this guard,
+# `shift 2` on a trailing flag fails under `set -u` (this script runs
+# without `set -e`), $1 is never consumed, and the loop below never ends.
+need_value() {
+  if [ "$2" -lt 2 ]; then
+    echo "ERROR: $1 requires a value." >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --host)            TARGETS+=("${2:-}"); EXPLICIT_TARGETS=true; shift 2 ;;
+    --host)            need_value "$1" "$#"; TARGETS+=("$2"); EXPLICIT_TARGETS=true; shift 2 ;;
     --host=*)          TARGETS+=("${1#*=}"); EXPLICIT_TARGETS=true; shift ;;
-    --id)              ENV_ID="${2:-}"; shift 2 ;;
+    --id)              need_value "$1" "$#"; ENV_ID="$2"; shift 2 ;;
     --id=*)            ENV_ID="${1#*=}"; shift ;;
     --prune-dead)      PRUNE_DEAD=true; shift ;;
     --local-only)      LOCAL_ONLY=true; shift ;;
@@ -95,6 +106,15 @@ while [ $# -gt 0 ]; do
     -*)                echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     *)                 TARGETS+=("$1"); EXPLICIT_TARGETS=true; shift ;;
   esac
+done
+
+# `--host=` (an empty value) would otherwise be treated as a real target.
+for t in ${TARGETS[@]+"${TARGETS[@]}"}; do
+  if [ -z "$t" ]; then
+    echo "ERROR: empty target name." >&2
+    usage >&2
+    exit 1
+  fi
 done
 
 # ---------------------------------------------------------------------------
@@ -173,8 +193,12 @@ teardown_remote() {
     return 0
   fi
   echo "    Tearing down T3 on $host..."
-  transport_run_script "$host" "$DIR/scripts/t3-unpair.sh" 2>&1 | sed 's/^/    /'
-  echo "    [OK] remote T3 surface torn down on $host."
+  if transport_run_script "$host" "$DIR/scripts/t3-unpair.sh" 2>&1 | sed 's/^/    /'; then
+    echo "    [OK] remote T3 surface torn down on $host."
+  else
+    echo "    [FAIL] remote T3 teardown failed on $host." >&2
+    return 1
+  fi
 }
 
 # unpair_host HOST — both halves for one host.
@@ -186,7 +210,7 @@ unpair_host() {
   # teardown has already run, and what an operator passes to drop only the
   # link. Anything else tears the remote surface down too.
   if [ "$LOCAL_ONLY" = false ]; then
-    teardown_remote "$host"
+    teardown_remote "$host" || return 1
   fi
   if [ -n "$id" ]; then
     unlink_locally "$id" "$host"
@@ -217,6 +241,8 @@ echo "============================================================"
 
 read_links
 
+FAILED=0
+
 if [ -n "$ENV_ID" ]; then
   unlink_locally "$ENV_ID"
 elif [ "$PRUNE_DEAD" = true ] && [ "$EXPLICIT_TARGETS" = false ]; then
@@ -233,7 +259,7 @@ else
     for host in "${TARGETS[@]}"; do
       [ -n "$host" ] || continue
       echo "--- $host"
-      unpair_host "$host"
+      unpair_host "$host" || FAILED=$((FAILED + 1))
     done
     # Sweep whatever is still dead, but only in fleet mode. An explicit host
     # wins: sweeping would also unlink unrelated dead environments.
@@ -247,3 +273,7 @@ echo "============================================================"
 echo "  UNPAIR COMPLETE"
 echo "  Verify with: t3 environment list"
 echo "============================================================"
+if [ "$FAILED" -ne 0 ]; then
+  echo "  $FAILED target(s) failed; see the [FAIL] lines above." >&2
+  exit 1
+fi

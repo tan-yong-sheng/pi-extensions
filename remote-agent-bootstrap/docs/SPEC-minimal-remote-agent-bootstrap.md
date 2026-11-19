@@ -184,7 +184,7 @@ already exists, and would be the first thing to drift out of step with
 per-component opt-out flags go away: `--no-t3`, `--no-magpie-daemon`,
 `--no-coding-agent`, `--no-ext-deps`. `--coding-agent <name>` stays, because
 it selects an agent rather than opting out of one. `--library` stays, because
-it is additive.
+it is additive (planned; not yet implemented).
 
 **Q1–Q4 — the status grouping.** The status surface is organised by product
 group, and the overview carries one column per group.

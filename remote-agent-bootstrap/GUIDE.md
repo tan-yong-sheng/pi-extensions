@@ -83,7 +83,7 @@ If you get `000`, Tailscale isn't reachable from that target yet — fix Tailsca
 mkdir -p ~/.config/remote-agent-bootstrap
 ```
 
-Create `~/.config/remote-agent-bootstrap/config.toml` (parsed, never sourced — see ADR-009):
+Create `~/.config/remote-agent-bootstrap/config.toml` (parsed, never sourced):
 
 ```toml
 [control]
@@ -98,7 +98,7 @@ TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional; the auth key secret
 - InstaBox keys live under `[accounts.<name>]`, one table per account. Save each with:
 
   ```bash
-  ./providers/instabox.sh auth --account work ibk-...
+  ./providers/instabox.sh auth --account work
   ```
 
   The account table is written as:
@@ -106,7 +106,7 @@ TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional; the auth key secret
   ```toml
   [accounts.work]
   provider = "instabox"
-  api_key = "ibk-..."
+  api_key = "ibk_..."
   ```
 
   `provider` is optional (an account without one is an InstaBox account),
@@ -289,9 +289,8 @@ What `deploy.sh` does per host, in order:
 6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 0.0.0.0 --port 3773 --lan` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint.
 7. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`, then mirrors `dotfiles/.config/` into the target's `~/.config/` so the tracked tree is live.
 8. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
-9. **Library** — optional; `magpie library sync` runs only with `--library`.
-10. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
-11. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Select a different one with `--coding-agent <name>`.
+9. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
+10. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Select a different one with `--coding-agent <name>`.
 
 Every step runs on every deploy. There are no opt-out flags: the installed
 set is exactly the registry, so a target is never half-configured because a
