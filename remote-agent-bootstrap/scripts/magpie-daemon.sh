@@ -17,7 +17,11 @@ fi
 # records that the deploy is what turned it on, so the teardown can put it
 # back; a host that already lingered keeps lingering after an uninstall.
 if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)" != "yes" ]; then
-  sudo loginctl enable-linger "$USER" 2>/dev/null && : > "$HOME/.rb-enabled-linger" || true
+  if linger_err="$(sudo loginctl enable-linger "$USER" 2>&1)"; then
+    : > "$HOME/.rb-enabled-linger"
+  else
+    echo "    [WARN] could not enable lingering; user services stop at logout: ${linger_err:-unknown error}" >&2
+  fi
 fi
 
 # pipefail: `| tail -3` alone reports tail's status, so a failing install

@@ -12,10 +12,14 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 
 INSTALLER=""
+# `.js` first: both runners execute it, while a `.ts` installer needs bun
+# or a node with type stripping.
 for cand in \
-  "$HOME/.pi/agent/extensions/lib/install-deps.ts" \
   "$HOME/.pi/agent/extensions/lib/install-deps.js" \
+  "$HOME/.pi/agent/extensions/lib/install-deps.ts" \
+  "/tmp/deps/lib/install-deps.js" \
   "/tmp/deps/lib/install-deps.ts" \
+  "/tmp/deps/install-deps.js" \
   "/tmp/deps/install-deps.ts"
 do
   if [ -f "$cand" ]; then INSTALLER="$cand"; break; fi
@@ -39,6 +43,18 @@ else
   exit 0
 fi
 
+RUNNER_FLAGS=()
+case "$INSTALLER" in
+  *.ts)
+    if [ "$RUNNER" = "node" ]; then
+      # node runs TypeScript only with type stripping; without the flag the
+      # installer dies with a syntax error that reads like a bug in the
+      # dependency list.
+      RUNNER_FLAGS=(--experimental-strip-types)
+    fi
+    ;;
+esac
+
 echo "    [*] Installing extension binary dependencies with $RUNNER..."
 
 # The teardown has to remove these binaries, and the installer keeps no
@@ -60,7 +76,7 @@ trap 'rm -f "$INSTALL_LOG"' EXIT
 
 # pipefail: without it the `if` would see only sed's status, so a failing
 # installer would be recorded as OK and the guard would be left inactive.
-if ( set -o pipefail; "$RUNNER" "$INSTALLER" 2>&1 | tee "$INSTALL_LOG" | sed 's/^/    /' ); then
+if ( set -o pipefail; "$RUNNER" ${RUNNER_FLAGS[@]+"${RUNNER_FLAGS[@]}"} "$INSTALLER" 2>&1 | tee "$INSTALL_LOG" | sed 's/^/    /' ); then
   echo "    [OK] extension binary dependencies installed"
 else
   # Not fatal: the target is still usable, but dcg's absence means the

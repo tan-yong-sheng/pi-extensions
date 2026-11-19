@@ -32,6 +32,11 @@ LINK = re.compile(
 # Any URI scheme (https:, mailto:, …) is external and skipped.
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
+# Fenced blocks and inline spans show syntax, not links; a `](path)` inside
+# one is an example and must not be reported as broken.
+FENCE = re.compile(r"(?ms)^[ \t]*```.*?^[ \t]*```[^\n]*$")
+INLINE_CODE = re.compile(r"`[^`\n]*`")
+
 SKIP_DIRS = {".git", "node_modules", ".worktrees"}
 
 
@@ -66,7 +71,7 @@ def main() -> int:
     for path in markdown_files(root):
         with open(path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
-        for match in LINK.finditer(text):
+        for match in LINK.finditer(INLINE_CODE.sub("", FENCE.sub("", text))):
             target = link_target(match.group(1))
             if target is None:
                 continue

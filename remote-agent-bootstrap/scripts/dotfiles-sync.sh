@@ -34,7 +34,18 @@ skipped=0
 # copy has succeeded: a mid-loop abort must not truncate the authoritative
 # list the teardown relies on.
 tmp_manifest="$(mktemp "${MANIFEST}.XXXXXX")"
-trap 'rm -f "$tmp_manifest"' EXIT
+trap 'if [ -f "$tmp_manifest" ]; then mv -f "$tmp_manifest" "$MANIFEST"; fi' EXIT
+
+# Seed with the entries whose mirror still exists but whose payload file is
+# gone: the teardown needs the name to remove the orphan.
+if [ -f "$MANIFEST" ]; then
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ]; then
+      printf '%s\n' "$rel" >> "$tmp_manifest"
+    fi
+  done < "$MANIFEST"
+fi
 
 dotfiles="$(find "$PAYLOAD/.config" -type f | sort)"
 while IFS= read -r src; do
@@ -46,29 +57,29 @@ while IFS= read -r src; do
   if [ -L "$dest" ]; then
     rm -f "$dest"
   fi
+  # A directory where a file belongs is the operator's: cp would copy the
+  # file inside it, and the manifest would name a path the teardown cannot
+  # remove. Report it and leave it alone.
+  if [ -d "$dest" ]; then
+    echo "    [!] $dest is a directory; skipped" >&2
+    continue
+  fi
   if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
-    printf '%s\n' "$rel" >> "$tmp_manifest"
+    if ! grep -qxF "$rel" "$tmp_manifest"; then
+      printf '%s\n' "$rel" >> "$tmp_manifest"
+    fi
     skipped=$((skipped + 1))
     continue
   fi
   mkdir -p "$(dirname "$dest")"
   cp -fp "$src" "$dest"
-  printf '%s\n' "$rel" >> "$tmp_manifest"
+  if ! grep -qxF "$rel" "$tmp_manifest"; then
+    printf '%s\n' "$rel" >> "$tmp_manifest"
+  fi
   copied=$((copied + 1))
 done <<< "$dotfiles"
 
-# Keep entries whose mirror still exists but whose payload file is gone:
-# the teardown needs the name to remove the orphan.
-if [ -f "$MANIFEST" ]; then
-  while IFS= read -r rel; do
-    [ -n "$rel" ] || continue
-    if { [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ]; } && ! grep -qxF "$rel" "$tmp_manifest"; then
-      printf '%s\n' "$rel" >> "$tmp_manifest"
-    fi
-  done < "$MANIFEST"
-fi
-
-mv "$tmp_manifest" "$MANIFEST"
+mv -f "$tmp_manifest" "$MANIFEST"
 trap - EXIT
 
 echo "    [OK] mirrored $copied dotfile(s) into ~/.config ($skipped unchanged)"

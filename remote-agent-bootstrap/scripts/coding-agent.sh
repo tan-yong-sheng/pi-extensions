@@ -109,24 +109,38 @@ case "$AGENT" in
       # file a user put there.
       if [ -n "$PI_BIN" ] && { [ ! -e "$HOME/.local/bin/pi" ] || [ -L "$HOME/.local/bin/pi" ]; }; then
         mkdir -p "$HOME/.local/bin"
-        ln -sf "$PI_BIN" "$HOME/.local/bin/pi"
+        ln -sfn "$PI_BIN" "$HOME/.local/bin/pi"
       fi
 
       # Backfill npmCommand in settings.json if present
       if [ -f "$HOME/.pi/agent/settings.json" ]; then
-        python3 - "$HOME/.pi/agent/settings.json" "$PKG_MGR" <<'PY' 2>/dev/null || true
-import json, sys
+        python3 - "$HOME/.pi/agent/settings.json" "$PKG_MGR" <<'PY' || true
+import json, os, sys, tempfile
 p, mgr = sys.argv[1], sys.argv[2]
 try:
     with open(p, 'r') as f:
         d = json.load(f)
-    if 'npmCommand' not in d:
-        d['npmCommand'] = [mgr]
-        with open(p, 'w') as f:
+except Exception as e:
+    sys.stderr.write("    [!] settings.json not updated (%s)\n" % e)
+    sys.exit(0)
+if 'npmCommand' not in d:
+    d['npmCommand'] = [mgr]
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p) or '.', prefix='.settings-', suffix='.json')
+        with os.fdopen(fd, 'w') as f:
             json.dump(d, f, indent=2)
             f.write('\n')
-except Exception:
-    pass
+        os.replace(tmp, p)
+        tmp = None
+    except Exception as e:
+        sys.stderr.write("    [!] settings.json not updated (%s)\n" % e)
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 PY
       fi
 

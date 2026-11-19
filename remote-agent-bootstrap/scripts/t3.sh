@@ -147,6 +147,11 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
+  # Providers are merged before the service starts. The merge can fail, and
+  # failing after `enable --now` would leave a running server reported as a
+  # failed component.
+  rb_t3_enable_providers
+
   # Neither of these is best-effort: without them the unit is not loaded and
   # not running, and a swallowed failure would report a working T3 server.
   if ! systemctl --user daemon-reload; then
@@ -161,7 +166,11 @@ EOF
   # records that the deploy is what turned it on, so the teardown can put it
   # back; a host that already lingered keeps lingering after an uninstall.
   if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)" != "yes" ]; then
-    sudo loginctl enable-linger "$USER" 2>/dev/null && : > "$HOME/.rb-enabled-linger" || true
+    if linger_err="$(sudo loginctl enable-linger "$USER" 2>&1)"; then
+      : > "$HOME/.rb-enabled-linger"
+    else
+      echo "    [WARN] could not enable lingering; the t3code service stops at logout: ${linger_err:-unknown error}" >&2
+    fi
   fi
   # Tailscale Serve config is denied unless this user is a node operator.
   # `t3 pair --tailscale` calls `tailscale serve` as the user, so grant the
@@ -173,11 +182,6 @@ EOF
       echo "    [WARN] could not set tailscale operator; 't3 pair --tailscale' will fail"
     fi
   fi
-
-  # Enable known providers in T3's settings.json so they're auto-detected.
-  # The server reads providerInstances on startup; merging here means the
-  # first probe finds the provider without a manual UI toggle.
-  rb_t3_enable_providers
 else
   echo "    [WARN] t3 not on PATH after install; skipping service setup"
 fi

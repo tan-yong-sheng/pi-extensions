@@ -3,7 +3,9 @@
 #
 # Usage: provider.sh <gateway-url>
 #
-# The gateway key is read from a staged file, not from the command line.
+# The gateway key arrives in a staged file rather than in this script's
+# arguments. It is still handed to `magpie` as an argument, so it is
+# briefly visible in the target's process table.
 # Run on the target by deploy.sh.
 set -e
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
@@ -21,7 +23,11 @@ if [ -z "${GATEWAY_KEY//[[:space:]]/}" ]; then
 fi
 rm -f "$GW_KEY_FILE"
 magpie provider rm hub 2>/dev/null || true
-magpie provider add remote-magpie "$GATEWAY_KEY" url="$GATEWAY_URL" id=hub
+if ! magpie provider add remote-magpie "$GATEWAY_KEY" url="$GATEWAY_URL" id=hub; then
+  unset GATEWAY_KEY
+  echo "    [!] could not register the hub provider; hub is now unregistered" >&2
+  exit 1
+fi
 unset GATEWAY_KEY
 
 # The test talks to the gateway over the tailnet, so a timeout usually

@@ -131,7 +131,11 @@ EXPIRES="$(printf '%s\n' "$PAIR_OUT" | awk -F': ' '/^[[:space:]]*Expires:/ {prin
 
 if [ -z "$TOKEN" ]; then
   echo "PAIR_FAIL: no token in t3 pair output" >&2
-  printf '%s\n' "$PAIR_OUT" | sed 's/^/  /' >&2
+  # The pairing output can carry the one-time credential URL; redact the
+  # fragment before it lands in a deploy log.
+  printf '%s\n' "$PAIR_OUT" \
+    | sed -E 's|(pair#)[^[:space:]]+|\1<redacted>|g; s|([Tt]oken:?[[:space:]]+)[^[:space:]]+|\1<redacted>|g' \
+    | sed 's/^/  /' >&2
   exit 5
 fi
 
