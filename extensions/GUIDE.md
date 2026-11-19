@@ -71,8 +71,8 @@ Expected output looks like:
   [OK     ] dcg        /home/user/.local/bin/dcg
   [MISSING] git        -
              impact: Guards cannot measure a diff, so they allow the action and warn once at session_start.
-  [absent ] gh         -
-             impact: The guard falls back to the remote default branch...
+  [absent ] node       -
+             impact: A background subagent is refused at dispatch: install Node.js (>=22.19) or Bun and ensure one is on PATH. ...
 
   required: 1 missing
   optional: 1 absent
@@ -90,7 +90,7 @@ degrade.
 | (none) | Install all **required** binaries that are missing. |
 | `--dry-run` | Print the install plan (URLs) without downloading or writing anything. |
 | `--include-managed` | Also try to install managed binaries (`herdr`, `nono`). Normally these are skipped because a third-party tool owns them. |
-| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. A **non-required** name with no automated install recipe (`gh`, `rtk`) is reported as skipped — the installer cannot fetch those. A missing **required** dependency such as `git` is reported as failed, because the contract promises the required set is present. |
+| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. A **non-required** name with no automated install recipe (`node`, `rtk`) is reported as skipped — the installer cannot fetch those. A missing **required** dependency such as `git` is reported as failed, because the contract promises the required set is present. |
 | `--help`, `-h` | Print usage. |
 
 Unknown flags exit with code `2` before anything is installed.
@@ -116,7 +116,6 @@ directory is on your `PATH`.
 | `pueue` | `BG_TASKS_PUEUE_BIN` | Known bin directories, then `PATH` |
 | `pueued` | `BG_TASKS_PUEUED_BIN` | Known bin directories, then `PATH` |
 | `dcg` | `DCG_BIN` | Known bin directories, then `PATH` |
-| `gh` | `GH_BIN` | Known bin directories, then `PATH` |
 | `git` | `GIT_BIN` | Known bin directories, then `PATH` |
 
 The known directories are `~/.local/bin` and `~/bin` everywhere, plus
