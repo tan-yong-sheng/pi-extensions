@@ -219,7 +219,7 @@ bun run sync-sdk       # after `pi update`: align node_modules to the running Pi
 bun run watch-sdk      # contract drift check (read-only unless --accept)
 bun test
 bun run validate       # all of the above, the pre-push chain
-lefthook install       # pre-commit secret scan + file-size cap, pre-push size/divergence/validation (once, from the repo root)
+lefthook install       # pre-commit + pre-push secret scan, pre-push validate (once, from the repo root); the repo gates live in the extension, not here
 ```
 
 `lefthook install` must run from the repository root: the hook config lives in

@@ -30,8 +30,8 @@
  * add has not run yet when the handler fires. The push gates are unaffected —
  * they measure HEAD against the base, which is already committed.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { runGitIn } from "./lib/git-env.ts";
@@ -64,9 +64,30 @@ function runnerFor(site: CommitSite): GitRunner {
  * falls back to the defaults. Only the file-size section is configurable; the
  * PR-size and divergence budgets are fixed by the project rules.
  */
+/**
+ * Nearest ancestor (or self) containing a `.git` entry — a directory for a
+ * normal clone, a file for a linked worktree. Falls back to `cwd` when no
+ * repository marker is found, so the config lookup degrades to the old
+ * cwd-relative behavior instead of escaping to an unrelated parent.
+ */
+function repoRootFor(cwd: string): string {
+  let dir = cwd;
+  for (let i = 0; i < 64; i++) {
+    try {
+      if (existsSync(join(dir, ".git"))) return dir;
+    } catch {
+      // unreadable dir: keep walking
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return cwd;
+}
+
 function fileSizeConfigFor(cwd: string): FileSizeConfig {
   try {
-    const raw = JSON.parse(readFileSync(join(cwd, ".pi", "repo-gates.json"), "utf8"));
+    const raw = JSON.parse(readFileSync(join(repoRootFor(cwd), ".pi", "repo-gates.json"), "utf8"));
     return resolveFileSizeConfig(raw?.fileSize ?? raw);
   } catch {
     return resolveFileSizeConfig(undefined);

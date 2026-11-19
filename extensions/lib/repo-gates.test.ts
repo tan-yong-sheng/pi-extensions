@@ -316,6 +316,14 @@ describe("findPushSites", () => {
     expect(findPushSites("git push origin --tags", "/repo")).toHaveLength(0);
   });
 
+  test("skips :dst / +:dst refspec deletes but measures src:dst pushes", () => {
+    expect(findPushSites("git push origin :old-branch", "/repo")).toHaveLength(0);
+    expect(findPushSites("git push origin +:old-branch", "/repo")).toHaveLength(0);
+    expect(findPushSites("git push origin HEAD:refs/heads/new", "/repo")).toHaveLength(1);
+    expect(findPushSites("git push origin +HEAD:refs/heads/new", "/repo")).toHaveLength(1);
+    expect(findPushSites("git push git@github.com:org/repo.git main", "/repo")).toHaveLength(1);
+  });
+
   test("respects cd targeting and carries -C globals through", () => {
     const cdSites = findPushSites("cd /other && git push origin HEAD", "/repo");
     expect(cdSites[0]?.cwd).toBe("/other");

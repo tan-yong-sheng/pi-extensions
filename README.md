@@ -59,7 +59,7 @@ repository. They are the deterministic half of the repo-gate rules:
 | Gate | What it does |
 |---|---|
 | File size | Blocks a staged file over 5,000 tokens (`ceil(bytes / 4)`). Legacy files already over the limit may be committed if they did not grow more than 512 bytes; new files and grown files are blocked. Config: `.pi/repo-gates.json` in the target repo. |
-| PR size | Blocks a `git push` whose diff against the base exceeds 800 changed lines or 20 files. Base resolution: `PI_PR_SIZE_BASE` → `branch.<name>.piPrBase` → `origin/HEAD` → `main`/`master`. |
+| PR size | Blocks a `git push` whose diff against the base exceeds 1,000 changed lines or 20 files; warns past 800 lines (split) or 500 lines (review target) and 16 files. Generated paths never count, and `PI_PR_SIZE_EXCEPTION="<justification>"` prefixed to the push downgrades a block to a warning. Base resolution: `PI_PR_SIZE_BASE` → `branch.<name>.piPrBase` → `origin/HEAD` → `main`/`master`. |
 | Divergence | Blocks a `git push` that would conflict with the base, using `git merge-tree --write-tree` (computes the merge without touching the working tree). Warns, without blocking, when the branch is merely behind the base. |
 
 The split instructions in each block message are the point: a gate that says

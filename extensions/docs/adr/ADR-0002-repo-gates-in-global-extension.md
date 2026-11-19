@@ -12,8 +12,10 @@ may land on a branch that has diverged:
 - **File size** — a staged file over 5,000 tokens (`ceil(bytes / 4)`) is
   blocked when new or grown past a small legacy tolerance; a file already
   over the limit at HEAD that did not grow is only warned (ratchet).
-- **PR size** — a `git push` whose diff against the base exceeds 800 changed
-  lines or 20 files is blocked.
+- **PR size** — a `git push` whose diff against the base exceeds 1,000 changed
+  lines or 20 files is blocked; 501+ lines or 16+ files warns, with stronger
+  wording past 800 lines. Generated paths never count, and
+  `PI_PR_SIZE_EXCEPTION="<justification>"` downgrades a block to a warning.
 - **Divergence** — a `git push` that would conflict with the base is blocked;
   a branch that is merely behind is warned.
 

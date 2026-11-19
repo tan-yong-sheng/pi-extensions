@@ -483,8 +483,10 @@ export function findCommitSites(command: string, sessionCwd: string): CommitSite
 /**
  * Push dry-run / delete / whole-repo refspecs push nothing measurable against
  * HEAD, so they are skipped. `-n`/`--dry-run` create no ref update; `-d`/
- * `--delete` removes one; `--tags`/`--all`/`--mirror` push refs that are not
- * the current branch. Matched as whole tokens only.
+ * `--delete` and `:dst`/`+:dst` refspecs remove one; `--tags`/`--all`/
+ * `--mirror` push refs that are not the current branch. Matched as whole
+ * tokens only; a refspec with a non-empty source (`src:dst`, `+src:dst`)
+ * still pushes content and is measured.
  */
 const PUSH_SKIP_TOKENS = new Set(["--dry-run", "-n", "--delete", "-d", "--tags", "--all", "--mirror"]);
 
@@ -492,6 +494,9 @@ function isPushSkippable(rest: string[]): boolean {
   for (const a of rest) {
     if (a === "--") break;
     if (PUSH_SKIP_TOKENS.has(a)) return true;
+    // `:dst` / `+:dst` deletes the remote ref without naming a source.
+    const refspec = a.startsWith("+") ? a.slice(1) : a;
+    if (refspec.startsWith(":")) return true;
   }
   return false;
 }
