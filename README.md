@@ -103,6 +103,12 @@ map is **[extensions/DEPENDENCIES.md](extensions/DEPENDENCIES.md)**.
   local-only, so a fresh clone does not contain them.
 - **Checks.** Typecheck and tests live in `extensions/`. Run them from there;
   the repo root has no build of its own.
+- **Continuous integration.** CircleCI runs the same two checks on every
+  push: `.circleci/config.yml` installs dependencies with
+  `cd extensions && bun install`, then runs `bun run typecheck` and
+  `bun test`. It deliberately does not run `bun run validate`, because that
+  script includes `watch-sdk`, which needs a running Pi SDK and exits non-zero
+  on any drift between the pinned SDK and the code.
 - **Third-party-managed files** are tracked but carry `skip-worktree`, so a
   local edit to one shows no diff. Read
   [`extensions/.agents/skills/manage-third-party-extensions/SKILL.md`](extensions/.agents/skills/manage-third-party-extensions/SKILL.md)

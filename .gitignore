@@ -19,6 +19,7 @@
 !/.opencodereview/
 !/extensions/
 !/lefthook.yml
+!/.circleci/
 
 # dotfiles/ mirrors $HOME: dotfiles/.config/... -> $HOME/.config/...
 # (see dotfiles/README.md). Opted in like extensions/ above.
