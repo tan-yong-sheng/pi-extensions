@@ -140,7 +140,12 @@ design. On conflict, shared rules win — then update this file.
   so skill-command expansion and extension-command refusal are
   unchanged), and a request whose text starts with "/" is never
   grouped (pi expands a leading "/" only when it heads the whole
-  message, so inside a group it would stay literal text). A refused
+  message, so inside a group it would stay literal text). A drain is
+  bounded by time as well as by its contents: requests are grouped only
+  when several are pending in the SAME drain pass, and a request that
+  arrives in a later pass — a trickle spaced wider than the control
+  poll (250 ms) — is delivered on its own. So batching is best-effort
+  and never holds a request back waiting for company. A refused
   delivery refuses the whole group — a group is
   one message — and every request in it reports the refusal, so the
   parent still sees an outcome per id.
