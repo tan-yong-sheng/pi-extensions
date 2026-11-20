@@ -405,7 +405,21 @@ describe("control watch (steer lane, #99)", () => {
 			const io = collectIO();
 			const session = steerSession();
 			await applySteerRequests(session, dir, io);
-			expect(session.steered).toEqual(["first", "second"]);
+			// One delivery for the burst: the child is interrupted once, and
+			// both corrections reach it in (timestamp, id) order.
+			expect(session.steered).toHaveLength(1);
+			const delivered = session.steered[0]!;
+			expect(delivered).toContain("first");
+			expect(delivered).toContain("second");
+			expect(delivered.indexOf("first")).toBeLessThan(delivered.indexOf("second"));
+			// Both requests are reported individually, so the parent's poll
+			// sees an outcome for each id it asked about. The parent's
+			// parser matches ONE id per line, so each id must have its own
+			// marker line.
+			const outcomeLines = io.errors.join("\n").split("\n").filter((line) => line.includes("s-1") || line.includes("s-2"));
+			expect(outcomeLines).toHaveLength(2);
+			expect(outcomeLines[0]).toContain("s-1");
+			expect(outcomeLines[1]).toContain("s-2");
 		} finally {
 			cleanup();
 		}
@@ -754,9 +768,14 @@ describe("control watch (follow-up lane, #100)", () => {
 			const io = collectIO();
 			const session = followUpSession();
 			expect(await applyFollowUpRequests(session, dir, io)).toBe(2);
-			expect(session.followed).toEqual(["first", "second"]);
+			// One delivery for the burst, with both requests in order.
+			expect(session.followed).toHaveLength(1);
+			const delivered = session.followed[0]!;
+			expect(delivered).toContain("first");
+			expect(delivered).toContain("second");
+			expect(delivered.indexOf("first")).toBeLessThan(delivered.indexOf("second"));
 			expect(await applyFollowUpRequests(session, dir, io)).toBe(0);
-			expect(session.followed).toEqual(["first", "second"]);
+			expect(session.followed).toHaveLength(1);
 		} finally {
 			cleanup();
 		}
@@ -1149,8 +1168,13 @@ describe("control watch (follow-up lane, #100)", () => {
 			const runtime = fakeRuntime(session);
 			const code = await runRunnerPrint(runtime as never, ["do it"], io, dir);
 			expect(code).toBe(0);
-			expect(ran).toEqual(["first", "second"]);
-			expect(continues).toBe(2);
+			// The two follow-ups are ONE queued message, so the child's next
+			// turn carries both. The drain must still run that turn instead of
+			// exiting with the message parked.
+			expect(ran).toHaveLength(1);
+			expect(ran[0]).toContain("first");
+			expect(ran[0]).toContain("second");
+			expect(continues).toBe(1);
 		} finally {
 			cleanup();
 		}

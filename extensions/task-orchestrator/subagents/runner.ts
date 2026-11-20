@@ -48,6 +48,7 @@ import {
 	type ControlLane,
 } from "./control-inbox.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { planLaneBatches } from "./lane-batch.ts";
 import {
 	AgentSessionRuntime,
 	createAgentSessionRuntime,
@@ -544,13 +545,22 @@ async function applyLaneRequests(
 		io.error(lane.logLine(`rejected-${rejection.name}`, `refused: ${rejection.reason}`));
 	}
 	let applied = 0;
-	for (const request of requests) {
+	for (const batch of planLaneBatches(requests)) {
 		try {
-			const disposition = await deliver(request.message);
-			applied++;
-			io.error(lane.logLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
+			const disposition = await deliver(batch.message);
+			applied += batch.requests.length;
+			for (const request of batch.requests) {
+				io.error(lane.logLine(request.id, `disposition=${disposition} :: ${firstLine(request.message)}`));
+			}
 		} catch (error) {
-			io.error(lane.logLine(request.id, `refused: ${error instanceof Error ? error.message : String(error)}`));
+			// A refused delivery refuses the WHOLE group: the batch is one
+			// message, so there is no way to deliver half of it. Every request
+			// in the group reports the refusal, so the parent's poll sees an
+			// outcome for each id it asked about.
+			const reason = error instanceof Error ? error.message : String(error);
+			for (const request of batch.requests) {
+				io.error(lane.logLine(request.id, `refused: ${reason}`));
+			}
 		}
 	}
 	return applied;
