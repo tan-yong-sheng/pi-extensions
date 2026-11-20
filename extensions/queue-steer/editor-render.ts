@@ -1,3 +1,5 @@
+import { visibleWidth } from "@earendil-works/pi-tui";
+
 const ESC = "\x1b";
 const BEL = "\x07";
 
@@ -142,9 +144,15 @@ export function extractInlineEditorLines(lines: readonly string[], paddingX = 0)
 	if (lines.length === 0) return [""];
 	if (!isEditorFrame(lines[0] ?? "")) return [...lines];
 
+	// Pi renders the top and bottom editor frames at the same width, so a
+	// frame-like line of a different width is editor content, not the closing
+	// border (for example a draft made mostly of box-drawing characters).
+	const topWidth = visibleWidth(stripAnsi(lines[0] ?? ""));
+
 	let bottomFrameIndex = -1;
 	for (let index = 1; index < lines.length; index += 1) {
-		if (isEditorFrame(lines[index] ?? "")) {
+		const candidate = lines[index] ?? "";
+		if (isEditorFrame(candidate) && visibleWidth(stripAnsi(candidate)) === topWidth) {
 			bottomFrameIndex = index;
 			break;
 		}

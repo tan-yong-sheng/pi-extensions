@@ -17,6 +17,7 @@ const PI_BUILTIN_COMMANDS = new Set([
 function parseCommandArgs(argsString: string): string[] {
 	const args: string[] = [];
 	let current = "";
+	let hasToken = false;
 	let inQuote: "\"" | "'" | undefined;
 	for (const character of argsString) {
 		if (inQuote) {
@@ -24,16 +25,19 @@ function parseCommandArgs(argsString: string): string[] {
 			else current += character;
 		} else if (character === "\"" || character === "'") {
 			inQuote = character;
+			hasToken = true;
 		} else if (/\s/.test(character)) {
-			if (current) {
+			if (hasToken) {
 				args.push(current);
 				current = "";
+				hasToken = false;
 			}
 		} else {
 			current += character;
+			hasToken = true;
 		}
 	}
-	if (current) args.push(current);
+	if (hasToken) args.push(current);
 	return args;
 }
 

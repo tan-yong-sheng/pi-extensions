@@ -7,7 +7,7 @@
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { keyText } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getKeybindings, type KeyId, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	parseQueuedCommand,
 	type QueuedCommand,
@@ -62,6 +62,16 @@ export function fitCell(content: string, width: number): string {
 export function nextRowKeyText(): string {
 	const previous = keyText("app.message.dequeue");
 	return /up$/i.test(previous) ? previous.replace(/up$/i, "down") : "alt+down";
+}
+
+// The key id the dequeue binding maps to for the "next row" direction, derived
+// from the same binding nextRowKeyText() advertises so display and matching
+// cannot diverge when the user rebinds app.message.dequeue.
+export function nextRowKeyId(): KeyId {
+	const keys = getKeybindings().getKeys("app.message.dequeue");
+	const key = String(keys[0] ?? "");
+	if (/up$/i.test(key)) return key.replace(/up$/i, "down") as KeyId;
+	return NEXT_ROW_KEY;
 }
 export interface QueueModes {
 	steer: QueueMode;

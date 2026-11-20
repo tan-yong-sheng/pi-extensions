@@ -55,11 +55,11 @@ test("keeps autocomplete rows below the editor body", () => {
 test("does not mistake short horizontal user text for the bottom frame", () => {
 	const extracted = extractInlineEditorLines([
 		"────────────",
-		"---         ",
+		"───         ",
 		"────────────",
 	]);
 
-	assert.equal(stripAnsi(extracted[0]!).trim(), "---");
+	assert.equal(stripAnsi(extracted[0]!).trim(), "───");
 });
 
 test("leaves frameless custom editor output intact", () => {

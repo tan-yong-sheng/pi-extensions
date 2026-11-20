@@ -12,7 +12,7 @@ import { parseQueuedCommand, type QueueLane, type QueuedMessage } from "./queue-
 import {
 	EDITOR_FEATURES,
 	editorFeatures,
-	NEXT_ROW_KEY,
+	nextRowKeyId,
 	QUEUE_STEER_FEATURE,
 	REMOVE_ROW_KEY,
 	SUBMIT_GUARD,
@@ -41,6 +41,8 @@ export interface EditorHost {
 	scheduleEditorInstall(ctx: ExtensionContext): void;
 }
 
+const ORIGINAL_SUBMIT = Symbol.for("@tmustier/pi-queue-steer.original-submit");
+
 export function createEditorHost(deps: EditorHostDeps): EditorHost {
 	const {
 		state,
@@ -54,6 +56,9 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 		sendFollowUpNow,
 		startCompaction,
 	} = deps;
+	// Per-runtime token: distinguishes this runtime's submit wrapper from a stale
+	// one left on a reused editor by a previous runtime (e.g. across /reload).
+	const submitGuardToken = {};
 
 	const installEditor = (ctx: ExtensionContext): void => {
 		if (ctx.mode !== "tui") return;
@@ -99,7 +104,7 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 						selectQueueItem(ctx, "previous");
 						return;
 					}
-					if (matchesKey(data, NEXT_ROW_KEY)) {
+					if (matchesKey(data, nextRowKeyId())) {
 						selectQueueItem(ctx, "next");
 						return;
 					}
@@ -190,10 +195,18 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 	};
 
 	const installSubmitGuard = (editor: EditorComponent, ctx: ExtensionContext): void => {
-		const guarded = editor as EditorComponent & { [SUBMIT_GUARD]?: boolean };
-		if (guarded[SUBMIT_GUARD]) return;
-		guarded[SUBMIT_GUARD] = true;
-		let innerSubmit = editor.onSubmit;
+		const guarded = editor as EditorComponent & {
+			[SUBMIT_GUARD]?: unknown;
+			[ORIGINAL_SUBMIT]?: ((text: string) => void) | undefined;
+		};
+		if (guarded[SUBMIT_GUARD] === submitGuardToken) return;
+		// Adopt the raw submit captured by an earlier runtime so a reload that
+		// reuses this editor delegates to the original handler, not a stale wrapper.
+		let innerSubmit = guarded[ORIGINAL_SUBMIT];
+		if (innerSubmit === undefined) {
+			innerSubmit = editor.onSubmit;
+			guarded[ORIGINAL_SUBMIT] = innerSubmit;
+		}
 		if (innerSubmit) state.tuiSubmit = innerSubmit;
 		const wrappedSubmit = (text: string) => {
 			const command = parseQueuedCommand(text);
@@ -224,9 +237,11 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			get: () => wrappedSubmit,
 			set: (fn: ((text: string) => void) | undefined) => {
 				innerSubmit = fn;
+				guarded[ORIGINAL_SUBMIT] = fn;
 				if (fn) state.tuiSubmit = fn;
 			},
 		});
+		guarded[SUBMIT_GUARD] = submitGuardToken;
 	};
 
 	const scheduleEditorInstall = (ctx: ExtensionContext): void => {
