@@ -3,8 +3,8 @@ import {
   checkDivergence,
   checkFileSize,
   checkPrSize,
+  DEFAULT_FILE_SIZE_CONFIG,
   matchesGlob,
-  resolveFileSizeConfig,
   type GitResult,
   type GitRunner,
 } from "./repo-gates.ts";
@@ -30,7 +30,7 @@ function runner(map: Record<string, GitResult>): GitRunner {
 /** A runner where every git call fails: no ref resolves, no merge-base. */
 const failRunner: GitRunner = async () => fail();
 
-const DEFAULTS = resolveFileSizeConfig(undefined);
+const DEFAULTS = DEFAULT_FILE_SIZE_CONFIG;
 
 describe("matchesGlob", () => {
   test("matches ** across separators and * within one segment", () => {
@@ -53,30 +53,18 @@ describe("matchesGlob", () => {
   });
 });
 
-describe("resolveFileSizeConfig", () => {
-  test("defaults when given undefined", () => {
+describe("DEFAULT_FILE_SIZE_CONFIG", () => {
+  test("pins the project budgets", () => {
     expect(DEFAULTS.maxTokens).toBe(5000);
     expect(DEFAULTS.warnTokens).toBe(4000);
     expect(DEFAULTS.bytesPerToken).toBe(4);
     expect(DEFAULTS.legacyGrowthToleranceBytes).toBe(512);
   });
 
-  test("reads flat overrides and ignores unknown keys", () => {
-    const cfg = resolveFileSizeConfig({
-      maxTokens: 100,
-      skip: ["x/**"],
-      allowlist: { "plan.md": "history" },
-      bogus: 1,
-    });
-    expect(cfg.maxTokens).toBe(100);
-    expect(cfg.skip).toEqual(["x/**"]);
-    expect(cfg.allowlist["plan.md"]).toBe("history");
-  });
-
-  test("falls back to defaults on wrong-typed fields", () => {
-    const cfg = resolveFileSizeConfig({ maxTokens: "nope", bytesPerToken: -1 });
-    expect(cfg.maxTokens).toBe(5000);
-    expect(cfg.bytesPerToken).toBe(4);
+  test("offers no per-path exemption", () => {
+    // There is no allowlist and no config file: a staged file over the limit
+    // is always blocked. Nothing in the repository can exempt a path.
+    expect(Object.keys(DEFAULTS)).not.toContain("allowlist");
   });
 });
 
@@ -98,18 +86,17 @@ describe("checkFileSize", () => {
     expect(v.warned).toHaveLength(0);
   });
 
-  test("warns but does not block an allowlisted over-limit file", async () => {
-    const cfg = resolveFileSizeConfig({ allowlist: { "plan.md": "history" } });
+  test("blocks an over-limit file with no exemption path", async () => {
     const map: Record<string, GitResult> = {
       [staged]: ok("A\u0000plan.md\u0000"),
       [numstat]: ok("1\t1\tplan.md\u0000"),
       "cat-file -s :plan.md": ok(String(5001 * 4)),
       "cat-file -s HEAD:plan.md": fail(),
     };
-    const v = await checkFileSize(runner(map), cfg);
-    expect(v.blocked).toHaveLength(0);
-    expect(v.warned).toHaveLength(1);
-    expect(v.warned[0]?.reason).toContain("allowlisted");
+    const v = await checkFileSize(runner(map), DEFAULTS);
+    expect(v.blocked).toHaveLength(1);
+    expect(v.blocked[0]?.path).toBe("plan.md");
+    expect(v.warned).toHaveLength(0);
   });
 
   test("blocks a file that grew past the legacy tolerance", async () => {
