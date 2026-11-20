@@ -120,6 +120,43 @@ export class Sender {
 		}
 	}
 
+	/** Send N notes of one kind as ONE transport message (batched follow-up
+	 * flush): one receipt per item so confirm/supersede stay per-id, one
+	 * gateway/direct call so Pi queues a single follow-up turn instead of N.
+	 * `content` is the composed batch body; each item's own `content` feeds
+	 * its receipt hash so per-id resend/multi-run detection is unchanged.
+	 * Returns the receipt ids in item order, or undefined when no send path
+	 * was bound (best-effort skip, never throw). On throw every receipt is
+	 * dropped and the error rethrows — the caller confirms none of them. */
+	sendBatch(
+		kind: DeliveryKind,
+		items: readonly { sessionId: string; numericId: number; content: string }[],
+		content: string,
+		details: unknown,
+	): string[] | undefined {
+		if (items.length === 0) return [];
+		const receipts = items.map((item) => this.ledger.enqueue(kind, item.sessionId, item.numericId, contentHash(item.content)));
+		try {
+			if (this.bound.gateway) {
+				if (kind === "followUp") this.bound.gateway.sendFollowUp(content, details);
+				else this.bound.gateway.sendNotify(content, details);
+			} else if (this.bound.direct) {
+				this.bound.direct(content, details, kind);
+			} else {
+				for (const receipt of receipts) this.ledger.mark(receipt.id, "dropped", "no send path bound");
+				this.debug(`send skipped batch x${items.length} (${kind}): no send path bound`);
+				return undefined;
+			}
+			for (const receipt of receipts) this.ledger.mark(receipt.id, "sent");
+			return receipts.map((receipt) => receipt.id);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			for (const receipt of receipts) this.ledger.mark(receipt.id, "dropped", message);
+			this.debug(`send failed batch x${items.length} (${kind}): ${message}`);
+			throw error;
+		}
+	}
+
 	confirm(receiptId: string | undefined): void {
 		if (receiptId) this.ledger.mark(receiptId, "confirmed");
 	}

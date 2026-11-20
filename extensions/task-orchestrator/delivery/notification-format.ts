@@ -195,3 +195,14 @@ export function formatOutput(kind: NotificationKind, data: NotificationData = {}
 	}
 	return lines.join("\n");
 }
+
+/** Compose N per-entry followUp bodies into ONE batched body. Each entry
+ * body is already a complete `<background-task-notification>...</...>` block,
+ * so concatenation keeps every block independently parseable while the
+ * whole message crosses Pi as a single follow-up turn. A leading count line
+ * tells the model how many completions this one message covers. */
+export function composeFollowUpBatch(bodies: readonly string[]): string {
+	if (bodies.length === 0) return "";
+	if (bodies.length === 1) return bodies[0];
+	return [`<background-task-batch count="${bodies.length}">`, ...bodies, "</background-task-batch>"].join("\n");
+}

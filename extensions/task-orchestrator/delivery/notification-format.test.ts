@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	composeFollowUpBatch,
 	formatOutput,
 	manualStopInspectClause,
 	REVIEW_SUBAGENT_DIRECTIVE,
@@ -337,5 +338,24 @@ describe("m1 terminal escapes", () => {
 		const joined = lines.join("\n");
 		expect(joined.length).toBeLessThan(big.length);
 		expect(joined).toContain("truncated:");
+	});
+});
+
+describe("composeFollowUpBatch", () => {
+	test("returns empty for no bodies", () => {
+		expect(composeFollowUpBatch([])).toBe("");
+	});
+
+	test("returns a single body unchanged (no envelope)", () => {
+		const body = `${OPEN}\n  <task-id>100</task-id>\n${CLOSE}`;
+		expect(composeFollowUpBatch([body])).toBe(body);
+	});
+
+	test("wraps multiple bodies in a batch envelope with the entry count", () => {
+		const a = `${OPEN}\n  <task-id>100</task-id>\n${CLOSE}`;
+		const b = `${OPEN}\n  <task-id>200</task-id>\n${CLOSE}`;
+		expect(composeFollowUpBatch([a, b])).toBe(
+			`<background-task-batch count="2">\n${a}\n${b}\n</background-task-batch>`,
+		);
 	});
 });

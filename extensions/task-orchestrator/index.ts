@@ -201,8 +201,8 @@ import {
 // chains++ (Step 1): chain-inputs.ts deleted — dispatch-time pull prefix
 // and overlay summaries are gone. Mid-chain context is pull-on-demand via
 // bg_task log/status; the tail push (buildGraph) is unchanged.
-import { flushFollowUpBatch } from "./delivery/follow-up-flush.ts";
-import { formatOutput, manualStopInspectClause } from "./delivery/notification-format.ts";
+import { flushFollowUpBatches } from "./delivery/follow-up-flush.ts";
+import { composeFollowUpBatch, formatOutput, manualStopInspectClause } from "./delivery/notification-format.ts";
 import { escapeXml } from "./ui/xml-escape.ts";
 import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery/delivery-sender.ts";
 
@@ -818,44 +818,55 @@ function flushSettledNotifies(): void {
 	const entries = host.flushable();
 	if (entries.length === 0 || !sender.isBound) return;
 	bgTasksFlushes++;
-	// Receipt lifecycle lives in the Sender (C1): send() enqueues → sent,
-	// the confirm callback marks confirmed + delivery truth; a later
-	// supersede (restart-before-flush) finds the queued/sent receipt.
-	// Receipt confirm rides the flush confirm (OCR): send() enqueues →
-	// sent inside sendFollowUpNotify; sender.confirm lands only after
-	// host.confirmFollowUp succeeds, so a failed flush stays retryable
-	// instead of falsely confirmed.
-	const receipts = new Map<number, string | undefined>();
-	flushFollowUpBatch(
+	// Receipt lifecycle lives in the Sender (C1): sendBatch() enqueues one
+	// receipt per entry → sent, the confirm callback marks each confirmed +
+	// delivery truth; a later supersede (restart-before-flush) finds the
+	// queued/sent receipt. Receipt confirm rides the flush confirm (OCR):
+	// sender.confirm lands only after host.confirmFollowUp succeeds, so a
+	// failed flush stays retryable instead of falsely confirmed.
+	flushFollowUpBatches(
 		entries,
-		(entry) => {
-			receipts.set(entry.numericId, sendFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output));
-		},
-		(entry) => {
+		(entry) => ({ entry, ...prepareFollowUpNotify(entry.task, entry.sessionId, entry.live ?? [], entry.output) }),
+		(batch) =>
+			sender.sendBatch(
+				"followUp",
+				batch.items.map((item) => ({ sessionId: item.entry.sessionId, numericId: item.entry.numericId, content: item.content })),
+				batch.content,
+				batch.details,
+			),
+		(item, receiptId) => {
 			bgTasksSends++;
-			host.confirmFollowUp(entry.sessionId, entry.numericId, entry.output, entry.result);
-			sender.confirm(receipts.get(entry.numericId));
+			host.confirmFollowUp(item.entry.sessionId, item.entry.numericId, item.entry.output, item.entry.result);
+			sender.confirm(receiptId);
 			bgTasksConfirms++;
-			rescueWorktreeIfOwned(entry.task, entry.sessionId, "followUp");
+			rescueWorktreeIfOwned(item.entry.task, item.entry.sessionId, "followUp");
 		},
-		(entry, error) => {
-			footerDebug(`settled flush failed pueue:${entry.numericId}: ${error instanceof Error ? error.message : String(error)}`);
+		(item, error) => {
+			footerDebug(`settled flush failed pueue:${item.entry.numericId}: ${error instanceof Error ? error.message : String(error)}`);
 		},
+		composeFollowUpBatch,
 	);
-	// A send failure leaves that entry and everything after it unconfirmed;
+	// A send failure leaves that batch and everything after it unconfirmed;
 	// re-arm the idle path so the next attempt cannot be stranded.
 	if (host.flushable().length > 0) scheduleFollowUpFlush();
 }
+function prepareFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): { content: string; details: unknown } {
+	// Batched flush prepares each entry without sending: the body feeds the
+	// batch composition + per-entry receipt hash, the normalized task rides
+	// the message details payload.
+	const { body, normalized } = sendFollowUpBody(task, sessionId, live, capturedOutput);
+	return { content: body, details: normalized };
+}
 function sendFollowUpNotify(task: PueueTask, sessionId: string, live: PueueTask[] = [], capturedOutput?: string): string | undefined {
-	// Settled flush crosses the Sender (C1): send() owns the receipt
-	// lifecycle (queued → sent); the caller confirms after delivery
-	// truth confirms. Returns the receipt id for the flush confirm.
-	const body = sendFollowUpBody(task, sessionId, live, capturedOutput);
-	const rid = sender.send("followUp", sessionId, task.id, body, normalizeTask(task, sessionId));
+	// Manual "Mark delivered" crosses the Sender (C1) directly: send() owns
+	// the receipt lifecycle (queued → sent); the caller confirms after
+	// delivery truth confirms. Returns the receipt id for the flush confirm.
+	const { body, normalized } = sendFollowUpBody(task, sessionId, live, capturedOutput);
+	const rid = sender.send("followUp", sessionId, task.id, body, normalized);
 	if (rid === undefined) throw new Error("extension host unavailable");
 	return rid;
 }
-function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined): string {
+function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[], capturedOutput: string | undefined): { body: string; normalized: Record<string, unknown> } {
 	if (!sender.isBound) throw new Error("extension host unavailable");
 	const meta = taskMetadata(task);
 	const status = taskState(task);
@@ -899,7 +910,7 @@ function sendFollowUpBody(task: PueueTask, sessionId: string, live: PueueTask[],
 		capturedOutput,
 		subagentAgent: meta.subagentAgent,
 	});
-	return body;
+	return { body, normalized };
 }
 /**
  * Bulk chain restart (stateless A): restart the root + its downstream
