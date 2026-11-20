@@ -202,6 +202,40 @@ case "$(cat "$ssh_log")" in
   *) check "a dry run stages no Tailscale key" "no" "no" ;;
 esac
 
+# The loopback gateway is rewritten to the hub's tailnet address. When the hub
+# cannot answer (no tailnet, or the daemon is wedged) the deploy used to continue
+# and point a remote machine at its own loopback — reachable nowhere. It must
+# stop instead. Simulate that by hiding `tailscale` behind a stub that reports
+# no running tailnet, so the case does not depend on the host it runs on.
+cat >"$work/bin/tailscale" <<'EOF'
+#!/usr/bin/env bash
+echo '{"BackendState":"NoState","Self":{"TailscaleIPs":[]}}'
+EOF
+chmod +x "$work/bin/tailscale"
+# Rewrite the fixture's gateway back to loopback for this case only.
+sed -i 's|^MAGPIE_GATEWAY_URL = .*|MAGPIE_GATEWAY_URL = "http://127.0.0.1:1"|' \
+  "$work/remote-agent-bootstrap/config.toml"
+
+out_loop="$(cd "$DIR" && \
+  XDG_CONFIG_HOME="$work" \
+  SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config" \
+  PATH="$work/bin:$PATH" \
+  "$TIMEOUT_BIN" 120 ./deploy.sh --skip-preflight fake-host 2>&1)"
+rc_loop=$?
+check "a loopback gateway with no hub tailnet stops the deploy" "1" "$rc_loop"
+case "$out_loop" in
+  *"is not on a running tailnet"*) check "the loopback refusal says why" "yes" "yes" ;;
+  *) check "the loopback refusal says why" "yes" "no" ;;
+esac
+case "$out_loop" in
+  *"deploy is stopped"*) check "the loopback refusal names the fix" "yes" "yes" ;;
+  *) check "the loopback refusal names the fix" "yes" "no" ;;
+esac
+case "$out_loop" in
+  *"deployed"*) check "the loopback refusal claims no success" "no" "yes" ;;
+  *) check "the loopback refusal claims no success" "no" "no" ;;
+esac
+
 if [ "${VERBOSE:-0}" = "1" ]; then
   echo "--- deploy output ---"
   printf '%s\n' "$out"
