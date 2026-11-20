@@ -30,8 +30,6 @@
  * add has not run yet when the handler fires. The push gates are unaffected —
  * they measure HEAD against the base, which is already committed.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { runGitIn } from "./lib/git-env.ts";
@@ -44,10 +42,9 @@ import {
   checkDivergence,
   checkFileSize,
   checkPrSize,
-  resolveFileSizeConfig,
+  DEFAULT_FILE_SIZE_CONFIG,
   FILE_SPLIT_INSTRUCTIONS,
   SPLIT_INSTRUCTIONS,
-  type FileSizeConfig,
   type FileSizeVerdict,
   type GitRunner,
   type PrSizeVerdict,
@@ -60,44 +57,17 @@ function runnerFor(site: CommitSite): GitRunner {
 }
 
 /**
- * Per-repo override at `<repo>/.pi/repo-gates.json`. Missing or malformed file
- * falls back to the defaults. Only the file-size section is configurable; the
- * PR-size and divergence budgets are fixed by the project rules.
+ * The file-size policy is fixed by the project rules: there is no per-repo
+ * override. A configurable override could only live in `.pi/`, which the
+ * repository ignores, so it would be a machine-local bypass that no review
+ * could see — the gate would look enforced while being locally switchable off.
  */
-/**
- * Nearest ancestor (or self) containing a `.git` entry — a directory for a
- * normal clone, a file for a linked worktree. Falls back to `cwd` when no
- * repository marker is found, so the config lookup degrades to the old
- * cwd-relative behavior instead of escaping to an unrelated parent.
- */
-function repoRootFor(cwd: string): string {
-  let dir = cwd;
-  for (let i = 0; i < 64; i++) {
-    try {
-      if (existsSync(join(dir, ".git"))) return dir;
-    } catch {
-      // unreadable dir: keep walking
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return cwd;
-}
+const FILE_SIZE_CONFIG = DEFAULT_FILE_SIZE_CONFIG;
 
-function fileSizeConfigFor(cwd: string): FileSizeConfig {
-  try {
-    const raw = JSON.parse(readFileSync(join(repoRootFor(cwd), ".pi", "repo-gates.json"), "utf8"));
-    return resolveFileSizeConfig(raw?.fileSize ?? raw);
-  } catch {
-    return resolveFileSizeConfig(undefined);
-  }
-}
-
-function fileSizeBlockReason(verdict: FileSizeVerdict, config: FileSizeConfig): string {
-  const maxTokens = config.maxTokens;
+function fileSizeBlockReason(verdict: FileSizeVerdict): string {
+  const maxTokens = FILE_SIZE_CONFIG.maxTokens;
   const lines = verdict.blocked.map((f) => {
-    const state = f.isNew ? "new file" : `grew from ${f.before === null ? "?" : `${Math.ceil((f.before ?? 0) / config.bytesPerToken)} tokens`}`;
+    const state = f.isNew ? "new file" : `grew from ${f.before === null ? "?" : `${Math.ceil((f.before ?? 0) / FILE_SIZE_CONFIG.bytesPerToken)} tokens`}`;
     return `  ${f.path} — ${f.tokens} tokens (${state}; limit ${maxTokens})`;
   });
   return [
@@ -175,10 +145,9 @@ export default function repoGates(pi: ExtensionAPI) {
       // git-trunk-commit-guard; don't double-handle them here.
       if (site.unresolvedTarget) continue;
       const runner = runnerFor(site);
-      const config = fileSizeConfigFor(site.cwd);
       let verdict: FileSizeVerdict;
       try {
-        verdict = await checkFileSize(runner, config);
+        verdict = await checkFileSize(runner, FILE_SIZE_CONFIG);
       } catch {
         // Fail open: if the index cannot be measured (not a repo, git missing,
         // transient error), allow the commit rather than block on our own
@@ -189,7 +158,7 @@ export default function repoGates(pi: ExtensionAPI) {
         warnings.push(`file-token gate: ${w.path} — ${w.tokens} tokens (${w.reason}).`);
       }
       if (verdict.blocked.length > 0) {
-        return { block: true, reason: fileSizeBlockReason(verdict, config) };
+        return { block: true, reason: fileSizeBlockReason(verdict) };
       }
     }
 
