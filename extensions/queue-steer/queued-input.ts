@@ -14,7 +14,7 @@ const PI_BUILTIN_COMMANDS = new Set([
 ]);
 
 // Pi does not export its prompt argument parser or substitution helper.
-function parseCommandArgs(argsString: string): string[] {
+export function parseCommandArgs(argsString: string): string[] {
 	const args: string[] = [];
 	let current = "";
 	let hasToken = false;

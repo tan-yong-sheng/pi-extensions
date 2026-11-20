@@ -86,8 +86,11 @@ everything else remains a mechanical extraction.
 
 - The repo now carries ~139 KB of vendored queue-steer code, all of it type-
   checked, linted by fallow, and covered by the upstream test suite.
-- `bun test` reports 86 queue-steer tests, all passing. One test-only fixture
-  change was needed beyond the split: `test/pi-integration.test.ts` gained a
+- `bun test` reports 90 queue-steer tests, all passing. `test/in-port-fixes.test.ts`
+  adds four regression tests covering the five in-port fixes above (rebound
+  dequeue key, empty quoted argument, submit-guard adoption across a reload,
+  and a horizontal draft line narrower than the editor frame). One test-only
+  fixture change was needed beyond the split: `test/pi-integration.test.ts` gained a
   `disablePromptCache` harness option. This repo's `fauxProvider` zeroes
   `usage.input` on the first cached request, so the overflow-compaction case
   could only reach the threshold path and failed with `reason: "threshold"`
