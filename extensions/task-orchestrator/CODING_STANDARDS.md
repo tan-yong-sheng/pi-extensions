@@ -80,10 +80,11 @@ design. On conflict, shared rules win — then update this file.
   degrades to poll behavior, never worse.
 - A resolved waiter does NOT observe its own task alone: it observes the
   whole session snapshot, and `delivery/waiter-settlement-queue.ts`
-  coalesces same-tick resolutions into one snapshot read. Tasks that
-  finish in the same second therefore share one settled batch; a
-  one-task observe can never share a notification, which is why bursts
-  used to arrive one message per task.
+  coalesces same-tick resolutions into one snapshot read. Tasks share
+  one settled batch when the FIRST snapshot of that flush already sees
+  both as terminal; a task that only becomes terminal in a later flush
+  settles on its own. A one-task observe can never share a notification,
+  which is why bursts used to arrive one message per task.
 
 ## 6. Model-visible output
 
