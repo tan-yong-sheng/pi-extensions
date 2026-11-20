@@ -223,3 +223,69 @@ describe("Sender", () => {
 		expect(found?.reason).toBe("boom");
 	});
 });
+
+describe("delivery-sender sendBatch", () => {
+	test("one batch sends a single message with one receipt per item", () => {
+		const sent: string[] = [];
+		const gateway = fakeGateway(sent);
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({ gateway });
+		const ids = sender.sendBatch(
+			"followUp",
+			[
+				{ sessionId: "s", numericId: 1, content: "one" },
+				{ sessionId: "s", numericId: 2, content: "two" },
+				{ sessionId: "s", numericId: 3, content: "three" },
+			],
+			"<background-task-batch count=\"3\">",
+			{ id: "x" },
+		);
+		expect(sent).toEqual(["<background-task-batch count=\"3\">"]);
+		expect(ids).toHaveLength(3);
+		expect(ledger.list("s").map((r) => r.state)).toEqual(["sent", "sent", "sent"]);
+		for (const id of ids ?? []) sender.confirm(id);
+		expect(ledger.list("s").map((r) => r.state)).toEqual(["confirmed", "confirmed", "confirmed"]);
+	});
+
+	test("unbound batch drops every receipt and returns undefined", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		const ids = sender.sendBatch(
+			"followUp",
+			[
+				{ sessionId: "s", numericId: 1, content: "one" },
+				{ sessionId: "s", numericId: 2, content: "two" },
+			],
+			"batch",
+			{},
+		);
+		expect(ids).toBeUndefined();
+		expect(ledger.list("s").map((r) => r.state)).toEqual(["dropped", "dropped"]);
+	});
+
+	test("throwing gateway drops every receipt and rethrows", () => {
+		const ledger = new ReceiptLedger();
+		const sender = new Sender(ledger);
+		sender.bind({
+			gateway: {
+				sendFollowUp: () => {
+					throw new Error("boom");
+				},
+				sendNotify: () => {},
+			},
+		});
+		expect(() =>
+			sender.sendBatch(
+				"followUp",
+				[
+					{ sessionId: "s", numericId: 1, content: "one" },
+					{ sessionId: "s", numericId: 2, content: "two" },
+				],
+				"batch",
+				{},
+			),
+		).toThrow("boom");
+		expect(ledger.list("s").map((r) => r.state)).toEqual(["dropped", "dropped"]);
+	});
+});
