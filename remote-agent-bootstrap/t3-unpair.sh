@@ -205,11 +205,40 @@ teardown_remote() {
 
 # unpair_host HOST — both halves for one host.
 unpair_host() {
-  local host="$1" ids id id_count
+  local host="$1" ids id id_count candidates remote_names
   # Resolve locally first: ambiguity must fail before remote teardown.
+  candidates="$(rb_t3_alias_candidates "$host")"
   # shellcheck disable=SC2046  # word splitting into candidate aliases is intended
-  ids="$(rb_t3_resolve_ids $(rb_t3_alias_candidates "$host"))"
+  ids="$(rb_t3_resolve_ids $candidates)"
   id_count="$(printf '%s\n' "$ids" | grep -c . || true)"
+  if [ "$id_count" -eq 0 ] && [ "$LOCAL_ONLY" = false ] && [ "$DRY_RUN" = false ]; then
+    # The SSH alias need not be the peer's Tailscale DNS name, so the link
+    # table may hold this host under a name the alias never matches. Ask the
+    # target for its tailnet identity and resolve again before tearing the
+    # remote down; otherwise the remote is destroyed and the local link is
+    # left orphaned.
+    remote_names="$(transport_run "$host" 'tailscale status --json 2>/dev/null' 2>/dev/null |
+      python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+s = d.get("Self") or {}
+for key in ("DNSName", "HostName"):
+    v = s.get(key)
+    if isinstance(v, str) and v.strip():
+        v = v.strip().rstrip(".")
+        print(v)
+        print(v.split(".")[0])
+' 2>/dev/null)"
+    if [ -n "$remote_names" ]; then
+      candidates="$(printf '%s\n%s\n' "$candidates" "$remote_names")"
+      # shellcheck disable=SC2046  # word splitting into candidate aliases is intended
+      ids="$(rb_t3_resolve_ids $candidates)"
+      id_count="$(printf '%s\n' "$ids" | grep -c . || true)"
+    fi
+  fi
   if [ "$id_count" -gt 1 ]; then
     echo "    [FAIL] '$host' matches $id_count local links; refusing to guess." >&2
     printf '%s\n' "$ids" | sed 's/^/        /'

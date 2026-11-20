@@ -81,6 +81,8 @@ done
 if [ "$ALL" = false ] && [ ${#TARGETS[@]} -eq 0 ]; then
   discovered=""
   if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck source=lib/targets.sh
+    source "$DIR/lib/targets.sh"
     # shellcheck source=lib/accounts.sh
     source "$DIR/lib/accounts.sh"
     # shellcheck source=lib/config.sh
@@ -108,6 +110,8 @@ if [ "$ALL" = false ] && [ ${#TARGETS[@]} -eq 0 ]; then
 fi
 
 # Load the helpers for config and target discovery.
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 # shellcheck source=lib/accounts.sh
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/config.sh

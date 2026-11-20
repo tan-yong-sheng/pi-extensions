@@ -294,17 +294,23 @@ print(addresses[0])
 # every other kind: on a remote target 127.0.0.1 is the target, so the
 # provider the deploy registers can never answer. The hub's tailnet
 # address is reachable from both, so it replaces the default whenever the
-# hub is actually on a running tailnet. When it is not, say what will
-# break instead of minting a provider nothing can reach.
+# hub is actually on a running tailnet. When it is not, and a remote
+# target is in the list, stop: deploying anyway would mint a provider
+# that nothing can reach.
 case "$GATEWAY_URL" in
   http://127.0.0.1:* | http://localhost:*)
     if hub_ip="$(hub_tailnet_ip)"; then
       GATEWAY_URL="http://$hub_ip:${GATEWAY_URL##*:}"
       echo "[config] gateway: $GATEWAY_URL (this machine's tailnet address; loopback is unreachable from a remote target)"
+    elif rb_has_remote_target "${TARGETS[@]}"; then
+      echo "  [!] GATEWAY_URL is $GATEWAY_URL and this machine is not on a running tailnet." >&2
+      echo "      A remote target would record a provider it cannot reach, so the deploy is stopped." >&2
+      echo "      Bring this machine onto the tailnet, or set MAGPIE_GATEWAY_URL to the" >&2
+      echo "      hub's tailnet address in $CONFIG_FILE." >&2
+      exit 1
     else
       echo "  [!] GATEWAY_URL is $GATEWAY_URL and this machine is not on a running tailnet." >&2
-      echo "      A remote target will record a provider it cannot reach." >&2
-      echo "      Set MAGPIE_GATEWAY_URL to the hub's tailnet address in $CONFIG_FILE." >&2
+      echo "      Only this machine is a target, so the provider stays reachable." >&2
     fi
     ;;
 esac

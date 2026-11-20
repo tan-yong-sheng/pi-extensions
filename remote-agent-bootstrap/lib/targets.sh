@@ -32,6 +32,30 @@
 # matters is not "was the Host written under a Match" but "does the Host
 # line end the block", and OpenSSH treats that Host as top-level.
 
+# rb_has_remote_target TARGET...
+#
+# Succeed when at least one target is not this machine. A target is a host
+# name, optionally with a user prefix ("user@host"); the user part is
+# stripped before the comparison.
+#
+# A loopback gateway only works for a deploy that lands on the hub itself.
+# The target list is known by the time the gateway URL is resolved, so the
+# question "is anyone else going to use this provider?" is answerable
+# instead of a guess.
+rb_has_remote_target() {
+  local target host local_host
+  local_host="$(hostname 2>/dev/null || true)"
+  for target in "$@"; do
+    host="${target##*@}"
+    case "$host" in
+      "" | 127.0.0.1 | localhost | ::1 | 127.*) continue ;;
+    esac
+    [ -n "$local_host" ] && [ "$host" = "$local_host" ] && continue
+    return 0
+  done
+  return 1
+}
+
 # rb_targets_from_ssh_config FILE [DEPTH]
 #
 # Print one host name per line, in the order the file names them, with
@@ -200,3 +224,156 @@ rb_targets_from_ssh_config() {
   fi
 }
 
+
+# Fleet discovery: which targets exist and where each one came from.
+#
+# rb_discover_targets merges three sources, in order:
+#   1. the operator config ([[targets]] plus [accounts.*.machines])
+#   2. the InstaBox API, per configured account
+#   3. ssh config aliases for the local host
+#
+# The functions below moved here from lib/accounts.sh so that every
+# entrypoint that asks 'which targets exist' loads one discovery module.
+# rb_api_target_list
+#
+# Print the name of every machine the configured accounts can see, one per
+# line, deduplicated.
+#
+# This is the API-side target discovery (ADR-013 decision 6): when the
+# ssh_config names no hosts, the accounts' fleets are the targets.
+#
+# An account whose key does not work is reported on stderr and skipped.
+# One unusable key must not hide another account's fleet.
+#
+# The return value distinguishes an empty fleet from a broken one: when
+# every configured account failed and no machine name was produced, the
+# status is 1. Without that, an API outage looks exactly like a fleet
+# with no machines, and discovery falls back to ssh_config as if nothing
+# had gone wrong.
+rb_api_target_list() {
+  local account key names
+  local -a seen=() failed=()
+  while IFS= read -r account; do
+    [ -n "$account" ] || continue
+    ib_account_provider "$account" >/dev/null || continue
+    key="$(ib_account_key "$account")" || {
+      echo "WARNING: account '$account' has no key; skipping it." >&2
+      failed+=("$account")
+      continue
+    }
+    names="$(ib_account_list_machines "$account" 2>/dev/null)" || {
+      echo "WARNING: account '$account' could not be reached; skipping it." >&2
+      failed+=("$account")
+      continue
+    }
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      seen+=("$name")
+    done <<< "$names"
+  done < <(rb_config_accounts)
+
+  if [ ${#failed[@]} -gt 0 ]; then
+    echo "WARNING: ${#failed[@]} InstaBox account(s) failed: ${failed[*]}" >&2
+  fi
+  if [ ${#seen[@]} -eq 0 ]; then
+    # Nothing was listed. If every account that could be tried did fail,
+    # say so with the status; an empty fleet is not a failure.
+    [ ${#failed[@]} -gt 0 ] && return 1
+    return 0
+  fi
+  printf '%s\n' "${seen[@]}" | awk '!seen[$0]++'
+}
+
+# rb_discover_targets — print the target names for a fleet-wide command.
+#
+# ADR-014 decision 2: discovery reads three sources, in order.
+#
+#   1. The `[[accounts.<name>.machines]]` declarations in config.toml.
+#      These are the operator's stated intent (ADR-010 decision 3), so
+#      they come first.
+#   2. The InstaBox API: the machines the configured accounts can see.
+#   3. The `Host` blocks in ssh_config: the operator's own SSH hosts.
+#
+# The order matters. The declarations and the API both name InstaBox
+# machines, and ssh_config is the only source that carries route
+# information the others cannot (ProxyJump, Match, IdentityFile), so it
+# is consulted last and only when the others found nothing.
+#
+# A name that came from an InstaBox source carries the `instabox:` prefix.
+# Without it the target would default to the ssh transport, and the kit
+# would try to resolve the machine's hostname over DNS — which is exactly
+# the dependency ADR-014 removes. A name from ssh_config stays bare: that
+# file is the operator's own SSH configuration.
+#
+# The result is deduplicated by name: a machine that appears in more than
+# one source must not be deployed to twice.
+rb_discover_targets() {
+  local -a found=()
+
+  local declared api hosts
+  declared="$(rb_declared_target_list)" || true
+  if [ -n "$declared" ]; then
+    # A declared machine belongs to an account, and every account the kit
+    # supports is an InstaBox account, so it uses the InstaBox transport.
+    while IFS= read -r name; do
+      [ -n "$name" ] && found+=("instabox:$name")
+    done <<< "$declared"
+  fi
+
+  local api_rc=0
+  api="$(rb_api_target_list 2>/dev/null)" || api_rc=$?
+  if [ "$api_rc" -ne 0 ] && [ -z "$api" ]; then
+    # Every account failed, so the InstaBox side knows nothing about the
+    # fleet. That is not the same as an empty fleet, and the ssh_config
+    # fallback below must not pretend the API answered.
+    echo "WARNING: the InstaBox API lookup failed for every configured account;" >&2
+    echo "         falling back to ssh_config hosts only." >&2
+  fi
+  if [ -n "$api" ]; then
+    while IFS= read -r name; do
+      [ -n "$name" ] && found+=("instabox:$name")
+    done <<< "$api"
+  fi
+
+  if [ ${#found[@]} -eq 0 ]; then
+    # Nothing from the InstaBox side. The operator's own SSH hosts are the
+    # remaining source, and their names stay bare: that file is the
+    # operator's SSH configuration.
+    hosts="$(rb_targets_from_ssh_config "${SSH_CONFIG_FILE:-}" 2>/dev/null)" || true
+    [ -n "$hosts" ] && found+=("$hosts")
+  fi
+
+  [ ${#found[@]} -eq 0 ] && return 0
+  # Deduplicate by the machine name, so the same machine reached through
+  # two sources is deployed to once. The first occurrence wins, and the
+  # declarations come first, so a declared machine keeps the InstaBox
+  # transport even when ssh_config also names it.
+  printf '%s\n' "${found[@]}" | awk '
+    {
+      name = $0
+      sub(/^instabox:/, "", name)
+      if (!(name in seen)) { seen[name] = 1; order[++n] = name; pre[n] = ($0 ~ /^instabox:/) ? "instabox:" : "" }
+    }
+    END { for (i = 1; i <= n; i++) print pre[i] order[i] }
+  '
+}
+
+# rb_declared_target_list — print the machine names declared under
+# `[[accounts.<name>.machines]]`, one per line.
+#
+# The declarations are the operator's stated fleet (ADR-010 decision 3).
+# A declaration is intent, not proof of existence: the API decides
+# whether a machine is really there.
+rb_declared_target_list() {
+  local account
+  while IFS= read -r account; do
+    [ -n "$account" ] || continue
+    # A machine declared under an account for a provider this kit cannot
+    # drive is not an InstaBox target: emitting it as `instabox:<name>`
+    # would send the declaration to the InstaBox API and, worse, could
+    # match an unrelated InstaBox machine of the same name. Skip the
+    # account; ib_account_provider's own error names the bad provider.
+    ib_account_provider "$account" >/dev/null || continue
+    rb_config_account_machines "$account" 2>/dev/null
+  done < <(rb_config_accounts) | awk 'NF && !seen[$0]++'
+}

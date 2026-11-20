@@ -46,6 +46,8 @@ SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 # Load the discovery helpers (rb_discover_targets, rb_account_diagnostics).
 # status.sh does the same; ensure_config_parsed is defined here because
 # start.sh is not a lib consumer, it only needs the target list.
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 # shellcheck source=lib/accounts.sh
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/config.sh

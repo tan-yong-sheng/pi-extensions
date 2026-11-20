@@ -42,6 +42,8 @@ SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
 
 # Load the discovery helpers (rb_discover_targets, rb_account_diagnostics),
 # the same way start.sh loads them.
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 # shellcheck source=lib/accounts.sh
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/config.sh

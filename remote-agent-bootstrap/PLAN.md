@@ -22,9 +22,9 @@ Make one command produce a host that is *usable*, not merely *installed*:
 Verified live on `instabox:work-box-01` (2026-11-15):
 
 - `deploy.sh` runs the whole registry: tailscale, magpie, magpie-daemon,
-  provider, agent-routing, t3, pi, extensions, ext-deps, dotfiles-repo,
+  provider, agent-routing, pi, t3, extensions, ext-deps, dotfiles-repo,
   dotfiles. The deploy completed with 0 failed; `t3code.service` is active
-  in daemon mode (`t3 serve --host 0.0.0.0 --port 3773 --lan`).
+  in daemon mode (`t3 serve --host 127.0.0.1 --port 3773`).
 - `t3-pair.sh` already mints a remote pairing token and consumes it locally
   (`t3 environment link <url> --pairing-code <token>`). It works — it is a
   **separate command**, so a deploy leaves the operator with a second step

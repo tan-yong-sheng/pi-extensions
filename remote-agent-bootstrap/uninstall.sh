@@ -110,6 +110,8 @@ unset uninstall_args uninstall_i uninstall_word
 if [ "$uninstall_has_target" = false ]; then
   discovered=""
   if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck source=lib/targets.sh
+    source "$DIR/lib/targets.sh"
     # shellcheck source=lib/accounts.sh
     source "$DIR/lib/accounts.sh"
     # shellcheck source=lib/config.sh

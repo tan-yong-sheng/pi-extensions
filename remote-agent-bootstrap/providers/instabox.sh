@@ -225,6 +225,7 @@ DRY_RUN=false
 STOPPED_AFTER=false
 BOOTSTRAP=false
 DEPLOY_ARGS=""
+TARGET=""
 
 while [ $# -gt 0 ]; do
   case "$1" in

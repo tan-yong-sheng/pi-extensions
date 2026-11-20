@@ -31,6 +31,16 @@ if ! declare -F rb_trap_add >/dev/null 2>&1; then
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cleanup.sh"
 fi
 
+# The account lookups below call ib_request/ib_ok/ib_error, which live in
+# lib/api.sh. Sourcing it here keeps every entry point that reads accounts
+# (start.sh, stop.sh, delete.sh, uninstall.sh, deploy.sh) working without
+# each one remembering to source the API client first. lib/api.sh guards
+# its own setup, so sourcing it twice is harmless.
+if ! declare -F ib_request >/dev/null 2>&1; then
+  # shellcheck source=lib/api.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/api.sh"
+fi
+
 # The cache directory is created here, at source time, so that the path is
 # stable across subshells. A lookup made inside a command substitution
 # writes into the same directory as a lookup made in the parent shell.
@@ -326,126 +336,6 @@ ib_key_for_account() {
     return 1
   }
   printf '%s' "$key"
-}
-
-# rb_api_target_list
-#
-# Print the name of every machine the configured accounts can see, one per
-# line, deduplicated.
-#
-# This is the API-side target discovery (ADR-013 decision 6): when the
-# ssh_config names no hosts, the accounts' fleets are the targets.
-#
-# An account whose key does not work is reported on stderr and skipped.
-# One unusable key must not hide another account's fleet.
-rb_api_target_list() {
-  local account key names
-  local -a seen=()
-  while IFS= read -r account; do
-    [ -n "$account" ] || continue
-    ib_account_provider "$account" >/dev/null || continue
-    key="$(ib_account_key "$account")" || {
-      echo "WARNING: account '$account' has no key; skipping it." >&2
-      continue
-    }
-    names="$(ib_account_list_machines "$account" 2>/dev/null)" || {
-      echo "WARNING: account '$account' could not be reached; skipping it." >&2
-      continue
-    }
-    while IFS= read -r name; do
-      [ -n "$name" ] || continue
-      seen+=("$name")
-    done <<< "$names"
-  done < <(rb_config_accounts)
-
-  [ ${#seen[@]} -eq 0 ] && return 0
-  printf '%s\n' "${seen[@]}" | awk '!seen[$0]++'
-}
-
-# rb_discover_targets — print the target names for a fleet-wide command.
-#
-# ADR-014 decision 2: discovery reads three sources, in order.
-#
-#   1. The `[[accounts.<name>.machines]]` declarations in config.toml.
-#      These are the operator's stated intent (ADR-010 decision 3), so
-#      they come first.
-#   2. The InstaBox API: the machines the configured accounts can see.
-#   3. The `Host` blocks in ssh_config: the operator's own SSH hosts.
-#
-# The order matters. The declarations and the API both name InstaBox
-# machines, and ssh_config is the only source that carries route
-# information the others cannot (ProxyJump, Match, IdentityFile), so it
-# is consulted last and only when the others found nothing.
-#
-# A name that came from an InstaBox source carries the `instabox:` prefix.
-# Without it the target would default to the ssh transport, and the kit
-# would try to resolve the machine's hostname over DNS — which is exactly
-# the dependency ADR-014 removes. A name from ssh_config stays bare: that
-# file is the operator's own SSH configuration.
-#
-# The result is deduplicated by name: a machine that appears in more than
-# one source must not be deployed to twice.
-rb_discover_targets() {
-  local -a found=()
-
-  local declared api hosts
-  declared="$(rb_declared_target_list)" || true
-  if [ -n "$declared" ]; then
-    # A declared machine belongs to an account, and every account the kit
-    # supports is an InstaBox account, so it uses the InstaBox transport.
-    while IFS= read -r name; do
-      [ -n "$name" ] && found+=("instabox:$name")
-    done <<< "$declared"
-  fi
-
-  api="$(rb_api_target_list 2>/dev/null)" || true
-  if [ -n "$api" ]; then
-    while IFS= read -r name; do
-      [ -n "$name" ] && found+=("instabox:$name")
-    done <<< "$api"
-  fi
-
-  if [ ${#found[@]} -eq 0 ]; then
-    # Nothing from the InstaBox side. The operator's own SSH hosts are the
-    # remaining source, and their names stay bare: that file is the
-    # operator's SSH configuration.
-    hosts="$(rb_targets_from_ssh_config "${SSH_CONFIG_FILE:-}" 2>/dev/null)" || true
-    [ -n "$hosts" ] && found+=("$hosts")
-  fi
-
-  [ ${#found[@]} -eq 0 ] && return 0
-  # Deduplicate by the machine name, so the same machine reached through
-  # two sources is deployed to once. The first occurrence wins, and the
-  # declarations come first, so a declared machine keeps the InstaBox
-  # transport even when ssh_config also names it.
-  printf '%s\n' "${found[@]}" | awk '
-    {
-      name = $0
-      sub(/^instabox:/, "", name)
-      if (!(name in seen)) { seen[name] = 1; order[++n] = name; pre[n] = ($0 ~ /^instabox:/) ? "instabox:" : "" }
-    }
-    END { for (i = 1; i <= n; i++) print pre[i] order[i] }
-  '
-}
-
-# rb_declared_target_list — print the machine names declared under
-# `[[accounts.<name>.machines]]`, one per line.
-#
-# The declarations are the operator's stated fleet (ADR-010 decision 3).
-# A declaration is intent, not proof of existence: the API decides
-# whether a machine is really there.
-rb_declared_target_list() {
-  local account
-  while IFS= read -r account; do
-    [ -n "$account" ] || continue
-    # A machine declared under an account for a provider this kit cannot
-    # drive is not an InstaBox target: emitting it as `instabox:<name>`
-    # would send the declaration to the InstaBox API and, worse, could
-    # match an unrelated InstaBox machine of the same name. Skip the
-    # account; ib_account_provider's own error names the bad provider.
-    ib_account_provider "$account" >/dev/null || continue
-    rb_config_account_machines "$account" 2>/dev/null
-  done < <(rb_config_accounts) | awk 'NF && !seen[$0]++'
 }
 
 # rb_account_diagnostics — print why no target could be found.

@@ -26,6 +26,8 @@ RB_CONFIG_DEFAULT="$work/config.toml"
 source "$DIR/lib/config.sh"
 # shellcheck source=lib/api.sh
 source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
 # shellcheck source=lib/accounts.sh
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/transport.sh

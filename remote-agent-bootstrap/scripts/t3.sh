@@ -147,7 +147,7 @@ After=network.target
 [Service]
 Type=simple
 Environment=PATH=$unit_path
-ExecStart=$t3_bin serve --host 0.0.0.0 --port 3773 --lan
+ExecStart=$t3_bin serve --host 127.0.0.1 --port 3773
 Restart=on-failure
 RestartSec=5
 

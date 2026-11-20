@@ -357,7 +357,7 @@ for host in "${TARGETS[@]}"; do
     continue
   fi
 
-  echo "  Unlink it later with: ./t3-unpair.sh --host $DISPLAY_HOST"
+  echo "  Unlink it later with: ./t3-unpair.sh --host $(printf '%q' "$DISPLAY_HOST")"
   echo ""
 
   # The app link, offered and opened. It is printed as well as opened,

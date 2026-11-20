@@ -74,21 +74,39 @@ if ! tailscale status >/dev/null 2>&1; then
   echo "PAIR_FAIL: tailscale is logged out" >&2
   exit 4
 fi
-TS_WEDGE=""
-if command -v python3 >/dev/null 2>&1; then
-  TS_WEDGE="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys
+#
+# python3 is required for this check: without it the gate cannot be
+# evaluated, and skipping it would pair against a node whose control
+# connection may be dead. There is no silent fallback.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "SERVE_STATE: UNKNOWN"
+  echo "PAIR_FAIL: python3 is required to verify the tailscale control connection" >&2
+  exit 4
+fi
+TS_WEDGE="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys
 try:
   d=json.load(sys.stdin)
-  online=(d.get("Self") or {}).get("Online")
-  health=d.get("Health") or []
-  if online is False:
-    print("Self.Online is false")
-  for h in health:
-    print(h)
-except Exception:
-  pass' 2>/dev/null || true)"
+except Exception as exc:
+  print("INVALID_JSON: tailscale status --json did not return valid JSON (%s)" % exc)
+  sys.exit(0)
+if not isinstance(d, dict):
+  print("INVALID_JSON: tailscale status --json did not return a JSON object")
+  sys.exit(0)
+online=(d.get("Self") or {}).get("Online")
+health=d.get("Health") or []
+if online is False:
+  print("Self.Online is false")
+for h in health:
+  print(h)
+if online is True and not health:
+  print("HEALTHY")' 2>/dev/null || true)"
+if printf '%s\n' "$TS_WEDGE" | grep -q '^INVALID_JSON:'; then
+  echo "SERVE_STATE: UNKNOWN"
+  echo "PAIR_FAIL: tailscale status --json did not return valid JSON:" >&2
+  printf '%s\n' "$TS_WEDGE" | sed 's/^/           /' >&2
+  exit 4
 fi
-if [ -n "$TS_WEDGE" ]; then
+if ! printf '%s\n' "$TS_WEDGE" | grep -qx 'HEALTHY'; then
   echo "SERVE_STATE: DEGRADED"
   echo "PAIR_FAIL: tailscale control connection is unhealthy:" >&2
   printf '%s\n' "$TS_WEDGE" | sed 's/^/           /' >&2

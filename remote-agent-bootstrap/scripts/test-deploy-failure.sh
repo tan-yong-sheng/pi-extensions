@@ -157,7 +157,7 @@ chmod +x "$work/bin/magpie" "$work/bin/t3"
 out="$(cd "$DIR" && \
   XDG_CONFIG_HOME="$work" \
   SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config" \
-  PATH="$work/bin:$(dirname "$REAL_PYTHON"):/usr/bin:/bin" \
+  PATH="$work/bin:$PATH" \
   "$TIMEOUT_BIN" 120 ./deploy.sh --skip-preflight fake-host 2>&1)"
 rc=$?
 
@@ -185,7 +185,7 @@ out_dry="$(cd "$DIR" && \
   XDG_CONFIG_HOME="$work" \
   SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config" \
   SSH_LOG="$ssh_log" \
-  PATH="$work/bin:$(dirname "$REAL_PYTHON"):/usr/bin:/bin" \
+  PATH="$work/bin:$PATH" \
   "$TIMEOUT_BIN" 120 ./deploy.sh --dry-run fake-host 2>&1)"
 rc_dry=$?
 check "a dry run succeeds without touching the target" "0" "$rc_dry"
