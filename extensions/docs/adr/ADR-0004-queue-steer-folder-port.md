@@ -61,11 +61,14 @@ failures that no individual file reproduced).
 
 - The repo now carries ~139 KB of vendored queue-steer code, all of it type-
   checked, linted by fallow, and covered by the upstream test suite.
-- `bun test` reports 86 queue-steer tests with 85 passing; the single failure
-  (`pi-integration.test.ts` "real public prompt path triggers overflow
-  compaction…", expecting compaction reason `overflow` but getting
-  `threshold`) also fails against **unmodified upstream v0.2.2** under this
-  repo's Pi version, so it is pre-existing and not introduced by the port.
+- `bun test` reports 86 queue-steer tests, all passing. One test-only fixture
+  change was needed beyond the split: `test/pi-integration.test.ts` gained a
+  `disablePromptCache` harness option. This repo's `fauxProvider` zeroes
+  `usage.input` on the first cached request, so the overflow-compaction case
+  could only reach the threshold path and failed with `reason: "threshold"`
+  instead of `"overflow"`. The same failure reproduces against **unmodified
+  upstream v0.2.2** under this repo's Pi version, confirming it is a
+  harness/provider behaviour change rather than a port defect.
 - Updating queue-steer means re-porting from a new upstream tag; there is no
   automated sync.
 - The npm package `@tmustier/pi-queue-steer` remains the upstream distribution
