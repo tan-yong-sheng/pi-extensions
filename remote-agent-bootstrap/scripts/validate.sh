@@ -127,6 +127,23 @@ if ! rb_bounded 120 ./scripts/test-targets.sh; then
   fail "target discovery does not behave as specified"
 fi
 
+# --- 4b. the transport backends an entrypoint needs -------------------------
+#
+# lib/transport.sh dispatches to ssh_run_script (lib/ssh.sh) and
+# instabox_run_script (lib/instabox.sh) but sources neither, so an
+# entrypoint that calls transport_run_script without them fails only when
+# a target is reached.
+section "transport backends"
+if ! rb_bounded 120 ./scripts/test-transport-sources.sh; then
+  fail "an entrypoint runs a script on a target without the transport backends"
+fi
+
+# --- 4c. start.sh reads the probe's presence flag the way probe.sh writes it
+section "start's tailscale probe"
+if ! rb_bounded 120 ./scripts/test-start-probe.sh; then
+  fail "start.sh reads the probe's presence flag with the wrong convention"
+fi
+
 # --- 5b. the ssh transport's option vectors -------------------------------
 section "ssh transport options"
 if ! rb_bounded 120 ./scripts/test-ssh.sh; then

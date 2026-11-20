@@ -54,6 +54,14 @@ source "$DIR/lib/accounts.sh"
 source "$DIR/lib/config.sh"
 # shellcheck source=lib/transport.sh
 source "$DIR/lib/transport.sh"
+# transport_run_script dispatches to the backend modules; without them an
+# InstaBox probe dies with "instabox_run_script: command not found" and an
+# SSH one with "ssh_run_script: command not found", which start.sh reports
+# as a wedged Tailscale node.
+# shellcheck source=lib/ssh.sh
+source "$DIR/lib/ssh.sh"
+# shellcheck source=lib/instabox.sh
+source "$DIR/lib/instabox.sh"
 
 ensure_config_parsed() {
   rb_config_require_python || exit 1
@@ -198,7 +206,9 @@ for record in "${TARGETS[@]}"; do
     continue
   fi
   IFS='|' read -r ts_present ts_state ts_ip ts_ver ts_online ts_health <<< "$probe_out"
-  if [ "$ts_present" != "yes" ] || [ "$ts_online" != "true" ] || [ -n "$(printf '%s' "$ts_health" | tr -d ' ' | tr -d '-')" ]; then
+  # probe.sh reports presence as 1/0 (the same convention status.sh reads),
+  # not as yes/no.
+  if [ "${ts_present:-0}" != "1" ] || [ "$ts_online" != "true" ] || [ -n "$(printf '%s' "$ts_health" | tr -d ' ' | tr -d '-')" ]; then
     echo "  [WARN] Tailscale on $name is up but wedged (present=$ts_present online=$ts_online state=$ts_state health=$ts_health)." >&2
     echo "         Fix it there: ssh -F ~/.config/remote-agent-bootstrap/ssh_config $name 'sudo systemctl restart tailscaled'" >&2
     FAILED=$((FAILED + 1))
