@@ -55,11 +55,17 @@ describe("planLaneBatches", () => {
 		expect(batches[1]!.requests).toHaveLength(3);
 	});
 
-	test("the byte bound splits a burst by UTF-8 size", () => {
+	test("the byte bound splits a burst by UTF-8 size, not by character count", () => {
 		const big = "😀".repeat(10);
-		const batches = planLaneBatches([request("a", big, 1), request("b", big, 2)], 100, 40);
-		expect(batches).toHaveLength(2);
-		for (const batch of batches) expect(batch.requests).toHaveLength(1);
+		// The composed body of both requests is 196 UTF-8 bytes but only
+		// 156 UTF-16 units, so a limit of 175 splits ONLY if the planner
+		// counts bytes.
+		const both = planLaneBatches([request("a", big, 1), request("b", big, 2)], 100, 175);
+		expect(both).toHaveLength(2);
+		for (const batch of both) expect(batch.requests).toHaveLength(1);
+		const composed = planLaneBatches([request("a", big, 1), request("b", big, 2)], 100, 200);
+		expect(composed).toHaveLength(1);
+		expect(composed[0]!.requests).toHaveLength(2);
 	});
 
 	test("a request starting with a slash is never grouped", () => {

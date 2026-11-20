@@ -129,15 +129,19 @@ design. On conflict, shared rules win — then update this file.
 - A lane is a value, not a branch. Both request lanes are one
   implementation parameterized by the lane, so a new lane is a new
   table entry rather than a new copy of the logic.
-- A lane delivery is one message per group, not one per request. A
+- A lane delivery is one message per GROUP, not one per request. A
   drain that finds several pending requests delivers them as one
   composed message (`subagents/lane-batch.ts`), so a child is
-  interrupted once instead of once per request. Two rules keep the
+  interrupted once instead of once per request. A drain is not
+  always one interruption: the planner splits a drain into several
+  groups whenever the entry bound or the byte bound would be
+  exceeded. Each group is delivered on its own. Two rules keep a
   group faithful: a single request is delivered VERBATIM (no wrapper,
   so skill-command expansion and extension-command refusal are
   unchanged), and a request whose text starts with "/" is never
   grouped (pi expands a leading "/" only when it heads the whole
-  message). A refused delivery refuses the whole group — a batch is
+  message, so inside a group it would stay literal text). A refused
+  delivery refuses the whole group — a group is
   one message — and every request in it reports the refusal, so the
   parent still sees an outcome per id.
 - A refusal has one wording per cause. Surfaces add their own clause

@@ -413,10 +413,13 @@ describe("control watch (steer lane, #99)", () => {
 			expect(delivered).toContain("second");
 			expect(delivered.indexOf("first")).toBeLessThan(delivered.indexOf("second"));
 			// Both requests are reported individually, so the parent's poll
-			// sees an outcome for each id it asked about.
-			const log = io.errors.join("\n");
-			expect(log).toContain("s-1");
-			expect(log).toContain("s-2");
+			// sees an outcome for each id it asked about. The parent's
+			// parser matches ONE id per line, so each id must have its own
+			// marker line.
+			const outcomeLines = io.errors.join("\n").split("\n").filter((line) => line.includes("s-1") || line.includes("s-2"));
+			expect(outcomeLines).toHaveLength(2);
+			expect(outcomeLines[0]).toContain("s-1");
+			expect(outcomeLines[1]).toContain("s-2");
 		} finally {
 			cleanup();
 		}
