@@ -57,7 +57,6 @@ export interface FileSizeConfig {
   bytesPerToken: number;
   legacyGrowthToleranceBytes: number;
   skip: string[];
-  allowlist: Record<string, string>;
 }
 
 export const DEFAULT_FILE_SIZE_CONFIG: FileSizeConfig = {
@@ -76,42 +75,7 @@ export const DEFAULT_FILE_SIZE_CONFIG: FileSizeConfig = {
     "**/*.snap",
     "**/node_modules/**",
   ],
-  // Empty by default: a repo opts in per path with a reason. No in-file
-  // pragmas — a file must never exempt itself.
-  allowlist: {},
 };
-
-/**
- * Resolve a config override (from `.pi/repo-gates.json`) over the defaults.
- * Unknown keys are ignored; only known numeric/string/array/object fields are
- * read, so a malformed file degrades to defaults rather than crashing the gate.
- */
-export function resolveFileSizeConfig(raw: unknown): FileSizeConfig {
-  const base = DEFAULT_FILE_SIZE_CONFIG;
-  if (!raw || typeof raw !== "object") return { ...base };
-  const r = raw as Record<string, unknown>;
-  const num = (key: keyof FileSizeConfig, fallback: number): number => {
-    const v = r[key];
-    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
-  };
-  const strArr = (key: keyof FileSizeConfig, fallback: string[]): string[] =>
-    Array.isArray(r[key]) ? (r[key] as unknown[]).filter((x): x is string => typeof x === "string") : fallback;
-  const allow = r.allowlist;
-  const allowlist: Record<string, string> = {};
-  if (allow && typeof allow === "object") {
-    for (const [k, v] of Object.entries(allow as Record<string, unknown>)) {
-      if (typeof v === "string") allowlist[k] = v;
-    }
-  }
-  return {
-    maxTokens: num("maxTokens", base.maxTokens),
-    warnTokens: num("warnTokens", base.warnTokens),
-    bytesPerToken: num("bytesPerToken", base.bytesPerToken),
-    legacyGrowthToleranceBytes: num("legacyGrowthToleranceBytes", base.legacyGrowthToleranceBytes),
-    skip: strArr("skip", base.skip),
-    allowlist: Object.keys(allowlist).length > 0 ? allowlist : base.allowlist,
-  };
-}
 
 /**
  * Glob-ish matcher: supports `**`, `*` and literal segments.
@@ -243,19 +207,13 @@ export async function checkFileSize(runGit: GitRunner, config: FileSizeConfig): 
     const size = await blobSize(runGit, `:${path}`);
     if (size === null) continue; // Not a blob in the index (e.g. a submodule link).
 
-    const allowReason = config.allowlist[path];
     const overLimit = size > maxBytes;
     const tokens = tokensFor(size, config.bytesPerToken);
 
     if (!overLimit) {
-      if (size > warnBytes && !allowReason) {
+      if (size > warnBytes) {
         warned.push({ path, tokens, reason: "approaching the limit" });
       }
-      continue;
-    }
-
-    if (allowReason) {
-      warned.push({ path, tokens, reason: `allowlisted: ${allowReason}` });
       continue;
     }
 

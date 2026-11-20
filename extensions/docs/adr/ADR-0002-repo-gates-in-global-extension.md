@@ -53,9 +53,13 @@ secret scanning and the `validate` build gate. `scripts/` and the three
 ## Consequences
 
 - **Every workspace is covered.** The rule follows the agent, not the
-  checkout. A project opts into per-repo tuning through `.pi/repo-gates.json`
-  (file-size thresholds, skip globs, allowlist); absent a config, the defaults
-  apply.
+  checkout. The budgets are fixed by the project rules and are not
+  configurable per repository: a per-repo override would have to live under
+  `.pi/`, which the repository ignores, so it could only ever be a
+  machine-local bypass that no review could see — a gate that looks enforced
+  while being locally switchable off. A file that trips the gate is split or
+  shrunk, not exempted; a file already oversized at `HEAD` keeps its ratchet
+  allowance until it is touched.
 - **Enforcement moves earlier.** The gate fires when the agent issues the
   command, before git runs, instead of inside the hook. This is stricter for
   agent-driven work and *looser* for non-agent work: a human running
