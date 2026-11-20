@@ -118,6 +118,7 @@ function userTexts(session: AgentSession): string[] {
 async function createIntegrationHarness(options: {
 	compactionEnabled?: boolean;
 	contextWindow?: number;
+	disablePromptCache?: boolean;
 	maxTokens?: number;
 	extraExtensions?: ExtensionFactory[];
 	retryEnabled?: boolean;
@@ -148,7 +149,9 @@ async function createIntegrationHarness(options: {
 			baseUrl: model.baseUrl,
 			apiKey: "integration-test-key",
 			api: model.api,
-			streamSimple: faux.provider.streamSimple,
+			streamSimple: options.disablePromptCache
+				? (requestModel, context, streamOptions) => faux.provider.streamSimple(requestModel, context, { ...streamOptions, cacheRetention: "none" })
+				: faux.provider.streamSimple,
 			models: [{
 				id: model.id,
 				name: model.name,
@@ -469,6 +472,7 @@ test("real public prompt path triggers overflow compaction and preserves a queue
 	};
 	const harness = await createIntegrationHarness({
 		contextWindow: 1_000,
+		disablePromptCache: true,
 		maxTokens: 100,
 		extraExtensions: [summaryExtension],
 	});
