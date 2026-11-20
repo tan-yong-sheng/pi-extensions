@@ -84,7 +84,13 @@ instabox_api_key = "ibk_dummy"
 
 [control]
 MAGPIE_GATEWAY_KEY = "dummy"
-MAGPIE_GATEWAY_URL = "http://127.0.0.1:1"
+# A tailnet gateway, not a loopback one: the loopback form is only correct
+# for a single-machine deploy, and the deploy refuses it whenever a remote
+# target is in the list and the hub is not on a running tailnet. Whether
+# this host happens to be on a tailnet must not decide whether these cases
+# reach a component, so the fixture names a tailnet address outright and
+# the loopback refusal gets its own case below.
+MAGPIE_GATEWAY_URL = "http://100.64.0.1:3425"
 TAILSCALE_AUTH_KEY = "dummy"
 EOF
 
