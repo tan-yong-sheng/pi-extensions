@@ -469,6 +469,11 @@ worktree · nono allowlist analysis (*Red-team review 2026-09-27*, item 3).
      timeout `<= 0` = no timeout). Single `notifyTerminal` path for
      waiter + poll + catch-up + reconcile; `notified` set marks only
      successful sends (silent marked delivered, never retried).
+   - Since 2026-11-20 a resolved waiter observes the full session
+     snapshot instead of only its own task, and same-tick resolutions
+     are coalesced (`delivery/waiter-settlement-queue.ts`), so
+     simultaneous completions arrive as ONE batched notification
+     (measured live: 3 notifications -> 1 with `count="3"`).
    - Root cause fixed 2026-09-24: core `sendCustomMessage` only QUEUES
      follow-ups while streaming — fast tasks finishing mid-turn vanished.
      Follow-up notifies defer to `agent_settled` (core's own flush pattern);

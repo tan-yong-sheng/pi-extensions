@@ -202,6 +202,7 @@ import {
 // and overlay summaries are gone. Mid-chain context is pull-on-demand via
 // bg_task log/status; the tail push (buildGraph) is unchanged.
 import { flushFollowUpBatches } from "./delivery/follow-up-flush.ts";
+import { createWaiterSettlementQueue } from "./delivery/waiter-settlement-queue.ts";
 import { composeFollowUpBatch, formatOutput, manualStopInspectClause } from "./delivery/notification-format.ts";
 import { escapeXml } from "./ui/xml-escape.ts";
 import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery/delivery-sender.ts";
@@ -468,6 +469,43 @@ bindHostShims({
 // fallback (waiter failure degrades to today's behavior, never worse).
 // Effect loop lives here (needs daemon snapshots + footer); the delivery
 // truth lives in Delivery — the waiter only reports, never decides.
+// Waiter resolutions are buffered per tick: each waiter is spawned per
+// dispatch, so N tasks settling at once would otherwise reach Delivery as N
+// single-task observe passes — one settled entry and one notification each
+// (and, under `followUpMode: "one-at-a-time"`, one model request each).
+// Buffering lets them share one observe pass, the only place batching can
+// happen. A 0 ms timer adds no human-visible latency.
+const waiterSettlements = createWaiterSettlementQueue({
+	flush: (sessionId, numericIds) => {
+		void flushWaiterSettlements(sessionId, numericIds);
+	},
+});
+
+async function flushWaiterSettlements(
+	sessionId: string,
+	numericIds: ReadonlySet<number>,
+): Promise<void> {
+	if (shuttingDown || footerSessionId !== sessionId) return;
+	const host = deliveryHost();
+	try {
+		const tasks = await sessionTasks(sessionId, sessionGroups(sessionId));
+		if (shuttingDown || footerSessionId !== sessionId) return;
+		// Observe the whole session snapshot, not just the id whose waiter
+		// resolved: pueue resolves separate `wait` processes several
+		// milliseconds apart, so a sibling that finished in the same second is
+		// already terminal here. Delivery treats an already-observed task as a
+		// no-op, so the first settlement reports the whole burst as one batch
+		// and the later waiters report nothing.
+		const settledHere = tasks.some((task) => numericIds.has(task.id) && !isActiveTask(task));
+		if (!settledHere) return; // still active: the poll owns them
+		performEffects(host.observe(tasks, sessionId, "waiter", true));
+		rememberSnapshot(sessionId, tasks);
+		await refreshFooter();
+	} catch {
+		// Poll fallback covers waiter failures (daemon down, etc.).
+	}
+}
+
 function spawnCompletionWaiter(sessionId: string | undefined, numericId: number): void {
 	if (!sessionId || shuttingDown) return;
 	const host = deliveryHost();
@@ -476,14 +514,7 @@ function spawnCompletionWaiter(sessionId: string | undefined, numericId: number)
 			const settled = await host.waitForId(numericId);
 			if (shuttingDown || footerSessionId !== sessionId) return;
 			if (!settled) return; // poll fallback covers it
-			const groupNames = sessionGroups(sessionId);
-			const tasks = await sessionTasks(sessionId, groupNames);
-			if (shuttingDown || footerSessionId !== sessionId) return;
-			const task = tasks.find((t) => t.id === numericId);
-			if (!task || isActiveTask(task)) return; // still active: poll owns it
-			performEffects(host.observe([task], sessionId, "waiter", true));
-			rememberSnapshot(sessionId, tasks);
-			await refreshFooter();
+			waiterSettlements.add(sessionId, numericId);
 		} catch {
 			// Poll fallback covers waiter failures (daemon down, etc.).
 		}
@@ -1718,6 +1749,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
 		shuttingDown = true;
+		waiterSettlements.stop();
 		completionNotifier = null;
 		clearHostGateway();
 		deliveryHost().shutdown();
