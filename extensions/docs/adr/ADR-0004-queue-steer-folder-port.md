@@ -37,8 +37,8 @@ helpers), `state.ts` (the fifteen closure variables as a state object),
 (`installEditor` / `installSubmitGuard` / `scheduleEditorInstall`) and
 `runtime.ts` (the remaining handlers). A TypeScript-AST rewriter applied the
 state-field rewrite so identifiers were only changed in code positions, never
-inside strings or comments. Behaviour is unchanged; the proof is the test
-parity below.
+inside strings or comments. Behaviour is unchanged apart from the five in-port
+fixes in Decision 5; the proof is the test parity below.
 
 **3. Keep the port unmanaged.** `lib/managed.ts` is *not* updated, so
 `tsc`, `fallow` and the SDK gate all check these files. Vendoring is a
@@ -56,6 +56,31 @@ now created lazily and removed at process exit, because bun runs several test
 files in one process and a per-file `test.after` cleanup deleted the directory
 while later files still needed it (this surfaced as three deterministic
 failures that no individual file reproduced).
+
+**5. Apply five in-port fixes for cubic review findings.** After the port
+landed, cubic's code-skeptic pass flagged five defects that are all
+pre-existing in upstream v0.2.2 (the port copied them verbatim). Rather than
+document-and-defer, the vendored copy now carries these fixes so it is correct
+standalone:
+
+- `editor-render.ts`: compare border width by `visibleWidth(stripAnsi(...))`
+  instead of raw `.length`, so ANSI-styled or double-width borders don't
+  break frame detection.
+- `queued-input.ts`: `parseCommandArgs` tracks token presence with a
+  `hasToken` flag so an empty quoted argument (`""`) survives as an empty
+  string instead of collapsing to `undefined`.
+- `editor-host.ts`: derive the next-row key via `nextRowKeyId()` from the
+  same current `app.message.dequeue` binding the footer advertises, so the
+  hint and the `matchesKey` handler cannot diverge on rebind.
+- `editor-host.ts`: scope the submit-guard marker per runtime
+  (`submitGuardToken`) and retain the raw `onSubmit` under `ORIGINAL_SUBMIT`,
+  so a `/reload` that reuses an editor rebinds the new runtime instead of
+  leaving `state.tuiSubmit` unset.
+- `test/editor-render.test.ts`: use a genuine three-cell box-drawing frame
+  (`───`) fixture so the bottom-frame width check is exercised.
+
+These are the only intentional behaviour differences from upstream v0.2.2;
+everything else remains a mechanical extraction.
 
 ## Consequences
 
