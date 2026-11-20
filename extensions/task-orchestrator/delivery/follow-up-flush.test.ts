@@ -19,25 +19,25 @@ function ids(batch: { items: FollowUpPrepared<Entry>[] }): number[] {
 describe("settled follow-up flush (batched)", () => {
 	test("sends concurrent completions as one batched message and confirms each", () => {
 		const batches: number[][] = [];
-		const confirmed: number[] = [];
-		const receiptIds: (string | undefined)[] = [];
+		const confirmed: { id: number; receiptId: string | undefined }[] = [];
 		const sent = flushFollowUpBatches(
 			[{ id: 1 }, { id: 2 }, { id: 3 }],
 			prepare,
 			(batch) => {
 				batches.push(ids(batch));
-				const batchReceiptIds = batch.items.map((_, index) => `r${index}`);
-				receiptIds.push(...batchReceiptIds);
-				return batchReceiptIds;
+				return batch.items.map((item) => `r${item.entry.id}`);
 			},
-			(item) => confirmed.push(item.entry.id),
+			(item, receiptId) => confirmed.push({ id: item.entry.id, receiptId }),
 			() => {},
 		);
 
 		expect(sent).toBe(3);
 		expect(batches).toEqual([[1, 2, 3]]);
-		expect(confirmed).toEqual([1, 2, 3]);
-		expect(receiptIds).toEqual(["r0", "r1", "r2"]);
+		expect(confirmed).toEqual([
+			{ id: 1, receiptId: "r1" },
+			{ id: 2, receiptId: "r2" },
+			{ id: 3, receiptId: "r3" },
+		]);
 	});
 
 	test("a single-entry batch body is the entry body unchanged", () => {
@@ -153,6 +153,24 @@ describe("settled follow-up flush (batched)", () => {
 		expect(confirmed).toEqual([]);
 		expect(failed).toEqual([1, 2]);
 	});
+
+	test("a throwing confirm is reported through onError and later items still confirm", () => {
+		const confirmed: number[] = [];
+		const failed: { id: number; message: string }[] = [];
+		const sent = flushFollowUpBatches(
+			[{ id: 1 }, { id: 2 }, { id: 3 }],
+			prepare,
+			(batch) => batch.items.map((item) => `r${item.entry.id}`),
+			(item) => {
+				if (item.entry.id === 1) throw new Error("confirm boom");
+				confirmed.push(item.entry.id);
+			},
+			(item, error) => failed.push({ id: item.entry.id, message: String(error) }),
+		);
+		expect(sent).toBe(2);
+		expect(confirmed).toEqual([2, 3]);
+		expect(failed).toEqual([{ id: 1, message: "Error: confirm boom" }]);
+	});
 });
 
 describe("planFollowUpBatches", () => {
@@ -181,5 +199,39 @@ describe("planFollowUpBatches", () => {
 
 	test("returns no batches for no prepared entries", () => {
 		expect(planFollowUpBatches([])).toEqual([]);
+	});
+
+	test("measures the composed body in UTF-8 bytes, not UTF-16 units", () => {
+		// Four-byte characters: 3 of them are 12 UTF-8 bytes but only 3
+		// UTF-16 code units, so a code-unit cap would over-count them.
+		const prepared = [1, 2, 3].map((id) => ({
+			entry: { id },
+			content: "😀",
+			details: id,
+		}));
+		const batches = planFollowUpBatches(prepared, 8, 9, (bodies) => bodies.join("|"));
+		expect(batches.map((batch) => batch.items.length)).toEqual([2, 1]);
+	});
+
+	test("counts the composed wrapper and separators toward the byte cap", () => {
+		const prepared = [1, 2].map((id) => ({
+			entry: { id },
+			content: "abcde",
+			details: id,
+		}));
+		const batches = planFollowUpBatches(prepared, 8, 12, (bodies) => `<b>${bodies.join("|")}</b>`);
+		// Two bodies compose to "<b>abcde|abcde</b>" = 15 bytes > 12, so the
+		// entries must not share a batch even though each body is only 5.
+		expect(batches.map((batch) => batch.items.length)).toEqual([1, 1]);
+	});
+
+	test("keeps a single oversized entry in its own batch", () => {
+		const prepared = [1, 2].map((id) => ({
+			entry: { id },
+			content: "x".repeat(50),
+			details: id,
+		}));
+		const batches = planFollowUpBatches(prepared, 8, 10);
+		expect(batches.map((batch) => batch.items.length)).toEqual([1, 1]);
 	});
 });

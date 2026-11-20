@@ -3,9 +3,10 @@
  * into a second message (still one turn each, but bounded). */
 export const FOLLOW_UP_BATCH_MAX_ENTRIES = 8;
 
-/** Cap on composed body bytes per batched follow-up message. Bodies are
- * UTF-16 code units (String.length); 64 KiB leaves ample headroom under
- * typical context budgets while still grouping a realistic burst. */
+/** Cap on the UTF-8 byte length of the composed body per batched follow-up
+ * message, measured on the composed text (wrapper and separators included).
+ * 64 KiB leaves ample headroom under typical context budgets while still
+ * grouping a realistic burst. */
 export const FOLLOW_UP_BATCH_MAX_BYTES = 64 * 1024;
 
 /** One prepared entry: its own notification body (used for the receipt hash
@@ -36,9 +37,13 @@ export type FollowUpCompose = (bodies: readonly string[]) => string;
 
 const joinBodies: FollowUpCompose = (bodies) => bodies.join("\n");
 
-/** Group prepared entries into batches bounded by count and composed byte
- * size. The wrapper adds a constant few bytes; each item's own content
- * length is the size proxy. */
+/** Group prepared entries into batches bounded by count and by the UTF-8 byte
+ * length of the composed body. The size is measured on the composed text so
+ * the wrapper and separators count toward the cap.
+ *
+ * A single entry whose own body exceeds the cap still ships alone: it cannot
+ * be split without corrupting its content, so the cap is a grouping bound,
+ * not a hard truncation limit. */
 export function planFollowUpBatches<T>(
 	prepared: readonly FollowUpPrepared<T>[],
 	maxEntries = FOLLOW_UP_BATCH_MAX_ENTRIES,
@@ -47,7 +52,6 @@ export function planFollowUpBatches<T>(
 ): FollowUpBatchPlan<T>[] {
 	const batches: FollowUpBatchPlan<T>[] = [];
 	let items: FollowUpPrepared<T>[] = [];
-	let bytes = 0;
 	const flush = () => {
 		if (items.length === 0) return;
 		batches.push({
@@ -56,13 +60,13 @@ export function planFollowUpBatches<T>(
 			details: items.map((item) => item.details),
 		});
 		items = [];
-		bytes = 0;
 	};
 	for (const item of prepared) {
-		const size = item.content.length;
-		if (items.length > 0 && (items.length >= maxEntries || bytes + size > maxBytes)) flush();
+		if (items.length > 0) {
+			const candidate = compose([...items.map((current) => current.content), item.content]);
+			if (items.length >= maxEntries || Buffer.byteLength(candidate, "utf8") > maxBytes) flush();
+		}
 		items.push(item);
-		bytes += size;
 	}
 	flush();
 	return batches;
@@ -118,8 +122,15 @@ export function flushFollowUpBatches<T>(
 			break;
 		}
 		for (let i = 0; i < batch.items.length; i++) {
-			confirm(batch.items[i], receiptIds[i]);
-			sent++;
+			try {
+				confirm(batch.items[i], receiptIds[i]);
+				sent++;
+			} catch (error) {
+				// The message already went out, so later items in this batch
+				// still get their delivery truth recorded; only the failing
+				// item is reported as unconfirmed.
+				onError(batch.items[i], error);
+			}
 		}
 	}
 	return sent;
