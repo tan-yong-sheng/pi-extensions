@@ -350,6 +350,20 @@ describe("state reconstruction", () => {
 		expect(res.details.state).toEqual(added);
 	});
 
+	test("a malformed state entry does not suppress legacy codemode replay", async () => {
+		// The marker alone must not switch replay off: a snapshot that is
+		// rejected would strip the legacy mutations it was supposed to cover.
+		const h = harness([
+			codemodeResultEntry([todoCall({ action: "add", text: "Step 1" })]),
+			{ type: "custom", customType: "todo-state", data: { state: { items: "nope" } } },
+		]);
+
+		await h.emit("session_start");
+
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state.items).toEqual([{ id: 1, text: "Step 1", status: "pending" }]);
+	});
+
 	test("skips codemode calls whose args are not parseable JSON", async () => {
 		// `args` is a display preview that truncates long payloads.
 		const h = harness([

@@ -142,16 +142,16 @@ export default function todoExtension(pi: ExtensionAPI): void {
 	 */
 	const reconstructState = (ctx: ExtensionContext) => {
 		const entries = ctx.sessionManager.getBranch();
-		// Codemode records nested calls inside its own toolResult instead of
-		// leaving `todo` toolResults, so branches written before state entries
-		// existed need those calls replayed. State entries are cumulative
-		// snapshots that already include every earlier mutation, so replay is
-		// only needed when the branch has none.
-		const hasStateEntries = entries.some(
-			(entry) => entry.type === "custom" && entry.customType === STATE_ENTRY_TYPE,
-		);
 
 		state = EMPTY_STATE;
+		// Codemode records nested calls inside its own toolResult instead of
+		// leaving `todo` toolResults, so branches written before state entries
+		// existed need those calls replayed. A valid state entry is a cumulative
+		// snapshot that already includes every earlier mutation, and it is
+		// appended while the mutation runs — before the codemode result that
+		// carried it — so replay stops at the first adopted snapshot. A
+		// malformed one must not stop it: it would strip legacy mutations.
+		let snapshotAdopted = false;
 
 		for (const entry of entries) {
 			if (entry.type === "custom") {
@@ -162,7 +162,10 @@ export default function todoExtension(pi: ExtensionAPI): void {
 					// replay can read, so every mutation also persists a custom
 					// entry (see execute).
 					const snapshot = (entry.data as { state?: unknown } | undefined)?.state;
-					if (isTodoState(snapshot)) state = snapshot;
+					if (isTodoState(snapshot)) {
+						state = snapshot;
+						snapshotAdopted = true;
+					}
 				}
 				continue;
 			}
@@ -172,7 +175,7 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			if (msg.role !== "toolResult") continue;
 
 			if (msg.toolName === CODEMODE_TOOL_NAME) {
-				if (!hasStateEntries) state = replayCodemodeTodoCalls(state, msg.details);
+				if (!snapshotAdopted) state = replayCodemodeTodoCalls(state, msg.details);
 				continue;
 			}
 			if (msg.toolName !== TODO_TOOL_NAME) continue;
