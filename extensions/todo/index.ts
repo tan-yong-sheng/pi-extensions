@@ -1,5 +1,5 @@
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CodemodeToolDetails, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { boundedText, plainText, plainTextMultiline } from "../lib/output-limits.ts";
@@ -11,10 +11,14 @@ import type { TodoAction, TodoState } from "./types.ts";
 const TODO_TOOL_NAME = "todo";
 const WIDGET_KEY = "todo-dock";
 const STATUS_KEY = "todo";
+/** Built-in tool whose nested calls are recorded in its own result, not as `todo` toolResults. */
+const CODEMODE_TOOL_NAME = "codemode";
 /** Slash command that collapses/expands the dock; also shown in the dock header. */
 const TOGGLE_COMMAND = "/todos";
 /** Custom entry type carrying a checklist reset that has no tool result of its own. */
 const CLEAR_ENTRY_TYPE = "todo-clear";
+/** Custom entry type carrying the authoritative checklist snapshot after every change. */
+const STATE_ENTRY_TYPE = "todo-state";
 
 /**
  * Cap on the model-visible task summary in the completion reminder.
@@ -36,6 +40,44 @@ const MAX_REMINDER_TASKS = 20;
  */
 function summarizeTaskText(text: string): string {
 	return boundedText(text, MAX_REMINDER_TASK_CHARS, "task text").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Replay the `todo` calls a codemode script made, in recorded order.
+ *
+ * Codemode runs nested calls through the tool pipeline, so the live checklist
+ * changes — but the result is persisted inside the codemode toolResult's
+ * `details.calls` instead of as `todo` toolResults, which branch replay cannot
+ * see. Only "ok" calls are replayed: a failed call never changed the live
+ * state, and `args` is a display preview that truncates long payloads, so an
+ * unparseable record is skipped rather than guessed at.
+ */
+function replayCodemodeTodoCalls(current: TodoState, details: unknown): TodoState {
+	const calls = (details as CodemodeToolDetails | undefined)?.calls;
+	if (!Array.isArray(calls)) return current;
+
+	let next = current;
+	for (const call of calls) {
+		if (call.name !== TODO_TOOL_NAME || call.status !== "ok") continue;
+		try {
+			const params: unknown = JSON.parse(call.args);
+			if (typeof params !== "object" || params === null || Array.isArray(params)) continue;
+			const p = params as Record<string, unknown>;
+			next = reduceTodo(next, {
+				type: p.action as TodoAction,
+				text: typeof p.text === "string" ? p.text : undefined,
+				id: typeof p.id === "number" ? p.id : undefined,
+				ids: Array.isArray(p.ids) ? (p.ids as number[]) : undefined,
+				note: typeof p.note === "string" ? p.note : undefined,
+				blockedBy: Array.isArray(p.blockedBy) ? (p.blockedBy as number[]) : undefined,
+				group: typeof p.group === "string" ? p.group : undefined,
+			}).state;
+		} catch {
+			// Persisted args are untrusted; one bad record must not stop replay.
+			continue;
+		}
+	}
+	return next;
 }
 
 const EMPTY_STATE: TodoState = { items: [], nextId: 1 };
@@ -95,21 +137,45 @@ export default function todoExtension(pi: ExtensionAPI): void {
 	/**
 	 * Reconstruct state from session entries on the current branch.
 	 *
-	 * Both sources are untrusted: a persisted snapshot may predate a schema
+	 * Every persisted source is untrusted: a snapshot may predate a schema
 	 * change or be malformed, so each one is validated before it is applied.
 	 */
 	const reconstructState = (ctx: ExtensionContext) => {
+		const entries = ctx.sessionManager.getBranch();
+		// Codemode records nested calls inside its own toolResult instead of
+		// leaving `todo` toolResults, so branches written before state entries
+		// existed need those calls replayed. State entries are cumulative
+		// snapshots that already include every earlier mutation, so replay is
+		// only needed when the branch has none.
+		const hasStateEntries = entries.some(
+			(entry) => entry.type === "custom" && entry.customType === STATE_ENTRY_TYPE,
+		);
+
 		state = EMPTY_STATE;
 
-		for (const entry of ctx.sessionManager.getBranch()) {
+		for (const entry of entries) {
 			if (entry.type === "custom") {
 				if (entry.customType === CLEAR_ENTRY_TYPE) state = EMPTY_STATE;
+				else if (entry.customType === STATE_ENTRY_TYPE) {
+					// Codemode and other batched invocations run this tool without
+					// leaving a `todo` toolResult whose `details.state` branch
+					// replay can read, so every mutation also persists a custom
+					// entry (see execute).
+					const snapshot = (entry.data as { state?: unknown } | undefined)?.state;
+					if (isTodoState(snapshot)) state = snapshot;
+				}
 				continue;
 			}
 			if (entry.type !== "message") continue;
 
 			const msg = entry.message;
-			if (msg.role !== "toolResult" || msg.toolName !== TODO_TOOL_NAME) continue;
+			if (msg.role !== "toolResult") continue;
+
+			if (msg.toolName === CODEMODE_TOOL_NAME) {
+				if (!hasStateEntries) state = replayCodemodeTodoCalls(state, msg.details);
+				continue;
+			}
+			if (msg.toolName !== TODO_TOOL_NAME) continue;
 
 			const snapshot = (msg.details as { state?: unknown } | undefined)?.state;
 			if (isTodoState(snapshot)) {
@@ -136,7 +202,16 @@ export default function todoExtension(pi: ExtensionAPI): void {
 
 	// On new user input: retire a checklist whose items are all settled
 	// (completed or cancelled).
-	pi.on("input", async (_event, ctx) => {
+	//
+	// Only a user-typed prompt counts. Extension- and RPC-sourced prompts
+	// (scheduler follow-ups, nested agents, queued continuations) are not the
+	// user ending a turn, and a mid-run steer still has a model using this
+	// checklist — retiring it there would make the next `todo` call operate on
+	// an empty plan and silently drop completed work.
+	pi.on("input", async (event, ctx) => {
+		if (event.source !== "interactive" || !ctx.isIdle()) {
+			return { action: "continue" };
+		}
 		const allSettled = state.items.every((item) => item.status === "completed" || item.status === "cancelled");
 		if (state.items.length > 0 && allSettled) {
 			state = EMPTY_STATE;
@@ -232,7 +307,13 @@ export default function todoExtension(pi: ExtensionAPI): void {
 			});
 
 			if (result.success) {
+				const changed = result.state !== state;
 				state = result.state;
+				// Persist every mutation as its own entry. Tool results only reach
+				// the branch for direct calls; a call made through codemode returns
+				// its state inside that tool's result, which replay cannot read.
+				// Without this, a reload after such a call restores a stale plan.
+				if (changed) pi.appendEntry(STATE_ENTRY_TYPE, { state });
 				updateUI(ctx);
 				return {
 					// The message quotes caller-controlled task text and cancel

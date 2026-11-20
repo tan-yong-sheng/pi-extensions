@@ -15,6 +15,7 @@ function harness(initialBranch: unknown[] = []) {
 	const notices: { message: string; type?: string }[] = [];
 	const entries: { type: "custom"; customType: string; data: unknown }[] = [];
 	let branch = initialBranch;
+	let idle = true;
 
 	const mockPi: RegistrationSurface = {
 		registerTool(def: any) {
@@ -60,6 +61,7 @@ function harness(initialBranch: unknown[] = []) {
 		sessionManager: {
 			getBranch: () => branch,
 		},
+		isIdle: () => idle,
 	};
 
 	return {
@@ -71,9 +73,12 @@ function harness(initialBranch: unknown[] = []) {
 		setBranch: (next: unknown[]) => {
 			branch = next;
 		},
-		emit: async (event: string) => {
+		setIdle: (next: boolean) => {
+			idle = next;
+		},
+		emit: async (event: string, payload: unknown = {}) => {
 			for (const fn of listeners[event] ?? []) {
-				await fn({}, ctx);
+				await fn(payload, ctx);
 			}
 		},
 		listeners,
@@ -88,6 +93,18 @@ function todoResultEntry(state: TodoState) {
 		type: "message",
 		message: { role: "toolResult", toolName: "todo", details: { state } },
 	};
+}
+
+/** A codemode tool result carrying nested-call records, as pi persists them. */
+function codemodeResultEntry(calls: unknown[]) {
+	return {
+		type: "message",
+		message: { role: "toolResult", toolName: "codemode", details: { calls } },
+	};
+}
+
+function todoCall(args: Record<string, unknown>, status = "ok") {
+	return { id: `cm-1/${Math.random()}`, name: "todo", args: JSON.stringify(args), status };
 }
 
 const allCompleted: TodoState = {
@@ -262,14 +279,162 @@ describe("state reconstruction", () => {
 		expect(res.isError).toBeUndefined();
 		expect(res.details.state.items).toEqual([{ id: 1, text: "Step 1", status: "pending" }]);
 	});
+
+	test("a state entry overrides an earlier tool-result snapshot", async () => {
+		// Codemode and other batched invocations run this tool without leaving a
+		// `todo` toolResult on the branch; the mutation is persisted as a custom
+		// entry instead, and replay must prefer it.
+		const h = harness([
+			todoResultEntry({ nextId: 1, items: [] }),
+			{ type: "custom", customType: "todo-state", data: { state: allCompleted } },
+		]);
+
+		await h.emit("session_start");
+
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state).toEqual(allCompleted);
+	});
+
+	test("ignores a malformed state entry instead of adopting it", async () => {
+		const h = harness([
+			{ type: "custom", customType: "todo-state", data: { state: { items: "nope" } } },
+			todoResultEntry(allCompleted),
+		]);
+
+		await h.emit("session_start");
+
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state).toEqual(allCompleted);
+	});
+
+	test("replays todo calls recorded inside a codemode result", async () => {
+		// Sessions written before state entries existed have no `todo`
+		// toolResults for codemode-driven changes; the calls live in the
+		// codemode result's details.calls.
+		const h = harness([
+			todoResultEntry({ nextId: 2, items: [{ id: 1, text: "Old", status: "completed" }] }),
+			codemodeResultEntry([
+				todoCall({ action: "add", text: "Step 2" }),
+				todoCall({ action: "start", id: 2 }),
+				todoCall({ action: "complete", id: 2 }),
+				{ id: "cm-1/4", name: "read", args: "{}", status: "ok" },
+				todoCall({ action: "cancel", id: 1 }, "error"),
+			]),
+		]);
+
+		await h.emit("session_start");
+
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state).toEqual({
+			nextId: 3,
+			items: [
+				{ id: 1, text: "Old", status: "completed" },
+				{ id: 2, text: "Step 2", status: "completed" },
+			],
+		});
+	});
+
+	test("does not double-apply codemode calls covered by state entries", async () => {
+		// A post-upgrade codemode call persists a state entry for each mutation
+		// before its own toolResult lands; replay must use the snapshot, not the
+		// calls, or the mutation would be applied twice.
+		const added: TodoState = { nextId: 2, items: [{ id: 1, text: "Step 1", status: "pending" }] };
+		const h = harness([
+			{ type: "custom", customType: "todo-state", data: { state: added } },
+			codemodeResultEntry([todoCall({ action: "add", text: "Step 1" })]),
+		]);
+
+		await h.emit("session_start");
+
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state).toEqual(added);
+	});
+
+	test("skips codemode calls whose args are not parseable JSON", async () => {
+		// `args` is a display preview that truncates long payloads.
+		const h = harness([
+			codemodeResultEntry([
+				{ id: "cm-1/1", name: "todo", args: '{"action":"add","text":"truncated...', status: "ok" },
+				todoCall({ action: "add", text: "Step 1" }),
+			]),
+		]);
+
+		await h.emit("session_start");
+
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state.items).toEqual([{ id: 1, text: "Step 1", status: "pending" }]);
+	});
+});
+
+describe("state persistence", () => {
+	test("persists a state entry for every mutation, not for reads or failures", async () => {
+		const h = harness();
+		await h.emit("session_start");
+
+		await h.tool.execute("c1", { action: "add", text: "Step 1" }, null, null, h.ctx);
+		await h.tool.execute("c2", { action: "list" }, null, null, h.ctx);
+		// Fails: #1 is still pending, so nothing may be persisted.
+		const failed = await h.tool.execute("c3", { action: "complete", id: 1 }, null, null, h.ctx);
+		expect(failed.isError).toBe(true);
+		await h.tool.execute("c4", { action: "start", id: 1 }, null, null, h.ctx);
+		await h.tool.execute("c5", { action: "complete", id: 1 }, null, null, h.ctx);
+
+		const persisted = h.entries.filter((e) => e.customType === "todo-state");
+		// add, start, complete — list and the failed complete persist nothing.
+		expect(persisted).toHaveLength(3);
+		expect(persisted.at(-1)?.data).toEqual({
+			state: { nextId: 2, items: [{ id: 1, text: "Step 1", status: "completed" }] },
+		});
+	});
+
+	test("the persisted entries replay the same state after a reload", async () => {
+		const h = harness();
+		await h.emit("session_start");
+		await h.tool.execute("c1", { action: "add", text: "Step 1" }, null, null, h.ctx);
+		await h.tool.execute("c2", { action: "start", id: 1 }, null, null, h.ctx);
+		await h.tool.execute("c3", { action: "complete", id: 1 }, null, null, h.ctx);
+
+		// Simulate /reload: reconstruction over the branch, where these calls left
+		// no `todo` toolResult (the codemode case) — only the state entries.
+		await h.emit("session_start");
+		const res = await h.tool.execute("c4", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state.items[0].status).toBe("completed");
+	});
 });
 
 describe("input auto-clear", () => {
+	test("keeps a settled checklist for extension-sourced prompts", async () => {
+		// A scheduler follow-up or nested agent is not the user ending a turn.
+		for (const source of ["extension", "rpc"] as const) {
+			const h = harness([todoResultEntry(allCompleted)]);
+			await h.emit("session_start");
+
+			await h.emit("input", { source });
+
+			expect(h.entries).toEqual([]);
+			const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+			expect(res.details.state.items).toHaveLength(2);
+		}
+	});
+
+	test("keeps a settled checklist while a run is still streaming", async () => {
+		const h = harness([todoResultEntry(allCompleted)]);
+		await h.emit("session_start");
+		h.setIdle(false);
+
+		// A mid-run steer must not wipe a plan the running model still uses.
+		await h.emit("input", { source: "interactive" });
+
+		expect(h.entries).toEqual([]);
+		const res = await h.tool.execute("call-1", { action: "list" }, null, null, h.ctx);
+		expect(res.details.state.items).toHaveLength(2);
+	});
+
 	test("clears the checklist when every item is already completed", async () => {
 		const h = harness([todoResultEntry(allCompleted)]);
 		await h.emit("session_start");
 
-		await h.emit("input");
+		await h.emit("input", { source: "interactive" });
 
 		// Widget and status are both retired.
 		expect(h.lastWidget()?.factory).toBeUndefined();
@@ -292,7 +457,7 @@ describe("input auto-clear", () => {
 		const h = harness([todoResultEntry(settled)]);
 		await h.emit("session_start");
 
-		await h.emit("input");
+		await h.emit("input", { source: "interactive" });
 
 		expect(h.lastWidget()?.factory).toBeUndefined();
 		expect(h.lastStatus()?.value).toBeUndefined();
@@ -309,7 +474,7 @@ describe("input auto-clear", () => {
 		const h = harness([todoResultEntry(mixed)]);
 		await h.emit("session_start");
 
-		await h.emit("input");
+		await h.emit("input", { source: "interactive" });
 
 		expect(h.lastWidget()?.factory).toBeDefined();
 		expect(h.entries).toEqual([]);
@@ -321,7 +486,7 @@ describe("input auto-clear", () => {
 	test("auto-clear survives a later branch replay", async () => {
 		const h = harness([todoResultEntry(allCompleted)]);
 		await h.emit("session_start");
-		await h.emit("input");
+		await h.emit("input", { source: "interactive" });
 
 		// The reset is persisted, so replaying the branch must not restore it.
 		expect(h.entries.map((e) => e.customType)).toEqual(["todo-clear"]);
