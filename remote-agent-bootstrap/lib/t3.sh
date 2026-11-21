@@ -332,6 +332,26 @@ rb_t3_resolve_id() {
   rb_t3_resolve_ids "$@" | head -1
 }
 
+# rb_t3_host_linked HOST — 0 when the local T3 app holds a peer link for HOST.
+#
+# Pairing is a LOCAL credential (`t3 environment link`), not a remote
+# component, so the target's component state cannot see it. A caller that
+# tears the link down and does not put it back needs to know first whether
+# the link was there.
+#
+# The host is tried in every spelling the link table may use: the target
+# as written, the bare name, and the provider-prefixed label.
+rb_t3_host_linked() {
+  local host="$1" alias
+  while IFS= read -r alias; do
+    [ -n "$alias" ] || continue
+    if [ -n "$(rb_t3_resolve_id "$alias" 2>/dev/null)" ]; then
+      return 0
+    fi
+  done <<< "$(rb_t3_alias_candidates "$host")"
+  return 1
+}
+
 # rb_t3_alias_candidates HOST — the alias spellings to try for one target.
 #
 # "instabox:dev-box" also has to match a link labelled "instabox-dev-box",

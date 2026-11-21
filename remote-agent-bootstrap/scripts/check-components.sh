@@ -252,6 +252,7 @@ while IFS= read -r script; do
     test-t3-expiry.sh) continue ;;
     test-uninstall.sh) continue ;;
     test-verify-fleet-args.sh) continue ;;
+    test-verify-fleet-restore.sh) continue ;;
     test-app-link.sh) continue ;;
     test-two-tokens.sh) continue ;;
     test-cleanup.sh) continue ;;
