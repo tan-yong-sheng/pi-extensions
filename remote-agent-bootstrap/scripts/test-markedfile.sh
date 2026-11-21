@@ -214,6 +214,24 @@ rb_region_replace "$work/empty.toml" "$work/acct.toml"
 check "empty file gains a region" "k9" "$(rb_region_extract "$work/empty.toml" | head -2 | tail -1 | sed 's/.*= //;s/"//g')"
 check "empty file keeps its own mode" "$empty_mode_before" "$(stat -c '%a' "$work/empty.toml")"
 
+# --- tighten-only: a lax existing mode is corrected by a stricter request --
+# A secret-bearing file must end up at most as readable as the mode the
+# caller asked for, whatever mode the pre-existing file had (ADR-002).
+# Each write below uses different region content: rb_atomic_write skips a
+# byte-identical file, which would leave the mode untouched and test
+# nothing.
+cat > "$work/tight.toml" << 'EOF'
+[target]
+GH_TOKEN = "t"
+EOF
+chmod 644 "$work/tight.toml"
+rb_region_replace "$work/tight.toml" "$work/acct.toml" 600
+check "lax mode is tightened to the request" "600" "$(stat -c '%a' "$work/tight.toml")"
+
+# ...and a stricter existing mode is never loosened by a laxer request.
+rb_region_replace "$work/tight.toml" "$work/newer.toml" 644
+check "strict mode is not loosened by a lax request" "600" "$(stat -c '%a' "$work/tight.toml")"
+
 # --- an unparseable file is quarantined, not overwritten ---------------------
 cat > "$work/broken.toml" << 'EOF'
 this is [ not toml

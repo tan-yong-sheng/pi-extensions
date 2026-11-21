@@ -152,11 +152,19 @@ rb_atomic_write() {
   # Mode: preserve the existing file's, or apply the requested one. A chmod
   # failure is fatal — reporting success with the wrong mode would leave a
   # secret-bearing file readable.
+  #
+  # When a mode was requested and the file already exists, the result is
+  # tighten-only: a pre-existing lax mode must not survive a write that
+  # asked for a stricter one (a secret-bearing file), but a stricter
+  # existing mode is never loosened by a laxer request.
   if [ -f "$file" ]; then
-    if ! chmod --reference="$file" "$tmp" 2>/dev/null; then
-      local perms
-      perms="$(stat -c '%a' "$file" 2>/dev/null || stat -f '%Lp' "$file" 2>/dev/null || echo 600)"
-      if ! chmod "$perms" "$tmp"; then
+    local perms
+    perms="$(stat -c '%a' "$file" 2>/dev/null || stat -f '%Lp' "$file" 2>/dev/null || echo 600)"
+    if [ -n "$mode" ] && [[ "$perms" =~ ^[0-7]+$ && "$mode" =~ ^[0-7]+$ ]]; then
+      [ $((8#$perms & ~8#$mode)) -ne 0 ] && perms="$mode"
+    fi
+    if ! chmod "$perms" "$tmp" 2>/dev/null; then
+      if ! chmod --reference="$file" "$tmp" 2>/dev/null; then
         rm -f "$tmp" "$content" "$lock/pid"
         rmdir "$lock"
         return 1
