@@ -701,6 +701,14 @@ cmd_sync() {
 
   local acct key status added=0 missing=0
   for acct in "${accounts[@]}"; do
+    # ADR-012: only an InstaBox account's key may be sent to the InstaBox
+    # API. An account naming another (or an unknown) provider is skipped
+    # here rather than leaking its key to the wrong service.
+    if ! ib_account_provider "$acct" >/dev/null 2>&1; then
+      echo "ACCOUNT  $acct"
+      echo "  SKIP: this account's provider is not instaBox." >&2
+      continue
+    fi
     key="$(rb_config_account_key "$acct")" || key=""
     if [ -z "$key" ]; then
       echo "ACCOUNT  $acct"
@@ -1679,6 +1687,11 @@ cmd_exists() {
 
   local acct key status saw_unknown=0
   for acct in "${accounts[@]}"; do
+    # ADR-012: only an InstaBox account's key may be sent to the InstaBox
+    # API; skip accounts that name another provider.
+    if ! ib_account_provider "$acct" >/dev/null 2>&1; then
+      continue
+    fi
     key="$(rb_config_account_key "$acct" 2>/dev/null)" || key=""
     if [ -z "$key" ]; then
       echo "WARNING: account '$acct' has no api_key; skipping it." >&2

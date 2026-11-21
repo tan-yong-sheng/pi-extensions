@@ -439,7 +439,7 @@ to approve each environment, so the deploy asks first, one host at a time:
   ------------------------------------------------------------
 
   [1/2] Pair instabox:work-box-01? (Y/n) Y
-        [OK] linked (Linked environments): https://instabox-work-box-01.tail3260f2.ts.net
+        [OK] linked (Linked environments): https://instabox-work-box-01.example.ts.net
         [*] T3 Code is asking to add this environment — click Allow to finish.
 
   [2/2] Pair instabox:work-box-02? (Y/n) n
@@ -460,7 +460,7 @@ why.
 ============================================================
   Pairing: 1 linked, 1 failed, 0 skipped
 ------------------------------------------------------------
-  instabox:work-box-01         linked         https://instabox-work-box-01.tail3260f2.ts.net
+  instabox:work-box-01         linked         https://instabox-work-box-01.example.ts.net
   instabox:work-box-02         failed         tailscale control connection is unhealthy
 ============================================================
   Fix the cause above, then pair again: ./t3-pair.sh <host>
@@ -475,7 +475,7 @@ Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL.
 The script links the environment into your local T3 Code app itself:
 
 ```text
-  Environment URL : https://instabox-<host>.tail3260f2.ts.net
+  Environment URL : https://instabox-<host>.<tailnet>.ts.net
   Pairing code    : <PAIRING_CODE>
   Expires         : <ISO-8601 timestamp>
 
@@ -517,7 +517,7 @@ With `--no-link` it prints the `t3 environment link` command for you to run
 by hand instead:
 
 ```text
-  t3 environment link https://instabox-<host>.tail3260f2.ts.net --pairing-code <PAIRING_CODE> --access full-access
+  t3 environment link https://instabox-<host>.<tailnet>.ts.net --pairing-code <PAIRING_CODE> --access full-access
 ```
 
 Confirm the result with `t3 environment list`, and drop the link again with

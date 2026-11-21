@@ -263,9 +263,28 @@ else
   say "[skip] the synced extensions and dotfiles (Magpie uninstall failed; leaving agent trees in place)"
 fi
 
+# mirrored_path_safe HOME REL — true when REL (a .config/... path relative
+# to HOME) does not cross a symlink in any intermediate component. rm -rf
+# follows an intermediate symlink: an entry like .config/dcg/packs/file
+# deletes inside the link's target when the operator replaced ~/.config/dcg
+# with a symlink after the sync. The last component is exempt: rm -rf
+# removes a symlink itself, never its target.
+mirrored_path_safe() {
+  local home="$1" rel="$2" prefix rest comp
+  prefix="$home"
+  rest="$rel"
+  while [ "$rest" != "${rest#*/}" ]; do
+    comp="${rest%%/*}"
+    prefix="$prefix/$comp"
+    [ -L "$prefix" ] && return 1
+    rest="${rest#*/}"
+  done
+  return 0
+}
+
 remove_mirrored_dotfiles() {
   local manifest="$HOME/.rb-dotfiles-manifest"
-  local rel dest dir
+  local rel dest dir unsafe
   if [ -f "$manifest" ]; then
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
@@ -289,6 +308,12 @@ remove_mirrored_dotfiles() {
         failures=$((failures + 1))
         continue
       fi
+      # rm -rf follows an intermediate symlink (see mirrored_path_safe).
+      if ! mirrored_path_safe "$HOME" "$rel"; then
+        say "[!] ignoring manifest entry through a symlink: $rel"
+        failures=$((failures + 1))
+        continue
+      fi
       dest="$HOME/$rel"
       remove "$dest" "the mirrored dotfile $rel"
       # Prune the directory the mirror lived in, when the mirror was the
@@ -307,6 +332,11 @@ remove_mirrored_dotfiles() {
     # No manifest (an install predates it). Fall back to the payload tree.
     while IFS= read -r src; do
       rel="${src#"$payload"/}"
+      if ! mirrored_path_safe "$HOME" "$rel"; then
+        say "[!] ignoring mirrored dotfile through a symlink: $rel"
+        failures=$((failures + 1))
+        continue
+      fi
       remove "$HOME/$rel" "the mirrored dotfile $rel"
     done < <(find "$payload/.config" -type f 2>/dev/null | sort)
   fi
@@ -427,15 +457,18 @@ remove "$HOME/.local/bin/magpie" "the magpie binary in ~/.local/bin"
 #
 # ext-deps.sh runs extensions/lib/install-deps.ts, which installs the
 # binaries declared in extensions/lib/binary-deps.ts — pueue, pueued and
-# dcg by default, into ~/.local/bin. They are ours to remove: a stock Linux
-# system does not ship them.
+# dcg by default, into ~/.local/bin. Only the marker proves which ones the
+# deploy put there; "a stock Linux system does not ship them" does not,
+# because the installer also accepts binaries the operator installed.
 #
 # The list comes from the marker ext-deps.sh writes at install time, not
 # from a hardcoded list, so a change to binary-deps.ts cannot leave the
-# teardown behind. Without a marker (an install that predates it), the
-# synced extensions tree was here, which says ext-deps.sh ran and installed
-# the required three. With neither, nothing is removed: a dcg the operator
-# built themselves is not ours.
+# teardown behind. Without a marker (an install that predates it) there is
+# no way to tell a binary the installer placed from one the operator
+# already had — install-deps.ts reports "[ok]" for both — so nothing is
+# removed and the residue is named instead. With neither marker nor synced
+# tree, nothing is removed either: a dcg the operator built themselves is
+# not ours.
 # ---------------------------------------------------------------------------
 DEP_MARKER="$HOME/.rb-installed-ext-deps"
 if [ "$MAGPIE_RESTORED" != true ]; then
@@ -447,9 +480,8 @@ elif [ -f "$DEP_MARKER" ]; then
   done < "$DEP_MARKER"
   remove "$DEP_MARKER" "the extension dependency manifest"
 elif [ "$EXTENSIONS_WERE_PRESENT" = true ]; then
-  for dep_name in pueue pueued dcg; do
-    remove "$HOME/.local/bin/$dep_name" "the $dep_name binary"
-  done
+  say "[!] no dependency manifest; leaving ~/.local/bin binaries in place"
+  say "    (pueue, pueued, dcg may be yours — remove them by hand if not)"
 else
   say "[skip] extension binary dependencies (no manifest and no synced extensions tree)"
 fi

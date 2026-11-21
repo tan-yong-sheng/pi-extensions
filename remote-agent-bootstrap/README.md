@@ -388,7 +388,7 @@ than minting a URL that cannot be reached.
 The script links the environment into the local T3 Code app itself:
 
 ```text
-  Environment URL : https://instabox-<host>.tail3260f2.ts.net
+  Environment URL : https://instabox-<host>.example.ts.net
   Pairing code    : <PAIRING_CODE>
   Expires         : <ISO-8601 timestamp>
 
@@ -398,7 +398,7 @@ The script links the environment into the local T3 Code app itself:
 With `--no-link` it prints the command to run instead:
 
 ```text
-  t3 environment link https://instabox-<host>.tail3260f2.ts.net --pairing-code <PAIRING_CODE> --access full-access
+  t3 environment link https://instabox-<host>.example.ts.net --pairing-code <PAIRING_CODE> --access full-access
 ```
 
 Confirm the result with `t3 environment list`, and drop the link again with
@@ -436,7 +436,7 @@ survives a long run or a piped log:
 
 ```text
   Pairing: 1 linked, 1 failed, 0 skipped
-  instabox:work-box-01         linked         https://instabox-work-box-01.tail3260f2.ts.net
+  instabox:work-box-01         linked         https://instabox-work-box-01.example.ts.net
   instabox:work-box-02         failed         tailscale control connection is unhealthy
 ```
 

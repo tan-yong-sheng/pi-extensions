@@ -52,7 +52,7 @@ trap 'rm -rf "$work"' EXIT
 
 # The captured shape of `t3 environment list --json` (t3 0.1.9).
 cat > "$work/envlist.json" <<'JSON'
-[{"environmentId":"678514d5-c330-4c36-86e7-1f69ae6041ef","label":"instabox-work-box-01","urls":["https://instabox-work-box-01.tail3260f2.ts.net"],"access":"full-access","linkedAt":"2026-11-17T16:30:13.177Z","expiresAt":"2026-12-17T16:30:13.177Z","lastReachedAt":"2026-11-17T16:30:13.177Z","lastError":null,"status":"reachable"},{"environmentId":"9f60c38f-d8d4-4ecc-bc71-93cdb1569262","label":"instabox-work-box-02","urls":["https://instabox-work-box-02.tail3260f2.ts.net"],"access":"full-access","linkedAt":"2026-11-17T16:37:03.151Z","expiresAt":"2026-12-17T16:37:03.151Z","lastReachedAt":"2026-11-17T16:37:03.151Z","lastError":null,"status":"reachable"}]
+[{"environmentId":"678514d5-c330-4c36-86e7-1f69ae6041ef","label":"instabox-work-box-01","urls":["https://instabox-work-box-01.example.ts.net"],"access":"full-access","linkedAt":"2026-11-17T16:30:13.177Z","expiresAt":"2026-12-17T16:30:13.177Z","lastReachedAt":"2026-11-17T16:30:13.177Z","lastError":null,"status":"reachable"},{"environmentId":"9f60c38f-d8d4-4ecc-bc71-93cdb1569262","label":"instabox-work-box-02","urls":["https://instabox-work-box-02.example.ts.net"],"access":"full-access","linkedAt":"2026-11-17T16:37:03.151Z","expiresAt":"2026-12-17T16:37:03.151Z","lastReachedAt":"2026-11-17T16:37:03.151Z","lastError":null,"status":"reachable"}]
 JSON
 
 # A stub t3 that prints the captured list.
@@ -95,7 +95,7 @@ check "the second link's expiry is returned" "2026-12-17T16:37:03.151Z" "$got"
 # in: the machine was renamed in InstaBox, but the Tailscale URL still
 # carries the old name.
 cat > "$work/renamed.json" <<'JSON'
-[{"environmentId":"11111111-2222-3333-4444-555555555555","label":"renamed-in-instabox","urls":["https://box-alias.tail3260f2.ts.net"],"access":"full-access","linkedAt":"2026-11-17T16:30:13.177Z","expiresAt":"2026-12-20T09:00:00.000Z","lastError":null,"status":"reachable"}]
+[{"environmentId":"11111111-2222-3333-4444-555555555555","label":"renamed-in-instabox","urls":["https://box-alias.example.ts.net"],"access":"full-access","linkedAt":"2026-11-17T16:30:13.177Z","expiresAt":"2026-12-20T09:00:00.000Z","lastError":null,"status":"reachable"}]
 JSON
 got="$(FAKE_T3_JSON="$work/renamed.json" rb_t3_link_expiry box-alias)"
 check "a host matching by URL hostname matches" "2026-12-20T09:00:00.000Z" "$got"
