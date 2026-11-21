@@ -79,6 +79,26 @@ check "no account sees another's key" "0" \
 check "no [control] fallback for an account key" "" \
   "$(rb_config_account_key nope "$work/config.toml")"
 
+# --- dotted account names ------------------------------------------------------
+# An account named "team.work" written as a quoted TOML key is ONE table
+# under .accounts. The key/provider lookups must treat the name literally,
+# the same way rb_config_accounts and rb_config_account_machines do —
+# splitting on "." would look for a nested accounts.team.work table.
+cat > "$work/dotted.toml" << 'EOF'
+[accounts."team.work"]
+api_key = "ibk_dotted_key"
+provider = "instabox"
+
+[accounts."team.work".extra]
+api_key = "ibk_nested_must_not_win"
+EOF
+check "a dotted account name lists" "team.work" \
+  "$(rb_config_accounts "$work/dotted.toml")"
+check "a dotted account's key resolves literally" "ibk_dotted_key" \
+  "$(rb_config_account_key 'team.work' "$work/dotted.toml")"
+check "a dotted account's provider resolves literally" "instabox" \
+  "$(rb_config_account_provider 'team.work' "$work/dotted.toml")"
+
 # --- machine declarations -------------------------------------------------------
 check "declared machines are listed" "dev-box|build-box" \
   "$(rb_config_account_machines work "$work/config.toml" | tr '\n' '|' | sed 's/|$//')"

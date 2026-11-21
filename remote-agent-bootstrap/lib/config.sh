@@ -163,7 +163,7 @@ rb_config_get() {
 # an error the caller reports, not a silently ignored field.
 rb_config_account_provider() {
   local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
-  rb_config_get "accounts.$name" provider "$file"
+  rb_config_account_field "$name" provider "$file"
 }
 
 # rb_config_account_key NAME [FILE]
@@ -186,11 +186,35 @@ rb_config_account_provider() {
 rb_config_account_key() {
   local name="$1" file="${2:-$RB_CONFIG_DEFAULT}"
   local key
-  key="$(rb_config_get "accounts.$name" api_key "$file")"
+  key="$(rb_config_account_field "$name" api_key "$file")"
   if [ -z "$key" ]; then
-    key="$(rb_config_get "accounts.$name" instabox_api_key "$file")"
+    key="$(rb_config_account_field "$name" instabox_api_key "$file")"
   fi
   printf '%s' "$key"
+}
+
+# rb_config_account_field NAME KEY [FILE]
+#
+# Print one field of account NAME's table. The account name is a LITERAL
+# key under .accounts — the same lookup rb_config_account_machines and
+# rb_config_accounts use — never a dotted path: an account named "a.b"
+# written as [accounts."a.b"] is one table, and splitting the name on "."
+# would look for accounts.a.b instead (and the reverse for the unquoted
+# form). The key keeps rb_config_get's case tolerance: an exact match
+# wins, else the first key differing only by case.
+rb_config_account_field() {
+  local name="$1" key="$2" file="${3:-$RB_CONFIG_DEFAULT}"
+  rb_config_parsed "$file" 2>/dev/null | jq -r --arg n "$name" --arg k "$key" '
+    (.accounts // {}) as $a
+    | ($a[$n] // empty) as $t
+    | if ($t | type) != "object" then empty
+      elif $t | has($k) then $t[$k]
+      else
+        ($t | keys_unsorted
+         | map(select(ascii_downcase == ($k | ascii_downcase)))
+         | .[0]) as $m
+        | if $m == null then empty else $t[$m] end
+      end' 2>/dev/null
 }
 
 # rb_config_account_machines NAME [FILE]

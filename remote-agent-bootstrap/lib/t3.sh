@@ -63,6 +63,7 @@ rb_t3_cli() {
 rb_t3_enable_local_links() {
   command -v python3 >/dev/null 2>&1 || return 0
   python3 - <<'PY' >/dev/null || return 0
+import fcntl
 import json
 import os
 import sys
@@ -70,50 +71,63 @@ import tempfile
 
 path = os.path.expanduser("~/.t3/userdata/settings.json")
 try:
-    with open(path) as f:
-        settings = json.load(f)
-except FileNotFoundError:
-    settings = {}
-except Exception:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # flock serializes kit writers; the t3 server does not take this lock,
+    # so the file is re-read inside it — the lost-update window is the dump.
+    lock_fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+except OSError:
     raise SystemExit(0)
-if settings.get("linkedEnvironmentsEnabled") is True:
-    raise SystemExit(0)
-# An explicit false is a deliberate opt-out and gets a different note: the
-# operator set it, so say the kit overrode it rather than pretending the
-# gate was simply never configured.
-was_off = "linkedEnvironmentsEnabled" in settings
-settings["linkedEnvironmentsEnabled"] = True
-os.makedirs(os.path.dirname(path), exist_ok=True)
-# Write-then-rename: a crash mid-dump must not leave a truncated
-# settings.json behind. mkstemp gives a unique name in the same directory
-# (same filesystem, so os.replace is atomic), then the original mode is
-# copied across before the rename.
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings-", suffix=".tmp")
 try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(settings, f, indent=2)
-        f.write("\n")
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
     try:
-        os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        with open(path) as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        settings = {}
+    except Exception:
+        raise SystemExit(0)
+    if settings.get("linkedEnvironmentsEnabled") is True:
+        raise SystemExit(0)
+    # An explicit false is a deliberate opt-out and gets a different note:
+    # the operator set it, so say the kit overrode it rather than pretending
+    # the gate was simply never configured.
+    was_off = "linkedEnvironmentsEnabled" in settings
+    settings["linkedEnvironmentsEnabled"] = True
+    # Write-then-rename: a crash mid-dump must not leave a truncated
+    # settings.json behind. mkstemp gives a unique name in the same
+    # directory (same filesystem, so os.replace is atomic), then the
+    # original mode is copied across before the rename.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(settings, f, indent=2)
+            f.write("\n")
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        if was_off:
+            sys.stderr.write(
+                '    [note] Labs "Linked environments" was off; the kit turned it back on so this\n'
+                '           link can register (turn it off again after pairing if that was deliberate).\n'
+            )
+        else:
+            sys.stderr.write(
+                '    [note] turned on Labs "Linked environments" in ~/.t3/userdata/settings.json\n'
+                '           so the link can register.\n'
+            )
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+finally:
+    try:
+        os.close(lock_fd)
     except OSError:
         pass
-    os.replace(tmp, path)
-    if was_off:
-        sys.stderr.write(
-            '    [note] Labs "Linked environments" was off; the kit turned it back on so this\n'
-            '           link can register (turn it off again after pairing if that was deliberate).\n'
-        )
-    else:
-        sys.stderr.write(
-            '    [note] turned on Labs "Linked environments" in ~/.t3/userdata/settings.json\n'
-            '           so the link can register.\n'
-        )
-except BaseException:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
 PY
 }
 
@@ -385,6 +399,7 @@ for i in items:
 # on what the local database kept when the link was made: the peer's own
 # label, and the host part of the URL it was linked at. A Tailscale URL is
 # https://<alias>.<tailnet>.ts.net, so the alias is a hostname component.
+# Exact label/host matches print before component matches.
 #
 # Returns 0 with empty output when the list cannot be read: deploy.sh calls
 # this under `set -e` in a bare assignment, so a lookup failure must not
@@ -407,12 +422,8 @@ def url_host(url):
         return ""
     return url.split("//", 1)[1].split("/", 1)[0].split(":")[0]
 
-def matches(alias, label, hosts):
-    if label == alias:
-        return True
-    return any(h == alias or alias in h.split(".") for h in hosts)
-
 seen = set()
+rows = []
 for line in sys.stdin:
     parts = line.rstrip("\n").split("\t")
     if len(parts) < 4:
@@ -421,11 +432,28 @@ for line in sys.stdin:
     if not eid or eid in seen:
         continue
     hosts = [url_host(u) for u in urls.split(",") if u]
-    for alias in aliases:
-        if matches(alias, label, hosts):
-            print(eid)
-            seen.add(eid)
-            break' "$@"
+    rows.append((eid, label, hosts))
+    seen.add(eid)
+
+def strict(alias, label, hosts):
+    return label == alias or alias in hosts
+
+def loose(alias, label, hosts):
+    return any(alias in h.split(".") for h in hosts)
+
+# Strict matches are claimed first so a loose component hit never shadows
+# an exact one; every matching row is still printed.
+emitted = set()
+for eid, label, hosts in rows:
+    if any(strict(a, label, hosts) for a in aliases):
+        print(eid)
+        emitted.add(eid)
+for eid, label, hosts in rows:
+    if eid in emitted:
+        continue
+    if any(loose(a, label, hosts) for a in aliases):
+        print(eid)
+        emitted.add(eid)' "$@"
 }
 
 # rb_t3_resolve_id ALIAS... — print the first link id matching any alias.
