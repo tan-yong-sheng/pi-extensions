@@ -785,6 +785,11 @@ deploy_host() {
 PAIR_RESULT=""
 PAIR_REASON=""
 PAIR_NOTE=""
+# PAIR_APP_PENDING — true once an app link exists that a human still has
+# to open and approve. The peer link can be in place while the app's
+# Environments list stays empty, and the summary counts that gap
+# separately so "linked" never reads as "done in the app".
+PAIR_APP_PENDING=false
 
 # pair_host HOST — pair one host. Prints what happened; returns 0 on
 # success, 1 when the host could not be paired.
@@ -793,12 +798,13 @@ pair_host() {
   # Any transport spelling: the fleet keeps a target as it was declared,
   # and "ssh:box" is as valid as "instabox:box" (lib/transport.sh:74).
   local target="${host#*:}"
-  local pair_out pair_row app_row pair_url pair_token app_link
+  local pair_out pair_row pair_url pair_token
   local pair_state pair_fail existing_link
 
   PAIR_RESULT=""
   PAIR_REASON=""
   PAIR_NOTE=""
+  PAIR_APP_PENDING=false
 
   # An existing PEER link means this host is already paired for the
   # CLI. Re-pairing would mint a fresh token for the same environment
@@ -896,41 +902,9 @@ pair_host() {
     PAIR_REASON="$pair_url"
   fi
 
-  # The app link: the second credential, for the app's environment switcher.
-  app_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "APP" {print; exit}')"
-  if [ -z "$app_row" ]; then
-    echo "    [skip] no app link in the pairing output (older t3 build)"
-    PAIR_NOTE="no app link in the pairing output; the app's environment list will not show it"
-    return 0
-  fi
-  app_link="$(printf '%s' "$app_row" | awk -F'\t' '{print $2}')"
-
-  # The app link is printed as well as opened. The opener consumes it, so
-  # without this the operator has no way to open it again — and the link
-  # is one-time, so "open it again" is exactly what they need when the
-  # app does not come to the foreground.
-  echo "    [OK] app link (open this in T3 Code, then click Allow):"
-  echo "        $app_link"
-
-  if [ "$RB_OPEN_APP_LINKS" != true ]; then
-    PAIR_NOTE="the app link was not opened (--no-open); the app's environment list will not show it yet"
-    return 0
-  fi
-
-  # Open the URL with the desktop app's handler. gio handles custom
-  # schemes on GNOME; xdg-open often does not; the binary itself is the
-  # last resort and works everywhere.
-  if rb_t3_open_app_link "$app_link"; then
-    echo "    [*] T3 Code is asking to add this environment — click Allow to finish."
-    # The app link is what populates the app's environment catalog. Until
-    # a human clicks Allow, the host is still missing from the app even
-    # though the peer link works — and that is the state that made a
-    # peer-linked host look like it had vanished.
-    PAIR_NOTE="the app link was opened; the app's environment list shows this host once Allow is clicked"
-  else
-    echo "    [WARN] could not open the app link; open it manually:" >&2
-    PAIR_NOTE="the app link was not opened; the app's environment list will not show it until you open it and click Allow"
-  fi
+  # The app link: the second credential, for the app's environment
+  # switcher. Offered by lib/t3.sh so deploy.sh stays small.
+  rb_t3_offer_app_link "$pair_out"
   return 0
 }
 
@@ -988,7 +962,7 @@ pair_phase() {
   local index=0
   local host answer
   local -a pair_summary=()
-  local linked=0 failed=0 skipped=0
+  local linked=0 failed=0 skipped=0 app_pending=0
 
   echo ""
   echo "------------------------------------------------------------"
@@ -1030,7 +1004,14 @@ pair_phase() {
     TRANSPORT_TARGET="$TARGET"
     if pair_host "$host"; then
       linked=$((linked + 1))
-      pair_summary+=("$host|${PAIR_RESULT:-linked}|${PAIR_REASON:-}${PAIR_NOTE:+ — $PAIR_NOTE}")
+      local shown_state="${PAIR_RESULT:-linked}"
+      # An app link that still needs a human Allow is reported as its
+      # own state, so a peer link never reads as "done in the app".
+      if [ "$PAIR_APP_PENDING" = true ] && { [ "$shown_state" = "linked" ] || [ "$shown_state" = "already linked" ]; }; then
+        shown_state="peer-linked, app pending"
+        app_pending=$((app_pending + 1))
+      fi
+      pair_summary+=("$host|$shown_state|${PAIR_REASON:-}${PAIR_NOTE:+ — $PAIR_NOTE}")
     else
       failed=$((failed + 1))
       echo "  [$index/$total] $host — pairing failed" >&2
@@ -1044,12 +1025,12 @@ pair_phase() {
   if [ "${#pair_summary[@]}" -gt 0 ]; then
     echo ""
     echo "============================================================"
-    echo "  Pairing: $linked linked, $failed failed, $skipped skipped"
+    echo "  Pairing: $linked linked, $app_pending awaiting Allow in the app, $failed failed, $skipped skipped"
     echo "------------------------------------------------------------"
     local entry host_state host_cause
     for entry in "${pair_summary[@]}"; do
       IFS='|' read -r host host_state host_cause <<< "$entry"
-      printf '  %-28s %-14s %s\n' "$host" "$host_state" "$host_cause"
+      printf '  %-28s %-26s %s\n' "$host" "$host_state" "$host_cause"
     done
     echo "============================================================"
     if [ "$failed" -gt 0 ]; then

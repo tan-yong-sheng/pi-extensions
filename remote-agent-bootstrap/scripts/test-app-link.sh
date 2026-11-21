@@ -61,6 +61,11 @@ fi
 OPENED_LINK=""
 rb_t3_open_app_link() { OPENED_LINK="$1"; return 0; }
 
+# The desktop-app check is stubbed too: a real one scans for the app's
+# process. 0 means it appears to be running (the default), 1 means not.
+FAKE_APP_RUNNING=0
+rb_t3_desktop_app_running() { return "$FAKE_APP_RUNNING"; }
+
 # shellcheck source=/dev/null
 source "$work/fns.sh"
 
@@ -111,6 +116,20 @@ pair_offer_app_link "" > "$work/out" 2>&1
 out="$(cat "$work/out")"
 check_contains "a missing app link is named" "minted no app link" "$out"
 check_contains "the consequence is named" "will not show this host" "$out"
+
+# --- 6. a missing desktop app is warned about -------------------------------
+#
+# The app can only show the Allow prompt while it runs, so a host paired
+# while it is off ends up peer-linked with the app side never set up.
+# The catalog cannot be read back, so the warning is the one early
+# signal the kit can give.
+FAKE_APP_RUNNING=1
+pair_offer_app_link "t3code://pair?pairingUrl=warn" > "$work/out" 2>&1
+out="$(cat "$work/out")"
+check_contains "a missing desktop app is warned about" \
+  "the T3 Code desktop app does not appear to be running" "$out"
+check_contains "the operator is told to start it" "start it" "$out"
+FAKE_APP_RUNNING=0
 
 echo ""
 if [ "$fail" -eq 0 ]; then

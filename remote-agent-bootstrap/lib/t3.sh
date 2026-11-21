@@ -121,6 +121,82 @@ rb_t3_link() {
   "$cmd" environment link "$url" --pairing-code "$token" --access "$access"
 }
 
+# rb_t3_desktop_app_running — reports whether the T3 Code desktop app appears to
+# be running on this machine. The app registers a host in its Environments list
+# only after a human clicks Allow, and it can only show that prompt while it
+# runs, so a host paired while the app is off ends up peer-linked with the app
+# side never set up. This is the one app-side condition the kit can see; the
+# catalog itself is encrypted and has no CLI (GUIDE.md).
+#
+# The signal is a process scan for the app's install path, the same path
+# rb_t3_open_app_link launches. It is deliberately NOT the `t3code` systemd
+# user unit: that unit runs `t3 serve` on a target, so it says nothing about
+# the desktop app on the control machine.
+rb_t3_desktop_app_running() {
+  pgrep -f 'T3 Code' >/dev/null 2>&1
+}
+
+# rb_t3_offer_app_link PAIR_OUT — surface the app link from a remote
+# pairing run: print it, warn when the desktop app is not running, try
+# to open it, and record the outcome in PAIR_APP_PENDING / PAIR_NOTE for
+# the caller's summary. The app link is the second, one-time credential;
+# only it populates the desktop app's "Environments" catalog, and only
+# after a human clicks Allow. Always returns 0 — a missing or
+# unopenable app link never fails the pair.
+rb_t3_offer_app_link() {
+  local pair_out="$1"
+  local app_row app_link
+
+  app_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "APP" {print; exit}')"
+  if [ -z "$app_row" ]; then
+    echo "    [skip] no app link in the pairing output (older t3 build)"
+    PAIR_NOTE="no app link in the pairing output; the app's environment list will not show it"
+    return 0
+  fi
+  app_link="$(printf '%s' "$app_row" | awk -F'\t' '{print $2}')"
+
+  # The app link is printed as well as opened. The opener consumes it, so
+  # without this the operator has no way to open it again — and the link
+  # is one-time, so "open it again" is exactly what they need when the
+  # app does not come to the foreground.
+  echo "    [OK] app link (open this in T3 Code, then click Allow):"
+  echo "        $app_link"
+
+  # From here on an app-side approval is outstanding: the link exists
+  # and a human still has to open it and click Allow.
+  PAIR_APP_PENDING=true
+
+  # The app can only show the Allow prompt while it is running, so a
+  # host paired while it is off ends up peer-linked with the app side
+  # never set up. The catalog cannot be read back, so this check is the
+  # one early warning the kit can give.
+  if ! rb_t3_desktop_app_running; then
+    echo "    [WARN] the T3 Code desktop app does not appear to be running;" >&2
+    echo "           start it, then open the link above and click Allow." >&2
+  fi
+
+  if [ "$RB_OPEN_APP_LINKS" != true ]; then
+    PAIR_NOTE="the app link was not opened (--no-open); the app's environment list will not show it yet"
+    return 0
+  fi
+
+  # Open the URL with the desktop app's handler. gio handles custom
+  # schemes on GNOME; xdg-open often does not; the binary itself is the
+  # last resort and works everywhere.
+  if rb_t3_open_app_link "$app_link"; then
+    echo "    [*] T3 Code is asking to add this environment — click Allow to finish."
+    # The app link is what populates the app's environment catalog. Until
+    # a human clicks Allow, the host is still missing from the app even
+    # though the peer link works — and that is the state that made a
+    # peer-linked host look like it had vanished.
+    PAIR_NOTE="the app link was opened; the app's environment list shows this host once Allow is clicked"
+  else
+    echo "    [WARN] could not open the app link; open it manually:" >&2
+    PAIR_NOTE="the app link was not opened; the app's environment list will not show it until you open it and click Allow"
+  fi
+  return 0
+}
+
 # rb_t3_open_app_link LINK — hand a t3code:// app link to the desktop app.
 #
 # The app link is a second, one-time credential, separate from the peer

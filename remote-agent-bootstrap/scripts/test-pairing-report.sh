@@ -69,7 +69,8 @@ trap 'rm -rf "${work:-/nonexistent}"' EXIT
 sed -n '/^pair_host() {/,/^}/p' "$DIR/deploy.sh" > "$work/pair_host.sh"
 sed -n '/^pair_phase() {/,/^}/p' "$DIR/deploy.sh" > "$work/pair_phase.sh"
 sed -n '/^report_link_expiry() {/,/^}/p' "$DIR/deploy.sh" > "$work/report_link_expiry.sh"
-for f in pair_host pair_phase report_link_expiry; do
+sed -n '/^rb_t3_offer_app_link() {/,/^}/p' "$DIR/lib/t3.sh" > "$work/rb_t3_offer_app_link.sh"
+for f in pair_host pair_phase report_link_expiry rb_t3_offer_app_link; do
   if [ ! -s "$work/$f.sh" ]; then
     echo "FAIL: could not extract $f() from deploy.sh" >&2
     exit 1
@@ -90,6 +91,7 @@ DEPLOYED_HOSTS=()
 PAIR_RESULT=""
 PAIR_REASON=""
 PAIR_NOTE=""
+PAIR_APP_PENDING=false
 
 # The stubs. The behaviour is keyed on the TARGET, so one run can mix a
 # host that pairs and a host that does not.
@@ -103,6 +105,10 @@ FAKE_LINK_RC=0
 FAKE_LINK_OUT=""
 FAKE_RESOLVED_ID=""
 FAKE_EXPIRY=""
+# FAKE_APP_RUNNING — 0 means the T3 Code desktop app appears to be running
+# (the default), 1 means it does not, which triggers the app-pending
+# warning.
+FAKE_APP_RUNNING=0
 
 # shellcheck source=/dev/null
 source "$work/pair_host.sh"
@@ -110,6 +116,8 @@ source "$work/pair_host.sh"
 source "$work/pair_phase.sh"
 # shellcheck source=/dev/null
 source "$work/report_link_expiry.sh"
+# shellcheck source=/dev/null
+source "$work/rb_t3_offer_app_link.sh"
 
 host_deployed() {
   local h
@@ -129,6 +137,9 @@ rb_t3_link() {
   echo "linked"
   return 0
 }
+rb_t3_desktop_app_running() { return "$FAKE_APP_RUNNING"; }
+# The real opener would launch the desktop app; here it always succeeds.
+rb_t3_open_app_link() { return 0; }
 
 # pair_host_to FILE — run pair_host, writing its output to FILE.
 #
@@ -252,7 +263,7 @@ remote_run_script() {
   esac
 }
 summary="$(printf 'y\ny\n' | pair_phase 2>&1)"
-check_contains "the summary reports the pairing counts" "1 linked, 1 failed, 0 skipped" "$summary"
+check_contains "the summary reports the pairing counts" "1 linked, 0 awaiting Allow in the app, 1 failed, 0 skipped" "$summary"
 check_contains "the summary names the failed host" "instabox:box-1" "$summary"
 check_contains "the summary repeats the cause" "tailscale control connection is unhealthy" "$summary"
 check_contains "the summary names the linked host" "instabox:box-2" "$summary"
@@ -270,7 +281,7 @@ FAKE_RESOLVED_ID=""
 TARGETS=("instabox:box-1")
 DEPLOYED_HOSTS=("instabox:box-1")
 summary="$(printf 'n\n' | pair_phase 2>&1)"
-check_contains "a skipped host is counted as skipped" "0 linked, 0 failed, 1 skipped" "$summary"
+check_contains "a skipped host is counted as skipped" "0 linked, 0 awaiting Allow in the app, 0 failed, 1 skipped" "$summary"
 check_contains "the summary names the skipped host" "instabox:box-1" "$summary"
 
 # --- 7. a host that did not deploy is reported ------------------------------
@@ -278,7 +289,7 @@ TARGETS=("instabox:box-1")
 DEPLOYED_HOSTS=()
 summary="$(printf 'y\n' | pair_phase 2>&1)"
 check_contains "a host that did not deploy is counted as skipped" \
-  "0 linked, 0 failed, 1 skipped" "$summary"
+  "0 linked, 0 awaiting Allow in the app, 0 failed, 1 skipped" "$summary"
 check_contains "the summary says it was not deployed" "not deployed" "$summary"
 
 # --- 8. the peer link's expiry is reported ---------------------------------
@@ -299,13 +310,16 @@ check_contains "the expiry is in the summary" "2026-12-17T16:30:13.177Z" "$summa
 check_contains "the expiry names the host" "instabox:box-1" "$summary"
 check_contains "the summary says when to re-pair" "re-pair" "$summary"
 check_contains "the re-pair command is given" "./t3-pair.sh" "$summary"
+# The APP row means the app link still needs a human Allow: the host is
+# reported as its own state, not as plain "linked".
+check_contains "a pending app approval is its own state" "peer-linked, app pending" "$summary"
 
 # The expiry is a note, not a failure: a link with no readable expiry
 # still pairs, and the summary does not claim one.
 FAKE_EXPIRY=""
 summary="$(printf 'y\n' | pair_phase 2>&1)"
-check "a link with no readable expiry still pairs" "1 linked, 0 failed, 0 skipped" \
-  "$(printf '%s\n' "$summary" | grep -o '[0-9]* linked, [0-9]* failed, [0-9]* skipped' | head -1)"
+check "a link with no readable expiry still pairs" "1 linked, 1 awaiting Allow in the app, 0 failed, 0 skipped" \
+  "$(printf '%s\n' "$summary" | grep -o '[0-9]* linked, [0-9]* awaiting Allow in the app, [0-9]* failed, [0-9]* skipped' | head -1)"
 case "$summary" in
   *"Peer link expiry"*)
     fail=$((fail + 1))
@@ -316,6 +330,24 @@ case "$summary" in
     echo "  ok   no expiry section without an expiry"
     ;;
 esac
+
+# --- 8b. the app-not-running warning ----------------------------------------
+#
+# The app can only show the Allow prompt while it runs, so a host paired
+# while it is off ends up peer-linked with the app side never set up.
+# The kit cannot read the app's catalog back, so the warning is the one
+# early signal it can give.
+FAKE_APP_RUNNING=1
+FAKE_RESOLVED_ID=""
+FAKE_LINK_RC=0
+FAKE_PAIR_OUT="SERVE_STATE: ACTIVE
+URL\thttps://box-1.tail.ts.net\tTOKEN123\t2026-12-16T19:00:00Z
+APP\tt3code://pair/abc\tTOKEN456\t2026-12-16T19:00:00Z
+"
+pair_host_to "$work/warn.out" "instabox:box-1"
+check_contains "a missing desktop app is warned about" \
+  "the T3 Code desktop app does not appear to be running" "$(cat "$work/warn.out")"
+FAKE_APP_RUNNING=0
 
 # --- 9. the expiry report works on its own ---------------------------------
 #

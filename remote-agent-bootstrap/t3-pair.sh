@@ -27,6 +27,7 @@
 #   ./t3-pair.sh instabox:dev-box      Pair one provider target
 #   ./t3-pair.sh --ttl 30m             Longer token lifetime
 #   ./t3-pair.sh --no-link             Mint the token, print the link command
+#   ./t3-pair.sh --app-only            Re-offer the app link without re-linking
 #   ./t3-pair.sh --dry-run             Print what would happen, change nothing
 #
 # Configuration:
@@ -61,6 +62,7 @@ ACCESS="full-access"
 LABEL=""
 DRY_RUN=false
 DO_LINK=true
+APP_ONLY=false
 TARGETS=()
 
 # ---------------------------------------------------------------------------
@@ -103,6 +105,7 @@ while [ $# -gt 0 ]; do
     --label=*)         LABEL="${1#*=}"; shift ;;
     --no-link)         DO_LINK=false; shift ;;
     --link)            DO_LINK=true; shift ;;
+    --app-only)        APP_ONLY=true; shift ;;
     --dry-run)         DRY_RUN=true; shift ;;
     -h|--help)         usage; exit 0 ;;
     --)                shift; TARGETS+=("$@"); break ;;
@@ -252,6 +255,14 @@ pair_offer_app_link() {
   fi
   echo "  [OK] app link (open this in T3 Code, then click Allow):"
   echo "        $link"
+  # The app can only show the Allow prompt while it is running, so a
+  # host paired while it is off ends up peer-linked with the app side
+  # never set up. The catalog cannot be read back, so this check is the
+  # one early warning the kit can give.
+  if ! rb_t3_desktop_app_running; then
+    echo "  [WARN] the T3 Code desktop app does not appear to be running;"
+    echo "         start it, then open the link above and click Allow."
+  fi
   if rb_t3_open_app_link "$link"; then
     echo "  [*] T3 Code is asking to add this environment — click Allow to finish."
     echo "      Until then the app's environment list will not show this host."
@@ -324,6 +335,24 @@ for host in "${TARGETS[@]}"; do
   # dropped here — a host that is peer-linked but missing from the app is
   # exactly the state that made it look like it had vanished.
   APP_LINK="$(pair_app_link "$REMOTE_OUT")"
+
+  if [ "$APP_ONLY" = true ]; then
+    # --app-only re-triggers just the app side: the peer link is reported
+    # but never re-linked, and a fresh app link is minted and offered.
+    # The peer token the remote minted goes unused — it is single-use
+    # and expires on its own.
+    if [ -n "$(rb_t3_cli)" ]; then
+      if rb_t3_host_linked "$host"; then
+        echo "  [OK] peer link already in place (kept; --app-only does not re-link)."
+      else
+        echo "  [note] no peer link for $host; run without --app-only to link it."
+      fi
+    fi
+    pair_offer_app_link "$APP_LINK"
+    echo ""
+    PAIR_OK=$((PAIR_OK + 1))
+    continue
+  fi
 
   echo "  Environment URL : $BASE_URL"
   echo "  Pairing code    : $TOKEN"
