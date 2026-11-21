@@ -705,12 +705,12 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `Cannot SSH to <host>` | SSH alias doesn't resolve, key missing, target down | Check `ssh_config`, test `ssh -F ~/.config/remote-agent-bootstrap/ssh_config <host> 'echo ok'` |
+| `Cannot SSH to <host>` | SSH alias doesn't resolve, key missing, target down | Check `ssh_config`, test `ssh -F ~/.config/remote-agent-bootstrap/ssh_config <host> 'echo ok'`. The kit passes `-F` only when that file exists; a host configured in `~/.ssh/config` alone is reached with plain `ssh <host>` |
 | `MAGPIE_GATEWAY_KEY not set` | No `config.toml`, no env var, not a TTY | Set `MAGPIE_GATEWAY_KEY` in `config.toml` or export it |
 | `Provider setup failed` | Wrong URL, wrong key, gateway unreachable | Verify `MAGPIE_GATEWAY_URL` from target: `curl <url>/v1/models` |
 | `Tailscale: NEEDS AUTH` | `TAILSCALE_AUTH_KEY` missing or invalid | Add key to `config.toml`, or run `sudo tailscale up` manually on target |
 | `tailscale` column reads `DEGRADED` | tailscaled is up but its control connection is wedged (long-poll dead; Serve HTTPS times out) | On the target: `sudo systemctl restart tailscaled`; then re-run `./status.sh tailscale` |
-| `magpie provider test hub` fails | Gateway not serving, key invalid | On hub: `magpie provider test hub`; on target: `curl <url>/v1/models` |
+| `magpie provider test hub` fails | Gateway not serving, key invalid | On the target (the provider `hub` is configured there): `magpie provider test hub`; on the hub: `curl http://127.0.0.1:3425/v1/models` |
 | `401 ... is not an enabled magpie gateway key` from a target, but `200` on the hub's `127.0.0.1` | The key is not the hub's LAN key, so the hub refuses it from another machine | See "The key must be allowed on the LAN" above; point the hub's `lanKey` at that key and restart the gateway |
 | Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.toml` |
 | `MAGPIE MISSING` in status | `magpie` not on the remote non-interactive PATH | The probe exports `~/.local/bin` and `~/.magpie/bin`; if magpie lives elsewhere, add it to the remote PATH |
