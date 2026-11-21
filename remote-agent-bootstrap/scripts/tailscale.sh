@@ -3,19 +3,35 @@
 #
 # Run on the target by deploy.sh. The auth key is read from a staged file
 # rather than a command line, so it never shows up in `ps` output.
-# pipefail: the install pipe must fail when curl fails — without it an
-# empty stdin makes `sh` exit 0 and the installed-marker below is touched
-# on a host where nothing was installed.
+# The vendor installer is downloaded, digest-checked against the pin
+# below, and only then executed — a changed upstream script fails closed.
 set -eo pipefail
 
-# The staged auth key and any captured login output must not outlive the
-# script, on any exit path — including the ones a trap covers. The login
-# output file is only assigned later; the guard handles that.
+# The staged auth key, captured login output, and the downloaded installer
+# must not outlive the script, on any exit path — including trap-covered
+# ones. The login output and installer files are only assigned later; the
+# guards handle that.
 ts_login_out=""
-trap 'rm -f /tmp/.ts_key; [ -z "$ts_login_out" ] || rm -f "$ts_login_out"' EXIT
+ts_install_sh=""
+trap 'rm -f /tmp/.ts_key; [ -z "$ts_login_out" ] || rm -f "$ts_login_out"; [ -z "$ts_install_sh" ] || rm -f "$ts_install_sh"' EXIT
+
+# sha256 of https://tailscale.com/install.sh as reviewed on 2026-11-22.
+# Tailscale ships installer updates; when this pin fails, fetch the new
+# script, review the diff, and update the pin deliberately.
+TS_INSTALL_SHA256="4207f322e10ad26b3054abe7c99dfb54da09843c8d0a50d0a82f8eff4972a0d1"
 
 if ! command -v tailscale >/dev/null 2>&1; then
-  curl -fsSL https://tailscale.com/install.sh | sh
+  ts_install_sh="$(mktemp "${TMPDIR:-/tmp}/rb-ts-install.XXXXXX")"
+  curl -fsSL https://tailscale.com/install.sh -o "$ts_install_sh"
+  got="$( { sha256sum "$ts_install_sh" 2>/dev/null || shasum -a 256 "$ts_install_sh" 2>/dev/null; } | cut -d' ' -f1)"
+  if [ "$got" != "$TS_INSTALL_SHA256" ]; then
+    echo "    [FAIL] tailscale install.sh digest $got != pinned $TS_INSTALL_SHA256" >&2
+    echo "    [FAIL] The vendor script changed; review https://tailscale.com/install.sh" >&2
+    echo "    [FAIL] and update TS_INSTALL_SHA256 in scripts/tailscale.sh." >&2
+    exit 1
+  fi
+  sh "$ts_install_sh"
+  rm -f "$ts_install_sh"; ts_install_sh=""
   # Mark that the deploy installed Tailscale, so --uninstall knows to remove
   # it. A host that already had Tailscale gets no marker and is left alone.
   touch "$HOME/.rb-installed-tailscale"

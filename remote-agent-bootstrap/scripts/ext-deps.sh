@@ -13,14 +13,11 @@ export PATH="$HOME/.local/bin:$PATH"
 
 INSTALLER=""
 # `.js` first: both runners execute it, while a `.ts` installer needs bun
-# or a node with type stripping.
+# or a node with type stripping. Only the synced tree is a candidate — a
+# /tmp fallback would execute whatever another local user planted there.
 for cand in \
   "$HOME/.pi/agent/extensions/lib/install-deps.js" \
-  "$HOME/.pi/agent/extensions/lib/install-deps.ts" \
-  "/tmp/deps/lib/install-deps.js" \
-  "/tmp/deps/lib/install-deps.ts" \
-  "/tmp/deps/install-deps.js" \
-  "/tmp/deps/install-deps.ts"
+  "$HOME/.pi/agent/extensions/lib/install-deps.ts"
 do
   if [ -f "$cand" ]; then INSTALLER="$cand"; break; fi
 done
