@@ -102,7 +102,7 @@ case "$1" in
   environment)
     if [ "$2" = "list" ]; then
       if [ "${RB_VFR_LINKED:-0}" = "1" ]; then
-        printf '%s\n' '[{"environmentId":"env-1","label":"testbox","status":"connected","urls":["https://testbox.example.ts.net"]}]'
+        printf '%s\n' '[{"environmentId":"env-1","label":"testbox","status":"connected","urls":["https://testbox.example.ts.net"],"expiresAt":"2099-01-01T00:00:00Z"}]'
       else
         printf '%s\n' '[]'
       fi
@@ -165,10 +165,10 @@ if [ "$(pair_calls)" -ge 1 ]; then
 else
   bad "t3-pair.sh did not run during the restore; the peer link was lost"
 fi
-if grep -q '^t3-pair instabox:testbox$' "$WORK/calls.txt"; then
-  ok "t3-pair.sh was called with the target spelling"
+if grep -qE '^t3-pair instabox:testbox --label testbox --ttl [0-9]+s$' "$WORK/calls.txt"; then
+  ok "t3-pair.sh was called with the target spelling, the link's own label, and a ttl derived from expiresAt"
 else
-  bad "t3-pair.sh was not called with 'instabox:testbox'"
+  bad "t3-pair.sh was not called with 'instabox:testbox --label testbox --ttl <n>s'"
 fi
 
 # --- scenario 2: unlinked target ---------------------------------------
