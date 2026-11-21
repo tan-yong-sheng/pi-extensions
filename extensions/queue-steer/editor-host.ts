@@ -91,7 +91,7 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			};
 
 			const embedsWorkingStatus = "embedWorkingStatus" in editor && editor.embedWorkingStatus === true;
-			editor.render = (width: number): string[] => {
+			editor.render = (width: number): readonly string[] => {
 				if (state.editSession && !state.renderingInline) {
 					return embedsWorkingStatus ? extractEmbeddedStatusBorder(renderEditor(width)) : [];
 				}
