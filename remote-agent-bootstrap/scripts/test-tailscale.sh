@@ -116,6 +116,12 @@ case "\$1" in
     esac
     ;;
   up)
+    # A stale node re-registers only with --reset; the real `tailscale up`
+    # refuses the stale identity without it, so the fake must too.
+    if [ "$connected" = stale ] && ! printf '%s\n' \$* | grep -q -- '--reset'; then
+      echo "error: stale node identity; re-registration needs --reset" >&2
+      exit 1
+    fi
     if [ $up_rc -eq 0 ]; then
       touch "\$marker"
       echo "Success."
@@ -237,7 +243,7 @@ run_script() {
   # The fake control plane remembers a successful login in a marker file.
   # It is cleared here so each case starts from a known state.
   rm -f "$work/.online"
-  HOME="$work/home" PATH="$work/bin:/usr/bin:/bin" RB_TS_ONLINE_WAIT=1 bash "$DIR/scripts/tailscale.sh" 2>&1
+  HOME="$work/home" PATH="$work/bin:/usr/bin:/bin" RB_TS_ONLINE_WAIT=1 RB_TS_FAKE_DIR="$work" bash "$DIR/scripts/tailscale.sh" 2>&1
 }
 
 # --- a failed login must fail the script ----------------------------------
@@ -324,8 +330,8 @@ esac
 # the first login ran. The retry is what makes the step survive it.
 cat > "$work/bin/tailscale" << 'EOF'
 #!/bin/sh
-counter=/tmp/.ts_fake_counter
-marker=/tmp/.ts_fake_online
+counter="${RB_TS_FAKE_DIR:-/tmp}/.ts_fake_counter"
+marker="${RB_TS_FAKE_DIR:-/tmp}/.ts_fake_online"
 case "$1" in
   status)
     if [ -f "$marker" ]; then
@@ -355,10 +361,10 @@ case "$1" in
 esac
 EOF
 chmod +x "$work/bin/tailscale"
-rm -f /tmp/.ts_fake_counter /tmp/.ts_fake_online
+rm -f "$work/.ts_fake_counter" "$work/.ts_fake_online"
 out="$(run_script)"
 rc=$?
-rm -f /tmp/.ts_fake_counter /tmp/.ts_fake_online
+rm -f "$work/.ts_fake_counter" "$work/.ts_fake_online"
 check "a transient failure is retried and succeeds" "0" "$rc"
 case "$out" in
   *"retrying tailscale login"*) check "the retry is visible" "yes" "yes" ;;

@@ -29,8 +29,8 @@ file. The ones that carry the most weight:
 - **group** — the top-level product area a component belongs to. Every
   component is in exactly one group, and every group has a drill-down.
   See ADR-005.
-- **target** — the machine the kit acts on, named `instabox:<machine>`.
-  See ADR-002 and ADR-013.
+- **target** — the machine the kit acts on: a bare SSH host name
+  (read from ssh_config) or `instabox:<machine>`. See ADR-002 and ADR-013.
 - **transport** — the seam that reaches a target: `lib/transport.sh` over
   `lib/ssh.sh` and `lib/instabox.sh`. See ADR-002.
 - **account** — a named set of provider credentials; it names its

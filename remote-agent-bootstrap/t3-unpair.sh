@@ -148,8 +148,12 @@ LINKS_TSV=""
 LINKS_LISTED=false
 
 read_links() {
-  LINKS_TSV="$(rb_t3_list_links)"
-  [ -n "$LINKS_TSV" ] && LINKS_LISTED=true
+  if LINKS_TSV="$(rb_t3_list_links)"; then
+    LINKS_LISTED=true
+  else
+    LINKS_TSV=""
+    LINKS_LISTED=false
+  fi
   return 0
 }
 
@@ -301,11 +305,6 @@ else
       echo "--- $host"
       unpair_host "$host" || FAILED=$((FAILED + 1))
     done
-    # Sweep whatever is still dead, but only in fleet mode. An explicit host
-    # wins: sweeping would also unlink unrelated dead environments.
-    if [ "$EXPLICIT_TARGETS" = false ]; then
-      prune_dead
-    fi
   fi
 fi
 

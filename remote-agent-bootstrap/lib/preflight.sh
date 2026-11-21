@@ -129,10 +129,18 @@ rb_preflight_deploy() {
     done < <(rb_config_accounts)
   fi
 
-  local rc=0 sub account
+  local rc=0 sub account st
 
   for account in "${accounts[@]}"; do
-    rb_preflight_instabox_key "$account" || rc=1
+    if rb_preflight_instabox_key "$account"; then
+      :
+    else
+      st=$?
+      # rc=2 is a WARN: the API did not answer, so the key is neither
+      # proven dead nor proven alive. The deploy continues (ADR-015);
+      # only a rejected key (rc=1) fails the gate.
+      [ "$st" -eq 2 ] || rc=1
+    fi
   done
 
   rb_preflight_gateway "$GATEWAY_URL" "$MAGPIE_GATEWAY_KEY" || rc=1

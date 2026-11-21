@@ -215,9 +215,9 @@ done < <(rows)
 #                          the control machine, never installed on a target
 #   test-t3-unpair.sh      the test for the T3 unpair flow; runs on the
 #                          control machine, never installed on a target
-#   component-state.sh     the component probe the fleet verifier runs on
-#                          a target; runs on the control machine, never
-#                          installed on a target
+#   component-state.sh     the component probe the fleet verifier stages
+#                          on a target for the length of a run;
+#                          control-sourced, never installed on a target
 #   verify-fleet.sh        the fleet verifier; runs on the control
 #                          machine, never installed on a target
 while IFS= read -r script; do

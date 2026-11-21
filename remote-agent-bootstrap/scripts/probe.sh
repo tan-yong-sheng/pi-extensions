@@ -130,15 +130,19 @@ fi
 pi_ver=""; pi_ext_count="0"; pi_runtime=""
 if [ "$pi_present" -eq 1 ]; then
   pi_ver="$(safe "$(pi --version 2>/dev/null | head -1 || true)")"
-  if [ -d "$HOME/.pi/agent/extensions" ]; then
-    pi_ext_count="$(find "$HOME/.pi/agent/extensions" -maxdepth 1 -mindepth 1 \( -type d -o -name '*.ts' -o -name '*.js' \) 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
-  fi
   if command -v bun >/dev/null 2>&1; then
     pi_runtime="bun $(bun --version 2>/dev/null | head -1 || true)"
   elif command -v node >/dev/null 2>&1; then
     pi_runtime="node $(node --version 2>/dev/null | head -1 || true)"
   fi
   pi_runtime="$(safe "$pi_runtime")"
+fi
+
+# The extensions tree is synced independently of the pi CLI
+# (--no-coding-agent deployments still get it), so count it outside
+# the pi_present branch.
+if [ -d "$HOME/.pi/agent/extensions" ]; then
+  pi_ext_count="$(find "$HOME/.pi/agent/extensions" -maxdepth 1 -mindepth 1 \( -type d -o -name '*.ts' -o -name '*.js' \) 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
 fi
 
 # --- extensions -----------------------------------------------------------
@@ -266,10 +270,14 @@ fi
 
 magpie_col="MISSING"
 if [ "$magpie_present" -eq 1 ]; then
-  if [ "$daemon" = "OK" ]; then
-    magpie_col="OK"
-  else
+  if [ "$daemon" != "OK" ]; then
     magpie_col="DOWN"
+  elif ! magpie provider test hub >/dev/null 2>&1; then
+    magpie_col="FAIL"
+  elif [ "$routing_count" -eq 0 ]; then
+    magpie_col="PARTIAL"
+  else
+    magpie_col="OK"
   fi
 fi
 

@@ -105,6 +105,8 @@ fi
 out="$(run_bounded --dry-run --keep --all)"; rc=$?
 if hung "$rc"; then
   bad "--keep --all hangs"
+elif printf '%s' "$out" | grep -q "unknown option"; then
+  bad "--keep was rejected as an unknown option"
 else
   ok "--keep --all terminates"
 fi

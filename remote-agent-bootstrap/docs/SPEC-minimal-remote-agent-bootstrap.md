@@ -27,7 +27,7 @@ Verified in `feat/remote-agent-bootstrap-minimal` at `4dd4dc7`.
 | Snapshot create and list | `providers/instabox.sh snapshot` and `snapshots` on `POST /v1/machines/$id/snapshots` and `GET /v1/snapshots`. |
 | Create and deploy in one command | `providers/instabox.sh create --name <n> --bootstrap` chains into `deploy.sh instabox:<n>`. |
 | Deploy apps on the target | `deploy.sh` over the transport seam, driven by the registry `lib/components.tsv`. |
-| Uninstall apps on the target | `deploy.sh --uninstall <target>` runs `scripts/teardown.sh` on the target in reverse order. |
+| Uninstall apps on the target | `deploy.sh --uninstall <target>` runs `scripts/teardown.sh` on the target. |
 | Remote pairing code creation | `t3-pair.sh` runs `t3 pair` on the target and parses `Token`, `Pairing URL`, `Expires`. |
 | Reachability without Tailscale | Instabox REST `exec` endpoint, or a managed SSH token in `ssh.d/<name>.conf`. |
 | Secrets and targets | `config.env` holds the four secrets at mode 0600. `vms.txt` lists targets. `ssh.d/` holds per-machine SSH entries. |

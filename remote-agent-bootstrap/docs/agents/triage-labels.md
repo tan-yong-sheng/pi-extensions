@@ -41,7 +41,9 @@ When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the 
 ## State transitions
 
 An issue with no `Status:` line is untriaged and goes to `needs-triage`
-first. From there it moves to `needs-info`, `ready-for-agent`,
+first - except an unclaimed `/wayfinder` ticket, which the frontier scan in
+`issue-tracker.md` picks up on its own. From there it moves to `needs-info`,
+`ready-for-agent`,
 `ready-for-human`, or `wontfix`. `needs-info` returns to `needs-triage`
 once the reporter replies. The maintainer can override at any time; flag
 transitions that look unusual and ask before proceeding.

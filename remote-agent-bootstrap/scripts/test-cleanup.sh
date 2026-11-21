@@ -107,8 +107,10 @@ unset BASHPID
 )
 
 # The parent's state must still be here: the subshell did not run the
-# parent's cleanup.
+# parent's cleanup. And the subshell's own cleanup must have run: the
+# directory it registered is gone.
 [ -d "$parent_state" ] || exit 1
+[ ! -e "$work/sub-added" ] || exit 1
 CASE
 if bash "$work/case-bash32.sh" "$DIR" "$work"; then
   pass=$((pass + 1))
@@ -160,8 +162,10 @@ trap 'rm -rf "$parent_state"' EXIT
 )
 
 # The parent's state must still be here: the subshell did not run the
-# parent's cleanup.
+# parent's cleanup. And the subshell's own cleanup must have run: the
+# directory it registered is gone.
 [ -d "$parent_state" ] || exit 1
+[ ! -e "$work/sub-added" ] || exit 1
 CASE
 if bash "$work/case-subshell.sh" "$DIR" "$work"; then
   pass=$((pass + 1))

@@ -332,12 +332,63 @@ else
   # re-register and the login fails where a fresh registration would have
   # worked. This is the one place a new node id is minted, and it is only
   # reached when the identity-preserving restart did not work.
+  # `tailscale up --reset` clears every setting it is not told
+  # about — advertised routes and the exit node included — so
+  # re-registering would silently drop the operator's config. Snapshot
+  # the prefs and hand the supported ones back as flags. Without jq or
+  # python3 the prefs cannot be read and the login behaves as before.
+  ts_up_args=(--reset)
+  ts_prefs_file="$(mktemp /tmp/.ts_prefs.XXXXXX 2>/dev/null || true)"
+  if [ -n "$ts_prefs_file" ]; then
+    sudo tailscale debug prefs > "$ts_prefs_file" 2>/dev/null || : > "$ts_prefs_file"
+    ts_status_file="$ts_prefs_file.status"
+    printf '%s' "$ts_status" > "$ts_status_file"
+    ts_routes=""
+    ts_exit_ip=""
+    if command -v jq >/dev/null 2>&1; then
+      { IFS= read -r ts_routes || true
+        IFS= read -r ts_exit_ip || true
+      } < <(jq -rs --slurpfile st "$ts_status_file" '
+        .[0] as $prefs | $st[0] as $st |
+        ([( $prefs.AdvertiseRoutes // [] )[]] | join(",")),
+        ((( $prefs.ExitNodeID // "" ) | select(. != "")) as $id |
+          ( $st.Peer[$id].TailscaleIPs // [] )[0] // "")
+      ' "$ts_prefs_file" 2>/dev/null)
+    elif command -v python3 >/dev/null 2>&1; then
+      { IFS= read -r ts_routes || true
+        IFS= read -r ts_exit_ip || true
+      } < <(python3 - "$ts_prefs_file" "$ts_status_file" 2>/dev/null <<'PY'
+import json, sys
+try:
+    prefs = json.load(open(sys.argv[1]))
+except Exception:
+    prefs = {}
+try:
+    st = json.load(open(sys.argv[2]))
+except Exception:
+    st = {}
+routes = ",".join(prefs.get("AdvertiseRoutes") or [])
+eid = prefs.get("ExitNodeID") or ""
+ip = ""
+if eid:
+    peer = (st.get("Peer") or {}).get(eid) or {}
+    ips = peer.get("TailscaleIPs") or []
+    ip = ips[0] if ips else ""
+print(routes)
+print(ip)
+PY
+)
+    fi
+    [ -n "$ts_routes" ] && ts_up_args+=(--advertise-routes="$ts_routes")
+    [ -n "$ts_exit_ip" ] && ts_up_args+=(--exit-node="$ts_exit_ip")
+    rm -f "$ts_prefs_file" "$ts_status_file"
+  fi
   echo "    [*] registering the node (this gives the host a new node id)"
   ts_login_ok=false
   for attempt in 1 2; do
     [ "$attempt" -gt 1 ] && echo "    [*] retrying tailscale login..."
     set +e
-    sudo tailscale up --reset --auth-key="file:/tmp/.ts_key" > "$ts_login_out" 2>&1
+    sudo tailscale up "${ts_up_args[@]}" --auth-key="file:/tmp/.ts_key" > "$ts_login_out" 2>&1
     ts_rc=$?
     set -e
     # Redact the key from the captured output before printing it.

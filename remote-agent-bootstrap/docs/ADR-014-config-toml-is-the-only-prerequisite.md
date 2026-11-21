@@ -177,15 +177,17 @@ manual access, and by nothing else.
 
 ### 6. The error message names the actual cause
 
-The three distinct failures get three distinct messages:
+The four distinct failures get four distinct messages:
 
 | Situation | Message |
 |---|---|
 | No account configured | No account is configured. |
 | An account has no key, or an unsupported provider | Account 'X' is not set up correctly. |
+| The key is present but the API list call failed | Could not read the machine list for account 'X'. |
 | The account is fine, but its fleet is empty | Account 'X' has no machines. |
 
-The third names the remedy — create one.
+The last names the remedy — create one. A failed list call is not an
+empty fleet, so it does not suggest creating a machine.
 
 ### 7. An explicit `--account` wins over an exported `INSTABOX_API_KEY`
 

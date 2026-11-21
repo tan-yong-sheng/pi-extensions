@@ -80,16 +80,16 @@ rb_ssh_managed_block alpha ssh.instabox.sh 2222 ibssh_NEW > "$work/alpha.new"
 rb_ssh_host_compose "$work/ssh_config" alpha "$work/alpha.new" > "$work/composed"
 
 # The operator's block, verbatim, before and after.
-grep -A2 "Host my-laptop" "$work/ssh_config" > "$work/op.before"
-grep -A2 "Host my-laptop" "$work/composed" > "$work/op.after"
+rb_ssh_host_extract "$work/ssh_config" my-laptop > "$work/op.before"
+rb_ssh_host_extract "$work/composed" my-laptop > "$work/op.after"
 if cmp -s "$work/op.before" "$work/op.after"; then
   check "operator block byte-identical after a managed replace" "ok" "ok"
 else
   check "operator block byte-identical after a managed replace" "ok" "changed"
 fi
-# The neighbour managed block too.
-grep -A1 "Host beta" "$work/ssh_config" > "$work/beta.before"
-grep -A1 "Host beta" "$work/composed" > "$work/beta.after"
+# The neighbour managed block too — the whole block, not just its head.
+rb_ssh_host_extract "$work/ssh_config" beta > "$work/beta.before"
+rb_ssh_host_extract "$work/composed" beta > "$work/beta.after"
 if cmp -s "$work/beta.before" "$work/beta.after"; then
   check "neighbour block byte-identical after a managed replace" "ok" "ok"
 else
@@ -118,10 +118,15 @@ if grep -q "Host beta" "$work/removed"; then
 else
   check "removed block is gone" "gone" "gone"
 fi
-if grep -q "Host alpha" "$work/removed" && grep -q "Host my-laptop" "$work/removed"; then
-  check "siblings survive a removal" "ok" "ok"
+rb_ssh_host_extract "$work/ssh_config" alpha > "$work/alpha.rem.before"
+rb_ssh_host_extract "$work/ssh_config" my-laptop > "$work/op.rem.before"
+rb_ssh_host_extract "$work/removed" alpha > "$work/alpha.rem.after"
+rb_ssh_host_extract "$work/removed" my-laptop > "$work/op.rem.after"
+if cmp -s "$work/alpha.rem.before" "$work/alpha.rem.after" \
+  && cmp -s "$work/op.rem.before" "$work/op.rem.after"; then
+  check "siblings survive a removal byte-identical" "ok" "ok"
 else
-  check "siblings survive a removal" "ok" "lost"
+  check "siblings survive a removal byte-identical" "ok" "lost"
 fi
 rb_sshconfig_replace "$work/ssh_config" "$work/removed"
 check "removal wrote through" "gone" \

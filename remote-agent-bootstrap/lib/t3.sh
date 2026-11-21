@@ -152,7 +152,19 @@ rb_t3_open_app_link() {
   fi
   if [ -x "/opt/T3 Code (Nightly)/t3code" ]; then
     "/opt/T3 Code (Nightly)/t3code" "$link" &
-    return 0
+    local pid=$!
+    # A background launch returns 0 before exec succeeds, so a missing
+    # loader or bad interpreter would still read as "the app is asking".
+    # Give the child a moment; if it is still alive, it took the link. If
+    # it exited, its status says whether the handoff succeeded (an
+    # already-running single-instance app exits 0 after forwarding).
+    sleep 0.2
+    if kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+    local st=0
+    wait "$pid" || st=$?
+    return "$st"
   fi
   return 1
 }
@@ -361,5 +373,14 @@ rb_t3_alias_candidates() {
   printf '%s\n' "$host"
   case "$host" in
     *:*) printf '%s\n' "${host##*:}"; printf '%s\n' "${host%%:*}-${host##*:}" ;;
+  esac
+  # SSH spellings carry a port and/or login ("user@host:2222"); the T3
+  # link records the machine by its hostname, so offer that too.
+  local rest="${host%:*}" suffix="${host##*:}"
+  if [[ "$suffix" =~ ^[0-9]+$ ]] && [ "$rest" != "$host" ] && [ -n "$rest" ]; then
+    host="$rest"
+  fi
+  case "$host" in
+    *@*) printf '%s\n' "${host##*@}" ;;
   esac
 }

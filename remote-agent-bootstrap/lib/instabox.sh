@@ -61,6 +61,12 @@ instabox_ensure_ready() {
     suspended)
       if [ "$(ib_get_machine "$id" | jq -r '.autoSuspendedAt // empty')" != "" ]; then
         status="$(ib_request POST "/v1/machines/$id/wake" --idem "$(ib_idem_key rb-wake)")"
+        # autoSuspendedAt can be stale, and a wake is refused for a
+        # machine the operator paused; providers/instabox.sh cmd_start
+        # falls back to resume for the same reason.
+        if ! ib_ok "$status"; then
+          status="$(ib_request POST "/v1/machines/$id/resume" --idem "$(ib_idem_key rb-resume)")"
+        fi
       else
         status="$(ib_request POST "/v1/machines/$id/resume" --idem "$(ib_idem_key rb-resume)")"
       fi
@@ -113,7 +119,9 @@ instabox_ensure_created() {
   local ref="$1" exists rc account key id
 
   exists=0
-  ib_machine_exists "$ref" >/dev/null 2>&1
+  # Keep the API error on stderr: the generic message below cannot say
+  # whether the key was rejected or the network was down.
+  ib_machine_exists "$ref" >/dev/null
   rc=$?
   case "$rc" in
     0) exists=1 ;;
@@ -150,13 +158,14 @@ instabox_ensure_created() {
 
 # instabox_run TARGET COMMAND [STDIN_FILE]
 #
-# Run a command via the exec API. The command's exit code lands in
-# IB_EXIT_CODE.
+# Run a command via the exec API. Returns the command's exit code; an
+# API failure returns 1. The code is also left in IB_EXIT_CODE.
 instabox_run() {
   local ref="$1" cmd="$2" stdin_file="${3:-}"
   local id
   id="$(instabox_resolve "$ref")" || return 1
-  ib_exec "$id" "$cmd" "$stdin_file" "${INSTABOX_EXEC_TIMEOUT:-300}"
+  ib_exec "$id" "$cmd" "$stdin_file" "${INSTABOX_EXEC_TIMEOUT:-300}" || return 1
+  return "$IB_EXIT_CODE"
 }
 
 # instabox_run_script TARGET LOCAL_SCRIPT [ARG...]

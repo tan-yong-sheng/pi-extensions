@@ -79,7 +79,7 @@ rb_config_require_python() {
     local v
     v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo unknown)"
     echo "ERROR: python3 $v has no tomllib (needs >= 3.11)." >&2
-    echo "       Upgrade python3, or install tomli and set PYTHONPATH." >&2
+    echo "       Upgrade python3 to 3.11 or newer." >&2
     return 1
   }
 }

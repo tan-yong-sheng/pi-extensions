@@ -124,12 +124,15 @@ done
 # Resolve targets: explicit hosts win, otherwise every configured host.
 # ---------------------------------------------------------------------------
 load_targets() {
+  # Config is validated even for explicit targets: a broken config.toml or a
+  # missing python3 must fail here, not surface later as an unowned machine.
+  # --help already exited during option parsing.
+  ensure_config_parsed
   if [ ${#TARGETS[@]} -ne 0 ]; then
     return
   fi
   local discovered
   # ADR-014 decision 2: declared fleet, then the API, then ssh_config.
-  ensure_config_parsed
   discovered="$(rb_discover_targets)" || true
   if [ -z "$discovered" ]; then
     rb_account_diagnostics || true
@@ -169,7 +172,8 @@ if [ -z "$LABEL" ]; then
   LABEL="from-$(hostname -s 2>/dev/null || echo control)"
 fi
 
-if [ "$DO_LINK" = true ] && [ -z "$(rb_t3_cli)" ]; then
+# A dry run never invokes the local CLI, so it must not require one.
+if [ "$DO_LINK" = true ] && [ "$DRY_RUN" != true ] && [ -z "$(rb_t3_cli)" ]; then
   echo "ERROR: no usable local 't3' CLI (looked on PATH and in ~/.local/bin)." >&2
   echo "       Linking needs the T3 Code CLI on this machine." >&2
   echo "       Use --no-link to mint the token and print the link command instead." >&2
@@ -353,6 +357,9 @@ for host in "${TARGETS[@]}"; do
     printf "    t3 environment link %s --pairing-code %s --access %s\n" \
       "$(printf '%q' "$BASE_URL")" "$(printf '%q' "$TOKEN")" "$(printf '%q' "$ACCESS")"
     echo ""
+    # The app link is one-time and independent of the peer link, so it is
+    # still offered when the local peer link failed.
+    pair_offer_app_link "$APP_LINK"
     PAIR_FAILED=$((PAIR_FAILED + 1))
     continue
   fi

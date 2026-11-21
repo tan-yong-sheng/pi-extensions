@@ -241,17 +241,37 @@ cat > "$work/bad-content.toml" << 'EOF'
 [accounts.work]
 instabox_api_key = [ unterminated
 EOF
-rb_region_compose "$work/orig.toml" "$work/bad-content.toml" > "$work/try.toml"
-if python3 -c "import tomllib,sys; tomllib.load(open(sys.argv[1],'rb'))" "$work/try.toml" 2>/dev/null; then
-  check "compose-validate catches bad content" "unparseable" "parsed"
+# The caller contract, end to end: compose, validate the composed
+# image, and only then hand those exact bytes to rb_region_replace as
+# VALIDATED_FILE. A result that does not parse stops before the write.
+write_if_valid() {
+  local orig="$1" content="$2" mode="$3" composed="$4"
+  rb_region_compose "$orig" "$content" > "$composed" || return 1
+  python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$composed" 2>/dev/null || return 1
+  rb_region_replace "$orig" "$content" "$mode" "$composed"
+}
+
+if write_if_valid "$work/orig.toml" "$work/bad-content.toml" 600 "$work/try.toml"; then
+  check "compose-validate catches bad content" "unparseable" "wrote"
 else
-  # Validation failed: do not write. The original must be untouched.
   check "compose-validate catches bad content" "unparseable" "unparseable"
 fi
 if grep -q 'k1' "$work/orig.toml"; then
   check "failed validation leaves the original alone" "ok" "ok"
 else
   check "failed validation leaves the original alone" "ok" "modified"
+fi
+
+# The same sequence on parseable content lands the checked bytes.
+cat > "$work/good-content.toml" << 'EOF'
+[accounts.work]
+instabox_api_key = "k2"
+EOF
+if write_if_valid "$work/orig.toml" "$work/good-content.toml" 600 "$work/try-good.toml"; then
+  check "validated write lands the checked bytes" "k2" \
+    "$(rb_region_extract "$work/orig.toml" | sed -n 's/.*instabox_api_key = "//p' | tr -d '"')"
+else
+  check "validated write lands the checked bytes" "k2" "write failed"
 fi
 
 echo

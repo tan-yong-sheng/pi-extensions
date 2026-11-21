@@ -67,7 +67,7 @@ if command -v python3 >/dev/null 2>&1; then
   if ! python3 -c 'import tomllib' 2>/dev/null; then
     v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo unknown)"
     echo "FAIL: python3 $v has no tomllib (needs Python 3.11+); the kit cannot read config.toml" >&2
-    echo "      Install a newer python3, or set PYTHONPATH to a tomli install." >&2
+    echo "      Install Python 3.11 or newer." >&2
     failures=$((failures + 1))
   else
     echo "  ok   python3 can read TOML"

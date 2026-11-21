@@ -95,6 +95,12 @@ fi
 # overwriting the marker would orphan them at uninstall.
 AFTER_LIST="$(list_bin_dir)"
 if [ "$BEFORE_LIST" = "$AFTER_LIST" ] && [ ! -f "$DEP_MARKER" ]; then
+  # The installer found every dependency already present and added
+  # nothing to ~/.local/bin. Leave an empty marker: its presence tells
+  # the teardown that ext-deps.sh ran on this host, so the
+  # extensions-tree fallback cannot delete binaries that predate this
+  # deploy.
+  : > "$DEP_MARKER"
   exit 0
 fi
 TMP_BEFORE="$(mktemp)"

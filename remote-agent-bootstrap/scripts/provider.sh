@@ -52,7 +52,7 @@ if command -v tailscale >/dev/null 2>&1; then
   ts_json="$(tailscale status --json 2>/dev/null || true)"
   if [ -n "$ts_json" ]; then
     if command -v jq >/dev/null 2>&1; then
-      if printf '%s' "$ts_json" | jq -e '.Self.Online == true' >/dev/null 2>&1; then
+      if printf '%s' "$ts_json" | jq -e '.Self.Online == true and ((.Health // []) | length == 0)' >/dev/null 2>&1; then
         ts_online="online"
       else
         ts_online="offline"
@@ -61,7 +61,7 @@ if command -v tailscale >/dev/null 2>&1; then
       # jq is not on every host. The same question, asked with python3.
       if printf '%s' "$ts_json" | python3 -c 'import json,sys
 try:
-  d=json.load(sys.stdin); sys.exit(0 if (d.get("Self") or {}).get("Online") is True else 1)
+  d=json.load(sys.stdin); sys.exit(0 if (d.get("Self") or {}).get("Online") is True and not (d.get("Health") or []) else 1)
 except Exception: sys.exit(1)' 2>/dev/null; then
         ts_online="online"
       else
@@ -74,10 +74,10 @@ except Exception: sys.exit(1)' 2>/dev/null; then
 fi
 
 if ! magpie provider test hub; then
-  echo "    [!] the provider could not reach the gateway at $GATEWAY_URL" >&2
+  echo "    [!] the hub provider test failed" >&2
   if [ "$ts_online" = "offline" ]; then
-    echo "        Tailscale on this host is NOT in the tailnet (the control plane has dropped the node)." >&2
-    echo "        That is the cause of the timeout: fix Tailscale first, then re-run the deploy." >&2
+    echo "        Tailscale on this host reports its control connection as offline: the node may be dropped, or the connection may be wedged (a tailscaled restart has fixed the latter)." >&2
+    echo "        If the provider test timed out, fix Tailscale first, then re-run the deploy." >&2
   else
     echo "        Tailscale on this host reports: $ts_online." >&2
     echo "        Check that the gateway is reachable over the tailnet." >&2

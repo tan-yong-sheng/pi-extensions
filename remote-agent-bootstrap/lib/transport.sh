@@ -45,8 +45,9 @@
 transport_display_name() {
   local raw="$1"
   case "$raw" in
-    *:*) printf '%s' "${raw#*:}" ;;
-    *)   printf '%s' "$raw" ;;
+    ssh:*)      printf '%s' "${raw#ssh:}" ;;
+    instabox:*) printf '%s' "${raw#instabox:}" ;;
+    *)          printf '%s' "$raw" ;;
   esac
 }
 

@@ -51,6 +51,9 @@ instabox_api_key = "ibk_personal_key"
 [control]
 magpie_gateway_key = "sk-abc"
 magpie_gateway_url = "http://100.94.91.88:3425"
+# A key under [control] must never leak into account-key resolution:
+# rb_config_account_key has no fallback chain (ADR-011 decision 1).
+api_key = "sk_control_must_not_leak"
 
 [target]
 GH_TOKEN = "ghp_secret_value"

@@ -33,6 +33,11 @@ source "$DIR/lib/targets.sh"
 # shellcheck source=lib/transport.sh
 source "$DIR/lib/transport.sh"
 
+# A caller-exported RB_ACCOUNT would pin every bare name to one account
+# and make the discovery assertions below pass or fail for the wrong
+# reason. The pin is exercised explicitly where the test sets it.
+unset RB_ACCOUNT
+
 pass=0
 fail=0
 
@@ -89,9 +94,11 @@ SSH_CONFIG_FILE="$work/cfg/ssh_config"   # deliberately does not exist
 ib_account_cache_reset
 
 # --- a declared machine is a target, with no ssh_config ---
+# The API stub is emptied for this call: dev-box must come from the
+# declaration alone, or a broken declaration path would still pass.
 check "a declared machine is discovered without an ssh_config" \
   "instabox:dev-box" \
-  "$(rb_discover_targets | head -1)"
+  "$(RB_API_EMPTY=1 rb_discover_targets | head -1)"
 
 # --- the API contributes machines the declarations do not name ---
 ib_account_cache_reset
@@ -181,11 +188,26 @@ EOF
 out="$(bash -c '
   source "'"$DIR"'/lib/config.sh"; RB_CONFIG_DEFAULT="'"$work"'/empty-fleet.toml"
   source "'"$DIR"'/lib/accounts.sh"
+  ib_request() { printf "%s" "{\"machines\":[],\"nextCursor\":null}" > "$(ib_body_file)"; printf "200"; }
   RB_API_EMPTY=1 rb_account_diagnostics 2>&1
 ')"
 check "an empty fleet is named as such" "1" \
   "$(printf '%s' "$out" | grep -c 'have no machines')"
 check "an empty fleet says how to fix it" "1" \
+  "$(printf '%s' "$out" | grep -c 'deploy.sh instabox:')"
+
+# Case 3b: the key is present, but the machine list cannot be read. That
+# is not an empty fleet, and it must not tell the operator to create a
+# machine.
+out="$(bash -c '
+  source "'"$DIR"'/lib/config.sh"; RB_CONFIG_DEFAULT="'"$work"'/empty-fleet.toml"
+  source "'"$DIR"'/lib/accounts.sh"
+  ib_request() { printf "401"; }
+  rb_account_diagnostics 2>&1
+')"
+check "an unreadable machine list is named as such" "1" \
+  "$(printf '%s' "$out" | grep -c 'Could not read the machine list')"
+check "an unreadable machine list does not suggest creating one" "0" \
   "$(printf '%s' "$out" | grep -c 'deploy.sh instabox:')"
 
 # --- the display name drops the transport prefix ---

@@ -7,7 +7,8 @@ needed, because the failure mode it catches is a renamed file whose old name
 is still referenced in the index.
 
 Usage: scripts/check-links.py [root]
-Exit: 0 when every relative link resolves, 1 otherwise.
+Exit: 0 when every relative link resolves, 1 when a link is broken,
+2 when the root is not a directory.
 """
 from __future__ import annotations
 
@@ -66,6 +67,9 @@ def link_target(raw: str) -> str | None:
 
 def main() -> int:
     root = sys.argv[1] if len(sys.argv) > 1 else "."
+    if not os.path.isdir(root):
+        print(f"ERROR: {root} is not a directory", file=sys.stderr)
+        return 2
     broken: list[tuple[str, str]] = []
 
     for path in markdown_files(root):
@@ -76,11 +80,11 @@ def main() -> int:
             if target is None:
                 continue
             base = os.path.dirname(path)
-            candidates = [
-                os.path.normpath(os.path.join(base, target)),
-                os.path.normpath(os.path.join(root, target)),
-            ]
-            if not any(os.path.isfile(c) for c in candidates):
+            # A relative link resolves against the document that
+            # holds it; falling back to the kit root would pass a link
+            # that is actually broken inside a nested directory.
+            candidate = os.path.normpath(os.path.join(base, target))
+            if not os.path.isfile(candidate):
                 broken.append((path, target))
 
     if not broken:

@@ -237,19 +237,24 @@ fi
 # are "absent", not "broken".
 DEP_MARKER="$HOME/.rb-installed-ext-deps"
 if [ -f "$DEP_MARKER" ]; then
+  deps="$(sed '/^$/d' "$DEP_MARKER")"
+  if [ -z "$deps" ]; then
+    # ext-deps.sh ran but installed nothing: every required binary was
+    # already present, so the marker is empty on purpose. Judge by the
+    # required set probe.sh checks instead of calling it broken.
+    deps="dcg
+pueue
+pueued"
+  fi
   missing=""
-  total=0
   while IFS= read -r dep; do
     [ -n "$dep" ] || continue
-    total=$((total + 1))
     command -v "$dep" >/dev/null 2>&1 || missing="$missing $dep"
-  done < "$DEP_MARKER"
-  if [ "$total" -eq 0 ]; then
-    report ext-deps broken "the install marker is empty"
-  elif [ -n "$missing" ]; then
+  done <<< "$deps"
+  if [ -n "$missing" ]; then
     report ext-deps broken "missing:$missing"
   else
-    report ext-deps installed "$(sed '/^$/d' "$DEP_MARKER" | tr '\n' ' ' | sed 's/ $//')"
+    report ext-deps installed "$(printf '%s\n' "$deps" | tr '\n' ' ' | sed 's/ $//')"
   fi
 else
   report ext-deps absent "no install marker"
@@ -258,7 +263,11 @@ fi
 # --- dotfiles repo (the synced payload) ---------------------------------
 if [ -d "$HOME/.pi/agent/dotfiles" ]; then
   n="$(find "$HOME/.pi/agent/dotfiles" -type f 2>/dev/null | wc -l | tr -d ' ')"
-  report dotfiles-repo installed "$n files"
+  if [ "$n" -gt 0 ]; then
+    report dotfiles-repo installed "$n files"
+  else
+    report dotfiles-repo broken "the tree is empty"
+  fi
 else
   report dotfiles-repo absent
 fi

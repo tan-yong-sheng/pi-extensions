@@ -79,9 +79,11 @@ SSH_KNOWN_HOSTS="${SSH_KNOWN_HOSTS:-$CONFIG_DIR/ssh_known_hosts}"
 # a missing file is fine (auth creates it, other commands say so through
 # ib_require_key).
 ensure_config_parsed() {
-  rb_config_require_python || exit 1
+  # Exit 2, not 1: `exists` reserves 1 for 'absent' and 2 for 'cannot
+  # tell', and a broken config is the latter, not a missing machine.
+  rb_config_require_python || exit 2
   if [ -f "$CONFIG_FILE" ]; then
-    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 2
   fi
 }
 
@@ -1684,7 +1686,9 @@ cmd_exists() {
       continue
     fi
     INSTABOX_API_KEY="$key"
-    status="$(ib_request GET "/v1/machines/$(ib_urlencode "$TARGET")")"
+    # A transport failure (ib_request rc 4) must not abort under set -e:
+    # it is the same 'cannot tell' answer as any other non-404 failure.
+    status="$(ib_request GET "/v1/machines/$(ib_urlencode "$TARGET")")" || status="000"
     if ib_ok "$status"; then
       jq -r '.state // "unknown"' "$(ib_body_file)" 2>/dev/null
       return 0

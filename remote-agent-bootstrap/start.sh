@@ -174,7 +174,7 @@ for record in "${TARGETS[@]}"; do
       FAILED=$((FAILED + 1))
       continue
     fi
-    if [ "${PASS_ARGS[*]:-}" != *"--dry-run"* ]; then
+    if [ "${PASS_ARGS[*]:-}" = *"--dry-run"* ]; then
       # A dry-run deploy changed nothing, so the machine is still absent
       # and there is nothing to resume. Saying so is the honest result;
       # resuming it anyway would print a not_found error.

@@ -65,7 +65,7 @@ check "the managed Host block exists" "ok" \
   "$(rb_ssh_host_extract "$SSH_CONFIG_FILE" dev-box >/dev/null 2>&1 && echo ok || echo missing)"
 check "the operator block survives untouched" "$op_before" \
   "$(rb_ssh_host_extract "$SSH_CONFIG_FILE" my-laptop)"
-check "mode is 0600" "600" "$(stat -c '%a' "$SSH_CONFIG_FILE")"
+check "mode is 0600" "600" "$(stat -c '%a' "$SSH_CONFIG_FILE" 2>/dev/null || stat -f '%Lp' "$SSH_CONFIG_FILE")"
 
 # --- second write of the same alias: replaced, not duplicated ----------------
 write_ssh_entry dev-box ssh.instabox.sh 2222 ibssh_tok2 >/dev/null

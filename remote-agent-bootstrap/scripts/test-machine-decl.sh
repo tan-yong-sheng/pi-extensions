@@ -161,7 +161,9 @@ cat > "$work/broken.toml" << 'EOF'
 this is not toml = = =
 EOF
 before="$(cat "$work/broken.toml")"
-rb_config_write_machine work new-box add "$work/broken.toml" 2>/dev/null
+broken_rc=0
+rb_config_write_machine work new-box add "$work/broken.toml" 2>/dev/null || broken_rc=$?
+check "an unparseable config write fails" "1" "$broken_rc"
 check "an unparseable config is left alone" "$before" "$(cat "$work/broken.toml")"
 
 echo ""

@@ -394,9 +394,18 @@ rb_account_diagnostics() {
     usable+=("$account")
   done
 
-  # Case 3: the accounts are usable, so the fleet is simply empty.
+  # Case 3: a key is present, but that does not prove the list call
+  # worked: a rejected key or an unreachable API is a different problem,
+  # and its remedy is not "create a machine".
   if [ ${#usable[@]} -gt 0 ]; then
     local list
+    for account in "${usable[@]}"; do
+      if ! ib_account_list_machines "$account" >/dev/null; then
+        echo "Could not read the machine list for account '$account'." >&2
+        echo "  The API rejected the key or did not answer; fix that first." >&2
+        return 1
+      fi
+    done
     list="$(printf '%s ' "${usable[@]}")"
     list="${list% }"
     echo "No targets. Account(s) $list have no machines." >&2

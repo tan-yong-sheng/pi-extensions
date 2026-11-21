@@ -298,7 +298,7 @@ remove_mirrored_dotfiles() {
       # ~/.config are pruned, and only while empty — a directory with
       # anything else in it is left alone.
       dir="$(dirname "$dest")"
-      while [ "$dir" != "$HOME/.config" ] && [ "$dir" != "$HOME" ] && [ -d "$dir" ]; do
+      while [ "$DRY_RUN" != true ] && [ "$dir" != "$HOME/.config" ] && [ "$dir" != "$HOME" ] && [ -d "$dir" ]; do
         rmdir "$dir" 2>/dev/null || break
         dir="$(dirname "$dir")"
       done
@@ -370,10 +370,15 @@ elif [ -f "$HOME/.rb-installed-tailscale" ]; then
   # that can fail for reasons that have nothing to do with the kit.
   run "logged out of Tailscale" tailscale logout
   run "stopped the tailscaled service" sudo systemctl disable --now tailscaled
+  ts_purged=false
   if command -v apt-get >/dev/null 2>&1; then
-    run "purged the Tailscale package" \
+    if run "purged the Tailscale package" \
       sudo apt-get purge -y -o Dir::Etc::sourcelist=/dev/null \
-      -o Dir::Etc::sourceparts=/dev/null tailscale || failures=$((failures + 1))
+      -o Dir::Etc::sourceparts=/dev/null tailscale; then
+      ts_purged=true
+    else
+      failures=$((failures + 1))
+    fi
     run "removed the Tailscale apt repository" \
       sudo rm -f /etc/apt/sources.list.d/tailscale.list || failures=$((failures + 1))
     run "removed the Tailscale apt keyring" \
@@ -383,7 +388,13 @@ elif [ -f "$HOME/.rb-installed-tailscale" ]; then
     # leaving the operator to discover the residue later.
     say "[!] apt-get is not available; the Tailscale package was not purged"
   fi
-  remove "$HOME/.rb-installed-tailscale" "the Tailscale install marker"
+  if [ "$ts_purged" = true ]; then
+    remove "$HOME/.rb-installed-tailscale" "the Tailscale install marker"
+  else
+    # The package may still be installed. Keep the marker so the
+    # residue stays visible and a later teardown can retry.
+    say "[!] Tailscale may still be installed; keeping the install marker"
+  fi
 else
   say "[skip] Tailscale (not installed by the deploy; leaving it alone)"
 fi

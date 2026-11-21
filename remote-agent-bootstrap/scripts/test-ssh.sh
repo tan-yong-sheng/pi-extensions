@@ -41,12 +41,14 @@ trap 'rm -rf "${work:-/nonexistent}"' EXIT
 mkdir -p "$work/bin"
 cat > "$work/bin/ssh" << 'EOF'
 #!/usr/bin/env bash
-printf 'ssh %s\n' "$*" >> "$SSH_CALL_LOG"
+# %q keeps argument boundaries: two args "-p" "2222" log as `-p 2222`
+# while one arg "-p 2222" logs as `'-p 2222'`.
+{ printf 'ssh'; printf ' %q' "$@"; printf '\n'; } >> "$SSH_CALL_LOG"
 exit 0
 EOF
 cat > "$work/bin/scp" << 'EOF'
 #!/usr/bin/env bash
-printf 'scp %s\n' "$*" >> "$SSH_CALL_LOG"
+{ printf 'scp'; printf ' %q' "$@"; printf '\n'; } >> "$SSH_CALL_LOG"
 exit 0
 EOF
 chmod +x "$work/bin/ssh" "$work/bin/scp"
@@ -66,7 +68,7 @@ log_for() {
 ssh_run "host-a:2222" "true" >/dev/null
 got="$(log_for ssh)"
 case "$got" in
-  *"-p 2222"*) check "ssh receives -p for a custom port" "ok" "ok" ;;
+  *" -p 2222 "*) check "ssh receives -p for a custom port" "ok" "ok" ;;
   *) check "ssh receives -p for a custom port" "ok" "$got" ;;
 esac
 
@@ -75,8 +77,8 @@ esac
 ssh_put "host-a:2222" "$work/local" "$work/remote" >/dev/null 2>&1
 got="$(log_for scp)"
 case "$got" in
-  *"-P 2222"*) check "scp receives -P for a custom port" "ok" "ok" ;;
-  *"-p 2222"*) check "scp receives -P for a custom port" "ok" "wrong-flag:$got" ;;
+  *" -P 2222 "*) check "scp receives -P for a custom port" "ok" "ok" ;;
+  *" -p 2222 "*) check "scp receives -P for a custom port" "ok" "wrong-flag:$got" ;;
   *) check "scp receives -P for a custom port" "ok" "$got" ;;
 esac
 
@@ -95,7 +97,7 @@ printf '#!/usr/bin/env bash\n' > "$work/script.sh"
 ssh_run_script "host-a:2222" "$work/script.sh" >/dev/null 2>&1
 got="$(log_for scp)"
 case "$got" in
-  *"-P 2222"*) check "staging a script uses -P" "ok" "ok" ;;
+  *" -P 2222 "*) check "staging a script uses -P" "ok" "ok" ;;
   *) check "staging a script uses -P" "ok" "$got" ;;
 esac
 
@@ -121,7 +123,7 @@ esac
 ssh_run "host-b" "true" >/dev/null
 got="$(log_for ssh)"
 case "$got" in
-  *"-F $SSH_CONFIG_FILE"*) check "ssh receives the config file" "ok" "ok" ;;
+  *" -F $SSH_CONFIG_FILE "*) check "ssh receives the config file" "ok" "ok" ;;
   *) check "ssh receives the config file" "ok" "$got" ;;
 esac
 
@@ -129,7 +131,7 @@ esac
 ssh_put "host-b" "$work/local" "$work/remote" >/dev/null 2>&1
 got="$(log_for scp)"
 case "$got" in
-  *"-F $SSH_CONFIG_FILE"*) check "scp receives the config file" "ok" "ok" ;;
+  *" -F $SSH_CONFIG_FILE "*) check "scp receives the config file" "ok" "ok" ;;
   *) check "scp receives the config file" "ok" "$got" ;;
 esac
 
@@ -138,7 +140,7 @@ esac
 ssh_run "user@host-a:2222" "true" >/dev/null
 got="$(log_for ssh)"
 case "$got" in
-  *"user@host-a "*) check "the host keeps its user@ prefix" "ok" "ok" ;;
+  *" user@host-a "*) check "the host keeps its user@ prefix" "ok" "ok" ;;
   *) check "the host keeps its user@ prefix" "ok" "$got" ;;
 esac
 case "$got" in

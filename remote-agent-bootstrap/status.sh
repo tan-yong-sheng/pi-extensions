@@ -387,7 +387,7 @@ case "$GROUP" in
     done
     ;;
   t3)
-    printf "%-18s %-10s %-10s %-8s %s\n" "HOST" "PRESENT" "DAEMON" "MODE" "VERSION"
+    printf "%-18s %-10s %-10s %-8s %s\n" "HOST" "PRESENT" "SERVICE" "MODE" "VERSION"
     printf "%-18s %-10s %-10s %-8s %s\n" "------------------" "----------" "----------" "--------" "----------------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"

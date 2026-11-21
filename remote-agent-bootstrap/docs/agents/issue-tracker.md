@@ -40,8 +40,9 @@ Read the file at the referenced path. The user will normally pass the path or th
 ## Links inside `.scratch/` are checked
 
 `scripts/check-links.py` walks the whole kit and `scripts/validate.sh` runs
-it, so a relative markdown link in a spec or ticket that points at a file
-that does not exist fails the kit's gate. Point links at files that exist.
+it, so a relative markdown link whose target ends in `.md` and points at a
+file that does not exist fails the kit's gate (links to other file types
+are not checked). Point `.md` links at files that exist.
 
 ## Wayfinding operations
 
