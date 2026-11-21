@@ -220,6 +220,24 @@ transport_resolve 'no-such-machine' >/dev/null 2>&1
 check "a bare name that is not a machine stays an ssh host" \
   "ssh" "$TRANSPORT"
 
+# A pinned account does NOT turn every bare name into an InstaBox
+# machine. The pin says which account to use; it says nothing about what
+# a bare name is. An unknown bare name must stay an SSH host, or a
+# deploy could reach the create path (instabox_ensure_created) and spend
+# money on a sandbox the operator never asked for. A machine that does
+# not exist yet is created through the explicit `instabox:` prefix.
+RB_ACCOUNT=personal
+ib_account_cache_reset
+transport_resolve 'no-such-machine' >/dev/null 2>&1
+check "a pinned account does not make an unknown bare name an instabox machine" \
+  "ssh" "$TRANSPORT"
+
+ib_account_cache_reset
+transport_resolve 'dev-box' >/dev/null 2>&1
+check "a pinned account does not change a known bare name" \
+  "instabox" "$TRANSPORT"
+unset RB_ACCOUNT
+
 ib_account_cache_reset
 transport_resolve 'instabox:dev-box' >/dev/null 2>&1
 check "the explicit prefix still means instabox" \

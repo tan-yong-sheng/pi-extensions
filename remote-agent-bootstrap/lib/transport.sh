@@ -104,13 +104,17 @@ transport_resolve() {
     # stays an SSH host, so a typo is still a DNS failure and not a
     # silent attempt to create a machine.
     #
-    # A pinned account is an exception with a limit: it says which
-    # account to use, and a machine that does not exist yet is in no
-    # account's list, so the pin is the only way to name its owner
-    # (ADR-013 decision 1). It does not make an SSH host an InstaBox
-    # machine — a bare name the SSH config declares stays SSH, so
-    # `--account` cannot reroute `user@host` into a machine-create
-    # attempt.
+    # A pinned account does NOT change this. The pin says which account
+    # to use for a machine the kit already knows; it says nothing about
+    # what a bare name IS. A bare name the kit does not know stays an SSH
+    # host, so `--account` cannot reroute a traditional SSH host into a
+    # machine-create attempt — the sandbox would be billed from the
+    # moment it exists.
+    #
+    # A machine that does not exist yet is created through the explicit
+    # prefix: `./deploy.sh instabox:new-box --account work`. The pin
+    # still names the account that owns it (ADR-013 decision 1); the
+    # prefix is what says the target is an InstaBox machine.
     *)
       local owns_rc=0
       rb_account_owns_machine "$raw" || owns_rc=$?
@@ -121,8 +125,7 @@ transport_resolve() {
         echo "ERROR: cannot tell whether '$raw' is an InstaBox machine: its account's machine list could not be read." >&2
         return 1
       fi
-      if [ "$owns_rc" -eq 0 ] ||
-         { [ -n "${RB_ACCOUNT:-}" ] && ! rb_transport_ssh_host "$raw"; }; then
+      if [ "$owns_rc" -eq 0 ]; then
         TRANSPORT="instabox"
         TRANSPORT_TARGET="$raw"
         TRANSPORT_ID="$raw"
