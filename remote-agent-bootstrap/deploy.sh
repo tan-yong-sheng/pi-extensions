@@ -467,7 +467,13 @@ deploy_component() {
           transport_extract_tar "$TARGET" "$archive" "$REMOTE_PI_DIR" || spec_failed=true
           if [ "$spec_failed" = false ]; then
             manifest="$(mktemp "${TMPDIR:-/tmp}/rb-manifest.XXXXXX")"
-            tar -tf "$archive" | grep '/' | grep -v '/$' | sed "s|^|rm -f -- $REMOTE_PI_DIR/|" > "$manifest"
+            # The manifest is SOURCED on the target at teardown time, so
+            # member names must be shell-escaped: a crafted archive member
+            # (spaces, quotes, `;`) would otherwise execute as the target
+            # user. %q quotes for the target's shell.
+            tar -tf "$archive" | grep '/' | grep -v '/$' | while IFS= read -r member; do
+              printf 'rm -f -- %q\n' "$REMOTE_PI_DIR/$member"
+            done > "$manifest"
             if [ -s "$manifest" ]; then
               transport_put "$TARGET" "$manifest" "$REMOTE_HOME/.rb-installed-$name" || spec_failed=true
             fi
