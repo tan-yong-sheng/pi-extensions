@@ -362,7 +362,11 @@ section "uninstall parity"
 # (dcg, pueue, pueued) once survived an uninstall.
 while IFS= read -r marker; do
   [ -n "$marker" ] || continue
-  if grep -v '^[[:space:]]*#' scripts/teardown.sh | grep -q -- "$marker"; then
+  # Process substitution, not a pipe: grep -q exits on the first match and
+  # the producer dies with SIGPIPE, which pipefail would read as "not
+  # found". That made this check flaky — it failed a pre-commit hook run
+  # and passed the same command run by hand seconds later.
+  if grep -q -- "$marker" < <(grep -v '^[[:space:]]*#' scripts/teardown.sh); then
     echo "  ok   $marker is reverted by the teardown"
   else
     fail "$marker is written by the deploy but scripts/teardown.sh never reads it"

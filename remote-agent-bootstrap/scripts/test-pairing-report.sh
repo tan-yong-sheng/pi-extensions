@@ -140,6 +140,9 @@ rb_t3_link() {
 rb_t3_desktop_app_running() { return "$FAKE_APP_RUNNING"; }
 # The real opener would launch the desktop app; here it always succeeds.
 rb_t3_open_app_link() { return 0; }
+# pair_host turns the Labs gate on before it links. The real function
+# would write the operator's own settings.json, so it is stubbed here.
+rb_t3_enable_local_links() { :; }
 
 # pair_host_to FILE — run pair_host, writing its output to FILE.
 #
@@ -185,6 +188,25 @@ check "a failed link reports the CLI's reason" \
   "PeerLinkError: https://box-1.tail.ts.net did not answer (ECONNREFUSED)." "$PAIR_REASON"
 check "the outcome is recorded as failed" "failed" "$PAIR_RESULT"
 check_contains "the manual command is still printed" "t3 environment link" "$out"
+
+# --- 2b. the link failed because the Labs gate is off -------------------------
+#
+# The server refuses with "Linked environments is off on this machine"
+# when the beta is off and the kit could not turn it on. That is a
+# settings problem, not a pairing-code problem: the report has to name
+# the gate and say where to turn it on, instead of blaming an expired
+# code the operator cannot fix.
+FAKE_PAIR_OUT="SERVE_STATE: ACTIVE
+URL	https://box-1.tail.ts.net	TOKEN123	2026-12-16T19:00:00Z"
+FAKE_LINK_RC=1
+FAKE_LINK_OUT="Error: Linked environments is off on this machine"
+pair_host_to "$work/out" "instabox:box-1"
+out="$(cat "$work/out")"
+check_contains "a Labs refusal is reported as the reason" \
+  "Linked environments is off on this machine" "$PAIR_REASON"
+check "the outcome is recorded as failed" "failed" "$PAIR_RESULT"
+check_contains "the report names the gate" "Linked environments" "$out"
+check_contains "the report says where to turn it on" "Settings -> Labs" "$out"
 
 # --- 3. the link succeeded ---------------------------------------------------
 FAKE_PAIR_OUT="SERVE_STATE: ACTIVE

@@ -53,16 +53,19 @@ rb_t3_cli() {
 # running server watches it and revalidates within ~100ms of a write — so
 # editing the file takes effect live, no restart.
 #
-# Only written when not already true, so an operator who deliberately turned
-# the gate off is not fought on every deploy. JSON-mangled with python3; if
-# python3 is missing or the file is unreadable JSON, the link attempt below
-# will surface the real error and this function stays silent: enabling Labs
-# is a prerequisite, not a feature.
+# A gate that is already true is left alone. One that is off — or absent, which
+# is the default install — is turned back on and the function says so on stderr,
+# because the link cannot register without it: an operator who deliberately
+# turned the gate off is overridden for the link and told, rather than left with
+# a refusal that reads like a broken pairing code. JSON-mangled with python3; if
+# python3 is missing or the file is unreadable JSON the function stays silent
+# and the link attempt below surfaces the real error.
 rb_t3_enable_local_links() {
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 - <<'PY' >/dev/null 2>&1 || return 0
+  python3 - <<'PY' >/dev/null || return 0
 import json
 import os
+import sys
 import tempfile
 
 path = os.path.expanduser("~/.t3/userdata/settings.json")
@@ -75,6 +78,10 @@ except Exception:
     raise SystemExit(0)
 if settings.get("linkedEnvironmentsEnabled") is True:
     raise SystemExit(0)
+# An explicit false is a deliberate opt-out and gets a different note: the
+# operator set it, so say the kit overrode it rather than pretending the
+# gate was simply never configured.
+was_off = "linkedEnvironmentsEnabled" in settings
 settings["linkedEnvironmentsEnabled"] = True
 os.makedirs(os.path.dirname(path), exist_ok=True)
 # Write-then-rename: a crash mid-dump must not leave a truncated
@@ -91,6 +98,16 @@ try:
     except OSError:
         pass
     os.replace(tmp, path)
+    if was_off:
+        sys.stderr.write(
+            '    [note] Labs "Linked environments" was off; the kit turned it back on so this\n'
+            '           link can register (turn it off again after pairing if that was deliberate).\n'
+        )
+    else:
+        sys.stderr.write(
+            '    [note] turned on Labs "Linked environments" in ~/.t3/userdata/settings.json\n'
+            '           so the link can register.\n'
+        )
 except BaseException:
     try:
         os.unlink(tmp)

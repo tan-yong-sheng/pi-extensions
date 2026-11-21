@@ -885,12 +885,21 @@ pair_host() {
     # what made a failed pairing on a live deploy look like an unexplained
     # failure.
     link_out=""
+    # Turn the Labs gate on first, uncaptured: its note must reach the operator.
+    rb_t3_enable_local_links
     if ! link_out="$(rb_t3_link "$pair_url" "$pair_token" "$PAIR_ACCESS" 2>&1)"; then
-      link_reason="$(printf '%s\n' "$link_out" | grep -a -m1 -E 'PeerLinkError|did not answer|ERROR' || true)"
+      link_reason="$(printf '%s\n' "$link_out" | grep -a -m1 -E 'PeerLinkError|Linked environments is off|did not answer|ERROR' || true)"
       echo "    [WARN] minted a token but the local link failed; pair by hand:" >&2
       if [ -n "$link_reason" ]; then
         printf '           %s\n' "$link_reason" >&2
       fi
+      case "$link_reason" in
+        *"Linked environments is off"*)
+          echo "           The Labs beta gate is off and the kit could not turn it on" >&2
+          echo "           (python3 missing, or ~/.t3/userdata/settings.json unreadable)." >&2
+          echo "           Turn it on: Settings -> Labs -> Linked environments, re-run." >&2
+          ;;
+      esac
       printf '           t3 environment link %s --pairing-code %s --access %s\n' \
         "$(printf '%q' "$pair_url")" "$(printf '%q' "$pair_token")" "$(printf '%q' "$PAIR_ACCESS")" >&2
       PAIR_RESULT="failed"

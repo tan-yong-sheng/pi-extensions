@@ -259,6 +259,7 @@ while IFS= read -r script; do
     test-scratch-clean.sh) continue ;;
     test-agent-routing.sh) continue ;;
     test-t3-unpair.sh) continue ;;
+    test-labs-gate.sh) continue ;;
     test-transport-sources.sh) continue ;;
     test-start-probe.sh) continue ;;
     component-state.sh) continue ;;

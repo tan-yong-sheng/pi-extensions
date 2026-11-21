@@ -380,8 +380,18 @@ for host in "${TARGETS[@]}"; do
     echo "  [OK] Linked $DISPLAY_HOST."
   else
     printf '%s\n' "$LINK_OUT" | grep -avE "^\s*'" | sed 's/^/    /' >&2
-    echo "  [FAIL] linking failed on this machine. The pairing code may have"
-    echo "         expired or been refused. Link it by hand with:"
+    case "$LINK_OUT" in
+      *"Linked environments is off"*)
+        echo "  [FAIL] linking failed: the Labs \"Linked environments\" beta is off on"
+        echo "         this machine and the kit could not turn it on (python3 missing,"
+        echo "         or ~/.t3/userdata/settings.json unreadable). Turn it on in T3"
+        echo "         Code: Settings -> Labs -> Linked environments, then pair again."
+        ;;
+      *)
+        echo "  [FAIL] linking failed on this machine. The pairing code may have"
+        echo "         expired or been refused. Link it by hand with:"
+        ;;
+    esac
     echo ""
     printf "    t3 environment link %s --pairing-code %s --access %s\n" \
       "$(printf '%q' "$BASE_URL")" "$(printf '%q' "$TOKEN")" "$(printf '%q' "$ACCESS")"
