@@ -58,7 +58,7 @@ operator's surface?*
 
 ## Decision
 
-### 1. Seven entrypoints, and that is the surface
+### 1. Eight entrypoints, and that is the surface
 
 No `rb` wrapper, no unified dispatcher, no plugin loader. The operator's
 surface is:
@@ -71,6 +71,7 @@ surface is:
 | `t3-pair.sh` | Pair a T3 environment, and link it locally |
 | `t3-unpair.sh` | Drop the local T3 link, and tear down the remote T3 surface |
 | `start.sh` / `stop.sh` | Pause and resume InstaBox sandboxes without tearing anything down |
+| `delete.sh` | Destroy a sandbox and its disk, running the uninstall first |
 | `providers/instabox.sh` | Manage InstaBox sandboxes (create, start, stop, suspend, resume, delete, snapshots) |
 
 The reasoning is ADR-001's: the toolkit is small, and each script is
@@ -212,10 +213,12 @@ stop/start. So:
   API is explicit that `wake` does not wake a machine the operator paused.
   `start` keeps handling stopped and idle-suspended sandboxes, and now
   falls back from `wake` to `resume` for a paused one.
-- **`stop.sh` and `start.sh` join the top level** as the pause/resume pair,
-  each a thin dispatcher over the provider CLI's verb — the same shape as
-  `uninstall.sh` over `deploy.sh --uninstall`: no logic of their own, so
-  they cannot drift from what they dispatch to. A traditional SSH host is
+- **`stop.sh` and `start.sh` join the top level** as the pause/resume pair.
+  They dispatch the verb to the provider CLI, but they are lifecycle
+  commands, not logic-free dispatchers: they discover targets the same
+  way `deploy.sh` and `status.sh` do, `start.sh` provisions a named
+  machine that does not exist yet via `deploy.sh`, and `start.sh` checks
+  the tailnet after the sandbox is up. A traditional SSH host is
   refused with an explanation, because pausing someone else's machine is
   not this kit's job.
 - **`start.sh` and `stop.sh` default to the whole fleet.** Pausing or
@@ -413,8 +416,8 @@ any more — it is a teardown plus a delete, which is the honest shape of
 
 ## Consequences
 
-- The operator's surface is eight scripts, seven of them at the top level
-  and one in `providers/`, which manages sandboxes; the other seven work on
+- The operator's surface is nine scripts, eight of them at the top level
+  and one in `providers/`, which manages sandboxes; the other eight work on
   any target or manage the pause/resume and delete operations.
 - Creating and bootstrapping a sandbox is one command.
 - Every install is undoable, and the undo does not touch the user's own

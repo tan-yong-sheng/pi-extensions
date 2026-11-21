@@ -88,8 +88,8 @@ The question is where to put the seam.
 
 ## Consequences
 
-- Adding a second provider is: implement the transport interface, add a
-  `providers/<name>.sh` lifecycle CLI. `deploy.sh` does not change.
+- Adding a second provider requires implementing its transport module, wiring it into `lib/transport.sh` and each entrypoint, and adding a
+  `providers/<name>.sh` lifecycle CLI. This currently changes `deploy.sh`, `status.sh`, and `t3-pair.sh`.
 - The bootstrap scripts gained one indirection and no provider branching.
 - `providers/instabox.sh` writes an SSH token into `ssh.d/<name>.conf`. That
   is a credential at rest in a file with mode 0600, inside a directory with

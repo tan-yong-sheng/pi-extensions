@@ -126,7 +126,7 @@ every fact the group's components own.
 
 | Group | Columns |
 |---|---|
-| `tailscale` | `PRESENT`, `TAILSCALE_IP`, `STATE`, `VERSION` |
+| `tailscale` | `PRESENT`, `TAILSCALE_IP`, `STATE`, `ONLINE`, `HEALTH` |
 | `magpie` | `PRESENT`, `PROVIDER`, `DAEMON`, `ROUTING`, `VERSION`, `SYNC/MODEL` |
 | `t3` | `PRESENT`, `SERVICE`, `MODE`, `VERSION` |
 | `pi` | `PRESENT`, `EXTENSIONS`, `DEPENDENCIES`, `MISSING`, `RUNTIME`, `VERSION` |

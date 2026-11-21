@@ -91,16 +91,18 @@ same as it was before this decision: the provider's own commands.
 ### 4. The machine's account is the account that was resolved for it
 
 The account is resolved before creation, and creation uses that account's
-key. A machine name that no account claims cannot be created: the kit
-does not know which account should own it, and it does not guess
-(ADR-011 decision 1).
+key. An absent machine is created under `--account` when the operator
+pins one, under the account that declares it, or under the sole
+configured account; with several accounts and no pin the kit refuses
+rather than guess which account should own it (ADR-011 decision 1).
 
-### 5. A created machine gets a `ssh_config` Host block
+### 5. A created machine does not automatically get a `ssh_config` Host block
 
-The Host block is written after creation, so `ssh <name>` works by hand
-and the operator can inspect the machine with their own tools. The
-block is written for the operator's convenience; the deploy does not
-depend on it.
+`deploy.sh` creates the sandbox through the API and does not write a
+Host block; `ssh <name>` needs one added separately if interactive
+access is wanted (the provider CLI's own `create`, `start`, `resume` and
+running snapshot-restore paths do write one). The deploy does not
+depend on the block either way.
 
 This keeps the two files' roles unchanged (ADR-012 decision 4):
 `config.toml` holds the credentials, `ssh_config` holds the route for

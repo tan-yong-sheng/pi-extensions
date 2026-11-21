@@ -9,7 +9,7 @@ The deployment kit tracks whether it installed the Tailscale binary, but it does
 
 ## Solution
 
-Add a dedicated enrollment marker at `~/.rb-enrolled-tailscale`. Create it only after this deployment successfully enrolls a client that was not already connected. During teardown, use this marker to decide whether to log out, independently of the existing installation marker. Preserve the enrollment marker when `--keep-tailscale` is selected; otherwise remove it after the logout attempt has been recorded.
+Add a dedicated enrollment marker at `~/.rb-enrolled-tailscale`. Create it only after this deployment successfully enrolls a client that was not already connected. During teardown, use this marker to decide whether to log out, independently of the existing installation marker. Preserve the enrollment marker when `--keep-tailscale` is selected; otherwise remove it only after logout succeeds, retaining it when logout fails so a later teardown can retry.
 
 The existing `~/.rb-installed-tailscale` continues to describe binary ownership. It must not be used as evidence that the kit enrolled the client.
 
@@ -52,3 +52,9 @@ The existing `~/.rb-installed-tailscale` continues to describe binary ownership.
 ## Further Notes
 
 The marker records ownership of an enrollment action, not the presence of a Tailscale binary or the current connection state. An enrollment marker can support `tailscale logout`; it does not guarantee that an expired machine record disappears from the admin console.
+
+A host deployed before this marker existed has no enrollment record. The kit
+must not infer one from a connected client, because that connection may
+predate the deploy. For a host the kit enrolled before this change, the
+operator records ownership once with `touch ~/.rb-enrolled-tailscale`
+before uninstall.

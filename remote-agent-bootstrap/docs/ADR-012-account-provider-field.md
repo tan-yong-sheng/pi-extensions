@@ -101,8 +101,10 @@ table, so an account never ends up half-migrated.
 ### 3. The key never enters the environment to be looked up
 
 The key is read from the account table by the code that needs it, for the
-account that owns the machine. It is not exported, indexed by field name,
-or resolved from a global "which account is current" setting.
+account that owns the machine. It is exported as `INSTABOX_API_KEY` only
+for the duration of one target's work and unset afterwards; it is not
+indexed by field name or resolved from a global "which account is
+current" setting.
 
 The reason is the failure mode this layout prevents. With the provider in
 the key name, "which field holds the key for account X" is a question

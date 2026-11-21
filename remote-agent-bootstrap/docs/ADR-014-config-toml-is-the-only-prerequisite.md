@@ -97,7 +97,7 @@ everything. `ssh_config` is not read, and its absence is not an error.
 |---|---|---|
 | Explicit argument | that one target | always wins |
 | `[[machines]]` in `config.toml` | the declared fleet | when no argument |
-| The InstaBox API | the machines the accounts can see | when no argument and no declaration |
+| The InstaBox API | the machines the accounts can see | when no argument |
 | `ssh_config` `Host` blocks | the operator's SSH hosts | when no argument and the above are empty |
 
 `ssh_config` is last on purpose. It is the only source that holds
@@ -172,8 +172,8 @@ API does not know is reported as missing and left alone (the file is the
 operator's intent — the kit does not delete a declaration because the
 machine is gone; that is `delete`'s job).
 
-`ssh_config` is written by `create` and `start`, which mint a token for
-manual access, and by nothing else.
+`ssh_config` is written by `create`, `start`, `resume`, and running
+snapshot restores, which mint a fresh token for manual access.
 
 ### 6. The error message names the actual cause
 

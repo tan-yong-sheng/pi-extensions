@@ -91,8 +91,8 @@ without ever printing a value.
    writing one.
 7. As an operator, I want to receive one Secret as both an environment
    variable and a file, so that two workloads can share one credential.
-8. As an operator, I want to declare a Secret with no destination for a
-   machine, so that the reference is inert rather than wrong.
+8. As an operator, I want to keep a Secret reference for a machine that is
+   not yet created, so that it takes effect when that machine is provisioned.
 9. As an operator, I want the kit to refuse a declaration that names no
    destination, so that a typo fails loudly instead of silently selecting
    nothing.

@@ -28,10 +28,11 @@ the area you are changing; the ADR index says which.
 | [ADR-014](docs/ADR-014-config-toml-is-the-only-prerequisite.md) | `config.toml` is the only prerequisite; `ssh_config` is a convenience |
 | [ADR-015](docs/ADR-015-preflight-validates-credentials.md) | The deploy validates its credentials before it spends money |
 
-Four more are **designed but not implemented**. They are not on this branch
-yet — they arrive with the configuration-layout work — so read them on the
-`docs/secrets-hooks-spec` branch, and check each ADR's Status line before you
-rely on one:
+Four more **ADR documents are not on this branch yet**. Read them on the
+`docs/secrets-hooks-spec` branch and check each ADR's Status line before you
+rely on one. The decisions they record are not all pending: the paragraph
+after the table names the ones already implemented here, and the rest arrive
+with the configuration-layout work.
 
 | ADR | Governs |
 |---|---|
@@ -176,7 +177,7 @@ too-old interpreter once, up front, instead of as unrelated failures.
 Validate the CircleCI configuration locally with:
 
 ```bash
-circleci config validate .circleci/config.yml
+circleci config validate ../.circleci/config.yml
 ```
 
 ```bash

@@ -44,6 +44,9 @@ Verified live on `instabox:work-box-01` (2026-11-15):
 
 ### Gaps
 
+Gap A and Gap B were closed by Phase 1; they stay below as the baseline this
+plan started from.
+
 - **Gap A — a deploy does not pair.** The operator runs `./deploy.sh` and
   then has to know to run `./t3-pair.sh`. ADR-001's contract is one command
   per host; pairing is part of making that host usable.
@@ -72,14 +75,16 @@ Order inside `deploy.sh`:
 ```
 … registry components install in file order …
   T3          (t3.sh: installs t3, writes t3code.service, enables it)
-  PAIRING     (new: mint + link)
   PI          (pi, extensions, ext-deps)
   DOTFILES    (dotfiles-repo, dotfiles)
+  PAIRING     (after every host is installed: mint + link, one host at a time)
 ```
 
-Pairing runs **after** T3 and **before** the Pi steps, because pairing needs
-`t3 serve` to be up, and because a failed pair should not prevent the rest
-of the stack from installing.
+Pairing runs as its own phase **after** the registry loop, because `t3 serve`
+must be up and because the T3 Code app cannot tell several approval dialogs
+apart; the operator is asked which host to pair, one at a time. A failed pair
+is reported per host and does not prevent the rest of the stack from
+installing.
 
 What "pairing" means, per host:
 
@@ -316,7 +321,7 @@ question does not block selecting Secrets created by another authorized path.
 
 Each phase is one commit and ends in a verifiable state.
 
-1. **Phase 1 — the deploy pairs.** Add the pairing step to `deploy.sh`
+1. **Phase 1 — the deploy pairs (landed).** Add the pairing step to `deploy.sh`
    (option A), the three flags, the dry-run plan, and the tests. Make
    `deploy.sh --uninstall` tear down the remote Tailscale Serve mapping as
    well as the local link. *Verify live on a fresh sandbox: one command

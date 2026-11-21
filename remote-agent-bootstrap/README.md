@@ -7,11 +7,11 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
-- Pairs the T3 environment: after every host is installed, the deploy asks
-  once per host and links it into the local T3 Code app, so one command
-  leaves the host usable (skip with `--no-pair`; pair later with
-  `./t3-pair.sh <target>`). The T3 Code app asks you to approve each
-  environment, one at a time.
+- Pairs the T3 environment: after every host is installed, an interactive
+  deploy asks once per host and links it into the local T3 Code app, so one
+  command leaves the host usable. A non-interactive deploy skips pairing;
+  use `--no-pair` to skip it yourself or `./t3-pair.sh <target>` later.
+  The T3 Code app asks you to approve each environment, one at a time.
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
@@ -44,7 +44,8 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
   pueued), the synced extensions and mirrored dotfiles, the user services,
   logind lingering when the deploy turned it on, and Tailscale when the
   deploy installed it — plus the control-plane side (the local T3 link and
-  the remote Tailscale Serve mapping). Two things survive on purpose:  - pi's own data directory, `~/.pi/agent`. The deploy removes the trees it
+  the remote Tailscale Serve mapping). Two things survive on purpose:
+  - pi's own data directory, `~/.pi/agent`. The deploy removes the trees it
     synced into it, but the directory holds the agent's settings, credentials
     and session history, so the uninstall does not empty it. The
     `npmCommand` key the deploy backfills into `settings.json` stays with it.
@@ -52,11 +53,11 @@ See [`GUIDE.md`](GUIDE.md) for the full walkthrough: getting API keys, writing c
     the deploy. The grant is what lets `t3 pair --tailscale` write the
     Serve config, and it belongs to Tailscale, not to this kit.
 
-  When the deploy did install Tailscale, the uninstall removes the whole
-  install: the package, the `tailscaled` unit, the apt repository the
-  installer added, and the keyring it trusted. The purge runs before the
-  repository file is removed and with the source list emptied, so the
-  teardown does not depend on the network.
+  On apt-based targets, when the deploy did install Tailscale, the uninstall
+  removes the whole install: the package, the `tailscaled` unit, the apt
+  repository the installer added, and the keyring it trusted. The purge runs
+  before the repository file is removed and with the source list emptied, so
+  the teardown does not depend on the network.
 - No backup/restore of agent profiles (use `magpie backup`/`restore` directly)
 
 ## Configuration
@@ -202,6 +203,7 @@ is rejected. The file holds secrets: keep it at mode 0600
 | `--dry-run` | off | Show what would run, change nothing |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
 | `--no-pair` | off | Skip the T3 pairing step (pair later with `./t3-pair.sh`) |
+| `--no-open` | off | Print the app link instead of opening it |
 | `--pair-ttl <duration>` | `15m` | Pairing token lifetime |
 | `--pair-access <mode>` | `full-access` | Access granted to the local T3 Code app |
 | `--uninstall` | off | Remove what the deploy installed (or use `./uninstall.sh`) |
@@ -230,12 +232,13 @@ cannot answer would pair a dead environment into the app.
 ## Pausing and resuming (InstaBox sandboxes)
 
 A sandbox that only waits between tasks can be paused instead of stopped:
-pause keeps its programs, stop ends them. Nothing is torn down by a pause —
-the Tailscale node, the `t3 serve` service and the paired T3 environment
-all come back exactly as they were.
+pause keeps its programs, stop ends them. These verbs apply only to
+InstaBox sandboxes — `stop.sh` reports a bare SSH host as not pausable —
+and nothing is torn down by a pause: the Tailscale node, the `t3 serve`
+service and the paired T3 environment all come back exactly as they were.
 
 ```bash
-./stop.sh                       # pause the whole fleet (programs kept)
+./stop.sh                       # pause every discovered InstaBox sandbox (programs kept)
 ./stop.sh instabox:dev-box      # pause one sandbox
 ./start.sh instabox:dev-box     # resume where it left off; checks the tailnet
 ./start.sh                      # resume every paused sandbox
@@ -282,6 +285,7 @@ fleet never spends money on your behalf.
 | `MAGPIE_GATEWAY_URL` | no | `http://127.0.0.1:3425` | Hub gateway URL |
 | `MAGPIE_DAEMON_FLAGS` | no | `--web --lan` | Flags passed to `magpie daemon install` |
 | `TAILSCALE_AUTH_KEY` | no | — | Tailscale auth key for non-interactive login |
+| `XDG_CONFIG_HOME` | no | `~/.config` | Base config directory |
 | `SSH_CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/ssh_config` | Custom OpenSSH config passed via `-F` |
 | `CONFIG_FILE` | no | `~/.config/remote-agent-bootstrap/config.toml` | Override config file path |
 | `PI_AGENT_DIR` | no | `~/.pi/agent` | Path to this repo (for git archive) |
@@ -372,7 +376,8 @@ only your machine can consume.
 ./t3-pair.sh --no-link          # mint the token, print the link command
 ```
 
-`deploy.sh` installs the `t3 serve` service; pairing is a separate step.
+`deploy.sh` runs that pairing phase by default on a terminal; `--no-pair`
+or a non-TTY run skips it, and `t3-pair.sh` is the manual path.
 
 Tailscale is required. `t3 pair --tailscale` publishes the server over
 Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL,
@@ -409,8 +414,9 @@ pairs without a trip to Settings → Labs.
 `t3 pair` mints a second one-time credential alongside the token: an
 `App link` (`t3code://…`) that adds the environment to the desktop app's
 environment switcher. There is no CLI for the app's encrypted connection
-catalog, so `deploy.sh` prints the link for you to open — the app asks for
-one confirmation, then stores the environment itself.
+catalog, so `deploy.sh` opens the link for you — printing it as well, or
+leaving it printed with `--no-open` — and the app asks for one
+confirmation, then stores the environment itself.
 
 The peer link and the app link are separate credentials. The peer link is
 what `t3 environment list` shows; the app link is what puts the host in

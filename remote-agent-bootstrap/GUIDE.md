@@ -28,7 +28,7 @@ magpie gateway-key add fleet
 
 Copy the key. You'll save it into `config.toml` in step 3.
 
-If you already have a key, `magpie gateway-key list` shows it. Do not create a new one unless you want to rotate.
+If you already saved a key's secret, reuse it; `magpie gateway-key list` only shows a masked value, so otherwise run `magpie gateway-key add fleet` and save the printed key.
 
 ### The key must be allowed on the LAN
 
@@ -73,7 +73,7 @@ ssh <target> 'curl -s -o /dev/null -w "%{http_code}" http://100.94.91.88:3425/v1
 # → 200
 ```
 
-If you get `000`, Tailscale isn't reachable from that target yet — fix Tailscale first.
+If you get `000` before the target joins Tailscale, continue through the deploy (it installs Tailscale and authenticates it) and run this check again afterwards; if the target should already be on the tailnet, fix Tailscale first.
 
 ---
 
@@ -252,7 +252,7 @@ Host cloud-vm-a
 
 `deploy.sh` and `status.sh` automatically detect this file and pass `-F ~/.config/remote-agent-bootstrap/ssh_config` to `ssh`.
 
-`./deploy.sh --all` and `./status.sh` automatically extract the host names (`instabox`, `cloud-vm-a`) from `ssh_config`.
+`./deploy.sh --all` and `./status.sh` extract simple host aliases (`instabox`, `cloud-vm-a`) from `ssh_config`. If the config uses wildcard or negated `Host` patterns (e.g. `Host !excluded *`), list targets explicitly instead.
 
 Test SSH using your isolated config:
 
@@ -286,11 +286,11 @@ What `deploy.sh` does per host, in order:
 3. **Magpie** — installs the binary if missing (`--tui`).
 4. **Magpie web daemon** — `magpie daemon install --web --lan` plus `magpie daemon restart`, with `loginctl enable-linger` so it survives logout.
 5. **Provider** — adds `remote-magpie` provider `hub` pointing at your gateway, then runs `magpie provider test hub` to verify all 4 API surfaces.
-6. **T3 Code** — installs the headless CLI and runs `t3 serve --host 127.0.0.1 --port 3773` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint.
-7. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`, then mirrors `dotfiles/.config/` into the target's `~/.config/` so the tracked tree is live.
-8. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
-9. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
-10. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Select a different one with `--coding-agent <name>`.
+6. **Agent routing** — sets key agents (pi, claude, codex, opencode, dsh, hermes) to `hub/group/router-coding`.
+7. **Coding agent runtime** — installs coding agent (`pi`, via `@earendil-works/pi-coding-agent`). Select a different one with `--coding-agent <name>`.
+8. **T3 Code** — installs the headless CLI and runs `t3 serve --host 127.0.0.1 --port 3773` as a systemd user service, and grants the Tailscale node operator role so `t3 pair --tailscale` can publish the endpoint.
+9. **Extensions and dotfiles** — syncs tracked Pi extensions and repo dotfiles to `~/.pi/agent/` on the target via `git archive`, then mirrors `dotfiles/.config/` into the target's `~/.config/` so the tracked tree is live.
+10. **Extension binary dependencies** — installs the external binaries the synced extensions call, chiefly `dcg` (the destructive-command guard) and `pueue`. Without `dcg` the guard **fails open**: the target runs every command unguarded and nothing warns.
 
 Every step runs on every deploy. There are no opt-out flags: the installed
 set is exactly the registry, so a target is never half-configured because a
@@ -352,7 +352,8 @@ install markers — so a host that already had Tailscale keeps it and is not
 reported as a failure.
 
 `--doctor` is the cheap first check: it confirms the config is there, the
-target is reachable, and the target is on the tailnet. A stale Tailscale
+target is reachable, and its Tailscale state is healthy if installed (absence is
+accepted because the deploy installs it). A stale Tailscale
 node is the most common reason for a whole host failing at once, and the
 doctor names it. It changes nothing.
 
@@ -500,7 +501,7 @@ other:
 | The app link | The host appears in the app's **Environments** list | The `t3code://` link, opened in the app, then **Allow** |
 
 So a host can be peer-linked and still missing from the app. The deploy
-mints an app link every time it pairs, including for a host that is
+mints an app link whenever the target's T3 build returns one, including for a host that is
 already peer-linked: the peer link is left alone, because replacing a
 working one would change nothing, and the app link is minted, because
 without it the app has no reason to list the host. The link is printed
@@ -659,8 +660,7 @@ pause or resume is a batch operation, so the fleet is the default and a
 named target narrows the run. `start.sh` also checks each sandbox's
 Tailscale control connection once it is up, and reports a wedged
 node with the fix instead of declaring the box healthy. A paused sandbox
-does not wake on use — only `resume` (or `start`, which boots fresh) brings
-it back. `delete` removes the sandbox and its SSH entry. `delete` asks you
+does not wake on use — only `resume` (or `start`) brings it back. `delete` removes the sandbox and its SSH entry. `delete` asks you
 to type the sandbox name to confirm, unless you pass `--yes`.
 
 A box that does not exist yet is created when you **name** it:
@@ -712,7 +712,7 @@ the snapshot. Pass `--yes` to confirm anyway, or delete that sandbox first.
 | `tailscale` column reads `DEGRADED` | tailscaled is up but its control connection is wedged (long-poll dead; Serve HTTPS times out) | On the target: `sudo systemctl restart tailscaled`; then re-run `./status.sh tailscale` |
 | `magpie provider test hub` fails | Gateway not serving, key invalid | On the target (the provider `hub` is configured there): `magpie provider test hub`; on the hub: `curl http://127.0.0.1:3425/v1/models` |
 | `401 ... is not an enabled magpie gateway key` from a target, but `200` on the hub's `127.0.0.1` | The key is not the hub's LAN key, so the hub refuses it from another machine | See "The key must be allowed on the LAN" above; point the hub's `lanKey` at that key and restart the gateway |
-| Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Set `PI_AGENT_DIR=/path/to/repo` in `config.toml` |
+| Extensions not synced | `PI_AGENT_DIR` wrong, repo not at `~/.pi/agent` | Export `PI_AGENT_DIR=/path/to/repo` before running `deploy.sh` or `status.sh` |
 | `MAGPIE MISSING` in status | `magpie` not on the remote non-interactive PATH | The probe exports `~/.local/bin` and `~/.magpie/bin`; if magpie lives elsewhere, add it to the remote PATH |
 | `DAEMON DOWN` in `./status.sh magpie` | The Magpie daemon service is not running | On the target: `magpie daemon status`, then `magpie daemon install --web --lan && magpie daemon restart` |
 | `T3 MISSING` in overview / `./status.sh t3` | The `t3` CLI is not installed | Re-run `deploy.sh` (T3 is always installed), or check `~/.local/bin/t3` on the target |
