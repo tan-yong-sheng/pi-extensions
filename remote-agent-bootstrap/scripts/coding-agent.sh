@@ -57,19 +57,23 @@ case "$AGENT" in
 
     echo "    [*] Installing @earendil-works/pi-coding-agent using $PKG_MGR..."
     PI_INSTALL_OK=false
+    # Pinned: an unpinned global install pulls whatever is latest at deploy
+    # time, so an unreviewed release reaches every target. Bump the pin
+    # deliberately when the fleet should move.
+    PI_PKG="@earendil-works/pi-coding-agent@1.6.0"
     case "$PKG_MGR" in
       bun)
-        if "$PKG_MGR_CMD" add -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
+        if "$PKG_MGR_CMD" add -g --ignore-scripts "$PI_PKG" 2>&1; then
           PI_INSTALL_OK=true
         fi
         ;;
       pnpm)
-        if "$PKG_MGR_CMD" add -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
+        if "$PKG_MGR_CMD" add -g --ignore-scripts "$PI_PKG" 2>&1; then
           PI_INSTALL_OK=true
         fi
         ;;
       npm)
-        if "$PKG_MGR_CMD" install -g --ignore-scripts @earendil-works/pi-coding-agent 2>&1; then
+        if "$PKG_MGR_CMD" install -g --ignore-scripts "$PI_PKG" 2>&1; then
           PI_INSTALL_OK=true
         fi
         ;;
