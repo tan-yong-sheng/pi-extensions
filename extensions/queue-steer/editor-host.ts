@@ -6,7 +6,7 @@
  */
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { CustomEditor, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, type EditorComponent } from "@earendil-works/pi-tui";
+import { matchesKey, type Component, type EditorComponent } from "@earendil-works/pi-tui";
 import { extractEmbeddedStatusBorder, extractInlineEditorLines } from "./editor-render.ts";
 import { parseQueuedCommand, type QueueLane, type QueuedMessage } from "./queue-state.ts";
 import {
@@ -91,7 +91,10 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			};
 
 			const embedsWorkingStatus = "embedWorkingStatus" in editor && editor.embedWorkingStatus === true;
-			editor.render = (width: number): string[] => {
+			// Return type follows the SDK: pi-tui 1.6.0 widened Component.render to
+			// `readonly string[]`, 1.5.2 used `string[]`. Tying it to the component
+			// type keeps this override valid across both SDK versions.
+			editor.render = (width: number): ReturnType<Component["render"]> => {
 				if (state.editSession && !state.renderingInline) {
 					return embedsWorkingStatus ? extractEmbeddedStatusBorder(renderEditor(width)) : [];
 				}
