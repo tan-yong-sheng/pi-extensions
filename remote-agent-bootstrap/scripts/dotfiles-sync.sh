@@ -9,7 +9,9 @@
 # Run on the target by deploy.sh, after the dotfiles archive has landed.
 # Copy semantics: the payload stays the source of truth and ~/.config gets
 # real files. Re-running is idempotent — a file is only rewritten when the
-# payload differs.
+# payload differs. A differing pre-existing file is the operator's: the
+# first original is kept under ~/.rb-dotfiles-backup so the teardown can
+# restore it.
 #
 # Scope: only the $PAYLOAD/.config subtree is mirrored into $HOME/.config.
 # Other top-level entries in the payload are ignored.
@@ -25,6 +27,7 @@ set -euo pipefail
 
 PAYLOAD="$HOME/.pi/agent/dotfiles"
 MANIFEST="$HOME/.rb-dotfiles-manifest"
+BACKUP="$HOME/.rb-dotfiles-backup"
 [ -d "$PAYLOAD/.config" ] || { echo "    [skip] no dotfiles payload at $PAYLOAD/.config"; exit 0; }
 
 copied=0
@@ -72,6 +75,13 @@ while IFS= read -r src; do
     continue
   fi
   mkdir -p "$(dirname "$dest")"
+  # A differing pre-existing file is the operator's. Keep the FIRST
+  # original aside so a teardown can put it back; a re-sync must not
+  # overwrite the backup with a deploy-modified copy.
+  if [ -f "$dest" ] && [ ! -e "$BACKUP/$rel" ]; then
+    mkdir -p "$(dirname "$BACKUP/$rel")"
+    cp -p "$dest" "$BACKUP/$rel"
+  fi
   cp -fp "$src" "$dest"
   if ! grep -qxF "$rel" "$tmp_manifest"; then
     printf '%s\n' "$rel" >> "$tmp_manifest"

@@ -346,6 +346,39 @@ if [ "$MAGPIE_RESTORED" = true ]; then
   payload="$HOME/.pi/agent/dotfiles"
   remove_mirrored_dotfiles
   remove "$HOME/.rb-dotfiles-manifest" "the dotfiles mirror manifest"
+  # Put back the operator's own dotfiles that the sync backed up before
+  # overwriting them. Only a path the mirror removal just cleared is
+  # restored — anything the operator recreated meanwhile stays theirs.
+  if [ -d "$HOME/.rb-dotfiles-backup" ]; then
+    while IFS= read -r -d '' bfile; do
+      rel="${bfile#"$HOME/.rb-dotfiles-backup"/}"
+      case "$rel" in
+        .config/*) ;;
+        *) continue ;;
+      esac
+      if ! mirrored_path_safe "$HOME" "$rel"; then
+        say "[!] ignoring backup entry through a symlink: $rel"
+        failures=$((failures + 1))
+        continue
+      fi
+      dest="$HOME/$rel"
+      if [ -e "$dest" ] || [ -L "$dest" ]; then
+        say "[!] left $rel alone (a file is there now); backup kept at $bfile"
+        continue
+      fi
+      if [ "$DRY_RUN" = true ]; then
+        say "[dry-run] would restore the pre-deploy dotfile $rel"
+      elif mkdir -p "$(dirname "$dest")" && mv -f "$bfile" "$dest"; then
+        say "[OK] restored the pre-deploy dotfile $rel"
+      else
+        say "[!] could not restore $rel from $bfile"
+        failures=$((failures + 1))
+      fi
+    done < <(find "$HOME/.rb-dotfiles-backup" -type f -print0 2>/dev/null | sort -z)
+    # Drop the backup tree once every file is back (or deliberately kept).
+    find "$HOME/.rb-dotfiles-backup" -depth -type d -empty -delete 2>/dev/null
+    rmdir "$HOME/.rb-dotfiles-backup" 2>/dev/null || true
+  fi
   remove_synced_tree "$HOME/.rb-installed-dotfiles" "the synced dotfiles tree"
 fi
 
