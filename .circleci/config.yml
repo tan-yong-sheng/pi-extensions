@@ -27,9 +27,15 @@ jobs:
             # skip. __PATH_GATE_FORCE_RUN__ on any uncertainty means run.
             # The explicit skip line keeps a green check honest: a gate that
             # silently did nothing looks identical to one that passed.
-            git fetch --depth=100 origin main || true
-            base=FETCH_HEAD
-            git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
+            # A failed fetch must NOT fall back to a stale FETCH_HEAD (the
+            # checkout leaves one pointing at HEAD, which would diff empty
+            # and silently skip) — force the gate to run instead.
+            if git fetch --depth=100 origin main; then
+              base=FETCH_HEAD
+              git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
+            else
+              base=__PATH_GATE_FORCE_RUN__
+            fi
             changed="$(./path-gate.sh extensions range "$base" HEAD)"
             if [ -z "$changed" ]; then
               echo "⏭ extensions gate skipped — no relevant paths changed"
@@ -86,9 +92,14 @@ jobs:
             # Same path gate as the extensions suite. The kit gate also runs
             # when the archive: payloads (extensions/, dotfiles/) lost their
             # tracked files, which path-gate.sh detects from the HEAD tree.
-            git fetch --depth=100 origin main || true
-            base=FETCH_HEAD
-            git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
+            # Same fetch-failure rule as the verify job: never trust a stale
+            # FETCH_HEAD — force the gate to run.
+            if git fetch --depth=100 origin main; then
+              base=FETCH_HEAD
+              git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
+            else
+              base=__PATH_GATE_FORCE_RUN__
+            fi
             changed="$(./path-gate.sh kit range "$base" HEAD)"
             if [ -z "$changed" ]; then
               echo "⏭ kit gate skipped — no relevant paths changed"
