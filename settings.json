@@ -1,5 +1,6 @@
 {
-  "defaultModel": "group/group-coding-router",
+  "extensions": [],
+  "defaultModel": "group/router-coding",
   "defaultProvider": "magpie",
   "compaction": {
     "enabled": true,
@@ -9,21 +10,15 @@
   "defaultThinkingLevel": "off",
   "defaultTools": [
     "+codemode",
-    "+tool_search",
-    "-agent",
-    "-send_message",
-    "-list_agents",
-    "-stop_agent",
-    "-ask_user_question",
-    "-schedule_wakeup"
+    "+tool_search"
   ],
   "enableSkillCommands": true,
-  "hideThinkingBlock": true,
+  "hideThinkingBlock": false,
   "images": {
     "autoResize": true,
     "blockImages": false
   },
-  "lastChangelogVersion": "1.5.1",
+  "lastChangelogVersion": "1.6.0",
   "markdown": {
     "mermaid": "streaming"
   },
@@ -31,8 +26,17 @@
     "bun"
   ],
   "packages": [
+    "npm:@tmustier/pi-session-recap",
     "npm:pi-cross-session",
-    "npm:@tmustier/pi-queue-steer"
+    "npm:@arhen/pi-core-skill-tool",
+    "npm:billion-context",
+    {
+      "extensions": [],
+      "prompts": [],
+      "skills": [],
+      "source": "npm:agent-qa",
+      "themes": []
+    }
   ],
   "quietStartup": true,
   "showHardwareCursor": true,
@@ -61,6 +65,7 @@
   "steeringMode": "one-at-a-time",
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@tmustier/pi-queue-steer\",\"scope\":\"user\"}": "0.2.2",
-    "{\"source\":\"npm:@sanity-labs/pi-mcp-events\",\"scope\":\"user\"}": "0.1.0"
-  }
+    "{\"source\":\"npm:@tmustier/pi-session-recap\",\"scope\":\"user\"}": "0.6.1"
+  },
+  "followUpMode": "all"
 }
