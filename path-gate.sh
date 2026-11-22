@@ -33,6 +33,11 @@
 #   push                        pre-push:   `git diff <base>...HEAD`, base =
 #                               @{push} → @{upstream} → @{u} → origin/HEAD
 #                               → origin/main
+#   push-refs                   pre-push with stdin ref lines (lefthook
+#                               use_stdin): diff each pushed <local_sha>
+#                               against its own remote/upstream base — HEAD
+#                               may not be the commit being pushed
+#                               (`git push origin other-branch`).
 #   range <base> <head>         CI:         `git diff <base>...<head>`
 #
 # Everything else (settings.json, README.md, .gitignore, dotfiles/**
@@ -66,6 +71,17 @@ cd "$ROOT" || {
 gate="${1:-}"
 mode="${2:-}"
 
+# Pre-push ref lines ("<local_ref> <local_sha> <remote_ref> <remote_sha>",
+# one per pushed ref) only reach a lefthook job with use_stdin: true. Capture
+# them before dispatch; with none — manual `lefthook run pre-push`, where
+# stdin is a TTY until EOF, or a closed stdin — fall back to the HEAD-based
+# `push` diff.
+refs_input=""
+if [ "$mode" = "push-refs" ]; then
+  refs_input="$(cat)"
+  [ -n "$refs_input" ] || mode="push"
+fi
+
 case "$mode" in
   staged)
     # --no-renames: with rename detection a move prints only the
@@ -97,6 +113,52 @@ case "$mode" in
       exit 0
     }
     tracked_rev="HEAD"
+    ;;
+  push-refs)
+    # One diff per pushed ref, unioned. Base preference per ref: the remote's
+    # advertised SHA (when we still have the object locally), then the
+    # remote-tracking ref for that branch, then the merge-base with the
+    # remote default branch — every failure falls through to FORCE.
+    changed=""
+    while read -r local_ref local_sha remote_ref remote_sha; do
+      case "$local_sha" in
+        ""|0000000000000000000000000000000000000000) continue ;;
+      esac
+      base=""
+      if [ -n "$remote_sha" ] \
+         && [ "$remote_sha" != "0000000000000000000000000000000000000000" ] \
+         && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+        base="$remote_sha"
+      fi
+      if [ -z "$base" ] && [ -n "${remote_ref#refs/heads/}" ]; then
+        branch="${remote_ref#refs/heads/}"
+        for cand in "refs/remotes/origin/${branch}" "$remote_ref"; do
+          if git rev-parse -q --verify "${cand}^{commit}" >/dev/null 2>&1; then
+            base="$cand"
+            break
+          fi
+        done
+      fi
+      if [ -z "$base" ]; then
+        for def in 'origin/HEAD' 'origin/main'; do
+          git rev-parse -q --verify "${def}^{commit}" >/dev/null 2>&1 || continue
+          mb="$(git merge-base "$def" "$local_sha" 2>/dev/null)" || continue
+          [ -n "$mb" ] && { base="$mb"; break; }
+        done
+      fi
+      [ -n "$base" ] || {
+        force_run
+        exit 0
+      }
+      files="$(git diff --no-renames --name-only "${base}...${local_sha}" 2>/dev/null)" || {
+        force_run
+        exit 0
+      }
+      changed="${changed}${files}"$'\n'
+      tracked_rev="$local_sha"
+    done <<REFS
+$refs_input
+REFS
     ;;
   range)
     base="${3:-}"

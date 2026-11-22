@@ -282,13 +282,16 @@ describe("LOCAL_REPO_ENV_VARS", () => {
     // path is the thing that pins that location, so it fails loudly if the file
     // moves back.
     const hook = readFileSync(join(import.meta.dir, "..", "..", "lefthook.yml"), "utf8");
-    // The `run:` line, not any line that merely mentions the command: a comment
-    // in the same file also contains "bun run validate", and matching that one
-    // would read a prose sentence as the command and report every variable as
-    // missing. The `run:` prefix is what makes the line the command.
+    // The command line, not any line that merely mentions the command: a
+    // comment in the same file also contains "bun run validate", and matching
+    // that one would read a prose sentence as the command and report every
+    // variable as missing. The validate job's `run:` is now a multi-line block
+    // (the path gate decides first, then the suite runs), so the scrub lives
+    // on the `env -u … bun run validate` line inside it — and no comment in
+    // the file contains "env -u", which is what keeps this from matching prose.
     const line = hook
       .split("\n")
-      .find((row) => row.includes("run:") && row.includes("bun run validate"));
+      .find((row) => row.includes("env -u") && row.includes("bun run validate"));
     expect(line).toBeDefined();
     for (const key of LOCAL_REPO_ENV_VARS) {
       expect({ [key]: line!.includes(`-u ${key}`) }).toEqual({ [key]: true });
