@@ -21,7 +21,8 @@
 # Modes:
 #   staged                      pre-commit: `git diff --cached --name-only`
 #   push                        pre-push:   `git diff <base>...HEAD`, base =
-#                               @{push} → @{upstream} → @{u}
+#                               @{push} → @{upstream} → @{u} → origin/HEAD
+#                               → origin/main
 #   range <base> <head>         CI:         `git diff <base>...<head>`
 #
 # Everything else (settings.json, README.md, .gitignore, .circleci/**,
@@ -59,8 +60,11 @@ case "$mode" in
     tracked_rev="" # index-based check below
     ;;
   push)
+    # Upstream refs first; on a branch's first push none exist yet, so fall
+    # back to the remote default branch — three-dot diff finds the merge
+    # base either way. FORCE only when nothing resolves.
     base=""
-    for ref in '@{push}' '@{upstream}' '@{u}'; do
+    for ref in '@{push}' '@{upstream}' '@{u}' 'origin/HEAD' 'origin/main'; do
       if git rev-parse -q --verify "${ref}^{commit}" >/dev/null 2>&1; then
         base="$ref"
         break
