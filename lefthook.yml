@@ -179,17 +179,16 @@ pre-push:
       # is kept equal to `LOCAL_REPO_ENV_VARS` by lib/git-env.test.ts, so a git
       # upgrade that adds a name fails that test rather than silently reopening
       # the hole.
-      # `root: "extensions/"` because `validate` is `extensions/package.json`'s
+      # `cd extensions` because `validate` is `extensions/package.json`'s
       # script, and the root `package.json` has no scripts at all. Without it
       # `bun run validate` resolves against the wrong package.json and fails
       # with "Script not found" — which would look like a real validation
-      # failure rather than a misconfigured path.
-      root: "extensions/"
-      # Same path gate as kit-validate, but for the pushed commit range:
-      # the extensions tests only care about extensions/, lefthook.yml and
-      # .opencodereview/. Empty output skips this hook.
+      # failure rather than a misconfigured path. `root:` cannot do this job:
+      # lefthook applies it as a filter to the files: list too, which would
+      # drop the lefthook.yml and .opencodereview/ matches the gate exists to
+      # catch (verified: `filtered [ ]: lefthook.yml` → skip).
       files: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_PREFIX sh -c 'cd "$(git rev-parse --show-toplevel)" && ./path-gate.sh extensions push'
-      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
+      run: cd extensions && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
       fail_text: >-
         Working-tree validation failed before the push. Re-run
         `bun run validate` to see which check: `typecheck` (a type error is a
