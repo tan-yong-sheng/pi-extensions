@@ -36,7 +36,18 @@ jobs:
             else
               base=__PATH_GATE_FORCE_RUN__
             fi
-            changed="$(./path-gate.sh extensions range "$base" HEAD)"
+            # Run the gate script from the BASE branch when it exists there:
+            # the PR's own copy must never decide whether its checks run —
+            # a tampered path-gate.sh could print nothing and skip every
+            # gate. First introduction of the script falls back to the
+            # checkout copy (it is reviewed like any other new file).
+            gate_script=./path-gate.sh
+            if git cat-file -e "$base:path-gate.sh" 2>/dev/null; then
+              trusted="$(mktemp)"
+              git show "$base:path-gate.sh" > "$trusted"
+              gate_script="$trusted"
+            fi
+            changed="$(bash "$gate_script" extensions range "$base" HEAD)"
             if [ -z "$changed" ]; then
               echo "⏭ extensions gate skipped — no relevant paths changed"
               exit 0
@@ -100,7 +111,15 @@ jobs:
             else
               base=__PATH_GATE_FORCE_RUN__
             fi
-            changed="$(./path-gate.sh kit range "$base" HEAD)"
+            # Same trusted-base rule as the verify job: the PR's own
+            # path-gate.sh must not decide whether this check runs.
+            gate_script=./path-gate.sh
+            if git cat-file -e "$base:path-gate.sh" 2>/dev/null; then
+              trusted="$(mktemp)"
+              git show "$base:path-gate.sh" > "$trusted"
+              gate_script="$trusted"
+            fi
+            changed="$(bash "$gate_script" kit range "$base" HEAD)"
             if [ -z "$changed" ]; then
               echo "⏭ kit gate skipped — no relevant paths changed"
               exit 0

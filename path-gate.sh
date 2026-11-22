@@ -18,6 +18,10 @@
 #              (extensions/lib/managed-coverage.test.ts reads rule.json and
 #              asserts its exclude paths exist at the repo root).
 #
+# path-gate.sh itself and .circleci/** are in BOTH allowlists: changing the
+# gate machinery must exercise every suite, and CI runs the BASE branch's
+# copy of this script so a tampered copy can never decide its own skip.
+#
 # Modes:
 #   staged                      pre-commit: `git diff --cached --name-only`
 #   push                        pre-push:   `git diff <base>...HEAD`, base =
@@ -25,8 +29,8 @@
 #                               → origin/main
 #   range <base> <head>         CI:         `git diff <base>...<head>`
 #
-# Everything else (settings.json, README.md, .gitignore, .circleci/**,
-# dotfiles/** content edits) skips both gates.
+# Everything else (settings.json, README.md, .gitignore, dotfiles/**
+# content edits) skips both gates.
 
 set -uo pipefail
 
@@ -53,7 +57,10 @@ mode="${2:-}"
 
 case "$mode" in
   staged)
-    changed="$(git diff --cached --name-only 2>/dev/null)" || {
+    # --no-renames: with rename detection a move prints only the
+    # destination, so `extensions/foo → elsewhere/foo` would look like an
+    # unrelated change and skip the gate that used to cover it.
+    changed="$(git diff --cached --no-renames --name-only 2>/dev/null)" || {
       echo "$FORCE"
       exit 0
     }
@@ -74,7 +81,7 @@ case "$mode" in
       echo "$FORCE"
       exit 0
     }
-    changed="$(git diff --name-only "${base}...HEAD" 2>/dev/null)" || {
+    changed="$(git diff --no-renames --name-only "${base}...HEAD" 2>/dev/null)" || {
       echo "$FORCE"
       exit 0
     }
@@ -91,7 +98,7 @@ case "$mode" in
       echo "$FORCE"
       exit 0
     }
-    changed="$(git diff --name-only "${base}...${head}" 2>/dev/null)" || {
+    changed="$(git diff --no-renames --name-only "${base}...${head}" 2>/dev/null)" || {
       echo "$FORCE"
       exit 0
     }
@@ -118,24 +125,39 @@ payloads_tracked() {
   return 0
 }
 
+# Git C-quotes paths containing non-ASCII or control characters, so
+# `extensions/é.ts` arrives as `"extensions/\303\251.ts"` and would slip past
+# the anchored patterns. A quoted entry is uncertainty: force the gate.
+if printf '%s\n' "$changed" | grep -q '^"'; then
+  echo "$FORCE"
+  exit 0
+fi
+
+# Print the changed files matching $1. grep rc 1 (no match) is a legitimate
+# skip; rc > 1 is a grep error and must force the gate instead of looking
+# like "nothing matched".
+match_gate() {
+  local pattern="$1" out rc
+  out="$(printf '%s\n' "$changed" | grep -E "$pattern")"; rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "$FORCE"
+    exit 0
+  fi
+  printf '%s\n' "$out"
+}
+
 case "$gate" in
   extensions)
-    printf '%s\n' "$changed" \
-      | grep -E '^(extensions/|lefthook\.yml$|\.opencodereview/)' \
-      || true
+    match_gate '^(extensions/|lefthook\.yml$|\.opencodereview/|path-gate\.sh$|\.circleci/)'
     ;;
   kit)
     if payloads_tracked; then
-      printf '%s\n' "$changed" \
-        | grep -E '^remote-agent-bootstrap/' \
-        || true
+      match_gate '^(remote-agent-bootstrap/|path-gate\.sh$|\.circleci/)'
     else
       # A payload dir lost its tracked files: check-components.sh will fail,
       # so force the gate even when nothing under remote-agent-bootstrap/
       # itself changed.
-      printf '%s\n' "$changed" \
-        | grep -E '^(remote-agent-bootstrap/|extensions/|dotfiles/)' \
-        || true
+      match_gate '^(remote-agent-bootstrap/|extensions/|dotfiles/|path-gate\.sh$|\.circleci/)'
       echo "$FORCE"
     fi
     ;;
