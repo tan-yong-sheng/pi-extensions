@@ -117,6 +117,33 @@ const DENY = [
   // "~/.config/age/keys.txt",
   // "~/.config/rclone/rclone.conf",
   // "~/.terraform.d/credentials.tfrc.json",
+
+  // ── Magpie ─────────────────────────────────────────────
+  "~/.config/magpie",
+  "~/.config/magpie-cursor-bridge",
+  "~/.config/magpie-model-guard",
+  "~/.config/magpie-quality-check",
+  "~/.local/share/magpie",
+  "~/.pi/agent/extensions/magpie.ts",
+  "~/.pi/agent/extensions/magpie-env.ts",
+
+  // ── Other agent CLIs ───────────────────────────────────
+  "~/.claude/.credentials.json",
+  "~/.claude/settings.local.json",
+  "~/.claude.json",
+  "~/.claude/.mcp.json",
+  "~/.gemini/oauth_creds.json",
+  "~/.gemini/google_accounts.json",
+  "~/.gemini/.env",
+  "~/.kiro/settings/mcp.json",
+  "~/.config/opencode/opencode.json",
+  "~/.aider.conf.yml",
+  "~/.config/Code/User/globalStorage/state.vscdb",
+  "~/.config/Code/User/settings.json",
+  "~/.dsh/.credentials.yaml",
+  "~/.hermes/auth.json",
+  "~/.hermes/config.yaml",
+  "~/.skills-manager/.secret.key",
 ];
 
 const DENY_ANYWHERE = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"];
@@ -165,7 +192,7 @@ const denied = (raw: string, cwd: string) => {
   return RULES.some((rule) => covers(rule, abs) || covers(rule, canonical(abs)));
 };
 
-export default function (pi: ExtensionAPI) {
+export default function(pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const input = event.input as Record<string, unknown> | undefined;
     if (!input) return;
