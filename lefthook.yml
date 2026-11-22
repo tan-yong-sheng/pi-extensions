@@ -38,6 +38,48 @@ colors: true
 pre-commit:
   parallel: false
   commands:
+    # The kit's own gate: every script parses, deploy and status agree about
+    # the component registry, every relative markdown link resolves, every
+    # entrypoint's --help exits 0.
+    #
+    # This command exists because the kit's own checks must run before a
+    # commit, not only on the remote. CircleCI runs the same script from
+    # `.circleci/config.yml`, but only for the kit's own directory, and the
+    # pre-push chain below resolves `extensions/package.json`'s `validate`
+    # script, so it never sees the kit. A check that is written but never
+    # run is not a check: `bash -n a.sh b.sh` only checks a.sh, and that
+    # shipped.
+    #
+    # The hook and the CI job are different gates, not duplicates: the hook
+    # runs on the machine making the commit, with no network round trip; CI
+    # runs on the configured branch and PR triggers.
+    #
+    # There is no `root:` here, and that is load-bearing rather than tidy.
+    # `root:` is resolved before the command runs, and lefthook fails the
+    # hook outright when the directory is absent — `fork/exec /usr/bin/sh:
+    # no such file or directory` — so a `root:` that points at a directory
+    # which is not there is worse than no check at all: it breaks the hook.
+    # The kit is a tracked subdirectory of this repository, but a working
+    # tree can still lack it: `main` carries a stray ignored
+    # `remote-agent-bootstrap/` holding only `status.sh`, so the directory
+    # can exist while `deploy.sh` does not. The command therefore checks
+    # for the kit itself and skips when it is not there.
+    kit-validate:
+      run: |
+        if [ ! -d remote-agent-bootstrap ] || [ ! -f remote-agent-bootstrap/deploy.sh ]; then
+          echo "remote-agent-bootstrap/ has no deploy.sh — skipping the kit check."
+          exit 0
+        fi
+        cd remote-agent-bootstrap || exit 1
+        ./scripts/validate.sh
+      fail_text: >-
+        The remote-agent-bootstrap kit failed its own checks. Run
+        `cd remote-agent-bootstrap && ./scripts/validate.sh` to see which:
+        a shell script that does not parse, a component that deploy.sh
+        installs but status.sh does not report, a markdown link pointing at a
+        renamed file, or an entrypoint whose --help fails. Fix the cause
+        rather than removing the check.
+
     # Secrets in staged changes, caught before they reach history.
     betterleaks:
       # `root:` is relative to the git root and independent of the shell's
@@ -95,9 +137,10 @@ pre-push:
         finding is a known-good fixture, annotate it inline with
         `# gitleaks:allow`.
 
-    # Working-tree validation, before an irreversible push. There is no CI in
-    # this repo and no remote, so these hooks are the only automated gate that
-    # will ever run here — and they cover the failure class nothing else sees.
+    # Working-tree validation, before an irreversible push. CircleCI covers
+    # the kit, not `extensions/`, so for the extensions these hooks are the
+    # only automated gate that will ever run here — and they cover the
+    # failure class nothing else sees.
     # jiti never typechecks, so an SDK type error reaches a live session as
     # `undefined`; a child `exclude` in tsconfig.json silently drops every
     # MANAGED_BY_THIRD_PARTY exclusion. `ocr` rules cannot catch either, being

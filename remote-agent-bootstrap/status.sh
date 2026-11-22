@@ -1,0 +1,470 @@
+#!/usr/bin/env bash
+# status.sh — Check fleet health from the control machine.
+#
+# The surface is organised by top-level product group, not by component.
+# The groups, and the components each one owns, live in lib/components.tsv,
+# the registry that deploy.sh also reads. A component that deploy.sh
+# installs is therefore always reported here. See
+# docs/ADR-003-component-parity.md and docs/ADR-005-grouped-status-surface.md.
+#
+# Usage:
+#   ./status.sh                         # compact overview for all hosts
+#   ./status.sh <host>...               # compact overview for specific hosts
+#   ./status.sh <group> [host...]       # group drill-down
+#   ./status.sh --all                   # all hosts in ssh_config
+#   ./status.sh --list                  # list the groups and their components
+#
+# Groups: tailscale, magpie, t3, pi, dotfiles
+# Run ./status.sh --list to see what each group owns.
+#
+# A target is a traditional SSH host, or a provider target written
+# "<transport>:<name>", for example "instabox:dev-box".
+#
+# Configuration:
+#   Host list: ~/.config/remote-agent-bootstrap/ssh_config
+#   Override: SSH_CONFIG_FILE=... ./status.sh
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+usage() {
+  awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
+}
+# shellcheck source=lib/transport.sh
+source "$DIR/lib/transport.sh"
+# shellcheck source=lib/ssh.sh
+source "$DIR/lib/ssh.sh"
+# shellcheck source=lib/instabox.sh
+source "$DIR/lib/instabox.sh"
+# shellcheck source=lib/api.sh
+source "$DIR/lib/api.sh"
+# shellcheck source=lib/targets.sh
+source "$DIR/lib/targets.sh"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+# shellcheck source=lib/accounts.sh
+source "$DIR/lib/accounts.sh"
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
+CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
+SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-$CONFIG_DIR/ssh_config}"
+SCRIPTS_DIR="$DIR/scripts"
+REGISTRY="$DIR/lib/components.tsv"
+PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
+MODE="overview"
+GROUP=""
+TARGETS=()
+TARGET=""
+LIST_ONLY=false
+ALL=false
+
+# ---------------------------------------------------------------------------
+# Load config.toml — parsed, never sourced (ADR-009 decision 6). status.sh
+# needs no credentials: it only resolves targets, so a missing or
+# unparseable file is fatal only when discovery would need it.
+#
+# The python check is unconditional: target discovery now reads the
+# accounts and their declared machines (ADR-014), so it needs a parser.
+# ---------------------------------------------------------------------------
+ensure_config_parsed() {
+  rb_config_require_python || exit 1
+  if [ -f "$CONFIG_FILE" ]; then
+    rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Registry access
+#
+# The registry is a pipe-separated table. Values must not contain "|".
+# ---------------------------------------------------------------------------
+
+# registry_rows — print the registry rows, comments and blank lines removed.
+registry_rows() {
+  grep -v '^[[:space:]]*#' "$REGISTRY" | grep -v '^[[:space:]]*$'
+}
+
+# registry_groups — print every group, in registry order, without repeats.
+registry_groups() {
+  registry_rows | cut -d'|' -f3 | awk '!seen[$0]++'
+}
+
+# group_components GROUP — print the component keys a group owns.
+group_components() {
+  registry_rows | awk -F'|' -v g="$1" '$3 == g { print $1 }'
+}
+
+# registry_is_group CANDIDATE — true when CANDIDATE names a group.
+registry_is_group() {
+  registry_groups | grep -qx "$1"
+}
+
+# retired_component CANDIDATE — print the group that now owns a component
+# that used to have its own drill-down, or nothing when the name was never
+# a component.
+#
+# The narrow names are gone rather than aliased: a drill-down that only
+# shows one column of a group's wide table teaches the operator less than
+# the wide table does.
+retired_component() {
+  local cand="$1" key group
+  while IFS='|' read -r key label grp probe_mode kind install notes; do
+    [ -n "$key" ] || continue
+    if [ "$key" = "$cand" ]; then
+      # The component still exists, but it is not a drill-down on its own.
+      # Field 3 is the group that owns it, so a new retired component
+      # needs no code change here.
+      printf '%s' "$grp"; return 0
+    fi
+  done < "$REGISTRY"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Parse arguments
+# ---------------------------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --all)
+      ALL=true
+      shift
+      ;;
+    --list)
+      LIST_ONLY=true
+      shift
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      # The first bare word is a group if it names one; anything else is
+      # a host. Once a group is chosen every later bare word is a host —
+      # a second group name or a retired component name is a mistake, not
+      # a target.
+      if [ "$MODE" = "overview" ] && registry_is_group "$1"; then
+        MODE="group"
+        GROUP="$1"
+      elif owner="$(retired_component "$1")"; then
+        echo "'$1' is no longer a drill-down; it is part of the '$owner' group." >&2
+        echo "Run './status.sh $owner' for the wide table that includes it." >&2
+        exit 2
+      elif [ "$MODE" = "group" ] && registry_is_group "$1"; then
+        echo "'$1' names a group; a group drill-down takes hosts, not groups." >&2
+        exit 2
+      else
+        TARGETS+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [ "$ALL" = true ] && [ ${#TARGETS[@]} -gt 0 ]; then
+  echo "--all cannot be combined with explicit hosts." >&2
+  exit 2
+fi
+if [ "$LIST_ONLY" = true ] && [ ${#TARGETS[@]} -gt 0 ]; then
+  echo "--list cannot be combined with explicit hosts." >&2
+  exit 2
+fi
+
+if [ ! -r "$REGISTRY" ]; then
+  echo "Registry not found or unreadable: $REGISTRY" >&2
+  exit 1
+fi
+
+if [ "$LIST_ONLY" = true ]; then
+  printf "%-12s %-12s %s\n" "GROUP" "COMPONENTS"
+  printf "%-12s %-12s %s\n" "------------" "------------------------------"
+  while IFS= read -r g; do
+    comps="$(group_components "$g" | tr '\n' ' ')"
+    printf "%-12s %-12s %s\n" "$g" "$comps"
+  done < <(registry_groups)
+  exit 0
+fi
+
+load_targets() {
+  if [ ${#TARGETS[@]} -ne 0 ]; then
+    return
+  fi
+  local discovered
+  # ADR-014 decision 2: declared fleet, then the API, then ssh_config.
+  #
+  # Status never creates anything: it reports, and a sandbox costs money
+  # from the moment it exists (ADR-013 decision 2).
+  ensure_config_parsed
+  discovered="$(rb_discover_targets)" || true
+  if [ -z "$discovered" ]; then
+    # The operator needs to know why nothing was found: no account, a
+    # broken account, or an empty fleet are different problems.
+    rb_account_diagnostics || true
+    exit 1
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && TARGETS+=("$line")
+  done <<< "$discovered"
+}
+
+load_targets
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  echo "No targets configured." >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Probe helpers
+# ---------------------------------------------------------------------------
+
+# probe_remote MODE [ARG...] — run the probe script on the target and return
+# its pipe-separated output.
+#
+# The probe stages a script over the transport and runs it, which is two
+# round trips. A busy or briefly unreachable target can fail the staging
+# without the target being down, so one retry keeps a transient blip from
+# showing up as an unknown service.
+probe_remote() {
+  local mode="$1"
+  shift
+  if transport_run_script "$TARGET" "$SCRIPTS_DIR/probe.sh" "$mode" "$@"; then
+    return 0
+  fi
+  sleep 2
+  transport_run_script "$TARGET" "$SCRIPTS_DIR/probe.sh" "$mode" "$@"
+}
+
+# overview_value KEY OUT — read one group's status out of the overview
+# probe output, which is "key:value|key:value|...".
+#
+# Reading by key rather than by position means a new group in the registry
+# cannot silently shift the columns of an existing one.
+overview_value() {
+  local want_key="$1" out="$2" pair
+  local IFS='|'
+  for pair in $out; do
+    case "$pair" in
+      "$want_key":*) printf '%s' "${pair#*:}"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+print_summary() {
+  echo "============================================================"
+  echo "  $ONLINE online, $OFFLINE offline, $ERRORS error, ${#TARGETS[@]} total"
+  echo "============================================================"
+}
+
+ONLINE=0
+OFFLINE=0
+ERRORS=0
+
+if [ "$MODE" = "overview" ]; then
+  # The overview has one column per group, in registry order. The header is
+  # built from the registry so a new group shows up here without a second
+  # edit.
+  OVERVIEW_GROUPS=()
+  while IFS= read -r g; do OVERVIEW_GROUPS+=("$g"); done < <(registry_groups)
+
+  echo "============================================================"
+  echo "  Fleet Status — $(date '+%Y-%m-%d %H:%M:%S')"
+  echo "============================================================"
+
+  # HOST, then one column per group with fixed-width alignment.
+  # Column width is at least max(len(group), 8) + 2 so status strings like
+  # MISSING / DEGRADED and group names never collide or misalign columns.
+  fmt="%-18s"
+  hdr_args=("HOST")
+  sep_args=("------------------")
+  for g in "${OVERVIEW_GROUPS[@]}"; do
+    w="${#g}"
+    [ "$w" -lt 8 ] && w=8
+    w=$((w + 2))
+    fmt="$fmt %-${w}s"
+    hdr_args+=("$g")
+    sep_args+=("$(printf "%*s" "$w" "" | tr ' ' '-')")
+  done
+  fmt="$fmt\n"
+
+  # shellcheck disable=SC2059
+  printf "$fmt" "${hdr_args[@]}"
+  # shellcheck disable=SC2059
+  printf "$fmt" "${sep_args[@]}"
+
+  for host in "${TARGETS[@]}"; do
+    TARGET="$host"
+    DISPLAY_HOST="$(transport_display_name "$host")"
+
+    if ! transport_reachable "$TARGET"; then
+      row_args=("$DISPLAY_HOST")
+      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("OFFLINE"); done
+      # shellcheck disable=SC2059
+      printf "$fmt" "${row_args[@]}"
+      OFFLINE=$((OFFLINE + 1))
+      continue
+    fi
+    if ! out="$(probe_remote overview 2>/dev/null)"; then
+      row_args=("$DISPLAY_HOST")
+      for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("ERROR"); done
+      # shellcheck disable=SC2059
+      printf "$fmt" "${row_args[@]}"
+      ERRORS=$((ERRORS + 1))
+      continue
+    fi
+    row_args=("$DISPLAY_HOST")
+    for g in "${OVERVIEW_GROUPS[@]}"; do
+      v="$(overview_value "$g" "$out" 2>/dev/null || true)"
+      row_args+=("${v:--}")
+    done
+    # shellcheck disable=SC2059
+    printf "$fmt" "${row_args[@]}"
+    ONLINE=$((ONLINE + 1))
+  done
+  print_summary
+  echo "  Groups: $(registry_groups | tr '\n' ' ')"
+  echo "  Hint: ./status.sh <group> [host...] for details"
+  echo "============================================================"
+  exit 0
+fi
+
+echo "============================================================"
+echo "  $GROUP status — $(date '+%Y-%m-%d %H:%M:%S')"
+echo "============================================================"
+
+# Each group owns one wide table. The narrow per-component tables are gone:
+# the detail they carried now sits in one row per host, so the operator
+# reads one table instead of four.
+case "$GROUP" in
+  tailscale)
+    printf "%-18s %-10s %-16s %-20s %-8s %s\n" "HOST" "PRESENT" "TAILSCALE_IP" "STATE" "ONLINE" "HEALTH"
+    printf "%-18s %-10s %-16s %-20s %-8s %s\n" "------------------" "----------" "----------------" "--------------------" "--------" "------------------------------"
+    for host in "${TARGETS[@]}"; do
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
+      if ! transport_reachable "$TARGET"; then
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "OFFLINE"
+        OFFLINE=$((OFFLINE + 1)); continue
+      fi
+      if ! out="$(probe_remote group:tailscale 2>/dev/null)"; then
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
+      IFS='|' read -r present state ip ver online health <<< "$out"
+      if [ "${present:-0}" != "1" ]; then
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-" "-"
+      else
+        # The backend can report itself Running with a dead control
+        # connection (observed live 2026-11-15), so the Online flag and
+        # Health[] are shown, not the state alone.
+        printf "%-18s %-10s %-16s %-20s %-8s %s\n" "$DISPLAY_HOST" "OK" "${ip:--}" "${state:--}" "${online:--}" "${health:--}"
+      fi
+      ONLINE=$((ONLINE + 1))
+    done
+    ;;
+  magpie)
+    printf "%-18s %-10s %-10s %s\n" "HOST" "PRESENT" "DAEMON" "VERSION"
+    printf "%-18s %-10s %-10s %s\n" "------------------" "----------" "----------" "------------------------"
+    for host in "${TARGETS[@]}"; do
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
+      if ! transport_reachable "$TARGET"; then
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
+        OFFLINE=$((OFFLINE + 1)); continue
+      fi
+      if ! out="$(probe_remote group:magpie 2>/dev/null)"; then
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
+      IFS='|' read -r present daemon ver <<< "$out"
+      if [ "${present:-0}" != "1" ]; then
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
+      else
+        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "OK" "${daemon:--}" "${ver:--}"
+      fi
+      ONLINE=$((ONLINE + 1))
+    done
+    ;;
+  t3)
+    printf "%-18s %-10s %-10s %-8s %s\n" "HOST" "PRESENT" "SERVICE" "MODE" "VERSION"
+    printf "%-18s %-10s %-10s %-8s %s\n" "------------------" "----------" "----------" "--------" "----------------"
+    for host in "${TARGETS[@]}"; do
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
+      if ! transport_reachable "$TARGET"; then
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
+        OFFLINE=$((OFFLINE + 1)); continue
+      fi
+      if ! out="$(probe_remote group:t3 2>/dev/null)"; then
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
+      IFS='|' read -r present ver svc mode <<< "$out"
+      if [ "${present:-0}" != "1" ]; then
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
+      else
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "OK" "${svc:--}" "${mode:--}" "${ver:--}"
+      fi
+      ONLINE=$((ONLINE + 1))
+    done
+    ;;
+  pi)
+    printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "HOST" "PRESENT" "EXTENSIONS" "DEPENDENCIES" "MISSING" "RUNTIME" "VERSION"
+    printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "------------------" "----------" "--------------" "--------------" "----------------------" "------------" "-------"
+    # The expected extension count is what the control machine tracks; the
+    # probe compares it with what the target holds. It is the same for
+    # every host, so derive it once before the loop.
+    if ! expected="$(git -C "$PI_AGENT_DIR" ls-files 'extensions/*' 2>/dev/null | awk -F/ '{print $2}' | sort -u | wc -l | tr -d ' ')" || [ -z "$expected" ]; then
+      echo "Cannot derive the expected extension count from $PI_AGENT_DIR" >&2
+      echo "Is $PI_AGENT_DIR a git checkout of the kit?" >&2
+      exit 1
+    fi
+    for host in "${TARGETS[@]}"; do
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
+      if ! transport_reachable "$TARGET"; then
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "OFFLINE"
+        OFFLINE=$((OFFLINE + 1)); continue
+      fi
+      if ! out="$(probe_remote group:pi "$expected" 2>/dev/null)"; then
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "-" "-" "-" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
+      IFS='|' read -r present ver ext_count exp runtime deps_have deps_total deps_missing <<< "$out"
+      if [ "${present:-0}" != "1" ]; then
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "MISSING" "${ext_count:-0}" "-" "-" "-" "-"
+      else
+        printf "%-18s %-10s %-14s %-14s %-22s %-12s %s\n" "$DISPLAY_HOST" "OK" "${ext_count:-0}/${exp:--}" "${deps_have:-0}/${deps_total:-0}" "${deps_missing:--}" "${runtime:--}" "${ver:--}"
+      fi
+      ONLINE=$((ONLINE + 1))
+    done
+    ;;
+  dotfiles)
+    # The comparison is self-contained: the target holds both the synced
+    # payload and the ~/.config mirror, so the probe needs nothing staged.
+    printf "%-18s %-12s %-14s %s\n" "HOST" "REPO" "SYNC" "DRIFTED"
+    printf "%-18s %-12s %-14s %s\n" "------------------" "------------" "--------------" "------------------------------"
+    for host in "${TARGETS[@]}"; do
+      TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
+      if ! transport_reachable "$TARGET"; then
+        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
+        OFFLINE=$((OFFLINE + 1)); continue
+      fi
+      if ! out="$(probe_remote group:dotfiles 2>/dev/null)"; then
+        printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "-" "-" "ERROR"
+        ERRORS=$((ERRORS + 1)); continue
+      fi
+      IFS='|' read -r repo_present repo_files mirror_present matched total drift <<< "$out"
+      if [ "${repo_present:-0}" = "1" ]; then repo="OK(${repo_files:-0})"; else repo="MISSING"; fi
+      if [ "${mirror_present:-0}" = "1" ]; then sync="${matched:-0}/${total:-0}"; else sync="MISSING"; fi
+      printf "%-18s %-12s %-14s %s\n" "$DISPLAY_HOST" "$repo" "$sync" "${drift:--}"
+      ONLINE=$((ONLINE + 1))
+    done
+    ;;
+  *)
+    echo "Unknown group: $GROUP" >&2
+    echo "Run './status.sh --list' to see the groups." >&2
+    exit 1
+    ;;
+esac
+
+print_summary
