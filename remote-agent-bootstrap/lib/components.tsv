@@ -1,0 +1,47 @@
+# components.tsv — the fleet component registry.
+#
+# One row per component of a target host that deploy.sh installs and
+# status.sh reports. Both scripts read this file, so a component cannot be
+# installed without being reported, or reported without being installable.
+#
+# Fields (pipe-separated; values must not contain "|"):
+#
+#   key          unique identifier. Used as the probe mode name and as the
+#                step name in deploy.sh.
+#   label        short name for this component.
+#   group        top-level product group this component belongs to. The
+#                user-facing surface (status.sh overview columns and
+#                drill-downs) is organised by group, not by component.
+#                Every component belongs to exactly one group, and every
+#                group has a drill-down. See
+#                docs/ADR-005-grouped-status-surface.md.
+#   probe_mode   argument passed to scripts/probe.sh on the target.
+#   kind         deploy  = deploy.sh installs this component
+#                inspect = deploy.sh installs nothing; status.sh reports
+#                          what it finds on the target
+#   install      comma-separated install specs, applied in order:
+#                  script:<name>
+#                  archive:<path>
+#                Use "-" for a component deploy.sh does not install.
+#                There are no opt-out flags: a deploy installs every
+#                component in this table.
+#                Rows run in file order, so a script that consumes an
+#                archive: payload must sit below the archive: row.
+#   notes        free text; ignored by the scripts.
+#
+# To add a component: add a row here, add its probe mode to scripts/probe.sh,
+# and add its install script under scripts/ (if it needs one).
+# scripts/check-components.sh fails if any of those is missing.
+
+tailscale|TAILSCALE|tailscale|tailscale|deploy|script:tailscale.sh|Mesh networking; installed only when the target is not already on the tailnet
+magpie|MAGPIE|magpie|magpie|deploy|script:magpie.sh|Gateway CLI and the web daemon
+magpie-daemon|MGDM|magpie|magpie-daemon|deploy|script:magpie-daemon.sh|Magpie web daemon as a systemd user service
+provider|HUB|magpie|provider|deploy|script:provider.sh|remote-magpie provider pointing at the hub gateway
+agent-routing|ROUTING|magpie|agent-routing|deploy|script:agent-routing.sh|Points the key agents at the hub gateway routing group
+pi|PI|pi|pi|deploy|script:coding-agent.sh|Pi coding agent runtime; must precede t3 (script:t3.sh enables the pi provider only when `command -v pi` succeeds)
+t3|T3|t3|t3|deploy|script:t3.sh|T3 Code CLI and the t3 serve user service
+t3-daemon|T3SVC|t3|t3-daemon|deploy|-|the t3code.service user service installed by script:t3.sh
+extensions|EXT|pi|extensions|deploy|archive:extensions|Tracked Pi extensions synced into ~/.pi/agent/extensions
+ext-deps|DEPS|pi|ext-deps|deploy|script:ext-deps.sh|External binaries the synced extensions need (dcg, pueue); without dcg the destructive-command guard fails open
+dotfiles-repo|DOTREPO|dotfiles|dotfiles-repo|deploy|archive:dotfiles|Tracked dotfiles tree synced into ~/.pi/agent/dotfiles
+dotfiles|DOTFILES|dotfiles|dotfiles|deploy|script:dotfiles-sync.sh|Mirrors the synced payload into ~/.config so the tracked tree is live

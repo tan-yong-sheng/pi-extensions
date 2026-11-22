@@ -28,8 +28,20 @@ jobs:
           name: Test
           command: cd extensions && bun test
 
+  validate-remote-agent-bootstrap:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Validate remote agent bootstrap
+          command: ./remote-agent-bootstrap/scripts/validate.sh
+
 workflows:
   version: 2
   build:
     jobs:
       - verify
+  validate:
+    jobs:
+      - validate-remote-agent-bootstrap
