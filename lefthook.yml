@@ -66,7 +66,9 @@ pre-commit:
     # for the kit itself and skips when it is not there.
     kit-validate:
       # Only run when the kit or its archive payloads changed; the script
-      # prints the matching files and an empty result skips this hook.
+      # prints the matching files and an empty result skips this hook. The
+      # same script gates the CircleCI jobs (.circleci/config.yml), so the
+      # local and CI skip rules cannot drift apart.
       # env -u clears the GIT_* lefthook exports so plain discovery works
       # from any cwd; the script itself re-anchors at the repo root.
       files: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_PREFIX sh -c 'cd "$(git rev-parse --show-toplevel)" && ./path-gate.sh kit staged'
