@@ -36,6 +36,20 @@ jobs:
             else
               base=__PATH_GATE_FORCE_RUN__
             fi
+            # On a build of the main tip itself (a push to main), FETCH_HEAD
+            # IS HEAD — origin/main already points at the commit being
+            # built — so HEAD...HEAD diffs empty and every gate would skip.
+            # Compare against the previous commit instead; unresolvable
+            # means force-run, never skip.
+            base_commit="$(git rev-parse -q --verify "${base}^{commit}" 2>/dev/null || true)"
+            head_commit="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+            if [ -n "$base_commit" ] && [ -n "$head_commit" ] && [ "$base_commit" = "$head_commit" ]; then
+              if git rev-parse -q --verify 'HEAD^' >/dev/null 2>&1; then
+                base=HEAD^
+              else
+                base=__PATH_GATE_FORCE_RUN__
+              fi
+            fi
             # Run the gate script from the BASE branch when it exists there:
             # the PR's own copy must never decide whether its checks run —
             # a tampered path-gate.sh could print nothing and skip every
@@ -110,6 +124,17 @@ jobs:
               git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
             else
               base=__PATH_GATE_FORCE_RUN__
+            fi
+            # Same main-tip rule as the verify job: FETCH_HEAD == HEAD on a
+            # main push would diff empty — fall back to the previous commit.
+            base_commit="$(git rev-parse -q --verify "${base}^{commit}" 2>/dev/null || true)"
+            head_commit="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+            if [ -n "$base_commit" ] && [ -n "$head_commit" ] && [ "$base_commit" = "$head_commit" ]; then
+              if git rev-parse -q --verify 'HEAD^' >/dev/null 2>&1; then
+                base=HEAD^
+              else
+                base=__PATH_GATE_FORCE_RUN__
+              fi
             fi
             # Same trusted-base rule as the verify job: the PR's own
             # path-gate.sh must not decide whether this check runs.

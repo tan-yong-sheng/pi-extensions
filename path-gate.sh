@@ -5,6 +5,12 @@
 # prints __PATH_GATE_FORCE_RUN__ so the gate runs instead: a false run costs
 # a minute, a false skip ships bugs.
 #
+# FORCE also prints `lefthook.yml`: lefthook's files: pipeline drops every
+# path that does not exist on disk (internal/git/wrapper selectFiles →
+# isFile), so the sentinel alone would vanish and the gate would skip —
+# fail-open. lefthook.yml always exists at the repo root, so it survives
+# the filter and forces the run; CI still sees the sentinel line.
+#
 # Gates:
 #   kit        remote-agent-bootstrap/** changed, OR the archive: payloads
 #              extensions/ and dotfiles/ (remote-agent-bootstrap/lib/
@@ -36,6 +42,11 @@ set -uo pipefail
 
 FORCE=__PATH_GATE_FORCE_RUN__
 
+force_run() {
+  echo "$FORCE"
+  echo "lefthook.yml"
+}
+
 # Lefthook exports GIT_DIR & friends; they point at the hook's git dir and
 # break plain discovery once cwd moves. Drop them, then anchor at the root.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX \
@@ -44,11 +55,11 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX \
       GIT_CONFIG_PARAMETERS 2>/dev/null || true
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
-  echo "$FORCE"
+  force_run
   exit 0
 }
 cd "$ROOT" || {
-  echo "$FORCE"
+  force_run
   exit 0
 }
 
@@ -61,7 +72,7 @@ case "$mode" in
     # destination, so `extensions/foo → elsewhere/foo` would look like an
     # unrelated change and skip the gate that used to cover it.
     changed="$(git diff --cached --no-renames --name-only 2>/dev/null)" || {
-      echo "$FORCE"
+      force_run
       exit 0
     }
     tracked_rev="" # index-based check below
@@ -78,11 +89,11 @@ case "$mode" in
       fi
     done
     [ -n "$base" ] || {
-      echo "$FORCE"
+      force_run
       exit 0
     }
     changed="$(git diff --no-renames --name-only "${base}...HEAD" 2>/dev/null)" || {
-      echo "$FORCE"
+      force_run
       exit 0
     }
     tracked_rev="HEAD"
@@ -91,21 +102,21 @@ case "$mode" in
     base="${3:-}"
     head="${4:-}"
     git rev-parse -q --verify "${base}^{commit}" >/dev/null 2>&1 || {
-      echo "$FORCE"
+      force_run
       exit 0
     }
     git rev-parse -q --verify "${head}^{commit}" >/dev/null 2>&1 || {
-      echo "$FORCE"
+      force_run
       exit 0
     }
     changed="$(git diff --no-renames --name-only "${base}...${head}" 2>/dev/null)" || {
-      echo "$FORCE"
+      force_run
       exit 0
     }
     tracked_rev="$head"
     ;;
   *)
-    echo "$FORCE"
+    force_run
     exit 0
     ;;
 esac
@@ -129,7 +140,7 @@ payloads_tracked() {
 # `extensions/é.ts` arrives as `"extensions/\303\251.ts"` and would slip past
 # the anchored patterns. A quoted entry is uncertainty: force the gate.
 if printf '%s\n' "$changed" | grep -q '^"'; then
-  echo "$FORCE"
+  force_run
   exit 0
 fi
 
@@ -140,7 +151,7 @@ match_gate() {
   local pattern="$1" out rc
   out="$(printf '%s\n' "$changed" | grep -E "$pattern")"; rc=$?
   if [ "$rc" -gt 1 ]; then
-    echo "$FORCE"
+    force_run
     exit 0
   fi
   printf '%s\n' "$out"
@@ -158,11 +169,11 @@ case "$gate" in
       # so force the gate even when nothing under remote-agent-bootstrap/
       # itself changed.
       match_gate '^(remote-agent-bootstrap/|extensions/|dotfiles/|path-gate\.sh$|\.circleci/)'
-      echo "$FORCE"
+      force_run
     fi
     ;;
   *)
-    echo "$FORCE"
+    force_run
     ;;
 esac
 
