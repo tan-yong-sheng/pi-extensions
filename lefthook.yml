@@ -65,6 +65,11 @@ pre-commit:
     # can exist while `deploy.sh` does not. The command therefore checks
     # for the kit itself and skips when it is not there.
     kit-validate:
+      # Only run when the kit or its archive payloads changed; the script
+      # prints the matching files and an empty result skips this hook.
+      # env -u clears the GIT_* lefthook exports so plain discovery works
+      # from any cwd; the script itself re-anchors at the repo root.
+      files: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_PREFIX sh -c 'cd "$(git rev-parse --show-toplevel)" && ./path-gate.sh kit staged'
       run: |
         if [ ! -d remote-agent-bootstrap ] || [ ! -f remote-agent-bootstrap/deploy.sh ]; then
           echo "remote-agent-bootstrap/ has no deploy.sh — skipping the kit check."
@@ -180,6 +185,10 @@ pre-push:
       # with "Script not found" — which would look like a real validation
       # failure rather than a misconfigured path.
       root: "extensions/"
+      # Same path gate as kit-validate, but for the pushed commit range:
+      # the extensions tests only care about extensions/, lefthook.yml and
+      # .opencodereview/. Empty output skips this hook.
+      files: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_PREFIX sh -c 'cd "$(git rev-parse --show-toplevel)" && ./path-gate.sh extensions push'
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
       fail_text: >-
         Working-tree validation failed before the push. Re-run

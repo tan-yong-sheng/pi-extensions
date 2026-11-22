@@ -19,14 +19,25 @@ jobs:
             git config --global user.email "ci@example.com"
             git config --global user.name "CircleCI"
       - run:
-          name: Install dependencies
-          command: cd extensions && bun install
-      - run:
-          name: Typecheck
-          command: cd extensions && bun run typecheck
-      - run:
-          name: Test
-          command: cd extensions && bun test
+          name: Verify extensions
+          command: |
+            # Path gate, same script lefthook uses (path-gate.sh): it prints
+            # the changed files this suite actually reads — extensions/**,
+            # lefthook.yml, .opencodereview/** — and an empty result means
+            # skip. __PATH_GATE_FORCE_RUN__ on any uncertainty means run.
+            # The explicit skip line keeps a green check honest: a gate that
+            # silently did nothing looks identical to one that passed.
+            git fetch --depth=100 origin main || true
+            base=FETCH_HEAD
+            git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
+            changed="$(./path-gate.sh extensions range "$base" HEAD)"
+            if [ -z "$changed" ]; then
+              echo "⏭ extensions gate skipped — no relevant paths changed"
+              exit 0
+            fi
+            echo "extensions gate running — relevant changes:"
+            echo "$changed"
+            cd extensions && bun install && bun run typecheck && bun test
 
   validate-remote-agent-bootstrap:
     docker:
@@ -71,7 +82,21 @@ jobs:
             dcg --version
       - run:
           name: Validate remote agent bootstrap
-          command: ./remote-agent-bootstrap/scripts/validate.sh
+          command: |
+            # Same path gate as the extensions suite. The kit gate also runs
+            # when the archive: payloads (extensions/, dotfiles/) lost their
+            # tracked files, which path-gate.sh detects from the HEAD tree.
+            git fetch --depth=100 origin main || true
+            base=FETCH_HEAD
+            git rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1 || base=main
+            changed="$(./path-gate.sh kit range "$base" HEAD)"
+            if [ -z "$changed" ]; then
+              echo "⏭ kit gate skipped — no relevant paths changed"
+              exit 0
+            fi
+            echo "kit gate running — relevant changes:"
+            echo "$changed"
+            ./remote-agent-bootstrap/scripts/validate.sh
 
 workflows:
   version: 2
