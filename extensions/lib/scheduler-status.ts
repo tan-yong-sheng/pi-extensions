@@ -97,3 +97,109 @@ export function statusReport(items: readonly ArmedSchedule[], now: number): stri
     })
     .join("\n");
 }
+
+/**
+ * Change key for the dock panel. The absolute fire time is rounded to the
+ * minute because that is the granularity the dock renders, so the widget is
+ * re-registered at most once a minute while armed instead of once a second.
+ */
+export function dockSignature(items: readonly ArmedSchedule[]): string {
+  return items
+    .map((item) =>
+      [
+        item.kind,
+        item.prompt,
+        item.fireAt === undefined ? "" : String(Math.floor(item.fireAt / 60000)),
+        item.intervalSeconds ?? "",
+        item.due ? "due" : "",
+      ].join("|"),
+    )
+    .join("\n");
+}
+
+/**
+ * The live status surface: the footer line and the dock panel. It owns the
+ * sinks, the change guards and the 1s ticker, and asks `items` for the armed
+ * set on every refresh so it never holds a copy that can go stale.
+ *
+ * The ticker runs only while a countdown can still change — a due wakeup
+ * reads "wakeup now" and a loop whose next fire has passed is about to tick —
+ * so an armed self-paced loop, whose text never changes, costs nothing.
+ */
+export class SchedulerStatus {
+  private timer?: NodeJS.Timeout;
+  private lastText?: string;
+  private lastSignature?: string;
+  private statusSink?: (text: string | undefined) => void;
+  private dockSink?: (items: readonly ArmedSchedule[] | undefined) => void;
+
+  constructor(private readonly items: () => readonly ArmedSchedule[]) {}
+
+  /** Where the footer line goes; undefined text clears it. */
+  setStatusSink(sink: ((text: string | undefined) => void) | undefined): void {
+    this.statusSink = sink;
+    this.refresh();
+  }
+
+  /** Where the dock panel goes; undefined items clear it. */
+  setDockSink(sink: ((items: readonly ArmedSchedule[] | undefined) => void) | undefined): void {
+    this.dockSink = sink;
+    this.refresh();
+  }
+
+  /** Recompute both surfaces after the armed set changed. */
+  refresh(): void {
+    const items = this.items();
+    if (items.length === 0) {
+      this.stopTicker();
+      if (this.lastText !== undefined) {
+        this.lastText = undefined;
+        this.emitStatus(undefined);
+      }
+      if (this.lastSignature !== undefined) {
+        this.lastSignature = undefined;
+        this.emitDock(undefined);
+      }
+      return;
+    }
+    const needsTicker = items.some((item) => item.fireAt !== undefined && !item.due && item.fireAt > Date.now());
+    if (needsTicker && this.timer === undefined) {
+      this.timer = setInterval(() => this.refresh(), 1000);
+      this.timer.unref();
+    } else if (!needsTicker && this.timer !== undefined) {
+      this.stopTicker();
+    }
+    const text = footerText(items, Date.now());
+    if (text !== this.lastText) {
+      this.lastText = text;
+      this.emitStatus(text);
+    }
+    const signature = dockSignature(items);
+    if (signature !== this.lastSignature) {
+      this.lastSignature = signature;
+      this.emitDock(items);
+    }
+  }
+
+  private stopTicker(): void {
+    if (this.timer === undefined) return;
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  private emitDock(items: readonly ArmedSchedule[] | undefined): void {
+    try {
+      this.dockSink?.(items);
+    } catch {
+      // Stale runtime: the dock is cosmetic, never worth crashing over.
+    }
+  }
+
+  private emitStatus(text: string | undefined): void {
+    try {
+      this.statusSink?.(text);
+    } catch {
+      // Stale runtime: the footer is cosmetic, never worth crashing over.
+    }
+  }
+}
