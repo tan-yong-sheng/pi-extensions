@@ -9,7 +9,8 @@
 # accepts it before, so a merge matched nothing and produced no output).
 #
 # Every line below is a command plus the decision the policy must reach.
-# Skips quietly when dcg is not installed so CI without the tool stays green.
+# A developer machine without dcg skips quietly. CI must not: a gate that
+# skips is a gate that cannot fail, so there the missing tool is an error.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -17,6 +18,11 @@ repo_root=$(cd -- "$script_dir/../.." && pwd)
 dcg_dir="$repo_root/dotfiles/.config/dcg"
 
 if ! command -v dcg >/dev/null 2>&1; then
+  if [ -n "${CI:-}" ]; then
+    echo "    [FAIL] dcg not installed; CI must install the pinned release" >&2
+    echo "    [FAIL] (see .circleci/config.yml and extensions/lib/binary-deps.ts)" >&2
+    exit 1
+  fi
   echo "    [skip] dcg not installed"
   exit 0
 fi
