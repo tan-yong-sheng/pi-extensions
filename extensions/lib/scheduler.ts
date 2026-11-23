@@ -45,6 +45,12 @@ export class Scheduler {
   // `agent_settled` rather than by re-checking on a timer: Pi rejects prompts
   // during compaction, and polling for that costs a wakeup per second.
   private due?: string;
+  /**
+   * A prompt waiting for the idle session, kept out of the wakeup slot so a
+   * pending wakeup survives a `/loop` started mid-run. Not persisted: the
+   * loop it starts is, so a reload loses only the immediate first iteration.
+   */
+  private queued?: string;
   // Set by a /loop command that ends or replaces the loop while a run is in
   // flight, until that run settles.
   sealed = false;
@@ -166,7 +172,7 @@ export class Scheduler {
    */
   reapSelfPaced(): void {
     if (!this.selfPaced) return;
-    if (this.wakeup !== undefined || this.due !== undefined) return;
+    if (this.wakeup !== undefined || this.due !== undefined || this.queued !== undefined) return;
     this.selfPaced = false;
     this.selfPacedPrompt = undefined;
     this.refreshStatus();
@@ -175,8 +181,7 @@ export class Scheduler {
 
   /** Deliver a wakeup that came due mid-run. Called from `agent_settled`. */
   flushDue(ctx: ExtensionContext): void {
-    const prompt = this.due;
-    if (prompt === undefined) return;
+    if (this.due === undefined && this.queued === undefined) return;
     let idle: boolean;
     try {
       idle = ctx.isIdle();
@@ -185,10 +190,14 @@ export class Scheduler {
       return;
     }
     if (!idle) return;
+    const due = this.due;
+    const queued = this.queued;
     this.due = undefined;
+    this.queued = undefined;
     this.wakeupFireAt = undefined;
     this.wakeupPrompt = undefined;
-    this.tryFire(prompt);
+    if (due !== undefined) this.tryFire(due);
+    if (queued !== undefined) this.tryFire(queued);
     this.refreshStatus();
     this.persistArmed();
   }
@@ -235,6 +244,9 @@ export class Scheduler {
     // Only the loop is replaced: a wakeup restored moments ago must survive.
     this.clearLoopState();
     this.armLoop(seconds, prompt, ctx);
+    // Write the set back so the entry holds the wakeup restored before this
+    // plan and the loop beside it — otherwise a second reload loses the loop.
+    this.persistArmed();
   }
 
   private stopLoop(): boolean {
@@ -270,6 +282,8 @@ export class Scheduler {
     const selfPaced = this.selfPaced;
     const stopped = this.clearLoopState();
     if (selfPaced) this.cancelWakeup();
+    // A queued first iteration belongs to the loop that just stopped.
+    this.queued = undefined;
     if (midRun) this.sealed = true;
     this.refreshStatus();
     this.persistArmed();
@@ -281,6 +295,16 @@ export class Scheduler {
     this.selfPacedPrompt = prompt;
     this.refreshStatus();
     this.persistArmed();
+  }
+
+  /**
+   * Queue a one-shot prompt for the next idle moment. Unlike a zero-delay
+   * wakeup it leaves the wakeup slot alone, so starting a loop mid-run no
+   * longer drops a wakeup the user armed separately.
+   */
+  queueFire(prompt: string): void {
+    this.queued = prompt;
+    this.refreshStatus();
   }
 
   /**
@@ -309,6 +333,7 @@ export class Scheduler {
    */
   stopAll(midRun = false): boolean {
     const wakeup = this.cancelWakeup();
+    this.queued = undefined;
     const stopped = this.clearLoopState() || wakeup;
     if (midRun) this.sealed = true;
     this.refreshStatus();
