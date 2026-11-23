@@ -246,6 +246,10 @@ export class Scheduler {
 
   /** Re-arm a loop restored from the session file, without a second entry. */
   private armLoop(seconds: number, prompt: string, ctx: ExtensionContext): void {
+    // A second /loop replaces the first: clear the old interval or it keeps
+    // firing its captured prompt with nothing left tracking it.
+    clearInterval(this.loop);
+    this.loop = undefined;
     this.loopInfo = { seconds, prompt, nextFireAt: Date.now() + seconds * 1000 };
     // A tick that lands mid-run is dropped, so a slow iteration cannot pile up.
     this.loop = setInterval(() => {

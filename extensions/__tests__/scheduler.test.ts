@@ -218,6 +218,21 @@ describe("Scheduler — entries are written for restore", () => {
 		scheduler.stopAll();
 	});
 
+	test("a second fixed loop replaces the first instead of stacking timers", async () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startLoop(0.02, "first", ctx);
+		scheduler.startLoop(0.02, "second", ctx);
+
+		// Without the replacement the first interval would still fire "first".
+		await tick(30);
+		expect(sent).toEqual(["second"]);
+		scheduler.stopAll();
+		await tick(50);
+		expect(sent).toEqual(["second"]);
+	});
+
 	test("a stale runtime on append is swallowed, not thrown", () => {
 		const pi = {
 			sendUserMessage: () => {},
@@ -416,6 +431,28 @@ describe("Scheduler — a self-paced loop ends when the model stops re-arming", 
 
 		scheduler.reapSelfPaced();
 		expect(scheduler.status().map((i) => i.kind)).toEqual(["wakeup", "self-paced"]);
+		scheduler.stopAll();
+	});
+
+	test("a due wakeup delivered mid-loop is reaped when its run ends without a re-arm", async () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const busy = fakeCtx({ idle: false });
+		scheduler.startSelfPaced("keep checking");
+		scheduler.scheduleWakeup(0.01, "next check", busy);
+		await tick(40);
+		expect(scheduler.status().map((i) => i.kind)).toEqual(["wakeup", "self-paced"]);
+
+		// Settle while the wakeup is parked: the reaper keeps the marker, then
+		// the parked prompt is delivered as the loop's continuation.
+		scheduler.reapSelfPaced();
+		scheduler.flushDue(fakeCtx({ idle: true }));
+		expect(sent).toEqual(["next check"]);
+		expect(scheduler.status().map((i) => i.kind)).toEqual(["self-paced"]);
+
+		// The follow-up run ends without schedule_wakeup: the loop is over.
+		scheduler.reapSelfPaced();
+		expect(scheduler.status()).toEqual([]);
 		scheduler.stopAll();
 	});
 });
