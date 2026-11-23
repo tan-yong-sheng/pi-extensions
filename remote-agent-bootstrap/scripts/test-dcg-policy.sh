@@ -8,7 +8,10 @@
 # patterns that required the payload flag after `graphql` (`gh api` also
 # accepts it before, so a merge matched nothing and produced no output).
 #
-# Every line below is a command plus the decision the policy must reach.
+# Every line below is a command plus the decision the policy must reach. The
+# GitHub PR rules are configured as `warn`, which allows the command and
+# prints a warning, so a merge route must resolve to WARN (the guard fired),
+# not ALLOWED (the guard missed it) and not BLOCKED (the severity changed).
 # A developer machine without dcg skips quietly. CI must not: a gate that
 # skips is a gate that cannot fail, so there the missing tool is an error.
 set -euo pipefail
@@ -37,31 +40,39 @@ sed "s|~/.config/dcg/packs|$dcg_dir/packs|g" "$dcg_dir/config.toml" > "$tmp/conf
 checks=0
 failures=0
 
-# expect <allow|block> <command>
+# expect <allow|warn|block> <command>
+# dcg test's exit code cannot tell warn from allow (both exit 0), so read the
+# Result line instead: ALLOWED / WARN / BLOCKED / REVIEW REQUIRED.
 expect() {
-  local want="$1" cmd="$2" rc=0 got
+  local want="$1" cmd="$2" rc=0 got result
   checks=$((checks + 1))
-  dcg test --config "$tmp/config.toml" "$cmd" >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -eq 0 ]; then got=allow; else got=block; fi
+  dcg test --config "$tmp/config.toml" "$cmd" >"$tmp/out" 2>&1 || rc=$?
+  result=$(grep -m1 '^Result:' "$tmp/out" | sed 's/^Result:[[:space:]]*//' | awk '{print $1}')
+  case "$result" in
+    ALLOWED) got=allow ;;
+    WARN*) got=warn ;;
+    BLOCKED|REVIEW*) got=block ;;
+    *) got="unknown($result)" ;;
+  esac
   if [ "$got" != "$want" ]; then
     printf '    [FAIL] want %s, got %s: %s\n' "$want" "$got" "$cmd"
     failures=$((failures + 1))
   fi
 }
 
-# --- every route to a merge needs a human ---
-expect block 'gh pr merge 153'
-expect block 'gh stack merge 3'
-expect block 'gh api -X PUT repos/o/r/pulls/153/merge'
-expect block 'gh api graphql -f query=mutation{mergePullRequest(input:$i){clientMutationId}}'
-expect block 'gh api -f query=mutation{mergePullRequest(input:$i)} graphql'
-expect block 'gh api graphql -f query=mutation{enablePullRequestAutoMerge(input:$i){clientMutationId}}'
-expect block 'gh api -f query=enablePullRequestAutoMerge graphql'
-expect block 'gh api graphql --input /tmp/body.json'
-expect block 'gh api --input /tmp/body.json graphql'
-expect block 'gh api --input=/tmp/body.json graphql'
-expect block 'gh api graphql -f query=@/tmp/query.graphql'
-expect block 'gh api -f query=@/tmp/query.graphql graphql'
+# --- every route to a merge is flagged for human review ---
+expect warn 'gh pr merge 153'
+expect warn 'gh stack merge 3'
+expect warn 'gh api -X PUT repos/o/r/pulls/153/merge'
+expect warn 'gh api graphql -f query=mutation{mergePullRequest(input:$i){clientMutationId}}'
+expect warn 'gh api -f query=mutation{mergePullRequest(input:$i)} graphql'
+expect warn 'gh api graphql -f query=mutation{enablePullRequestAutoMerge(input:$i){clientMutationId}}'
+expect warn 'gh api -f query=enablePullRequestAutoMerge graphql'
+expect warn 'gh api graphql --input /tmp/body.json'
+expect warn 'gh api --input /tmp/body.json graphql'
+expect warn 'gh api --input=/tmp/body.json graphql'
+expect warn 'gh api graphql -f query=@/tmp/query.graphql'
+expect warn 'gh api -f query=@/tmp/query.graphql graphql'
 
 # --- reads and non-merge mutations stay usable ---
 expect allow 'gh api graphql -f query={viewer{login}}'
