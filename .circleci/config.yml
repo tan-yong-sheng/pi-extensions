@@ -63,6 +63,10 @@ jobs:
             # that file instead of a directory.
             mkdir -p /tmp/dcgbin
             install -m 0755 "$(find /tmp/dcgx -type f -name dcg | head -1)" /tmp/dcgbin/dcg
+            # BASH_ENV is sourced when a step's shell starts, so writing to it
+            # alone leaves `dcg` off PATH in this step. Export it here too, or
+            # the smoke test below fails with `command not found`.
+            export PATH="/tmp/dcgbin:$PATH"
             echo 'export PATH="/tmp/dcgbin:$PATH"' >> "$BASH_ENV"
             dcg --version
       - run:
