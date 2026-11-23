@@ -116,6 +116,56 @@ magpie s3 follow on|off   on: this computer takes the server's setup on every sy
 `keys=no` is documented as "providers go without their API keys, and each
 computer keeps its own" — which, per evidence 1, includes the gateway key.
 
+### 5. The bucket file is the real trust boundary, not the per-machine toggles
+
+Observed on a second machine (`magpie 0.1.4709`) that had just enabled S3
+sync. Its `~/.config/magpie/sync.json` held:
+
+```json
+{
+  "url": "s3://magpie-sync",
+  "endpoint": "https://<account>.r2.cloudflarestorage.com",
+  "region": "auto",
+  "keys": false,
+  "agents": false,
+  "providers": false,
+  "library": true,
+  "memory": true,
+  "followServer": true
+}
+```
+
+Two things follow from this, and both matter more than the toggles.
+
+**The section toggles are per-machine, the file is shared.** `providers=no`
+stops *this* machine from bringing providers in and from sending its own up.
+It does not remove anything already in the bucket. Every section that has
+ever been uploaded with `providers=yes` and `keys=yes` is in the one sealed
+file at `<prefix>/magpie/`, and any machine holding the bucket secret *and*
+the passphrase can decrypt it and read every provider key it contains —
+regardless of that machine's own section toggles.
+
+So the control machine, which uploads the shared file, is the machine that
+decides what is in it. Its own configuration is the boundary:
+
+```
+magpie s3 set keys=no sign-ins=no
+```
+
+`keys=no` on the control machine keeps provider *names, URLs, models and
+groups* in sync while no API key is ever uploaded. `sign-ins=no` keeps the
+subscription accounts and plugin sign-ins out of the file (the help text:
+"the subscriptions' accounts and the plugins' sign-ins go too, sealed with
+the passphrase, so a computer that syncs is signed in without signing in
+again … Anyone with the passphrase and the server's file can use those
+accounts").
+
+**The fleet node's configuration is downstream, not protective.** A fleet
+node with `providers=no sign-ins=no` receives only what the bucket holds. If
+the bucket holds keys, the fleet node's toggles do not un-leak them. The
+library-only rule therefore has two halves: the uploader must not upload
+credentials, and the receiver must not request them.
+
 ## Decision
 
 **Fleet machines sync the library only, read-only. Provider registration and
@@ -132,6 +182,50 @@ magpie s3 now
 ```
 
 (`follow` and `auto` are separate subcommands, not `s3 set` keys.)
+
+The control machine that uploads the shared file runs the mirror rule:
+
+```
+magpie s3 set providers=yes keys=no sign-ins=no
+```
+
+so the file carries providers without their keys, and no subscription sign-in.
+
+### Configuration shape
+
+The sync settings live under one table, with the transport one level below:
+
+```toml
+[services.magpie.sync]
+enabled = true
+transport = "s3"                   # s3 | webdav — exactly one subtable below
+sections = ["library"]             # positive allowlist of section names
+keys = false                       # modifier on providers; never inside `sections`
+follow = true
+auto_minutes = 15
+
+[services.magpie.sync.s3]
+url = "s3://magpie-sync"
+endpoint = "https://<account>.r2.cloudflarestorage.com"
+region = "auto"
+path_style = false
+access_key_id = "…"
+secret_access_key = "…"
+passphrase = "…"
+```
+
+Three decisions inside that shape:
+
+- **`transport` names the subtable, and exactly one transport exists.** Magpie
+  runs one sync target: `magpie s3 on` moves sync off WebDAV and
+  `magpie webdav on` moves it back. Two configured subtables are an error,
+  not an ignored extra.
+- **The shared knobs live above the transport.** `sections`, `keys`, `follow`
+  and `auto_minutes` mean the same over S3 and WebDAV; duplicating them
+  under each transport guarantees drift.
+- **GitHub is not a Magpie transport.** Magpie speaks `s3` and `webdav`. A
+  git-distributed library would be the kit's own transport, beside the
+  existing `git archive` components — not `services.magpie.sync.github`.
 
 This yields:
 
@@ -161,6 +255,15 @@ rows of `lib/components.tsv`. No component is deleted by this ADR.
   existing `provider` and `agent-routing` steps are untouched.
 - Skills, MCP servers and instructions stop being one-time deploy artefacts and
   become continuously synced state.
+- **The control machine's own sync configuration changes** (evidence 5): it
+  must run `keys=no` and `sign-ins=no`, so the shared file it uploads holds
+  providers without their API keys and no subscription sign-in. Until that is
+  done, the bucket may already contain credentials uploaded by an earlier
+  configuration, and the fleet must not be given the passphrase. Flipping
+  `keys=yes` to `keys=no` does not erase what an earlier upload already
+  wrote, so the file in the bucket has to be inspected (and re-uploaded with
+  `magpie s3 restore` or `magpie s3 upload`) before the fleet is trusted with
+  the passphrase.
 
 **What does not change**
 
@@ -182,6 +285,9 @@ rows of `lib/components.tsv`. No component is deleted by this ADR.
 2. **`magpie s3 preview`** on the pilot must show only `library` changing.
 3. **`magpie pi`** on the pilot must still resolve `hub/group/router-coding`
    after sync, proving the `agents=no` boundary held.
+4. **The bucket's contents** must be inspected once, before the passphrase
+   reaches any fleet node, to confirm no provider key or subscription sign-in
+   is inside the sealed file (evidence 5).
 
 ## Alternatives considered
 

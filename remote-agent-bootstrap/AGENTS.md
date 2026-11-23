@@ -76,7 +76,12 @@ agents, memory, usage and sign-ins do not. Provider registration and agent
 routing stay in the kit, because the hub provider's gateway key is stripped
 by `keys=no` and because a fleet binding (`hub/group/router-coding`) differs
 from the control machine's own (`group/router-coding`). Provider API keys and
-subscriptions never leave the control machine.
+subscriptions never leave the control machine. The shared bucket file is the
+real boundary: the control machine that uploads it must run `keys=no` and
+`sign-ins=no`, and the bucket's contents must be checked once before any
+fleet node receives the passphrase. Sync settings live under
+`[services.magpie.sync]`, with exactly one transport table below it
+(`[services.magpie.sync.s3]`, `[services.magpie.sync.webdav]`).
 A dead credential stops the deploy in seconds, before any machine is
 created. `status.sh` and `--uninstall` never run the preflight: both must
 work when credentials are broken.
