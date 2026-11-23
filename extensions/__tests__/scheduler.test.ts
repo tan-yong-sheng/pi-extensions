@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Scheduler } from "../lib/scheduler.ts";
 import { parseLoop } from "../lib/scheduler-loop.ts";
 import { dockSignature, footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
-import { WAKEUP_ENTRY, lastWakeupEntry, restorePlan, type EntryLike, type WakeupEntry } from "../lib/scheduler-restore.ts";
+import { WAKEUP_ENTRY, lastWakeupEntry, restorePlans, type EntryLike, type SchedulerEntry } from "../lib/scheduler-restore.ts";
 import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 
 // Two failure classes are pinned here, both observed live:
@@ -17,7 +17,7 @@ import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 const entry = (data: unknown): EntryLike => ({ type: "custom", customType: WAKEUP_ENTRY, data });
 
 /** A wakeup entry as written by scheduleWakeup(). */
-const wakeup = (prompt: string, fireAt: number): WakeupEntry => ({ prompt, fireAt });
+const wakeup = (prompt: string, fireAt: number): SchedulerEntry => ({ prompt, fireAt });
 
 describe("lastWakeupEntry — newest entry wins", () => {
 	test("returns undefined when the session never scheduled anything", () => {
@@ -41,35 +41,50 @@ describe("lastWakeupEntry — newest entry wins", () => {
 	});
 });
 
-describe("restorePlan — what a reload re-arms", () => {
+describe("restorePlans — what a reload re-arms", () => {
 	const now = 1_000_000;
 
 	test("nothing pending restores nothing", () => {
-		expect(restorePlan(undefined, now)).toEqual({ kind: "none" });
-		expect(restorePlan({ cleared: true }, now)).toEqual({ kind: "none" });
+		expect(restorePlans(undefined, now)).toEqual([]);
+		expect(restorePlans({ cleared: true }, now)).toEqual([]);
 	});
 
 	test("a wakeup still in the future restores with the remaining delay", () => {
-		expect(restorePlan(wakeup("later", now + 90_000), now)).toEqual({
-			kind: "wakeup",
-			prompt: "later",
-			delayMs: 90_000,
-		});
+		expect(restorePlans(wakeup("later", now + 90_000), now)).toEqual([
+			{ kind: "wakeup", prompt: "later", delayMs: 90_000 },
+		]);
 	});
 
 	test("an overdue wakeup is dropped, not fired late", () => {
 		// The process may have been down when it came due; firing an arbitrary
 		// old prompt on startup is worse than dropping it.
-		expect(restorePlan(wakeup("missed", now - 1), now)).toEqual({ kind: "none" });
-		expect(restorePlan(wakeup("exactly-now", now), now)).toEqual({ kind: "none" });
+		expect(restorePlans(wakeup("missed", now - 1), now)).toEqual([]);
+		expect(restorePlans(wakeup("exactly-now", now), now)).toEqual([]);
 	});
 
 	test("a fixed loop restores its interval", () => {
-		expect(restorePlan({ prompt: "/loop 5m check", loopSeconds: 300 }, now)).toEqual({
-			kind: "loop",
-			prompt: "/loop 5m check",
-			seconds: 300,
-		});
+		expect(restorePlans({ prompt: "/loop 5m check", loopSeconds: 300 }, now)).toEqual([
+			{ kind: "loop", prompt: "/loop 5m check", seconds: 300 },
+		]);
+	});
+
+	test("a wakeup and a loop both restore — the entry holds the whole armed set", () => {
+		expect(
+			restorePlans({ version: 2, wakeup: { prompt: "later", fireAt: now + 90_000 }, loop: { prompt: "ping", loopSeconds: 300 } }, now),
+		).toEqual([
+			{ kind: "wakeup", prompt: "later", delayMs: 90_000 },
+			{ kind: "loop", prompt: "ping", seconds: 300 },
+		]);
+	});
+
+	test("a due wakeup that was never delivered restores to fire at once", () => {
+		expect(restorePlans({ version: 2, wakeup: { prompt: "queued", fireAt: now - 1, pending: true } }, now)).toEqual([
+			{ kind: "wakeup", prompt: "queued", delayMs: 0 },
+		]);
+	});
+
+	test("a self-paced loop restores with the prompt it was started with", () => {
+		expect(restorePlans({ version: 2, selfPaced: { prompt: "keep going" } }, now)).toEqual([{ kind: "self-paced", prompt: "keep going" }]);
 	});
 });
 
@@ -165,10 +180,11 @@ describe("Scheduler — entries are written for restore", () => {
 		scheduler.scheduleWakeup(30, "wake", fakeCtx({ idle: true }));
 
 		expect(appended).toHaveLength(1);
-		const written = appended[0] as { prompt: string; fireAt: number };
-		expect(written.prompt).toBe("wake");
-		expect(written.fireAt).toBeGreaterThanOrEqual(before + 30_000);
-		expect(written.fireAt).toBeLessThanOrEqual(Date.now() + 30_000);
+		const written = appended[0] as { version: 2; wakeup: { prompt: string; fireAt: number } };
+		expect(written.version).toBe(2);
+		expect(written.wakeup.prompt).toBe("wake");
+		expect(written.wakeup.fireAt).toBeGreaterThanOrEqual(before + 30_000);
+		expect(written.wakeup.fireAt).toBeLessThanOrEqual(Date.now() + 30_000);
 		scheduler.stopAll();
 	});
 
