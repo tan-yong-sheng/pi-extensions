@@ -108,6 +108,9 @@ export class Scheduler {
     if (this.loopInfo !== undefined) {
       armed.loop = { prompt: this.loopInfo.prompt, loopSeconds: this.loopInfo.seconds };
     }
+    if (this.selfPaced) {
+      armed.selfPaced = { prompt: this.selfPacedPrompt ?? "" };
+    }
     this.persist(schedulerEntry(armed));
   }
 

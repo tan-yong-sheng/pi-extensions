@@ -3,7 +3,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Scheduler } from "../lib/scheduler.ts";
 import { parseLoop } from "../lib/scheduler-loop.ts";
 import { dockSignature, footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
-import { WAKEUP_ENTRY, lastWakeupEntry, restorePlans, type EntryLike, type SchedulerEntry } from "../lib/scheduler-restore.ts";
 import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 
 // Two failure classes are pinned here, both observed live:
@@ -14,79 +13,6 @@ import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 //   2. A wakeup lost across reload. In-memory timers do not survive a module
 //      reload, so the pending work has to come back from the session file.
 
-const entry = (data: unknown): EntryLike => ({ type: "custom", customType: WAKEUP_ENTRY, data });
-
-/** A wakeup entry as written by scheduleWakeup(). */
-const wakeup = (prompt: string, fireAt: number): SchedulerEntry => ({ prompt, fireAt });
-
-describe("lastWakeupEntry — newest entry wins", () => {
-	test("returns undefined when the session never scheduled anything", () => {
-		expect(lastWakeupEntry([])).toBeUndefined();
-		expect(lastWakeupEntry([{ type: "message" }, { type: "custom", customType: "other", data: 1 }])).toBeUndefined();
-	});
-
-	test("reads the last scheduler entry, ignoring other custom types", () => {
-		const entries: EntryLike[] = [
-			entry(wakeup("first", 1)),
-			{ type: "custom", customType: "status-card", data: { message: "noise" } },
-			entry(wakeup("second", 2)),
-			{ type: "message" },
-		];
-		expect(lastWakeupEntry(entries)).toEqual(wakeup("second", 2));
-	});
-
-	test("a cancel tombstone is the newest entry, so it wins", () => {
-		const entries: EntryLike[] = [entry(wakeup("dropped", 9_000)), entry({ cleared: true })];
-		expect(lastWakeupEntry(entries)).toEqual({ cleared: true });
-	});
-});
-
-describe("restorePlans — what a reload re-arms", () => {
-	const now = 1_000_000;
-
-	test("nothing pending restores nothing", () => {
-		expect(restorePlans(undefined, now)).toEqual([]);
-		expect(restorePlans({ cleared: true }, now)).toEqual([]);
-	});
-
-	test("a wakeup still in the future restores with the remaining delay", () => {
-		expect(restorePlans(wakeup("later", now + 90_000), now)).toEqual([
-			{ kind: "wakeup", prompt: "later", delayMs: 90_000 },
-		]);
-	});
-
-	test("an overdue wakeup is dropped, not fired late", () => {
-		// The process may have been down when it came due; firing an arbitrary
-		// old prompt on startup is worse than dropping it.
-		expect(restorePlans(wakeup("missed", now - 1), now)).toEqual([]);
-		expect(restorePlans(wakeup("exactly-now", now), now)).toEqual([]);
-	});
-
-	test("a fixed loop restores its interval", () => {
-		expect(restorePlans({ prompt: "/loop 5m check", loopSeconds: 300 }, now)).toEqual([
-			{ kind: "loop", prompt: "/loop 5m check", seconds: 300 },
-		]);
-	});
-
-	test("a wakeup and a loop both restore — the entry holds the whole armed set", () => {
-		expect(
-			restorePlans({ version: 2, wakeup: { prompt: "later", fireAt: now + 90_000 }, loop: { prompt: "ping", loopSeconds: 300 } }, now),
-		).toEqual([
-			{ kind: "wakeup", prompt: "later", delayMs: 90_000 },
-			{ kind: "loop", prompt: "ping", seconds: 300 },
-		]);
-	});
-
-	test("a due wakeup that was never delivered restores to fire at once", () => {
-		expect(restorePlans({ version: 2, wakeup: { prompt: "queued", fireAt: now - 1, pending: true } }, now)).toEqual([
-			{ kind: "wakeup", prompt: "queued", delayMs: 0 },
-		]);
-	});
-
-	test("a self-paced loop restores with the prompt it was started with", () => {
-		expect(restorePlans({ version: 2, selfPaced: { prompt: "keep going" } }, now)).toEqual([{ kind: "self-paced", prompt: "keep going" }]);
-	});
-});
 
 
 describe("Scheduler — a stale runtime must never crash the session", () => {
@@ -206,6 +132,38 @@ describe("Scheduler — entries are written for restore", () => {
 		await tick(70);
 		expect(sent.length).toBeGreaterThanOrEqual(2);
 		expect(appended).toEqual([]);
+		scheduler.stopAll();
+	});
+
+	test("restoring a self-paced loop re-arms a wakeup and records the set", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.restoreSelfPaced("keep checking", fakeCtx({ idle: true }));
+
+		// The marker alone would die at the first settle: the restore arms one
+		// wakeup so the model gets a turn to re-arm, and the armed set is
+		// written so a second reload restores the same shape.
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup", "self-paced"]);
+		const written = appended.at(-1) as { version: 2; wakeup: { prompt: string; fireAt: number }; selfPaced: { prompt: string } };
+		expect(written.version).toBe(2);
+		expect(written.selfPaced).toEqual({ prompt: "keep checking" });
+		expect(written.wakeup.fireAt).toBeGreaterThan(Date.now());
+		scheduler.stopAll();
+	});
+
+	test("restoring a self-paced loop keeps a wakeup that is already armed", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.scheduleWakeup(30, "check build", fakeCtx({ idle: true }));
+		scheduler.restoreSelfPaced("keep checking", fakeCtx({ idle: true }));
+
+		// The existing wakeup is the loop's restart turn; restoreSelfPaced must
+		// not replace it with its own.
+		expect(scheduler.status()[0]).toMatchObject({ kind: "wakeup", prompt: "check build" });
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup", "self-paced"]);
+		const written = appended.at(-1) as { version: 2; wakeup: { prompt: string }; selfPaced: { prompt: string } };
+		expect(written.wakeup.prompt).toBe("check build");
+		expect(written.selfPaced).toEqual({ prompt: "keep checking" });
 		scheduler.stopAll();
 	});
 

@@ -78,12 +78,49 @@ export function schedulerEntry(armed: ArmedSet): SchedulerEntry {
 	return { version: 2, wakeup: armed.wakeup, loop: armed.loop, selfPaced: armed.selfPaced };
 }
 
+/** A well-formed wakeup, or undefined when the entry's shape is untrusted. */
+function validWakeup(value: unknown): ArmedWakeup | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const { prompt, fireAt, pending } = value as Partial<ArmedWakeup>;
+	if (typeof prompt !== "string" || typeof fireAt !== "number" || !Number.isFinite(fireAt)) return undefined;
+	return { prompt, fireAt, pending: pending === true };
+}
+
+/** A well-formed loop, or undefined when the entry's shape is untrusted. */
+function validLoop(value: unknown): ArmedLoop | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const { prompt, loopSeconds } = value as Partial<ArmedLoop>;
+	if (typeof prompt !== "string" || typeof loopSeconds !== "number" || !Number.isFinite(loopSeconds) || loopSeconds <= 0) return undefined;
+	return { prompt, loopSeconds };
+}
+
+/** A well-formed self-paced marker, or undefined when the entry's shape is untrusted. */
+function validSelfPaced(value: unknown): ArmedSelfPaced | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const { prompt } = value as Partial<ArmedSelfPaced>;
+	if (typeof prompt !== "string") return undefined;
+	return { prompt };
+}
+
 /** The armed set an entry records, ignoring shapes this version does not know. */
 function armedSet(entry: SchedulerEntry | undefined): ArmedSet {
 	if (entry === undefined || "cleared" in entry) return {};
-	if ("version" in entry) return { wakeup: entry.wakeup, loop: entry.loop, selfPaced: entry.selfPaced };
-	if ("fireAt" in entry) return { wakeup: { prompt: entry.prompt, fireAt: entry.fireAt } };
-	if ("loopSeconds" in entry) return { loop: { prompt: entry.prompt, loopSeconds: entry.loopSeconds } };
+	if ("version" in entry) {
+		const { wakeup, loop, selfPaced } = entry;
+		return {
+			wakeup: validWakeup(wakeup),
+			loop: validLoop(loop),
+			selfPaced: validSelfPaced(selfPaced),
+		};
+	}
+	if ("fireAt" in entry) {
+		const wakeup = validWakeup({ prompt: entry.prompt, fireAt: entry.fireAt });
+		return wakeup === undefined ? {} : { wakeup };
+	}
+	if ("loopSeconds" in entry) {
+		const loop = validLoop({ prompt: entry.prompt, loopSeconds: entry.loopSeconds });
+		return loop === undefined ? {} : { loop };
+	}
 	return {};
 }
 
