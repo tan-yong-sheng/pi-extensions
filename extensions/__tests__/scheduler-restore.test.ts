@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Scheduler } from "../lib/scheduler.ts";
 import { WAKEUP_ENTRY, lastWakeupEntry, restorePlans, type EntryLike, type SchedulerEntry } from "../lib/scheduler-restore.ts";
 import { MAX_LOOP_S } from "../lib/scheduler-loop.ts";
