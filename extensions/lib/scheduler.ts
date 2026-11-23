@@ -194,9 +194,14 @@ export class Scheduler {
     const queued = this.queued;
     this.due = undefined;
     this.queued = undefined;
-    this.wakeupFireAt = undefined;
-    this.wakeupPrompt = undefined;
-    if (due !== undefined) this.tryFire(due);
+    // Only the consumed wakeup loses its metadata: a queued prompt may be the
+    // only thing flushed here, and the armed timer must keep its deadline for
+    // status() and the durable entry.
+    if (due !== undefined) {
+      this.wakeupFireAt = undefined;
+      this.wakeupPrompt = undefined;
+      this.tryFire(due);
+    }
     if (queued !== undefined) this.tryFire(queued);
     this.refreshStatus();
     this.persistArmed();
