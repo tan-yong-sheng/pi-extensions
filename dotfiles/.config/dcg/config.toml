@@ -14,10 +14,13 @@
 "git_policy.hook_bypass:commit-no-verify-short-n"    = "ask"
 "git_policy.hook_bypass:commit-no-verify-unanchored" = "ask"
 "git_policy.hook_bypass:hooks-path-redirect"         = "ask"
-"github_policy.pr_guardrails:gh-pr-merge" = "ask"
-"github_policy.pr_guardrails:gh-pr-stack-merge" = "ask"
-"github_policy.pr_guardrails:gh-api-pr-merge" = "deny"
-"github_policy.pr_guardrails:gh-api-graphql-merge" = "deny"
+"github_policy.pr_guardrails:gh-pr-merge" = "warn"
+"github_policy.pr_guardrails:gh-api-pr-merge" = "warn"
+"github_policy.pr_guardrails:gh-api-graphql-merge-mutation" = "warn"
+"github_policy.pr_guardrails:gh-api-graphql-file-input" = "warn"
+"github_policy.pr_guardrails:gh-pr-stack-merge" = "warn"
+"core.filesystem:redirect-truncate-dynamic-path" = "warn"
+"cdn.cloudflare_workers:wrangler-semantic-unverified" = "warn"
 
 [packs]
 custom_paths = [

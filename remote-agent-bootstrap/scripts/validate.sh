@@ -121,6 +121,16 @@ if ! ./scripts/check-components.sh; then
   fail "deploy.sh and status.sh disagree about the component registry"
 fi
 
+# --- 3b. dcg guard policy ---------------------------------------------------
+#
+# The policy under dotfiles/.config/dcg is what stands between an agent and a
+# merge. `dcg pack validate` only proves the YAML parses, so the decision
+# matrix in test-dcg-policy.sh checks what commands actually resolve to.
+section "dcg guard policy"
+if ! rb_bounded 120 ./scripts/test-dcg-policy.sh; then
+  fail "the dcg guard policy does not make the decisions it must"
+fi
+
 # --- 4. target discovery --------------------------------------------------
 section "target discovery"
 if ! rb_bounded 120 ./scripts/test-targets.sh; then
