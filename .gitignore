@@ -30,6 +30,10 @@
 # instead of re-implementing them. See remote-agent-bootstrap/README.md.
 !/remote-agent-bootstrap/
 
+# magpie-plugins/ holds magpie plugin packages (e.g. skill-drafter) that are
+# installed into magpie, not loaded by Pi. See magpie-plugins/skill-drafter/README.md.
+!/magpie-plugins/
+
 # CircleCI runs the remote-agent-bootstrap validation gate.
 !/.circleci/
 

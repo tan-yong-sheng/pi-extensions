@@ -25,6 +25,9 @@
   "npmCommand": [
     "bun"
   ],
+  "skills": [
+    "~/tan-yong-sheng/skills"
+  ],
   "packages": [
     "npm:@tmustier/pi-session-recap",
     "npm:pi-cross-session",

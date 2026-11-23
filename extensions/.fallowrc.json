@@ -19,6 +19,7 @@
     "rtk.ts",
     "scheduler.ts",
     "sdk-presence.ts",
+    "skill-drafter.ts",
     "skill-inline-autocomplete.ts",
     "sleep-guard.ts",
     "task-orchestrator/index.ts",

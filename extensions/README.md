@@ -138,6 +138,7 @@ binary either degrades or blocks.
 | `web-browser/` | Browser automation (`open`, `snapshot`, `click`, `fill`, …), agent-browser or Orca backend | tools reachable through the `web_browser` loader | `agent-browser` + Chrome, or Orca IDE | startup warning, tools unavailable |
 | `sdk-presence.ts` | Startup check that the Pi SDK symbols used here exist at runtime | a warning listing any missing symbol | nothing | — |
 | `skill-inline-autocomplete.ts` | Completes `/skill:` inline (mid-sentence) with the loaded skill list; no file/folder suggestions for `/` | an autocomplete popup as you type | nothing | — |
+| `skill-drafter.ts` | Saves reusable procedures as reviewable drafts (`skill_draft` tool, auto-draft on tool failure); `/skill-drafts` lists, `/skill-promote` makes one live | a draft notice after a failure | nothing | — |
 | `queue-steer/` | Queues and steers follow-up messages across compaction boundaries (vendored from `@tmustier/pi-queue-steer` v0.2.2) | a queue timeline widget; follow-ups sent in order | nothing | — |
 
 Do **not** copy these by hand — they are generated or owned by another tool,
