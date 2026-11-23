@@ -1,7 +1,26 @@
-# dcg external pack v2.1: require human approval for `gh pr merge` and raw-API
-# REST merges; deny the GraphQL merge route without blocking GraphQL reads.
+# dcg external pack v2.2: require human approval for `gh pr merge` and raw-API
+# REST merges; deny the GraphQL merge route without blocking GraphQL reads or
+# thread resolution.
 #
-# v2 → v2.1 changes:
+# v2.1 → v2.2 changes:
+#   - RENAMED + NARROWED gh-api-graphql-mutation →
+#     gh-api-graphql-merge-mutation. v2.1 matched the literal `mutation`
+#     keyword, so under `deny` it blocked resolveReviewThread too — the very
+#     call v2.1 was written to unblock (its own header claimed otherwise).
+#     The rule now keys on the merge mutations by name (mergePullRequest,
+#     enablePullRequestAutoMerge, mergeBranch), so other mutations pass.
+#   - FIXED argument-order bypass in both GraphQL rules. `gh api` accepts
+#     flags before the endpoint, so `gh api -f query=mutation{mergePullRequest}
+#     graphql` and `gh api --input body.json graphql` matched neither v2.1
+#     pattern: no deny, no warning, no output. Both patterns now accept the
+#     flag on either side of `graphql`.
+#   - NOTE: update the policy keys in ~/.config/dcg/config.toml — the old key
+#     "github_policy.pr_guardrails:gh-api-graphql-mutation" no longer matches
+#     any rule and silently stops applying:
+#       "github_policy.pr_guardrails:gh-api-graphql-merge-mutation" = "deny"
+#       "github_policy.pr_guardrails:gh-api-graphql-file-input"     = "deny"
+#
+# v2 → v2.1 changes (kept for history):
 #   - SPLIT gh-api-graphql-merge → gh-api-graphql-mutation +
 #     gh-api-graphql-file-input. The old pattern
 #     (\bgh\b.*\bapi\b.*\bgraphql\b) fired on every GraphQL call, so a
@@ -9,14 +28,7 @@
 #     both denied. Session evidence (2026-11-16T09-29-08-489Z_01a1e3b0):
 #     resolveReviewThread attempted 104 times, denied every time, leaving PR
 #     threads unresolved because REST has no resolve endpoint.
-#     GraphQL requires the literal `mutation` keyword for any mutation, so
-#     matching it keeps mergePullRequest denied while reads pass.
 #   - File-input smuggling (`-f query=@file`) is covered by its own rule.
-#   - NOTE: update the policy keys in ~/.config/dcg/config.toml — the old key
-#     "github_policy.pr_guardrails:gh-api-graphql-merge" no longer matches
-#     any rule and silently stops applying:
-#       "github_policy.pr_guardrails:gh-api-graphql-mutation"   = "deny"
-#       "github_policy.pr_guardrails:gh-api-graphql-file-input" = "deny"
 #
 # v1 → v1.1 changes (kept for history):
 #   - RENAMED gh-pr-merge-to-main → gh-pr-merge: the rule fires on ANY
@@ -48,23 +60,23 @@
 #   custom_paths = [ ".../github-pr-merge.yaml" ]
 #
 # Validate: dcg pack validate <this file>
-# Test:     dcg test 'gh api graphql -f query=mergePullRequest'      # -> deny
-#           dcg test 'gh api graphql -f query="{viewer{login}}"'     # -> allow
-#           dcg test 'gh pr merge 146 --squash'                      # -> warn
+# Test:     remote-agent-bootstrap/scripts/test-dcg-policy.sh
+#           (decision matrix — runs in CI via validate.sh)
 
 schema_version: 1
 
 id: github_policy.pr_guardrails
 name: GitHub PR Merge Policy
-version: 2.1.0
+version: 2.2.0
 
 description: |
   Requires human approval for `gh pr merge` and raw API merges (REST to any
-  branch, and the GraphQL mergePullRequest mutation). Covers interleaved
-  flags between pr and merge, quote/escape-obfuscated spellings of the merge
-  word, variable-indirected PR numbers in the REST path, and GraphQL mutation
-  or query-file input on the graphql endpoint. Read-only GraphQL queries and
-  thread-resolution mutations are not blocked.
+  branch, and the GraphQL merge mutations). Covers interleaved flags between
+  pr and merge, quote/escape-obfuscated spellings of the merge word,
+  variable-indirected PR numbers in the REST path, and GraphQL merge
+  mutations or query-file input on the graphql endpoint — with the payload
+  flag on either side of the endpoint. Read-only GraphQL queries and
+  non-merge mutations such as resolveReviewThread are not blocked.
 
 keywords:
   - gh
@@ -103,23 +115,25 @@ destructive_patterns:
       literal, a shell variable ($N), or another indirected token — all are
       denied. If you must use the API, get explicit human approval first.
 
-  - name: gh-api-graphql-mutation
-    # Every GraphQL mutation must carry the literal `mutation` keyword (only
-    # queries may use the `{ ... }` shorthand), so this keeps mergePullRequest
-    # denied while read-only query documents pass. Rust regex (dcg's engine)
-    # has no lookahead, hence the explicit keyword match instead of a
-    # negative-match on read operations.
-    pattern: \bgh\b[^\r\n]*?\bapi\b[^\r\n]*?\bgraphql\b[^\r\n]*?\bmutation\b
+  - name: gh-api-graphql-merge-mutation
+    # Keyed on the merge mutations by name, NOT the literal `mutation` keyword:
+    # matching the keyword denies every mutation (v2.1 did, which re-blocked
+    # resolveReviewThread under `deny`). The two alternatives cover flag order,
+    # because `gh api` accepts the payload before the endpoint
+    # (`gh api -f query=... graphql`) and dcg's Rust regex has no lookahead to
+    # express "both tokens, any order".
+    pattern: \bgh\b[^\r\n]*?\bapi\b[^\r\n]*?\bgraphql\b[^\r\n]*?\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b|\bgh\b[^\r\n]*?\bapi\b[^\r\n]*?\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b[^\r\n]*?\bgraphql\b
     severity: high
     description: GraphQL mutation can merge PRs, bypassing branch protection
     explanation: |
-      The GitHub GraphQL API exposes mergePullRequest, which merges a PR
-      exactly like the REST /pulls/<n>/merge endpoint and skips the
-      `gh pr merge` approval gate.
+      The GitHub GraphQL API exposes merge mutations — mergePullRequest,
+      enablePullRequestAutoMerge and mergeBranch — which land a merge exactly
+      like the REST /pulls/<n>/merge endpoint and skip the `gh pr merge`
+      approval gate.
 
         - To merge, use `gh pr merge` so the approval gate applies.
-        - Read-only queries (reviewThreads, viewer, etc.) are not affected
-          by this rule.
+        - Read-only queries (reviewThreads, viewer, etc.) and non-merge
+          mutations are not affected by this rule.
         - resolveReviewThread/unresolveReviewThread are reversible and are
           the supported way to clear review threads; REST has no equivalent.
 
@@ -127,8 +141,9 @@ destructive_patterns:
     # -f query=@file / -F query.ghql loads the document from disk, and
     # `--input body.json` loads the whole request body, so a text match on
     # `mutation` never sees the keyword. Any file input to the graphql
-    # endpoint is denied instead.
-    pattern: \bgh\b[^\r\n]*?\bapi\b[^\r\n]*?\bgraphql\b[^\r\n]*?(?:@[^\s]*|--input\b)
+    # endpoint is denied instead. Both alternatives accept the flag before or
+    # after the endpoint: `gh api --input body.json graphql` is equally valid.
+    pattern: \bgh\b[^\r\n]*?\bapi\b[^\r\n]*?\bgraphql\b[^\r\n]*?(?:@[^\s]*|--input\b)|\bgh\b[^\r\n]*?\bapi\b[^\r\n]*?(?:@[^\s]*|--input\b)[^\r\n]*?\bgraphql\b
     severity: high
     description: GraphQL query file input can smuggle a merge mutation
     explanation: |
