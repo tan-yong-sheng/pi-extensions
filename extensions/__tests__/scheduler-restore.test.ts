@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { Scheduler } from "../lib/scheduler.ts";
 import { WAKEUP_ENTRY, lastWakeupEntry, restorePlans, type EntryLike, type SchedulerEntry } from "../lib/scheduler-restore.ts";
 import { MAX_LOOP_S } from "../lib/scheduler-loop.ts";
+import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 
 // The durable half of the scheduler: what a session entry records and what a
 // reload re-arms from it. Session entries are untrusted persisted data, so
@@ -115,3 +117,185 @@ describe("restorePlans — what a reload re-arms", () => {
 		expect(restorePlans(42 as unknown as SchedulerEntry, now)).toEqual([]);
 	});
 });
+describe("Scheduler — entries are written for restore", () => {
+	test("scheduling records the absolute deadline, not the delay", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const before = Date.now();
+		scheduler.scheduleWakeup(30, "wake", fakeCtx({ idle: true }));
+
+		expect(appended).toHaveLength(1);
+		const written = appended[0] as { version: 2; wakeup: { prompt: string; fireAt: number } };
+		expect(written.version).toBe(2);
+		expect(written.wakeup.prompt).toBe("wake");
+		expect(written.wakeup.fireAt).toBeGreaterThanOrEqual(before + 30_000);
+		expect(written.wakeup.fireAt).toBeLessThanOrEqual(Date.now() + 30_000);
+		scheduler.stopAll();
+	});
+
+	test("a cancel writes a tombstone so a reload cannot resurrect the wakeup", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.scheduleWakeup(30, "wake", fakeCtx({ idle: true }));
+		scheduler.cancelWakeup();
+		scheduler.persistCleared();
+
+		expect(appended.at(-1)).toEqual({ cleared: true });
+	});
+
+	test("restoring a loop re-arms it and writes the armed set once", async () => {
+		const { pi, appended, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.restoreLoop(0.02, "again", fakeCtx({ idle: true }));
+
+		await tick(70);
+		expect(sent.length).toBeGreaterThanOrEqual(2);
+		// The restore writes the set once; loop iterations must not stack entries.
+		expect(appended).toHaveLength(1);
+		expect(appended[0]).toMatchObject({ version: 2, loop: { prompt: "again", loopSeconds: 0.02 } });
+		scheduler.stopAll();
+	});
+
+	test("restoring a self-paced loop re-arms a wakeup and records the set", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.restoreSelfPaced("keep checking", fakeCtx({ idle: true }));
+
+		// The marker alone would die at the first settle: the restore arms one
+		// wakeup so the model gets a turn to re-arm, and the armed set is
+		// written so a second reload restores the same shape.
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup", "self-paced"]);
+		const written = appended.at(-1) as { version: 2; wakeup: { prompt: string; fireAt: number }; selfPaced: { prompt: string } };
+		expect(written.version).toBe(2);
+		expect(written.selfPaced).toEqual({ prompt: "keep checking" });
+		expect(written.wakeup.fireAt).toBeGreaterThan(Date.now());
+		scheduler.stopAll();
+	});
+
+	test("restoring a self-paced loop keeps a wakeup that is already armed", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.scheduleWakeup(30, "check build", fakeCtx({ idle: true }));
+		scheduler.restoreSelfPaced("keep checking", fakeCtx({ idle: true }));
+
+		// The existing wakeup is the loop's restart turn; restoreSelfPaced must
+		// not replace it with its own.
+		expect(scheduler.status()[0]).toMatchObject({ kind: "wakeup", prompt: "check build" });
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup", "self-paced"]);
+		const written = appended.at(-1) as { version: 2; wakeup: { prompt: string }; selfPaced: { prompt: string } };
+		expect(written.wakeup.prompt).toBe("check build");
+		expect(written.selfPaced).toEqual({ prompt: "keep checking" });
+		scheduler.stopAll();
+	});
+
+	test("stopping a self-paced loop cancels its continuation wakeup", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startSelfPaced("keep checking");
+		scheduler.scheduleWakeup(30, "next turn", ctx);
+
+		// The wakeup is what keeps a self-paced loop alive: leaving it armed
+		// would fire dynamicPrompt() and resurrect the loop after /loop stop.
+		expect(scheduler.stopLoops()).toBe(true);
+		expect(scheduler.status()).toEqual([]);
+		const written = appended.at(-1) as { version: 2; wakeup?: unknown; selfPaced?: unknown };
+		expect(written.version).toBe(2);
+		expect(written.wakeup).toBeUndefined();
+		expect(written.selfPaced).toBeUndefined();
+		scheduler.stopAll();
+	});
+
+	test("stopping a fixed loop leaves a separately armed wakeup alone", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startLoop(60, "ping", ctx);
+		scheduler.scheduleWakeup(30, "check build", ctx);
+
+		expect(scheduler.stopLoops()).toBe(true);
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup"]);
+		scheduler.stopAll();
+	});
+
+	test("restoring a loop after a wakeup keeps both in the entry", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		// session_start restores the wakeup plan first, then the loop plan: the
+		// second restore must rewrite the entry with the whole armed set, or a
+		// second reload loses the loop the first one restored.
+		scheduler.scheduleWakeup(30, "check build", ctx);
+		scheduler.restoreLoop(60, "ping", ctx);
+
+		const written = appended.at(-1) as {
+			version: 2;
+			wakeup?: { prompt: string };
+			loop?: { prompt: string; loopSeconds: number };
+		};
+		expect(written.version).toBe(2);
+		expect(written.wakeup?.prompt).toBe("check build");
+		expect(written.loop).toEqual({ prompt: "ping", loopSeconds: 60 });
+		scheduler.stopAll();
+	});
+
+	test("a loop start queued mid-run leaves a pending wakeup armed", () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.scheduleWakeup(30, "check build", ctx);
+		scheduler.queueFire("start the loop");
+
+		// The run is still in flight: nothing fires and the wakeup stays armed.
+		scheduler.flushDue(fakeCtx({ idle: false }));
+		expect(sent).toEqual([]);
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup"]);
+
+		// Settled: the queued start fires, the wakeup keeps counting down.
+		scheduler.flushDue(ctx);
+		expect(sent).toEqual(["start the loop"]);
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup"]);
+		scheduler.stopAll();
+	});
+
+	test("stopping a loop drops its queued first iteration", () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startLoop(60, "ping", ctx);
+		scheduler.queueFire("ping");
+
+		expect(scheduler.stopLoops()).toBe(true);
+		scheduler.flushDue(ctx);
+		expect(sent).toEqual([]);
+		scheduler.stopAll();
+	});
+
+	test("a second fixed loop replaces the first instead of stacking timers", async () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startLoop(0.02, "first", ctx);
+		scheduler.startLoop(0.02, "second", ctx);
+
+		// Without the replacement the first interval would still fire "first".
+		await tick(30);
+		expect(sent).toEqual(["second"]);
+		scheduler.stopAll();
+		await tick(50);
+		expect(sent).toEqual(["second"]);
+	});
+
+	test("a stale runtime on append is swallowed, not thrown", () => {
+		const pi = {
+			sendUserMessage: () => {},
+			appendEntry: () => {
+				throw new Error("stale");
+			},
+		} as unknown as ExtensionAPI;
+		const scheduler = new Scheduler(pi);
+		expect(() => scheduler.scheduleWakeup(30, "wake", fakeCtx({ idle: true }))).not.toThrow();
+		scheduler.stopAll();
+	});
+});
+

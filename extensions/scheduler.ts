@@ -202,7 +202,9 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
 
       const fire = async (prompt: string) => {
         if (midRun) {
-          scheduler.scheduleWakeup(0, prompt, ctx);
+          // Queue, not a zero-delay wakeup: the wakeup slot may hold work the
+          // user armed separately and starting a loop must not drop it.
+          scheduler.queueFire(prompt);
           ctx.ui.notify("The loop starts once the session is idle.", "info");
           return;
         }
