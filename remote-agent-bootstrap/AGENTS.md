@@ -70,9 +70,11 @@ against `/v1/models`. The Tailscale auth key is not checked — no endpoint
 validates one, and the Admin API never returns the key secret, so a check
 could not prove the secret works. Target registration is the final test.
 
-**ADR-016** fixes what magpie sync may carry to a fleet machine. The library
-(skills, MCP servers, instructions) syncs; providers, settings, profiles,
-agents, memory, usage and sign-ins do not. Provider registration and agent
+**ADR-016** fixes what magpie sync will carry to a fleet machine once the
+planned `magpie-sync` component lands (the ADR is Proposed; nothing is
+implemented yet). Only the library (skills, MCP servers, instructions) will
+sync; providers, settings, profiles, agents, memory, usage and sign-ins will
+not. Provider registration and agent
 routing stay in the kit, because the hub provider's gateway key is stripped
 by `keys=no` and because a fleet binding (`hub/group/router-coding`) differs
 from the control machine's own (`group/router-coding`). Provider API keys and
