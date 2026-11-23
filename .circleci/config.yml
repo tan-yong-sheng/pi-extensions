@@ -58,7 +58,11 @@ jobs:
             # lzma through python keeps the step independent of whether the
             # image ships xz-utils.
             python3 -c 'import lzma, sys, tarfile; tarfile.open(fileobj=lzma.open("/tmp/" + sys.argv[1])).extractall("/tmp/dcgx")' "$asset"
-            install -m 0755 "$(find /tmp/dcgx -type f -name dcg | head -1)" /tmp/dcgbin
+            # install needs the directory to exist: with a missing destination
+            # it writes a regular file, and the PATH entry below would point at
+            # that file instead of a directory.
+            mkdir -p /tmp/dcgbin
+            install -m 0755 "$(find /tmp/dcgx -type f -name dcg | head -1)" /tmp/dcgbin/dcg
             echo 'export PATH="/tmp/dcgbin:$PATH"' >> "$BASH_ENV"
             dcg --version
       - run:
