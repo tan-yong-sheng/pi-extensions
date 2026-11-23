@@ -379,3 +379,43 @@ describe("Scheduler — status() and the footer sink", () => {
 		scheduler.stopAll();
 	});
 });
+
+describe("Scheduler — a self-paced loop ends when the model stops re-arming", () => {
+	test("settling without a re-arm clears the status and the footer", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const seen: (string | undefined)[] = [];
+		scheduler.setStatusSink((text) => seen.push(text));
+		scheduler.startSelfPaced("keep checking");
+		expect(scheduler.status()).toEqual([{ kind: "self-paced", prompt: "keep checking" }]);
+
+		scheduler.reapSelfPaced();
+		expect(scheduler.status()).toEqual([]);
+		expect(seen.at(-1)).toBeUndefined();
+	});
+
+	test("a pending re-arm keeps the loop alive across a settle", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		scheduler.startSelfPaced("keep checking");
+		scheduler.scheduleWakeup(30, "next check", fakeCtx({ idle: true }));
+
+		scheduler.reapSelfPaced();
+		expect(scheduler.status().map((i) => i.kind)).toEqual(["wakeup", "self-paced"]);
+		scheduler.stopAll();
+	});
+
+	test("a wakeup parked mid-run also counts as a re-arm", async () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const busy = fakeCtx({ idle: false });
+		scheduler.startSelfPaced("keep checking");
+		scheduler.scheduleWakeup(0.01, "next check", busy);
+		await tick(40);
+		expect(scheduler.status().map((i) => i.kind)).toEqual(["wakeup", "self-paced"]);
+
+		scheduler.reapSelfPaced();
+		expect(scheduler.status().map((i) => i.kind)).toEqual(["wakeup", "self-paced"]);
+		scheduler.stopAll();
+	});
+});

@@ -194,6 +194,21 @@ export class Scheduler {
     this.refreshStatus();
   }
 
+  /**
+   * A self-paced loop lives only while the model keeps re-arming it: the run
+   * that just settled either scheduled its next wakeup (or parked one) or it
+   * didn't, and "didn't" is how the loop ends. Reap the status before
+   * `flushDue` delivers a parked wakeup, or a continuing loop would look dead.
+   * Called from `agent_settled`; called directly by tests.
+   */
+  reapSelfPaced(): void {
+    if (!this.selfPaced) return;
+    if (this.wakeup !== undefined || this.due !== undefined) return;
+    this.selfPaced = false;
+    this.selfPacedPrompt = undefined;
+    this.refreshStatus();
+  }
+
   /** Deliver a wakeup that came due mid-run. Called from `agent_settled`. */
   flushDue(ctx: ExtensionContext): void {
     const prompt = this.due;
@@ -406,6 +421,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   pi.on("agent_settled", (_event, ctx) => {
     scheduler.running = false;
     scheduler.sealed = false;
+    scheduler.reapSelfPaced();
     scheduler.flushDue(ctx);
   });
   pi.on("session_compact", (_event, ctx) => {
