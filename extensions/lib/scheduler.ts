@@ -259,11 +259,17 @@ export class Scheduler {
   }
 
   /**
-   * Stop the loop and the self-paced marker without touching a pending
-   * wakeup, and record what is left so a reload restores the same set.
+   * Stop the loop and the self-paced marker, and record what is left so a
+   * reload restores the same set. A self-paced loop continues through its
+   * wakeup — after a reload that wakeup carries dynamicPrompt() and gives
+   * the model a turn to re-arm — so stopping the loop must stop the wakeup
+   * too, or `/loop stop` resurrects the loop it just ended. A fixed loop
+   * leaves a separately armed wakeup alone.
    */
   stopLoops(midRun = false): boolean {
+    const selfPaced = this.selfPaced;
     const stopped = this.clearLoopState();
+    if (selfPaced) this.cancelWakeup();
     if (midRun) this.sealed = true;
     this.refreshStatus();
     this.persistArmed();
