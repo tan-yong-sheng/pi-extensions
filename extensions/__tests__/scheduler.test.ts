@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Scheduler, parseLoop } from "../scheduler.ts";
+import { Scheduler } from "../scheduler.ts";
+import { parseLoop } from "../lib/scheduler-loop.ts";
 import { footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
 import { WAKEUP_ENTRY, lastWakeupEntry, restorePlan, type EntryLike, type WakeupEntry } from "../lib/scheduler-restore.ts";
 
@@ -453,6 +454,54 @@ describe("Scheduler — a self-paced loop ends when the model stops re-arming", 
 		// The follow-up run ends without schedule_wakeup: the loop is over.
 		scheduler.reapSelfPaced();
 		expect(scheduler.status()).toEqual([]);
+		scheduler.stopAll();
+	});
+});
+
+describe("Scheduler — the dock sink", () => {
+	test("arming emits the items once, disarming emits undefined", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const seen: (readonly ArmedSchedule[] | undefined)[] = [];
+		scheduler.setDockSink((items) => seen.push(items));
+
+		// Arming runs several refreshStatus() passes internally; the dock must
+		// still emit a single snapshot, not one per pass.
+		scheduler.scheduleWakeup(30, "check the build", fakeCtx({ idle: true }));
+		const armed = seen.filter((items) => items !== undefined);
+		expect(armed).toHaveLength(1);
+		expect(armed[0]?.[0]).toMatchObject({ kind: "wakeup", prompt: "check the build" });
+
+		scheduler.stopAll();
+		expect(seen.at(-1)).toBeUndefined();
+	});
+
+	test("a pending wakeup does not re-emit on the 1s footer ticker", async () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const seen: (readonly ArmedSchedule[] | undefined)[] = [];
+		scheduler.setDockSink((items) => seen.push(items));
+		scheduler.scheduleWakeup(120, "x", fakeCtx({ idle: true }));
+
+		const afterArm = seen.length;
+		await tick(1_200);
+		expect(seen.length).toBe(afterArm);
+		scheduler.stopAll();
+	});
+
+	test("the dock re-emits when the armed set changes, not when it does not", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const seen: (readonly ArmedSchedule[] | undefined)[] = [];
+		scheduler.setDockSink((items) => seen.push(items));
+
+		scheduler.startLoop(60, "again", fakeCtx({ idle: true }));
+		const afterLoop = seen.length;
+		// A 60s loop cannot tick inside this test, so the only thing that can
+		// move the dock is the wakeup arming beside it.
+		scheduler.scheduleWakeup(30, "check the build", fakeCtx({ idle: true }));
+		expect(seen.length).toBe(afterLoop + 1);
+		expect(seen.at(-1)?.map((item) => item.kind)).toEqual(["wakeup", "loop"]);
 		scheduler.stopAll();
 	});
 });
