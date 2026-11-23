@@ -324,9 +324,10 @@ export class Scheduler {
   }
 
   /**
-   * Recompute the footer line and keep a 1s ticker alive only while something
-   * is armed, so the countdown stays honest without polling an idle session.
-   * The sink is called only when the text changes.
+   * Recompute the footer line and keep a 1s ticker alive only while a
+   * countdown can change, so the footer stays honest without polling an idle
+   * session. A self-paced loop has no deadline, so its footer text is
+   * constant and needs no ticker. The sink is called only on change.
    */
   private refreshStatus(): void {
     const items = this.status();
@@ -341,9 +342,13 @@ export class Scheduler {
       }
       return;
     }
-    if (this.statusTimer === undefined) {
+    const needsTicker = items.some((item) => item.fireAt !== undefined);
+    if (needsTicker && this.statusTimer === undefined) {
       this.statusTimer = setInterval(() => this.refreshStatus(), 1000);
       this.statusTimer.unref();
+    } else if (!needsTicker && this.statusTimer !== undefined) {
+      clearInterval(this.statusTimer);
+      this.statusTimer = undefined;
     }
     const text = footerText(items, Date.now());
     if (text !== this.lastStatusText) {
