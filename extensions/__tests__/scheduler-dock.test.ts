@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, setSystemTime } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { Scheduler } from "../scheduler.ts";
 import { schedulerDockLines } from "../lib/scheduler-dock.ts";
@@ -17,10 +17,14 @@ describe("schedulerDockLines — the panel above the editor", () => {
 		strikethrough: (text: string) => text,
 	} as unknown as Parameters<typeof schedulerDockLines>[2];
 
+	// Frozen so the same-day / cross-day split cannot depend on when the suite
+	// runs: noon on 2030-01-02, with the cross-day case on 2030-01-03.
+	const NOW = new Date(2030, 0, 2, 12, 0, 0);
+	beforeEach(() => setSystemTime(NOW));
+	afterEach(() => setSystemTime());
+
 	test("one line per armed item: what fires, when, and the prompt", () => {
-		// Built from the local Date constructor so the HH:MM is offset-independent.
-		const today = new Date();
-		const fireAt = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 14, 37).getTime();
+		const fireAt = new Date(2030, 0, 2, 14, 37).getTime();
 		const items: ArmedSchedule[] = [
 			{ kind: "wakeup", prompt: "check the build", fireAt },
 			{ kind: "loop", prompt: "ping", intervalSeconds: 540, fireAt: fireAt + 60_000 },
@@ -34,8 +38,8 @@ describe("schedulerDockLines — the panel above the editor", () => {
 		expect(lines[2]).toBe('↻ self-paced loop "keep going"');
 	});
 
-	test("a due wakeup says now, and an empty prompt adds no quotes", () => {
-		const later = new Date(2030, 0, 2, 0, 0).getTime();
+	test("a due wakeup says now, and a fire on another day carries the date", () => {
+		const later = new Date(2030, 0, 3, 0, 0).getTime();
 		const lines = schedulerDockLines(
 			[
 				{ kind: "wakeup", prompt: "", fireAt: later, due: true },
@@ -45,8 +49,8 @@ describe("schedulerDockLines — the panel above the editor", () => {
 			theme,
 		);
 		expect(lines[0]).toBe("⏱ wakeup now");
-		// Not today, so the dock adds the date: a bare 00:00 would read as today.
-		expect(lines[1]).toBe("⏱ wakeup at 01-02 00:00");
+		// Not the frozen day, so the dock adds the date: a bare 00:00 would read as today.
+		expect(lines[1]).toBe("⏱ wakeup at 01-03 00:00");
 	});
 
 	test("the panel is capped at three items and clipped to the widget width", () => {
