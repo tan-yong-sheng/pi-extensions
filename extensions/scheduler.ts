@@ -217,9 +217,9 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
           ctx.ui.notify(statusReport(scheduler.status(), Date.now()), "info");
           return;
         case "stop": {
-          // Stops the loop and the self-paced marker only. A pending wakeup
-          // is a separate schedule: cancelling it here would drop work the
-          // user armed on purpose.
+          // Stops the loop and the self-paced marker. A self-paced loop
+          // also stops its continuation wakeup (see stopLoops); a fixed
+          // loop leaves a separately armed wakeup alone.
           const had = scheduler.stopLoops(scheduler.running);
           ctx.ui.notify(had ? "Loop stopped." : "No loop was running.", "info");
           return;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { WAKEUP_ENTRY, lastWakeupEntry, restorePlans, type EntryLike, type SchedulerEntry } from "../lib/scheduler-restore.ts";
+import { MAX_LOOP_S } from "../lib/scheduler-loop.ts";
 
 // The durable half of the scheduler: what a session entry records and what a
 // reload re-arms from it. Session entries are untrusted persisted data, so
@@ -94,5 +95,23 @@ describe("restorePlans — what a reload re-arms", () => {
 		expect(restorePlans({ prompt: "/loop 5m check", loopSeconds: "bad" as unknown as number }, now)).toEqual([]);
 		expect(restorePlans({ prompt: "/loop 5m check", loopSeconds: 0 }, now)).toEqual([]);
 		expect(restorePlans({ prompt: 9 as unknown as string, fireAt: now + 1 }, now)).toEqual([]);
+	});
+
+	test("a loop interval above the maximum is dropped, not clamped into a hot loop", () => {
+		// Node clamps an oversized setInterval to 1ms: a restored loopSeconds
+		// past MAX_LOOP_S would spin. parseLoop never writes such a value, so
+		// one in the entry is corrupt data.
+		expect(restorePlans({ version: 2, loop: { prompt: "ping", loopSeconds: MAX_LOOP_S + 1 } }, now)).toEqual([]);
+		expect(restorePlans({ version: 2, loop: { prompt: "ping", loopSeconds: MAX_LOOP_S } }, now)).toEqual([
+			{ kind: "loop", prompt: "ping", seconds: MAX_LOOP_S },
+		]);
+	});
+
+	test("a non-object entry restores nothing", () => {
+		// The entry comes from the session file: null or a primitive must not
+		// reach the shape checks.
+		expect(restorePlans(null as unknown as SchedulerEntry, now)).toEqual([]);
+		expect(restorePlans("garbage" as unknown as SchedulerEntry, now)).toEqual([]);
+		expect(restorePlans(42 as unknown as SchedulerEntry, now)).toEqual([]);
 	});
 });

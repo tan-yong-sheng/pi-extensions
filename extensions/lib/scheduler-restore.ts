@@ -16,6 +16,8 @@
 // Older entries (a single wakeup or a single loop) are still read, so a
 // session recorded by an older build still restores.
 
+import { MAX_LOOP_S } from "./scheduler-loop.ts";
+
 /** Session entry type carrying the armed set. Not model-visible. */
 export const WAKEUP_ENTRY = "scheduler-wakeup";
 
@@ -90,7 +92,10 @@ function validWakeup(value: unknown): ArmedWakeup | undefined {
 function validLoop(value: unknown): ArmedLoop | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
 	const { prompt, loopSeconds } = value as Partial<ArmedLoop>;
-	if (typeof prompt !== "string" || typeof loopSeconds !== "number" || !Number.isFinite(loopSeconds) || loopSeconds <= 0) return undefined;
+	// loopSeconds must also stay within the range parseLoop accepts: a
+	// persisted value above MAX_LOOP_S cannot have come from this code, and
+	// Node clamps an oversized setInterval to 1ms — a hot loop on restore.
+	if (typeof prompt !== "string" || typeof loopSeconds !== "number" || !Number.isFinite(loopSeconds) || loopSeconds <= 0 || loopSeconds > MAX_LOOP_S) return undefined;
 	return { prompt, loopSeconds };
 }
 
@@ -104,7 +109,10 @@ function validSelfPaced(value: unknown): ArmedSelfPaced | undefined {
 
 /** The armed set an entry records, ignoring shapes this version does not know. */
 function armedSet(entry: SchedulerEntry | undefined): ArmedSet {
-	if (entry === undefined || "cleared" in entry) return {};
+	// Persisted data is untrusted: a null or primitive entry must not reach
+	// the `in` checks below.
+	if (typeof entry !== "object" || entry === null) return {};
+	if ("cleared" in entry) return {};
 	if ("version" in entry) {
 		const { wakeup, loop, selfPaced } = entry;
 		return {

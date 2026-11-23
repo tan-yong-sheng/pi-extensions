@@ -167,6 +167,36 @@ describe("Scheduler — entries are written for restore", () => {
 		scheduler.stopAll();
 	});
 
+	test("stopping a self-paced loop cancels its continuation wakeup", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startSelfPaced("keep checking");
+		scheduler.scheduleWakeup(30, "next turn", ctx);
+
+		// The wakeup is what keeps a self-paced loop alive: leaving it armed
+		// would fire dynamicPrompt() and resurrect the loop after /loop stop.
+		expect(scheduler.stopLoops()).toBe(true);
+		expect(scheduler.status()).toEqual([]);
+		const written = appended.at(-1) as { version: 2; wakeup?: unknown; selfPaced?: unknown };
+		expect(written.version).toBe(2);
+		expect(written.wakeup).toBeUndefined();
+		expect(written.selfPaced).toBeUndefined();
+		scheduler.stopAll();
+	});
+
+	test("stopping a fixed loop leaves a separately armed wakeup alone", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.startLoop(60, "ping", ctx);
+		scheduler.scheduleWakeup(30, "check build", ctx);
+
+		expect(scheduler.stopLoops()).toBe(true);
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup"]);
+		scheduler.stopAll();
+	});
+
 	test("a second fixed loop replaces the first instead of stacking timers", async () => {
 		const { pi, sent } = fakeHost();
 		const scheduler = new Scheduler(pi);
