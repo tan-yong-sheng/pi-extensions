@@ -259,6 +259,26 @@ describe("Scheduler — entries are written for restore", () => {
 		scheduler.stopAll();
 	});
 
+	test("a flush for a queued prompt keeps the wakeup's deadline", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.scheduleWakeup(30, "check build", ctx);
+		const written = appended.at(-1) as { wakeup?: { fireAt: number } };
+		scheduler.queueFire("start the loop");
+
+		scheduler.flushDue(ctx);
+		// The queued prompt fired without consuming the armed wakeup: status and
+		// the durable entry must still carry its prompt and deadline.
+		const armed = scheduler.status();
+		expect(armed.map((item) => item.kind)).toEqual(["wakeup"]);
+		expect(armed[0].fireAt).toBe(written.wakeup?.fireAt);
+		expect(armed[0].prompt).toBe("check build");
+		const saved = appended.at(-1) as { wakeup?: { fireAt: number } };
+		expect(saved.wakeup?.fireAt).toBe(written.wakeup?.fireAt);
+		scheduler.stopAll();
+	});
+
 	test("stopping a loop drops its queued first iteration", () => {
 		const { pi, sent } = fakeHost();
 		const scheduler = new Scheduler(pi);
