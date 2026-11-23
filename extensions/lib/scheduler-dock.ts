@@ -17,10 +17,17 @@ const MAX_PROMPT_CHARS = 48;
 
 const GLYPHS = { wakeup: "⏱", loop: "↻", "self-paced": "↻" } as const;
 
-/** Local HH:MM: the dock states an absolute fire time, not a countdown. */
+/** Local HH:MM today, or MM-DD HH:MM once the fire is on another day. */
 function clockTime(ms: number): string {
   const date = new Date(ms);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  if (sameDay) return time;
+  // Built by hand, not toLocaleDateString: the dock must render the same text
+  // in every locale and timezone the tests run under.
+  const day = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return `${day} ${time}`;
 }
 
 function clipPrompt(prompt: string): string {
@@ -60,12 +67,14 @@ export function schedulerDockLines(
 }
 
 /**
- * Widget factory for one snapshot of armed items. The snapshot is frozen at
+ * Widget factory for one snapshot of armed items. The snapshot is copied at
  * registration, so the panel re-renders only when the caller registers a new
  * one — which `dockSignature` limits to once a minute.
  */
 export function schedulerDockWidget(items: readonly ArmedSchedule[]) {
-  const snapshot = items;
+  // Copy: the caller's array must not be able to change what an
+  // already-registered widget renders.
+  const snapshot = [...items];
   return (_tui: TUI, theme: Theme): Component => ({
     render: (width: number) => schedulerDockLines(snapshot, width, theme),
     invalidate: () => {},

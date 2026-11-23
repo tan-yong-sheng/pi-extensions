@@ -104,15 +104,17 @@ export function statusReport(items: readonly ArmedSchedule[], now: number): stri
  * re-registered at most once a minute while armed instead of once a second.
  */
 export function dockSignature(items: readonly ArmedSchedule[]): string {
+  // JSON per item: prompts are operator text and may contain the delimiters a
+  // joined string would need, which could collide two different armed sets.
   return items
     .map((item) =>
-      [
+      JSON.stringify([
         item.kind,
         item.prompt,
-        item.fireAt === undefined ? "" : String(Math.floor(item.fireAt / 60000)),
-        item.intervalSeconds ?? "",
-        item.due ? "due" : "",
-      ].join("|"),
+        item.fireAt === undefined ? null : Math.floor(item.fireAt / 60000),
+        item.intervalSeconds ?? null,
+        item.due === true,
+      ]),
     )
     .join("\n");
 }
@@ -137,12 +139,17 @@ export class SchedulerStatus {
 
   /** Where the footer line goes; undefined text clears it. */
   setStatusSink(sink: ((text: string | undefined) => void) | undefined): void {
+    // A new sink starts empty: /reload swaps the UI object, and comparing
+    // against the old sink's last value would leave the new footer blank
+    // until the text happened to change.
+    if (sink !== this.statusSink) this.lastText = undefined;
     this.statusSink = sink;
     this.refresh();
   }
 
   /** Where the dock panel goes; undefined items clear it. */
   setDockSink(sink: ((items: readonly ArmedSchedule[] | undefined) => void) | undefined): void {
+    if (sink !== this.dockSink) this.lastSignature = undefined;
     this.dockSink = sink;
     this.refresh();
   }

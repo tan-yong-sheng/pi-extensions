@@ -311,8 +311,8 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   });
   scheduler.setDockSink((items) => {
     try {
-      if (statusUi === undefined) return;
-      if (!dockHasUI || items === undefined || items.length === 0) {
+      if (statusUi === undefined || !dockHasUI) return;
+      if (items === undefined || items.length === 0) {
         statusUi.setWidget(DOCK_KEY, undefined);
         return;
       }
