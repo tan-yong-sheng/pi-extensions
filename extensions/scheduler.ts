@@ -43,8 +43,8 @@
 
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { footerText, statusReport, type ArmedSchedule } from "./scheduler-status.ts";
-import { lastWakeupEntry, restorePlan, WAKEUP_ENTRY, type WakeupEntry } from "./scheduler-restore.ts";
+import { footerText, statusReport, type ArmedSchedule } from "./lib/scheduler-status.ts";
+import { lastWakeupEntry, restorePlan, WAKEUP_ENTRY, type WakeupEntry } from "./lib/scheduler-restore.ts";
 
 const MIN_DELAY_S = 60;
 const MAX_DELAY_S = 3600;
@@ -346,7 +346,9 @@ export class Scheduler {
       }
       return;
     }
-    const needsTicker = items.some((item) => item.fireAt !== undefined);
+    // Only a countdown that can still change needs the ticker: a due wakeup
+    // shows a fixed "wakeup now", and a loop's next fire is already due.
+    const needsTicker = items.some((item) => item.fireAt !== undefined && !item.due && item.fireAt > Date.now());
     if (needsTicker && this.statusTimer === undefined) {
       this.statusTimer = setInterval(() => this.refreshStatus(), 1000);
       this.statusTimer.unref();

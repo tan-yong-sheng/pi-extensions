@@ -1,4 +1,4 @@
-// scheduler-status.ts — rendering for /loop status and the footer
+// extensions/lib/scheduler-status.ts — rendering for /loop status and the footer
 //
 // Split from scheduler.ts: this module owns everything the user sees about
 // armed work — the one-line footer countdown and the multi-line report —

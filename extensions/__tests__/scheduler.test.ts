@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Scheduler, parseLoop } from "../scheduler.ts";
-import { footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../scheduler-status.ts";
-import { WAKEUP_ENTRY, lastWakeupEntry, restorePlan, type EntryLike, type WakeupEntry } from "../scheduler-restore.ts";
+import { footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
+import { WAKEUP_ENTRY, lastWakeupEntry, restorePlan, type EntryLike, type WakeupEntry } from "../lib/scheduler-restore.ts";
 
 // Two failure classes are pinned here, both observed live:
 //   1. A timer that outlives its runtime. `/reload` emits session_shutdown and

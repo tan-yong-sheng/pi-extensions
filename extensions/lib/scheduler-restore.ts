@@ -1,4 +1,4 @@
-// scheduler-restore.ts — the session entry that lets a reload re-arm pending work
+// extensions/lib/scheduler-restore.ts — the session entry that lets a reload re-arm pending work
 //
 // Split from scheduler.ts: this module owns the durable half of the
 // scheduler — the custom entry written with `pi.appendEntry` and the pure
