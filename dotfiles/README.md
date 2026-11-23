@@ -20,7 +20,7 @@ The leading dot and the folder structure are preserved exactly, so the tree can 
 Only configuration worth preserving across machines:
 
 - `.config/dcg/config.toml` — dcg guard policy (enabled packs and per-rule decisions)
-- `.config/dcg/packs/*.yaml` — external dcg guard packs (git hooks, PR merges, worktree removal, Bitwarden)
+- `.config/dcg/packs/*.yaml` — external dcg guard packs (git hooks, PR merges, worktree removal)
 - `.config/dcg/.gitignore` / `.config/dcg/.kopiaignore` — this tree's own ignore rules
 - `.config/nono/profiles/base.json`, `pi.json` — nono sandbox profiles
 
