@@ -2,43 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Skill drafts</title>
-<style>body{font:14px sans-serif;padding:24px;opacity:.7}</style>
+<script src="_magpie/bridge.js"></script>
+<script src="boot.js"></script>
 </head>
 <body>
-<p>Opening the skill drafts service…</p>
-<script>
-// The plugin iframe is sandboxed with connect-src 'none': this page cannot
-// fetch anything. The documented pattern (magpie's own page-chat plugin) is
-// to navigate the frame to the plugin's local service. In magpie web the
-// service is proxied under the page token (bridge hello gives a relative
-// address); in the desktop window there is no proxy, so go to loopback.
-const PORT = 48371;
-const pending = [];
-let service = "";
-
-function post(msg) {
-	parent.postMessage({ magpie: 1, ...msg }, "*");
-}
-
-window.addEventListener("message", (e) => {
-	const m = e.data;
-	if (!m || m.magpie !== 1) return;
-	if (m.method === "hello") {
-		service = (m.params && m.params.service) || "";
-		go();
-	}
-});
-
-function go() {
-	const base = service || `http://127.0.0.1:${PORT}/`;
-	// service ends with "/" in web mode; normalize so app/ resolves correctly.
-	location.replace(base.replace(/\/?$/, "/") + "app/");
-}
-
-post({ method: "hello", id: 1, params: {} });
-// If the bridge never answers (very old magpie), still try loopback.
-setTimeout(go, 3000);
-</script>
+<p id="status">Opening the skill drafts service…</p>
 </body>
 </html>

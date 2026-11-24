@@ -59,9 +59,12 @@ function send(res, status, type, body) {
 	res.writeHead(status, {
 		"content-type": type,
 		"cache-control": "no-store",
-		// No Access-Control-Allow-Origin: browsers may only read this from the
-		// page's own (sandboxed, same-URL) origin. curl and the page itself are
-		// unaffected; a drive-by website gets an opaque response it cannot read.
+		// The page runs sandboxed, so it has an opaque origin and every fetch
+		// it makes is cross-origin: the browser demands
+		// Access-Control-Allow-Origin to read the answer. "null" is that
+		// opaque origin. A real website sends its own origin, which does not
+		// match, so it still cannot read anything.
+		"access-control-allow-origin": "null",
 	});
 	res.end(body);
 }
@@ -97,11 +100,15 @@ function startPageService() {
 				return;
 			}
 
-			// Cross-site browser requests are refused outright (fetch-metadata).
-			// Same-origin (the sandboxed page), navigation, and non-browser
-			// clients (no Sec-Fetch-Site header) all pass.
-			const site = req.headers["sec-fetch-site"];
-			if (site === "cross-site") {
+			// Cross-site browser requests are refused outright. The magpie
+			// plugin frame runs sandboxed, so it has an opaque origin and
+			// every request it makes carries Sec-Fetch-Site: cross-site even
+			// when it asks through magpie's own proxy — so that header
+			// cannot be the test. The Origin header is: a sandboxed frame
+			// sends "null", a real other site sends its own origin, and a
+			// navigation or a non-browser client sends none.
+			const origin = req.headers.origin;
+			if (origin && origin !== "null") {
 				json(res, 403, { error: "cross-site request refused" });
 				return;
 			}
@@ -135,7 +142,16 @@ function startPageService() {
 			json(res, 404, { error: "not found" });
 		});
 
+		// The port can still be held by the previous host (it is being
+		// replaced when magpie restarts, or when a plugin is re-added), so
+		// EADDRINUSE is worth a few retries rather than a dead page.
+		let tries = 0;
 		server.on("error", (err) => {
+			if (err.code === "EADDRINUSE" && tries < 20) {
+				tries += 1;
+				setTimeout(() => server.listen(PAGE_PORT, "127.0.0.1"), 250);
+				return;
+			}
 			// EADDRINUSE etc.: the page's retry screen keeps trying; tools unaffected.
 			console.error(`[skill-drafter] page service not started: ${err.message}`);
 		});

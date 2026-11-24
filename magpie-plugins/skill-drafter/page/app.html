@@ -71,7 +71,7 @@ function esc(s) {
 
 async function load() {
 	try {
-		const res = await fetch("api/drafts");
+		const res = await fetch("../api/drafts");
 		const data = await res.json();
 		const drafts = data.drafts || [];
 		if (!drafts.length) {
@@ -95,7 +95,7 @@ async function load() {
 }
 
 async function openDraft(name) {
-	const res = await fetch("api/draft?name=" + encodeURIComponent(name));
+	const res = await fetch("../api/draft?name=" + encodeURIComponent(name));
 	const data = await res.json();
 	if (data.error) { alert(data.error); return; }
 	document.getElementById("dname").textContent = data.name;
