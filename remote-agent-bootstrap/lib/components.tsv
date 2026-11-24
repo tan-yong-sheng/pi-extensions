@@ -38,6 +38,7 @@ magpie|MAGPIE|magpie|magpie|deploy|script:magpie.sh|Gateway CLI and the web daem
 magpie-daemon|MGDM|magpie|magpie-daemon|deploy|script:magpie-daemon.sh|Magpie web daemon as a systemd user service
 provider|HUB|magpie|provider|deploy|script:provider.sh|remote-magpie provider pointing at the hub gateway
 agent-routing|ROUTING|magpie|agent-routing|deploy|script:agent-routing.sh|Points the key agents at the hub gateway routing group
+magpie-sync|SYNC|magpie|magpie-sync|deploy|script:magpie-sync.sh|Magpie s3 sync from [services.magpie.sync]; skipped when unconfigured
 pi|PI|pi|pi|deploy|script:coding-agent.sh|Pi coding agent runtime; must precede t3 (script:t3.sh enables the pi provider only when `command -v pi` succeeds)
 t3|T3|t3|t3|deploy|script:t3.sh|T3 Code CLI and the t3 serve user service
 t3-daemon|T3SVC|t3|t3-daemon|deploy|-|the t3code.service user service installed by script:t3.sh
