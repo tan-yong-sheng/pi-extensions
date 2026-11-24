@@ -215,9 +215,12 @@ Decisions:
   one: `magpie s3 on` moves sync off WebDAV and `magpie webdav on` moves it
   back. `transport` names the subtable to use; a second subtable is an
   error, not an ignored extra.
-- **GitHub is not a Magpie transport.** Magpie speaks `s3` and `webdav`.
-  A git-distributed library would be the kit's own transport, beside the
-  existing `git archive` components — not `services.magpie.sync.github`.
+- **Magpie's own transports are `s3`, `webdav` and, since `magpie 0.1.4759`,
+  `github`** (`magpie github on github://owner/repo`), all with the same
+  `on` / `set` / `follow` / `auto` model. This plan configures `s3` and
+  `webdav`; `github` is a later candidate for `services.magpie.sync.github`.
+  A git-distributed library built by the kit itself stays beside the
+  existing `git archive` components.
 
 ### 3) Magpie native sync replaces the hand-written Magpie config
 
@@ -240,10 +243,12 @@ onto them:
   `hub` provider and its own `hub/group/…` bindings, and pulls the library
   (instructions, MCP servers, skills) from the bucket. **`agent-routing`
   and `provider` both stay.**
-- `sections = ["providers", "keys", "agents", "library"]` → the VM becomes a
-  *replica*: every cloud API key is replicated to every VM (sealed with the
-  passphrase, but replicated), the local `hub` provider becomes
+- `sections = ["providers", "agents", "library"]` with `keys = true` → the VM
+  becomes a *replica*: every cloud API key is replicated to every VM (sealed
+  with the passphrase, but replicated), the local `hub` provider becomes
   unnecessary, and `agent-routing` and `provider` can be **deleted**.
+  ADR-016 rejects this model — `keys` is a modifier on `providers` and never
+  belongs inside `sections`.
 
 **Recommendation: ship `library` first** (one new component, no
 deletions), then pilot the full set on **one** VM and check
@@ -352,12 +357,13 @@ Each phase is one commit and ends in a verifiable state.
    the new values.*
 3. **Phase 3 — `magpie-sync` component.** The new registry row, the script,
    the probe mode, `magpie s3 off` in the uninstall, the preflight checks.
-   `sections = ["library"]`. *Verify live on a pilot VM: the library is
-   present and the hub still routes.*
-4. **Phase 4 — decide the replication model.** Pilot
-   `sections = ["providers","keys","agents","library"]` on one VM. If the
-   bindings resolve, delete the `agent-routing` and `provider` components
-   and retire the hub. If they do not, keep the hub and document why.
+   `sections = ["library"]`. *Verify: the component is idempotent and the
+   probe reports the sync state on a deployed VM.*
+4. **Phase 4 — the library-only pilot.** (Supersedes the full-replica pilot
+   ADR-016 rejects.) Pilot `sections = ["library"]` on one VM and check
+   `magpie s3 preview` and `magpie pi` on it: the library is present and
+   the hub still routes. The `agent-routing` and `provider` components stay;
+   ADR-016 deletes nothing.
 5. **Phase 5 — `delete.sh`: destroy the sandbox.** See
    "`delete.sh`: the third lifecycle command" below.
 

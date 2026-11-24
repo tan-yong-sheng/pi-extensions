@@ -39,8 +39,9 @@ Two questions had to be answered before any code:
 
 ## Evidence
 
-All four facts below were verified on the live install (`magpie 0.1.4673`,
-CLI at `~/.local/bin/magpie`) on 2026-11-22. The first used a local,
+All five facts below were verified on the live install (`magpie 0.1.4673`,
+CLI at `~/.local/bin/magpie`) on 2026-11-22; fact 5 was observed on a second
+machine running `magpie 0.1.4709`. The first used a local,
 reversible round-trip; the rest are read from `magpie --help` output and the
 kit's own scripts.
 
@@ -196,6 +197,7 @@ so the file carries providers without their keys, and no subscription sign-in.
 The sync settings live under one table, with the transport one level below:
 
 ```toml
+# fleet machine (a VM): pulls the library only, sends nothing of its own
 [services.magpie.sync]
 enabled = true
 transport = "s3"                   # s3 | webdav — exactly one subtable below
@@ -214,6 +216,21 @@ secret_access_key = "…"
 passphrase = "…"
 ```
 
+The control machine that uploads the shared file uses the mirror rule — it
+keeps its own providers in the file, but never their keys and never a
+subscription sign-in:
+
+```toml
+# control machine (the laptop): uploads providers, but no keys and no sign-ins
+[services.magpie.sync]
+enabled = true
+transport = "s3"
+sections = ["providers"]
+keys = false
+follow = false
+auto_minutes = 30
+```
+
 Three decisions inside that shape:
 
 - **`transport` names the subtable, and exactly one transport exists.** Magpie
@@ -223,9 +240,13 @@ Three decisions inside that shape:
 - **The shared knobs live above the transport.** `sections`, `keys`, `follow`
   and `auto_minutes` mean the same over S3 and WebDAV; duplicating them
   under each transport guarantees drift.
-- **GitHub is not a Magpie transport.** Magpie speaks `s3` and `webdav`. A
-  git-distributed library would be the kit's own transport, beside the
-  existing `git archive` components — not `services.magpie.sync.github`.
+- **Magpie's own transports are `s3`, `webdav` and, since `magpie 0.1.4759`,
+  `github`** (`magpie github on github://owner/repo`). This ADR configures
+  `s3` and `webdav`; `github` is a second transport with the same
+  `on` / `set` / `follow` / `auto` model, so it is a later candidate for
+  `services.magpie.sync.github` rather than something this ADR rules out.
+  A git-distributed library built by the kit itself stays beside the
+  existing `git archive` components.
 
 This yields:
 
@@ -240,7 +261,7 @@ This yields:
 
 `providers=no` is the fleet machine's own guard, not the credential boundary:
 it keeps the VM from bringing the providers section in or sending its own
-up, so the VM neither receives the laptop's 42 providers nor pushes its own
+up, so the VM neither receives the control machine's providers nor pushes its own
 `remote-magpie` registration into the shared store. It says nothing about
 what the shared file holds — any machine with the bucket secret and the
 passphrase can decrypt every key the uploader put there, whatever its own
@@ -259,8 +280,9 @@ rows of `lib/components.tsv`. No component is deleted by this ADR.
   `s3 follow` / `s3 now` sequence on the target, idempotently, from
   `[services.magpie.sync]` config. It is additive: deploy installs it, and the
   existing `provider` and `agent-routing` steps are untouched.
-- Skills, MCP servers and instructions stop being one-time deploy artefacts and
-  become continuously synced state.
+- Skills, MCP servers and instructions become continuously synced state rather
+  than one-time deploy artefacts (the kit does not deploy the library today;
+  the `library` section is what would carry it).
 - **The control machine's own sync configuration changes** (evidence 5): it
   must run `keys=no` and `sign-ins=no`, so the shared file it uploads holds
   providers without their API keys and no subscription sign-in. Until that is
@@ -312,7 +334,8 @@ but magpie holds one sync target per machine, so the control machine could not
 write both its own store and a fleet store without a second magpie instance.
 Note that a fleet-side `providers=no` alone would not deliver that guarantee:
 the section is still in the sealed file and readable by anyone holding the
-passphrase (evidence 5). Revisit if a second transport becomes available.
+passphrase (evidence 5). Revisit if a transport with per-machine storage
+appears (the `github` transport added in `magpie 0.1.4759` is a candidate).
 
 **Keep everything kit-driven (status quo).** Rejected as the end state: the
 library is genuinely shared, non-secret state that magpie already knows how to
