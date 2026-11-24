@@ -215,6 +215,9 @@ done < <(rows)
 #                          the control machine, never installed on a target
 #   test-t3-unpair.sh      the test for the T3 unpair flow; runs on the
 #                          control machine, never installed on a target
+#   test-dcg-policy.sh     the decision matrix for the dcg guard policy in
+#                          dotfiles/.config/dcg; runs on the control
+#                          machine, never installed on a target
 #   component-state.sh     the component probe the fleet verifier stages
 #                          on a target for the length of a run;
 #                          control-sourced, never installed on a target
@@ -259,6 +262,7 @@ while IFS= read -r script; do
     test-scratch-clean.sh) continue ;;
     test-agent-routing.sh) continue ;;
     test-t3-unpair.sh) continue ;;
+    test-dcg-policy.sh) continue ;;
     test-labs-gate.sh) continue ;;
     test-transport-sources.sh) continue ;;
     test-start-probe.sh) continue ;;

@@ -34,6 +34,42 @@ jobs:
     steps:
       - checkout
       - run:
+          name: Install dcg (pinned in extensions/lib/binary-deps.ts)
+          command: |
+            set -euo pipefail
+            # The guard policy tests execute the real guard. Its release tag
+            # and sha256 live in binary-deps.ts, so read them from there
+            # instead of pinning a second copy that can drift. The pins are
+            # read with python3 -c rather than a heredoc, because CircleCI's
+            # config parser rejects the heredoc marker.
+            pins=$(python3 -c "
+            import pathlib, re
+            src = pathlib.Path('extensions/lib/binary-deps.ts').read_text()
+            src = src[src.index('name: \"dcg\"'):]
+            ver = re.search(r'version: \"(v[0-9][^\"]*)\"', src).group(1)
+            sha = re.search(r'\"dcg-x86_64-unknown-linux-musl\.tar\.xz\":\s*\"([0-9a-f]{64})\"', src).group(1)
+            print(ver, sha)")
+            set -- $pins
+            ver=$1 sha=$2
+            asset=dcg-x86_64-unknown-linux-musl.tar.xz
+            curl -fsSL -o "/tmp/$asset" \
+              "https://github.com/Dicklesworthstone/destructive_command_guard/releases/download/$ver/$asset"
+            echo "$sha  /tmp/$asset" | sha256sum -c -
+            # lzma through python keeps the step independent of whether the
+            # image ships xz-utils.
+            python3 -c 'import lzma, sys, tarfile; tarfile.open(fileobj=lzma.open("/tmp/" + sys.argv[1])).extractall("/tmp/dcgx")' "$asset"
+            # install needs the directory to exist: with a missing destination
+            # it writes a regular file, and the PATH entry below would point at
+            # that file instead of a directory.
+            mkdir -p /tmp/dcgbin
+            install -m 0755 "$(find /tmp/dcgx -type f -name dcg | head -1)" /tmp/dcgbin/dcg
+            # BASH_ENV is sourced when a step's shell starts, so writing to it
+            # alone leaves `dcg` off PATH in this step. Export it here too, or
+            # the smoke test below fails with `command not found`.
+            export PATH="/tmp/dcgbin:$PATH"
+            echo 'export PATH="/tmp/dcgbin:$PATH"' >> "$BASH_ENV"
+            dcg --version
+      - run:
           name: Validate remote agent bootstrap
           command: ./remote-agent-bootstrap/scripts/validate.sh
 
