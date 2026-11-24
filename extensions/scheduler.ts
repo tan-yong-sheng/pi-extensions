@@ -41,59 +41,15 @@
 // `cleared` — a fixed loop carries no deadline, so without a tombstone it
 // would resurrect on the next reload after `/loop stop`.
 
-import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { footerText, statusReport, type ArmedSchedule } from "./lib/scheduler-status.ts";
+import { lastWakeupEntry, restorePlan, WAKEUP_ENTRY, type WakeupEntry } from "./lib/scheduler-restore.ts";
 
 const MIN_DELAY_S = 60;
 const MAX_DELAY_S = 3600;
 // setInterval treats a delay above 2^31-1 ms as 1 ms.
 const MAX_LOOP_S = 24 * 86400;
-
-/** Session entry type carrying the pending wakeup or loop. Not model-visible. */
-export const WAKEUP_ENTRY = "scheduler-wakeup";
-
-/**
- * What a scheduler entry holds. Delivering a one-shot wakeup needs no
- * tombstone: once `fireAt` is in the past the entry restores nothing.
- */
-export type WakeupEntry =
-  | { cleared: true }
-  | { prompt: string; fireAt: number }
-  | { prompt: string; loopSeconds: number };
-
-/** The subset of a session entry this module reads, so the restore logic stays SDK-free. */
-export interface EntryLike {
-  type: string;
-  customType?: string;
-  data?: unknown;
-}
-
-/** The most recent scheduler entry, or undefined when none was ever written. */
-export function lastWakeupEntry(entries: readonly EntryLike[]): WakeupEntry | undefined {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry?.type !== "custom" || entry.customType !== WAKEUP_ENTRY) continue;
-    return entry.data as WakeupEntry | undefined;
-  }
-  return undefined;
-}
-
-export type RestorePlan =
-  | { kind: "none" }
-  | { kind: "wakeup"; prompt: string; delayMs: number }
-  | { kind: "loop"; prompt: string; seconds: number };
-
-/**
- * What a reload/resume should re-arm. A wakeup already at or past its deadline
- * returns `none`: either it fired before the reload or the process was down
- * when it came due, and re-firing an overdue prompt is worse than dropping it.
- */
-export function restorePlan(entry: WakeupEntry | undefined, now: number): RestorePlan {
-  if (entry === undefined || "cleared" in entry) return { kind: "none" };
-  if ("loopSeconds" in entry) return { kind: "loop", prompt: entry.prompt, seconds: entry.loopSeconds };
-  if (entry.fireAt <= now) return { kind: "none" };
-  return { kind: "wakeup", prompt: entry.prompt, delayMs: entry.fireAt - now };
-}
 
 const wakeupParams = Type.Object({
   delaySeconds: Type.Optional(Type.Number({ description: `Seconds until the wakeup (${MIN_DELAY_S}-${MAX_DELAY_S})` })),
@@ -111,14 +67,16 @@ const UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
 
 type LoopCommand =
   | { kind: "stop" }
+  | { kind: "status" }
   | { kind: "usage"; reason?: string }
   | { kind: "fixed"; seconds: number; prompt: string }
   | { kind: "dynamic"; prompt: string };
 
-function parseLoop(args: string): LoopCommand {
+export function parseLoop(args: string): LoopCommand {
   const text = args.trim();
   if (!text) return { kind: "usage" };
   if (text === "stop") return { kind: "stop" };
+  if (text === "status") return { kind: "status" };
   const m = /^(\d+)([smhd])(?:\s+([\s\S]+))?$/.exec(text);
   if (m) {
     const seconds = Number(m[1]) * UNIT_SECONDS[m[2]];
@@ -155,6 +113,15 @@ export class Scheduler {
   // flight, until that run settles.
   sealed = false;
   running = false;
+  // Status bookkeeping: the timers above hold no prompt or deadline, so the
+  // values /loop status and the footer need are mirrored here.
+  private wakeupFireAt?: number;
+  private wakeupPrompt?: string;
+  private loopInfo?: { seconds: number; prompt: string; nextFireAt: number };
+  private selfPacedPrompt?: string;
+  private statusTimer?: NodeJS.Timeout;
+  private lastStatusText?: string;
+  private statusSink?: (text: string | undefined) => void;
 
   constructor(private readonly pi: ExtensionAPI) {}
 
@@ -198,6 +165,8 @@ export class Scheduler {
   }
 
   private armWakeup(seconds: number, prompt: string, ctx: ExtensionContext): void {
+    this.wakeupFireAt = Date.now() + seconds * 1000;
+    this.wakeupPrompt = prompt;
     const deliver = () => {
       this.wakeup = undefined;
       let idle: boolean;
@@ -212,12 +181,32 @@ export class Scheduler {
       // prompt and let `agent_settled` deliver it.
       if (!idle) {
         this.due = prompt;
+        this.refreshStatus();
         return;
       }
+      this.wakeupFireAt = undefined;
+      this.wakeupPrompt = undefined;
       this.tryFire(prompt);
+      this.refreshStatus();
     };
     this.wakeup = setTimeout(deliver, seconds * 1000);
     this.wakeup.unref();
+    this.refreshStatus();
+  }
+
+  /**
+   * A self-paced loop lives only while the model keeps re-arming it: the run
+   * that just settled either scheduled its next wakeup (or parked one) or it
+   * didn't, and "didn't" is how the loop ends. Reap the status before
+   * `flushDue` delivers a parked wakeup, or a continuing loop would look dead.
+   * Called from `agent_settled`; called directly by tests.
+   */
+  reapSelfPaced(): void {
+    if (!this.selfPaced) return;
+    if (this.wakeup !== undefined || this.due !== undefined) return;
+    this.selfPaced = false;
+    this.selfPacedPrompt = undefined;
+    this.refreshStatus();
   }
 
   /** Deliver a wakeup that came due mid-run. Called from `agent_settled`. */
@@ -233,7 +222,10 @@ export class Scheduler {
     }
     if (!idle) return;
     this.due = undefined;
+    this.wakeupFireAt = undefined;
+    this.wakeupPrompt = undefined;
     this.tryFire(prompt);
+    this.refreshStatus();
   }
 
   cancelWakeup(): boolean {
@@ -241,6 +233,9 @@ export class Scheduler {
     clearTimeout(this.wakeup);
     this.wakeup = undefined;
     this.due = undefined;
+    this.wakeupFireAt = undefined;
+    this.wakeupPrompt = undefined;
+    this.refreshStatus();
     return had;
   }
 
@@ -251,15 +246,23 @@ export class Scheduler {
 
   /** Re-arm a loop restored from the session file, without a second entry. */
   private armLoop(seconds: number, prompt: string, ctx: ExtensionContext): void {
+    // A second /loop replaces the first: clear the old interval or it keeps
+    // firing its captured prompt with nothing left tracking it.
+    clearInterval(this.loop);
+    this.loop = undefined;
+    this.loopInfo = { seconds, prompt, nextFireAt: Date.now() + seconds * 1000 };
     // A tick that lands mid-run is dropped, so a slow iteration cannot pile up.
     this.loop = setInterval(() => {
+      if (this.loopInfo) this.loopInfo.nextFireAt = Date.now() + seconds * 1000;
       try {
         if (ctx.isIdle()) this.tryFire(prompt);
       } catch {
         this.stopAll();
       }
+      this.refreshStatus();
     }, seconds * 1000);
     this.loop.unref();
+    this.refreshStatus();
   }
 
   /** Restore a loop found in the session file after a reload or resume. */
@@ -272,23 +275,108 @@ export class Scheduler {
     const had = this.loop !== undefined;
     clearInterval(this.loop);
     this.loop = undefined;
+    this.loopInfo = undefined;
     return had;
   }
 
-  startSelfPaced(): void {
+  startSelfPaced(prompt: string): void {
     this.selfPaced = true;
+    this.selfPacedPrompt = prompt;
+    this.refreshStatus();
   }
 
   stopAll(midRun = false): boolean {
     const wakeup = this.cancelWakeup();
     const selfPaced = this.selfPaced;
     this.selfPaced = false;
+    this.selfPacedPrompt = undefined;
     if (midRun) this.sealed = true;
-    return this.stopLoop() || wakeup || selfPaced;
+    const stopped = this.stopLoop() || wakeup || selfPaced;
+    this.refreshStatus();
+    return stopped;
+  }
+
+  /** What is armed right now, for `/loop status` and the footer. */
+  status(): ArmedSchedule[] {
+    const items: ArmedSchedule[] = [];
+    if (this.due !== undefined) {
+      items.push({ kind: "wakeup", prompt: this.due, fireAt: this.wakeupFireAt, due: true });
+    } else if (this.wakeup !== undefined) {
+      items.push({ kind: "wakeup", prompt: this.wakeupPrompt ?? "", fireAt: this.wakeupFireAt });
+    }
+    if (this.loopInfo !== undefined) {
+      items.push({ kind: "loop", prompt: this.loopInfo.prompt, intervalSeconds: this.loopInfo.seconds, fireAt: this.loopInfo.nextFireAt });
+    }
+    if (this.selfPaced) {
+      items.push({ kind: "self-paced", prompt: this.selfPacedPrompt ?? "" });
+    }
+    return items;
+  }
+
+  /** Where the footer line goes; undefined text clears it. */
+  setStatusSink(sink: ((text: string | undefined) => void) | undefined): void {
+    this.statusSink = sink;
+    this.refreshStatus();
+  }
+
+  private emitStatus(text: string | undefined): void {
+    try {
+      this.statusSink?.(text);
+    } catch {
+      // Stale runtime: the footer is cosmetic, never worth crashing over.
+    }
+  }
+
+  /**
+   * Recompute the footer line and keep a 1s ticker alive only while a
+   * countdown can change, so the footer stays honest without polling an idle
+   * session. A self-paced loop has no deadline, so its footer text is
+   * constant and needs no ticker. The sink is called only on change.
+   */
+  private refreshStatus(): void {
+    const items = this.status();
+    if (items.length === 0) {
+      if (this.statusTimer !== undefined) {
+        clearInterval(this.statusTimer);
+        this.statusTimer = undefined;
+      }
+      if (this.lastStatusText !== undefined) {
+        this.lastStatusText = undefined;
+        this.emitStatus(undefined);
+      }
+      return;
+    }
+    // Only a countdown that can still change needs the ticker: a due wakeup
+    // shows a fixed "wakeup now", and a loop's next fire is already due.
+    const needsTicker = items.some((item) => item.fireAt !== undefined && !item.due && item.fireAt > Date.now());
+    if (needsTicker && this.statusTimer === undefined) {
+      this.statusTimer = setInterval(() => this.refreshStatus(), 1000);
+      this.statusTimer.unref();
+    } else if (!needsTicker && this.statusTimer !== undefined) {
+      clearInterval(this.statusTimer);
+      this.statusTimer = undefined;
+    }
+    const text = footerText(items, Date.now());
+    if (text !== this.lastStatusText) {
+      this.lastStatusText = text;
+      this.emitStatus(text);
+    }
   }
 }
 
 export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void {
+  // The footer lives on the UI context, valid only while a session is
+  // attached; `statusUi` is refreshed on every session_start so a /reload
+  // swaps in the new runtime's UI instead of writing to a dead one.
+  let statusUi: ExtensionUIContext | undefined;
+  scheduler.setStatusSink((text) => {
+    try {
+      statusUi?.setStatus("scheduler", text);
+    } catch {
+      // Stale runtime: the footer is cosmetic.
+    }
+  });
+
   pi.registerTool({
     name: "schedule_wakeup",
     label: "Schedule wakeup",
@@ -344,6 +432,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   pi.on("agent_settled", (_event, ctx) => {
     scheduler.running = false;
     scheduler.sealed = false;
+    scheduler.reapSelfPaced();
     scheduler.flushDue(ctx);
   });
   pi.on("session_compact", (_event, ctx) => {
@@ -353,6 +442,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   // A reload or resume replaces the runtime, and with it every timer this
   // module holds. Restore the pending work from the session file.
   pi.on("session_start", (event, ctx) => {
+    statusUi = ctx.ui;
     // `new` and `fork` are different sessions: a forked copy of the entries
     // must not inherit a wakeup the original session still owns.
     if (event.reason !== "reload" && event.reason !== "resume") return;
@@ -381,8 +471,9 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   });
 
   pi.registerCommand("loop", {
-    description: "Run a prompt on an interval (/loop 5m <prompt>), self-paced (/loop <prompt>), or stop (/loop stop)",
+    description: "Run a prompt on an interval (/loop 5m <prompt>), self-paced (/loop <prompt>), check what's armed (/loop status), or stop (/loop stop)",
     async handler(args: string, ctx: ExtensionCommandContext) {
+      statusUi = ctx.ui;
       const cmd = parseLoop(args);
       const midRun = !ctx.isIdle();
 
@@ -397,7 +488,10 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
 
       switch (cmd.kind) {
         case "usage":
-          ctx.ui.notify(`${cmd.reason ? `${cmd.reason} ` : ""}Usage: /loop [interval like 5m or 1h] <prompt>, or /loop stop`, "info");
+          ctx.ui.notify(`${cmd.reason ? `${cmd.reason} ` : ""}Usage: /loop [interval like 5m or 1h] <prompt>, /loop status, or /loop stop`, "info");
+          return;
+        case "status":
+          ctx.ui.notify(statusReport(scheduler.status(), Date.now()), "info");
           return;
         case "stop": {
           const had = scheduler.stopAll(scheduler.running);
@@ -415,7 +509,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
         }
         case "dynamic":
           scheduler.stopAll(scheduler.running);
-          scheduler.startSelfPaced();
+          scheduler.startSelfPaced(cmd.prompt);
           await fire(dynamicPrompt(cmd.prompt));
       }
     },
