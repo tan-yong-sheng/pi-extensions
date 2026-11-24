@@ -61,6 +61,8 @@ TARGETS=()
 TARGET=""
 LIST_ONLY=false
 ALL=false
+# The enabled packs as "name<TAB>dir" rows, resolved once below (ADR-016).
+PACKS_ROWS=""
 
 # ---------------------------------------------------------------------------
 # Load config.toml — parsed, never sourced (ADR-009 decision 6). status.sh
@@ -96,10 +98,10 @@ registry_rows() {
 # dispatch at once.
 registry_groups() {
   registry_rows | cut -d'|' -f3 | awk '!seen[$0]++'
-  # stderr is left attached on purpose: a config.toml that does not parse
-  # prints its ERROR here, so a broken pack config is visible in every
-  # status run instead of silently dropping the packs group.
-  if packs_active; then
+  # PACKS_ROWS was resolved once at startup, in this shell: a subshell would
+  # only ever see a fresh, empty memo, and re-resolving here would either
+  # cost a parse per call or hide a failure behind an empty answer.
+  if [ -n "$PACKS_ROWS" ]; then
     echo packs
   fi
 }
@@ -107,7 +109,7 @@ registry_groups() {
 # group_components GROUP — print the component keys a group owns.
 group_components() {
   if [ "$1" = "packs" ]; then
-    packs_enabled_names 2>/dev/null
+    printf '%s\n' "$PACKS_ROWS" | cut -f1
     return 0
   fi
   registry_rows | awk -F'|' -v g="$1" '$3 == g { print $1 }'
@@ -198,6 +200,23 @@ if [ ! -r "$REGISTRY" ]; then
   exit 1
 fi
 
+# ---------------------------------------------------------------------------
+# Resolve the enabled packs once, in this shell (ADR-016).
+#
+# Every helper below runs through command substitution, so the loader's memo
+# lives in a subshell and evaporates on return. Resolving here costs one parse
+# for the whole run, and a config the loader refuses is fatal: status must not
+# answer "no packs" to a question it could only half read.
+# ---------------------------------------------------------------------------
+if [ -f "$CONFIG_FILE" ]; then
+  rb_config_require_python || exit 1
+  rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
+  if ! PACKS_ROWS="$(packs_enabled_list)"; then
+    echo "Cannot resolve the enabled packs from $CONFIG_FILE." >&2
+    exit 1
+  fi
+fi
+
 if [ "$LIST_ONLY" = true ]; then
   printf "%-12s %-12s %s\n" "GROUP" "COMPONENTS"
   printf "%-12s %-12s %s\n" "------------" "------------------------------"
@@ -281,15 +300,17 @@ overview_value() {
 # It runs only on a kit with packs enabled.
 packs_overview_cell() {
   local list out name state ver present=0 total=0
-  list="$(packs_probe_list 2>/dev/null)" || list=""
-  [ -n "$list" ] || { printf '%s' "-"; return 0; }
+  [ -n "$PACKS_ROWS" ] || { printf '%s' "-"; return 0; }
+  list="$(packs_probe_rows "$PACKS_ROWS")"
+  # The total comes from the list, not from the reply: a target that answers
+  # for fewer packs than were asked about must not shrink the column.
+  total="$(printf '%s\n' "$PACKS_ROWS" | wc -l)"
   if ! out="$(probe_remote packs "$list" 2>/dev/null)"; then
     printf '%s' "ERROR"
     return 0
   fi
   while IFS='|' read -r name state ver; do
     [ -n "$name" ] || continue
-    total=$((total + 1))
     [ "$state" = "1" ] && present=$((present + 1))
   done <<PACKCELL
 $out
@@ -513,18 +534,15 @@ case "$GROUP" in
     ;;
   packs)
     # Packs are not registry rows: the set depends on config.toml, so both the
-    # pack list and each probe command are resolved here and handed to the
-    # target (probe.sh mode `packs`).
+    # pack list and each probe command are resolved once at startup and handed
+    # to the target (probe.sh mode `packs`).
     printf "%-18s %-18s %-8s %s\n" "HOST" "PACK" "STATE" "VERSION"
     printf "%-18s %-18s %-8s %s\n" "------------------" "------------------" "--------" "------------------------------"
-    if ! pack_list="$(packs_probe_list)"; then
-      echo "Cannot resolve the enabled packs from $CONFIG_FILE." >&2
-      exit 1
-    fi
-    if [ -z "$pack_list" ]; then
+    if [ -z "$PACKS_ROWS" ]; then
       echo "No packs are enabled in $CONFIG_FILE ([packs] enabled)."
       exit 0
     fi
+    pack_list="$(packs_probe_rows "$PACKS_ROWS")"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
@@ -535,13 +553,24 @@ case "$GROUP" in
         printf "%-18s %-18s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "ERROR"
         ERRORS=$((ERRORS + 1)); continue
       fi
+      # Print against the list, not the reply: a pack the target skipped must
+      # still get its own row, or the table quietly loses a pack.
+      declare -A pack_state=() pack_version=()
       while IFS='|' read -r p_name p_state p_ver; do
         [ -n "$p_name" ] || continue
-        if [ "${p_state:-0}" = "1" ]; then p_state_s="OK"; else p_state_s="MISSING"; fi
-        printf "%-18s %-18s %-8s %s\n" "$DISPLAY_HOST" "$p_name" "$p_state_s" "${p_ver:--}"
+        pack_state["$p_name"]="$p_state"
+        pack_version["$p_name"]="$p_ver"
       done <<PACKROWS
 $out
 PACKROWS
+      while IFS=$'\t' read -r p_name p_cmd; do
+        [ -n "$p_name" ] || continue
+        if [ "${pack_state[$p_name]:-0}" = "1" ]; then p_state_s="OK"; else p_state_s="MISSING"; fi
+        printf "%-18s %-18s %-8s %s\n" "$DISPLAY_HOST" "$p_name" "$p_state_s" "${pack_version[$p_name]:--}"
+      done <<PACKLIST
+$pack_list
+PACKLIST
+      unset pack_state pack_version
       ONLINE=$((ONLINE + 1))
     done
     ;;

@@ -13,9 +13,9 @@ version = "0.36.0"
 # Runs on the target. `agent-browser --version` is the CLI's own check.
 probe = "agent-browser --version"
 
-# Node arrives with the extensions component (binary-deps.ts), and the
-# pack's install.sh needs node >= 24 for the launcher. Ordering against a
-# component is allowed and is satisfied before any pack runs.
+# Ordering only. node >= 24 is NOT installed by this pack: ext-deps installs
+# node for the pi extensions, and install.sh fails with the version it found
+# when that is missing or too old. A component `after` needs no pack ordering.
 after = ["ext-deps"]
 
 install   = "script"

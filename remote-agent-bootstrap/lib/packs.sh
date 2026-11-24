@@ -1,13 +1,14 @@
 # lib/packs.sh - operator-installed app packs (ADR-018).
 #
 # A pack is a directory with a `pack.toml` manifest and, when it installs
-# something, an `install.sh`. Two sources, one loader:
+# something, an `install.sh`. One loader, three kinds of source:
 #
-#   $REPO/scripts/packs/<name>/   shipped with the kit
-#   $CONFIG_DIR/deploy/<name>/    the operator's own, next to config.toml
+#   $REPO/scripts/packs/<name>/    shipped with the kit
+#   $CONFIG_DIR/deploy/<name>/     the operator's own, next to config.toml
+#   [packs] custom_paths entries   further directories the operator names
 #
-# The repo is searched first and a name present in both is an error, not a
-# shadow: which `install.sh` runs must never depend on search order.
+# The repo is searched first and a name present in two sources is an error,
+# not a shadow: which `install.sh` runs must never depend on search order.
 #
 # Everything here runs on the control machine. The target has no pack
 # manifests and no checkout, so `probe.sh` receives the resolved probe
@@ -24,6 +25,50 @@ RB_PACKS_REGISTRY="${RB_PACKS_REGISTRY:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # packs_user_dir - the operator's pack directory.
 packs_user_dir() {
   printf '%s\n' "${CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap}/deploy"
+}
+
+# packs_custom_dirs - the directories [packs] custom_paths names.
+#
+# `~` is expanded because an operator writes it, and a relative path is
+# resolved against the directory holding config.toml rather than against the
+# caller's cwd, so a config.toml synced from dotfiles keeps working wherever
+# the kit is run from.
+packs_custom_dirs() {
+  local json p
+  json="$(packs_config_json)" || return 1
+  packs_config_list "$json" custom_paths | while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      '~') p="$HOME" ;;
+      '~/'*) p="$HOME/${p#'~/'}" ;;
+      /*) ;;
+      *) p="$(dirname "$(packs_user_dir)")/$p" ;;
+    esac
+    printf '%s\n' "$p"
+  done
+}
+
+# packs_source_dirs - every directory a pack is discovered in, in search
+# order. Cached: packs_dir_for runs once per pack per resolution, and each
+# miss would otherwise re-read config.toml through jq.
+RB_PACKS_SOURCES=""
+RB_PACKS_SOURCES_DONE=0
+packs_source_dirs() {
+  if [ "$RB_PACKS_SOURCES_DONE" -eq 1 ]; then
+    printf '%s\n' "$RB_PACKS_SOURCES"
+    return 0
+  fi
+  local dirs
+  if ! dirs="$({
+    printf '%s\n' "$RB_PACKS_REPO_DIR"
+    packs_user_dir
+    packs_custom_dirs
+  })"; then
+    return 1
+  fi
+  RB_PACKS_SOURCES="$dirs"
+  RB_PACKS_SOURCES_DONE=1
+  printf '%s\n' "$RB_PACKS_SOURCES"
 }
 
 # packs_config_file - the config.toml the caller resolved, with the kit's
@@ -63,15 +108,16 @@ packs_config_list() {
   printf '%s\n' "$1" | jq -r --arg k "$2" '(.packs[$k] // []) | .[]' 2>/dev/null
 }
 
-# packs_config_lists_ok JSON - true when [packs] is a table whose enabled
-# and disabled values are arrays of strings. Prints the first problem found.
+# packs_config_lists_ok JSON - true when [packs] is a table whose enabled,
+# disabled and custom_paths values are arrays of strings. Prints the first
+# problem found.
 packs_config_lists_ok() {
   printf '%s\n' "$1" | jq -r '
     . as $c
     | if ($c.packs | type) != "object" and ($c.packs | type) != "null" then
         "[packs] is not a table"
       else
-        ["enabled", "disabled"][] as $k
+        ["enabled", "disabled", "custom_paths"][] as $k
         | ($c.packs[$k] // []) as $v
         | if ($v | type) != "array" then "[packs] \($k) is not a list"
           elif ($v | map(select(type != "string")) | length) > 0 then "[packs] \($k) has a non-string entry"
@@ -241,40 +287,51 @@ EOF
 }
 
 # packs_dir_for NAME - print the directory that provides NAME. A name in
-# both sources is an error: the kit refuses to guess which install.sh the
-# operator meant.
+# two source directories is an error: the kit refuses to guess which
+# install.sh the operator meant.
 packs_dir_for() {
-  local name="$1" repo user
-  repo="$RB_PACKS_REPO_DIR/$name"
-  user="$(packs_user_dir)/$name"
-  if [ -f "$repo/pack.toml" ] && [ -f "$user/pack.toml" ]; then
-    echo "ERROR: pack '$name' exists in both $repo and $user" >&2
-    echo "       A user pack does not shadow a shipped one: rename it, or remove one." >&2
-    return 1
-  fi
-  if [ -f "$repo/pack.toml" ]; then
-    printf '%s\n' "$repo"
-    return 0
-  fi
-  if [ -f "$user/pack.toml" ]; then
-    printf '%s\n' "$user"
-    return 0
-  fi
-  return 1
+  local name="$1" dir found=""
+  local dirs
+  dirs="$(packs_source_dirs)" || return 1
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    [ -f "$dir/$name/pack.toml" ] || continue
+    if [ -n "$found" ]; then
+      echo "ERROR: pack '$name' exists in both $found and $dir/$name" >&2
+      echo "       One pack has one install.sh: rename one, or remove one." >&2
+      return 1
+    fi
+    found="$dir/$name"
+  done <<EOF
+$dirs
+EOF
+  [ -n "$found" ] || return 1
+  printf '%s\n' "$found"
 }
 
-# packs_all_names - every pack the kit can see, repo first, duplicates
-# reported rather than collapsed.
+# packs_all_names - every pack the kit can see, in source order, duplicates
+# collapsed (a real duplicate is refused by packs_dir_for when it matters).
 packs_all_names() {
-  local n
-  {
-    packs_repo_names
-    packs_user_names
-  } | awk '!seen[$0]++'
+  local dir
+  local dirs
+  dirs="$(packs_source_dirs)" || return 1
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    packs_names_in "$dir"
+  done <<EOF
+$dirs
+EOF
 }
 
-# packs_available - true when at least one pack exists in either source, so
-# deploy.sh and status.sh can skip the work entirely on a kit with none.
+# packs_is_component NAME - true when the registry lists NAME as a deploy
+# component. `after` may name one: components are installed before any pack,
+# so such a dependency is satisfied by construction.
+packs_is_component() {
+  [ -r "$RB_PACKS_REGISTRY" ] || return 1
+  awk -F'|' -v k="$1" '$1 == k && $5 == "deploy" { found = 1 } END { exit !found }' "$RB_PACKS_REGISTRY"
+}
+
+# packs_available - true when at least one pack exists in any source.
 packs_available() {
   [ -n "$(packs_all_names)" ]
 }
@@ -321,12 +378,21 @@ packs_enabled() {
     fi
     if ! dir="$(packs_dir_for "$name")"; then
       echo "ERROR: [packs] enabled names '$name', but no $name/pack.toml exists." >&2
-      echo "       Looked in $RB_PACKS_REPO_DIR and $(packs_user_dir)/." >&2
+      echo "       Looked in: $(packs_source_dirs | tr '\n' ' ')" >&2
       return 1
     fi
     packs_validate "$dir" || bad=1
   done
   [ "$bad" -eq 0 ] || return 1
+
+  # Enabled twice would install twice and then uninstall twice. Naming a
+  # pack twice is always a mistake, never an ordering instruction.
+  local dupes
+  dupes="$(for name in $enabled; do printf '%s\n' "$name"; done | sort | uniq -d)"
+  if [ -n "$dupes" ]; then
+    echo "ERROR: [packs] enabled lists the same pack more than once: $(printf '%s' "$dupes" | tr '\n' ' ')" >&2
+    return 1
+  fi
 
   packs_order $enabled
 }
@@ -338,9 +404,10 @@ packs_enabled() {
 # A cycle is reported with the packs involved: a DFS that gave up without
 # naming them would leave the operator reading two manifests by hand.
 packs_order() {
-  local remaining="$*" emitted="" progress name dir after dep ready
+  local remaining="$*" emitted="" progress name dir after dep ready known
   local -a pending=()
   for name in $remaining; do pending+=("$name"); done
+  known="$(packs_all_names)" || return 1
 
   while [ ${#pending[@]} -gt 0 ]; do
     progress=0
@@ -350,11 +417,25 @@ packs_order() {
       after="$(packs_field "$dir" after)"
       ready=1
       for dep in $after; do
-        if [ -n "$(packs_repo_names | grep -x "$dep")" ] || [ -n "$(packs_user_names | grep -x "$dep")" ]; then
+        if printf '%s\n' "$known" | grep -qx "$dep"; then
+          # A dependency on a pack is only satisfiable when that pack is
+          # enabled: a pack that exists but is not enabled is not installed,
+          # so "after" it can never be honoured.
+          case " $remaining " in
+            *" $dep "*) ;;
+            *)
+              echo "ERROR: [packs] '$name' is enabled but its after names pack '$dep', which is not enabled." >&2
+              echo "       Enable '$dep' too, or drop it from after." >&2
+              return 1
+              ;;
+          esac
           case " $emitted " in
             *" $dep "*) ;;
             *) ready=0 ;;
           esac
+        elif ! packs_is_component "$dep"; then
+          echo "ERROR: [packs] '$name' has after = '$dep', which is neither a pack nor a deploy component." >&2
+          return 1
         fi
       done
       if [ "$ready" -eq 1 ]; then
@@ -398,19 +479,39 @@ packs_enabled_list() {
 }
 
 # packs_enabled_names — just the names, in install order.
+#
+# The rows are captured before they are transformed: `packs_enabled_list |
+# cut -f1` would return cut's exit status, so a config the loader refused
+# would read as "no packs" instead of as an error.
 packs_enabled_names() {
-  packs_enabled_list | cut -f1
+  local rows
+  rows="$(packs_enabled_list)" || return 1
+  [ -n "$rows" ] || return 0
+  printf '%s\n' "$rows" | cut -f1
 }
 
-# packs_probe_list — the "name<TAB>probe" list handed to probe.sh mode
-# `packs`. One line per enabled pack: the target runs the commands, the
-# control machine decides which ones.
-packs_probe_list() {
+# packs_probe_rows ROWS — turn packs_enabled_list output into the
+# "name<TAB>probe" list handed to probe.sh mode `packs`. Takes the rows
+# instead of resolving them, so a caller that already resolved once (every
+# status.sh helper runs in a subshell) does not resolve again.
+packs_probe_rows() {
   local name dir
-  packs_enabled_list | while IFS=$'\t' read -r name dir; do
+  [ -n "$1" ] || return 0
+  while IFS=$'\t' read -r name dir; do
     [ -n "$name" ] || continue
     printf '%s\t%s\n' "$name" "$(packs_field "$dir" probe)"
-  done
+  done <<EOF
+$1
+EOF
+}
+
+# packs_probe_list — the same list, resolving the packs first. One line per
+# enabled pack: the target runs the commands, the control machine decides
+# which ones.
+packs_probe_list() {
+  local rows
+  rows="$(packs_enabled_list)" || return 1
+  packs_probe_rows "$rows"
 }
 
 # packs_active — true when this kit has at least one enabled pack. status.sh
