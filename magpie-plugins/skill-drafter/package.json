@@ -1,0 +1,14 @@
+{
+	"name": "skill-drafter",
+	"version": "0.1.0",
+	"description": "Skill drafts for every agent: capture reusable procedures as reviewable drafts and browse them in magpie's Plugins page. Promotion stays human-only.",
+	"main": "index.js",
+	"magpie": {
+		"page": {
+			"title": "Skill drafts",
+			"file": "page/index.html",
+			"icon": "page/icon.svg",
+			"service": { "port": 48371 }
+		}
+	}
+}

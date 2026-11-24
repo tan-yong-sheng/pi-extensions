@@ -20,8 +20,12 @@
 //           both sides always see the same drafts.
 // Shared logic: ../../extensions/lib/skill-draft.ts (Bun resolves the .ts import).
 
+import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { listDrafts, skillsRoot, writeDraft } from "../../extensions/lib/skill-draft.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { draftsDir, listDrafts, realpathDeep, skillsRoot, validateName, writeDraft } from "../../extensions/lib/skill-draft.ts";
 
 function root() {
 	return process.env.SKILL_DRAFTER_ROOT ?? process.env.PI_SKILL_DRAFTER_ROOT ?? skillsRoot(homedir());
@@ -34,6 +38,119 @@ function ok(text) {
 function fail(err) {
 	return `error: ${err instanceof Error ? err.message : String(err)}`;
 }
+
+// --- local read-only page service -------------------------------------------
+//
+// The magpie page (page/index.html) cannot fetch anything — the plugin iframe's
+// CSP is `connect-src 'none'`. The documented pattern (magpie's own page-chat
+// plugin) is to navigate the frame to a local service the plugin's host part
+// runs. This server is that service: it serves the draft browser at /app/ and
+// two read-only JSON endpoints under /api/. It never writes, and it refuses
+// cross-site browser requests so a random website cannot read the drafts.
+//
+// The port must match `magpie.page.service.port` in package.json. If the port
+// is taken (another magpie host already serving this plugin), the tools keep
+// working and the page shows its retry screen.
+
+const PAGE_PORT = 48371;
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+
+function send(res, status, type, body) {
+	res.writeHead(status, {
+		"content-type": type,
+		"cache-control": "no-store",
+		// No Access-Control-Allow-Origin: browsers may only read this from the
+		// page's own (sandboxed, same-URL) origin. curl and the page itself are
+		// unaffected; a drive-by website gets an opaque response it cannot read.
+	});
+	res.end(body);
+}
+
+function json(res, status, value) {
+	send(res, status, "application/json; charset=utf-8", JSON.stringify(value));
+}
+
+function readDraft(name) {
+	const err = validateName(name);
+	if (err) return { error: err };
+	const dir = realpathDeep(draftsDir(root()));
+	const from = realpathDeep(join(dir, name));
+	// Containment: the draft must resolve inside .drafts (no symlink escape).
+	if (from !== dir && !from.startsWith(dir + "/") && !from.startsWith(dir + "\\")) {
+		return { error: `Draft "${name}" resolves outside the drafts directory.` };
+	}
+	const md = join(from, "SKILL.md");
+	if (!existsSync(md)) return { error: `No draft named "${name}".` };
+	return { name, content: readFileSync(md, "utf8") };
+}
+
+function startPageService() {
+	let served = false;
+	try {
+		const server = createServer((req, res) => {
+			const url = new URL(req.url ?? "/", "http://127.0.0.1");
+			const path = url.pathname;
+
+			// Only GET/HEAD. Anything else is not a route we offer.
+			if (req.method !== "GET" && req.method !== "HEAD") {
+				json(res, 405, { error: "read-only service" });
+				return;
+			}
+
+			// Cross-site browser requests are refused outright (fetch-metadata).
+			// Same-origin (the sandboxed page), navigation, and non-browser
+			// clients (no Sec-Fetch-Site header) all pass.
+			const site = req.headers["sec-fetch-site"];
+			if (site === "cross-site") {
+				json(res, 403, { error: "cross-site request refused" });
+				return;
+			}
+
+			if (path === "/" || path === "/app/" || path === "/app") {
+				try {
+					send(res, 200, "text/html; charset=utf-8", readFileSync(join(PLUGIN_DIR, "page", "app.html"), "utf8"));
+				} catch (err) {
+					send(res, 500, "text/plain; charset=utf-8", `page missing: ${err instanceof Error ? err.message : String(err)}`);
+				}
+				return;
+			}
+
+			if (path === "/api/drafts") {
+				try {
+					json(res, 200, { drafts: listDrafts(root()) });
+				} catch (err) {
+					json(res, 500, { error: err instanceof Error ? err.message : String(err) });
+				}
+				return;
+			}
+
+			if (path === "/api/draft") {
+				const name = url.searchParams.get("name") ?? "";
+				const result = readDraft(name);
+				if (result.error) json(res, 404, result);
+				else json(res, 200, result);
+				return;
+			}
+
+			json(res, 404, { error: "not found" });
+		});
+
+		server.on("error", (err) => {
+			// EADDRINUSE etc.: the page's retry screen keeps trying; tools unaffected.
+			console.error(`[skill-drafter] page service not started: ${err.message}`);
+		});
+
+		server.listen(PAGE_PORT, "127.0.0.1", () => {
+			served = true;
+			console.error(`[skill-drafter] page service on http://127.0.0.1:${PAGE_PORT}/app/`);
+		});
+	} catch (err) {
+		console.error(`[skill-drafter] page service failed: ${err instanceof Error ? err.message : String(err)}`);
+	}
+	return served;
+}
+
+startPageService();
 
 export const SkillDrafter = async () => ({
 	tool: {

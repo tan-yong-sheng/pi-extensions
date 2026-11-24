@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill drafts</title>
+<style>
+	:root { color-scheme: light dark; }
+	* { box-sizing: border-box; }
+	body {
+		margin: 0; padding: 24px;
+		font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+		background: Canvas; color: CanvasText;
+	}
+	h1 { font-size: 18px; margin: 0 0 4px; }
+	.sub { opacity: .65; margin-bottom: 20px; font-size: 13px; }
+	.draft {
+		border: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+		border-radius: 10px; padding: 14px 16px; margin-bottom: 12px;
+		background: color-mix(in srgb, CanvasText 3%, transparent);
+	}
+	.draft h2 { font-size: 15px; margin: 0 0 4px; font-family: ui-monospace, monospace; }
+	.draft .desc { opacity: .8; margin-bottom: 8px; }
+	.draft .meta { font-size: 12px; opacity: .55; margin-bottom: 10px; }
+	button {
+		font: inherit; padding: 6px 12px; border-radius: 7px; cursor: pointer;
+		border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+		background: color-mix(in srgb, CanvasText 6%, transparent); color: inherit;
+	}
+	button:hover { background: color-mix(in srgb, CanvasText 12%, transparent); }
+	.cmd {
+		font-family: ui-monospace, monospace; font-size: 12.5px;
+		background: color-mix(in srgb, CanvasText 6%, transparent);
+		border-radius: 6px; padding: 6px 10px; display: inline-block; user-select: all;
+	}
+	#detail {
+		position: fixed; inset: 0; background: Canvas; padding: 24px;
+		display: none; overflow: auto; z-index: 10;
+	}
+	#detail.open { display: block; }
+	#detail pre {
+		white-space: pre-wrap; word-break: break-word;
+		font: 12.5px/1.55 ui-monospace, monospace;
+		background: color-mix(in srgb, CanvasText 4%, transparent);
+		border-radius: 8px; padding: 16px;
+	}
+	.back { margin-bottom: 16px; }
+	.empty { opacity: .6; padding: 40px 0; text-align: center; }
+	.err { color: #c0392b; }
+</style>
+</head>
+<body>
+<h1>Skill drafts</h1>
+<p class="sub">Procedures the agent wants to remember. Review, then promote the ones worth keeping — promotion is always a human decision.</p>
+<div id="list"><p class="empty">Loading…</p></div>
+
+<div id="detail">
+	<button class="back" id="back">← Back to drafts</button>
+	<h1 id="dname"></h1>
+	<p class="sub">Promote with: <span class="cmd" id="dcmd"></span></p>
+	<pre id="dbody"></pre>
+</div>
+
+<script>
+const listEl = document.getElementById("list");
+const detail = document.getElementById("detail");
+
+function esc(s) {
+	return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function load() {
+	try {
+		const res = await fetch("api/drafts");
+		const data = await res.json();
+		const drafts = data.drafts || [];
+		if (!drafts.length) {
+			listEl.innerHTML = `<p class="empty">No drafts yet.<br>They appear here when the agent hits a failure worth remembering.</p>`;
+			return;
+		}
+		listEl.innerHTML = drafts.map(d => `
+			<div class="draft">
+				<h2>${esc(d.name)}</h2>
+				<div class="desc">${esc(d.description || "")}</div>
+				<div class="meta">${esc(d.modified || "")}</div>
+				<button data-name="${esc(d.name)}">Read draft</button>
+				<span class="cmd">/skill-promote ${esc(d.name)}</span>
+			</div>`).join("");
+		listEl.querySelectorAll("button[data-name]").forEach(b => {
+			b.addEventListener("click", () => openDraft(b.dataset.name));
+		});
+	} catch (e) {
+		listEl.innerHTML = `<p class="err">Could not load drafts: ${esc(e.message || e)}</p>`;
+	}
+}
+
+async function openDraft(name) {
+	const res = await fetch("api/draft?name=" + encodeURIComponent(name));
+	const data = await res.json();
+	if (data.error) { alert(data.error); return; }
+	document.getElementById("dname").textContent = data.name;
+	document.getElementById("dcmd").textContent = "/skill-promote " + data.name;
+	document.getElementById("dbody").textContent = data.content;
+	detail.classList.add("open");
+}
+
+document.getElementById("back").addEventListener("click", () => detail.classList.remove("open"));
+load();
+</script>
+</body>
+</html>
