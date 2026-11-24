@@ -235,12 +235,18 @@ This yields:
 | `remote-magpie` provider + gateway key | `scripts/provider.sh` (kit, over SSH) |
 | Agent → `hub/group/router-coding` bindings | `scripts/agent-routing.sh` (kit) |
 | Pi extensions, hooks, subagents, dotfiles | `git archive` via `extensions` / `dotfiles*` rows (unchanged) |
-| Provider API keys, subscriptions, groups | never leave the control machine |
+| Provider API keys, subscription sign-ins | stripped before upload (`keys=no`, `sign-ins=no` on the uploader) |
+| Provider groups | ride inside the providers section, which fleet machines do not bring in |
 
-`providers=no` is the credential boundary, and it is **stronger than
-`keys=no`**: the providers section is never brought in nor sent up, so the VM
-neither receives the laptop's 42 providers nor pushes its own `remote-magpie`
-registration into the shared store.
+`providers=no` is the fleet machine's own guard, not the credential boundary:
+it keeps the VM from bringing the providers section in or sending its own
+up, so the VM neither receives the laptop's 42 providers nor pushes its own
+`remote-magpie` registration into the shared store. It says nothing about
+what the shared file holds — any machine with the bucket secret and the
+passphrase can decrypt every key the uploader put there, whatever its own
+toggles say (evidence 5). The credential boundary is the uploader's
+`keys=no` / `sign-ins=no` plus the bucket inspection before the passphrase
+reaches the fleet.
 
 `agent-routing` and `provider` remain as the `provider` and `agent-routing`
 rows of `lib/components.tsv`. No component is deleted by this ADR.
@@ -304,8 +310,9 @@ all.
 defence-in-depth (the fleet store would physically contain no provider keys),
 but magpie holds one sync target per machine, so the control machine could not
 write both its own store and a fleet store without a second magpie instance.
-`providers=no` already guarantees the section is never read; revisit if a
-second transport becomes available.
+Note that a fleet-side `providers=no` alone would not deliver that guarantee:
+the section is still in the sealed file and readable by anyone holding the
+passphrase (evidence 5). Revisit if a second transport becomes available.
 
 **Keep everything kit-driven (status quo).** Rejected as the end state: the
 library is genuinely shared, non-secret state that magpie already knows how to
