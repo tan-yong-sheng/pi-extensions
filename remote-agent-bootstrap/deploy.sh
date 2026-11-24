@@ -520,9 +520,9 @@ deploy_component() {
 # runs under `if !`, which suspends `set -e`.
 packs_install_host() {
   local list name dir version rc
-  if ! packs_available; then
-    return 0
-  fi
+  # Resolved even when no pack directory exists: an `enabled` name that
+  # resolves to nothing is an error, and skipping resolution on a kit whose
+  # pack directories are empty would install nothing and report success.
   # Captured rather than piped into the loop: a manifest that fails
   # validation prints to stderr and returns non-zero, and `< <(...)` would
   # hide that status and install whatever came out before the error.
@@ -537,7 +537,7 @@ packs_install_host() {
     version="$(packs_field "$dir" version)"
     echo "  [*] pack $name..."
     if [ "$DRY_RUN" = true ]; then
-      echo "    [dry-run] would run scripts/packs/$name/install.sh ${version:-<no version>}"
+      echo "    [dry-run] would run $dir/install.sh ${version:-<no version>}"
       continue
     fi
     rc=0
@@ -562,10 +562,14 @@ PACKS
 # visible to the operator, not silent.
 packs_uninstall_host() {
   local list entry name dir uninstall rc
-  list="$(packs_enabled_list 2>/dev/null)" || {
-    echo "    [skip] packs: config.toml could not be read"
+  # No `2>/dev/null` and no silent success: removal that could not even
+  # resolve what to remove has left packs on the host, and the summary at the
+  # end of the uninstall has to say so.
+  if ! list="$(packs_enabled_list)"; then
+    echo "    [FAIL] packs: the enabled packs could not be resolved; nothing was removed" >&2
+    remote_failed=true
     return 0
-  }
+  fi
   [ -n "$list" ] || return 0
   local -a reversed=()
   while IFS=$'\t' read -r name dir; do
@@ -584,7 +588,7 @@ PACKS
     fi
     echo "    [*] removing pack $name..."
     if [ "$DRY_RUN" = true ]; then
-      echo "      [dry-run] would run scripts/packs/$name/uninstall.sh"
+      echo "      [dry-run] would run $dir/uninstall.sh"
       continue
     fi
     rc=0

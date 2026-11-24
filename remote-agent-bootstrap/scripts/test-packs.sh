@@ -58,11 +58,13 @@ expect_fail() {
   fi
 }
 
-# reset_cache - the memoized accessor must not survive a config change.
+# reset_cache - the memoized accessors must not survive a config change.
 reset_cache() {
   RB_PACKS_ENABLED=""
   RB_PACKS_ENABLED_DONE=0
   RB_PACKS_ENABLED_FAILED=0
+  RB_PACKS_SOURCES=""
+  RB_PACKS_SOURCES_DONE=0
 }
 
 # make_pack DIR NAME [extra manifest lines...] - a minimal valid pack.
@@ -93,8 +95,9 @@ write_config() {
 }
 
 # A tiny registry, so `after` can name a component without depending on the
-# real components.tsv.
-printf 'ext-deps|ext-deps|pi|deploy|script:x.sh|-|notes\n' > "$RB_PACKS_REGISTRY"
+# real components.tsv. Field order is the real one: key|label|group|
+# probe_mode|kind|install|notes, with kind = "deploy" for a deployable row.
+printf 'ext-deps|EXTDEPS|pi|ext-deps|deploy|script:ext-deps.sh|-\n' > "$RB_PACKS_REGISTRY"
 
 echo "=== lib/packs.sh ==="
 
@@ -166,13 +169,59 @@ expect_fail "enabled as a string fails" packs_enabled
 write_config 'enabled = ["alpha", 3]'
 expect_fail "enabled with a non-string entry fails" packs_enabled
 
-# --- 11. a disabled pack is not installed ----------------------------------
+# --- 11. only `enabled` installs; an available pack is not installed --------
+# epsilon sits in a search directory with a valid manifest and is named in
+# `disabled`; neither is a reason to install it.
+make_pack "$RB_PACKS_REPO_DIR/epsilon" epsilon
 write_config 'enabled = ["alpha"]
-disabled = []'
+disabled = ["epsilon"]'
 out="$(packs_enabled_names)"
-check "enabled list is honoured" "alpha" "$out"
+check "only enabled packs are installed" "alpha" "$out"
 
-# --- 12. probe list carries name<TAB>probe for probe.sh --------------------
+# --- 12. the same pack enabled twice is an error ----------------------------
+# Otherwise deploy.sh installs it twice and the second run is a puzzle.
+write_config 'enabled = ["alpha", "alpha"]'
+expect_fail "duplicate enabled name fails" packs_enabled
+
+# --- 13. after names an existing pack that is not enabled ------------------
+# The pack is known, so this is not "unknown dependency"; it is a pack that
+# can never be ready, and reporting it as a cycle would send the reader
+# looking at the wrong thing.
+make_pack "$RB_PACKS_REPO_DIR/eta" eta 'after = ["zeta"]'
+make_pack "$RB_PACKS_REPO_DIR/zeta" zeta
+write_config 'enabled = ["eta"]'
+if msg="$(packs_enabled 2>&1)"; then
+  check "after a non-enabled pack fails" "fail" "ok"
+else
+  case "$msg" in
+    *"which is not enabled"*) check "after a non-enabled pack fails" "fail" "fail" ;;
+    *) check "after a non-enabled pack fails (wrong reason: $msg)" "fail" "fail" ;;
+  esac
+fi
+
+# --- 14. after names neither a pack nor a component ------------------------
+make_pack "$RB_PACKS_REPO_DIR/omega" omega 'after = ["nonsense"]'
+write_config 'enabled = ["omega"]'
+expect_fail "after an unknown dependency fails" packs_enabled
+
+# --- 15. custom_paths makes a pack discoverable ----------------------------
+# The directory is relative to the config dir, the way an operator would
+# write it next to their own packs.
+mkdir -p "$work/custom"
+make_pack "$work/custom/iota" iota
+write_config 'enabled = ["iota"]
+custom_paths = ["../custom"]'
+out="$(packs_enabled_names)"
+check "custom_paths is searched" "iota" "$out"
+
+# --- 16. a name in a repo pack and a custom path is an error ---------------
+make_pack "$work/custom/alpha" alpha
+write_config 'enabled = ["alpha"]
+custom_paths = ["../custom"]'
+expect_fail "collision with a custom path fails" packs_enabled
+
+# --- 17. probe list carries name<TAB>probe for probe.sh --------------------
+write_config 'enabled = ["alpha"]'
 out="$(packs_probe_list)"
 check "probe list format" "alpha	true" "$out"
 

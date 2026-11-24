@@ -1,30 +1,47 @@
 #!/usr/bin/env bash
-# uninstall.sh — remove the agent-browser pack from a target.
+# uninstall.sh - remove the agent-browser pack from a target.
 #
-# Runs on the target, staged by the kit's transport, as the deploy user.
-# Idempotent: removing what is already gone is a success, so an uninstall of
-# a half-deployed host does not stop halfway.
+# Runs on the target, staged by the kit's transport, during
+# `deploy.sh --uninstall`. Best-effort by design: teardown continues, and
+# whatever is left behind is named on stderr.
 #
-# Leaves no junk behind, which is the point of a pack declaring `uninstall`:
-# scripts/teardown.sh cannot know about a user pack, so the pack owns its own
-# removal. The Chromium download lives in ~/.agent-browser and belongs to this
-# pack, so it goes too.
-set -euo pipefail
+# Arguments: $1 = the manifest's `version` (ignored; deploy.sh passes it to
+# every pack script positionally for symmetry with install.sh).
+set -uo pipefail
 
+export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
+
+MARKER="$HOME/.rb-installed-agent-browser"
+
+# --- the package -----------------------------------------------------------
+# Unconditional, whatever the prefix: the pack may have been installed under
+# the user's prefix or root's, and a prefix that has since changed must not
+# leave the package behind while this script reports success.
 if command -v npm >/dev/null 2>&1; then
-  if npm ls -g --depth=0 --json 2>/dev/null | grep -q '"agent-browser"'; then
-    echo "  [*] npm uninstall -g agent-browser"
-    npm uninstall -g agent-browser >/dev/null 2>&1 || {
-      echo "ERROR: npm could not remove agent-browser globally." >&2
-      echo "       Retry as the user that installed it, or remove it by hand." >&2
-      exit 1
-    }
+  echo "    [*] npm uninstall -g agent-browser"
+  if [ "$(id -u)" -eq 0 ] || [ -w "$(npm prefix -g)/lib/node_modules" ]; then
+    npm uninstall -g agent-browser >/dev/null 2>&1 || true
+  elif sudo -n true 2>/dev/null; then
+    sudo -n npm uninstall -g agent-browser >/dev/null 2>&1 || true
   fi
+else
+  echo "    [skip] npm is not installed; no package to remove"
 fi
 
-if [ -d "$HOME/.agent-browser" ]; then
-  echo "  [*] rm -rf ~/.agent-browser"
+rm -f "$HOME/.local/bin/agent-browser"
+
+# --- the pack's own state --------------------------------------------------
+# The profile and the downloaded Chromium are the only state a reinstall
+# would not recreate, so they go only when this pack put the marker there.
+if [ -f "$MARKER" ]; then
   rm -rf "$HOME/.agent-browser"
+  rm -f "$MARKER"
+else
+  echo "    [skip] $HOME/.agent-browser: no install marker, left in place"
 fi
 
-echo "  [OK] agent-browser removed"
+if command -v agent-browser >/dev/null 2>&1; then
+  echo "    [WARN] agent-browser is still on PATH at $(command -v agent-browser)" >&2
+else
+  echo "    [OK] agent-browser removed"
+fi

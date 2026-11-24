@@ -39,11 +39,12 @@ places were considered and rejected:
 
 A **pack** is a directory with a `pack.toml` manifest and, when it
 installs something, an `install.sh` (and `uninstall.sh` when it declares
-one). Two sources, one loader, repo first:
+one). Three sources, one loader:
 
 ```
 scripts/packs/<name>/        shipped with the kit
 $CONFIG_DIR/deploy/<name>/   the operator's own, next to config.toml
+<custom_paths>/*/<name>/     directories named in config.toml
 ```
 
 `config.toml` names the packs, nothing else:
@@ -51,14 +52,18 @@ $CONFIG_DIR/deploy/<name>/   the operator's own, next to config.toml
 ```toml
 [packs]
 enabled = ["agent-browser"]
-custom_paths = ["~/work/packs"]   # extra directories to search
+custom_paths = ["~/work/packs"]   # extra directories; ~ and relative
+                                  # paths (from the config dir) both work
 ```
 
 `enabled` is the only switch that installs. `custom_paths` only makes
 packs discoverable; presence in a directory is not enough, because
-`deploy.sh` runs as root and must never pick up a pack by accident.
-`disabled` may name packs only - never a registry component, which has no
-opt-out (ADR-003).
+`deploy.sh` runs as root and must never pick up a pack by accident. A
+name found in two sources is an error, not a shadow.
+
+`disabled` is a guard, not a second switch: it records packs this kit
+must not install, naming one that is also `enabled` is an error, and it
+may never name a registry component, which has no opt-out (ADR-003).
 
 The manifest is a contract, and unknown keys are errors:
 
@@ -106,8 +111,10 @@ uninstall = "script"
   and checks the wiring exists. Rule 6 exempts the `packs` probe mode,
   which no registry row can name.
 - `scripts/test-packs.sh` covers the contract: ordering, cycles, unknown
-  keys, name/directory mismatch, missing scripts, collisions, the
-  disabled guard and the `[packs]` type checks.
+  keys, name/directory mismatch, missing scripts, collisions across all
+  three sources, duplicate names in `enabled`, `after` naming a pack that
+  is not enabled, `after` naming nothing at all, `custom_paths`
+  discovery, the `disabled` guard and the `[packs]` type checks.
 
 ## Deviations from the first proposal
 
@@ -119,10 +126,22 @@ uninstall = "script"
 - **Positional arguments, not environment variables.** `install.sh`
   receives the version as `$1`, matching `scripts/coding-agent.sh`.
   `deploy.sh` stages and runs scripts with positional args throughout.
+- **A pack script owns its host prerequisites.** The first shipped pack
+  needs node >= 24, a writable npm global prefix (or passwordless sudo)
+  and sudo for Chromium's system libraries; `install.sh` checks each and
+  names the fix, and it links the binary into `~/.local/bin` so `probe`
+  can resolve it on a non-interactive PATH. It writes
+  `$HOME/.rb-installed-agent-browser`, the marker convention the other
+  scripts already use, so `uninstall.sh` deletes `~/.agent-browser` only
+  when this pack created it.
 - **No `group` field.** Every pack reports under the single `packs`
   group, so a third-party pack never needs a registry or drill-down edit.
 - **`disabled` is pack-only.** The registry keeps "no opt-out flags"
   unchanged; no `required` column was added to `components.tsv`.
+- **`after` must name something enabled.** A pack that names a pack and
+  never gets it is reported as an unsatisfied dependency with both names,
+  not as a cycle: the cycle message would send the reader looking at the
+  wrong thing.
 
 ## Why agent-browser, and why not Magpie Browser
 
