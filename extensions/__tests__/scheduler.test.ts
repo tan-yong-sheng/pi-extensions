@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Scheduler, parseLoop } from "../scheduler.ts";
-import { footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
+import { Scheduler } from "../scheduler.ts";
+import { parseLoop } from "../lib/scheduler-loop.ts";
+import { dockSignature, footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
 import { WAKEUP_ENTRY, lastWakeupEntry, restorePlan, type EntryLike, type WakeupEntry } from "../lib/scheduler-restore.ts";
+import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 
 // Two failure classes are pinned here, both observed live:
 //   1. A timer that outlives its runtime. `/reload` emits session_shutdown and
@@ -71,33 +73,6 @@ describe("restorePlan — what a reload re-arms", () => {
 	});
 });
 
-/** Minimal host stand-in: records sends, throws on demand to model a dead runtime. */
-function fakeHost(options: { stale?: boolean } = {}) {
-	const sent: string[] = [];
-	const appended: WakeupEntry[] = [];
-	const pi = {
-		sendUserMessage: (prompt: string) => {
-			if (options.stale) throw new Error("This extension ctx is stale after session replacement or reload.");
-			sent.push(prompt);
-		},
-		appendEntry: (_type: string, data: WakeupEntry) => {
-			appended.push(data);
-		},
-	} as unknown as ExtensionAPI;
-	return { pi, sent, appended };
-}
-
-function fakeCtx(options: { idle: boolean; stale?: boolean }) {
-	const ctx = {
-		isIdle: () => {
-			if (options.stale) throw new Error("This extension ctx is stale after session replacement or reload.");
-			return options.idle;
-		},
-	} as unknown as ExtensionContext;
-	return ctx;
-}
-
-const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("Scheduler — a stale runtime must never crash the session", () => {
 	test("a timer whose ctx went stale cancels instead of throwing", async () => {
@@ -310,6 +285,22 @@ describe("footerText — one short line for everything armed", () => {
 	});
 });
 
+describe("dockSignature — the dock's change key", () => {
+	test("each item is JSON-encoded, so prompt text cannot forge fields", () => {
+		// Prompts are operator text and may contain any delimiter; a joined
+		// string could make two different armed sets share one signature and
+		// leave the dock stale.
+		expect(dockSignature([{ kind: "self-paced", prompt: 'a"b|c\nd' }])).toBe(
+			JSON.stringify(["self-paced", 'a"b|c\nd', null, null, false]),
+		);
+	});
+
+	test("an empty set and a populated one never share a signature", () => {
+		expect(dockSignature([])).toBe("");
+		expect(dockSignature([{ kind: "self-paced", prompt: "" }])).not.toBe("");
+	});
+});
+
 describe("statusReport — what /loop status prints", () => {
 	const now = 1_000_000;
 
@@ -393,6 +384,22 @@ describe("Scheduler — status() and the footer sink", () => {
 		expect(seen.length).toBe(afterArm);
 		scheduler.stopAll();
 	});
+
+	test("a replacement sink receives the current footer text immediately", () => {
+		const { pi } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const first: (string | undefined)[] = [];
+		scheduler.setStatusSink((text) => first.push(text));
+		scheduler.scheduleWakeup(120, "still armed", fakeCtx({ idle: true }));
+
+		// /reload swaps the UI object while work is armed; the new sink must not
+		// wait for the countdown to change, or the footer would be blank.
+		const second: (string | undefined)[] = [];
+		scheduler.setStatusSink((text) => second.push(text));
+		expect(second).toHaveLength(1);
+		expect(second[0]).toMatch(/^⏱ wakeup /);
+		scheduler.stopAll();
+	});
 });
 
 describe("Scheduler — a self-paced loop ends when the model stops re-arming", () => {
@@ -456,3 +463,4 @@ describe("Scheduler — a self-paced loop ends when the model stops re-arming", 
 		scheduler.stopAll();
 	});
 });
+
