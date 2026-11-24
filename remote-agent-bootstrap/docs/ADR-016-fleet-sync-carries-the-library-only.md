@@ -150,7 +150,7 @@ So the control machine, which uploads the shared file, is the machine that
 decides what is in it. Its own configuration is the boundary:
 
 ```
-magpie s3 set keys=no sign-ins=no
+magpie s3 set providers=yes library=yes keys=no sign-ins=no
 ```
 
 `keys=no` on the control machine keeps provider *names, URLs, models and
@@ -187,10 +187,13 @@ magpie s3 now
 The control machine that uploads the shared file runs the mirror rule:
 
 ```
-magpie s3 set providers=yes keys=no sign-ins=no
+magpie s3 set providers=yes library=yes keys=no sign-ins=no
 ```
 
-so the file carries providers without their keys, and no subscription sign-in.
+so the file carries providers without their keys, no subscription sign-in,
+and the library the fleet machines pull. `sections` is a positive allowlist,
+so the uploader must list `library` explicitly; leaving it out stops the
+library from ever reaching the fleet.
 
 ### Configuration shape
 
@@ -221,11 +224,11 @@ keeps its own providers in the file, but never their keys and never a
 subscription sign-in:
 
 ```toml
-# control machine (the laptop): uploads providers, but no keys and no sign-ins
+# control machine (the laptop): uploads providers and the library, but no keys and no sign-ins
 [services.magpie.sync]
 enabled = true
 transport = "s3"
-sections = ["providers"]
+sections = ["providers", "library"]   # positive allowlist: `library` must be listed or the fleet gets nothing
 keys = false
 follow = false
 auto_minutes = 30
