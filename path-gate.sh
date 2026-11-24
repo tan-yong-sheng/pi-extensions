@@ -68,8 +68,24 @@ cd "$ROOT" || {
   exit 0
 }
 
+# True when both archive: payloads have tracked files at $1 (empty = index).
+# Defined before the dispatch: push-refs calls it per pushed ref.
+payloads_at_rev() {
+  local rev="$1" path entries
+  for path in extensions dotfiles; do
+    if [ -n "$rev" ]; then
+      entries="$(git ls-tree --name-only "$rev" -- "$path" 2>/dev/null)"
+    else
+      entries="$(git ls-files -- "$path" 2>/dev/null)"
+    fi
+    [ -n "$entries" ] || return 1
+  done
+  return 0
+}
+
 gate="${1:-}"
 mode="${2:-}"
+payloads_missing=0 # push-refs sets it when any pushed tip lacks a payload
 
 # Pre-push ref lines ("<local_ref> <local_sha> <remote_ref> <remote_sha>",
 # one per pushed ref) only reach a lefthook job with use_stdin: true. Capture
@@ -120,6 +136,8 @@ case "$mode" in
     # remote-tracking ref for that branch, then the merge-base with the
     # remote default branch — every failure falls through to FORCE.
     changed=""
+    tracked_rev=""
+    payloads_missing=0
     while read -r local_ref local_sha remote_ref remote_sha; do
       case "$local_sha" in
         ""|0000000000000000000000000000000000000000) continue ;;
@@ -130,14 +148,15 @@ case "$mode" in
          && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
         base="$remote_sha"
       fi
+      # remote_ref itself is NOT a candidate: for a plain branch push it is
+      # refs/heads/<branch> — the LOCAL branch — which resolves to local_sha
+      # and diffs empty, silently skipping the gate on a branch's first push.
       if [ -z "$base" ] && [ -n "${remote_ref#refs/heads/}" ]; then
         branch="${remote_ref#refs/heads/}"
-        for cand in "refs/remotes/origin/${branch}" "$remote_ref"; do
-          if git rev-parse -q --verify "${cand}^{commit}" >/dev/null 2>&1; then
-            base="$cand"
-            break
-          fi
-        done
+        cand="refs/remotes/origin/${branch}"
+        if git rev-parse -q --verify "${cand}^{commit}" >/dev/null 2>&1; then
+          base="$cand"
+        fi
       fi
       if [ -z "$base" ]; then
         for def in 'origin/HEAD' 'origin/main'; do
@@ -156,6 +175,12 @@ case "$mode" in
       }
       changed="${changed}${files}"$'\n'
       tracked_rev="$local_sha"
+      # payloads_tracked below only sees the LAST pushed tip's tree; a ref
+      # whose tip deleted extensions/ or dotfiles/ must force the gate even
+      # when a later ref in the same push still has them.
+      if ! payloads_at_rev "$local_sha"; then
+        payloads_missing=1
+      fi
     done <<REFS
 $refs_input
 REFS
@@ -185,17 +210,10 @@ esac
 
 # True when both archive: payloads still have tracked files. In staged mode
 # the index is the source of truth; in push/range modes the compared tree is.
+# payloads_at_rev itself is defined above the dispatch (push-refs calls it).
 payloads_tracked() {
-  local path entries
-  for path in extensions dotfiles; do
-    if [ -n "$tracked_rev" ]; then
-      entries="$(git ls-tree --name-only "$tracked_rev" -- "$path" 2>/dev/null)"
-    else
-      entries="$(git ls-files -- "$path" 2>/dev/null)"
-    fi
-    [ -n "$entries" ] || return 1
-  done
-  return 0
+  [ "$payloads_missing" = "1" ] && return 1
+  payloads_at_rev "$tracked_rev"
 }
 
 # Git C-quotes paths containing non-ASCII or control characters, so
