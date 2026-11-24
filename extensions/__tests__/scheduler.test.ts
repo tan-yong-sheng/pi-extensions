@@ -208,6 +208,29 @@ describe("statusReport — what /loop status prints", () => {
 	test("self-paced explains that the model re-arms it", () => {
 		expect(statusReport([{ kind: "self-paced", prompt: "x" }], now)).toContain("self-paced loop");
 	});
+
+	// The report renders the same characters as the footer and the dock, so
+	// its tests must lock them too: a reverted glyph would otherwise pass.
+	test("every schedule kind renders in plain ASCII only", () => {
+		const items: ArmedSchedule[] = [
+			{ kind: "wakeup", prompt: "check the build", fireAt: now + 120_000 },
+			{ kind: "loop", prompt: "ping", intervalSeconds: 300, fireAt: now + 60_000 },
+			{ kind: "self-paced", prompt: "keep going" },
+		];
+		for (const item of items) {
+			const text = statusReport([item], now);
+			expect(text).toMatch(/^[\x00-\x7F]*$/);
+			expect(text).toContain("- ");
+		}
+	});
+
+	test("a long prompt is clipped to 60 characters ending in three dots", () => {
+		const long = "x".repeat(120);
+		const text = statusReport([{ kind: "wakeup", prompt: long, fireAt: now + 120_000 }], now);
+		const quoted = text.slice(text.indexOf('"'));
+		// The clip keeps the total inside the 60-character budget.
+		expect(quoted).toBe(`"${"x".repeat(57)}..."`);
+	});
 });
 
 describe("Scheduler — status() and the footer sink", () => {
