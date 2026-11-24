@@ -41,13 +41,13 @@
 // `cleared` — a fixed loop carries no deadline, so without a tombstone it
 // would resurrect on the next reload after `/loop stop`.
 
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { schedulerDockWidget } from "./lib/scheduler-dock.ts";
 import { Scheduler } from "./lib/scheduler.ts";
 import { statusReport } from "./lib/scheduler-status.ts";
-import { lastWakeupEntry, restorePlan } from "./lib/scheduler-restore.ts";
-import { MAX_DELAY_S, MIN_DELAY_S, dynamicPrompt, parseLoop } from "./lib/scheduler-loop.ts";
+import { lastWakeupEntry, restorePlans } from "./lib/scheduler-restore.ts";
+import { MAX_DELAY_S, MAX_LOOP_S, MIN_DELAY_S, dynamicPrompt, parseLoop } from "./lib/scheduler-loop.ts";
 
 
 const wakeupParams = Type.Object({
@@ -109,7 +109,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
     async execute(_id, params, _signal, _onUpdate, ctx) {
       if (params.stop) {
         const had = !scheduler.sealed && scheduler.cancelWakeup();
-        if (had) scheduler.persistCleared();
+        if (had) scheduler.persistArmed();
         const text = had ? "Pending wakeup cancelled." : "No wakeup was pending.";
         return { content: [{ type: "text", text }], details: { cancelled: had } };
       }
@@ -162,18 +162,24 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
     // `new` and `fork` are different sessions: a forked copy of the entries
     // must not inherit a wakeup the original session still owns.
     if (event.reason !== "reload" && event.reason !== "resume") return;
-    const plan = restorePlan(lastWakeupEntry(ctx.sessionManager.getEntries()), Date.now());
-    switch (plan.kind) {
-      case "none":
-        return;
-      case "loop":
-        scheduler.restoreLoop(plan.seconds, plan.prompt, ctx);
-        ctx.ui.notify(`Loop resumed after ${event.reason}: every ${plan.seconds}s. /loop stop ends it.`, "info");
-        return;
-      case "wakeup":
-        scheduler.scheduleWakeup(plan.delayMs / 1000, plan.prompt, ctx);
-        ctx.ui.notify(`Wakeup restored after ${event.reason}: fires in ${Math.round(plan.delayMs / 1000)}s.`, "info");
-        return;
+    // The entry holds the whole armed set, so a wakeup and a loop can both
+    // come back: reading one plan per entry meant the last write won.
+    const plans = restorePlans(lastWakeupEntry(ctx.sessionManager.getEntries()), Date.now());
+    for (const plan of plans) {
+      switch (plan.kind) {
+        case "loop":
+          scheduler.restoreLoop(plan.seconds, plan.prompt, ctx);
+          ctx.ui.notify(`Loop resumed after ${event.reason}: every ${plan.seconds}s. /loop stop ends it.`, "info");
+          break;
+        case "self-paced":
+          scheduler.restoreSelfPaced(plan.prompt, ctx);
+          ctx.ui.notify(`Self-paced loop resumed after ${event.reason}.`, "info");
+          break;
+        case "wakeup":
+          scheduler.scheduleWakeup(plan.delayMs / 1000, plan.prompt, ctx);
+          ctx.ui.notify(`Wakeup restored after ${event.reason}: fires in ${Math.round(plan.delayMs / 1000)}s.`, "info");
+          break;
+      }
     }
   });
 
@@ -196,7 +202,9 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
 
       const fire = async (prompt: string) => {
         if (midRun) {
-          scheduler.scheduleWakeup(0, prompt, ctx);
+          // Queue, not a zero-delay wakeup: the wakeup slot may hold work the
+          // user armed separately and starting a loop must not drop it.
+          scheduler.queueFire(prompt);
           ctx.ui.notify("The loop starts once the session is idle.", "info");
           return;
         }
@@ -211,21 +219,24 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
           ctx.ui.notify(statusReport(scheduler.status(), Date.now()), "info");
           return;
         case "stop": {
-          const had = scheduler.stopAll(scheduler.running);
-          if (had) scheduler.persistCleared();
+          // Stops the loop and the self-paced marker. A self-paced loop
+          // also stops its continuation wakeup (see stopLoops); a fixed
+          // loop leaves a separately armed wakeup alone.
+          const had = scheduler.stopLoops(scheduler.running);
           ctx.ui.notify(had ? "Loop stopped." : "No loop was running.", "info");
           return;
         }
         case "fixed": {
           const seconds = Math.max(MIN_DELAY_S, cmd.seconds);
-          scheduler.stopAll(scheduler.running);
+          // A new loop replaces the old loop, not a pending wakeup.
+          scheduler.stopLoops(scheduler.running);
           scheduler.startLoop(seconds, cmd.prompt, ctx);
           ctx.ui.notify(`Looping every ${seconds}s. /loop stop ends it.`, "info");
           await fire(cmd.prompt);
           return;
         }
         case "dynamic":
-          scheduler.stopAll(scheduler.running);
+          scheduler.stopLoops(scheduler.running);
           scheduler.startSelfPaced(cmd.prompt);
           await fire(dynamicPrompt(cmd.prompt));
       }

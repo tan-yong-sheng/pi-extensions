@@ -29,6 +29,16 @@ export function parseLoop(args: string): LoopCommand {
   return { kind: "dynamic", prompt: text };
 }
 
+/**
+ * True for the two prompt shapes the self-paced loop produces: the
+ * `/loop <prompt>` the model is told to re-arm with, and the
+ * `dynamicPrompt()` text restored after a reload. Used to tell the loop's own
+ * continuation wakeup apart from a reminder the user armed separately.
+ */
+export function isLoopContinuation(prompt: string): boolean {
+	return prompt.startsWith("/loop ") || prompt.includes("[/loop, self-paced]");
+}
+
 export function dynamicPrompt(prompt: string): string {
   return (
     `${prompt}\n\n` +
