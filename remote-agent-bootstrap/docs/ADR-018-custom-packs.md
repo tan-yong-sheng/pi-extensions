@@ -97,8 +97,16 @@ uninstall = "script"
   manifests and no checkout, so the control machine decides everything.
 - `deploy.sh` installs packs after the registry components (step 3) and
   removes them before `scripts/teardown.sh` on `--uninstall` (step 2), in
-  reverse order. A pack failure fails the host, for the same reason a
-  component failure does.
+  reverse order; the two target-side functions live in
+  `lib/packs-deploy.sh`, sourced only by `deploy.sh`, because `deploy.sh`
+  is already past the repo's file-size gate. A pack failure fails the host,
+  for the same reason a
+  component failure does. Every successful install appends the pack name to
+  `$HOME/.rb-packs-installed` on the target, and the uninstall removes the
+  union of that record and the currently enabled packs: config.toml at
+  uninstall time is not evidence of what is on the host, so a pack disabled
+  after it was installed is still removed, while a hand-installed
+  `agent-browser` that no pack record names is left alone.
 - `scripts/probe.sh` gains a `packs` mode that receives the enabled list
   (`name<TAB>probe` per line) as its argument and prints
   `name|state|version`.
