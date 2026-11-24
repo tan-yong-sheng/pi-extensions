@@ -65,6 +65,13 @@ pre-commit:
     # can exist while `deploy.sh` does not. The command therefore checks
     # for the kit itself and skips when it is not there.
     kit-validate:
+      # Only run when the kit or its archive payloads changed; the script
+      # prints the matching files and an empty result skips this hook. The
+      # same script gates the CircleCI jobs (.circleci/config.yml), so the
+      # local and CI skip rules cannot drift apart.
+      # env -u clears the GIT_* lefthook exports so plain discovery works
+      # from any cwd; the script itself re-anchors at the repo root.
+      files: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_PREFIX sh -c 'cd "$(git rev-parse --show-toplevel)" && ./path-gate.sh kit staged'
       run: |
         if [ ! -d remote-agent-bootstrap ] || [ ! -f remote-agent-bootstrap/deploy.sh ]; then
           echo "remote-agent-bootstrap/ has no deploy.sh — skipping the kit check."
@@ -174,13 +181,46 @@ pre-push:
       # is kept equal to `LOCAL_REPO_ENV_VARS` by lib/git-env.test.ts, so a git
       # upgrade that adds a name fails that test rather than silently reopening
       # the hole.
-      # `root: "extensions/"` because `validate` is `extensions/package.json`'s
+      # `cd extensions` because `validate` is `extensions/package.json`'s
       # script, and the root `package.json` has no scripts at all. Without it
       # `bun run validate` resolves against the wrong package.json and fails
       # with "Script not found" — which would look like a real validation
-      # failure rather than a misconfigured path.
-      root: "extensions/"
-      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
+      # failure rather than a misconfigured path. `root:` cannot do this job:
+      # lefthook applies it as a filter to the files: list too, which would
+      # drop the lefthook.yml and .opencodereview/ matches the gate exists to
+      # catch (verified: `filtered [ ]: lefthook.yml` → skip).
+      # The pushed refs arrive on stdin (the git pre-push protocol), and only
+      # a use_stdin job receives them — `files:` commands run with a null
+      # stdin (lefthook wrapper), so the decision cannot live there. It lives
+      # in `run:`: path-gate.sh push-refs reads the refs and prints the
+      # changed files each pushed commit actually touches; empty output skips
+      # the suite. This is what makes `git push origin other-branch` gate on
+      # the pushed commits instead of whatever HEAD happens to be.
+      #
+      # `files:` still has to yield a non-empty, on-disk path for two lefthook
+      # mechanics: an empty file list skips the job before `run:` starts
+      # (NoFiles), and lefthook's own pre-push check uses a HEAD-based
+      # push-file list (NoPushFiles) — both would skip the gate for a
+      # non-HEAD push. Referencing {files} in `run:` plus this always-existing
+      # sentinel bypasses both; the sentinel is NOT the decision.
+      #
+      # Caveat: `lefthook run pre-push` on a terminal blocks reading stdin
+      # until EOF (Ctrl-D); `git push` never does.
+      use_stdin: true
+      files: echo lefthook.yml
+      run: |
+        cd "$(git rev-parse --show-toplevel)" || exit 1
+        relevant="$(./path-gate.sh extensions push-refs {files})"
+        if [ -z "$relevant" ]; then
+          echo "skipped — no relevant paths changed in the pushed refs"
+          exit 0
+        fi
+        if printf '%s\n' "$relevant" | grep -q '^__PATH_GATE_FORCE_RUN__$'; then
+          echo "path gate could not decide — running the suite to be safe"
+        else
+          printf '%s\n' "$relevant" | sed 's/^/  /'
+        fi
+        cd extensions && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_GRAFT_FILE -u GIT_SHALLOW_FILE -u GIT_REPLACE_REF_BASE -u GIT_NO_REPLACE_OBJECTS -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun run validate
       fail_text: >-
         Working-tree validation failed before the push. Re-run
         `bun run validate` to see which check: `typecheck` (a type error is a
