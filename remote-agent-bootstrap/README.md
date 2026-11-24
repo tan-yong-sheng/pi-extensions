@@ -181,12 +181,16 @@ also enabled is an error, and a registry component has no opt-out.
 ./deploy.sh --host laptop-vm     # installs the enabled packs after the components
 ./status.sh                      # overview gains a `packs` column
 ./status.sh packs                # per-host pack state
-./deploy.sh --uninstall --host laptop-vm   # removes packs first, in reverse order
+./deploy.sh --uninstall --host laptop-vm   # removes recorded + enabled packs first
 ```
 
 A pack that declares `uninstall = "script"` gets its `uninstall.sh` run;
 one that declares `uninstall = "none"` is named in the output, because
-`scripts/teardown.sh` cannot know about it. The manifest is a contract:
+`scripts/teardown.sh` cannot know about it. What gets removed is what the
+target recorded as installed (`$HOME/.rb-packs-installed`, written by
+every successful pack install) unioned with the enabled list, so disabling
+a pack after it was installed does not strand it on the host. The manifest
+is a contract:
 unknown keys, a name that is not the directory, a missing `install.sh`, a
 name in two sources, a pack enabled twice, `after` naming a pack you did
 not enable and an `after` cycle all fail the deploy rather than installing
