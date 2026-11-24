@@ -19,6 +19,7 @@
 !/.opencodereview/
 !/extensions/
 !/lefthook.yml
+!/path-gate.sh
 !/.circleci/
 
 # dotfiles/ mirrors $HOME: dotfiles/.config/... -> $HOME/.config/...
