@@ -194,7 +194,9 @@ describe("Scheduler — entries are written for restore", () => {
 		const scheduler = new Scheduler(pi);
 		const ctx = fakeCtx({ idle: true });
 		scheduler.startSelfPaced("keep checking");
-		scheduler.scheduleWakeup(30, "next turn", ctx);
+		// The loop re-arms with `/loop <prompt>`, the shape dynamicPrompt()
+		// instructs the model to use.
+		scheduler.scheduleWakeup(30, "/loop keep checking", ctx);
 
 		// The wakeup is what keeps a self-paced loop alive: leaving it armed
 		// would fire dynamicPrompt() and resurrect the loop after /loop stop.
@@ -202,6 +204,38 @@ describe("Scheduler — entries are written for restore", () => {
 		expect(scheduler.status()).toEqual([]);
 		const written = appended.at(-1) as { version: 2; wakeup?: unknown; selfPaced?: unknown };
 		expect(written.version).toBe(2);
+		expect(written.wakeup).toBeUndefined();
+		expect(written.selfPaced).toBeUndefined();
+		scheduler.stopAll();
+	});
+
+	test("stopping a self-paced loop leaves a separately armed reminder alone", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const ctx = fakeCtx({ idle: true });
+		scheduler.scheduleWakeup(30, "remind me to call Sam", ctx);
+		scheduler.startSelfPaced("keep checking");
+
+		// The reminder is not the loop's continuation, so /loop stop must not
+		// drop it or persist its removal.
+		expect(scheduler.stopLoops()).toBe(true);
+		expect(scheduler.status().map((item) => item.kind)).toEqual(["wakeup"]);
+		const written = appended.at(-1) as { version: 2; wakeup?: { prompt: string }; selfPaced?: unknown };
+		expect(written.wakeup?.prompt).toBe("remind me to call Sam");
+		expect(written.selfPaced).toBeUndefined();
+		scheduler.stopAll();
+	});
+
+	test("a wakeup restored for a self-paced loop is still the loop's own", () => {
+		const { pi, appended } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		// Restoring arms dynamicPrompt() itself, which carries the
+		// [/loop, self-paced] marker rather than the `/loop ` prefix.
+		scheduler.restoreSelfPaced("keep checking", fakeCtx({ idle: true }));
+
+		expect(scheduler.stopLoops()).toBe(true);
+		expect(scheduler.status()).toEqual([]);
+		const written = appended.at(-1) as { version: 2; wakeup?: unknown; selfPaced?: unknown };
 		expect(written.wakeup).toBeUndefined();
 		expect(written.selfPaced).toBeUndefined();
 		scheduler.stopAll();

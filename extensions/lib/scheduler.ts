@@ -30,7 +30,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SchedulerStatus, type ArmedSchedule } from "./scheduler-status.ts";
 import { schedulerEntry, WAKEUP_ENTRY, type ArmedSet, type SchedulerEntry } from "./scheduler-restore.ts";
-import { MIN_DELAY_S, dynamicPrompt } from "./scheduler-loop.ts";
+import { MIN_DELAY_S, dynamicPrompt, isLoopContinuation } from "./scheduler-loop.ts";
 
 /**
  * One pending wakeup, one fixed-interval loop, and one live self-paced loop
@@ -61,6 +61,10 @@ export class Scheduler {
   private wakeupPrompt?: string;
   private loopInfo?: { seconds: number; prompt: string; nextFireAt: number };
   private selfPacedPrompt?: string;
+  // Whether the armed wakeup is the self-paced loop's own continuation. The
+  // loop re-arms through the same `schedule_wakeup` tool a user reminder uses,
+  // so ownership is inferred from the prompt shape `dynamicPrompt()` produces.
+  private loopWakeup = false;
   // Footer and dock live in lib/scheduler-status.ts; it pulls the armed set
   // from status() on every refresh so it cannot hold a stale copy.
   private readonly statusSurface = new SchedulerStatus(() => this.status());
@@ -134,6 +138,7 @@ export class Scheduler {
   private armWakeup(seconds: number, prompt: string, ctx: ExtensionContext): void {
     this.wakeupFireAt = Date.now() + seconds * 1000;
     this.wakeupPrompt = prompt;
+    this.loopWakeup = isLoopContinuation(prompt);
     const deliver = () => {
       this.wakeup = undefined;
       let idle: boolean;
@@ -154,6 +159,7 @@ export class Scheduler {
       }
       this.wakeupFireAt = undefined;
       this.wakeupPrompt = undefined;
+      this.loopWakeup = false;
       this.tryFire(prompt);
       this.refreshStatus();
       this.persistArmed();
@@ -200,6 +206,7 @@ export class Scheduler {
     if (due !== undefined) {
       this.wakeupFireAt = undefined;
       this.wakeupPrompt = undefined;
+      this.loopWakeup = false;
       this.tryFire(due);
     }
     if (queued !== undefined) this.tryFire(queued);
@@ -214,6 +221,7 @@ export class Scheduler {
     this.due = undefined;
     this.wakeupFireAt = undefined;
     this.wakeupPrompt = undefined;
+    this.loopWakeup = false;
     this.refreshStatus();
     return had;
   }
@@ -285,8 +293,11 @@ export class Scheduler {
    */
   stopLoops(midRun = false): boolean {
     const selfPaced = this.selfPaced;
+    // Only the loop's own continuation wakeup is cancelled: a reminder the user
+    // armed separately must survive `/loop stop`.
+    const ownsWakeup = this.loopWakeup;
     const stopped = this.clearLoopState();
-    if (selfPaced) this.cancelWakeup();
+    if (selfPaced && ownsWakeup) this.cancelWakeup();
     // A queued first iteration belongs to the loop that just stopped.
     this.queued = undefined;
     if (midRun) this.sealed = true;
