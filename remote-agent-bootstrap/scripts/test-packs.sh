@@ -58,15 +58,6 @@ expect_fail() {
   fi
 }
 
-# reset_cache - the memoized accessors must not survive a config change.
-reset_cache() {
-  RB_PACKS_ENABLED=""
-  RB_PACKS_ENABLED_DONE=0
-  RB_PACKS_ENABLED_FAILED=0
-  RB_PACKS_SOURCES=""
-  RB_PACKS_SOURCES_DONE=0
-}
-
 # make_pack DIR NAME [extra manifest lines...] - a minimal valid pack.
 make_pack() {
   local dir="$1" name="$2"; shift 2
@@ -91,7 +82,6 @@ write_config() {
     echo "[packs]"
     printf '%s\n' "$1"
   } > "$CONFIG_FILE"
-  reset_cache
 }
 
 # A tiny registry, so `after` can name a component without depending on the

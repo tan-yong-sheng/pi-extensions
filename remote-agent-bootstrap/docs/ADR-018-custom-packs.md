@@ -110,6 +110,10 @@ uninstall = "script"
 - `scripts/check-components.sh` rule 9 validates every shipped manifest
   and checks the wiring exists. Rule 6 exempts the `packs` probe mode,
   which no registry row can name.
+- `scripts/validate.sh` runs `scripts/test-packs.sh` as its own section,
+  and its uninstall-parity check scans `scripts/packs/*/*.sh` too: a
+  marker a pack writes must be read by that pack's `uninstall.sh`, since
+  `scripts/teardown.sh` cannot know about packs.
 - `scripts/test-packs.sh` covers the contract: ordering, cycles, unknown
   keys, name/directory mismatch, missing scripts, collisions across all
   three sources, duplicate names in `enabled`, `after` naming a pack that
@@ -133,7 +137,9 @@ uninstall = "script"
   can resolve it on a non-interactive PATH. It writes
   `$HOME/.rb-installed-agent-browser`, the marker convention the other
   scripts already use, so `uninstall.sh` deletes `~/.agent-browser` only
-  when this pack created it.
+  when this pack created it. A pack that writes such a marker must read
+  it in its own `uninstall.sh`; `scripts/validate.sh` fails the kit when
+  one does not.
 - **No `group` field.** Every pack reports under the single `packs`
   group, so a third-party pack never needs a registry or drill-down edit.
 - **`disabled` is pack-only.** The registry keeps "no opt-out flags"

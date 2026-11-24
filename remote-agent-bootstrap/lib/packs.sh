@@ -49,15 +49,10 @@ packs_custom_dirs() {
 }
 
 # packs_source_dirs - every directory a pack is discovered in, in search
-# order. Cached: packs_dir_for runs once per pack per resolution, and each
-# miss would otherwise re-read config.toml through jq.
-RB_PACKS_SOURCES=""
-RB_PACKS_SOURCES_DONE=0
+# order. Not memoized: the list depends on config.toml, and a cache that
+# outlives a config change reports a pack as missing. rb_config_parsed is
+# already cached by file checksum, so re-reading it costs nothing.
 packs_source_dirs() {
-  if [ "$RB_PACKS_SOURCES_DONE" -eq 1 ]; then
-    printf '%s\n' "$RB_PACKS_SOURCES"
-    return 0
-  fi
   local dirs
   if ! dirs="$({
     printf '%s\n' "$RB_PACKS_REPO_DIR"
@@ -66,9 +61,7 @@ packs_source_dirs() {
   })"; then
     return 1
   fi
-  RB_PACKS_SOURCES="$dirs"
-  RB_PACKS_SOURCES_DONE=1
-  printf '%s\n' "$RB_PACKS_SOURCES"
+  printf '%s\n' "$dirs"
 }
 
 # packs_config_file - the config.toml the caller resolved, with the kit's
@@ -454,28 +447,16 @@ packs_order() {
   done
 }
 
-# packs_enabled_list — memoized packs_enabled output.
+# packs_enabled_list — the resolved, ordered enabled packs.
 #
-# status.sh asks "is a pack enabled" for the overview header, --list, the
-# drill-down dispatch and the row loop, and each answer would otherwise
-# re-parse config.toml and every enabled manifest.
-RB_PACKS_ENABLED=""
-RB_PACKS_ENABLED_DONE=0
-RB_PACKS_ENABLED_FAILED=0
-
+# No memoization: every caller that needs the list more than once captures
+# it in the parent shell and reuses the rows (status.sh keeps them in
+# PACKS_ROWS). A cache in a shell variable is discarded by the command
+# substitution every caller uses, so it only ever helped the one process
+# that happened to call twice - and it went stale the moment config.toml
+# changed.
 packs_enabled_list() {
-  if [ "$RB_PACKS_ENABLED_DONE" -eq 1 ]; then
-    printf '%s\n' "$RB_PACKS_ENABLED"
-    return 0
-  fi
-  [ "$RB_PACKS_ENABLED_FAILED" -eq 0 ] || return 1
-  if ! RB_PACKS_ENABLED="$(packs_enabled)"; then
-    RB_PACKS_ENABLED_FAILED=1
-    RB_PACKS_ENABLED=""
-    return 1
-  fi
-  RB_PACKS_ENABLED_DONE=1
-  printf '%s\n' "$RB_PACKS_ENABLED"
+  packs_enabled
 }
 
 # packs_enabled_names — just the names, in install order.

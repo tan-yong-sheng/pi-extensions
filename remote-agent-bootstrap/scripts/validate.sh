@@ -121,6 +121,14 @@ if ! ./scripts/check-components.sh; then
   fail "deploy.sh and status.sh disagree about the component registry"
 fi
 
+# --- 3c. the packs contract -----------------------------------------------
+section "packs contract"
+# lib/packs.sh decides what gets installed on a host from config.toml, so
+# its rules are checked here rather than only when a pack is written.
+if ! rb_bounded 120 ./scripts/test-packs.sh; then
+  fail "the pack loader does not behave as specified"
+fi
+
 # --- 3b. dcg guard policy ---------------------------------------------------
 #
 # The policy under dotfiles/.config/dcg is what stands between an agent and a
@@ -373,9 +381,11 @@ done
 section "uninstall parity"
 # A persistent marker names a mutation the uninstall has to undo:
 # rb-installed-* records something the deploy installed, rb-enabled-*
-# a setting it turned on. A marker that scripts/teardown.sh never reads
-# leaves that mutation behind, which is how the extension binaries
-# (dcg, pueue, pueued) once survived an uninstall.
+# a setting it turned on. A marker that nothing reads leaves that mutation
+# behind, which is how the extension binaries (dcg, pueue, pueued) once
+# survived an uninstall. Kit markers are reverted by scripts/teardown.sh; a
+# pack's marker is reverted by that pack's own uninstall.sh, because the
+# teardown cannot know about packs (ADR-016).
 while IFS= read -r marker; do
   [ -n "$marker" ] || continue
   # Process substitution, not a pipe: grep -q exits on the first match and
@@ -384,11 +394,13 @@ while IFS= read -r marker; do
   # and passed the same command run by hand seconds later.
   if grep -q -- "$marker" < <(grep -v '^[[:space:]]*#' scripts/teardown.sh); then
     echo "  ok   $marker is reverted by the teardown"
+  elif grep -rl -- "$marker" scripts/packs/*/uninstall.sh >/dev/null 2>&1; then
+    echo "  ok   $marker is reverted by its pack's uninstall.sh"
   else
-    fail "$marker is written by the deploy but scripts/teardown.sh never reads it"
+    fail "$marker is written but neither scripts/teardown.sh nor a pack's uninstall.sh reads it"
   fi
 done < <(grep -rhoE 'rb-(installed|enabled)-[a-z-]+' \
-  deploy.sh uninstall.sh lib/*.sh scripts/*.sh 2>/dev/null | sort -u)
+  deploy.sh uninstall.sh lib/*.sh scripts/*.sh scripts/packs/*/*.sh 2>/dev/null | sort -u)
 
 section "result"
 if [ "$failures" -eq 0 ]; then
