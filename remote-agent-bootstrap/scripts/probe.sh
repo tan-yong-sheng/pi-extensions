@@ -19,6 +19,12 @@ set -euo pipefail
 #                    reads a column by key and a new group cannot shift
 #                    the columns of an existing one.
 #
+#   packs            one "name|present|version" line per enabled pack
+#                    (ADR-018). The enabled list arrives as the second
+#                    argument, one "name<TAB>probe-command" line per pack:
+#                    the target has no pack manifests, so the control
+#                    machine decides what to run and this side only runs it.
+#
 # The second argument is mode-specific:
 #   extensions      the number of tracked extension entries the control
 #                   machine expects to have synced
@@ -27,6 +33,8 @@ set -euo pipefail
 #                   "<sha256>  <relative-path>" line per tracked dotfile,
 #                   where the relative path is under $HOME
 #   group:dotfiles  the same manifest path
+#   packs           the enabled pack list, one "name<TAB>probe-command"
+#                   line per pack
 mode="${1:-overview}"
 
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
@@ -414,6 +422,25 @@ elif [ "$dotrepo_present" -eq 1 ] || [ "$dot_present" -eq 1 ]; then
 fi
 
 case "$mode" in
+  packs)
+    # The probe command is the manifest's, not this script's: the kit ships
+    # no pack knowledge to the target. Empty output counts as absent, since
+    # a command that answers nothing cannot confirm an install, and a failing
+    # command must not abort the list -- one broken pack would otherwise hide
+    # the state of every pack after it.
+    pack_list="${2:-}"
+    while IFS=$'\t' read -r pack_name pack_probe; do
+      [ -n "$pack_name" ] || continue
+      pack_state=0; pack_ver=""
+      if pack_out="$(sh -c "$pack_probe" 2>/dev/null)" && [ -n "$pack_out" ]; then
+        pack_state=1
+        pack_ver="$(safe "$(printf '%s\n' "$pack_out" | head -n 1)")"
+      fi
+      printf '%s|%s|%s\n' "$pack_name" "$pack_state" "$pack_ver"
+    done <<PACKLIST
+$pack_list
+PACKLIST
+    ;;
   overview)
     echo "tailscale:$ts_col|magpie:$magpie_col|t3:$t3_col|pi:$pi_col|dotfiles:$dotfiles_col"
     ;;

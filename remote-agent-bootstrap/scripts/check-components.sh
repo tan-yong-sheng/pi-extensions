@@ -16,6 +16,8 @@
 #   6. every group probe mode is registered
 #   7. deploy.sh and status.sh read the same registry
 #   8. no install spec carries an opt-out flag
+#   9. shipped packs (scripts/packs/) have valid manifests and the pack
+#      wiring exists in probe.sh, status.sh and deploy.sh (ADR-018)
 #
 # Usage: scripts/check-components.sh
 set -euo pipefail
@@ -270,6 +272,7 @@ while IFS= read -r script; do
     test-labs-gate.sh) continue ;;
     test-transport-sources.sh) continue ;;
     test-start-probe.sh) continue ;;
+    test-packs.sh) continue ;;
     component-state.sh) continue ;;
     verify-fleet.sh) continue ;;
   esac
@@ -296,6 +299,11 @@ for pm in $probe_modes; do
       if ! groups | grep -qxF "$g"; then
         fail "group probe mode '$pm' has no registry group '$g'"
       fi
+      ;;
+    packs)
+      # Synthetic group (ADR-018): probe.sh mode `packs` takes the enabled
+      # pack list as its argument, so no registry row can name it. Its
+      # existence is checked in rule 9 instead.
       ;;
     *)
       # Compare against field 4 only; a substring match anywhere in the row
@@ -338,6 +346,46 @@ while IFS='|' read -r key label group probe_mode kind install notes; do
   set +f
   IFS="$old_ifs"
 done < <(rows)
+
+# --- 9. shipped packs are valid and wired (ADR-018) ----------------------
+#
+# A repo pack is validated on its own, with the operator's config hidden:
+# config.toml decides whether a pack installs, but a broken manifest would
+# break every deploy that enables it, and this is where that is caught
+# before it reaches a target. The config side (collisions, ordering,
+# disabled, unknown keys) is covered by scripts/test-packs.sh.
+#
+# CONFIG_DIR is pointed at a directory that does not exist so that
+# packs_dir_for sees only the repo: a pack the operator happens to have in
+# ~/.config must not change the verdict of a repo check.
+CONFIG_DIR="$DIR/.check-components-no-config"
+# shellcheck source=lib/config.sh
+source "$DIR/lib/config.sh"
+# shellcheck source=lib/packs.sh
+source "$DIR/lib/packs.sh"
+
+if ! grep -q 'lib/packs.sh' "$DEPLOY"; then
+  fail "deploy.sh does not source lib/packs.sh"
+fi
+if ! grep -q 'lib/packs.sh' "$STATUS"; then
+  fail "status.sh does not source lib/packs.sh"
+fi
+if ! grep -qE '^[[:space:]]*packs\)' "$PROBE"; then
+  fail "probe.sh has no 'packs' mode"
+fi
+if ! grep -qE '^[[:space:]]*packs\)' "$STATUS"; then
+  fail "status.sh has no 'packs' drill-down"
+fi
+
+pack_count=0
+for pack_dir in "$DIR"/scripts/packs/*/; do
+  [ -f "${pack_dir}pack.toml" ] || continue
+  pack_count=$((pack_count + 1))
+  if ! packs_validate "${pack_dir%/}"; then
+    fail "pack $(basename "${pack_dir%/}"): manifest or scripts are invalid"
+  fi
+done
+echo "  packs: $pack_count repo pack(s) checked"
 
 # --- report ----------------------------------------------------------------
 if [ "$FAILED" -eq 0 ]; then

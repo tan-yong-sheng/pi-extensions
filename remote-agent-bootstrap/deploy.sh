@@ -90,6 +90,8 @@ source "$DIR/lib/preflight.sh"
 source "$DIR/lib/t3.sh"
 # shellcheck source=lib/magpie-sync.sh
 source "$DIR/lib/magpie-sync.sh"
+# shellcheck source=lib/packs.sh
+source "$DIR/lib/packs.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
@@ -498,6 +500,103 @@ deploy_component() {
 }
 
 # ---------------------------------------------------------------------------
+# Packs
+#
+# A pack is an app or CLI the operator asked for by name in config.toml's
+# [packs] table (ADR-018). Packs live outside the registry because their set
+# is per-operator, but they obey the same rule: what deploy.sh installs,
+# status.sh reports. See lib/packs.sh for the manifest contract.
+# ---------------------------------------------------------------------------
+
+# packs_install_host — install the enabled packs, in resolved order.
+#
+# Runs after every registry component: a pack is an addition to a working
+# host, and a pack's `after` may name component keys, which are satisfied by
+# then.
+#
+# A pack failure stops the host, for the same reason a component failure
+# does -- a deploy that prints [OK] with a pack missing is the drift ADR-003
+# exists to prevent. The status is checked explicitly because deploy_host
+# runs under `if !`, which suspends `set -e`.
+packs_install_host() {
+  local list name dir version rc
+  if ! packs_available; then
+    return 0
+  fi
+  # Captured rather than piped into the loop: a manifest that fails
+  # validation prints to stderr and returns non-zero, and `< <(...)` would
+  # hide that status and install whatever came out before the error.
+  list="$(packs_enabled_list)" || return 1
+  [ -n "$list" ] || return 0
+  while IFS=$'\t' read -r name dir; do
+    [ -n "$name" ] || continue
+    if [ "$(packs_field "$dir" install)" != "script" ]; then
+      echo "  [skip] pack '$name': installs nothing (install = \"none\")"
+      continue
+    fi
+    version="$(packs_field "$dir" version)"
+    echo "  [*] pack $name..."
+    if [ "$DRY_RUN" = true ]; then
+      echo "    [dry-run] would run scripts/packs/$name/install.sh ${version:-<no version>}"
+      continue
+    fi
+    rc=0
+    remote_run_script "$dir/install.sh" "$version" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "    [FAIL] pack '$name' failed on $TRANSPORT_TARGET (exit $rc)" >&2
+      return 1
+    fi
+  done <<PACKS
+$list
+PACKS
+}
+
+# packs_uninstall_host — remove the enabled packs, in reverse install order.
+#
+# Reverse order is the inverse of packs_install_host, so a pack that ordered
+# after another is removed before it.
+#
+# Best-effort like the rest of the uninstall, and a pack that declares
+# `uninstall = "none"` is named rather than skipped quietly: scripts/
+# teardown.sh cannot know about a pack, so leaving one in place has to be
+# visible to the operator, not silent.
+packs_uninstall_host() {
+  local list entry name dir uninstall rc
+  list="$(packs_enabled_list 2>/dev/null)" || {
+    echo "    [skip] packs: config.toml could not be read"
+    return 0
+  }
+  [ -n "$list" ] || return 0
+  local -a reversed=()
+  while IFS=$'\t' read -r name dir; do
+    [ -n "$name" ] || continue
+    reversed=("$name"$'\t'"$dir" "${reversed[@]}")
+  done <<PACKS
+$list
+PACKS
+  for entry in "${reversed[@]}"; do
+    name="${entry%%$'\t'*}"
+    dir="${entry#*$'\t'}"
+    uninstall="$(packs_field "$dir" uninstall)"
+    if [ "$uninstall" = "none" ]; then
+      echo "    [skip] pack '$name': declares uninstall = \"none\""
+      continue
+    fi
+    echo "    [*] removing pack $name..."
+    if [ "$DRY_RUN" = true ]; then
+      echo "      [dry-run] would run scripts/packs/$name/uninstall.sh"
+      continue
+    fi
+    rc=0
+    remote_run_script "$dir/uninstall.sh" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "    [FAIL] pack '$name' uninstall failed on $TRANSPORT_TARGET (exit $rc)" >&2
+      remote_failed=true
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------
 # Deploy to one target
 # ---------------------------------------------------------------------------
 # uninstall_host — remove what the deploy installed, on the target and in the
@@ -540,7 +639,20 @@ uninstall_host() {
     echo "    [skip] remote T3 teardown: $TRANSPORT_TARGET is unreachable"
   fi
 
-  # 2. Remove the rest of what the deploy installed, on the target.
+  # 2. Remove the enabled packs FIRST, in reverse install order.
+  #
+  #    They went on last, so they come off first: a pack may wrap or extend a
+  #    component that scripts/teardown.sh is about to remove underneath it.
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would remove the enabled packs"
+    packs_uninstall_host
+  elif transport_run "$TARGET" 'true' >/dev/null 2>&1; then
+    packs_uninstall_host
+  else
+    echo "    [skip] pack removal: $TRANSPORT_TARGET is unreachable"
+  fi
+
+  # 3. Remove the rest of what the deploy installed, on the target.
   if [ "$DRY_RUN" = true ]; then
     echo "    [dry-run] would run scripts/teardown.sh on the target"
   else
@@ -745,7 +857,17 @@ deploy_host() {
     fi
   done < <(registry_rows)
 
-  # 3. Pairing happens AFTER every host is deployed (see pair_host and the
+  # 3. Install the enabled packs (ADR-018).
+  #
+  #    After the registry on purpose: a pack adds a tool to a working host,
+  #    and its order only has to hold among packs. A pack failure fails the
+  #    host.
+  if ! packs_install_host; then
+    echo "  [FAIL] a pack failed; stopping this host" >&2
+    return 1
+  fi
+
+  # 4. Pairing happens AFTER every host is deployed (see pair_host and the
   #    pairing phase in the run section). Pairing is interactive — the
   #    desktop app asks the operator to approve each environment — so it
   #    cannot be interleaved with the installs: several dialogs opening at
