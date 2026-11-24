@@ -32,10 +32,10 @@ describe("schedulerDockLines — the panel above the editor", () => {
 		];
 		const lines = schedulerDockLines(items, 100, theme);
 		expect(lines).toHaveLength(3);
-		expect(lines[0]).toBe('⏱ wakeup at 14:37 "check the build"');
-		expect(lines[1]).toBe('↻ loop every 9m · next 14:38 "ping"');
+		expect(lines[0]).toBe('* wakeup at 14:37 "check the build"');
+		expect(lines[1]).toBe('~ loop every 9m | next 14:38 "ping"');
 		// A self-paced loop is re-armed by the model, so it has no deadline.
-		expect(lines[2]).toBe('↻ self-paced loop "keep going"');
+		expect(lines[2]).toBe('~ self-paced loop "keep going"');
 	});
 
 	test("a due wakeup says now, and a fire on another day carries the date", () => {
@@ -48,9 +48,9 @@ describe("schedulerDockLines — the panel above the editor", () => {
 			100,
 			theme,
 		);
-		expect(lines[0]).toBe("⏱ wakeup now");
+		expect(lines[0]).toBe("* wakeup now");
 		// Not the frozen day, so the dock adds the date: a bare 00:00 would read as today.
-		expect(lines[1]).toBe("⏱ wakeup at 01-03 00:00");
+		expect(lines[1]).toBe("* wakeup at 01-03 00:00");
 	});
 
 	test("the panel is capped at three items and clipped to the widget width", () => {
@@ -79,9 +79,9 @@ describe("schedulerDockLines — the panel above the editor", () => {
 
 	test("a long prompt is ellipsized to the prompt budget, not just the width", () => {
 		const lines = schedulerDockLines([{ kind: "self-paced", prompt: "y".repeat(80) }], 200, theme);
-		// MAX_PROMPT_CHARS is 48: 47 characters plus the ellipsis.
-		expect(lines[0]).toContain(`${"y".repeat(47)}…`);
-		expect(lines[0]).not.toContain("y".repeat(48));
+		// MAX_PROMPT_CHARS is 48: 45 characters plus the "..." ellipsis.
+		expect(lines[0]).toContain(`${"y".repeat(45)}...`);
+		expect(lines[0]).not.toContain("y".repeat(46));
 	});
 });
 

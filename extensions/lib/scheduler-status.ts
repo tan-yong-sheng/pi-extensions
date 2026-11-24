@@ -62,13 +62,15 @@ export function footerText(items: readonly ArmedSchedule[], now: number): string
         return "loop self-paced";
     }
   });
-  const text = `⏱ ${parts.join(" · ")}`;
-  return text.length <= FOOTER_MAX ? text : `⏱ ${items.length} scheduled`;
+  // ASCII only: the footer is user-facing text and must stay free of
+  // multi-byte glyphs (see AGENTS.md "user-facing output").
+  const text = `* ${parts.join(" | ")}`;
+  return text.length <= FOOTER_MAX ? text : `* ${items.length} scheduled`;
 }
 
 function firstLine(prompt: string, max = 60): string {
   const line = prompt.split("\n", 1)[0].trim();
-  return line.length <= max ? line : `${line.slice(0, max - 1)}…`;
+  return line.length <= max ? line : `${line.slice(0, max - 3)}...`;
 }
 
 /** Multi-line report for `/loop status`. */
@@ -83,16 +85,16 @@ export function statusReport(items: readonly ArmedSchedule[], now: number): stri
         case "wakeup": {
           const remaining = (item.fireAt ?? now) - now;
           const when = item.due || remaining <= 0 ? "due now (delivers when idle)" : `in ${formatCountdown(remaining)}`;
-          return `• wakeup ${when} — ${prompt}`;
+          return `- wakeup ${when} - ${prompt}`;
         }
         case "loop": {
           const every = item.intervalSeconds === undefined ? "?" : formatInterval(item.intervalSeconds);
           const remaining = item.fireAt === undefined ? undefined : item.fireAt - now;
           const next = remaining !== undefined && remaining > 0 ? `, next in ${formatCountdown(remaining)}` : "";
-          return `• loop every ${every}${next} — ${prompt}`;
+          return `- loop every ${every}${next} - ${prompt}`;
         }
         case "self-paced":
-          return `• self-paced loop — ${prompt} (re-arms itself with schedule_wakeup; ends when it stops calling it)`;
+          return `- self-paced loop - ${prompt} (re-arms itself with schedule_wakeup; ends when it stops calling it)`;
       }
     })
     .join("\n");
