@@ -138,9 +138,21 @@ case "$mode" in
     changed=""
     tracked_rev=""
     payloads_missing=0
-    while read -r local_ref local_sha remote_ref remote_sha; do
+    while read -r local_ref local_sha remote_ref remote_sha \
+          || [ -n "$local_ref$local_sha$remote_ref$remote_sha" ]; do
+      # stdin is the trust boundary: each line must be
+      # "<local_ref> <local_sha> <remote_ref> <remote_sha>" with 40-hex SHAs.
+      # remote_sha may be empty (new branch) or the zero SHA (deletion);
+      # local_sha must always be a real commit id. Anything else is
+      # malformed input — force the gate rather than let it fail open.
+      malformed=0
+      [ -n "$local_ref" ] && [ -n "$local_sha" ] && [ -n "$remote_ref" ] || malformed=1
+      case "$local_sha$remote_sha" in *[!0-9a-f]*) malformed=1 ;; esac
+      [ "${#local_sha}" -eq 40 ] || malformed=1
+      [ -z "$remote_sha" ] || [ "${#remote_sha}" -eq 40 ] || malformed=1
+      [ "$malformed" = 0 ] || { force_run; exit 0; }
       case "$local_sha" in
-        ""|0000000000000000000000000000000000000000) continue ;;
+        0000000000000000000000000000000000000000) continue ;;
       esac
       base=""
       if [ -n "$remote_sha" ] \

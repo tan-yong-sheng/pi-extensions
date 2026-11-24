@@ -282,17 +282,28 @@ describe("LOCAL_REPO_ENV_VARS", () => {
     // path is the thing that pins that location, so it fails loudly if the file
     // moves back.
     const hook = readFileSync(join(import.meta.dir, "..", "..", "lefthook.yml"), "utf8");
-    // The command line, not any line that merely mentions the command: a
-    // comment in the same file also contains "bun run validate", and matching
-    // that one would read a prose sentence as the command and report every
-    // variable as missing. The validate job's `run:` is now a multi-line block
-    // (the path gate decides first, then the suite runs), so the scrub lives
-    // on the `env -u … bun run validate` line inside it — and no comment in
-    // the file contains "env -u", which is what keeps this from matching prose.
-    const line = hook
-      .split("\n")
-      .find((row) => row.includes("env -u") && row.includes("bun run validate"));
-    expect(line).toBeDefined();
+    // Scope to the pre-push `validate` job's own block: a future comment or
+    // command ANYWHERE else in the file that happens to contain both
+    // "env -u" and "bun run validate" must not satisfy this pin while the
+    // real command loses its scrubbing. The block runs from the `validate:`
+    // job key to the next key at job indentation (or dedent).
+    const rows = hook.split("\n");
+    const pushAt = rows.findIndex((row) => /^pre-push:\s*$/.test(row));
+    const jobAt = rows.findIndex(
+      (row, i) => i > pushAt && /^ {4}validate:\s*$/.test(row),
+    );
+    expect(pushAt).toBeGreaterThanOrEqual(0);
+    expect(jobAt).toBeGreaterThan(pushAt);
+    const after = rows.slice(jobAt + 1);
+    const end = after.findIndex(
+      (row) => row.trim() !== "" && /^ {0,4}\S/.test(row),
+    );
+    const job = end === -1 ? after : after.slice(0, end);
+    const matches = job.filter(
+      (row) => row.includes("env -u") && row.includes("bun run validate"),
+    );
+    expect(matches).toHaveLength(1);
+    const line = matches[0];
     for (const key of LOCAL_REPO_ENV_VARS) {
       expect({ [key]: line!.includes(`-u ${key}`) }).toEqual({ [key]: true });
     }

@@ -53,10 +53,24 @@ jobs:
             # a tampered path-gate.sh could print nothing and skip every
             # gate. First introduction of the script falls back to the
             # checkout copy (it is reviewed like any other new file).
+            # When base is the sentinel, the trusted script still comes
+            # from a real ref: origin/main (the pre-push tip on a main
+            # build), then HEAD^, then HEAD itself — on a main-tip push
+            # HEAD IS the merged, reviewed copy, never the PR's.
+            script_rev="$base"
+            if [ "$base" = "__PATH_GATE_FORCE_RUN__" ]; then
+              script_rev=""
+              for cand in origin/main 'HEAD^' HEAD; do
+                if git cat-file -e "${cand}:path-gate.sh" 2>/dev/null; then
+                  script_rev="$cand"
+                  break
+                fi
+              done
+            fi
             gate_script=./path-gate.sh
-            if git cat-file -e "$base:path-gate.sh" 2>/dev/null; then
+            if [ -n "$script_rev" ] && git cat-file -e "${script_rev}:path-gate.sh" 2>/dev/null; then
               trusted="$(mktemp)"
-              git show "$base:path-gate.sh" > "$trusted"
+              git show "${script_rev}:path-gate.sh" > "$trusted"
               gate_script="$trusted"
             fi
             changed="$(bash "$gate_script" extensions range "$base" HEAD)"
@@ -132,11 +146,23 @@ jobs:
               base=__PATH_GATE_FORCE_RUN__
             fi
             # Same trusted-base rule as the verify job: the PR's own
-            # path-gate.sh must not decide whether this check runs.
+            # path-gate.sh must not decide whether this check runs. Same
+            # sentinel fallback: pick the script from origin/main, HEAD^,
+            # or HEAD — never from an unresolvable base.
+            script_rev="$base"
+            if [ "$base" = "__PATH_GATE_FORCE_RUN__" ]; then
+              script_rev=""
+              for cand in origin/main 'HEAD^' HEAD; do
+                if git cat-file -e "${cand}:path-gate.sh" 2>/dev/null; then
+                  script_rev="$cand"
+                  break
+                fi
+              done
+            fi
             gate_script=./path-gate.sh
-            if git cat-file -e "$base:path-gate.sh" 2>/dev/null; then
+            if [ -n "$script_rev" ] && git cat-file -e "${script_rev}:path-gate.sh" 2>/dev/null; then
               trusted="$(mktemp)"
-              git show "$base:path-gate.sh" > "$trusted"
+              git show "${script_rev}:path-gate.sh" > "$trusted"
               gate_script="$trusted"
             fi
             changed="$(bash "$gate_script" kit range "$base" HEAD)"
