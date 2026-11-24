@@ -8,7 +8,7 @@
 #
 # Usage: magpie-sync.sh <transport> <url> <endpoint> <region> <path-style>
 #                       <access-key-id> <sections-csv> <keys> <follow>
-#                       <auto-minutes>
+#                       <auto-minutes> <enabled>
 #
 # The two secrets (secret_access_key, passphrase) arrive in staged files
 # rather than in this script's arguments: they are briefly visible in the
@@ -27,22 +27,35 @@ SECTIONS="${7:-}"
 KEYS="${8:-no}"
 FOLLOW="${9:-off}"
 AUTO_MINUTES="${10:-0}"
+ENABLED="${11:-}"
 
-if [ -z "$TRANSPORT" ] || [ -z "$URL" ]; then
+SECRET_FILE="/tmp/.mg_sync_secret"
+PASS_FILE="/tmp/.mg_sync_pass"
+# The trap is set before any exit, so the staged secrets are always removed.
+trap 'rm -f "$SECRET_FILE" "$PASS_FILE"' EXIT
+
+# Arg 11 is the enabled flag from load_magpie_sync. A caller that omits it
+# (a manual run) falls back to the old rule: configured means transport
+# and url are both present.
+if [ -z "$ENABLED" ]; then
+  if [ -n "$TRANSPORT" ] && [ -n "$URL" ]; then ENABLED=yes; else ENABLED=no; fi
+fi
+
+if [ "$ENABLED" != "yes" ]; then
   echo "    [skip] magpie sync is not configured ([services.magpie.sync] absent or disabled)"
   exit 0
 fi
 
-SECRET_FILE="/tmp/.mg_sync_secret"
-PASS_FILE="/tmp/.mg_sync_pass"
-# The trap is set before any early exit, so the staged secrets are always
-# removed - including on the "transport not supported" path below.
-trap 'rm -f "$SECRET_FILE" "$PASS_FILE"' EXIT
+# Enabled but incomplete is a deploy failure, not a skip: reporting success
+# here would leave the host without the sync the config asked for.
+if [ -z "$TRANSPORT" ] || [ -z "$URL" ]; then
+  echo "    [FAIL] magpie sync is enabled but incomplete: transport='$TRANSPORT' url='$URL'" >&2
+  exit 1
+fi
 
 if [ "$TRANSPORT" != "s3" ]; then
-  rm -f "$SECRET_FILE" "$PASS_FILE"
-  echo "    [skip] magpie sync transport '$TRANSPORT' is not supported yet (only s3)"
-  exit 0
+  echo "    [FAIL] magpie sync transport '$TRANSPORT' is not supported yet (only s3)" >&2
+  exit 1
 fi
 command -v magpie >/dev/null 2>&1 || {
   echo "    [FAIL] magpie not on PATH; install it before enabling sync" >&2
@@ -61,6 +74,27 @@ if [ -n "$AUTO_MINUTES" ] && [ "$AUTO_MINUTES" != "0" ]; then
       ;;
   esac
 fi
+
+# sections is a positive allowlist, so an empty one - or one naming only
+# unknown sections - is a config error, not a request to sync the library.
+# Reject it here, before `magpie s3 off` below changes anything on the
+# target. Read one name per line so a stray glob character cannot expand.
+if [ -z "$SECTIONS" ]; then
+  echo "    [FAIL] sections is empty or not a list; set sections = [\"library\"] (or the sections to sync) in [services.magpie.sync]" >&2
+  exit 1
+fi
+while IFS= read -r want; do
+  [ -n "$want" ] || continue
+  case " providers settings profiles agents library memory usage sign-ins " in
+    *" $want "*) ;;
+    *)
+      echo "    [FAIL] unknown section '$want' in sections='$SECTIONS'; known: providers settings profiles agents library memory usage sign-ins (keys is a modifier on providers, not a section)" >&2
+      exit 1
+      ;;
+  esac
+done <<EOF
+$(printf '%s\n' "$SECTIONS" | tr ',' '\n')
+EOF
 
 SECRET="$(cat "$SECRET_FILE" 2>/dev/null || true)"
 PASS="$(cat "$PASS_FILE" 2>/dev/null || true)"
@@ -140,7 +174,8 @@ if ! magpie s3 set providers=no settings=no profiles=no agents=no \
 fi
 
 # Widen only the sections the control machine asked for. With follow on
-# this is a download, not an upload.
+# this is a download, not an upload. Every requested section is known
+# (checked above), so SET_ARGS is never empty here.
 SET_ARGS=()
 for s in providers settings profiles agents library memory usage sign-ins; do
   case ",$SECTIONS," in
@@ -152,7 +187,6 @@ for s in providers settings profiles agents library memory usage sign-ins; do
       ;;
   esac
 done
-[ "${#SET_ARGS[@]}" -gt 0 ] || SET_ARGS=("library=yes")
 if ! magpie s3 set "${SET_ARGS[@]}"; then
   echo "    [FAIL] magpie s3 set failed" >&2
   exit 1
