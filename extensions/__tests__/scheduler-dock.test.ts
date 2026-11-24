@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, setSystemTime } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { Scheduler } from "../scheduler.ts";
+import { Scheduler } from "../lib/scheduler.ts";
 import { schedulerDockLines } from "../lib/scheduler-dock.ts";
 import type { ArmedSchedule } from "../lib/scheduler-status.ts";
 import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
