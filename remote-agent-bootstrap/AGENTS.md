@@ -29,6 +29,7 @@ the area you are changing; the ADR index says which.
 | [ADR-015](docs/ADR-015-preflight-validates-credentials.md) | The deploy validates its credentials before it spends money |
 | [ADR-016](docs/ADR-016-fleet-sync-carries-the-library-only.md) | Fleet sync carries the library only; provider and agent routing stay kit-driven |
 | [ADR-017](docs/ADR-017-control-plane-keys-one-list.md) | The `[control]` keys have one declared list (`RB_CONTROL_KEYS`) |
+| [ADR-018](docs/ADR-018-custom-packs.md) | Operator packs install apps the registry does not own |
 
 Four more **ADR documents are not on this branch yet**. Read them on the
 `docs/secrets-hooks-spec` branch and check each ADR's Status line before you
@@ -75,11 +76,10 @@ A dead credential stops the deploy in seconds, before any machine is
 created. `status.sh` and `--uninstall` never run the preflight: both must
 work when credentials are broken.
 
-**ADR-016** fixes what magpie sync will carry to a fleet machine once the
-planned `magpie-sync` component lands (the ADR is Proposed; nothing is
-implemented yet). Only the library (skills, MCP servers, instructions) will
-sync; providers, settings, profiles, agents, memory, usage and sign-ins will
-not. Provider registration and agent
+**ADR-016** fixes what magpie sync carries to a fleet machine, and the
+`magpie-sync` component implements it. Only the library (skills, MCP servers,
+instructions) syncs; providers, settings, profiles, agents, memory, usage and
+sign-ins do not. Provider registration and agent
 routing stay in the kit, because the hub provider's gateway key is stripped
 by `keys=no` and because a fleet binding (`hub/group/router-coding`) differs
 from the control machine's own (`group/router-coding`). The target posture is
@@ -90,6 +90,14 @@ file is the real boundary: the control machine that uploads it must run
 before any fleet node receives the passphrase. Sync settings live under
 `[services.magpie.sync]`, with exactly one transport table below it
 (`[services.magpie.sync.s3]`, `[services.magpie.sync.webdav]`).
+
+**ADR-018** adds packs: operator-installed apps (`scripts/packs/<name>/`
+or `~/.config/remote-agent-bootstrap/deploy/<name>/`) named by
+`[packs] enabled` in `config.toml`, kept out of the registry so they
+never become mandatory on every host. A pack must declare its probe and
+its uninstall or it is refused; `status.sh` reports them in a synthetic
+`packs` group and `--uninstall` removes them before the components. The
+first shipped pack is `agent-browser`.
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.

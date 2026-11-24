@@ -1,0 +1,22 @@
+# The agent-browser pack (ADR-018).
+#
+# agent-browser drives a headless Chromium over CDP and exposes itself as an
+# MCP server (`agent-browser mcp`), which is what an agent on a remote VM
+# needs. It is deliberately not Magpie Browser: Magpie Browser is the
+# operator's own signed-in Chrome through a hand-installed extension, and a
+# login nobody can see is not something a headless target can recover from.
+name    = "agent-browser"
+label   = "agent-browser"
+purpose = "Headless Chromium over CDP for agents, plus the browser MCP server."
+version = "0.36.0"
+
+# Runs on the target. `agent-browser --version` is the CLI's own check.
+probe = "agent-browser --version"
+
+# Node arrives with the extensions component (binary-deps.ts), and the
+# pack's install.sh needs node >= 24 for the launcher. Ordering against a
+# component is allowed and is satisfied before any pack runs.
+after = ["ext-deps"]
+
+install   = "script"
+uninstall = "script"
