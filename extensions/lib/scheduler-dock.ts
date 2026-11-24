@@ -15,7 +15,9 @@ import { formatInterval, type ArmedSchedule } from "./scheduler-status.ts";
 /** Characters of prompt text a dock line keeps before it is ellipsized. */
 const MAX_PROMPT_CHARS = 48;
 
-const GLYPHS = { wakeup: "⏱", loop: "↻", "self-paced": "↻" } as const;
+// ASCII only: the dock is user-facing text and must stay free of multi-byte
+// glyphs (see AGENTS.md "user-facing output").
+const GLYPHS = { wakeup: "*", loop: "~", "self-paced": "~" } as const;
 
 /** Local HH:MM today, or MM-DD HH:MM once the fire is on another day. */
 function clockTime(ms: number): string {
@@ -33,7 +35,7 @@ function clockTime(ms: number): string {
 function clipPrompt(prompt: string): string {
   const clean = replaceControlCharacters(prompt).trim();
   if (clean.length <= MAX_PROMPT_CHARS) return clean;
-  return `${cutByGrapheme(clean, MAX_PROMPT_CHARS - 1)}…`;
+  return `${cutByGrapheme(clean, MAX_PROMPT_CHARS - 3)}...`;
 }
 
 function label(item: ArmedSchedule): string {
@@ -43,7 +45,7 @@ function label(item: ArmedSchedule): string {
       return item.fireAt === undefined ? "wakeup" : `wakeup at ${clockTime(item.fireAt)}`;
     case "loop": {
       const every = `loop every ${formatInterval(item.intervalSeconds ?? 0)}`;
-      return item.fireAt === undefined ? every : `${every} · next ${clockTime(item.fireAt)}`;
+      return item.fireAt === undefined ? every : `${every} | next ${clockTime(item.fireAt)}`;
     }
     case "self-paced":
       // The model re-arms this one; there is no deadline to show.

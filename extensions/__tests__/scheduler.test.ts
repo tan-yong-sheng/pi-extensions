@@ -134,19 +134,19 @@ describe("footerText — one short line for everything armed", () => {
 	});
 
 	test("a pending wakeup counts down", () => {
-		expect(footerText([{ kind: "wakeup", prompt: "x", fireAt: now + 120_000 }], now)).toBe("⏱ wakeup 2m");
+		expect(footerText([{ kind: "wakeup", prompt: "x", fireAt: now + 120_000 }], now)).toBe("* wakeup 2m");
 	});
 
 	test("a due wakeup says now", () => {
-		expect(footerText([{ kind: "wakeup", prompt: "x", fireAt: now - 1, due: true }], now)).toBe("⏱ wakeup now");
+		expect(footerText([{ kind: "wakeup", prompt: "x", fireAt: now - 1, due: true }], now)).toBe("* wakeup now");
 	});
 
 	test("a loop shows its interval and next fire", () => {
-		expect(footerText([{ kind: "loop", prompt: "x", intervalSeconds: 300, fireAt: now + 60_000 }], now)).toBe("⏱ loop 5m in 1m");
+		expect(footerText([{ kind: "loop", prompt: "x", intervalSeconds: 300, fireAt: now + 60_000 }], now)).toBe("* loop 5m in 1m");
 	});
 
 	test("self-paced has no countdown", () => {
-		expect(footerText([{ kind: "self-paced", prompt: "x" }], now)).toBe("⏱ loop self-paced");
+		expect(footerText([{ kind: "self-paced", prompt: "x" }], now)).toBe("* loop self-paced");
 	});
 
 	test("several armed items join on one line, or fall back to a count", () => {
@@ -154,11 +154,11 @@ describe("footerText — one short line for everything armed", () => {
 			{ kind: "wakeup", prompt: "x", fireAt: now + 60_000 },
 			{ kind: "loop", prompt: "y", intervalSeconds: 300, fireAt: now + 60_000 },
 		];
-		expect(footerText(items, now)).toBe("⏱ wakeup 1m · loop 5m in 1m");
+		expect(footerText(items, now)).toBe("* wakeup 1m | loop 5m in 1m");
 
 		// Over the width budget the line degrades to a count instead of wrapping.
 		const long: ArmedSchedule[] = Array.from({ length: 6 }, () => ({ kind: "self-paced" as const, prompt: "p" }));
-		expect(footerText(long, now)).toBe("⏱ 6 scheduled");
+		expect(footerText(long, now)).toBe("* 6 scheduled");
 	});
 });
 
@@ -221,7 +221,7 @@ describe("Scheduler — status() and the footer sink", () => {
 		const [item] = scheduler.status();
 		expect(item).toMatchObject({ kind: "wakeup", prompt: "check the build" });
 		expect(item?.fireAt).toBeGreaterThan(Date.now());
-		expect(seen.at(-1)).toMatch(/^⏱ wakeup /);
+		expect(seen.at(-1)).toMatch(/^\* wakeup /);
 
 		scheduler.cancelWakeup();
 		expect(scheduler.status()).toEqual([]);
@@ -274,7 +274,7 @@ describe("Scheduler — status() and the footer sink", () => {
 		const second: (string | undefined)[] = [];
 		scheduler.setStatusSink((text) => second.push(text));
 		expect(second).toHaveLength(1);
-		expect(second[0]).toMatch(/^⏱ wakeup /);
+		expect(second[0]).toMatch(/^\* wakeup /);
 		scheduler.stopAll();
 	});
 });
