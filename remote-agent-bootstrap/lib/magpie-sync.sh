@@ -24,31 +24,41 @@
 # config at deploy time, exactly like the gateway key.
 #
 # jq emits one value per line, in this order:
-#   transport, sub.url, sub.endpoint, sub.region, sub.path_style,
+#   enabled, transport, sub.url, sub.endpoint, sub.region, sub.path_style,
 #   sub.access_key_id, sections-csv, keys, follow, auto_minutes
 # All are space-free (URLs, key ids, csv lists, yes/no/on/off, numbers),
 # so the line-per-value split is safe. read -r in a loop, not mapfile:
 # the kit also runs on macOS's bash 3.2, which has no mapfile.
+#
+# `enabled` comes first so the target script can tell "not configured"
+# (skip) apart from "configured but incomplete" (fail): a missing url or
+# an unsupported transport must not pass as a successful deploy.
+# `sections` defaults to library when the key is absent, and stays empty
+# for an explicit empty list or a non-list, which the target script
+# rejects - sections is a positive allowlist, never a default.
 load_magpie_sync() {
   local vals
   vals="$(rb_config_parsed "$CONFIG_FILE" 2>/dev/null | jq -r '
     .services.magpie.sync // {} |
-    if .enabled != true then empty else
+    if .enabled == true then
       (.transport // "s3") as $t |
       (.[$t] // {}) as $sub |
       [
+        "yes",
         $t,
         ($sub.url // ""),
         ($sub.endpoint // ""),
         ($sub.region // "auto"),
         (if ($sub.path_style // false) then "yes" else "no" end),
         ($sub.access_key_id // ""),
-        ((.sections // []) | join(",")),
+        (if (.sections | type) == "array" then (.sections | join(","))
+         elif .sections == null then "library"
+         else "" end),
         (if (.keys // false) then "yes" else "no" end),
         (if (.follow == null or .follow) then "on" else "off" end),
         ((.auto_minutes // 0) | tostring)
-      ] | .[]
-    end
+      ]
+    else ["no"] end | .[]
   ' 2>/dev/null)" || vals=""
   local -a fields=()
   if [ -n "$vals" ]; then
@@ -56,12 +66,12 @@ load_magpie_sync() {
       fields+=("$line")
     done <<< "$vals"
   fi
-  while [ "${#fields[@]}" -lt 10 ]; do fields+=(""); done
+  while [ "${#fields[@]}" -lt 11 ]; do fields+=(""); done
   local -a names=(
-    MAGPIE_SYNC_TRANSPORT MAGPIE_SYNC_URL MAGPIE_SYNC_ENDPOINT
-    MAGPIE_SYNC_REGION MAGPIE_SYNC_PATH_STYLE MAGPIE_SYNC_ACCESS_KEY_ID
-    MAGPIE_SYNC_SECTIONS MAGPIE_SYNC_KEYS MAGPIE_SYNC_FOLLOW
-    MAGPIE_SYNC_AUTO_MINUTES
+    MAGPIE_SYNC_ENABLED MAGPIE_SYNC_TRANSPORT MAGPIE_SYNC_URL
+    MAGPIE_SYNC_ENDPOINT MAGPIE_SYNC_REGION MAGPIE_SYNC_PATH_STYLE
+    MAGPIE_SYNC_ACCESS_KEY_ID MAGPIE_SYNC_SECTIONS MAGPIE_SYNC_KEYS
+    MAGPIE_SYNC_FOLLOW MAGPIE_SYNC_AUTO_MINUTES
   )
   local i n
   for i in "${!names[@]}"; do
@@ -106,5 +116,6 @@ deploy_magpie_sync_component() {
     "${MAGPIE_SYNC_ENDPOINT:-}" "${MAGPIE_SYNC_REGION:-}" \
     "${MAGPIE_SYNC_PATH_STYLE:-}" "${MAGPIE_SYNC_ACCESS_KEY_ID:-}" \
     "${MAGPIE_SYNC_SECTIONS:-}" "${MAGPIE_SYNC_KEYS:-}" \
-    "${MAGPIE_SYNC_FOLLOW:-}" "${MAGPIE_SYNC_AUTO_MINUTES:-}"
+    "${MAGPIE_SYNC_FOLLOW:-}" "${MAGPIE_SYNC_AUTO_MINUTES:-}" \
+    "${MAGPIE_SYNC_ENABLED:-}"
 }
