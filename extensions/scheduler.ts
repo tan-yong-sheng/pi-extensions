@@ -43,13 +43,11 @@
 
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { footerText, statusReport, type ArmedSchedule } from "./lib/scheduler-status.ts";
+import { schedulerDockWidget } from "./lib/scheduler-dock.ts";
+import { SchedulerStatus, statusReport, type ArmedSchedule } from "./lib/scheduler-status.ts";
 import { lastWakeupEntry, restorePlan, WAKEUP_ENTRY, type WakeupEntry } from "./lib/scheduler-restore.ts";
+import { MAX_DELAY_S, MAX_LOOP_S, MIN_DELAY_S, dynamicPrompt, parseLoop } from "./lib/scheduler-loop.ts";
 
-const MIN_DELAY_S = 60;
-const MAX_DELAY_S = 3600;
-// setInterval treats a delay above 2^31-1 ms as 1 ms.
-const MAX_LOOP_S = 24 * 86400;
 
 const wakeupParams = Type.Object({
   delaySeconds: Type.Optional(Type.Number({ description: `Seconds until the wakeup (${MIN_DELAY_S}-${MAX_DELAY_S})` })),
@@ -61,39 +59,6 @@ const wakeupParams = Type.Object({
 
 function clampDelay(seconds: number): number {
   return Math.min(MAX_DELAY_S, Math.max(MIN_DELAY_S, Math.round(seconds)));
-}
-
-const UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
-
-type LoopCommand =
-  | { kind: "stop" }
-  | { kind: "status" }
-  | { kind: "usage"; reason?: string }
-  | { kind: "fixed"; seconds: number; prompt: string }
-  | { kind: "dynamic"; prompt: string };
-
-export function parseLoop(args: string): LoopCommand {
-  const text = args.trim();
-  if (!text) return { kind: "usage" };
-  if (text === "stop") return { kind: "stop" };
-  if (text === "status") return { kind: "status" };
-  const m = /^(\d+)([smhd])(?:\s+([\s\S]+))?$/.exec(text);
-  if (m) {
-    const seconds = Number(m[1]) * UNIT_SECONDS[m[2]];
-    if (!m[3]) return { kind: "usage" };
-    if (seconds > MAX_LOOP_S) return { kind: "usage", reason: "Intervals over 24 days are not supported." };
-    return { kind: "fixed", seconds, prompt: m[3].trim() };
-  }
-  return { kind: "dynamic", prompt: text };
-}
-
-function dynamicPrompt(prompt: string): string {
-  return (
-    `${prompt}\n\n` +
-    `[/loop, self-paced] When this iteration is done, call schedule_wakeup with prompt "/loop ${prompt}" ` +
-    `and a delay that fits what you are waiting for (${MIN_DELAY_S} to ${MAX_DELAY_S} seconds) to run it again. ` +
-    `Skip the call to end the loop.`
-  );
 }
 
 /**
@@ -119,9 +84,9 @@ export class Scheduler {
   private wakeupPrompt?: string;
   private loopInfo?: { seconds: number; prompt: string; nextFireAt: number };
   private selfPacedPrompt?: string;
-  private statusTimer?: NodeJS.Timeout;
-  private lastStatusText?: string;
-  private statusSink?: (text: string | undefined) => void;
+  // Footer and dock live in lib/scheduler-status.ts; it pulls the armed set
+  // from status() on every refresh so it cannot hold a stale copy.
+  private readonly statusSurface = new SchedulerStatus(() => this.status());
 
   constructor(private readonly pi: ExtensionAPI) {}
 
@@ -315,65 +280,45 @@ export class Scheduler {
 
   /** Where the footer line goes; undefined text clears it. */
   setStatusSink(sink: ((text: string | undefined) => void) | undefined): void {
-    this.statusSink = sink;
-    this.refreshStatus();
+    this.statusSurface.setStatusSink(sink);
   }
 
-  private emitStatus(text: string | undefined): void {
-    try {
-      this.statusSink?.(text);
-    } catch {
-      // Stale runtime: the footer is cosmetic, never worth crashing over.
-    }
+  /** Where the dock panel goes; undefined items clear it. */
+  setDockSink(sink: ((items: readonly ArmedSchedule[] | undefined) => void) | undefined): void {
+    this.statusSurface.setDockSink(sink);
   }
 
-  /**
-   * Recompute the footer line and keep a 1s ticker alive only while a
-   * countdown can change, so the footer stays honest without polling an idle
-   * session. A self-paced loop has no deadline, so its footer text is
-   * constant and needs no ticker. The sink is called only on change.
-   */
   private refreshStatus(): void {
-    const items = this.status();
-    if (items.length === 0) {
-      if (this.statusTimer !== undefined) {
-        clearInterval(this.statusTimer);
-        this.statusTimer = undefined;
-      }
-      if (this.lastStatusText !== undefined) {
-        this.lastStatusText = undefined;
-        this.emitStatus(undefined);
-      }
-      return;
-    }
-    // Only a countdown that can still change needs the ticker: a due wakeup
-    // shows a fixed "wakeup now", and a loop's next fire is already due.
-    const needsTicker = items.some((item) => item.fireAt !== undefined && !item.due && item.fireAt > Date.now());
-    if (needsTicker && this.statusTimer === undefined) {
-      this.statusTimer = setInterval(() => this.refreshStatus(), 1000);
-      this.statusTimer.unref();
-    } else if (!needsTicker && this.statusTimer !== undefined) {
-      clearInterval(this.statusTimer);
-      this.statusTimer = undefined;
-    }
-    const text = footerText(items, Date.now());
-    if (text !== this.lastStatusText) {
-      this.lastStatusText = text;
-      this.emitStatus(text);
-    }
+    this.statusSurface.refresh();
   }
 }
+
+const DOCK_KEY = "scheduler-dock";
 
 export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void {
   // The footer lives on the UI context, valid only while a session is
   // attached; `statusUi` is refreshed on every session_start so a /reload
   // swaps in the new runtime's UI instead of writing to a dead one.
   let statusUi: ExtensionUIContext | undefined;
+  // Widgets need a live UI; print/RPC sessions have none.
+  let dockHasUI = false;
   scheduler.setStatusSink((text) => {
     try {
       statusUi?.setStatus("scheduler", text);
     } catch {
       // Stale runtime: the footer is cosmetic.
+    }
+  });
+  scheduler.setDockSink((items) => {
+    try {
+      if (statusUi === undefined || !dockHasUI) return;
+      if (items === undefined || items.length === 0) {
+        statusUi.setWidget(DOCK_KEY, undefined);
+        return;
+      }
+      statusUi.setWidget(DOCK_KEY, schedulerDockWidget(items));
+    } catch {
+      // Stale runtime: the dock is cosmetic.
     }
   });
 
@@ -443,6 +388,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
   // module holds. Restore the pending work from the session file.
   pi.on("session_start", (event, ctx) => {
     statusUi = ctx.ui;
+    dockHasUI = ctx.hasUI;
     // `new` and `fork` are different sessions: a forked copy of the entries
     // must not inherit a wakeup the original session still owns.
     if (event.reason !== "reload" && event.reason !== "resume") return;
@@ -474,6 +420,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
     description: "Run a prompt on an interval (/loop 5m <prompt>), self-paced (/loop <prompt>), check what's armed (/loop status), or stop (/loop stop)",
     async handler(args: string, ctx: ExtensionCommandContext) {
       statusUi = ctx.ui;
+      dockHasUI = ctx.hasUI;
       const cmd = parseLoop(args);
       const midRun = !ctx.isIdle();
 
