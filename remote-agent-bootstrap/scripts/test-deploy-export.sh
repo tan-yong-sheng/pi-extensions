@@ -173,6 +173,14 @@ exit 0
 EOF
 chmod +x "$work/bin/magpie" "$work/bin/t3"
 
+# The deploy's own environment must not decide the values under test.
+# ADR-009 decision 5 makes an already-exported control variable win over
+# the file, so a developer who exports MAGPIE_GATEWAY_KEY (or leaves
+# CONFIG_FILE pointing at their own config) would silently make this test
+# compare THEIR values against the sentinels - it would fail on a
+# correct deploy and pass on a broken one. The run below clears all four
+# for the child, so the file is the only source of truth.
+
 # transport_resolve re-checks whether a bare name is an InstaBox machine on
 # every call, and that check is an HTTPS request to the real API
 # (lib/api.sh, IB_API_URL). A fake curl that refuses instantly keeps the
@@ -185,6 +193,8 @@ EOF
 chmod +x "$work/bin/curl"
 
 out="$(cd "$DIR" && \
+  env -u MAGPIE_GATEWAY_KEY -u MAGPIE_GATEWAY_URL -u TAILSCALE_AUTH_KEY \
+      -u CONFIG_FILE \
   XDG_CONFIG_HOME="$work" \
   SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config" \
   SSH_LOG="$SSH_LOG" SCP_LOG="$SCP_LOG" REMOTE_FS="$REMOTE_FS" \
