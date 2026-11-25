@@ -28,6 +28,7 @@ the area you are changing; the ADR index says which.
 | [ADR-014](docs/ADR-014-config-toml-is-the-only-prerequisite.md) | `config.toml` is the only prerequisite; `ssh_config` is a convenience |
 | [ADR-015](docs/ADR-015-preflight-validates-credentials.md) | The deploy validates its credentials before it spends money |
 | [ADR-016](docs/ADR-016-fleet-sync-carries-the-library-only.md) | Fleet sync carries the library only; provider and agent routing stay kit-driven |
+| [ADR-017](docs/ADR-017-control-plane-keys-one-list.md) | The `[control]` keys have one declared list (`RB_CONTROL_KEYS`) |
 
 Four more **ADR documents are not on this branch yet**. Read them on the
 `docs/secrets-hooks-spec` branch and check each ADR's Status line before you

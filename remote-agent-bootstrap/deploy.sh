@@ -136,13 +136,11 @@ ensure_config_parsed() {
 # the file's key: `MAGPIE_GATEWAY_KEY` finds `magpie_gateway_key` (ADR-009
 # writes control keys in lowercase). A value already in the environment
 # wins (ADR-009 decision 5), so the operator's shell overrides the file.
+#
+# The export lives in lib/config.sh (rb_control_export) so the tests can
+# drive it without running the deploy.
 load_control() {
-  local v value
-  for v in $(rb_control_keys); do
-    [ -n "${!v:-}" ] && continue
-    value="$(rb_config_get control "$v")" || return 1
-    [ -n "$value" ] && printf 'export %s=%q\n' "$v" "$value"
-  done
+  rb_control_export "$CONFIG_FILE"
 }
 # load_magpie_sync, stage_magpie_sync_secrets and deploy_magpie_sync_component
 # live in lib/magpie-sync.sh (sourced above).

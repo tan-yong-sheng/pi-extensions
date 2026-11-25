@@ -45,17 +45,23 @@ a `[target]` value is never exported into the kit's own environment.
    TAILSCALE_AUTH_KEY:optional:secret
    ```
 
-2. **`deploy.sh` consumes the list.** `load_control` iterates
-   `rb_control_keys` instead of a hardcoded list, so a key is exported the
-   moment it is declared. The environment still wins over `config.toml`, and
-   only `[control]` names are exportable — `[target]` and `[accounts]` are
-   never exported. That precedence contract is unchanged.
+2. **`deploy.sh` consumes the list.** `load_control` calls
+   `rb_control_export` (`lib/config.sh`), which iterates `rb_control_keys`
+   instead of a hardcoded list, so a key is exported the moment it is
+   declared. The environment still wins over `config.toml`, and only
+   `[control]` names are exportable — `[target]` and `[accounts]` are never
+   exported. That precedence contract is unchanged. The export lives in
+   `lib/config.sh` so the tests can drive the production path without
+   running the deploy.
 
 3. **`required` and `kind` are schema, validated rather than enforced.**
    `scripts/test-config.sh` asserts that every line has the
    `NAME:required|optional:secret|setting` shape, that the names are unique,
-   and that the three known keys carry the right flags. No production code
-   branches on these fields yet. They exist so a future consumer (status
+   and that the known keys carry the right flags. It also drives
+   `rb_control_export` against a fixture config to prove a declared key is
+   exported, a key already in the environment is left alone, and a key the
+   manifest does not declare is never exported. No production code
+   branches on the `required` and `kind` fields yet. They exist so a future consumer (status
    reporting, a stricter preflight) has a declared source instead of another
    hand-maintained list. This is deliberately minimal: the manifest earns its
    keep by removing the four-place duplication, not by adding behaviour.
@@ -87,10 +93,11 @@ None.
 ## References
 
 - `lib/config.sh` — `RB_CONTROL_KEYS`, `rb_control_keys`,
-  `rb_control_key_attr`, `rb_config_export_control`
+  `rb_control_key_attr`, `rb_control_export`, `rb_config_export_control`
 - `deploy.sh` — `load_control`
 - `lib/preflight.sh` — `rb_preflight_deploy`
-- `scripts/test-config.sh` — manifest shape tests and the docs drift guard
+- `scripts/test-config.sh` — manifest shape tests, the export tests, and the
+  docs drift guard
 - `README.md`, `GUIDE.md` — `[control]` documentation
 - ADR-014 (`config.toml` is the only prerequisite)
 - ADR-015 (the deploy validates its credentials before it spends money)
