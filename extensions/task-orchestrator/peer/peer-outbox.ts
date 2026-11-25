@@ -16,10 +16,18 @@
 //
 // Reload rule: the durable rows are TRUTH (file-backed under
 // bgTasksTmpDir()); every state change is persisted synchronously.
+//
+// Concurrency rule: every Pi session on the machine shares one
+// peer-outbox.json. Mutations go through an atomic read-modify-write
+// (lock file + temp-file rename) and a row is CLAIMED before it is sent,
+// so two sessions never send the same row and one session never erases
+// another's row. An interrupted send leaves the row pending but NOT
+// auto-retryable, because the outcome is unknown: only an explicit retry
+// may send it again.
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { bgTasksTmpDir } from "../model/task-state.ts";
 
 /** Outbound row states.
@@ -43,6 +51,9 @@ export type PeerOutboundRow = {
 	messageId?: string;
 	lastError?: string;
 	nextAttemptAt?: number;
+	/** When this session claimed the row for sending. A fresh claim blocks
+	 * other sessions from sending the same row. */
+	claimedAt?: number;
 	createdAt: number;
 	updatedAt: number;
 };
@@ -51,10 +62,9 @@ export type PeerState = {
 	outbound: PeerOutboundRow[];
 };
 
-/** The transport result, normalized away from the upstream tool's shape.
- * `retryable` says the transport itself called this temporary. */
+/** The transport result, normalized away from the upstream tool shape. */
 export type PeerSendResult = {
-	/** Upstream receipt status: submitted | queued | accepted | refused. */
+	/** Upstream status: submitted, queued, accepted, refused, ... */
 	status: string;
 	messageId?: string;
 	error?: string;
@@ -65,9 +75,15 @@ export interface PeerTransport {
 	send(row: PeerOutboundRow): Promise<PeerSendResult>;
 }
 
+/** Durable storage for the queue.
+ *
+ * `update` is an atomic read-modify-write: concurrent sessions cannot
+ * lose each other's rows. `load` is a plain read. */
 export interface PeerStore {
 	load(): PeerState;
-	save(state: PeerState): void;
+	/** Atomic read-modify-write. `now` is the timestamp used for
+	 * pruning, so a caller with its own clock decides what is old. */
+	update(mutate: (state: PeerState) => void, now?: number): PeerState;
 }
 
 /** How long a row waits before the next attempt. Doubles per attempt and
@@ -78,6 +94,11 @@ export const PEER_BACKOFF_MAX_MS = 5 * 60_000;
 /** Non-pending rows older than this are dropped on save. A peer row that
  * nobody retried for a week is dead weight, not history. */
 export const PEER_ROW_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** How long a send claim is honoured. A session that dies mid-send leaves
+ * the claim behind; after the lease another session may claim the row,
+ * but only an explicit retry re-arms it for automatic sending. */
+export const PEER_CLAIM_LEASE_MS = 60_000;
 
 /** Upstream error codes that mean "come back later": the receiver is busy,
  * its queue is full, or it is rate limiting. */
@@ -93,6 +114,10 @@ export const PEER_UNCERTAIN_CODES = new Set([
 	"invalid_response",
 	"invalid_receipt",
 ]);
+
+/** Transport statuses whose outcome is unknown. A thrown exception is
+ * reported with this status, so it is never mistaken for a refusal. */
+export const PEER_UNCERTAIN_STATUSES = new Set(["transport_error", "timeout", "cancelled"]);
 
 export function peerBackoffMs(attempts: number): number {
 	const exponent = Math.max(0, attempts - 1);
@@ -117,7 +142,6 @@ export function isLatchedRefusal(error: string | undefined): boolean {
 export type PeerOutcome = {
 	state: PeerOutboundState;
 	reason?: string;
-	/** When the row may be attempted again (auto rows only). */
 	nextAttemptAt?: number;
 	/** Whether the next flush may attempt this row without an explicit
 	 * retry. */
@@ -131,7 +155,8 @@ export type PeerOutcome = {
  * - busy / queue_full / rate_limited -> pending, retried with backoff.
  * - latched receiver ("Observed cancellation") -> pending, retried with
  *   backoff: the receiver comes back.
- * - unknown receipt -> pending but NOT auto-retried.
+ * - unknown receipt (or a thrown transport error) -> pending but NOT
+ *   auto-retried.
  * - anything else -> dropped. */
 export function classifyOutcome(
 	result: PeerSendResult,
@@ -153,7 +178,7 @@ export function classifyOutcome(
 	if (isLatchedRefusal(error)) {
 		return { state: "pending", reason: error, nextAttemptAt: backoff, auto: true };
 	}
-	if (code && PEER_UNCERTAIN_CODES.has(code)) {
+	if ((code && PEER_UNCERTAIN_CODES.has(code)) || PEER_UNCERTAIN_STATUSES.has(result.status)) {
 		return { state: "pending", reason: error ?? `transport uncertain (${result.status})`, auto: false };
 	}
 	return { state: "dropped", reason: error ?? `transport refused (${result.status})`, auto: false };
@@ -182,6 +207,7 @@ function coerceRow(value: unknown): PeerOutboundRow | undefined {
 		messageId: typeof value.messageId === "string" ? value.messageId : undefined,
 		lastError: typeof value.lastError === "string" ? value.lastError : undefined,
 		nextAttemptAt: typeof value.nextAttemptAt === "number" ? value.nextAttemptAt : undefined,
+		claimedAt: typeof value.claimedAt === "number" ? value.claimedAt : undefined,
 		createdAt: typeof value.createdAt === "number" ? value.createdAt : 0,
 		updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
 	};
@@ -196,26 +222,86 @@ function coerceState(value: unknown): PeerState {
 	};
 }
 
+/** Drop terminal rows that nobody retried for a week. Pending rows are
+ * never pruned: they still carry a message the receiver has not taken. */
+export function pruneRows(state: PeerState, now: number): void {
+	state.outbound = state.outbound.filter((row) => {
+		if (row.state === "pending") return true;
+		return now - row.updatedAt < PEER_ROW_MAX_AGE_MS;
+	});
+}
+
 export function peerStatePath(): string {
 	return join(bgTasksTmpDir(), "peer-outbox.json");
 }
 
+function sleepMs(ms: number): void {
+	const until = Date.now() + ms;
+	while (Date.now() < until) {
+		// Busy wait: the critical section is a single file write.
+	}
+}
+
+/** File-backed store.
+ *
+ * - Writes are atomic: a temp file is written and renamed over the
+ *   target, so an interrupted write cannot leave invalid JSON.
+ * - Updates are serialized with a lock file, so two Pi sessions cannot
+ *   lose each other's rows.
+ * - Write failures are thrown: a message that could not be made durable
+ *   must not be reported as durable. */
 export function filePeerStore(path: string = peerStatePath()): PeerStore {
+	const lockPath = `${path}.lock`;
+	const read = (): PeerState => {
+		try {
+			return coerceState(JSON.parse(readFileSync(path, "utf8")));
+		} catch {
+			return { outbound: [] };
+		}
+	};
+	const write = (state: PeerState): void => {
+		const dir = dirname(path);
+		mkdirSync(dir, { recursive: true });
+		const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+		writeFileSync(tmp, JSON.stringify(state), "utf8");
+		renameSync(tmp, path);
+	};
+	const withLock = <T>(body: () => T): T => {
+		let handle: number | undefined;
+		for (let attempt = 0; attempt < 200; attempt++) {
+			try {
+				handle = openSync(lockPath, "wx");
+				break;
+			} catch {
+				sleepMs(10);
+			}
+		}
+		if (handle === undefined) throw new Error(`peer outbox lock busy: ${lockPath}`);
+		try {
+			return body();
+		} finally {
+			try {
+				closeSync(handle);
+			} catch {
+				// The handle is already gone; the lock file still needs removing.
+			}
+			try {
+				unlinkSync(lockPath);
+			} catch {
+				// Another session may have cleaned it up already.
+			}
+		}
+	};
 	return {
-		load(): PeerState {
-			try {
-				return coerceState(JSON.parse(readFileSync(path, "utf8")));
-			} catch {
-				return { outbound: [] };
-			}
-		},
-		save(state: PeerState): void {
-			try {
-				writeFileSync(path, JSON.stringify(state), "utf8");
-			} catch {
-				// Best effort: a failed write loses replayability for this
-				// row, never the caller's turn.
-			}
+		load: read,
+		update(mutate: (state: PeerState) => void, now?: number): PeerState {
+			return withLock(() => {
+				const state = read();
+				mutate(state);
+				pruneRows(state, now ?? Date.now());
+				write(state);
+				return state;
+			});
 		},
 	};
 }
@@ -226,8 +312,12 @@ export function memoryPeerStore(seed: PeerState = { outbound: [] }): PeerStore {
 		load(): PeerState {
 			return { outbound: state.outbound.map((row) => ({ ...row })) };
 		},
-		save(next: PeerState): void {
+		update(mutate: (state: PeerState) => void, now?: number): PeerState {
+			const next: PeerState = { outbound: state.outbound.map((row) => ({ ...row })) };
+			mutate(next);
+			pruneRows(next, now ?? Date.now());
 			state = { outbound: next.outbound.map((row) => ({ ...row })) };
+			return state;
 		},
 	};
 }
@@ -249,9 +339,9 @@ export class PeerOutbox {
 	}
 
 	/** Queue a message. It is durable before the first attempt, so a
-	 * refusal cannot lose it. */
+	 * refusal cannot lose it. A storage failure throws: the caller must
+	 * not claim the message is durable when it is not. */
 	submit(target: string, message: string, summary?: string): PeerOutboundRow {
-		const state = this.store.load();
 		const at = this.now();
 		const row: PeerOutboundRow = {
 			id: randomUUID(),
@@ -264,8 +354,9 @@ export class PeerOutbox {
 			createdAt: at,
 			updatedAt: at,
 		};
-		state.outbound.push(row);
-		this.persist(state);
+		this.store.update((state) => {
+			state.outbound.push(row);
+		}, this.now());
 		return row;
 	}
 
@@ -281,89 +372,92 @@ export class PeerOutbox {
 	 * lets the next flush try again. Used after the operator resumed the
 	 * receiver, or to re-attempt an uncertain receipt. */
 	retry(id: string): PeerOutboundRow | undefined {
-		const state = this.store.load();
-		const row = state.outbound.find((r) => r.id === id);
-		if (!row) return undefined;
-		if (row.state === "confirmed" || row.state === "dropped") return row;
-		row.state = "pending";
-		row.auto = true;
-		row.nextAttemptAt = undefined;
-		row.updatedAt = this.now();
-		this.persist(state);
-		return row;
+		let found: PeerOutboundRow | undefined;
+		this.store.update((state) => {
+			const row = state.outbound.find((r) => r.id === id);
+			if (!row) return;
+			if (row.state === "confirmed" || row.state === "dropped") {
+				found = { ...row };
+				return;
+			}
+			row.state = "pending";
+			row.auto = true;
+			row.nextAttemptAt = undefined;
+			row.claimedAt = undefined;
+			row.updatedAt = this.now();
+			found = { ...row };
+		}, this.now());
+		return found;
 	}
 
-	/** Attempt one row now, ignoring its backoff. Used by the explicit
-	 * send path (the caller just queued it) and by an explicit retry. */
+	/** Send one row once, if it is due and nobody else has claimed it.
+	 *
+	 * The row is claimed and marked non-auto BEFORE the send, so an
+	 * interrupted send cannot repeat itself and no other session sends
+	 * the same row. The outcome is persisted immediately after the send. */
 	async attempt(id: string): Promise<{ row: PeerOutboundRow; outcome: PeerOutcome } | undefined> {
-		const state = this.store.load();
-		const row = state.outbound.find((r) => r.id === id);
-		if (!row) return undefined;
-		if (row.state === "confirmed" || row.state === "dropped") {
-			return { row, outcome: { state: row.state, reason: row.lastError, auto: false } };
-		}
-		row.state = "pending";
-		row.auto = true;
-		const now = this.now();
-		row.attempts += 1;
-		row.updatedAt = now;
-		const result = await this.sendThrough(row);
-		const outcome = classifyOutcome(result, row.attempts, now);
-		this.applyOutcome(row, outcome, result, now);
-		this.persist(state);
-		return { row, outcome };
-	}
-
-	/** Attempt every due row. Returns a per-row outcome list. */
-	async flush(): Promise<Array<{ row: PeerOutboundRow; outcome: PeerOutcome }>> {
-		const state = this.store.load();
-		const now = this.now();
-		const results: Array<{ row: PeerOutboundRow; outcome: PeerOutcome }> = [];
-		for (const row of state.outbound) {
-			if (row.state !== "pending" || !row.auto) continue;
-			if (row.nextAttemptAt !== undefined && row.nextAttemptAt > now) continue;
+		const at = this.now();
+		let claimed: PeerOutboundRow | undefined;
+		this.store.update((state) => {
+			const row = state.outbound.find((r) => r.id === id);
+			if (!row) return;
+			if (row.state !== "pending") return;
+			if (row.claimedAt !== undefined && at - row.claimedAt < PEER_CLAIM_LEASE_MS) return;
+			row.claimedAt = at;
 			row.attempts += 1;
-			row.updatedAt = now;
-			const result = await this.sendThrough(row);
-			const outcome = classifyOutcome(result, row.attempts, now);
-			this.applyOutcome(row, outcome, result, now);
-			results.push({ row, outcome });
-		}
-		this.persist(state);
-		return results;
-	}
+			// Unknown outcome until the send returns: block the automatic
+			// retry so an interrupted send is not sent twice.
+			row.auto = false;
+			row.nextAttemptAt = undefined;
+			row.updatedAt = at;
+			claimed = { ...row };
+		}, this.now());
+		if (!claimed) return undefined;
 
-	private async sendThrough(row: PeerOutboundRow): Promise<PeerSendResult> {
+		let result: PeerSendResult;
 		try {
-			return await this.transport.send(row);
+			result = await this.transport.send(claimed);
 		} catch (error) {
-			return {
-				status: "transport_error",
-				error: error instanceof Error ? error.message : String(error),
-				retryable: false,
-			};
+			const message = error instanceof Error ? error.message : String(error);
+			result = { status: "transport_error", error: `transport_error: ${message}`, retryable: false };
 		}
+
+		const outcome = classifyOutcome(result, claimed.attempts, this.now());
+		let finalRow: PeerOutboundRow | undefined;
+		this.store.update((state) => {
+			const row = state.outbound.find((r) => r.id === id);
+			if (!row) return;
+			row.state = outcome.state;
+			row.auto = outcome.auto;
+			row.nextAttemptAt = outcome.nextAttemptAt;
+			row.lastError = outcome.reason;
+			row.messageId = result.messageId ?? row.messageId;
+			row.claimedAt = undefined;
+			row.updatedAt = this.now();
+			finalRow = { ...row };
+		}, this.now());
+		if (!finalRow) return undefined;
+		return { row: finalRow, outcome };
 	}
 
-	private applyOutcome(
-		row: PeerOutboundRow,
-		outcome: PeerOutcome,
-		result: PeerSendResult,
-		now: number,
-	): void {
-		row.state = outcome.state;
-		row.lastError = outcome.reason;
-		row.nextAttemptAt = outcome.nextAttemptAt;
-		row.auto = outcome.auto;
-		if (result.messageId) row.messageId = result.messageId;
-		row.updatedAt = now;
-	}
-
-	private persist(state: PeerState): void {
+	/** Attempt every row that is due for an automatic retry.
+	 *
+	 * `exclude` keeps one row out of the sweep, so a caller can retry a
+	 * specific row without the sweep sending it first. */
+	async flush(exclude?: string): Promise<Array<{ row: PeerOutboundRow; outcome: PeerOutcome }>> {
 		const now = this.now();
-		state.outbound = state.outbound.filter(
-			(row) => row.state === "pending" || now - row.createdAt <= PEER_ROW_MAX_AGE_MS,
-		);
-		this.store.save(state);
+		const due = this.list().filter((row) => {
+			if (row.id === exclude) return false;
+			if (row.state !== "pending" || !row.auto) return false;
+			if (row.nextAttemptAt !== undefined && row.nextAttemptAt > now) return false;
+			if (row.claimedAt !== undefined && now - row.claimedAt < PEER_CLAIM_LEASE_MS) return false;
+			return true;
+		});
+		const results: Array<{ row: PeerOutboundRow; outcome: PeerOutcome }> = [];
+		for (const row of due) {
+			const outcome = await this.attempt(row.id);
+			if (outcome) results.push(outcome);
+		}
+		return results;
 	}
 }

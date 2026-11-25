@@ -48,10 +48,15 @@ policy stays upstream's.**
 
 1. `peer/peer-outbox.ts` owns the outbound row: target, message, state
    (`pending` | `sent` | `confirmed` | `dropped`), attempt count, the
-   `auto` flag, the last error, and the next attempt time. Rows live in a
-   JSON file under the extension's shared tmp root
+   `auto` flag, the last error, the next attempt time, and the claim
+   lease. Rows live in a JSON file under the extension's shared tmp root
    (`bgTasksTmpDir()/peer-outbox.json`) and every state change is written
    synchronously, so a refusal cannot lose a message.
+   Every mutation is an atomic read-modify-write (temp file + rename,
+   serialized by a lock file), so two Pi sessions sharing the file cannot
+   erase each other's rows. A row is claimed before it is sent, so the
+   same row is never sent twice, and a failed write throws instead of
+   being reported as durable.
 2. The transport is injected. `index.ts` calls the upstream
    `send_pi_message` tool through `ctx.executeTool(...)` and adapts the
    tool-call outcome in `peer/peer-transport.ts`. The outbox never
@@ -78,7 +83,9 @@ policy stays upstream's.**
 5. The latched `stopped` refusal is recognised as a latched refusal and
    kept: the receiver comes back when the operator resumes it or the
    process restarts, and the queued row is delivered then.
-6. The inbound policy is upstream's, not ours. The receiver decides
+6. An interrupted send leaves the row `pending` with `auto: false`: the
+   outcome is unknown, so only an explicit `retry` may send it again.
+7. The inbound policy is upstream's, not ours. The receiver decides
    accept/refuse through its own `--cross-session-inbound` flag; this
    extension does not register an inbound listener and does not shadow
    that flag. A latched receiver is a receiver-side fact, and only the
@@ -129,6 +136,10 @@ fact.
 - Rows are pruned only when they leave `pending` and age past 7 days;
   pending rows are never pruned, because an unplayed message is still
   the sender's obligation.
+- Because the file is shared, two sessions can hold rows for the same
+  peer. The claim lease (60s) keeps a row to one sender at a time; a
+  session that dies mid-send releases the claim, and the row stays
+  pending but not auto-retryable until an operator retries it.
 - Uncertain receipts (`timeout`, `cancelled`, …) are never retried
   automatically, matching the upstream instruction to query status
   instead; an explicit `retry` re-arms them.

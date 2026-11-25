@@ -2013,10 +2013,14 @@ export default function (pi: ExtensionAPI) {
 			const action = params.action as "send" | "list" | "status" | "retry";
 			try {
 				const outbox = peerOutboxFor(ctx);
+				// The row the caller asked about is excluded from the sweep:
+				// a retry must send it exactly once, not once from the
+				// sweep and once from the explicit attempt.
+				const requestedId = typeof params.id === "string" ? params.id.trim() : "";
 				// Replay whatever is due before acting: a refusal from an
 				// earlier session is retried here, so the peer that came
 				// back finally receives the message body.
-				const replayed = await outbox.flush();
+				const replayed = await outbox.flush(requestedId || undefined);
 				const replayedNote =
 					replayed.length > 0
 						? `Replayed ${replayed.length} pending peer message(s): ${replayed
