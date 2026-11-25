@@ -15,6 +15,7 @@ import {
 	HEARTBEAT_MS,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_SEEN_INBOX_ROWS,
 	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
 	TOTAL_BUDGET,
@@ -25,14 +26,40 @@ import {
 	messageSummary,
 	publicPeer,
 	type GitContext,
+	type InboundMode,
 	type IncomingDetails,
 	type MessageFrame,
 	type Peer,
+	type PeerStatus,
 	type PublicPeer,
 } from "./protocol.ts";
 import { createPeerRegistry, peerRef, processAlive, type PeerRegistry } from "./registry.ts";
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
+
+/** What arrived for this session and what became of it. The peer
+ * counterpart of the subagent control inbox. */
+export type PeerInbox = {
+	self: {
+		name: string;
+		ref: string;
+		phase: PeerStatus;
+		inbound: InboundMode;
+		latched: boolean;
+		shuttingDown: boolean;
+	};
+	pending: {
+		count: number;
+		rows: Array<{
+			messageId: string;
+			from: { name: string; ref: string };
+			summary: string;
+			createdAt: number;
+		}>;
+	};
+	admission: { senders: number; seen: number; outboundBudget: number };
+	recent: Array<{ instanceId: string; messageId: string; status: string; at: number }>;
+};
 
 export type PeerServiceHost = {
 	/** Agent identity shown to peers. */
@@ -73,6 +100,8 @@ export type PeerService = {
 	 * are dropped until resume() or a new incarnation. */
 	latch(): void;
 	list(): PublicPeer[];
+	/** Peers, latch state and what arrived. */
+	inbox(limit?: number): PeerInbox;
 	status(): string;
 	send(target: string, text: string, summary?: string, messageId?: string, goalId?: string, signal?: AbortSignal): Promise<SendReceipt>;
 	/** Flush queued inbound messages; call whenever the host becomes idle. */
@@ -398,6 +427,43 @@ export function createPeerService(opts: {
 		return lines.join("\n");
 	}
 
+	function inbox(limit = 10): PeerInbox {
+		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
+		return {
+			self: {
+				name: current ? cleanName(current.name) : cleanName(host.name),
+				ref: peerRef(registry.self.instanceId),
+				phase,
+				inbound,
+				latched: stopped,
+				shuttingDown,
+			},
+			pending: {
+				count: pending.length,
+				rows: pending.slice(0, rows).map((row) => ({
+					messageId: row.frame.messageId,
+					from: { name: row.sender.name, ref: row.sender.ref },
+					summary: row.details.summary,
+					createdAt: row.createdAt,
+				})),
+			},
+			admission: { ...admission.stats(), outboundBudget: budget },
+			recent: ledger
+				.entries()
+				.sort((a, b) => b.at - a.at)
+				.slice(0, rows)
+				.map(({ key, status: rowStatus, at }) => {
+					const separator = key.indexOf(":");
+					return {
+						instanceId: separator > 0 ? key.slice(0, separator) : key,
+						messageId: separator > 0 ? key.slice(separator + 1) : "",
+						status: rowStatus,
+						at,
+					};
+				}),
+		};
+	}
+
 	return {
 		start,
 		stop,
@@ -416,9 +482,10 @@ export function createPeerService(opts: {
 		latch() {
 			if (stopped) return;
 			stopped = true;
-			host.notify("Peer inbound latched after an observed cancellation; queued peer messages will be dropped until /peer-resume.");
+			host.notify("Peer inbound latched after an observed cancellation; queued peer messages will be dropped until peer action=resume.");
 		},
 		list,
+		inbox,
 		status,
 		send,
 		flushPending,

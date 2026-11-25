@@ -18,7 +18,7 @@ import type { PeerService } from "./service.ts";
  * carries the latched marker, so translate the code into the same shape the
  * upstream transport produced. */
 const LATCHED_MESSAGE =
-	"stopped: Observed cancellation; local user must run /peer-resume (dropped messages never replay)";
+	"stopped: Observed cancellation; receiver must run peer action=resume (dropped messages never replay)";
 
 export function createNativePeerTransport(service: () => Pick<PeerService, "send">): PeerTransport {
 	return {

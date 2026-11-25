@@ -358,4 +358,30 @@ describe("peer service end to end", () => {
 		await Bun.sleep(20);
 		expect(received).toHaveLength(0);
 	});
+
+	test("inbox reports latch state and recent inbound statuses", async () => {
+		const dir = tempDir("peer-e2e-inbox-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+		expect(b.inbox().self.latched).toBe(false);
+
+		await a.send("beta", "hello");
+		await Bun.sleep(50);
+		const inbox = b.inbox();
+		expect(inbox.recent[0]?.status).toBe("accepted");
+		expect(inbox.pending.count).toBe(0);
+		expect(inbox.admission.senders).toBeGreaterThan(0);
+
+		b.latch();
+		expect(b.inbox().self.latched).toBe(true);
+		b.resume();
+		expect(b.inbox().self.latched).toBe(false);
+	});
 });

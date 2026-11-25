@@ -390,6 +390,25 @@ export class PeerOutbox {
 		return found;
 	}
 
+	/** Withdraw a row before it delivers. A confirmed or already dropped row
+	 * is returned unchanged: the receipt is the record and is not rewritten. */
+	cancel(id: string): PeerOutboundRow | undefined {
+		let found: PeerOutboundRow | undefined;
+		this.store.update((state) => {
+			const row = state.outbound.find((r) => r.id === id);
+			if (!row) return;
+			if (row.state !== "confirmed" && row.state !== "dropped") {
+				row.state = "dropped";
+				row.auto = false;
+				row.nextAttemptAt = undefined;
+				row.lastError = "cancelled: withdrawn by the operator before delivery";
+				row.updatedAt = this.now();
+			}
+			found = { ...row };
+		}, this.now());
+		return found;
+	}
+
 	/** Send one row once, if it is due and nobody else has claimed it.
 	 *
 	 * The row is claimed and marked non-auto BEFORE the send, so an

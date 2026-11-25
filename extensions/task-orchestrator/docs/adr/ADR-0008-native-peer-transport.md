@@ -7,7 +7,7 @@ admission, and inbound delivery that ADR-0007 delegated upstream
 Supersedes the transport and inbound-policy clauses of ADR-0007. The
 outbox decision of ADR-0007 stands unchanged: `peer/peer-outbox.ts`
 still owns the durable row, its classification still reads the same
-outcome shapes, and `bg_peer_message` is still the only peer surface.
+outcome shapes, and `peer` is still the only peer surface.
 
 ## Context
 
@@ -60,9 +60,9 @@ enable it.**
    `session_shutdown` stops the incarnation before the reload
    early-return so a reload never leaks a socket. `inbound` defaults to
    `accept`. There are no `/cross-session-*` commands and no inbound
-   flag: the only peer command is `/peer-resume`, which clears the
-   latched refusal an operator must clear after an observed cancellation
-   — it is a recovery action, not an enable switch.
+   flag: recovery is the `peer action="resume"` tool action, which
+   clears the latched refusal an operator must clear after an observed
+   cancellation — it is a recovery action, not an enable switch.
 5. The outbox transport is `peer/peer-transport.ts`
    `createNativePeerTransport`, an adapter from `PeerService.send` to
    the outbox's `PeerTransport`. A `DeliveryError` maps to
@@ -85,12 +85,11 @@ enable it.**
 - It does not promise delivery. `confirmed` still means the receiver's
   host accepted the frame, the strongest acknowledgement the wire
   protocol offers.
-- It does not make the latched refusal automatable. `/peer-resume`
-  remains a deliberate operator action; an observed cancellation still
-  latches inbound until then.
-- It does not change `bg_peer_message`'s actions or the outbox row
-  format; queued rows from before the port still replay through the
-  native transport.
+- It does not make the latched refusal automatable. `peer
+  action="resume"` remains a deliberate operator action; an observed
+  cancellation still latches inbound until then.
+- It does not change the outbox row format; queued rows from before the
+  port still replay through the native transport.
 
 ## Rationale
 
@@ -105,6 +104,11 @@ remembering a flag, and the latch stays the only thing a human clears.
 
 ## Consequences
 
+- The peer surface is one tool, `peer`, with seven actions:
+  `send`, `peers`, `outbox`, `inbox`, `retry`, `cancel`, `resume`.
+  `inbox` is the receiver-side read (latch state, pending queue,
+  recent inbound statuses, admission stats) and `cancel` withdraws a
+  queued outbox row; both are new in this revision.
 - `peer/` grows four more SDK-free modules (`protocol`, `registry`,
   `link`, `service`) plus a native-transport adapter; `peer-native.test.ts`
   covers the wire round-trip between two real service instances on one
@@ -127,8 +131,11 @@ remembering a flag, and the latch stays the only thing a human clears.
 - Usage counts above from `cache/audit/tool-calls-raw.json`.
 - `peer/peer-native.test.ts`: two `createPeerService` instances exchange
   a real message over a unix socket; duplicate `messageId` refused;
-  `setInbound("refuse")` drops inbound; unknown target rejects.
-- `bun test task-orchestrator/`: 1251 pass; `lib/sdk-gate.ts` and
+  `setInbound("refuse")` drops inbound; unknown target rejects;
+  `inbox()` reports latch state and recent inbound statuses.
+- `peer/peer-outbox.test.ts`: `cancel` withdraws a queued row and leaves
+  confirmed rows untouched.
+- `bun test task-orchestrator/`: 1253 pass; `lib/sdk-gate.ts` and
   `watch-sdk` pass.
 
 ## Related

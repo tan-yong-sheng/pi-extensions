@@ -31,7 +31,7 @@ import { createNativePeerTransport } from "./peer-transport.ts";
 import { DeliveryError } from "./protocol.ts";
 import type { PeerService } from "./service.ts";
 
-const LATCHED = "stopped: Observed cancellation; local user must run /peer-resume (dropped messages never replay)";
+const LATCHED = "stopped: Observed cancellation; receiver must run peer action=resume (dropped messages never replay)";
 
 function ok(status: string, messageId = "msg-1"): PeerSendResult {
 	return { status, messageId, retryable: false };
@@ -175,6 +175,39 @@ describe("durable outbox", () => {
 			const second = new PeerOutbox(filePeerStore(path), { async send() { return ok("accepted"); } });
 			expect(second.status(row.id)?.message).toBe("keep me");
 			expect(second.list()).toHaveLength(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("cancel withdraws a queued row and leaves terminal rows alone", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "peer-outbox-"));
+		try {
+			const path = join(dir, "peer-outbox.json");
+			const outbox = new PeerOutbox(filePeerStore(path), {
+				async send() { return ok("accepted", "msg-1"); },
+			});
+			const row = outbox.submit("peer-a", "withdraw me");
+
+			const cancelled = outbox.cancel(row.id);
+			expect(cancelled?.state).toBe("dropped");
+			expect(cancelled?.auto).toBe(false);
+			expect(cancelled?.lastError).toContain("cancelled");
+
+			// A cancelled row is never sent, even after a reload.
+			const reloaded = new PeerOutbox(filePeerStore(path), {
+				async send() { throw new Error("must not be called"); },
+			});
+			expect(reloaded.status(row.id)?.state).toBe("dropped");
+			expect(await reloaded.flush()).toHaveLength(0);
+
+			// A confirmed row is not rewritten.
+			const sent = outbox.submit("peer-a", "keep me");
+			await outbox.attempt(sent.id);
+			const after = outbox.cancel(sent.id);
+			expect(after?.state).toBe("confirmed");
+
+			expect(outbox.cancel("missing")).toBeUndefined();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -418,7 +451,7 @@ describe("transport adapter", () => {
 		const result = await transport.send(row);
 		expect(result.status).toBe("dropped_cancelled");
 		expect(isLatchedRefusal(result.error)).toBe(true);
-		expect(result.error).toContain("/peer-resume");
+		expect(result.error).toContain("peer action=resume");
 	});
 
 	test("maps an unexpected throw onto an uncertain transport error", async () => {

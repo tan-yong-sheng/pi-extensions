@@ -115,6 +115,8 @@ export type StatusLedger = {
 	set(key: string, status: string, now: number): void;
 	get(key: string): string | undefined;
 	has(key: string): boolean;
+	/** A snapshot of every tracked row, oldest first. */
+	entries(): Array<{ key: string; status: string; at: number }>;
 	/** Drop settled rows beyond the cap; queued rows are never evicted. */
 	evict(): void;
 	readonly size: number;
@@ -131,6 +133,7 @@ export function createStatusLedger(): StatusLedger {
 		},
 		get: (key) => rows.get(key)?.status,
 		has: (key) => rows.has(key),
+		entries: () => [...rows].map(([key, row]) => ({ key, status: row.status, at: row.at })),
 		evict() {
 			// Map preserves insertion order, so the first keys are the oldest.
 			// Queued rows are never evicted: they still owe the sender a receipt.

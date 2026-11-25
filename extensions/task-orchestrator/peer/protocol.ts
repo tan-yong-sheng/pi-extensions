@@ -31,6 +31,8 @@ export const TOTAL_BUDGET = 256;
 export const QUEUE_TTL_MS = 30_000;
 export const MAX_TRACKED_SENDERS = 256;
 export const MAX_SEEN_MESSAGES = 512;
+/** Rows the inbox read returns at most, whatever the caller asks for. */
+export const MAX_SEEN_INBOX_ROWS = 50;
 export const RATE_CAPACITY = 30;
 export const RATE_REFILL_PER_SECOND = 0.5;
 export const DEDUP_WINDOW_MS = 30_000;
