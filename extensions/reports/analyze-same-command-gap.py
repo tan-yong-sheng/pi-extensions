@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from gate_common import block_kind, git_add_targets, is_intercepted_git_call, \
+from gate_common import normalize_args, block_kind, git_add_targets, is_intercepted_git_call, \
     iter_messages, iter_sessions, result_text, session_name
 
 STAGED_PAT = re.compile(r"([\w./-]+\.\w+)\s+—\s+(\d+)\s+tokens")
@@ -36,7 +36,7 @@ for path in iter_sessions():
                 if not isinstance(part, dict) or part.get("type") != "toolCall":
                     continue
                 name = part.get("name", "")
-                arguments = part.get("arguments", {}) or {}
+                arguments = normalize_args(part.get("arguments"))
                 calls[part.get("id")] = (name, arguments)
                 if name != "bash":
                     continue

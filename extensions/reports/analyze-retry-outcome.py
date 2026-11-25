@@ -14,7 +14,7 @@ import sys
 from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from gate_common import block_kind, is_intercepted_git_call, iter_messages, \
+from gate_common import normalize_args, block_kind, is_intercepted_git_call, iter_messages, \
     iter_sessions, result_text, session_name
 
 STAGED_PAT = re.compile(r"([\w./-]+\.\w+)\s+—\s+(\d+)\s+tokens")
@@ -33,7 +33,7 @@ for path in iter_sessions():
         if role == "assistant":
             for part in message.get("content", []):
                 if isinstance(part, dict) and part.get("type") == "toolCall":
-                    calls[part.get("id")] = (part.get("name", ""), part.get("arguments", {}) or {})
+                    calls[part.get("id")] = (part.get("name", ""), normalize_args(part.get("arguments")))
             continue
         if role != "toolResult" or message.get("toolName") != "bash":
             continue
@@ -75,7 +75,7 @@ for event in events:
                 continue
             name = part.get("name", "")
             if name == "bash":
-                command = str((part.get("arguments") or {}).get("command", ""))
+                command = str(normalize_args(part.get("arguments")).get("command", ""))
                 outcome = "git_retry" if GIT_AGAIN.search(command) else "bash_other"
             elif name in ("edit", "write", "multiedit"):
                 outcome = "file_edit"

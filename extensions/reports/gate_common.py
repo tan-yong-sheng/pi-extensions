@@ -134,6 +134,20 @@ GIT_CALL = re.compile(
 )
 
 
+def normalize_args(arguments):
+    """Coerce a toolCall's arguments to a dict.
+
+    Most transcripts store it as an object; a few store it as a JSON string,
+    and an empty or non-object value must not crash the caller.
+    """
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return {}
+    return arguments if isinstance(arguments, dict) else {}
+
+
 def tool_call_index(path):
     """toolCallId -> (tool name, arguments) for one session file."""
     index = {}
@@ -142,7 +156,8 @@ def tool_call_index(path):
             continue
         for part in message.get("content", []):
             if isinstance(part, dict) and part.get("type") == "toolCall":
-                index[part.get("id")] = (part.get("name", ""), part.get("arguments", {}) or {})
+                index[part.get("id")] = (part.get("name", ""),
+                                         normalize_args(part.get("arguments")))
     return index
 
 
