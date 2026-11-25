@@ -6,7 +6,6 @@
   ],
   "exclude": [
     "extensions/ai-memory-pi.ts",
-    "extensions/dcg-guard.ts",
     "extensions/herdr-agent-state.ts",
     "extensions/magpie.ts",
     "extensions/nono-sandbox.ts",

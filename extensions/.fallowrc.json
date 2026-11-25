@@ -27,7 +27,6 @@
   "ignorePatterns": [
     ".lavish/**",
     "ai-memory-pi.ts",
-    "dcg-guard.ts",
     "herdr-agent-state.ts",
     "lib/.probes/**",
     "magpie.ts",
