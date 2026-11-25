@@ -1,19 +1,19 @@
 {
-  "extensions": [],
+  "defaultThinkingLevel": "low",
   "defaultModel": "group/router-coding",
   "defaultProvider": "magpie",
+  "extensions": [],
   "compaction": {
     "enabled": true,
     "keepRecentTokens": 8000,
     "reserveTokens": 32768
   },
-  "defaultThinkingLevel": "off",
   "defaultTools": [
     "+codemode",
     "+tool_search"
   ],
   "enableSkillCommands": true,
-  "hideThinkingBlock": false,
+  "hideThinkingBlock": true,
   "images": {
     "autoResize": true,
     "blockImages": false
@@ -25,6 +25,7 @@
   "npmCommand": [
     "bun"
   ],
+  "skills": ["~/tan-yong-sheng/skills"],
   "packages": [
     "npm:@tmustier/pi-session-recap",
     "npm:pi-cross-session",
@@ -67,5 +68,8 @@
     "{\"source\":\"npm:@tmustier/pi-queue-steer\",\"scope\":\"user\"}": "0.2.2",
     "{\"source\":\"npm:@tmustier/pi-session-recap\",\"scope\":\"user\"}": "0.6.1"
   },
-  "followUpMode": "all"
+  "followUpMode": "all",
+  "terminal": {
+    "showImages": false
+  }
 }
