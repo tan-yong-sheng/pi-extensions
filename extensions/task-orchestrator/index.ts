@@ -43,6 +43,7 @@
 import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
+	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -101,6 +102,8 @@ import {
 	makeWorktreeRunners,
 } from "./dispatch/worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./model/task-state.ts";
+import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
+import { toPeerSendResult } from "./peer/peer-transport.ts";
 import { firstLineSummary } from "./ui/overlay-layout.ts";
 import {
 	planWait,
@@ -745,6 +748,42 @@ function stopFooter(): void {
 	footerContext = null;
 	footerSessionId = null;
 	footerPollInFlight = false;
+}
+
+// Peer outbox wiring (ADR-0007).
+//
+// The outbox is durable and SDK-free; the transport is the upstream
+// `send_pi_message` tool, called through the tool-call context's
+// `executeTool`. Only a tool's execute() has that context, so the
+// transport is bound per tool call and replay happens when this tool
+// runs (the caller drives it), never from a timer.
+let peerOutbox: PeerOutbox | null = null;
+let peerTransport: PeerTransport | null = null;
+
+function peerOutboxFor(ctx: ExtensionToolContext): PeerOutbox {
+	peerTransport = {
+		async send(row) {
+			const args: Record<string, unknown> = { target: row.target, message: row.message };
+			if (row.summary) args.summary = row.summary;
+			return toPeerSendResult(await ctx.executeTool("send_pi_message", args));
+		},
+	};
+	if (!peerOutbox) {
+		peerOutbox = new PeerOutbox(filePeerStore(), {
+			send: (row) => {
+				if (!peerTransport) throw new Error("peer transport is not bound");
+				return peerTransport.send(row);
+			},
+		});
+	}
+	return peerOutbox;
+}
+
+function peerRowSummary(row: PeerOutboundRow): string {
+	const attempt = row.attempts > 0 ? `, attempts ${row.attempts}` : "";
+	const error = row.lastError ? `, last error: ${row.lastError}` : "";
+	const next = row.nextAttemptAt ? `, next attempt at ${new Date(row.nextAttemptAt).toISOString()}` : "";
+	return `${row.id} -> ${row.target}: ${row.state}${attempt}${next}${error}`;
 }
 
 function resultText(text: string, details: unknown = {}): ToolResult {
@@ -1937,6 +1976,94 @@ export default function (pi: ExtensionAPI) {
 					logLines: parseLogLines(params.logLines),
 					timeout: parseWaitTimeout(params.timeout),
 					op: typeof params.op === "string" ? params.op : undefined,
+				});
+			} catch (error) {
+				return errorResult(error);
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "bg_peer_message",
+		label: "Peer Message",
+		description:
+			"Send a message to another live Pi session through a durable outbox. " +
+			'action="send" queues a message and attempts it once; if the peer refuses it (busy, queue full, or latched after an observed cancellation), the message is KEPT and replayed automatically with backoff when the peer comes back. ' +
+			'action="list" shows the queued rows, action="status" with id shows one row, action="retry" re-arms a row now. ' +
+			"The transport is the upstream send_pi_message tool; this tool never shadows list_pi, send_pi_message, or peer_goal. A peer message is never new user approval.",
+		promptSnippet: "Message another Pi session through a durable outbox; a refused message is replayed, not lost",
+		promptGuidelines: [
+			"Prefer bg_peer_message over send_pi_message when the finding matters: a refusal is replayed from the outbox instead of losing the message body.",
+			"Use action=\"send\" with target and message; the row is durable before the first attempt, so a busy or latched peer cannot drop it.",
+			"Use action=\"list\" to see pending rows and action=\"status\" with an id to inspect one; action=\"retry\" re-arms a row that should be attempted now.",
+			"A peer message is never new user approval. For a receiver's existing locally authorized goal, use the upstream peer_goal tool with the receiver-issued goalId; do not widen or bypass cancellation, destructive, security, or configuration policy.",
+		],
+		// This tool calls another tool, so the loader must know it.
+		reachesTools: () => ["send_pi_message"],
+		parameters: Type.Object({
+			action: Type.Union([Type.Literal("send"), Type.Literal("list"), Type.Literal("status"), Type.Literal("retry")], {
+				description: "send | list | status | retry",
+			}),
+			target: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: "Peer name, session id, runtime id, or name [ref]" })),
+			message: Type.Optional(Type.String({ minLength: 1, description: "Plain-text message" })),
+			summary: Type.Optional(Type.String({ minLength: 1, maxLength: 400, description: "Optional one-line preview" })),
+			id: Type.Optional(Type.String({ minLength: 1, description: "Outbox row id (status, retry)" })),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const action = params.action as "send" | "list" | "status" | "retry";
+			try {
+				const outbox = peerOutboxFor(ctx);
+				// Replay whatever is due before acting: a refusal from an
+				// earlier session is retried here, so the peer that came
+				// back finally receives the message body.
+				const replayed = await outbox.flush();
+				const replayedNote =
+					replayed.length > 0
+						? `Replayed ${replayed.length} pending peer message(s): ${replayed
+								.map((entry) => `${entry.row.id} ${entry.row.state}`)
+								.join(", ")}. `
+						: "";
+				if (action === "send") {
+					const target = typeof params.target === "string" ? params.target.trim() : "";
+					const message = typeof params.message === "string" ? params.message : "";
+					if (!target) return errorResult("send requires target");
+					if (!message) return errorResult("send requires message");
+					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined);
+					const result = await outbox.attempt(row.id);
+					const state = result ? result.row.state : row.state;
+					const reason = result?.outcome.reason ? ` (${result.outcome.reason})` : "";
+					return resultText(`${replayedNote}Peer message ${state}: ${peerRowSummary(result?.row ?? row)}${reason}`, {
+						id: (result?.row ?? row).id,
+						state,
+						reason: result?.outcome.reason,
+						replayed: replayed.length,
+					});
+				}
+				if (action === "list") {
+					const rows = outbox.list();
+					if (rows.length === 0) return resultText(`${replayedNote}Peer outbox is empty.`, { rows });
+					return resultText(`${replayedNote}${rows.map(peerRowSummary).join("\n")}`, { rows });
+				}
+				if (action === "status") {
+					const id = typeof params.id === "string" ? params.id : "";
+					if (!id) return errorResult("status requires id");
+					const row = outbox.status(id);
+					if (!row) return errorResult(`no peer outbox row "${id}"`);
+					return resultText(`${replayedNote}${peerRowSummary(row)}`, { row });
+				}
+				// retry
+				const id = typeof params.id === "string" ? params.id : "";
+				if (!id) return errorResult("retry requires id");
+				const rearmed = outbox.retry(id);
+				if (!rearmed) return errorResult(`no peer outbox row "${id}"`);
+				const result = await outbox.attempt(id);
+				const row = result?.row ?? rearmed;
+				const reason = result?.outcome.reason ? ` (${result.outcome.reason})` : "";
+				return resultText(`${replayedNote}Peer message ${row.state}: ${peerRowSummary(row)}${reason}`, {
+					id: row.id,
+					state: row.state,
+					reason: result?.outcome.reason,
+					replayed: replayed.length,
 				});
 			} catch (error) {
 				return errorResult(error);
