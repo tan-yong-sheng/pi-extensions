@@ -21,7 +21,7 @@
 1. `subagent` has the highest failure rate (16.7%), driven by schema validation errors (LLM passes `prompt=` instead of `task=`), unknown agent/model names, and silent dispatch misuse.
 2. `todo` failures are dominated (79%) by the ANTI-BATCHING RULE violation: agents try to `complete` tasks that are still `pending` without calling `start` first.
 3. `bg_task` is the healthiest tool (1.4% error rate). Its 32 "tool_call_loop_blocked" errors are the extension's loop detector working as intended, not failures.
-4. The 5000-token file-size gate (git-repo-gates.ts) fired 48 times across 16 sessions (21 file-token, 24 PR-size, 3 divergence). Agents mostly COMPLY by splitting files into modules or trimming content.
+4. The 5000-token file-size gate (git-repo-gates.ts) fired 51 times across 18 sessions in the session log (21 file-token, 27 PR-size, 3 divergence). Whether agents comply is **not** established by the transcripts: 12 of the 21 file-token blocks are followed by another `git add` of the flagged file, and nothing checks whether that file ended below the limit, so a split-then-commit and a bypass look identical in the log. See `pi-extensions-audit-gate.md`.
 5. **The gate has a real bypass, and it was used.** (details in `pi-extensions-audit-gate.md`) `git add x && git commit` in a single bash command defeats the gate entirely, because the handler reads the staged index before the `add` runs. Git history confirms it: 1 commit on `main` crossed the 5000-token limit and 11 new oversized files were landed across 2 commits. 2,316 such one-command add+commit calls appear in the session log, 29 of which staged a path the gate had blocked earlier in the same session.
 6. Token waste: 229 retry loops (3+ identical tool calls) found. These are repeated calls, not proven waste - the agent may be polling for state changes or retrying after transient errors. Worst patterns: `subagent` called 14x with empty args, `bg_task status` polled 7+ times in a row.
 
@@ -268,7 +268,6 @@ All scripts live in `extensions/reports/` and read the raw dumps from
 - `analyze-deep.py`: Deep dive into subagent, todo, bg_task failure patterns
 - `analyze-waste.py`: Retry loop and token waste analysis
 - `find-gate-hits.py`: Searched for git-repo-gates.ts block messages
-- `analyze-gate-response.py`: Analyzed agent responses to gate blocks
 - `analyze-gate-blocks.py`: Counted real gate block events by gate type (file_token / pr_size / divergence) and session
 - `analyze-bypass.py`: Classified what the agent did after each file-token block (no edit / other file / re-staged same file) and whether a commit followed
 - `analyze-retry-outcome.py`: Found redundant repeat blocks (same file blocked 2+ times in one session)

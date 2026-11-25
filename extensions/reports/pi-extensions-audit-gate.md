@@ -56,12 +56,12 @@ The `git-repo-gates.ts` extension intercepts `git commit` and `git push` bash co
 
 ### 2.2 Gate Fire Analysis
 
-**Total gate blocks found:** 48 across 16 sessions.
+**Total gate blocks found:** 51 across 18 sessions (session log).
 
 | Gate | Blocks |
 |---|---|
 | `file_token` (5000-token file limit) | 21 |
-| `pr_size` (PR size limit) | 24 |
+| `pr_size` (PR size limit) | 27 |
 | `divergence` (branch vs base) | 3 |
 
 #### Agent Response to a file-token block
@@ -114,7 +114,7 @@ Agent: [creates lib/pairing.ts, reduces verify-fleet.sh below limit]
 Agent: [git add, git commit succeeds]
 ```
 
-This is the desired behavior, and it is the majority behavior. But it only holds when the agent actually goes through the gate - see the bypass finding above.
+This is the desired behavior. Whether it is the majority behavior is **not established** by the transcripts: 12 of the 21 file-token blocks are followed by another `git add` of the flagged file, and `analyze-bypass.py` never checks whether that file ended below the limit, so a split-then-commit and a bypass look identical in the log. What git history does establish is narrower - see the bypass finding above.
 
 ---
 
