@@ -106,8 +106,10 @@ def extract_tool_calls(path):
                         'toolName': tool_name,
                     }
     except Exception as e:
-        print(f"  warn: failed to parse {path}: {e}", file=sys.stderr)
-        return calls, results
+        # Re-raise so main() counts this file in its failed list. Returning the
+        # partial calls/results here would make an incomplete scan look like a
+        # complete one (Greptile review on PR #170).
+        raise RuntimeError(f"{path}: {e}") from e
 
     return calls, results
 
