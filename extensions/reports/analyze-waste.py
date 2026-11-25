@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 # Where extract-tool-calls.py wrote the raw dumps. Override with AUDIT_RAW_DIR.
 RAW_DIR = Path(os.environ.get('AUDIT_RAW_DIR',
-                             '/home/tys203831/.pi/agent/cache/audit'))
+                             str(Path.home() / '.pi/agent/cache/audit')))
 
 OUR_TOOLS = {'todo', 'bg_task', 'subagent', 'schedule_wakeup'}
 
@@ -19,6 +19,9 @@ with open(str(RAW_DIR / 'tool-results-raw.json')) as f:
 
 calls = calls_data['calls']
 results = results_data
+# calls_data['results'] covers every tool (content truncated to 2000 chars);
+# results_data only covers OUR_TOOLS with full content.
+all_results = calls_data.get('results', {})
 our_calls = [c for c in calls if c['toolName'] in OUR_TOOLS]
 
 # === 1. RETRY LOOPS: same tool + same args called multiple times ===
@@ -63,7 +66,7 @@ print("=" * 70)
 # We need to re-extract with duration. For now, use timestamp gaps.
 
 # Actually, let's check if we have duration in results
-sample_result = next(iter(results.values()))
+sample_result = next(iter(results.values()), {})
 print(f"Result keys: {list(sample_result.keys())}")
 
 # === 3. THE 5000-TOKEN LIMIT: git-repo-gates.ts ===
@@ -92,9 +95,12 @@ print(f"Git commit/push bash calls: {len(git_commit_calls)}")
 
 # Search for error results mentioning 5000 or token limit
 token_limit_errors = []
-for tcid, res in results.items():
+for tcid, res in all_results.items():
     content = res.get('content', '')
-    if '5000' in content or 'token limit' in content.lower() or 'file limit' in content.lower():
+    low = content.lower()
+    if ('5000' in content or 'token limit' in low or 'file limit' in low
+            or 'file-token gate' in low or 'pr-size gate' in low
+            or 'divergence gate' in low):
         token_limit_errors.append({
             'toolCallId': tcid,
             'isError': res.get('isError', False),
