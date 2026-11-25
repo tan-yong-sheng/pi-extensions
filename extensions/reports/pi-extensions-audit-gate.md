@@ -87,23 +87,23 @@ git add extensions/scheduler.ts && git commit -m "..."
 
 The handler sees the index as it was before the `add`, so the oversized file is not in it and nothing is blocked. `git add x` followed by a *separate* `git commit` is blocked correctly.
 
-This is not hypothetical - it is in our own history. Git history on `main` was scanned for every commit since the gate shipped (`fce836d`, 2026-11-20; 30 commits), comparing each file's size at HEAD vs in its parent:
+This is not hypothetical - it is in our own history. Git history on `main` was scanned for every commit since the gate shipped (`fce836d`, 2026-11-20; 33 commits), comparing each file's size at HEAD vs in its parent:
 
 **Commit that CROSSED the 5000-token limit (1 on main):**
 
 | Commit | Date | File | Tokens |
 |---|---|---|---|
-| `34fddd77a` | 2026-11-24 | `extensions/scheduler.ts` | 4357 -> 5315 |
+| `34fddd77a` | 2026-11-24 | `extensions/scheduler.ts` | 4358 -> 5316 |
 
-Three additional crossings exist on other branches (not merged to main): `195e52424` (teardown.sh), `19c8de26e` (scheduler.ts), `3a708f277` (status.sh).
+Three additional crossings exist on other branches (not merged to main): `195e52424` (`remote-agent-bootstrap/scripts/teardown.sh`), `19c8de26e` (`extensions/scheduler.ts`), `3a708f277` (`remote-agent-bootstrap/status.sh`).
 
-**Commits that landed a NEW oversized file (11 on main):** `d710e4648` (2026-11-22) alone landed 10 of them, including `remote-agent-bootstrap/providers/instabox.sh` (17,635 tokens), `deploy.sh` (11,514), `GUIDE.md` (8,277), `docs/ADR-004-user-surface.md` (5,885), plus `fce836d92` landing `extensions/lib/repo-gates.ts` (5,033).
+**Files that landed NEW and over the limit (11 on main, across 2 commits):** `d710e4648` (2026-11-22) landed 10 of them, including `remote-agent-bootstrap/providers/instabox.sh` (17,636 tokens), `remote-agent-bootstrap/deploy.sh` (11,515), `remote-agent-bootstrap/GUIDE.md` (8,278), `remote-agent-bootstrap/docs/ADR-004-user-surface.md` (5,886), plus `fce836d92` landing `extensions/lib/repo-gates.ts` (5,034).
 
-**Scale of the exposure:** 2,308 bash calls in the 90-day window do `git add ... && git commit` in one command, covering 1,780 distinct paths (19 use `git add -A`/`.`/`--all`). 28 of those calls staged a path the gate had blocked earlier in the same session. The gate protects none of those.
+**Scale of the exposure:** 2,316 bash calls in the session log do `git add ... && git commit` in one command, covering 1,788 distinct paths (19 use `git add -A`/`.`/`--all`). 29 of those calls staged a path the gate had blocked earlier in the same session. The gate protects none of those.
 
 #### Key Finding: legacy oversized files are a ratchet
 
-Files already over the limit at HEAD are **blocked** if they grow by more than 512 bytes, and **warned** if they grow within 512 bytes. That is working as designed, but it means 23 paths are currently above the limit at HEAD, and 6 commits on main grew a legacy file past the 512-byte tolerance (potential bypasses). The ratchet is a debt accumulator with no repayment path.
+Files already over the limit at HEAD are **blocked** if they grow by more than 512 bytes, and **warned** if they grow within 512 bytes. That is working as designed, but it means 69 paths are currently above the limit at HEAD (59 of them were already over the limit when the gate shipped in `fce836d`, so the legacy tolerance applies to them), and 6 commits on main grew a legacy file past the 512-byte tolerance (potential bypasses). The ratchet is a debt accumulator with no repayment path.
 
 #### Example Compliance Pattern
 

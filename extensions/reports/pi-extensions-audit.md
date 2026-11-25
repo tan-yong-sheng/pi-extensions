@@ -22,7 +22,7 @@
 2. `todo` failures are dominated (79%) by the ANTI-BATCHING RULE violation: agents try to `complete` tasks that are still `pending` without calling `start` first.
 3. `bg_task` is the healthiest tool (1.4% error rate). Its 32 "tool_call_loop_blocked" errors are the extension's loop detector working as intended, not failures.
 4. The 5000-token file-size gate (git-repo-gates.ts) fired 48 times across 16 sessions (21 file-token, 24 PR-size, 3 divergence). Agents mostly COMPLY by splitting files into modules or trimming content.
-5. **The gate has a real bypass, and it was used.** (details in `pi-extensions-audit-gate.md`) `git add x && git commit` in a single bash command defeats the gate entirely, because the handler reads the staged index before the `add` runs. Git history confirms it: 1 commit on `main` crossed the 5000-token limit and 11 commits landed a brand-new oversized file. 2,308 such one-command add+commit calls appear in the session log, 28 of which staged a path the gate had blocked earlier in the same session.
+5. **The gate has a real bypass, and it was used.** (details in `pi-extensions-audit-gate.md`) `git add x && git commit` in a single bash command defeats the gate entirely, because the handler reads the staged index before the `add` runs. Git history confirms it: 1 commit on `main` crossed the 5000-token limit and 11 new oversized files were landed across 2 commits. 2,316 such one-command add+commit calls appear in the session log, 29 of which staged a path the gate had blocked earlier in the same session.
 6. Token waste: 229 retry loops (3+ identical tool calls) found. These are repeated calls, not proven waste - the agent may be polling for state changes or retrying after transient errors. Worst patterns: `subagent` called 14x with empty args, `bg_task status` polled 7+ times in a row.
 
 ---
@@ -99,9 +99,9 @@ The LLM sometimes calls `subagent` with `{}` (empty args), triggering schema val
 | `complete_before_start` | 163 | **79%** | ANTI-BATCHING RULE violation: `complete` on `pending` tasks |
 | `missing_task_id` | 24 | 12% | Using `ids` array with `complete` instead of `id` |
 | `task_not_found` | 9 | 4% | Trying to start/complete tasks that don't exist |
-| `schema_validation` | 5 | 2% | Invalid `action` values (not `action: list` - that IS valid) |
+| `schema_validation` | 5 | 2% | Invalid `action` values (see Pattern C) |
 | `blocked_dependency` | 3 | 1% | Trying to start blocked tasks |
-| `duplicate_task` | 3 | 1% | Adding duplicate tasks |
+| `unknown` | 3 | 1% | Miscellaneous (2x "already completed", 1x loop-detector block) |
 
 #### Detailed Patterns
 
@@ -116,7 +116,7 @@ This is actually the tool working as intended - it's preventing the LLM from mar
 The LLM passes `ids: [1, 2, 3]` with `action: complete`, but the tool expects `id: 1` for single-task operations. The `ids` array is only valid for `start` (batch start). Error: schema validation failure.
 
 **Pattern C: Invalid `action` values (5 errors)**
-The LLM tries invalid action values. `action: list` IS valid (the schema accepts `list`, `add`, `start`, `complete`, `cancel`, `clear`). The 5 errors are for other invalid action strings.
+The LLM tries invalid action values. `action: list` IS valid in the current extension (the schema accepts `list`, `add`, `start`, `complete`, `cancel`, `clear`; `list` was added in `e510e78`, 2026-11-18). 3 of the 5 errors are `action: list` calls from sessions that ran an older build whose enum did not yet include `list`. The other 2 are `action: in_progress` (not a valid action) and an `action: add` call whose `blockedBy` entries were objects instead of numbers.
 
 #### Fix Suggestions for `todo`
 
@@ -142,7 +142,7 @@ The LLM tries invalid action values. `action: list` IS valid (the schema accepts
 | `task_cancelled` | 7 | 7% | Waiting on cancelled tasks |
 | `invalid_action_value` | 7 | 7% | `action: log` instead of `status`, `onCompletion` typos |
 | `duplicate_command` | 4 | 4% | Already running command |
-| `unknown` | 39 | 39% | Miscellaneous (see below) |
+| `unknown` | 23 | 23% | Miscellaneous (see below) |
 
 #### Detailed Patterns
 
@@ -218,13 +218,13 @@ The LLM frequently invents agent names (`general`, `researcher`, `worker`) that 
 
 Full analysis in `pi-extensions-audit-gate.md`.
 
-The gate reads the staged index at commit time, so `git add x && git commit` in one bash command defeats it. 1 commit on `main` crossed the limit and 11 landed a new oversized file this way; 2,308 such calls are in the 90-day log, 28 of which staged a path the gate had blocked earlier in the same session.
+The gate reads the staged index at commit time, so `git add x && git commit` in one bash command defeats it. 1 commit on `main` crossed the limit and 11 new oversized files were landed across 2 commits; 2,316 such calls are in the session log, 29 of which staged a path the gate had blocked earlier in the same session.
 
 Suggested fixes, cheapest first:
 1. **Make the gate index-independent.** Instead of reading the staged index, compute the size of the files the commit *would* contain: the staged index **plus** any path mentioned in `git add` within the same command. That closes the gap without changing the command shape agents use.
 2. **Reject the compound form outright.** If a `git commit` command also contains `git add`, block it with a message telling the agent to run `git add` and `git commit` as two separate commands. Cheap, but it teaches a new habit.
 3. **Re-run the gate after the commit lands** (post-commit check) and warn on the pushed commit, so a bypass is at least visible.
-4. **Report the legacy ratchet.** 23 paths sit permanently over the limit with no repayment path; surface them in `git-repo-gates.ts` status output so the debt is visible.
+4. **Report the legacy ratchet.** 59 paths were already over the limit when the gate shipped (`fce836d`) and are still over it at HEAD (69 total over the limit at HEAD, 10 added since); the legacy tolerance lets them keep growing by up to 512 bytes without a block, so they have no repayment path. Surface them in `git-repo-gates.ts` status output so the debt is visible.
 
 Also: the loop detector for `bg_task` is essential and should stay.
 
@@ -270,11 +270,10 @@ All scripts live in `extensions/reports/` and read the raw dumps from
 - `find-gate-hits.py`: Searched for git-repo-gates.ts block messages
 - `analyze-gate-response.py`: Analyzed agent responses to gate blocks
 - `analyze-gate-blocks.py`: Counted real gate block events by gate type (file_token / pr_size / divergence) and session
-- `analyze-bypass.py` + `analyze-bypass-strict.py`: Classified what the agent did after each file-token block (no edit / other file / re-staged same file) and whether a commit followed
+- `analyze-bypass.py`: Classified what the agent did after each file-token block (no edit / other file / re-staged same file) and whether a commit followed
 - `analyze-retry-outcome.py`: Found redundant repeat blocks (same file blocked 2+ times in one session)
 - `analyze-same-command-gap.py`: Counted bash calls that do `git add ... && git commit` in one command (the bypass shape)
 - `scan-history-oversized.py`: Ground truth from git history - every commit since the gate shipped, compared each file's size at HEAD vs its parent, to separate genuine limit crossings from files that were already over the limit
-- `verify-bypass-cases.py`: Spot-checked individual bypass cases against the raw transcripts
 
 ### Limitations
 - Analysis is based on tool call records, not full conversation context
