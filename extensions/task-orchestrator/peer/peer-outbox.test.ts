@@ -9,7 +9,7 @@
 // sessions sharing one file must not erase each other's rows.
 
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -327,11 +327,11 @@ describe("durability of the file store", () => {
 		try {
 			const path = join(dir, "peer-outbox.json");
 			const store = filePeerStore(path);
-			// Replace the target path with a directory: the rename over it
-			// fails, and the failure must surface.
-			rmSync(path, { force: true });
-			writeFileSync(path, "not json", "utf8");
-			chmodSync(dir, 0o500);
+			// Make the target path a directory: the rename over it fails with
+			// EISDIR for every user, including root. A permission-based
+			// failure would be skipped by root, which is how the CI
+			// container runs.
+			mkdirSync(path, { recursive: true });
 			let threw = false;
 			try {
 				store.update((state) => {
@@ -348,12 +348,9 @@ describe("durability of the file store", () => {
 				});
 			} catch {
 				threw = true;
-			} finally {
-				chmodSync(dir, 0o700);
 			}
 			expect(threw).toBe(true);
 		} finally {
-			chmodSync(dir, 0o700);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
