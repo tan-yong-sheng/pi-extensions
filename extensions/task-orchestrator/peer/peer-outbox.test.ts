@@ -27,9 +27,11 @@ import {
 	pruneRows,
 	type PeerSendResult,
 } from "./peer-outbox.ts";
-import { toPeerSendResult } from "./peer-transport.ts";
+import { createNativePeerTransport } from "./peer-transport.ts";
+import { DeliveryError } from "./protocol.ts";
+import type { PeerService } from "./service.ts";
 
-const LATCHED = "stopped: Observed cancellation; local user must run /cross-session-resume (dropped messages never replay)";
+const LATCHED = "stopped: Observed cancellation; local user must run /peer-resume (dropped messages never replay)";
 
 function ok(status: string, messageId = "msg-1"): PeerSendResult {
 	return { status, messageId, retryable: false };
@@ -371,26 +373,62 @@ describe("durability of the file store", () => {
 });
 
 describe("transport adapter", () => {
-	test("maps an upstream tool success onto the transport result", () => {
-		const result = toPeerSendResult({
-			isError: false,
-			result: {
-				content: [{ type: "text", text: "Message accepted to peer [abc]" }],
-				details: { status: "accepted", messageId: "m-7" },
-			},
-		});
+	function fakeService(send: PeerService["send"]): () => Pick<PeerService, "send"> {
+		return () => ({ send });
+	}
+	const row = {
+		id: "row-1",
+		target: "peer-a",
+		message: "hello",
+		state: "pending" as const,
+		attempts: 0,
+		auto: true,
+		createdAt: 1,
+		updatedAt: 1,
+	};
+
+	test("maps a native send receipt onto the transport result", async () => {
+		const transport = createNativePeerTransport(
+			fakeService(async () => ({ status: "accepted", messageId: "m-7", retryable: false })),
+		);
+		const result = await transport.send(row);
 		expect(result.status).toBe("accepted");
 		expect(result.messageId).toBe("m-7");
 		expect(result.error).toBeUndefined();
 	});
 
-	test("maps an upstream tool error onto a refusal with the code prefix", () => {
-		const result = toPeerSendResult({
-			isError: true,
-			result: { content: [{ type: "text", text: LATCHED }] },
-		});
-		expect(result.status).toBe("refused");
-		expect(result.error).toContain("Observed cancellation");
-		expect(peerErrorCode(result.error)).toBe("stopped");
+	test("maps a DeliveryError onto a refusal with the code prefix", async () => {
+		const transport = createNativePeerTransport(
+			fakeService(async () => {
+				throw new DeliveryError("busy", "Peer is busy");
+			}),
+		);
+		const result = await transport.send(row);
+		expect(result.status).toBe("busy");
+		expect(peerErrorCode(result.error)).toBe("busy");
+		expect(result.retryable).toBe(true);
+	});
+
+	test("maps the latched refusal onto the marker the outbox replays", async () => {
+		const transport = createNativePeerTransport(
+			fakeService(async () => {
+				throw new DeliveryError("dropped_cancelled", "dropped_cancelled");
+			}),
+		);
+		const result = await transport.send(row);
+		expect(result.status).toBe("dropped_cancelled");
+		expect(isLatchedRefusal(result.error)).toBe(true);
+		expect(result.error).toContain("/peer-resume");
+	});
+
+	test("maps an unexpected throw onto an uncertain transport error", async () => {
+		const transport = createNativePeerTransport(
+			fakeService(async () => {
+				throw new Error("socket exploded");
+			}),
+		);
+		const result = await transport.send(row);
+		expect(result.status).toBe("transport_error");
+		expect(result.retryable).toBe(true);
 	});
 });

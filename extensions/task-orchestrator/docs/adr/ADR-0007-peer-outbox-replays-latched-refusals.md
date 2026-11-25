@@ -1,6 +1,6 @@
 # ADR-0007: A durable peer outbox replays latched refusals
 
-Status: accepted (2026-11-25)
+Status: accepted (2026-11-25); transport and inbound-policy clauses superseded by ADR-0008 (2026-11-26). The outbox decision below stands.
 Scope: `task-orchestrator` extension — outbound cross-session messaging to other Pi sessions
 
 Does not amend any earlier ADR. It records where cross-session delivery
