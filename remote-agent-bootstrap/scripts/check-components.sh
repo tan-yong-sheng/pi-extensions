@@ -159,6 +159,9 @@ done < <(rows)
 #                          control machine, never installed on a target
 #   test-deploy-failure.sh the test for the deploy's failure handling; runs
 #                          on the control machine, never installed
+#   test-deploy-export.sh  the test for [control] exports reaching the
+#                          remote; runs on the control machine, never
+#                          installed
 #   test-config.sh         the test for lib/config.sh; runs on the control
 #                          machine, never installed on a target
 #   test-accounts.sh       the test for lib/accounts.sh; runs on the control
@@ -238,6 +241,7 @@ while IFS= read -r script; do
     test-ssh.sh) continue ;;
     test-tailscale.sh) continue ;;
     test-deploy-failure.sh) continue ;;
+    test-deploy-export.sh) continue ;;
     test-markedfile.sh) continue ;;
     test-sshconfig.sh) continue ;;
     test-instabox-ssh.sh) continue ;;
