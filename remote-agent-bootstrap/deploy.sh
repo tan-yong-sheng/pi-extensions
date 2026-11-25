@@ -130,16 +130,16 @@ ensure_config_parsed() {
 }
 # load_control — export the [control] values the deploy consumes.
 #
-# The names are the environment variable names the scripts and staged
-# components already use. rb_config_get maps them to the file's keys:
-# `MAGPIE_GATEWAY_KEY` finds `magpie_gateway_key` (ADR-009 writes control
-# keys in lowercase). A value already in the environment wins (ADR-009
-# decision 5), so the operator's shell overrides the file.
+# The names come from RB_CONTROL_KEYS (lib/config.sh), the single list of
+# [control] keys the kit consumes, so adding a key there is enough for the
+# deploy to export it. rb_config_get maps an environment variable name to
+# the file's key: `MAGPIE_GATEWAY_KEY` finds `magpie_gateway_key` (ADR-009
+# writes control keys in lowercase). A value already in the environment
+# wins (ADR-009 decision 5), so the operator's shell overrides the file.
 load_control() {
-  local v
-  for v in MAGPIE_GATEWAY_KEY MAGPIE_GATEWAY_URL TAILSCALE_AUTH_KEY; do
+  local v value
+  for v in $(rb_control_keys); do
     [ -n "${!v:-}" ] && continue
-    local value
     value="$(rb_config_get control "$v")" || return 1
     [ -n "$value" ] && printf 'export %s=%q\n' "$v" "$value"
   done
