@@ -246,9 +246,11 @@ check "an optional setting key reports setting" "setting" \
 check "an optional secret key reports optional" "optional" \
   "$(rb_control_key_attr TAILSCALE_AUTH_KEY required)"
 rb_control_key_attr NO_SUCH_KEY required >/dev/null 2>&1
-check "an undeclared name returns 1" "1" "$?"
+undeclared_rc=$?
+check "an undeclared name returns 1" "1" "$undeclared_rc"
 rb_control_key_attr MAGPIE_GATEWAY_KEY bogus >/dev/null 2>&1
-check "an unknown field returns 2" "2" "$?"
+unknown_field_rc=$?
+check "an unknown field returns 2" "2" "$unknown_field_rc"
 
 # The docs mirror the manifest; a key added to one but not the other is drift.
 # The match is anchored to the line that documents the key — the README's
@@ -262,6 +264,19 @@ for name in $(rb_control_keys); do
     docs_missing="$docs_missing GUIDE:$name"
 done
 check "every control key has a README table row and a GUIDE bullet" "" "$docs_missing"
+
+# The other direction: a documented key the manifest no longer declares is
+# stale documentation, and it is the direction that misleads an operator.
+# GUIDE's bullets are exactly the [control] set, so the check runs there.
+# README's table also lists variables that are not [control] keys, so its
+# rows cannot be read as the control set.
+manifest_names="$(rb_control_keys | sort -u)"
+docs_stale=""
+for name in $(grep -oE '^- `[A-Z][A-Z0-9_]*` ' "$DIR/GUIDE.md" | sed -e 's/^- `//' -e 's/` $//'); do
+  printf '%s\n' "$manifest_names" | grep -qx "$name" ||
+    docs_stale="$docs_stale GUIDE:$name"
+done
+check "no documented control key is missing from the manifest" "" "$docs_stale"
 
 # --- the export follows the manifest (ADR-017) ----------------------------------
 # rb_control_export is the production path the deploy uses to fill the
