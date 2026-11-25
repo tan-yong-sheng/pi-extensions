@@ -35,13 +35,15 @@ The `bg_task` extension blocked 32 instances of repeated identical calls. This i
 
 ### 1.3 Estimated Token Waste
 
+These are repeated calls, not proven waste. The agent may be polling for state changes or retrying after transient errors.
+
 Based on the data:
-- **Retry loops:** 229 loops x average 4 calls x ~200 tokens/call = ~183,200 tokens wasted
-- **Subagent empty args:** 14 calls x ~100 tokens = ~1,400 tokens (small but symptomatic)
-- **Todo churn:** 247 calls x ~150 tokens = ~37,000 tokens in one session
+- **Retry loops:** 229 loops x average 4 calls x ~200 tokens/call = ~183,200 tokens (upper bound, not all are waste)
+- **Subagent empty args:** 14 calls x ~100 tokens = ~1,400 tokens (symptomatic of schema confusion, not just waste)
+- **Todo churn:** 247 calls x ~150 tokens = ~37,000 tokens in one session (may be legitimate task management)
 - **Bg_task polling:** 32 blocked loops x ~200 tokens = ~6,400 tokens saved by loop detector
 
-**Total estimated waste:** ~220,000 tokens across 90 days from retry loops alone.
+**Total estimated waste:** ~220,000 tokens across 90 days from retry loops alone (upper bound).
 
 ---
 
@@ -50,28 +52,30 @@ Based on the data:
 
 ### 2.1 How It Works
 
-The `git-repo-gates.ts` extension intercepts `git commit` and `git push` bash commands. For commits, it checks staged files against a 5000-token limit (bytes/4 = 20000 bytes per file). Files over the limit are blocked when new or grown; files already over at HEAD that didn't grow are only warned (ratchet).
+The `git-repo-gates.ts` extension intercepts `git commit` and `git push` bash commands. For commits, it checks staged files against a 5000-token limit (bytes/4 = 20000 bytes per file). Files over the limit are blocked when new, when they cross the limit, or when a legacy file grows by more than 512 bytes. Growth within 512 bytes is allowed with a warning (ratchet).
 
 ### 2.2 Gate Fire Analysis
 
-**Total gate blocks found:** 183 across 26 sessions.
+**Total gate blocks found:** 48 across 16 sessions.
 
 | Gate | Blocks |
 |---|---|
-| `file_token` (5000-token file limit) | 103 |
-| `pr_size` (PR size limit) | 57 |
-| `divergence` (branch vs base) | 23 |
+| `file_token` (5000-token file limit) | 21 |
+| `pr_size` (PR size limit) | 24 |
+| `divergence` (branch vs base) | 3 |
 
 #### Agent Response to a file-token block
 
 | Response | Count | Evidence |
 |---|---|---|
-| No further edit to the flagged file | 45 | the block was enough to change the agent's plan |
-| Edited a different file | 42 | usually the extracted module |
-| Re-staged the SAME file | 13 | candidate bypass attempts |
-| Edited the flagged file anyway | 3 | candidate bypass attempts |
+| No further edit to the flagged file | 5 | the block was enough to change the agent's plan |
+| Edited a different file | 1 | usually the extracted module |
+| Re-staged the SAME file and committed | 8 | candidate bypass attempts |
+| Re-staged the SAME file, no commit seen | 4 | candidate bypass attempts |
+| Edited the flagged file | 2 | candidate bypass attempts |
+| Trimmed in place | 1 | candidate bypass attempts |
 
-12 of the 103 file-token blocks were redundant: the same file was blocked 2+ times in the same session (worst: `remote-agent-bootstrap/scripts/verify-fleet.sh`, 4 blocks).
+11 of the 21 file-token blocks were redundant: the same file was blocked 2+ times in the same session (worst: `remote-agent-bootstrap/scripts/verify-fleet.sh`, 4 blocks). 6 (session, file) pairs had repeat blocks.
 
 #### Key Finding: the gate CAN be bypassed, and it was
 
@@ -83,24 +87,23 @@ git add extensions/scheduler.ts && git commit -m "..."
 
 The handler sees the index as it was before the `add`, so the oversized file is not in it and nothing is blocked. `git add x` followed by a *separate* `git commit` is blocked correctly.
 
-This is not hypothetical - it is in our own history. Git history was scanned for every commit made since the gate shipped (`fce836d`, 2026-11-20; 155 commits), comparing each file's size at HEAD vs in its parent:
+This is not hypothetical - it is in our own history. Git history on `main` was scanned for every commit since the gate shipped (`fce836d`, 2026-11-20; 30 commits), comparing each file's size at HEAD vs in its parent:
 
-**Commits that CROSSED the 5000-token limit (4):**
+**Commit that CROSSED the 5000-token limit (1 on main):**
 
 | Commit | Date | File | Tokens |
 |---|---|---|---|
-| `195e52424` | 2026-11-22 | `remote-agent-bootstrap/scripts/teardown.sh` | 4884 -> 5234 |
-| `19c8de26e` | 2026-11-23 | `extensions/scheduler.ts` | 4980 -> 5138 |
 | `34fddd77a` | 2026-11-24 | `extensions/scheduler.ts` | 4357 -> 5315 |
-| `3a708f277` | 2026-11-25 | `remote-agent-bootstrap/status.sh` | 4479 -> 5327 |
 
-**Commits that landed a NEW oversized file (11):** `d710e4648` (2026-11-22) alone landed 10 of them, including `remote-agent-bootstrap/providers/instabox.sh` (17,635 tokens), `deploy.sh` (11,514), `GUIDE.md` (8,277), `docs/ADR-004-user-surface.md` (5,885), plus `fce836d92` landing `extensions/lib/repo-gates.ts` (5,033).
+Three additional crossings exist on other branches (not merged to main): `195e52424` (teardown.sh), `19c8de26e` (scheduler.ts), `3a708f277` (status.sh).
 
-**Scale of the exposure:** 2,877 bash calls in the 90-day window do `git add ... && git commit` in one command, covering 910 distinct paths. The gate protects none of those.
+**Commits that landed a NEW oversized file (11 on main):** `d710e4648` (2026-11-22) alone landed 10 of them, including `remote-agent-bootstrap/providers/instabox.sh` (17,635 tokens), `deploy.sh` (11,514), `GUIDE.md` (8,277), `docs/ADR-004-user-surface.md` (5,885), plus `fce836d92` landing `extensions/lib/repo-gates.ts` (5,033).
+
+**Scale of the exposure:** 2,308 bash calls in the 90-day window do `git add ... && git commit` in one command, covering 1,780 distinct paths (19 use `git add -A`/`.`/`--all`). 28 of those calls staged a path the gate had blocked earlier in the same session. The gate protects none of those.
 
 #### Key Finding: legacy oversized files are a ratchet
 
-Files already over the limit at HEAD are only *warned* (and only when they grow more than the 512-byte legacy tolerance). That is working as designed, but it means 20 paths are permanently above the limit and have been allowed to grow 74 times, e.g. `extensions/task-orchestrator/index.ts` (24,163 tokens, 4 growth events), `remote-agent-bootstrap/deploy.sh` (11,440 tokens, 12 growth events), `extensions/lib/.sdk-contract.json` (9,142 tokens, 5 events). The ratchet is a debt accumulator with no repayment path.
+Files already over the limit at HEAD are **blocked** if they grow by more than 512 bytes, and **warned** if they grow within 512 bytes. That is working as designed, but it means 23 paths are currently above the limit at HEAD, and 6 commits on main grew a legacy file past the 512-byte tolerance (potential bypasses). The ratchet is a debt accumulator with no repayment path.
 
 #### Example Compliance Pattern
 

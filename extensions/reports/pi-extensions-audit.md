@@ -21,9 +21,9 @@
 1. `subagent` has the highest failure rate (16.7%), driven by schema validation errors (LLM passes `prompt=` instead of `task=`), unknown agent/model names, and silent dispatch misuse.
 2. `todo` failures are dominated (79%) by the ANTI-BATCHING RULE violation: agents try to `complete` tasks that are still `pending` without calling `start` first.
 3. `bg_task` is the healthiest tool (1.4% error rate). Its 32 "tool_call_loop_blocked" errors are the extension's loop detector working as intended, not failures.
-4. The 5000-token file-size gate (git-repo-gates.ts) fired 183 times across 26 sessions (103 file-token, 57 PR-size, 23 divergence). Agents mostly COMPLY by splitting files into modules or trimming content.
-5. **The gate has a real bypass, and it was used.** (details in `pi-extensions-audit-gate.md`) `git add x && git commit` in a single bash command defeats the gate entirely, because the handler reads the staged index before the `add` runs. Git history confirms it: 4 commits crossed the 5000-token limit and 11 commits landed a brand-new oversized file. 2,877 such one-command add+commit calls appear in the session log.
-6. Token waste: 229 retry loops (3+ identical tool calls) found. Worst patterns: `subagent` called 14x with empty args, `bg_task status` polled 7+ times in a row.
+4. The 5000-token file-size gate (git-repo-gates.ts) fired 48 times across 16 sessions (21 file-token, 24 PR-size, 3 divergence). Agents mostly COMPLY by splitting files into modules or trimming content.
+5. **The gate has a real bypass, and it was used.** (details in `pi-extensions-audit-gate.md`) `git add x && git commit` in a single bash command defeats the gate entirely, because the handler reads the staged index before the `add` runs. Git history confirms it: 1 commit on `main` crossed the 5000-token limit and 11 commits landed a brand-new oversized file. 2,308 such one-command add+commit calls appear in the session log, 28 of which staged a path the gate had blocked earlier in the same session.
+6. Token waste: 229 retry loops (3+ identical tool calls) found. These are repeated calls, not proven waste - the agent may be polling for state changes or retrying after transient errors. Worst patterns: `subagent` called 14x with empty args, `bg_task status` polled 7+ times in a row.
 
 ---
 
@@ -37,14 +37,17 @@
 
 | Category | Count | % of Errors | Root Cause |
 |---|---|---|---|
+| `unknown` | 112 | 37% | Catch-all: tool-not-found in some harness contexts, unclassified errors |
 | `schema_validation` | 86 | 28% | LLM passes `prompt=` instead of `task=`, or empty arguments object |
-| `unknown_agent_model` | 126 | 42% | LLM uses non-existent agent names ("general", "researcher") or `model: inherit` |
+| `agent_not_found` | 49 | 16% | LLM uses non-existent agent names ("general", "researcher") |
+| `invalid_model` | 24 | 8% | Model validation failures (includes `model: inherit` before 2026-11-05 fix) |
 | `silent_dispatch_error` | 12 | 4% | `onCompletion: silent` used without `after:` dependencies |
 | `missing_task_param` | 10 | 3% | `task=` is required when dispatching |
-| `permission_denied` | 5 | 2% | nono sandbox denials, ChatGPT usage limits |
-| `invalid_model` | 4 | 1% | Model validation failures |
-| `control_op_errors` | 4 | 1% | `op=steer` missing `message=`, unknown task id |
-| `agent_not_found` | 1 | <1% | "Tool subagent not found" in some contexts |
+| `permission_denied` | 4 | 1% | nono sandbox denials, ChatGPT usage limits |
+| `control_op_missing_params` | 2 | 1% | `op=steer` missing `message=` |
+| `unknown_task_id` | 1 | <1% | `op=read` with unknown task id |
+| `invalid_op_value` | 1 | <1% | Invalid `op=` value |
+| `tool_unavailable` | 1 | <1% | "Tool subagent not found" in some contexts |
 
 #### Detailed Patterns
 
@@ -57,17 +60,18 @@ Example args that failed:
 {"agent": "reviewer", "prompt": "Review this code..."}  // wrong param name
 ```
 
-**Pattern B: Unknown agent names (126 errors)**
+**Pattern B: Unknown agent names (49 errors)**
 The LLM hallucinates agent names not in the available list. Common invalid names:
 - `general` (should be `general-purpose`)
 - `researcher` (not a registered agent)
-- `worker` (not a registered agent in most configs)
 - `verifier` (not always available)
 
 Error message: `"Unknown agent: general. Use one of: scout, explore, planner, reviewer, ..."`
 
-**Pattern C: `model: inherit` misuse (part of 126)**
-The LLM passes `model: inherit` thinking it means "use parent model", but the schema expects `provider/model` format. Error: `"Unknown model inherit"`.
+Note: `worker` IS a built-in agent (registered in subagent.ts), so it is not an error.
+
+**Pattern C: `model: inherit` misuse (RESOLVED)**
+The LLM passed `model: inherit` thinking it means "use parent model". This caused 9 errors, all before 2026-11-05. Fixed in commit `04b5611` ("normalize inherit model string to undefined in subagent model resolution"). The current code accepts `model: inherit` as a valid value meaning "omit model param".
 
 **Pattern D: Silent dispatch without dependencies (12 errors)**
 The LLM uses `onCompletion: silent` without `after:` dependencies. The tool correctly rejects this: `"onCompletion silent with no after: deps is refused at plan time -- silent is for chain middles only"`.
@@ -78,10 +82,9 @@ The LLM sometimes calls `subagent` with `{}` (empty args), triggering schema val
 #### Fix Suggestions for `subagent`
 
 1. **Add `prompt` as an alias for `task`** in the schema. The LLM consistently uses `prompt=` because that's the natural language for "what to do". Accept both, with `task` taking precedence.
-2. **Add agent name fuzzy matching**: if the LLM passes `general`, auto-correct to `general-purpose`. If it passes an unknown name, suggest the closest match in the error message.
-3. **Accept `model: inherit` as a valid value** that means "omit model param". This is a common LLM mistake.
-4. **Improve error messages** to include the full list of valid agent names and a concrete example of a valid call.
-5. **Add a `--dry-run` or validation mode** that the LLM can call to check its arguments before dispatching.
+2. **Improve error messages** to include the full list of valid agent names and a concrete example of a valid call. (Fuzzy matching for agent names is a nice-to-have, but `worker` is already a built-in agent and the error message already lists valid names.)
+3. **`model: inherit` is already fixed** (commit `04b5611`, 2026-11-05). No action needed.
+4. **Add a `--dry-run` or validation mode** that the LLM can call to check its arguments before dispatching.
 
 ---
 
@@ -96,7 +99,7 @@ The LLM sometimes calls `subagent` with `{}` (empty args), triggering schema val
 | `complete_before_start` | 163 | **79%** | ANTI-BATCHING RULE violation: `complete` on `pending` tasks |
 | `missing_task_id` | 24 | 12% | Using `ids` array with `complete` instead of `id` |
 | `task_not_found` | 9 | 4% | Trying to start/complete tasks that don't exist |
-| `schema_validation` | 5 | 2% | `action: list` is not a valid action |
+| `schema_validation` | 5 | 2% | Invalid `action` values (not `action: list` - that IS valid) |
 | `blocked_dependency` | 3 | 1% | Trying to start blocked tasks |
 | `duplicate_task` | 3 | 1% | Adding duplicate tasks |
 
@@ -112,16 +115,15 @@ This is actually the tool working as intended - it's preventing the LLM from mar
 **Pattern B: `ids` array vs `id` (24 errors)**
 The LLM passes `ids: [1, 2, 3]` with `action: complete`, but the tool expects `id: 1` for single-task operations. The `ids` array is only valid for `start` (batch start). Error: schema validation failure.
 
-**Pattern C: `action: list` (5 errors)**
-The LLM tries `action: list` to list tasks, but the valid actions are only `add`, `start`, `complete`, `cancel`, `clear`. To list, you call with no action or `action: list` is not implemented. Error: `"unknown action"`.
+**Pattern C: Invalid `action` values (5 errors)**
+The LLM tries invalid action values. `action: list` IS valid (the schema accepts `list`, `add`, `start`, `complete`, `cancel`, `clear`). The 5 errors are for other invalid action strings.
 
 #### Fix Suggestions for `todo`
 
-1. **Relax the ANTI-BATCHING RULE for `complete`**: allow `complete` on `pending` tasks but emit a warning. The current hard block causes 79% of todo errors. The rule is good in principle but the LLM clearly doesn't internalize it.
+1. **Relax the ANTI-BATCHING RULE for `complete`**: allow `complete` on `pending` tasks but emit a warning. The current hard block causes 79% of todo errors. The rule is good in principle but the LLM clearly doesn't internalize it from the tool description alone.
 2. **Accept `ids` array for `complete`**: if the LLM passes `ids: [1,2,3]`, complete all of them. This is a natural batch operation.
-3. **Add `action: list` as a valid action** that returns the current task list. Currently the LLM has to guess.
-4. **Add `action: status`** that shows task states without modifying them.
-5. **Improve error messages** to include a concrete example of the correct call sequence.
+3. **Add `action: status`** that shows task states without modifying them (`list` already exists and returns the full task list).
+4. **Improve error messages** to include a concrete example of the correct call sequence.
 
 ---
 
@@ -216,21 +218,21 @@ The LLM frequently invents agent names (`general`, `researcher`, `worker`) that 
 
 Full analysis in `pi-extensions-audit-gate.md`.
 
-The gate reads the staged index at commit time, so `git add x && git commit` in one bash command defeats it. 4 commits crossed the limit and 11 landed a new oversized file this way; 2,877 such calls are in the 90-day log.
+The gate reads the staged index at commit time, so `git add x && git commit` in one bash command defeats it. 1 commit on `main` crossed the limit and 11 landed a new oversized file this way; 2,308 such calls are in the 90-day log, 28 of which staged a path the gate had blocked earlier in the same session.
 
 Suggested fixes, cheapest first:
 1. **Make the gate index-independent.** Instead of reading the staged index, compute the size of the files the commit *would* contain: the staged index **plus** any path mentioned in `git add` within the same command. That closes the gap without changing the command shape agents use.
 2. **Reject the compound form outright.** If a `git commit` command also contains `git add`, block it with a message telling the agent to run `git add` and `git commit` as two separate commands. Cheap, but it teaches a new habit.
 3. **Re-run the gate after the commit lands** (post-commit check) and warn on the pushed commit, so a bypass is at least visible.
-4. **Report the legacy ratchet.** 20 paths sit permanently over the limit with no repayment path; surface them in `git-repo-gates.ts` status output so the debt is visible.
+4. **Report the legacy ratchet.** 23 paths sit permanently over the limit with no repayment path; surface them in `git-repo-gates.ts` status output so the debt is visible.
 
 Also: the loop detector for `bg_task` is essential and should stay.
 
 ### P1: Fix `subagent` schema validation (86 errors)
 - Add `prompt` as alias for `task`
-- Accept `model: inherit`
-- Add fuzzy matching for agent names
+- ~~Accept `model: inherit`~~ (already fixed in commit `04b5611`, 2026-11-05)
 - Improve error messages with concrete examples
+- ~~Add fuzzy matching for agent names~~ (`worker` is already a built-in agent; error messages already list valid names)
 
 ### P2: Relax `todo` ANTI-BATCHING RULE (163 errors)
 - Allow `complete` on `pending` with warning instead of hard block
