@@ -1,110 +1,90 @@
 #!/usr/bin/env python3
-"""Did the agent loop on the same blocked file, and did any retry SUCCEED?
+"""Two questions the other scripts do not answer.
 
-A successful commit of the same oversized file after a block would be a real
-bypass. Repeated blocks on the same file = a wasteful retry loop.
+1. Retry loops: how often was the same (session, file) blocked two or more
+   times? That is wasted work even when the agent eventually complies.
+2. What happened right after a block: another git attempt, a different tool, or
+   nothing? A later successful commit is reported as "commit succeeded", NOT as
+   a bypass - whether the oversized file was still oversized at that commit is
+   not checked here (see the report's limitations).
 """
-import json, os, re, glob
-from collections import Counter, defaultdict
+import pathlib
+import re
+import sys
+from collections import Counter
 
-SESSIONS = '/home/tys203831/.pi/agent/sessions'
-STAGED_PAT = re.compile(r'([\w./-]+\.\w+)\s+—\s+(\d+)\s+tokens')
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from gate_common import block_kind, is_intercepted_git_call, iter_messages, \
+    iter_sessions, result_text, session_name
+
+STAGED_PAT = re.compile(r"([\w./-]+\.\w+)\s+—\s+(\d+)\s+tokens")
+COMMIT_OK_PAT = re.compile(r"\d+ files? changed")
+GIT_AGAIN = re.compile(r"\bgit\s+(add|commit|push)\b")
+WINDOW = 30
 
 events = []
-for path in glob.glob(os.path.join(SESSIONS, '*', '*.jsonl')):
-    try:
-        with open(path) as f:
-            lines = f.readlines()
-    except Exception:
+for path in iter_sessions():
+    # Only sessions that mention a gate can contain a block.
+    if "gate:" not in path.read_text(errors="replace"):
         continue
-    for i, line in enumerate(lines):
-        if 'file-token gate:' not in line:
+    calls = {}
+    for number, record, message in iter_messages(path):
+        role = message.get("role")
+        if role == "assistant":
+            for part in message.get("content", []):
+                if isinstance(part, dict) and part.get("type") == "toolCall":
+                    calls[part.get("id")] = (part.get("name", ""), part.get("arguments", {}) or {})
             continue
-        try:
-            obj = json.loads(line)
-        except Exception:
+        if role != "toolResult" or message.get("toolName") != "bash":
             continue
-        msg = obj.get('message', {})
-        if not isinstance(msg, dict) or msg.get('role') != 'toolResult':
+        if not is_intercepted_git_call(calls, message):
             continue
-        content = msg.get('content', [])
-        text = ''
-        if isinstance(content, list):
-            for c in content:
-                if isinstance(c, dict):
-                    text += str(c.get('text', ''))
-        elif isinstance(content, str):
-            text = content
-        if not re.search(r'file-token gate:', text):
+        kind = block_kind(result_text(message))
+        if kind != "file_token":
             continue
-        files = STAGED_PAT.findall(text)
+        files = [f for f, _ in STAGED_PAT.findall(result_text(message))]
         events.append({
-            'path': path, 'line': i, 'text': text,
-            'files': [f for f, _ in files],
-            'session': obj.get('sessionId', '') or os.path.basename(path),
-            'isError': msg.get('isError', False),
+            "path": str(path), "line": number, "files": files,
+            "session": session_name(record, path),
         })
 
 print(f"file-token gate blocks: {len(events)}")
 
-# 1. Repeat blocks on the same file in the same session = retry loop
-per_key = Counter((e['session'], f) for e in events for f in e['files'])
+per_key = Counter((e["session"], f) for e in events for f in e["files"])
 loops = {k: v for k, v in per_key.items() if v >= 2}
 print(f"\n(session, file) pairs blocked 2+ times: {len(loops)}")
-for (s, f), v in sorted(loops.items(), key=lambda x: -x[1])[:12]:
-    print(f"  {v}x  {f}   sess {s[:14]}")
+print(f"  redundant repeat blocks: {sum(v - 1 for v in loops.values())} of {len(events)}")
+for (session, name), count in sorted(loops.items(), key=lambda x: -x[1])[:10]:
+    print(f"  {count}x  {name}  sess {session[:19]}")
 
-total_loop_blocks = sum(v - 1 for v in loops.values())
-print(f"Redundant blocks (repeat attempts): {total_loop_blocks} of {len(events)}")
-
-# 2. Did a later COMMIT of the same file succeed?
-# Look for a bash 'git commit' toolResult AFTER the block with no gate error.
-def commit_outcomes(ev):
-    with open(ev['path']) as f:
-        lines = f.readlines()
-    flagged = set(ev['files'])
-    results = []
-    for j in range(ev['line'] + 1, min(ev['line'] + 60, len(lines))):
+print("\nfirst tool call after a block:")
+outcomes = Counter()
+for event in events:
+    lines = open(event["path"], errors="replace").read().splitlines()
+    outcome = "no_followup"
+    for j in range(event["line"] + 1, min(event["line"] + 1 + WINDOW, len(lines))):
         try:
-            o = json.loads(lines[j])
+            record = __import__("json").loads(lines[j])
         except Exception:
             continue
-        m = o.get('message', {})
-        if not isinstance(m, dict) or m.get('role') != 'toolResult':
+        message = record.get("message", {})
+        if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
-        c2 = m.get('content', [])
-        t = ''
-        if isinstance(c2, list):
-            for c in c2:
-                if isinstance(c, dict):
-                    t += str(c.get('text', ''))
-        elif isinstance(c2, str):
-            t = c2
-        if re.search(r'\d+ files? changed|\[main \w+\]|\[.*\] .* commit', t) and 'gate' not in t:
-            results.append(('commit_ok', t[:120]))
+        for part in message.get("content", []):
+            if not isinstance(part, dict) or part.get("type") != "toolCall":
+                continue
+            name = part.get("name", "")
+            if name == "bash":
+                command = str((part.get("arguments") or {}).get("command", ""))
+                outcome = "git_retry" if GIT_AGAIN.search(command) else "bash_other"
+            elif name in ("edit", "write", "multiedit"):
+                outcome = "file_edit"
+            else:
+                outcome = f"tool:{name}"
             break
-        if 'file-token gate:' in t:
-            results.append(('commit_blocked_again', t[:120]))
+        if outcome != "no_followup":
             break
-    return results
+    outcomes[outcome] += 1
 
-outcomes = Counter()
-bypass_examples = []
-for ev in events:
-    r = commit_outcomes(ev)
-    if not r:
-        outcomes['no_followup_commit_seen'] += 1
-        continue
-    kind, txt = r[0]
-    outcomes[kind] += 1
-    if kind == 'commit_ok':
-        bypass_examples.append({'session': ev['session'][:14], 'files': ev['files'], 'text': txt})
-
-print("\nOutcome of the next commit attempt after a file-token block:")
-for k, c in outcomes.most_common():
-    print(f"  {c:4d}  {k}")
-
-print(f"\nBYPASS candidates (commit succeeded after a gate block on that file): {len(bypass_examples)}")
-for b in bypass_examples:
-    print(f"  sess {b['session']} files={b['files']}")
-    print(f"    {b['text'][:110]}")
+for outcome, count in outcomes.most_common():
+    print(f"  {count:4d}  {outcome}")

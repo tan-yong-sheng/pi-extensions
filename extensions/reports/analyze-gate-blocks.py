@@ -4,31 +4,51 @@
 Distinguishes real block events (a bash toolResult carrying the gate reason)
 from incidental mentions of the gate in prose.
 """
-import json, os, re, glob
+import json, os, re, glob, sys, pathlib
 from collections import Counter, defaultdict
 
-SESSIONS = '/home/tys203831/.pi/agent/sessions'
-GATE_PAT = re.compile(r'file-token gate:')
-PR_PAT = re.compile(r'pr-size gate: this push')
-DIV_PAT = re.compile(r'divergence gate:')
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from gate_common import block_kind, is_intercepted_git_call
+
+SESSIONS = os.environ.get('AUDIT_SESSIONS_DIR') or str(pathlib.Path.home() / '.pi' / 'agent' / 'sessions')
 
 blocks = []  # (session, kind, reason_snippet)
 
 for path in glob.glob(os.path.join(SESSIONS, '*', '*.jsonl')):
     try:
-        with open(path) as f:
-            lines = f.readlines()
+        with open(path, errors="replace") as f:
+            raw = f.read()
     except Exception:
         continue
+    # Almost no session mentions a gate; skip the JSON parsing for those.
+    if "gate:" not in raw:
+        continue
+    lines = raw.splitlines()
+    calls = {}
     for i, line in enumerate(lines):
-        if 'gate:' not in line:
+        if 'gate:' not in line and '"toolCall"' not in line:
             continue
         try:
             obj = json.loads(line)
         except Exception:
             continue
         msg = obj.get('message', {})
-        if not isinstance(msg, dict) or msg.get('role') != 'toolResult':
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get('role')
+        if role == 'assistant':
+            for part in msg.get('content', []):
+                if isinstance(part, dict) and part.get('type') == 'toolCall':
+                    calls[part.get('id')] = (part.get('name', ''), part.get('arguments', {}) or {})
+            continue
+        if role != 'toolResult':
+            continue
+        if msg.get('toolName') != 'bash':
+            continue
+        # The gates only intercept git commands, so a result that merely quotes
+        # the gate text (a read of the gate source, or a script printing blocks
+        # it found) is not a block. Match it to the call that produced it.
+        if not is_intercepted_git_call(calls, msg):
             continue
         content = msg.get('content', [])
         text = ''
@@ -40,13 +60,7 @@ for path in glob.glob(os.path.join(SESSIONS, '*', '*.jsonl')):
             text = content
         if not text:
             continue
-        kind = None
-        if GATE_PAT.search(text):
-            kind = 'file_token'
-        elif PR_PAT.search(text):
-            kind = 'pr_size'
-        elif DIV_PAT.search(text):
-            kind = 'divergence'
+        kind = block_kind(text)
         if not kind:
             continue
         blocks.append({

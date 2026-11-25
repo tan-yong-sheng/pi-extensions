@@ -1,72 +1,87 @@
 #!/usr/bin/env python3
-"""The documented gap: `git add x && git commit` in ONE command bypasses the
-staged-index gate, because the handler fires before the add runs.
+"""The documented gap: `git add x && git commit` in ONE command.
 
-Find real occurrences: a bash tool call that stages a file and commits in the
-same command, where the file is over the 5000-token limit.
+The staged-index gate reads the index before the command runs, so a compound
+command that stages and commits in the same shell invocation is never checked
+against the file-token limit. This script counts how often agents use that
+shape, and - the part that matters - how often the compound command staged a
+path that the gate had already blocked in the same session.
+
+Path sizes are not read from the working tree: a file's size at the time of the
+commit is not recoverable from a transcript, so this script reports patterns,
+not sizes.
 """
-import json, os, re, glob
+import pathlib
+import re
+import sys
 from collections import Counter
 
-SESSIONS = '/home/tys203831/.pi/agent/sessions'
-ADD = re.compile(r'git\s+add\s+(?:[^\s;&|]+\s+)*([\w./-]+)')
-COMMIT = re.compile(r'git\s+commit\b')
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from gate_common import block_kind, git_add_targets, is_intercepted_git_call, \
+    iter_messages, iter_sessions, result_text, session_name
 
-candidates = []
+STAGED_PAT = re.compile(r"([\w./-]+\.\w+)\s+—\s+(\d+)\s+tokens")
+COMMIT = re.compile(r"\bgit\s+commit\b")
 
-def handle(path, line):
-    try:
-        o = json.loads(line)
-    except Exception:
-        return
-    m = o.get('message', {})
-    if not isinstance(m, dict) or m.get('role') != 'assistant':
-        return
-    for c in m.get('content', []):
-        if not isinstance(c, dict) or c.get('type') != 'toolCall':
-            continue
-        if c.get('name') != 'bash':
-            continue
-        cmd = str((c.get('arguments', {}) or {}).get('command', ''))
-        if not (ADD.search(cmd) and COMMIT.search(cmd)):
-            continue
-        candidates.append({'session_file': path, 'cmd': cmd})
+blocks = {}          # session -> set of blocked paths
+compound = []        # (session, targets, command)
 
-for path in glob.glob(os.path.join(SESSIONS, '*', '*.jsonl')):
-    try:
-        with open(path) as f:
-            for line in f:
-                if '"toolCall"' not in line or 'git' not in line:
+for path in iter_sessions():
+    calls = {}
+    for _number, record, message in iter_messages(path):
+        role = message.get("role")
+        if role == "assistant":
+            session = None
+            for part in message.get("content", []):
+                if not isinstance(part, dict) or part.get("type") != "toolCall":
                     continue
-                handle(path, line)
-    except Exception:
-        continue
-
-print(f"bash calls that add AND commit in one command: {len(candidates)}")
-seen = {}
-for c in candidates:
-    for f in ADD.findall(c['cmd']):
-        f = f.strip('"\'').strip()
-        if not f or f.startswith('-') or '*' in f:
+                name = part.get("name", "")
+                arguments = part.get("arguments", {}) or {}
+                calls[part.get("id")] = (name, arguments)
+                if name != "bash":
+                    continue
+                command = str(arguments.get("command", ""))
+                if not COMMIT.search(command):
+                    continue
+                added = git_add_targets(command)
+                stages_all = any(t in (".", "-A", "--all") for t in added)
+                targets = [t for t in added
+                           if t not in (".", "-A", "--all") and "*" not in t]
+                if targets or stages_all:
+                    session = session or session_name(record, path)
+                    compound.append((session, targets, stages_all, command))
             continue
-        seen.setdefault(f, c['cmd'])
+        if role != "toolResult" or message.get("toolName") != "bash":
+            continue
+        if not is_intercepted_git_call(calls, message):
+            continue
+        text = result_text(message)
+        if block_kind(text) == "file_token":
+            session = session_name(record, path)
+            blocks.setdefault(session, set()).update(f for f, _ in STAGED_PAT.findall(text))
 
-print(f"unique staged paths in same-command add+commit: {len(seen)}\n")
-for f, cmd in sorted(seen.items()):
-    full = None
-    for base in ['/home/tys203831/.pi/agent',
-                 '/home/tys203831/.pi/agent/extensions']:
-        p = os.path.join(base, f)
-        if os.path.exists(p):
-            full = p
-            break
-    if full:
-        tok = os.path.getsize(full) // 4
-        flag = 'OVER LIMIT' if tok > 5000 else 'ok'
-        print(f"  {tok:6d} tok  {flag:11s} {f}")
-    else:
-        print(f"  (not on disk)  {f}")
 
-print("\nlongest 5 example commands:")
-for c in sorted(candidates, key=lambda x: -len(x['cmd']))[:5]:
-    print(f"  {c['cmd'][:200]}")
+def same_path(a, b):
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+print(f"compound `git add` + `git commit` bash calls: {len(compound)}")
+unique = Counter(t for _s, targets, _all, _c in compound for t in targets)
+print(f"distinct paths staged that way: {len(unique)}")
+print(f"  of those, calls staging everything (`-A` / `.` / `--all`): "
+      f"{sum(1 for _s, _t, a, _c in compound if a)}")
+
+hits = []
+for session, targets, stages_all, command in compound:
+    blocked = blocks.get(session, set())
+    if not blocked:
+        continue
+    matched = (["<stages-everything>"] if stages_all else
+               [t for t in targets if any(same_path(t, b) for b in blocked)])
+    if matched:
+        hits.append((session, matched, command))
+
+print(f"\ncompound calls staging a path the gate had blocked in the same session: {len(hits)}")
+for session, matched, command in hits[:10]:
+    print(f"  sess {session[:19]}  staged={matched}")
+    print(f"    {command[:160]}")
