@@ -263,6 +263,31 @@ for name in $(rb_control_keys); do
 done
 check "every control key has a README table row and a GUIDE bullet" "" "$docs_missing"
 
+# --- the export follows the manifest (ADR-017) ----------------------------------
+# rb_control_export is the production path the deploy uses to fill the
+# environment from [control]. A key declared in the manifest is exported;
+# a value already in the environment wins; nothing but [control] is
+# exported.
+cat > "$work/export.toml" << 'EOF'
+[control]
+magpie_gateway_key = "sk-from-file"
+declared_key = "value-from-file"
+GH_TOKEN = "ghp_target_must_not_leak"
+EOF
+export_out="$(env -u DECLARED_KEY -u MAGPIE_GATEWAY_KEY -u GH_TOKEN \
+  bash -c 'source "$1/lib/config.sh"
+RB_CONTROL_KEYS="MAGPIE_GATEWAY_KEY:required:secret
+DECLARED_KEY:optional:setting"
+rb_control_export "$2"' _ "$DIR" "$work/export.toml")"
+check "a manifest key is exported from the file" "value-from-file" \
+  "$(printf '%s\n' "$export_out" | sed -n 's/^export DECLARED_KEY=//p' | tr -d "'\"")"
+check "a declared key is exported" "sk-from-file" \
+  "$(printf '%s\n' "$export_out" | sed -n 's/^export MAGPIE_GATEWAY_KEY=//p' | tr -d "'\"")"
+check "a key already in the environment is not taken from the file" "" \
+  "$(MAGPIE_GATEWAY_KEY=value-from-env bash -c 'source "$1/lib/config.sh"; rb_control_export "$2"' _ "$DIR" "$work/export.toml" | grep -c '^export MAGPIE_GATEWAY_KEY=' | grep -v '^0$')"
+check "a key the manifest does not declare is not exported" "" \
+  "$(printf '%s\n' "$export_out" | grep -c 'GH_TOKEN' | grep -v '^0$')"
+
 echo
 echo "=== result: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]

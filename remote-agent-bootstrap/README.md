@@ -282,9 +282,10 @@ fleet never spends money on your behalf.
 ## Environment variables
 
 The `[control]` keys (`MAGPIE_GATEWAY_KEY`, `MAGPIE_GATEWAY_URL`,
-`TAILSCALE_AUTH_KEY`) are declared in `RB_CONTROL_KEYS` (`lib/config.sh`);
-the rows below mirror that list. The other variables are read from the
-environment directly and are not `[control]` keys.
+`TAILSCALE_AUTH_KEY`) are declared in `RB_CONTROL_KEYS` (`lib/config.sh`),
+which owns the list. The table below has a row for each of those names;
+its other rows are read from the environment directly and are not
+`[control]` keys.
 
 | Var | Required | Default | What it controls |
 |---|---|---|---|

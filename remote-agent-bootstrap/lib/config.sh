@@ -256,6 +256,25 @@ rb_config_export_control() {
   done
 }
 
+# rb_control_export [FILE]
+#
+# Print `export VAR="value"` lines for every declared [control] key that
+# the environment does not already set, for eval by the caller. The
+# environment wins (ADR-009 decision 5); only [control] is ever exported.
+#
+# The names come from RB_CONTROL_KEYS, so a key declared there is exported
+# without touching this function.
+rb_control_export() {
+  local file="${1:-$RB_CONFIG_DEFAULT}"
+  local v value
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    [ -n "${!v:-}" ] && continue
+    value="$(rb_config_get control "$v" "$file")" || return 1
+    [ -n "$value" ] && printf 'export %s=%q\n' "$v" "$value"
+  done <<< "$(rb_control_keys)"
+}
+
 # RB_CONTROL_KEYS — the [control] keys the kit consumes, one per line:
 #
 #   NAME:REQUIRED:KIND
@@ -268,9 +287,12 @@ rb_config_export_control() {
 #   KIND     `secret` (a credential the operator guards) or `setting`
 #            (configuration that is not itself a credential).
 #
-# This list is the single source for the [control] surface: deploy.sh
-# exports exactly these names, and the docs point here rather than
-# repeating the list. Adding a [control] key is a one-line change.
+# This list is the single source for the [control] surface: the deploy
+# exports exactly these names, and README.md and GUIDE.md mirror it with
+# the manifest as the owner. Adding a [control] key to the export is a
+# one-line change here, but the deploy's interactive prompt and
+# lib/preflight.sh still name the keys they need, so a new key is exported
+# and not yet prompted for or preflighted.
 RB_CONTROL_KEYS="\
 MAGPIE_GATEWAY_KEY:required:secret
 MAGPIE_GATEWAY_URL:optional:setting
