@@ -72,11 +72,12 @@ def changes(repo, sha):
 def scan(repo, since=GATE_FROM):
     repo = pathlib.Path(repo)
     commits = [line.split()[0] for line in
-               git(repo, "log", "--all", "--pretty=format:%H").splitlines()]
+               git(repo, "log", "--pretty=format:%H").splitlines()]
 
     crossed, new, grew = [], [], []
     legacy_ok = 0
     skipped_by_gate = defaultdict(int)
+    scanned = 0
 
     for sha in commits:
         date = git(repo, "show", "-s", "--format=%ad", "--date=short", sha).strip()
@@ -85,6 +86,7 @@ def scan(repo, since=GATE_FROM):
         parents = git(repo, "show", "-s", "--format=%P", sha).split()
         if not parents:
             continue
+        scanned += 1
         cur = tree_sizes(repo, sha)
         par = tree_sizes(repo, parents[0])
         binary = binary_paths(repo, sha)
@@ -118,7 +120,7 @@ def scan(repo, since=GATE_FROM):
                 legacy_ok += 1
 
     return {
-        "commits": len(commits),
+        "commits": scanned,
         "crossed": crossed,
         "new": new,
         "grew": grew,
