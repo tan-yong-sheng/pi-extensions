@@ -1,39 +1,71 @@
 // dcg-guard.ts — block destructive shell commands with dcg
 // https://github.com/Dicklesworthstone/destructive_command_guard
-import { spawn } from "node:child_process";
+//
+// Vendored from the recipe in dcg's docs/pi-integration.md. dcg ships no Pi
+// installer (its `dcg install` targets OMP and other agents, not Pi), so this
+// file is copied by hand and maintained here. Fixes to the *rules* go to dcg;
+// fixes to this adapter go to this repo.
+import { spawn, type ChildProcess } from "node:child_process";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isBashToolCall } from "./lib/bash-tool-call.ts";
 
 const DCG_BIN = process.env.DCG_BIN ?? "dcg";
 
-function dcgDecision(command: string): Promise<{ deny: boolean; reason: string }> {
+type Decision = { deny: boolean; reason: string };
+
+// Fail open when dcg itself cannot run (not installed, fd exhaustion, ...),
+// so a broken install never wedges Pi. Flip this to fail closed instead.
+const UNAVAILABLE: Decision = { deny: false, reason: "" };
+
+function dcgDecision(command: string): Promise<Decision> {
   return new Promise((resolve) => {
-    const child = spawn(DCG_BIN, ["--robot", "test", command], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    // Resolve exactly once: "error" and "close" can both fire, and a
+    // synchronous spawn failure must not race a later event.
+    let settled = false;
+    const settle = (decision: Decision) => {
+      if (settled) return;
+      settled = true;
+      resolve(decision);
+    };
+
+    // Pi runs on Bun, and Bun's spawn() differs from Node in two ways that
+    // matter here: a failed posix_spawn (ENOENT, ENFILE, EAGAIN, ...) is
+    // thrown synchronously from spawn() rather than delivered as an "error"
+    // event, and when the stdio pipes cannot be set up the returned child can
+    // have no `stdout` at all. Handle both, or the extension crashes and the
+    // host aborts the tool call instead of failing open.
+    let child: ChildProcess;
+    try {
+      child = spawn(DCG_BIN, ["--robot", "test", "--dialect", "posix", command], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      settle(UNAVAILABLE);
+      return;
+    }
 
     let stdout = "";
-    child.stdout.on("data", (chunk) => {
+    child.stdout?.on("data", (chunk) => {
       stdout += chunk.toString();
     });
 
-    // Fail open if dcg can't be found / spawned, so a broken install never
-    // wedges Pi. Flip this to resolve({ deny: true, ... }) to fail closed.
-    child.on("error", () => resolve({ deny: false, reason: "" }));
+    child.on("error", () => settle(UNAVAILABLE));
 
     child.on("close", (code) => {
       if (code === 1) {
         // Denied. The reason lives in the robot-mode JSON.
         let reason = "Blocked by dcg (destructive command).";
         try {
-          const parsed = JSON.parse(stdout);
-          if (parsed?.reason) reason = parsed.reason;
-          if (parsed?.rule_id) reason += ` [${parsed.rule_id}]`;
+          const parsed = JSON.parse(stdout) as { reason?: unknown; rule_id?: unknown } | null;
+          if (typeof parsed?.reason === "string") reason = parsed.reason;
+          if (typeof parsed?.rule_id === "string") reason += ` [${parsed.rule_id}]`;
         } catch {
           /* keep the default reason */
         }
-        resolve({ deny: true, reason });
+        settle({ deny: true, reason });
       } else {
         // 0 = allowed; >=3 = dcg error -> fail open.
-        resolve({ deny: false, reason: "" });
+        settle(UNAVAILABLE);
       }
     });
   });
@@ -41,13 +73,20 @@ function dcgDecision(command: string): Promise<{ deny: boolean; reason: string }
 
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event) => {
-    if (event.toolName !== "bash") return;
-    const command = String(event.input?.command ?? "");
+    if (!isBashToolCall(event)) return;
+    const command = event.input.command;
     if (!command.trim()) return;
 
-    const { deny, reason } = await dcgDecision(command);
-    if (deny) {
-      return { block: true, reason };
+    let decision: Decision;
+    try {
+      decision = await dcgDecision(command);
+    } catch {
+      // Anything unexpected inside the guard is a guard failure, not a
+      // reason to abort the tool call.
+      decision = UNAVAILABLE;
+    }
+    if (decision.deny) {
+      return { block: true, reason: decision.reason };
     }
   });
 }
