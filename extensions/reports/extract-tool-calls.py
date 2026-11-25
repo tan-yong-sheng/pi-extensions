@@ -5,11 +5,16 @@ from collections import defaultdict
 
 import os
 from pathlib import Path
-# Where extract-tool-calls.py wrote the raw dumps. Override with AUDIT_RAW_DIR.
-RAW_DIR = Path(os.environ.get('AUDIT_RAW_DIR',
-                             '/home/tys203831/.pi/agent/cache/audit'))
 
-SESSIONS_DIR = '/home/tys203831/.pi/agent/sessions/'
+HOME = Path.home()
+# Where extract-tool-calls.py writes the raw dumps. Override with AUDIT_RAW_DIR.
+RAW_DIR = Path(os.environ.get('AUDIT_RAW_DIR',
+                             str(HOME / '.pi/agent/cache/audit')))
+RAW_DIR.mkdir(parents=True, exist_ok=True)
+
+# Override with AUDIT_SESSIONS_DIR; defaults to this machine's pi sessions.
+SESSIONS_DIR = os.environ.get('AUDIT_SESSIONS_DIR',
+                              str(HOME / '.pi/agent/sessions'))
 CUTOFF = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=90)
 
 # Our extension tools
@@ -101,8 +106,9 @@ def extract_tool_calls(path):
                         'toolName': tool_name,
                     }
     except Exception as e:
-        pass
-    
+        print(f"  warn: failed to parse {path}: {e}", file=sys.stderr)
+        return calls, results
+
     return calls, results
 
 def main():
@@ -110,6 +116,7 @@ def main():
     all_results = {}
     session_count = 0
     
+    failed = []
     for root, dirs, files in os.walk(SESSIONS_DIR):
         for f in files:
             if not f.endswith('.jsonl'):
@@ -124,11 +131,20 @@ def main():
             if dt < CUTOFF:
                 continue
             session_count += 1
-            calls, results = extract_tool_calls(path)
+            try:
+                calls, results = extract_tool_calls(path)
+            except Exception as e:
+                failed.append((path, str(e)))
+                continue
             all_calls.extend(calls)
             all_results.update(results)
-    
+
     print(f"Sessions scanned: {session_count}", file=sys.stderr)
+    print(f"Sessions failed to parse: {len(failed)}", file=sys.stderr)
+    for p, e in failed[:10]:
+        print(f"  {p}: {e}", file=sys.stderr)
+    if len(failed) > 10:
+        print(f"  ... and {len(failed)-10} more", file=sys.stderr)
     print(f"Total tool calls: {len(all_calls)}", file=sys.stderr)
     print(f"Total results: {len(all_results)}", file=sys.stderr)
     print(f"All tools seen: {sorted(ALL_TOOLS)}", file=sys.stderr)
@@ -153,7 +169,7 @@ def main():
                 our_results[tcid] = res
         json.dump(our_results, f)
     
-    print("Data saved to reports/", file=sys.stderr)
+    print(f"Data saved to {RAW_DIR}/", file=sys.stderr)
 
 if __name__ == '__main__':
     main()
