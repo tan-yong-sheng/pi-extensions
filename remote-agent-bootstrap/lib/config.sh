@@ -256,6 +256,67 @@ rb_config_export_control() {
   done
 }
 
+# RB_CONTROL_KEYS — the [control] keys the kit consumes, one per line:
+#
+#   NAME:REQUIRED:KIND
+#
+#   NAME     the environment variable name the scripts use. The file's
+#            key is matched case-insensitively (ADR-009 writes control
+#            keys in lowercase), so MAGPIE_GATEWAY_KEY reads
+#            magpie_gateway_key.
+#   REQUIRED `required` or `optional`.
+#   KIND     `secret` (a credential the operator guards) or `setting`
+#            (configuration that is not itself a credential).
+#
+# This list is the single source for the [control] surface: deploy.sh
+# exports exactly these names, and the docs point here rather than
+# repeating the list. Adding a [control] key is a one-line change.
+RB_CONTROL_KEYS="\
+MAGPIE_GATEWAY_KEY:required:secret
+MAGPIE_GATEWAY_URL:optional:setting
+TAILSCALE_AUTH_KEY:optional:secret
+"
+
+# rb_control_keys
+#
+# Print the declared [control] key names, one per line.
+rb_control_keys() {
+  local line
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then
+      printf '%s\n' "${line%%:*}"
+    fi
+  done <<< "$RB_CONTROL_KEYS"
+}
+
+# rb_control_key_attr NAME FIELD
+#
+# Print one field of a declared [control] key: `required` (required or
+# optional) or `kind` (secret or setting). Returns 2 for an unknown
+# field and 1 for a name the manifest does not declare, so a caller
+# cannot read a key the list does not know.
+rb_control_key_attr() {
+  local name="$1" field="$2" line n required kind
+  case "$field" in
+    required|kind) ;;
+    *) return 2 ;;
+  esac
+  while IFS= read -r line; do
+    if [ -z "$line" ]; then
+      continue
+    fi
+    n="${line%%:*}"
+    [ "$n" = "$name" ] || continue
+    required="${line#*:}"; required="${required%%:*}"
+    kind="${line##*:}"
+    case "$field" in
+      required) printf '%s\n' "$required"; return 0 ;;
+      kind)     printf '%s\n' "$kind";     return 0 ;;
+    esac
+  done <<< "$RB_CONTROL_KEYS"
+  return 1
+}
+
 # rb_config_assert_env_absent VAR...
 #
 # A test helper with production value: fail when VAR is present in this

@@ -92,6 +92,9 @@ MAGPIE_GATEWAY_URL = "http://[REDACTED-TAILSCALE-IP]:3425"
 TAILSCALE_AUTH_KEY = "tskey-auth-..."        # optional; the auth key secret
 ```
 
+These three are the `[control]` keys, declared in `RB_CONTROL_KEYS`
+(`lib/config.sh`).
+
 - `MAGPIE_GATEWAY_KEY` — required. `deploy.sh` prompts for it interactively if missing and stdin is a TTY.
 - `MAGPIE_GATEWAY_URL` — optional. Defaults to `http://127.0.0.1:3425` (only right if the target IS the hub).
 - `TAILSCALE_AUTH_KEY` — optional. Without it, `deploy.sh` installs Tailscale but you must run `sudo tailscale up` manually on each target. The preflight does not check this key: no endpoint validates an auth key, so the target's own `tailscale up` is the test and it fails loudly when the key is rejected.

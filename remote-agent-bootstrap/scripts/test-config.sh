@@ -219,6 +219,45 @@ check "the error names the file" "bad.toml" \
 check "parse output is JSON" "object" \
   "$(rb_config_parse "$work/config.toml" | jq -r 'type')"
 
+# --- the [control] manifest (ADR-017) ---------------------------------------------
+# RB_CONTROL_KEYS is the single list of [control] keys. Every line must be
+# NAME:required|optional:secret|setting, with unique names, so deploy.sh and
+# the docs cannot drift from it.
+check "the manifest declares three control keys" "3" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | grep -c .)"
+check "the manifest names are unique" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1 | sort -u | wc -l | tr -d ' ')" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1 | wc -l | tr -d ' ')"
+check "every manifest line is NAME:required|optional:secret|setting" "0" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | grep -cvE '^[A-Z][A-Z0-9_]*:(required|optional):(secret|setting)$')"
+check "rb_control_keys lists exactly three names" "3" \
+  "$(rb_control_keys | wc -l | tr -d ' ')"
+check "rb_control_keys first name" "MAGPIE_GATEWAY_KEY" "$(rb_control_keys | sed -n '1p')"
+check "rb_control_keys second name" "MAGPIE_GATEWAY_URL" "$(rb_control_keys | sed -n '2p')"
+check "rb_control_keys third name" "TAILSCALE_AUTH_KEY" "$(rb_control_keys | sed -n '3p')"
+check "a required secret key reports required" "required" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_KEY required)"
+check "a required secret key reports secret" "secret" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_KEY kind)"
+check "an optional setting key reports optional" "optional" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_URL required)"
+check "an optional setting key reports setting" "setting" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_URL kind)"
+check "an optional secret key reports optional" "optional" \
+  "$(rb_control_key_attr TAILSCALE_AUTH_KEY required)"
+rb_control_key_attr NO_SUCH_KEY required >/dev/null 2>&1
+check "an undeclared name returns 1" "1" "$?"
+rb_control_key_attr MAGPIE_GATEWAY_KEY bogus >/dev/null 2>&1
+check "an unknown field returns 2" "2" "$?"
+
+# The docs mirror the manifest; a key added to one but not the other is drift.
+docs_missing=""
+for name in $(rb_control_keys); do
+  grep -q "$name" "$DIR/README.md" || docs_missing="$docs_missing README:$name"
+  grep -q "$name" "$DIR/GUIDE.md" || docs_missing="$docs_missing GUIDE:$name"
+done
+check "every control key is named in README.md and GUIDE.md" "" "$docs_missing"
+
 echo
 echo "=== result: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]
