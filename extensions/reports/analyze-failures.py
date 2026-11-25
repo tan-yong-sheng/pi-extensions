@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 # Where extract-tool-calls.py wrote the raw dumps. Override with AUDIT_RAW_DIR.
 RAW_DIR = Path(os.environ.get('AUDIT_RAW_DIR',
-                             '/home/tys203831/.pi/agent/cache/audit'))
+                             str(Path.home() / '.pi/agent/cache/audit')))
 
 OUR_TOOLS = {'todo', 'bg_task', 'subagent', 'schedule_wakeup'}
 
@@ -142,7 +142,15 @@ for session, scalls in session_calls.items():
                 })
             consecutive_errors = 0
             current_tool = None
+    # Flush a trailing run: errors at the end of a session were dropped.
+    if consecutive_errors >= 2:
+        error_sequences.append({
+            'session': session,
+            'tool': current_tool,
+            'count': consecutive_errors,
+        })
 
+error_sequences.sort(key=lambda s: -s['count'])
 print(f"Error sequences (2+ consecutive): {len(error_sequences)}")
 for seq in error_sequences[:20]:
     print(f"  {seq['tool']}: {seq['count']}x in session {seq['session'][:20]}...")

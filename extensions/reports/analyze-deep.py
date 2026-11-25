@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 # Where extract-tool-calls.py wrote the raw dumps. Override with AUDIT_RAW_DIR.
 RAW_DIR = Path(os.environ.get('AUDIT_RAW_DIR',
-                             '/home/tys203831/.pi/agent/cache/audit'))
+                             str(Path.home() / '.pi/agent/cache/audit')))
 
 OUR_TOOLS = {'todo', 'bg_task', 'subagent', 'schedule_wakeup'}
 
@@ -51,6 +51,12 @@ for e in subagent_errors:
     cat = 'unknown'
     if 'task= is required' in content:
         cat = 'missing_task_param'
+    elif 'Tool subagent not found' in content:
+        cat = 'tool_unavailable'
+    elif 'Unknown agent:' in content:
+        cat = 'agent_not_found'
+    elif 'Unknown model' in content:
+        cat = 'invalid_model'
     elif 'op=steer requires' in content or 'op= needs an id=' in content:
         cat = 'control_op_missing_params'
     elif 'Unknown task id' in content:
