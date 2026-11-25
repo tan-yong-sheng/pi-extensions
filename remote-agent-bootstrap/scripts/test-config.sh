@@ -223,18 +223,18 @@ check "parse output is JSON" "object" \
 # RB_CONTROL_KEYS is the single list of [control] keys. Every line must be
 # NAME:required|optional:secret|setting, with unique names, so deploy.sh and
 # the docs cannot drift from it.
-check "the manifest declares three control keys" "3" \
-  "$(printf '%s' "$RB_CONTROL_KEYS" | grep -c .)"
+check "the manifest is not empty" "yes" \
+  "$([ -n "$(printf '%s' "$RB_CONTROL_KEYS" | grep -m1 . || true)" ] && echo yes || echo no)"
 check "the manifest names are unique" \
   "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1 | sort -u | wc -l | tr -d ' ')" \
   "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1 | wc -l | tr -d ' ')"
 check "every manifest line is NAME:required|optional:secret|setting" "0" \
   "$(printf '%s' "$RB_CONTROL_KEYS" | grep -cvE '^[A-Z][A-Z0-9_]*:(required|optional):(secret|setting)$')"
-check "rb_control_keys lists exactly three names" "3" \
-  "$(rb_control_keys | wc -l | tr -d ' ')"
-check "rb_control_keys first name" "MAGPIE_GATEWAY_KEY" "$(rb_control_keys | sed -n '1p')"
-check "rb_control_keys second name" "MAGPIE_GATEWAY_URL" "$(rb_control_keys | sed -n '2p')"
-check "rb_control_keys third name" "TAILSCALE_AUTH_KEY" "$(rb_control_keys | sed -n '3p')"
+# rb_control_keys must be the manifest, one name per line, in order — derived
+# here from the manifest rather than restated, so a fourth key needs no edit.
+check "rb_control_keys lists every manifest name, in order" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1)" \
+  "$(rb_control_keys)"
 check "a required secret key reports required" "required" \
   "$(rb_control_key_attr MAGPIE_GATEWAY_KEY required)"
 check "a required secret key reports secret" "secret" \
@@ -251,12 +251,17 @@ rb_control_key_attr MAGPIE_GATEWAY_KEY bogus >/dev/null 2>&1
 check "an unknown field returns 2" "2" "$?"
 
 # The docs mirror the manifest; a key added to one but not the other is drift.
+# The match is anchored to the line that documents the key — the README's
+# environment-variable table row and GUIDE's bullet — so a stray mention
+# elsewhere cannot stand in for a missing entry.
 docs_missing=""
 for name in $(rb_control_keys); do
-  grep -q "$name" "$DIR/README.md" || docs_missing="$docs_missing README:$name"
-  grep -q "$name" "$DIR/GUIDE.md" || docs_missing="$docs_missing GUIDE:$name"
+  grep -qE "^\| \`$name\` \|" "$DIR/README.md" ||
+    docs_missing="$docs_missing README:$name"
+  grep -qE "^- \`$name\` " "$DIR/GUIDE.md" ||
+    docs_missing="$docs_missing GUIDE:$name"
 done
-check "every control key is named in README.md and GUIDE.md" "" "$docs_missing"
+check "every control key has a README table row and a GUIDE bullet" "" "$docs_missing"
 
 echo
 echo "=== result: $pass passed, $fail failed ==="
