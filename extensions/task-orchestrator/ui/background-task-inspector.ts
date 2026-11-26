@@ -18,7 +18,7 @@ import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import type { InboxState } from "./inbox-state.ts";
-import { outboxSectionRows, type UnifiedOutboxRow } from "./outbox-section.ts";
+import { messageSectionRows, type PeerMessages } from "./message-section.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
@@ -128,7 +128,7 @@ export class TaskInspector implements Component {
 	// Clock injection for deterministic golden-frame tests: when set, timeText
 	// and formatDuration use this instead of real now.
 	private readonly nowIso?: string;
-	private readonly peerOutbox: () => readonly UnifiedOutboxRow[];
+	private readonly peerMessages: () => PeerMessages;
 
 	constructor(
 		private readonly theme: Theme,
@@ -141,10 +141,10 @@ export class TaskInspector implements Component {
 		// overlay is open. Default keeps direct construction in tests working
 		// at a realistic 40-row terminal.
 		private readonly terminalRows: () => number = () => 40,
-		options?: { nowIso?: string; peerOutbox?: () => readonly UnifiedOutboxRow[] },
+		options?: { nowIso?: string; peerMessages?: () => PeerMessages },
 	) {
 		this.nowIso = options?.nowIso;
-		this.peerOutbox = options?.peerOutbox ?? (() => []);
+		this.peerMessages = options?.peerMessages ?? (() => ({}));
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
 	}
@@ -1016,8 +1016,8 @@ export class TaskInspector implements Component {
 			{ title: "Background tasks", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
-		// Peer outbox is session state.
-		const outboxSection = outboxSectionRows(this.peerOutbox(), listWidth, this.theme);
+		// Peer messages are session state.
+		const messageSection = messageSectionRows(this.peerMessages(), listWidth, this.theme);
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
@@ -1047,7 +1047,7 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				out.push(...outboxSection);
+				out.push(...messageSection);
 				return out.slice(0, rows);
 			}
 			// A budget too small for the summary fence AND a task row must not
@@ -1056,7 +1056,7 @@ export class TaskInspector implements Component {
 			// task row to — leaving the overlay with neither the summary nor a
 			// task. The fence only shows when what is left can still render a
 			// group title plus a task.
-			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - outboxSection.length;
+			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - messageSection.length;
 			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
 			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
 			if (showSummary) {
@@ -1075,7 +1075,7 @@ export class TaskInspector implements Component {
 					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
 						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
 				})),
-				Math.max(0, rows - summaryCost - outboxSection.length),
+				Math.max(0, rows - summaryCost - messageSection.length),
 				// The group holding the cursor is never released.
 				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
 			);
@@ -1140,7 +1140,7 @@ export class TaskInspector implements Component {
 			// Hard guarantee: the summary block alone can exceed a tiny budget
 			// (it is emitted before any group allocation runs), and the frame must
 			// never be taller than the host will composite.
-			out.push(...outboxSection);
+			out.push(...messageSection);
 			return out.slice(0, rows);
 		};
 

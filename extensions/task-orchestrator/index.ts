@@ -107,7 +107,6 @@ import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } f
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import {
-	outboxRows,
 	peerRowSummary,
 	unifiedInboxAnswer,
 	unifiedOutboxAnswer,
@@ -1950,15 +1949,16 @@ export default function (pi: ExtensionAPI) {
 						// render, never captured, so a mid-session resize
 						// re-windows the overlay instead of clipping it.
 						() => tui.terminal.rows,
-						// Session-level outbox section: peer sends are durable session
-						// state, so the overlay reads them beside the task list. A
-						// storage read failure must not blank the overlay.
+						// Session-level message section: peer sends are durable session
+						// state and inbound peers wait on this session, so the overlay
+						// reads both beside the task list. A storage read failure must
+						// not blank the overlay.
 						{
-							peerOutbox: () => {
+							peerMessages: () => {
 								try {
-									return outboxRows(peerOutbox?.list() ?? []);
+									return { inbox: peerService?.inbox(), outbox: peerOutbox?.list() ?? [] };
 								} catch {
-									return [];
+									return {};
 								}
 							},
 						},
