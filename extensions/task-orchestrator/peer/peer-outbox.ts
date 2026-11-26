@@ -377,18 +377,26 @@ export class PeerOutbox {
 		return options?.owner === undefined ? rows : rows.filter((row) => row.owner === options.owner);
 	}
 
-	status(id: string): PeerOutboundRow | undefined {
-		return this.store.load().outbound.find((row) => row.id === id);
+	/** One row by id. When `owner` is given, only that session's row is
+	 * found: an explicit id must not be a way around the owner filter. A
+	 * row written before owners existed belongs to nobody, so no session
+	 * can read it. */
+	status(id: string, owner?: string): PeerOutboundRow | undefined {
+		const row = this.store.load().outbound.find((candidate) => candidate.id === id);
+		if (!row) return undefined;
+		if (owner !== undefined && row.owner !== owner) return undefined;
+		return row;
 	}
 
 	/** Re-arm a row now: clears the backoff, makes it auto-retryable, and
 	 * lets the next flush try again. Used after the operator resumed the
 	 * receiver, or to re-attempt an uncertain receipt. */
-	retry(id: string): PeerOutboundRow | undefined {
+	retry(id: string, owner?: string): PeerOutboundRow | undefined {
 		let found: PeerOutboundRow | undefined;
 		this.store.update((state) => {
 			const row = state.outbound.find((r) => r.id === id);
 			if (!row) return;
+			if (owner !== undefined && row.owner !== owner) return;
 			if (row.state === "confirmed" || row.state === "dropped") {
 				found = { ...row };
 				return;
@@ -405,11 +413,12 @@ export class PeerOutbox {
 
 	/** Withdraw a row before it delivers. A confirmed or already dropped row
 	 * is returned unchanged: the receipt is the record and is not rewritten. */
-	cancel(id: string): PeerOutboundRow | undefined {
+	cancel(id: string, owner?: string): PeerOutboundRow | undefined {
 		let found: PeerOutboundRow | undefined;
 		this.store.update((state) => {
 			const row = state.outbound.find((r) => r.id === id);
 			if (!row) return;
+			if (owner !== undefined && row.owner !== owner) return;
 			if (row.state !== "confirmed" && row.state !== "dropped") {
 				row.state = "dropped";
 				row.auto = false;
