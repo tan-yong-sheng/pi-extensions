@@ -492,14 +492,14 @@ export function createPeerService(opts: {
 		const lines: string[] = [];
 		if (current) {
 			lines.push(
-				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""}`,
+				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${current.cwd}`,
 			);
 		}
 		const peers = list();
 		if (peers.length === 0) lines.push("No other live Pi sessions in this namespace.");
 		for (const peer of peers) {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid}${git}`);
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${peer.cwd}${git}`);
 		}
 		return lines.join("\n");
 	}
