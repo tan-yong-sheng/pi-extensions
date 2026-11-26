@@ -277,7 +277,13 @@ function footerText(tasks: PueueTask[]): string | undefined {
 	const shellCounts = activeCounts(shellTasks);
 	const hasAgent = agentCounts.running + agentCounts.queued + agentCounts.failed > 0;
 	const hasShell = shellCounts.running + shellCounts.queued + shellCounts.failed > 0;
-	if (!hasAgent && !hasShell) return undefined;
+	// Peer messages queued for this session are easy to miss otherwise: the
+	// sender already saw a "queued" receipt, so nothing retries them here.
+	const peerPending = peerService?.inbox().pending.count ?? 0;
+	const peerPart = peerPending > 0 ? `peers ${peerPending} waiting` : "";
+	if (!hasAgent && !hasShell) {
+		return peerPart ? lightBlue(` ${peerPart} `) : undefined;
+	}
 	const shellParts: string[] = [];
 	if (shellCounts.running) shellParts.push(`${shellCounts.running} running`);
 	if (shellCounts.queued) shellParts.push(`${shellCounts.queued} queued`);
@@ -286,13 +292,12 @@ function footerText(tasks: PueueTask[]): string | undefined {
 	if (agentCounts.running) agentParts.push(`${agentCounts.running} running`);
 	if (agentCounts.queued) agentParts.push(`${agentCounts.queued} queued`);
 	if (agentCounts.failed) agentParts.push(`${agentCounts.failed} failed`);
-	if (hasAgent && hasShell) {
-		return lightBlue(` bg ${shellParts.join(" · ")} · agents ${agentParts.join(" · ")} `);
-	}
-	if (hasAgent) {
-		return lightBlue(` agents ${agentParts.join(" · ")} `);
-	}
-	return lightBlue(` bg ${shellParts.join(" · ")} `);
+	const taskPart = hasAgent && hasShell
+		? `bg ${shellParts.join(" · ")} · agents ${agentParts.join(" · ")}`
+		: hasAgent
+			? `agents ${agentParts.join(" · ")}`
+			: `bg ${shellParts.join(" · ")}`;
+	return lightBlue(` ${taskPart}${peerPart ? ` · ${peerPart}` : ""} `);
 }
 
 let lastFooterText: string | undefined;

@@ -8,8 +8,9 @@
 // injected by index.ts. This module is SDK-free, so it can be unit tested
 // without a Pi runtime and reused by any host that implements the seams.
 
-import { randomUUID } from "node:crypto";
-import { chmodSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	DeliveryError,
 	HEARTBEAT_MS,
@@ -146,6 +147,64 @@ export function createPeerService(opts: {
 	const ledger = createStatusLedger();
 	const pending: PendingRow[] = [];
 
+	// The pending queue is the receiver half of "queued" receipts: the
+	// sender already marked its outbox row confirmed, so these rows must
+	// survive a restart or the message is silently lost. One file per
+	// session id keeps concurrent sessions in the same agentDir apart.
+	const pendingDir = join(opts.agentDir, "peer-pending");
+	const pendingFile = join(
+		pendingDir,
+		`${opts.session.id.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(opts.session.id).digest("hex").slice(0, 12)}.json`,
+	);
+
+	function persistPending() {
+		try {
+			if (pending.length === 0) {
+				rmSync(pendingFile, { force: true });
+				return;
+			}
+			mkdirSync(pendingDir, { recursive: true });
+			const tmp = `${pendingFile}.tmp`;
+			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }));
+			renameSync(tmp, pendingFile);
+		} catch {
+			// Best-effort: the in-memory queue still works without it.
+		}
+	}
+
+	function loadPending() {
+		try {
+			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
+			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
+			const now = Date.now();
+			for (const row of raw.rows) {
+				const r = row as PendingRow;
+				if (
+					typeof r?.key !== "string" ||
+					typeof r.sender?.instanceId !== "string" ||
+					typeof r.frame?.messageId !== "string" ||
+					typeof r.details?.text !== "string" ||
+					typeof r.createdAt !== "number"
+				) {
+					continue;
+				}
+				// Rows past their TTL expired while the service was down.
+				if (now - r.createdAt > QUEUE_TTL_MS) continue;
+				pending.push({
+					key: r.key,
+					sender: r.sender,
+					frame: r.frame,
+					details: r.details,
+					createdAt: r.createdAt,
+					attempts: typeof r.attempts === "number" ? r.attempts : 0,
+				});
+			}
+			persistPending();
+		} catch {
+			// Missing or corrupt file: start with an empty queue.
+		}
+	}
+
 	let current: Peer | null = null;
 	let phase: "idle" | "busy" = "idle";
 	let inbound: "accept" | "refuse" = "accept";
@@ -198,6 +257,7 @@ export function createPeerService(opts: {
 
 	async function start() {
 		if (current) return;
+		loadPending();
 		current = buildPeer();
 		registry.writeRegistration(current);
 		removeSocket();
@@ -303,6 +363,7 @@ export function createPeerService(opts: {
 			return "queue_full";
 		}
 		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0 });
+		persistPending();
 		ledger.set(key, "queued", now);
 		return "queued";
 	}
@@ -329,9 +390,10 @@ export function createPeerService(opts: {
 					pending.splice(index, 1);
 					ledger.set(row.key, "injection_failed", now);
 				}
-				return;
+				break;
 			}
 		}
+		persistPending();
 	}
 
 	function resolveTarget(target: string): { peer: Peer; ambiguous?: string } | { error: string } {

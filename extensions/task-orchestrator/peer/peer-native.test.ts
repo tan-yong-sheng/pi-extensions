@@ -331,6 +331,69 @@ describe("peer service end to end", () => {
 		expect(received[0].text).toBe("first");
 	});
 
+	test("a message refused while latched can be retried after resume", async () => {
+		const dir = tempDir("peer-e2e-latch-retry-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.latch();
+		await expect(a.send("beta", "retry me")).rejects.toThrow(DeliveryError);
+		b.resume();
+		// The outbox retry reuses the text under a fresh messageId; the
+		// refused attempt must not have poisoned the dedup window.
+		const receipt = await a.send("beta", "retry me");
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("retry me");
+	});
+
+	test("queued inbound survives a receiver restart", async () => {
+		const dir = tempDir("peer-e2e-pending-");
+		const received: IncomingDetails[] = [];
+		let canSubmit = false;
+		const busyHost: PeerServiceHost = {
+			name: "beta",
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => canSubmit,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const receipt = await a.send("beta", "queued across restart");
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.count).toBe(1);
+
+		await b.stop();
+		canSubmit = true;
+		const b2 = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+		await b2.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("queued across restart");
+	});
+
 	test("unknown target is refused before any socket work", async () => {
 		const dir = tempDir("peer-e2e-unknown-");
 		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });

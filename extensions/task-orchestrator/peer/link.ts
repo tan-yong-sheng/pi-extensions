@@ -284,6 +284,26 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			}
 			sender = described;
 			messageKey = `${sender.instanceId}:${frame.messageId}`;
+			// Policy refusals run before admission.commit(): a committed
+			// messageId/text sits in the dedup window, so the sender's
+			// durable retry would be refused as a duplicate and its row
+			// dropped. These mirror deliver()'s first branches; deliver()
+			// keeps its own checks for state that flips mid-flight.
+			if (host.stopped()) {
+				respond(frame.requestId, false, "dropped_cancelled");
+				socket.end();
+				return false;
+			}
+			if (host.shuttingDown()) {
+				respond(frame.requestId, false, "dropped");
+				socket.end();
+				return false;
+			}
+			if (!host.accepting()) {
+				respond(frame.requestId, false, "refused");
+				socket.end();
+				return false;
+			}
 			const admission = host.admit(sender, frame);
 			if (!admission.admitted) {
 				respond(frame.requestId, false, admission.reason);
