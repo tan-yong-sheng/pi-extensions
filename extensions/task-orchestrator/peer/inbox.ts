@@ -8,13 +8,14 @@
 // pass `now`. The socket lifecycle and the durable outbox live elsewhere;
 // this module decides whether a frame may enter and what became of it.
 
-import { createHash } from "node:crypto";
 import {
 	DEDUP_WINDOW_MS,
 	MAX_SEEN_MESSAGES,
 	MAX_TRACKED_SENDERS,
 	RATE_CAPACITY,
 	RATE_REFILL_PER_SECOND,
+	messageKeyFor,
+	textKeyFor,
 	type Admission,
 	type MessageFrame,
 	type PublicPeer,
@@ -81,9 +82,8 @@ export function createAdmissionPolicy(): AdmissionPolicy {
 			prune(seenMessages, now, MAX_SEEN_MESSAGES);
 			prune(seenTexts, now, MAX_SEEN_MESSAGES);
 
-			const messageKey = `${sender.instanceId}:${frame.messageId}`;
-			const textHash = createHash("sha256").update(frame.text).digest("hex");
-			const textKey = `${sender.instanceId}:${frame.goalId ?? ""}:${textHash}`;
+			const messageKey = messageKeyFor(sender.instanceId, frame.messageId);
+			const textKey = textKeyFor(sender.instanceId, frame.goalId, frame.text);
 			if (seenMessages.has(messageKey) || seenTexts.has(textKey)) {
 				return { admitted: false, reason: "duplicate" };
 			}

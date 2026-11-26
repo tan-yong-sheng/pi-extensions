@@ -24,6 +24,7 @@ import {
 	isHello,
 	isMessage,
 	isResponse,
+	messageKeyFor,
 	type HelloFrame,
 	type MessageFrame,
 	type Peer,
@@ -188,10 +189,6 @@ export type ReceiptStatus =
 
 export const RECEIPT_OK = new Set<ReceiptStatus>(["accepted", "submitted", "queued"]);
 
-export type ConnectionDecision =
-	| { kind: "response"; ok: boolean; status: string; error?: string; peer?: { id: string; instanceId: string; pid: number } }
-	| { kind: "silent" };
-
 export type ConnectionHost = {
 	/** This session's own registration, or null when not registered. */
 	current(): Peer | null;
@@ -283,7 +280,7 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 				return false;
 			}
 			sender = described;
-			messageKey = `${sender.instanceId}:${frame.messageId}`;
+			messageKey = messageKeyFor(sender.instanceId, frame.messageId);
 			// Policy refusals run before admission.commit(): a committed
 			// messageId/text sits in the dedup window, so the sender's
 			// durable retry would be refused as a duplicate and its row
