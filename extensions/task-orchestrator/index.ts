@@ -106,6 +106,13 @@ import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
+import {
+	outboxRows,
+	peerRowSummary,
+	unifiedInboxAnswer,
+	unifiedOutboxAnswer,
+	type TransportFilter,
+} from "./peer/unified-inbox.ts";
 import type { IncomingDetails } from "./peer/protocol.ts";
 import { firstLineSummary } from "./ui/overlay-layout.ts";
 import {
@@ -786,34 +793,6 @@ function peerOutboxFor(): PeerOutbox {
 	return peerOutbox;
 }
 
-function peerRowSummary(row: PeerOutboundRow): string {
-	const attempt = row.attempts > 0 ? `, attempts ${row.attempts}` : "";
-	const error = row.lastError ? `, last error: ${row.lastError}` : "";
-	const next = row.nextAttemptAt ? `, next attempt at ${new Date(row.nextAttemptAt).toISOString()}` : "";
-	return `${row.id} -> ${row.target}: ${row.state}${attempt}${next}${error}`;
-}
-
-/** One readable block for `peer action="inbox"`: who am I, what is waiting,
- * and what arrived recently. */
-function peerInboxText(inbox: PeerInbox): string {
-	const { self, pending, admission, recent } = inbox;
-	const lines: string[] = [
-		`This session: ${self.name} [${self.ref}] ${self.phase} inbound=${self.inbound}${self.latched ? " latched" : ""}${self.shuttingDown ? " shutting-down" : ""}`,
-		`Pending inbound: ${pending.count}${pending.count > pending.rows.length ? ` (showing ${pending.rows.length})` : ""}`,
-	];
-	for (const row of pending.rows) {
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}] ${new Date(row.createdAt).toISOString()} ${row.summary}`);
-	}
-	lines.push(
-		`Admission: ${admission.senders} tracked senders, ${admission.seen} seen messages, outbound budget ${admission.outboundBudget}`,
-		`Recent inbound:`,
-	);
-	for (const row of recent) {
-		lines.push(`  ${row.status} ${row.instanceId}:${row.messageId} ${new Date(row.at).toISOString()}`);
-	}
-	if (recent.length === 0) lines.push("  (none)");
-	return lines.join("\n");
-}
 
 function resultText(text: string, details: unknown = {}): ToolResult {
 	return { content: [{ type: "text", text: modelText(text) }], details };
@@ -1971,6 +1950,18 @@ export default function (pi: ExtensionAPI) {
 						// render, never captured, so a mid-session resize
 						// re-windows the overlay instead of clipping it.
 						() => tui.terminal.rows,
+						// Session-level outbox section: peer sends are durable session
+						// state, so the overlay reads them beside the task list. A
+						// storage read failure must not blank the overlay.
+						{
+							peerOutbox: () => {
+								try {
+									return outboxRows(peerOutbox?.list() ?? []);
+								} catch {
+									return [];
+								}
+							},
+						},
 					),
 					// Fluid width: pi-tui resolves the percentage against the
 					// terminal and hands render() the resolved width, and the
@@ -2123,12 +2114,17 @@ export default function (pi: ExtensionAPI) {
 				{ description: "send | peers | outbox | inbox | retry | cancel | resume" },
 			),
 			target: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: "Peer name, session id, runtime id, or name [ref]" })),
+			transport: Type.Optional(
+				Type.Union([Type.Literal("peer"), Type.Literal("subagent"), Type.Literal("all")], {
+					description: "inbox/outbox: which delivery transport to read (default peer)",
+				}),
+			),
 			message: Type.Optional(Type.String({ minLength: 1, description: "Plain-text message" })),
 			summary: Type.Optional(Type.String({ minLength: 1, maxLength: 400, description: "Optional one-line preview" })),
 			id: Type.Optional(Type.String({ minLength: 1, description: "Outbox row id (outbox, retry, cancel)" })),
 			limit: Type.Optional(Type.Number({ minimum: 1, maximum: 50, description: "Rows to show (outbox, inbox); default 10" })),
 		}),
-		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const action = params.action as "send" | "peers" | "outbox" | "inbox" | "retry" | "cancel" | "resume";
 			try {
 				const outbox = peerOutboxFor();
@@ -2162,20 +2158,37 @@ export default function (pi: ExtensionAPI) {
 						replayed: replayed.length,
 					});
 				}
+				// The facade only has one outbound transport today (see
+				// peer/unified-inbox.ts), so `subagent` is answered explicitly
+				// instead of silently returning peer rows under a new label.
+				const transportFilter: TransportFilter =
+					params.transport === "subagent" || params.transport === "all" ? params.transport : "peer";
 				if (action === "outbox") {
-					const wanted = typeof params.id === "string" ? params.id.trim() : "";
-					if (wanted) {
-						const row = outbox.status(wanted);
-						if (!row) return errorResult(`no peer outbox row "${wanted}"`);
-						return resultText(`${replayedNote}${peerRowSummary(row)}`, { row });
-					}
-					const rows = outbox.list();
-					if (rows.length === 0) return resultText(`${replayedNote}Peer outbox is empty.`, { rows });
-					return resultText(`${replayedNote}${rows.map(peerRowSummary).join("\n")}`, { rows });
+					const answer = unifiedOutboxAnswer({
+						rows: outbox.list(),
+						status: (id) => outbox.status(id),
+						filter: transportFilter,
+						wanted: typeof params.id === "string" ? params.id.trim() : "",
+						replayedNote,
+					});
+					return "error" in answer ? errorResult(answer.error) : resultText(answer.text, answer.data);
 				}
 				if (action === "inbox") {
 					const snapshot = peerServiceFor().inbox(typeof params.limit === "number" ? params.limit : undefined);
-					return resultText(`${replayedNote}${peerInboxText(snapshot)}`, { inbox: snapshot });
+					// Subagent lanes are per-run files; the session's task list is the
+					// only way to find them, and the dispatch blob records each inbox dir.
+					const inboxes =
+						transportFilter === "peer"
+							? undefined
+							: (
+									await sessionTasks(ctx.sessionManager.getSessionId(), sessionGroups(ctx.sessionManager.getSessionId()), _signal)
+								).map((task) => ({
+									taskId: task.id,
+									label: taskMetadata(task).subagentAgent,
+									dir: deliveryHost().blob(task.id)?.controlInbox,
+								}));
+					const answer = unifiedInboxAnswer({ snapshot, filter: transportFilter, inboxes, replayedNote });
+					return resultText(answer.text, answer.data);
 				}
 				if (action === "peers") {
 					const peers = peerServiceFor().list();
