@@ -27,7 +27,7 @@ One entry per merged or rejected community PR. Format:
 - **Lesson:** what went right or wrong, and what to check next time
 ```
 
-### PR #<n> — template (delete after first real entry)
-- **Author:** @example
-- **Decision:** rejected
-- **Lesson:** example lesson text
+### Baseline — first triage pass (2026-11-26)
+- **Author:** n/a (no community PRs exist yet)
+- **Decision:** n/a
+- **Lesson:** As of this pass, every open and merged PR in tan-yong-sheng/pi-extensions is authored by @tan-yong-sheng; zero community PRs have ever been submitted. Blacklist is empty. Extensions-scoped open PRs at pass time: #182, #180, #179 (owner refactors/docs); #176, #166, #165 touch only remote-agent-bootstrap/ and are excluded from this triage. Re-check for community authors on every loop tick before assuming there is work to do.
