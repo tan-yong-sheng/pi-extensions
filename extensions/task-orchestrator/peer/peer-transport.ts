@@ -24,7 +24,12 @@ export function createNativePeerTransport(service: () => Pick<PeerService, "send
 	return {
 		async send(row: PeerOutboundRow): Promise<PeerSendResult> {
 			try {
-				const receipt = await service().send(row.target, row.message, row.summary, row.messageId);
+				const receipt = await service().send({
+					target: row.target,
+					text: row.message,
+					summary: row.summary,
+					messageId: row.messageId,
+				});
 				return {
 					status: receipt.status,
 					messageId: receipt.messageId,
