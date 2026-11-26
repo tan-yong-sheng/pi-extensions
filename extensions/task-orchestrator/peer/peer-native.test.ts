@@ -300,7 +300,7 @@ describe("peer service end to end", () => {
 		expect(a.list().map((peer) => peer.name)).toEqual(["beta"]);
 		expect(b.list().map((peer) => peer.name)).toEqual(["alpha"]);
 
-		const receipt = await a.send("beta", "hello from alpha");
+		const receipt = await a.send({ target: "beta", text: "hello from alpha" });
 		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
 		expect(receipt.messageId).toBeTruthy();
 
@@ -324,8 +324,8 @@ describe("peer service end to end", () => {
 		await a.start();
 		await b.start();
 
-		await a.send("beta", "first", undefined, "dup-1");
-		await expect(a.send("beta", "second", undefined, "dup-1")).rejects.toThrow(DeliveryError);
+		await a.send({ target: "beta", text: "first", messageId: "dup-1" });
+		await expect(a.send({ target: "beta", text: "second", messageId: "dup-1" })).rejects.toThrow(DeliveryError);
 		await Bun.sleep(50);
 		expect(received).toHaveLength(1);
 		expect(received[0].text).toBe("first");
@@ -344,11 +344,11 @@ describe("peer service end to end", () => {
 		await b.start();
 
 		b.latch();
-		await expect(a.send("beta", "retry me")).rejects.toThrow(DeliveryError);
+		await expect(a.send({ target: "beta", text: "retry me" })).rejects.toThrow(DeliveryError);
 		b.resume();
 		// The outbox retry reuses the text under a fresh messageId; the
 		// refused attempt must not have poisoned the dedup window.
-		const receipt = await a.send("beta", "retry me");
+		const receipt = await a.send({ target: "beta", text: "retry me" });
 		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
 		await Bun.sleep(50);
 		expect(received).toHaveLength(1);
@@ -377,7 +377,7 @@ describe("peer service end to end", () => {
 		await a.start();
 		await b.start();
 
-		const receipt = await a.send("beta", "queued across restart");
+		const receipt = await a.send({ target: "beta", text: "queued across restart" });
 		expect(receipt.status).toBe("queued");
 		expect(b.inbox().pending.count).toBe(1);
 
@@ -401,7 +401,7 @@ describe("peer service end to end", () => {
 			await a.stop();
 		});
 		await a.start();
-		await expect(a.send("nobody", "hi")).rejects.toThrow(/No live peer matches/);
+		await expect(a.send({ target: "nobody", text: "hi" })).rejects.toThrow(/No live peer matches/);
 	});
 
 	test("inbound refuse drops messages with a receipt", async () => {
@@ -417,7 +417,7 @@ describe("peer service end to end", () => {
 		await b.start();
 		b.setInbound("refuse");
 		await Bun.sleep(20);
-		await expect(a.send("beta", "hello")).rejects.toThrow(DeliveryError);
+		await expect(a.send({ target: "beta", text: "hello" })).rejects.toThrow(DeliveryError);
 		await Bun.sleep(20);
 		expect(received).toHaveLength(0);
 	});
@@ -435,7 +435,7 @@ describe("peer service end to end", () => {
 		await b.start();
 		expect(b.inbox().self.latched).toBe(false);
 
-		await a.send("beta", "hello");
+		await a.send({ target: "beta", text: "hello" });
 		await Bun.sleep(50);
 		const inbox = b.inbox();
 		expect(inbox.recent[0]?.status).toBe("accepted");
