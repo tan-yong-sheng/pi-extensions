@@ -1949,14 +1949,14 @@ export default function (pi: ExtensionAPI) {
 						// render, never captured, so a mid-session resize
 						// re-windows the overlay instead of clipping it.
 						() => tui.terminal.rows,
-						// Session-level message section: peer sends are durable session
-						// state and inbound peers wait on this session, so the overlay
-						// reads both beside the task list. A storage read failure must
-						// not blank the overlay.
+						// Session-level message section: inbound peers wait on this
+						// session and the outbox is filtered to the rows this session
+						// sent, so the overlay never shows another session's traffic.
+						// A storage read failure must not blank the overlay.
 						{
 							peerMessages: () => {
 								try {
-									return { inbox: peerService?.inbox(), outbox: peerOutbox?.list() ?? [] };
+									return { inbox: peerService?.inbox(), outbox: peerOutbox?.list({ owner: sessionId }) ?? [] };
 								} catch {
 									return {};
 								}
@@ -2126,6 +2126,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const action = params.action as "send" | "peers" | "outbox" | "inbox" | "retry" | "cancel" | "resume";
+			const sessionId = ctx.sessionManager.getSessionId();
 			try {
 				const outbox = peerOutboxFor();
 				// The row the caller asked about is excluded from the sweep:
@@ -2147,7 +2148,7 @@ export default function (pi: ExtensionAPI) {
 					const message = typeof params.message === "string" ? params.message : "";
 					if (!target) return errorResult("send requires target");
 					if (!message) return errorResult("send requires message");
-					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined);
+					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined, sessionId);
 					const result = await outbox.attempt(row.id);
 					const state = result ? result.row.state : row.state;
 					const reason = result?.outcome.reason ? ` (${result.outcome.reason})` : "";
@@ -2165,7 +2166,7 @@ export default function (pi: ExtensionAPI) {
 					params.transport === "subagent" || params.transport === "all" ? params.transport : "peer";
 				if (action === "outbox") {
 					const answer = unifiedOutboxAnswer({
-						rows: outbox.list(),
+						rows: outbox.list({ owner: sessionId }),
 						status: (id) => outbox.status(id),
 						filter: transportFilter,
 						wanted: typeof params.id === "string" ? params.id.trim() : "",

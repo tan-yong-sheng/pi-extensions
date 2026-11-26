@@ -39,6 +39,12 @@ export type PeerOutboundState = "pending" | "sent" | "confirmed" | "dropped";
 
 export type PeerOutboundRow = {
 	id: string;
+	/** Pi session id of the session that queued the row. The file is shared
+	 * by every session on the machine, so a view must filter on this: only
+	 * the session that sent a message may see it in its own outbox. Absent
+	 * on rows written before this field existed, and those have no owner to
+	 * show. */
+	owner?: string;
 	target: string;
 	message: string;
 	summary?: string;
@@ -208,6 +214,7 @@ function coerceRow(value: unknown): PeerOutboundRow | undefined {
 		lastError: typeof value.lastError === "string" ? value.lastError : undefined,
 		nextAttemptAt: typeof value.nextAttemptAt === "number" ? value.nextAttemptAt : undefined,
 		claimedAt: typeof value.claimedAt === "number" ? value.claimedAt : undefined,
+		owner: typeof value.owner === "string" && value.owner ? value.owner : undefined,
 		createdAt: typeof value.createdAt === "number" ? value.createdAt : 0,
 		updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
 	};
@@ -341,10 +348,11 @@ export class PeerOutbox {
 	/** Queue a message. It is durable before the first attempt, so a
 	 * refusal cannot lose it. A storage failure throws: the caller must
 	 * not claim the message is durable when it is not. */
-	submit(target: string, message: string, summary?: string): PeerOutboundRow {
+	submit(target: string, message: string, summary?: string, owner?: string): PeerOutboundRow {
 		const at = this.now();
 		const row: PeerOutboundRow = {
 			id: randomUUID(),
+			owner,
 			target,
 			message,
 			summary,
@@ -360,8 +368,13 @@ export class PeerOutbox {
 		return row;
 	}
 
-	list(): PeerOutboundRow[] {
-		return this.store.load().outbound;
+	/** Every row in the shared file, or only one session's rows when
+	 * `owner` is given. A view passes `owner`; the flush pass does not,
+	 * because a pending row still has to be replayed after its owning
+	 * session exited. */
+	list(options?: { owner?: string }): PeerOutboundRow[] {
+		const rows = this.store.load().outbound;
+		return options?.owner === undefined ? rows : rows.filter((row) => row.owner === options.owner);
 	}
 
 	status(id: string): PeerOutboundRow | undefined {
