@@ -2195,8 +2195,10 @@ export default function (pi: ExtensionAPI) {
 					const peers = peerServiceFor().list();
 					// status() names this session first and prints each peer's
 					// cwd, so the reader can tell "me" from "another" without
-					// cross-checking pids or session ids.
-					return resultText(`${replayedNote}${peerServiceFor().status()}`, { peers });
+					// cross-checking pids or session ids. The peers are passed
+					// in so the registry is read once and the text and the
+					// details come from the same snapshot.
+					return resultText(`${replayedNote}${peerServiceFor().status(peers)}`, { peers });
 				}
 				if (action === "cancel") {
 					const id = typeof params.id === "string" ? params.id.trim() : "";
