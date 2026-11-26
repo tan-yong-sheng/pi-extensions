@@ -2167,7 +2167,7 @@ export default function (pi: ExtensionAPI) {
 				if (action === "outbox") {
 					const answer = unifiedOutboxAnswer({
 						rows: outbox.list({ owner: sessionId }),
-						status: (id) => outbox.status(id),
+						status: (id) => outbox.status(id, sessionId),
 						filter: transportFilter,
 						wanted: typeof params.id === "string" ? params.id.trim() : "",
 						replayedNote,
@@ -2202,7 +2202,7 @@ export default function (pi: ExtensionAPI) {
 				if (action === "cancel") {
 					const id = typeof params.id === "string" ? params.id.trim() : "";
 					if (!id) return errorResult("cancel requires id");
-					const row = outbox.cancel(id);
+					const row = outbox.cancel(id, sessionId);
 					if (!row) return errorResult(`no peer outbox row "${id}"`);
 					return resultText(`${replayedNote}Peer message cancelled: ${peerRowSummary(row)}`, { row });
 				}
@@ -2213,7 +2213,7 @@ export default function (pi: ExtensionAPI) {
 				// retry
 				const id = typeof params.id === "string" ? params.id : "";
 				if (!id) return errorResult("retry requires id");
-				const rearmed = outbox.retry(id);
+				const rearmed = outbox.retry(id, sessionId);
 				if (!rearmed) return errorResult(`no peer outbox row "${id}"`);
 				const result = await outbox.attempt(id);
 				const row = result?.row ?? rearmed;

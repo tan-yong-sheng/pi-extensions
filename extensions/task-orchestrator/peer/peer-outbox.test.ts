@@ -399,6 +399,33 @@ describe("ownership scoping", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("an explicit id does not reach another session's row", () => {
+		const store = memoryPeerStore();
+		const outbox = new PeerOutbox(store, { async send() { return ok("accepted"); } });
+		const mine = outbox.submit("peer-a", "mine", undefined, "session-a");
+		const theirs = outbox.submit("peer-b", "theirs", undefined, "session-b");
+		const legacy = outbox.submit("peer-c", "legacy");
+		// The id is not a way around the owner filter.
+		expect(outbox.status(theirs.id, "session-a")).toBeUndefined();
+		expect(outbox.status(theirs.id, "session-b")?.message).toBe("theirs");
+		expect(outbox.status(mine.id, "session-a")?.message).toBe("mine");
+		// A row from before owners existed belongs to nobody.
+		expect(outbox.status(legacy.id, "session-a")).toBeUndefined();
+		expect(outbox.status(legacy.id, "session-b")).toBeUndefined();
+		// Without an owner the lookup stays whole, for the flush pass.
+		expect(outbox.status(legacy.id)?.message).toBe("legacy");
+	});
+
+	test("another session cannot cancel or re-arm the row", () => {
+		const store = memoryPeerStore();
+		const outbox = new PeerOutbox(store, { async send() { return ok("accepted"); } });
+		const theirs = outbox.submit("peer-b", "theirs", undefined, "session-b");
+		expect(outbox.cancel(theirs.id, "session-a")).toBeUndefined();
+		expect(outbox.retry(theirs.id, "session-a")).toBeUndefined();
+		expect(outbox.status(theirs.id)?.state).toBe("pending");
+		expect(outbox.cancel(theirs.id, "session-b")?.state).toBe("dropped");
+	});
 });
 
 describe("durability of the file store", () => {
