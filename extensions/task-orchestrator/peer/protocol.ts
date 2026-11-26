@@ -1,0 +1,316 @@
+// protocol.ts
+//
+// Wire protocol for same-machine peer messaging, ported from
+// npm:pi-cross-session@2.4.0 (MIT, gcoder1991/pi-cross-session) so
+// task-orchestrator owns the mechanism instead of delegating to an
+// upstream tool.
+//
+// Seam: frame shapes, limits and validators. No sockets, no files, no SDK.
+// Callers learn only whether a frame is well formed; transport and inbox
+// live elsewhere.
+//
+// Wire compatibility is deliberate: the frame layout, capability strings
+// and error codes match the upstream package byte for byte, so a session
+// still running upstream and a session running this port can talk to each
+// other during a rolling upgrade. Do not rename a code or a capability.
+
+import { timingSafeEqual } from "node:crypto";
+
+export const WIRE_VERSION = 1;
+export const REGISTRATION_VERSION = 2;
+/** Capability token from the upstream package. Kept verbatim (it is not a
+ * readable name) because peers compare it exactly. */
+export const CAPABILITY = "cancel-safe-queue-v1";
+export const GOAL_CAPABILITY = "goal-scoped-peer-v1";
+
+export const MAX_FRAME_BYTES = 1_048_576;
+export const MAX_MESSAGE_CHARS = 1_000_000;
+export const MAX_REGISTRATION_BYTES = 64 * 1024;
+export const MAX_PENDING = 50;
+export const TOTAL_BUDGET = 256;
+export const QUEUE_TTL_MS = 30_000;
+export const MAX_TRACKED_SENDERS = 256;
+export const MAX_SEEN_MESSAGES = 512;
+/** Rows the inbox read returns at most, whatever the caller asks for. */
+export const MAX_SEEN_INBOX_ROWS = 50;
+export const RATE_CAPACITY = 30;
+export const RATE_REFILL_PER_SECOND = 0.5;
+export const DEDUP_WINDOW_MS = 30_000;
+export const SEND_TIMEOUT_MS = 5_000;
+export const PROBE_TIMEOUT_MS = 350;
+export const FIRST_LINE_TIMEOUT_MS = 30_000;
+export const HEARTBEAT_MS = 30_000;
+
+export type PeerStatus = "idle" | "busy";
+export type InboundMode = "accept" | "refuse";
+
+/** One registration file per live runtime. `token` is the shared secret the
+ * receiver checks on every connection; it never leaves the peers directory
+ * except over a 0600 socket to a process with the same uid. */
+export type Peer = {
+	version: typeof REGISTRATION_VERSION;
+	protocol: typeof WIRE_VERSION;
+	id: string;
+	instanceId: string;
+	name: string;
+	cwd: string;
+	pid: number;
+	startedAt: number;
+	updatedAt: number;
+	status: PeerStatus;
+	inbound: InboundMode;
+	socketPath: string;
+	token: string;
+};
+
+export type GitContext = { worktree: string; branch: string | null; head: string };
+export type PublicPeer = Omit<Peer, "token"> & { ref: string; git?: GitContext | null };
+
+export type HelloFrame = {
+	v: typeof WIRE_VERSION;
+	type: "hello";
+	requestId: string;
+	token: string;
+	target: { id: string; instanceId: string };
+	capabilities?: string[];
+	from?: { id: string; instanceId: string; token: string };
+};
+
+export type MessageFrame = {
+	v: typeof WIRE_VERSION;
+	type: "message";
+	requestId: string;
+	messageId: string;
+	text: string;
+	summary: string;
+	sentAt: number;
+	goalId?: string;
+};
+
+export type ResponseFrame = {
+	v: typeof WIRE_VERSION;
+	type: "response";
+	requestId: string;
+	ok: boolean;
+	status: string;
+	error?: string;
+	capabilities?: string[];
+	code?: string;
+	state?: string;
+	retryable?: boolean;
+	next?: string;
+	peer?: { id: string; instanceId: string; pid: number };
+};
+
+export type IncomingDetails = {
+	from: PublicPeer;
+	text: string;
+	summary: string;
+	messageId: string;
+	sentAt: number;
+	goalId?: string;
+};
+
+export type SenderState = { tokens: number; updatedAt: number };
+
+/** Admission is two-phase: `commit` records the message as seen, `rollback`
+ * settles without recording it. A receiver that never submits must still
+ * commit, otherwise a duplicate replay slips through. */
+export type Admission =
+	| { admitted: false; reason: "duplicate" | "rate_limited" }
+	| { admitted: true; commit: () => void; rollback: () => void };
+
+/** Receipt-unknown codes mean the caller cannot tell whether the receiver
+ * took the message; they are never retried automatically. */
+const RECEIPT_UNKNOWN = new Set([
+	"timeout",
+	"connection_closed",
+	"cancelled",
+	"transport_error",
+	"invalid_response",
+	"invalid_receipt",
+]);
+
+const RETRYABLE = new Set(["busy", "queue_full", "rate_limited", "timeout", "connection_closed", "cancelled", "transport_error"]);
+
+export class DeliveryError extends Error {
+	readonly state: string;
+	readonly retryable: boolean;
+	readonly next: string;
+
+	constructor(
+		readonly code: string,
+		message: string,
+	) {
+		super(`${code}: ${message}`);
+		this.name = "DeliveryError";
+		this.state = RECEIPT_UNKNOWN.has(code) ? "receipt_unknown" : "refused";
+		this.retryable = RETRYABLE.has(code);
+		this.next = this.retryable
+			? "Retry later; the receiver may recover"
+			: "Do not retry blindly; the message is queued in the durable outbox and replays when the receiver returns";
+	}
+
+	/** The one-line diagnostic appended to a refused send. */
+	describe(messageId: string, recipient: string) {
+		return `${this.message}; messageId=${messageId}; recipient=${recipient}; state=${this.state}; retryable=${this.retryable}; next=${this.next}`;
+	}
+}
+
+/** `String.prototype.isWellFormed` needs es2024; the tsconfig targets
+ * es2022, so the lone-surrogate check is spelled out instead. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+export function isWellFormedText(value: string) {
+	return !LONE_SURROGATE.test(value);
+}
+
+export const validId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+export const validInstance = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+export function codePointLength(value: string) {
+	return Array.from(value).length;
+}
+
+/** Strip control and format characters from text that lands in a UI or a
+ * log line, collapse whitespace, and clamp by code points (not UTF-16). */
+export function cleanLine(value: string, max = 200) {
+	return Array.from(value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim())
+		.slice(0, max)
+		.join("");
+}
+
+export function cleanName(value?: string) {
+	return cleanLine(value || "unnamed-session") || "unnamed-session";
+}
+
+export function messageSummary(text: string, requested?: string) {
+	return cleanLine(requested || text.split(/\r?\n/, 1)[0] || "message", 200) || "message";
+}
+
+export function short(value: string, length = 8) {
+	return value.slice(0, length);
+}
+
+export function publicPeer(peer: Peer, git?: GitContext | null): PublicPeer {
+	const { token: _token, ...rest } = peer;
+	return { ...rest, ref: short(peer.instanceId), ...(git !== undefined && { git }) };
+}
+
+export function equalSecret(left: unknown, right: string) {
+	if (typeof left !== "string" || !/^[0-9a-f]{64}$/.test(left) || !/^[0-9a-f]{64}$/.test(right)) return false;
+	return timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
+}
+
+export function encodeFrame(frame: object) {
+	const line = `${JSON.stringify(frame)}\n`;
+	if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
+		throw new DeliveryError("message_too_large", `Serialized cross-session message exceeds ${MAX_FRAME_BYTES.toLocaleString("en-US")} bytes`);
+	}
+	return line;
+}
+
+/** Limit RAW bytes per frame (including LF), not decoded text or a whole
+ * coalesced chunk. Deliver preceding frames before a later fault; `onLine`
+ * returns false to stop reading. */
+export function frameReader(onLine: (line: string) => boolean, onError: (code: string) => void) {
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	let text = "";
+	let bytes = 0;
+	let stopped = false;
+	return (chunk: Buffer) => {
+		for (let offset = 0; offset < chunk.length && !stopped; ) {
+			const newline = chunk.indexOf(10, offset);
+			const end = newline < 0 ? chunk.length : newline + 1;
+			const part = chunk.subarray(offset, end);
+			bytes += part.length;
+			if (bytes > MAX_FRAME_BYTES) {
+				stopped = true;
+				onError("message_too_large");
+				return;
+			}
+			try {
+				text += decoder.decode(part, { stream: true });
+			} catch {
+				stopped = true;
+				onError("invalid_frame");
+				return;
+			}
+			offset = end;
+			if (newline >= 0) {
+				const line = text.slice(0, -1);
+				text = "";
+				bytes = 0;
+				stopped = !onLine(line);
+			}
+		}
+	};
+}
+
+export function validCapabilities(value: unknown) {
+	return value === undefined || (Array.isArray(value) && value.length <= 8 && value.every((item) => typeof item === "string" && item.length <= 64));
+}
+
+export function isResponse(value: unknown): value is ResponseFrame {
+	if (!value || typeof value !== "object") return false;
+	const frame = value as Partial<ResponseFrame>;
+	return (
+		frame.v === WIRE_VERSION &&
+		frame.type === "response" &&
+		validId(frame.requestId) &&
+		typeof frame.ok === "boolean" &&
+		typeof frame.status === "string" &&
+		frame.status.length <= 64 &&
+		validCapabilities(frame.capabilities) &&
+		[frame.code, frame.state].every((item) => item === undefined || (typeof item === "string" && item.length <= 64)) &&
+		(frame.next === undefined || (typeof frame.next === "string" && frame.next.length <= 2048)) &&
+		(frame.error === undefined || (typeof frame.error === "string" && frame.error.length <= 4096)) &&
+		(frame.retryable === undefined || typeof frame.retryable === "boolean")
+	);
+}
+
+export function isHello(value: unknown): value is HelloFrame {
+	if (!value || typeof value !== "object") return false;
+	const frame = value as Partial<HelloFrame>;
+	return (
+		frame.v === WIRE_VERSION &&
+		frame.type === "hello" &&
+		validCapabilities(frame.capabilities) &&
+		validId(frame.requestId) &&
+		typeof frame.token === "string" &&
+		!!frame.target &&
+		typeof frame.target.id === "string" &&
+		frame.target.id.length > 0 &&
+		frame.target.id.length <= 512 &&
+		typeof frame.target.instanceId === "string" &&
+		validInstance(frame.target.instanceId) &&
+		(frame.from === undefined ||
+			(!!frame.from &&
+				typeof frame.from.id === "string" &&
+				frame.from.id.length > 0 &&
+				frame.from.id.length <= 512 &&
+				validInstance(frame.from.instanceId) &&
+				typeof frame.from.token === "string"))
+	);
+}
+
+export function isMessage(value: unknown): value is MessageFrame {
+	if (!value || typeof value !== "object") return false;
+	const frame = value as Partial<MessageFrame>;
+	return (
+		frame.v === WIRE_VERSION &&
+		frame.type === "message" &&
+		validId(frame.requestId) &&
+		validId(frame.messageId) &&
+		typeof frame.text === "string" &&
+		isWellFormedText(frame.text) &&
+		frame.text.length <= MAX_MESSAGE_CHARS &&
+		typeof frame.summary === "string" &&
+		isWellFormedText(frame.summary) &&
+		!!frame.summary.trim() &&
+		codePointLength(frame.summary) <= 200 &&
+		typeof frame.sentAt === "number" &&
+		Number.isSafeInteger(frame.sentAt) &&
+		(frame.goalId === undefined || validId(frame.goalId))
+	);
+}

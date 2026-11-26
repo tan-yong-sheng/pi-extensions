@@ -1,0 +1,450 @@
+// peer-native.test.ts
+//
+// Tests for the native peer transport that replaces npm:pi-cross-session.
+// The end-to-end cases run two real services in one process against a temp
+// agent dir - the same layout two Pi sessions share in production.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	CAPABILITY,
+	DeliveryError,
+	MAX_FRAME_BYTES,
+	encodeFrame,
+	frameReader,
+	isHello,
+	isMessage,
+	isResponse,
+	messageSummary,
+	publicPeer,
+} from "./protocol.ts";
+import { createPeerRegistry, peerPaths, processAlive } from "./registry.ts";
+import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
+import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
+import type { IncomingDetails, Peer } from "./protocol.ts";
+
+const cleanups: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+	while (cleanups.length) await cleanups.pop()!();
+});
+
+function tempDir(prefix: string) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+describe("protocol", () => {
+	test("encodeFrame appends LF and rejects oversized frames", () => {
+		const line = encodeFrame({ v: 1, type: "hello" });
+		expect(line.endsWith("\n")).toBe(true);
+		expect(() => encodeFrame({ v: 1, type: "message", pad: "x".repeat(MAX_FRAME_BYTES) })).toThrow(DeliveryError);
+	});
+
+	test("frameReader enforces the byte cap and delivers complete lines", () => {
+		const lines: string[] = [];
+		const errors: string[] = [];
+		const reader = frameReader(
+			(line) => {
+				lines.push(line);
+				return true;
+			},
+			(code) => errors.push(code),
+		);
+		reader(Buffer.from('{"a":1}\n{"b":2}\n'));
+		expect(lines).toEqual(['{"a":1}', '{"b":2}']);
+		expect(errors).toEqual([]);
+
+		const capped: string[] = [];
+		const cappedErrors: string[] = [];
+		const cappedReader = frameReader(
+			(line) => {
+				capped.push(line);
+				return true;
+			},
+			(code) => cappedErrors.push(code),
+		);
+		cappedReader(Buffer.alloc(MAX_FRAME_BYTES + 1, 65));
+		expect(cappedErrors).toEqual(["message_too_large"]);
+		expect(capped).toEqual([]);
+	});
+
+	test("validators reject malformed frames", () => {
+		expect(isHello({ v: 1, type: "hello", requestId: "r1", token: "0".repeat(64), target: { id: "s", instanceId: "a".repeat(32) } })).toBe(true);
+		expect(isHello({ v: 2, type: "hello" })).toBe(false);
+		expect(
+			isMessage({
+				v: 1,
+				type: "message",
+				requestId: "r1",
+				messageId: "m1",
+				text: "hi",
+				summary: "hi",
+				sentAt: 1,
+			}),
+		).toBe(true);
+		expect(isMessage({ v: 1, type: "message", requestId: "r1", messageId: "m1", text: "", summary: "", sentAt: 1 })).toBe(false);
+		expect(isResponse({ v: 1, type: "response", requestId: "r1", ok: true, status: "accepted" })).toBe(true);
+		expect(isResponse({ v: 1, type: "response", requestId: "r1", ok: "yes", status: "accepted" })).toBe(false);
+	});
+
+	test("DeliveryError classifies retryable and receipt-unknown codes", () => {
+		const busy = new DeliveryError("busy", "peer is busy");
+		expect(busy.retryable).toBe(true);
+		expect(busy.state).toBe("refused");
+		const timeout = new DeliveryError("timeout", "no answer");
+		expect(timeout.retryable).toBe(true);
+		expect(timeout.state).toBe("receipt_unknown");
+		const refused = new DeliveryError("refused", "not accepting");
+		expect(refused.retryable).toBe(false);
+		expect(refused.describe("m1", "peer-b")).toContain("messageId=m1");
+		expect(refused.describe("m1", "peer-b")).toContain("recipient=peer-b");
+	});
+
+	test("messageSummary and publicPeer shapes", () => {
+		expect(messageSummary("first line\nsecond", "custom")).toBe("custom");
+		expect(messageSummary("first line\nsecond")).toBe("first line");
+		const peer: Peer = {
+			version: 2,
+			protocol: 1,
+			id: "s1",
+			instanceId: "0123456789abcdef0123456789abcdef",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: 1,
+			updatedAt: 2,
+			status: "idle",
+			inbound: "accept",
+			socketPath: "/tmp/x.sock",
+			token: "0".repeat(64),
+		};
+		const pub = publicPeer(peer, { worktree: "/tmp", branch: "main", head: "abcdef1234567890" });
+		expect(pub.ref).toBe("01234567");
+		expect(pub.git?.branch).toBe("main");
+		expect("token" in pub).toBe(false);
+	});
+});
+
+describe("registry", () => {
+	test("writes and reads a registration, and refuses unsafe files", () => {
+		const dir = tempDir("peer-registry-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
+		});
+		const peer: Peer = {
+			version: 2,
+			protocol: 1,
+			id: "s1",
+			instanceId: registry.self.instanceId,
+			name: "alpha",
+			cwd: "/tmp",
+			pid: process.pid,
+			startedAt: 1,
+			updatedAt: 2,
+			status: "idle",
+			inbound: "accept",
+			socketPath: registry.paths.socketPathFor(registry.self.instanceId),
+			token: registry.newToken(),
+		};
+		registry.writeRegistration(peer);
+		const read = registry.readPeer(peer.instanceId);
+		expect(read?.name).toBe("alpha");
+		expect(registry.registeredPeers()).toHaveLength(1);
+
+		// A world-readable registration must be ignored.
+		const path = registry.paths.registrationPathFor(peer.instanceId);
+		chmodSync(path, 0o644);
+		expect(registry.readPeer(peer.instanceId)).toBeNull();
+		chmodSync(path, 0o600);
+
+		// A symlink must be ignored.
+		rmSync(path);
+		symlinkSync(join(dir, "elsewhere.json"), path);
+		expect(registry.readPeer(peer.instanceId)).toBeNull();
+	});
+
+	test("socket path is namespaced per agent dir", () => {
+		const a = peerPaths("/home/u/.pi/agent", "linux", 1000);
+		const b = peerPaths("/home/u/.pi/agent-other", "linux", 1000);
+		expect(a.namespace).not.toBe(b.namespace);
+		expect(a.socketPathFor("a".repeat(32))).toContain(a.namespace);
+		expect(a.socketPathFor("a".repeat(32))).not.toBe(b.socketPathFor("a".repeat(32)));
+	});
+
+	test("processAlive reports live and dead pids", () => {
+		expect(processAlive(process.pid)).toBe(true);
+		expect(processAlive(99999999)).toBe(false);
+		expect(processAlive(0)).toBe(false);
+	});
+});
+
+describe("inbox", () => {
+	const sender = {
+		version: 2 as const,
+		protocol: 1 as const,
+		id: "s1",
+		instanceId: "a".repeat(32),
+		name: "alpha",
+		cwd: "/tmp",
+		pid: 1,
+		startedAt: 1,
+		updatedAt: 1,
+		status: "idle" as const,
+		inbound: "accept" as const,
+		socketPath: "/tmp/x.sock",
+		ref: "aaaaaaaa",
+	};
+	const frame = (messageId: string, text = "hello") => ({
+		v: 1 as const,
+		type: "message" as const,
+		requestId: "r1",
+		messageId,
+		text,
+		summary: "hello",
+		sentAt: 1,
+	});
+
+	test("duplicate messageId is refused until the window expires", () => {
+		const policy = createAdmissionPolicy();
+		const first = policy.admit(sender, frame("m1"), 1000);
+		expect(first.admitted).toBe(true);
+		if (first.admitted) first.commit();
+		const second = policy.admit(sender, frame("m1"), 2000);
+		expect(second.admitted).toBe(false);
+		if (!second.admitted) expect(second.reason).toBe("duplicate");
+		const later = policy.admit(sender, frame("m1"), 1000 + 31_000);
+		expect(later.admitted).toBe(true);
+	});
+
+	test("same text under a different messageId is a duplicate", () => {
+		const policy = createAdmissionPolicy();
+		const first = policy.admit(sender, frame("m1", "same body"), 1000);
+		if (first.admitted) first.commit();
+		const second = policy.admit(sender, frame("m2", "same body"), 2000);
+		expect(second.admitted).toBe(false);
+	});
+
+	test("rate limit engages after the burst capacity", () => {
+		const policy = createAdmissionPolicy();
+		for (let index = 0; index < 30; index += 1) {
+			const admission = policy.admit(sender, frame(`m${index}`, `body ${index}`), 1000);
+			expect(admission.admitted).toBe(true);
+			if (admission.admitted) admission.commit();
+		}
+		const limited = policy.admit(sender, frame("m30", "body 30"), 1000);
+		expect(limited.admitted).toBe(false);
+		if (!limited.admitted) expect(limited.reason).toBe("rate_limited");
+		// Half a token per second: 2 seconds later one message fits.
+		const later = policy.admit(sender, frame("m31", "body 31"), 3000);
+		expect(later.admitted).toBe(true);
+	});
+
+	test("rollback refunds the rate token without recording the message", () => {
+		const policy = createAdmissionPolicy();
+		const admission = policy.admit(sender, frame("m1"), 1000);
+		expect(admission.admitted).toBe(true);
+		if (admission.admitted) admission.rollback();
+		const again = policy.admit(sender, frame("m1"), 1000);
+		expect(again.admitted).toBe(true);
+	});
+
+	test("status ledger keeps queued rows and evicts settled ones", () => {
+		const ledger = createStatusLedger();
+		ledger.set("s:m1", "queued", 1000);
+		ledger.set("s:m2", "accepted", 1000);
+		expect(ledger.get("s:m1")).toBe("queued");
+		expect(ledger.get("s:m2")).toBe("accepted");
+		ledger.evict();
+		expect(ledger.has("s:m2")).toBe(true);
+	});
+});
+
+describe("peer service end to end", () => {
+	function host(name: string, received: IncomingDetails[]): PeerServiceHost {
+		return {
+			name,
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => true,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+	}
+
+	test("two services in one agent dir exchange a message", async () => {
+		const dir = tempDir("peer-e2e-");
+		const receivedA: IncomingDetails[] = [];
+		const receivedB: IncomingDetails[] = [];
+		const a = createPeerService({
+			agentDir: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha", receivedA),
+		});
+		const b = createPeerService({
+			agentDir: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp" },
+			host: host("beta", receivedB),
+		});
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		expect(a.list().map((peer) => peer.name)).toEqual(["beta"]);
+		expect(b.list().map((peer) => peer.name)).toEqual(["alpha"]);
+
+		const receipt = await a.send("beta", "hello from alpha");
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		expect(receipt.messageId).toBeTruthy();
+
+		await Bun.sleep(50);
+		expect(receivedB).toHaveLength(1);
+		expect(receivedB[0].text).toBe("hello from alpha");
+		expect(receivedB[0].from.name).toBe("alpha");
+		expect(receivedB[0].summary).toBe("hello from alpha");
+		expect(receivedA).toHaveLength(0);
+	});
+
+	test("a duplicate messageId is refused by the receiver", async () => {
+		const dir = tempDir("peer-e2e-dup-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		await a.send("beta", "first", undefined, "dup-1");
+		await expect(a.send("beta", "second", undefined, "dup-1")).rejects.toThrow(DeliveryError);
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("first");
+	});
+
+	test("a message refused while latched can be retried after resume", async () => {
+		const dir = tempDir("peer-e2e-latch-retry-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.latch();
+		await expect(a.send("beta", "retry me")).rejects.toThrow(DeliveryError);
+		b.resume();
+		// The outbox retry reuses the text under a fresh messageId; the
+		// refused attempt must not have poisoned the dedup window.
+		const receipt = await a.send("beta", "retry me");
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("retry me");
+	});
+
+	test("queued inbound survives a receiver restart", async () => {
+		const dir = tempDir("peer-e2e-pending-");
+		const received: IncomingDetails[] = [];
+		let canSubmit = false;
+		const busyHost: PeerServiceHost = {
+			name: "beta",
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => canSubmit,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const receipt = await a.send("beta", "queued across restart");
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.count).toBe(1);
+
+		await b.stop();
+		canSubmit = true;
+		const b2 = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+		await b2.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("queued across restart");
+	});
+
+	test("unknown target is refused before any socket work", async () => {
+		const dir = tempDir("peer-e2e-unknown-");
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		cleanups.push(async () => {
+			await a.stop();
+		});
+		await a.start();
+		await expect(a.send("nobody", "hi")).rejects.toThrow(/No live peer matches/);
+	});
+
+	test("inbound refuse drops messages with a receipt", async () => {
+		const dir = tempDir("peer-e2e-refuse-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+		b.setInbound("refuse");
+		await Bun.sleep(20);
+		await expect(a.send("beta", "hello")).rejects.toThrow(DeliveryError);
+		await Bun.sleep(20);
+		expect(received).toHaveLength(0);
+	});
+
+	test("inbox reports latch state and recent inbound statuses", async () => {
+		const dir = tempDir("peer-e2e-inbox-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+		expect(b.inbox().self.latched).toBe(false);
+
+		await a.send("beta", "hello");
+		await Bun.sleep(50);
+		const inbox = b.inbox();
+		expect(inbox.recent[0]?.status).toBe("accepted");
+		expect(inbox.pending.count).toBe(0);
+		expect(inbox.admission.senders).toBeGreaterThan(0);
+
+		b.latch();
+		expect(b.inbox().self.latched).toBe(true);
+		b.resume();
+		expect(b.inbox().self.latched).toBe(false);
+	});
+});

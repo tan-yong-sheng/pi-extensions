@@ -1,0 +1,561 @@
+// service.ts
+//
+// Peer messaging service: owns registration, the listening socket, the
+// admission policy, the status ledger, the pending queue and target
+// resolution. Ported from npm:pi-cross-session@2.4.0 (MIT).
+//
+// Seam: everything the SDK touches arrives through `PeerServiceHost`,
+// injected by index.ts. This module is SDK-free, so it can be unit tested
+// without a Pi runtime and reused by any host that implements the seams.
+
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	DeliveryError,
+	HEARTBEAT_MS,
+	MAX_MESSAGE_CHARS,
+	MAX_PENDING,
+	MAX_SEEN_INBOX_ROWS,
+	QUEUE_TTL_MS,
+	SEND_TIMEOUT_MS,
+	TOTAL_BUDGET,
+	cleanLine,
+	cleanName,
+	codePointLength,
+	isWellFormedText,
+	messageSummary,
+	publicPeer,
+	type GitContext,
+	type InboundMode,
+	type IncomingDetails,
+	type MessageFrame,
+	type Peer,
+	type PeerStatus,
+	type PublicPeer,
+} from "./protocol.ts";
+import { createPeerRegistry, peerRef, processAlive, type PeerRegistry } from "./registry.ts";
+import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
+import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
+
+/** What arrived for this session and what became of it. The peer
+ * counterpart of the subagent control inbox. */
+export type PeerInbox = {
+	self: {
+		name: string;
+		ref: string;
+		phase: PeerStatus;
+		inbound: InboundMode;
+		latched: boolean;
+		shuttingDown: boolean;
+	};
+	pending: {
+		count: number;
+		rows: Array<{
+			messageId: string;
+			from: { name: string; ref: string };
+			summary: string;
+			createdAt: number;
+		}>;
+	};
+	admission: { senders: number; seen: number; outboundBudget: number };
+	recent: Array<{ instanceId: string; messageId: string; status: string; at: number }>;
+};
+
+export type PeerServiceHost = {
+	/** Agent identity shown to peers. */
+	name: string;
+	/** Called for every inbound message that passed admission. May be
+	 * async; a rejection is reported to the sender as injection_failed. */
+	submit(details: IncomingDetails): void | Promise<void>;
+	/** True when the agent can take a turn right now. */
+	canSubmit(): boolean;
+	/** Authority preamble prepended to the message body. */
+	authority(details: IncomingDetails): string;
+	/** Optional transcript rendering for the inbound message. */
+	render?(details: IncomingDetails): { content: string; details?: unknown };
+	/** User-visible notice (peer joined, peer left, latch cleared). */
+	notify(text: string): void;
+	/** Git context for directory listings. */
+	gitContext?(cwd: string): GitContext | null;
+	/** Called after registration changes so the host can refresh UI. */
+	onStatus?(): void;
+};
+
+export type SendReceipt = {
+	status: string;
+	messageId: string;
+	retryable: boolean;
+	error?: string;
+	target?: PublicPeer;
+};
+
+export type PeerService = {
+	start(): Promise<void>;
+	stop(): Promise<void>;
+	setPhase(phase: "idle" | "busy"): void;
+	setInbound(mode: "accept" | "refuse"): void;
+	/** Clear the latched refusal after an observed cancellation. */
+	resume(): void;
+	/** Latch the refusal after an observed cancellation; inbound messages
+	 * are dropped until resume() or a new incarnation. */
+	latch(): void;
+	list(): PublicPeer[];
+	/** Peers, latch state and what arrived. */
+	inbox(limit?: number): PeerInbox;
+	status(): string;
+	send(target: string, text: string, summary?: string, messageId?: string, goalId?: string, signal?: AbortSignal): Promise<SendReceipt>;
+	/** Flush queued inbound messages; call whenever the host becomes idle. */
+	flushPending(): Promise<void>;
+	readonly instanceId: string;
+	readonly registration: Peer | null;
+};
+
+type PendingRow = {
+	key: string;
+	sender: PublicPeer;
+	frame: MessageFrame;
+	details: IncomingDetails;
+	createdAt: number;
+	attempts: number;
+};
+
+const BRIDGE_PREFIX = "cross-session:bridge:v1\n";
+
+export function createPeerService(opts: {
+	agentDir: string;
+	platform?: NodeJS.Platform;
+	uid?: number;
+	session: { id: string; instanceId?: string; name: string; cwd: string; pid?: number };
+	host: PeerServiceHost;
+	signal?: AbortSignal;
+}): PeerService {
+	const { host } = opts;
+	const registry: PeerRegistry = createPeerRegistry({
+		agentDir: opts.agentDir,
+		platform: opts.platform,
+		uid: opts.uid,
+		session: {
+			id: opts.session.id,
+			instanceId: opts.session.instanceId,
+			name: host.name,
+			cwd: opts.session.cwd,
+			pid: opts.session.pid ?? process.pid,
+		},
+	});
+	const admission = createAdmissionPolicy();
+	const ledger = createStatusLedger();
+	const pending: PendingRow[] = [];
+
+	// The pending queue is the receiver half of "queued" receipts: the
+	// sender already marked its outbox row confirmed, so these rows must
+	// survive a restart or the message is silently lost. One file per
+	// session id keeps concurrent sessions in the same agentDir apart.
+	const pendingDir = join(opts.agentDir, "peer-pending");
+	const pendingFile = join(
+		pendingDir,
+		`${opts.session.id.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(opts.session.id).digest("hex").slice(0, 12)}.json`,
+	);
+
+	function persistPending() {
+		try {
+			if (pending.length === 0) {
+				rmSync(pendingFile, { force: true });
+				return;
+			}
+			mkdirSync(pendingDir, { recursive: true });
+			const tmp = `${pendingFile}.tmp`;
+			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }));
+			renameSync(tmp, pendingFile);
+		} catch {
+			// Best-effort: the in-memory queue still works without it.
+		}
+	}
+
+	function loadPending() {
+		try {
+			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
+			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
+			const now = Date.now();
+			for (const row of raw.rows) {
+				const r = row as PendingRow;
+				if (
+					typeof r?.key !== "string" ||
+					typeof r.sender?.instanceId !== "string" ||
+					typeof r.frame?.messageId !== "string" ||
+					typeof r.details?.text !== "string" ||
+					typeof r.createdAt !== "number"
+				) {
+					continue;
+				}
+				// Rows past their TTL expired while the service was down.
+				if (now - r.createdAt > QUEUE_TTL_MS) continue;
+				pending.push({
+					key: r.key,
+					sender: r.sender,
+					frame: r.frame,
+					details: r.details,
+					createdAt: r.createdAt,
+					attempts: typeof r.attempts === "number" ? r.attempts : 0,
+				});
+			}
+			persistPending();
+		} catch {
+			// Missing or corrupt file: start with an empty queue.
+		}
+	}
+
+	let current: Peer | null = null;
+	let phase: "idle" | "busy" = "idle";
+	let inbound: "accept" | "refuse" = "accept";
+	let stopped = false;
+	let shuttingDown = false;
+	let server: PeerServer | null = null;
+	let heartbeat: NodeJS.Timeout | null = null;
+	let budget = TOTAL_BUDGET;
+	const incarnation = new AbortController();
+	const linkedSignal = opts.signal;
+	if (linkedSignal) {
+		if (linkedSignal.aborted) incarnation.abort();
+		else linkedSignal.addEventListener("abort", () => incarnation.abort(), { once: true });
+	}
+
+	const socketPathFor = registry.paths.socketPathFor;
+
+	function peerFor(instanceId: string): Peer | null {
+		return registry.readPeer(instanceId);
+	}
+
+	function buildPeer(): Peer {
+		return {
+			version: 2,
+			protocol: 1,
+			id: opts.session.id,
+			instanceId: registry.self.instanceId,
+			name: cleanName(host.name),
+			cwd: opts.session.cwd,
+			pid: process.pid,
+			startedAt: registry.self.startedAt,
+			updatedAt: Date.now(),
+			status: phase,
+			inbound,
+			socketPath: socketPathFor(registry.self.instanceId),
+			token: registry.newToken(),
+		};
+	}
+
+	function publish(patch: Partial<Peer> = {}) {
+		if (!current) return;
+		current = { ...current, ...patch, updatedAt: Date.now() };
+		try {
+			registry.writeRegistration(current);
+		} catch {
+			// A registration write failure must not take the session down.
+		}
+		host.onStatus?.();
+	}
+
+	async function start() {
+		if (current) return;
+		loadPending();
+		current = buildPeer();
+		registry.writeRegistration(current);
+		removeSocket();
+		server = listenPeer(current.socketPath, {
+			current: () => (shuttingDown ? null : current),
+			shuttingDown: () => shuttingDown,
+			stopped: () => stopped,
+			accepting: () => inbound === "accept",
+			describeSender: (from) => describeSender(from),
+			admit: (sender, frame) => admission.admit(sender, frame, Date.now()),
+			deliver: (sender, frame, key) => deliver(sender, frame, key),
+			onRespond: (key, status) => ledger.set(key, status, Date.now()),
+		});
+		await new Promise<void>((resolve, reject) => {
+			server!.server.once("error", reject);
+			server!.server.listen(current!.socketPath, () => resolve());
+		});
+		try {
+			chmodSync(current.socketPath, 0o600);
+		} catch {
+			// Windows named pipes have no mode bits.
+		}
+		heartbeat = setInterval(() => publish(), HEARTBEAT_MS);
+		heartbeat.unref?.();
+	}
+
+	function removeSocket() {
+		if (!current) return;
+		try {
+			rmSync(current.socketPath, { force: true });
+		} catch {
+			// best effort
+		}
+	}
+
+	async function stop() {
+		shuttingDown = true;
+		if (heartbeat) clearInterval(heartbeat);
+		heartbeat = null;
+		if (server) {
+			await server.close();
+			server = null;
+		}
+		removeSocket();
+		if (current) {
+			try {
+				registry.removePeer(current);
+			} catch {
+				// best effort
+			}
+			current = null;
+		}
+		pending.length = 0;
+		incarnation.abort();
+	}
+
+	function describeSender(from: { id: string; instanceId: string; token: string }): PublicPeer | null {
+		const peer = peerFor(from.instanceId);
+		if (!peer) return null;
+		if (peer.id !== from.id) return null;
+		if (peer.token !== from.token) return null;
+		return publicPeer(peer, host.gitContext?.(peer.cwd) ?? null);
+	}
+
+	function detailsFor(sender: PublicPeer, frame: MessageFrame): IncomingDetails {
+		return {
+			from: sender,
+			text: frame.text,
+			summary: frame.summary,
+			messageId: frame.messageId,
+			sentAt: frame.sentAt,
+			...(frame.goalId && { goalId: frame.goalId }),
+		};
+	}
+
+	async function deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus> {
+		const now = Date.now();
+		if (stopped) {
+			ledger.set(key, "dropped_cancelled", now);
+			return "dropped_cancelled";
+		}
+		if (shuttingDown) {
+			ledger.set(key, "dropped", now);
+			return "dropped";
+		}
+		if (inbound !== "accept") {
+			ledger.set(key, "refused", now);
+			return "refused";
+		}
+		const details = detailsFor(sender, frame);
+		if (host.canSubmit()) {
+			try {
+				await host.submit(details);
+				ledger.set(key, "accepted", now);
+				return "accepted";
+			} catch (error) {
+				ledger.set(key, "injection_failed", now);
+				throw error;
+			}
+		}
+		if (pending.length >= MAX_PENDING) {
+			ledger.set(key, "queue_full", now);
+			return "queue_full";
+		}
+		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0 });
+		persistPending();
+		ledger.set(key, "queued", now);
+		return "queued";
+	}
+
+	async function flushPending() {
+		if (stopped || shuttingDown || !host.canSubmit()) return;
+		const now = Date.now();
+		for (let index = pending.length - 1; index >= 0; index -= 1) {
+			const row = pending[index];
+			// Expiry is measured from receipt, matching upstream's
+			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
+			if (now - row.createdAt > QUEUE_TTL_MS) {
+				pending.splice(index, 1);
+				ledger.set(row.key, "expired", now);
+				continue;
+			}
+			try {
+				await host.submit(row.details);
+				pending.splice(index, 1);
+				ledger.set(row.key, "accepted", now);
+			} catch {
+				row.attempts += 1;
+				if (row.attempts >= 3) {
+					pending.splice(index, 1);
+					ledger.set(row.key, "injection_failed", now);
+				}
+				break;
+			}
+		}
+		persistPending();
+	}
+
+	function resolveTarget(target: string): { peer: Peer; ambiguous?: string } | { error: string } {
+		const wanted = target.trim().replace(/^@/, "");
+		if (!wanted) return { error: "Target is required" };
+		const peers = registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
+		const named = /^(.*\S)\s+\[([0-9a-f]{6,32})\]$/.exec(wanted);
+		const matches = peers.filter((peer) => {
+			if (named) {
+				return peer.name === named[1] && peer.instanceId.startsWith(named[2]);
+			}
+			if (/^[0-9a-f]{32}$/.test(wanted)) return peer.instanceId === wanted;
+			if (/^[0-9a-f]{6,32}$/.test(wanted)) return peer.instanceId.startsWith(wanted);
+			return peer.name === wanted || peer.id === wanted || peer.instanceId === wanted;
+		});
+		if (matches.length === 0) return { error: `No live peer matches "${wanted}"` };
+		if (matches.length > 1) {
+			return { error: `Ambiguous session; use name [ref]: ${matches.map((peer) => `${peer.name} [${peerRef(peer.instanceId)}]`).join(", ")}` };
+		}
+		return { peer: matches[0] };
+	}
+
+	async function send(target: string, text: string, summary?: string, messageId?: string, goalId?: string, signal?: AbortSignal): Promise<SendReceipt> {
+		if (!current) throw new DeliveryError("not_ready", "Peer service is not running");
+		if (shuttingDown) throw new DeliveryError("not_ready", "Peer service is shutting down");
+		if (!isWellFormedText(text) || codePointLength(text) > MAX_MESSAGE_CHARS) {
+			throw new DeliveryError("invalid_message", `Message must be well-formed and at most ${MAX_MESSAGE_CHARS} characters`);
+		}
+		if (!text.trim()) throw new DeliveryError("invalid_message", "Message is empty");
+		const resolved = resolveTarget(target);
+		if ("error" in resolved) throw new DeliveryError("not_found", resolved.error);
+		const peer = resolved.peer;
+		const id = messageId && /^[A-Za-z0-9_-]{1,128}$/.test(messageId) ? messageId : randomUUID();
+		if (goalId && text.startsWith(BRIDGE_PREFIX)) {
+			throw new DeliveryError("invalid_goal", "Bridge frames cannot carry a goalId");
+		}
+		if (budget <= 0) throw new DeliveryError("busy", "Peer send budget exhausted for this incarnation");
+		budget -= 1;
+		const frame: MessageFrame = {
+			v: 1,
+			type: "message",
+			requestId: randomUUID(),
+			messageId: id,
+			text,
+			summary: messageSummary(text, summary),
+			sentAt: Date.now(),
+			...(goalId && { goalId }),
+		};
+		try {
+			const response = await exchange({
+				peer,
+				from: current,
+				message: frame,
+				timeoutMs: SEND_TIMEOUT_MS,
+				signal: signal ?? incarnation.signal,
+				socketPathFor,
+			});
+			const status = response.status;
+			if (["accepted", "submitted", "queued"].includes(status)) {
+				return { status, messageId: id, retryable: false, target: publicPeer(peer, host.gitContext?.(peer.cwd) ?? null) };
+			}
+			throw new DeliveryError(status, response.error ?? status);
+		} catch (error) {
+			if (error instanceof DeliveryError) {
+				throw new DeliveryError(error.code, error.describe(id, peer.id));
+			}
+			throw error;
+		}
+	}
+
+	function list(): PublicPeer[] {
+		registry.pruneDeadPeers(processAlive);
+		return registry
+			.registeredPeers()
+			.filter((peer) => peer.instanceId !== registry.self.instanceId)
+			.map((peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
+			.sort((a, b) => b.updatedAt - a.updatedAt);
+	}
+
+	function status(): string {
+		const lines: string[] = [];
+		if (current) {
+			lines.push(
+				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""}`,
+			);
+		}
+		const peers = list();
+		if (peers.length === 0) lines.push("No other live Pi sessions in this namespace.");
+		for (const peer of peers) {
+			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid}${git}`);
+		}
+		return lines.join("\n");
+	}
+
+	function inbox(limit = 10): PeerInbox {
+		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
+		return {
+			self: {
+				name: current ? cleanName(current.name) : cleanName(host.name),
+				ref: peerRef(registry.self.instanceId),
+				phase,
+				inbound,
+				latched: stopped,
+				shuttingDown,
+			},
+			pending: {
+				count: pending.length,
+				rows: pending.slice(0, rows).map((row) => ({
+					messageId: row.frame.messageId,
+					from: { name: row.sender.name, ref: row.sender.ref },
+					summary: row.details.summary,
+					createdAt: row.createdAt,
+				})),
+			},
+			admission: { ...admission.stats(), outboundBudget: budget },
+			recent: ledger
+				.entries()
+				.sort((a, b) => b.at - a.at)
+				.slice(0, rows)
+				.map(({ key, status: rowStatus, at }) => {
+					const separator = key.indexOf(":");
+					return {
+						instanceId: separator > 0 ? key.slice(0, separator) : key,
+						messageId: separator > 0 ? key.slice(separator + 1) : "",
+						status: rowStatus,
+						at,
+					};
+				}),
+		};
+	}
+
+	return {
+		start,
+		stop,
+		setPhase(next) {
+			phase = next;
+			publish({ status: next });
+		},
+		setInbound(mode) {
+			inbound = mode;
+			publish({ inbound: mode });
+		},
+		resume() {
+			stopped = false;
+			host.notify("Peer inbound resumed; latched refusals cleared.");
+		},
+		latch() {
+			if (stopped) return;
+			stopped = true;
+			host.notify("Peer inbound latched after an observed cancellation; queued peer messages will be dropped until peer action=resume.");
+		},
+		list,
+		inbox,
+		status,
+		send,
+		flushPending,
+		get instanceId() {
+			return registry.self.instanceId;
+		},
+		get registration() {
+			return current;
+		},
+	};
+}
