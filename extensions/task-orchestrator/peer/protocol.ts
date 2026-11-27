@@ -23,6 +23,13 @@ export const WIRE_VERSION = 2;
 export const SUPPORTED_VERSIONS = [1, 2] as const;
 export type WireVersion = (typeof SUPPORTED_VERSIONS)[number];
 export const REGISTRATION_VERSION = 2;
+/** Protocol number written into this session's registration. It stays 1
+ * for the whole v2 release: the previous release only reads registrations
+ * whose protocol is exactly 1, and it must keep discovering this session
+ * during a rolling upgrade. Wire-version acceptance is advertised by the
+ * optional `notify` field instead (ADR-0009). Do not "fix" this back to
+ * WIRE_VERSION. */
+export const REGISTRATION_PROTOCOL = 1;
 /** Capability token from the upstream package. Kept verbatim (it is not a
  * readable name) because peers compare it exactly. */
 export const CAPABILITY = "cancel-safe-queue-v1";
