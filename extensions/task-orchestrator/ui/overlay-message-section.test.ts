@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
-import type { PeerInbox } from "../peer/service.ts";
+import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import type { PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, type PeerMessages } from "./message-section.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
 const theme: any = new Proxy({}, { get: (_target, prop) => (prop === "bold" ? (text: string) => text : (_color: string, text?: string) => text ?? "") });
@@ -42,64 +42,101 @@ function outboxRow(overrides: Partial<PeerOutboundRow> = {}): PeerOutboundRow {
 	};
 }
 
-function inboxWith(rows: PeerInbox["pending"]["rows"]): PeerInbox {
+function inboundRecord(overrides: Partial<PeerInboundRecord> = {}): PeerInboundRecord {
 	return {
-		self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
-		pending: { count: rows.length, rows },
-		admission: { senders: 0, seen: 0, outboundBudget: 0 },
-		recent: [],
+		messageId: "msg-1",
+		from: { name: "beta", ref: "a1b2" },
+		summary: "please rerun the suite",
+		text: "please rerun the suite\n\nfull body here",
+		receivedAt: 1_700_000_000_000,
+		state: "accepted",
+		...overrides,
 	};
 }
 
-function waitingRow(id: string, summary = "please rerun the suite") {
-	return { messageId: id, from: { name: "beta", ref: "a1b2" }, summary, createdAt: 1_700_000_000_000 };
+function inboxWith(history: PeerInboundRecord[]): PeerInbox {
+	return {
+		self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+		pending: { count: 0, rows: [] },
+		admission: { senders: 0, seen: 0, outboundBudget: 0 },
+		recent: [],
+		history,
+	};
 }
 
-describe("session-level Messages section", () => {
-	test("lists waiting inbound and outbound rows beside the task list", () => {
-		const text = renderList(() => ({
-			inbox: inboxWith([waitingRow("msg-1"), waitingRow("msg-2", "second message")]),
-			outbox: [
-				outboxRow(),
-				outboxRow({ id: "row-2", target: "gamma", state: "dropped", attempts: 0, lastError: "not_found: no live peer" }),
-			],
-		}));
-		expect(text).toContain("Messages");
-		expect(text).toContain("waiting (2)");
-		expect(text).toContain("outbox (2)");
-		expect(text).toContain("beta");
-		expect(text).toContain("please rerun the suite");
-		expect(text).toContain("2 attempts");
-		expect(text).toContain("not_found: no live peer");
-		expect(text).toContain("gamma");
+const messages = (inbound: PeerInboundRecord[] = [], outbound: PeerOutboundRow[] = []): PeerMessages => ({
+	inbox: inboxWith(inbound),
+	outbox: outbound,
+});
+
+describe("message-section rows", () => {
+	test("messageSectionRow is empty when there are no messages", () => {
+		expect(messageSectionRow(messages(), 80, theme)).toBe("");
 	});
 
-	test("caps each bucket at two rows", () => {
-		const text = renderList(() => ({
-			inbox: inboxWith([waitingRow("m1"), waitingRow("m2"), waitingRow("m3")]),
-			outbox: [outboxRow({ id: "r1" }), outboxRow({ id: "r2", target: "gamma" }), outboxRow({ id: "r3", target: "delta" })],
-		}));
-		expect(text).toContain("waiting (3)");
-		expect(text).toContain("outbox (3)");
-		expect(text.match(/attempts/g)?.length ?? 0).toBeLessThanOrEqual(3);
+	test("messageSectionRow shows counts and the newest event", () => {
+		const row = messageSectionRow(messages(
+			[inboundRecord()],
+			[outboxRow()],
+		), 80, theme);
+		expect(row).toContain("Messages (2)");
+		expect(row).toContain("1 in");
+		expect(row).toContain("1 out");
 	});
 
-	test("an empty inbox and outbox renders nothing at all", () => {
-		const text = renderList(() => ({}));
-		expect(text).not.toContain("Messages");
-		expect(text).toContain("#1");
+	test("messageRows merges inbound history and outbox newest-first", () => {
+		const rows = messageRows(messages(
+			[inboundRecord({ messageId: "old-in", receivedAt: 1_700_000_000_000 })],
+			[outboxRow({ id: "new-out", createdAt: 1_700_000_100_000, updatedAt: 1_700_000_100_000 })],
+		));
+		expect(rows.map((row) => row.id)).toEqual(["out:new-out", "in:old-in"]);
+		expect(rows[0]!.direction).toBe("out");
+		expect(rows[1]!.direction).toBe("in");
+		expect(rows[1]!.peer).toBe("beta [a1b2]");
 	});
 
-	test("the section renders with no tasks in the session", () => {
+	test("messageRows caps the pane at MESSAGE_PANE_ROW_CAP", () => {
+		const inbound = Array.from({ length: 30 }, (_, index) => inboundRecord({ messageId: `m${index}`, receivedAt: index }));
+		expect(messageRows(messages(inbound))).toHaveLength(20);
+	});
+
+	test("messagePaneRows marks the selected row and shows peer + summary", () => {
+		const rows = messagePaneRows(messages([inboundRecord()]), "in:msg-1", 80, theme);
+		expect(rows[0]).toContain("❯");
+		expect(rows[0]).toContain("beta [a1b2]");
+		expect(rows[0]).toContain("please rerun the suite");
+	});
+
+	test("messageBodyRows renders the selected message body", () => {
+		const rows = messageBodyRows(messageRows(messages([inboundRecord()]))[0]!, 80, theme);
+		const text = rows.join("\n");
+		expect(text).toContain("full body here");
+	});
+});
+
+describe("inspector integration", () => {
+	test("the list shows a single Messages row, not per-message rows", () => {
+		const output = renderList(() => messages([inboundRecord()], [outboxRow()]));
+		expect(output).toContain("Messages (2)");
+		// The old design rendered "waiting (n)" / "outbox (n)" buckets.
+		expect(output).not.toContain("waiting (");
+		expect(output).not.toContain("outbox (");
+	});
+
+	test("Enter on the Messages row opens the pane with the message body", () => {
 		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 40, {
-			peerMessages: () => ({ outbox: [outboxRow()] }),
+			peerMessages: () => messages([inboundRecord()], [outboxRow()]),
 		});
 		clearInterval(inspector.timer);
 		inspector.loading = false;
-		inspector.tasks = [];
-		const text = (inspector.render(100) as string[]).join("\n");
-		expect(text).toContain("Messages");
-		expect(text).toContain("outbox (1)");
-		expect(text).toContain("No tasks in the current session.");
+		inspector.tasks = [task(1), task(2)];
+		inspector.selected = 0;
+		// Move up onto the Messages row (index 0 of the extended selection).
+		inspector.handleInput("w");
+		inspector.handleInput("\r");
+		const output = (inspector.render(100) as string[]).join("\n");
+		expect(output).toContain("Messages (2)");
+		expect(output).toContain("beta [a1b2]");
+		expect(output).toContain("full body here");
 	});
 });

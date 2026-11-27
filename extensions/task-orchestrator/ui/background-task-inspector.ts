@@ -18,7 +18,7 @@ import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import type { InboxState } from "./inbox-state.ts";
-import { messageSectionRows, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, type MessageRow, type PeerMessages } from "./message-section.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
@@ -75,6 +75,14 @@ function sortTasks(tasks: PueueTask[]): PueueTask[] {
 export class TaskInspector implements Component {
 	private tasks: PueueTask[] = [];
 	private selected = 0;
+	/** The Messages pseudo-row sits above every task row. `selectedTask`
+	 * returns undefined while it is focused, which is what keeps the
+	 * task-only keys (k/r/o/f, Details) away from it. */
+	private messagesFocused = false;
+	/** Which message the pane has selected, by `MessageRow.id`. */
+	private messageSelectedId: string | undefined;
+	/** Scroll offset into the message pane, in rows. */
+	private messagesScroll = 0;
 	private expanded = false;
 	private output = "";
 	// Control-inbox state for the SELECTED task, for the Details pane's
@@ -227,12 +235,32 @@ export class TaskInspector implements Component {
 				this.expanded = false;
 				this.output = "";
 				this.detailsScroll = 0;
+				this.messagesScroll = 0;
 				this.deep = false;
 				this.requestRender();
 				return;
 			}
 			this.done();
 			return;
+		}
+		if (this.messagesFocused && this.expanded) {
+			// The message pane owns the keyboard while it is open: w/s move
+			// the selection through the merged in/out list, and the body pane
+			// shows the selected message. Task keys (k/r/o/f, tab groups)
+			// stay out of the way until the pane closes.
+			const rows = messageRows(this.peerMessages());
+			if (rows.length > 0) {
+				const delta = matchesKey(data, "up") || data === "w" || data === "W" ? -1
+					: matchesKey(data, "down") || data === "s" || data === "S" ? 1 : 0;
+				if (delta !== 0) {
+					const at = rows.findIndex((row) => row.id === this.messageSelectedId);
+					const next = Math.min(Math.max(0, (at < 0 ? 0 : at) + delta), rows.length - 1);
+					this.messageSelectedId = rows[next]!.id;
+					this.messagesScroll = 0;
+					this.requestRender();
+				}
+				return;
+			}
 		}
 		if (this.expanded) {
 			if (matchesKey(data, "up") || data === "w" || data === "W") {
@@ -294,9 +322,23 @@ export class TaskInspector implements Component {
 			return;
 		}
 		if (matchesKey(data, "return")) {
+			if (this.messagesFocused) {
+				// Enter on the Messages row opens/closes its pane. The task
+				// Details path (toggleDetails) early-returns on a null
+				// selectedTask, so the messages row needs its own toggle.
+				this.expanded = !this.expanded;
+				this.messagesScroll = 0;
+				if (!this.expanded) this.messageSelectedId = undefined;
+				this.requestRender();
+				return;
+			}
 			void this.toggleDetails();
 			return;
 		}
+		// While the Messages row is focused, task actions (stop/restart/clear/
+		// deep output) have no task to act on; swallow them rather than letting
+		// a modal arm against an undefined selection.
+		if (this.messagesFocused) return;
 		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
 		if (data === "k" || data === "K") {
 			this.armStopConfirm();
@@ -406,7 +448,7 @@ export class TaskInspector implements Component {
 	}
 
 	private selectedTask(): PueueTask | undefined {
-		return this.orderedTasks()[this.selected];
+		return this.messagesFocused ? undefined : this.orderedTasks()[this.selected];
 	}
 
 	/** Shared selection reset: confirm cleared, follow killed, output
@@ -426,8 +468,16 @@ export class TaskInspector implements Component {
 
 	private moveSelection(delta: number): void {
 		const ordered = this.orderedTasks();
-		if (ordered.length === 0) return;
-		this.selected = Math.min(Math.max(0, this.selected + delta), ordered.length - 1);
+		const rows = ordered.length + 1; // +1: the Messages row above them
+		if (rows === 0) return;
+		const at = this.messagesFocused ? 0 : this.selected + 1;
+		const next = Math.min(Math.max(0, at + delta), rows - 1);
+		// Leaving the Messages row collapses its pane: `expanded` now belongs
+		// to the task the cursor lands on, and a stale message pane would
+		// render under that task's header.
+		if (this.messagesFocused && next !== 0) this.expanded = false;
+		this.messagesFocused = next === 0;
+		this.selected = Math.min(next - 1, ordered.length - 1);
 		this.resetSelection(true);
 		this.requestRender();
 	}
@@ -463,6 +513,7 @@ export class TaskInspector implements Component {
 	/** Step to an already-resolved index (chain walk lands here too). */
 	private stepTo(idx: number): void {
 		this.selected = idx;
+		this.messagesFocused = false;
 		this.resetSelection(false);
 		this.loading = true;
 		this.requestRender();
@@ -480,6 +531,7 @@ export class TaskInspector implements Component {
 		const idx = ordered.findIndex((t) => this.groupOf(t) === group);
 		if (idx < 0) return;
 		this.selected = idx;
+		this.messagesFocused = false;
 		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;
@@ -903,7 +955,7 @@ export class TaskInspector implements Component {
 		// actually restartable (any done state, incl. stopped — the daemon
 		// accepts `restart -i` on all of them) — otherwise the static
 		// label lies on running tasks while `armRestartConfirm` no-ops.
-		const hintSel = this.orderedTasks()[this.selected];
+		const hintSel = this.messagesFocused ? undefined : this.orderedTasks()[this.selected];
 		const hintState = hintSel ? taskState(hintSel) : undefined;
 		const hintCanStop = !!hintSel && isActiveTask(hintSel);
 		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done";
@@ -920,12 +972,14 @@ export class TaskInspector implements Component {
 		// divide the rows instead.
 		const budget = overlayRowBudget(this.terminalRows());
 		const ordered = this.orderedTasks();
-		const selectedTask = ordered[this.selected];
+		const selectedTask = this.messagesFocused ? undefined : ordered[this.selected];
 		const hasDetails = this.expanded && !!selectedTask;
+		const hasMessages = this.expanded && this.messagesFocused;
+		const detailOpen = hasDetails || hasMessages;
 		// The pane split is a function of BOTH width and whether Details is open.
 		// Keying it on width alone drew the divider on a collapsed list, leaving
 		// an empty right half and stealing most of the list's columns.
-		const pane = hasDetails ? twoPaneSplit(contentWidth) : null;
+		const pane = detailOpen ? twoPaneSplit(contentWidth) : null;
 		const listWidth = pane ? pane.list : contentWidth;
 		const detailWidth = pane ? pane.details : contentWidth;
 		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
@@ -1017,7 +1071,7 @@ export class TaskInspector implements Component {
 		].filter((g) => g.tasks.length > 0);
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
 		// Peer messages are session state.
-		const messageSection = messageSectionRows(this.peerMessages(), listWidth, this.theme);
+		const messagesRow = messageSectionRow(this.peerMessages(), listWidth, this.theme);
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
@@ -1047,7 +1101,7 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				out.push(...messageSection);
+				if (messagesRow) out.push(` ${messagesRow}`);
 				return out.slice(0, rows);
 			}
 			// A budget too small for the summary fence AND a task row must not
@@ -1056,7 +1110,7 @@ export class TaskInspector implements Component {
 			// task row to — leaving the overlay with neither the summary nor a
 			// task. The fence only shows when what is left can still render a
 			// group title plus a task.
-			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - messageSection.length;
+			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - (messagesRow ? 1 : 0);
 			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
 			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
 			if (showSummary) {
@@ -1075,7 +1129,7 @@ export class TaskInspector implements Component {
 					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
 						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
 				})),
-				Math.max(0, rows - summaryCost - messageSection.length),
+				Math.max(0, rows - summaryCost - (messagesRow ? 1 : 0)),
 				// The group holding the cursor is never released.
 				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
 			);
@@ -1140,7 +1194,7 @@ export class TaskInspector implements Component {
 			// Hard guarantee: the summary block alone can exceed a tiny budget
 			// (it is emitted before any group allocation runs), and the frame must
 			// never be taller than the host will composite.
-			out.push(...messageSection);
+			if (messagesRow) out.push(` ${messagesRow}`);
 			return out.slice(0, rows);
 		};
 
@@ -1148,7 +1202,15 @@ export class TaskInspector implements Component {
 		// The field block and log body live in `buildDetailsRows`; the pager and
 		// the scroll window stay here, because they depend on the row budget the
 		// frame composer owns.
-		const detailCell: string[] = hasDetails
+		const messageList = messageRows(this.peerMessages());
+		const messageSelected = messageList.find((row) => row.id === this.messageSelectedId) ?? messageList[0] ?? null;
+		const detailCell: string[] = hasMessages
+			? [
+				` ${theme.fg("accent", theme.bold(`Messages (${messageList.length})`))}`,
+				...messagePaneRows(this.peerMessages(), this.messageSelectedId ?? null, detailWidth, theme),
+				...messageBodyRows(messageSelected, detailWidth, theme),
+			]
+			: hasDetails
 			? buildDetailsRows({
 				task: selectedTask!,
 				siblings: this.tasks,
@@ -1174,9 +1236,10 @@ export class TaskInspector implements Component {
 		 * pager when the body is taller than the window. Exact height, so the
 		 * caller can rely on it to stay inside the budget. */
 		const detailWindowRows = (rows: number): string[] => {
-			if (!hasDetails || rows <= 0) return [];
+			if (!detailOpen || rows <= 0) return [];
 			const headerLine = detailCell[0] ?? "";
 			const body = detailCell.slice(1);
+			const scroll = hasMessages ? this.messagesScroll : this.detailsScroll;
 			// One row is the task's state, not its heading: a lone title tells
 			// the user nothing, while the Status row says what the task is
 			// doing. A single row cannot hold the state and the pager
@@ -1201,8 +1264,9 @@ export class TaskInspector implements Component {
 			const wantsPager = body.length > rows - 1;
 			const needsPager = wantsPager && rows - 2 >= 1;
 			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
-			const windowed = detailWindow(body.length, capacity, this.detailsScroll);
-			this.detailsScroll = windowed.start;
+			const windowed = detailWindow(body.length, capacity, scroll);
+			if (hasMessages) this.messagesScroll = windowed.start;
+			else this.detailsScroll = windowed.start;
 			const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
 			if (needsPager) {
 				const pos = `${windowed.start + 1}-${windowed.start + windowed.count} of ${body.length}`;
@@ -1224,7 +1288,7 @@ export class TaskInspector implements Component {
 			// windowed to the same count, keeping the panes aligned row for row.
 			listRows = buildList(contentRowCount);
 			detailRowList = detailWindowRows(contentRowCount);
-		} else if (!hasDetails) {
+		} else if (!detailOpen) {
 			listRows = buildList(contentRowCount);
 			detailRowList = [];
 		} else {
