@@ -13,7 +13,7 @@ scroll window" in `overlay-frame.pin.test.ts`).
 The SHA-256 of this fixture is:
 
 ```text
-e2f2db2ec01460c9bc37bc48fa00c3e472ee4a40be6e016a721503c390109740
+eb86984d48b7e98cde053317fe5944488cab38d36371148905e26ff149bc10e4
 ```
 
 The pin test reads this fixed fixture directly. It is not regenerated from the
@@ -41,3 +41,12 @@ frames now degrade the frame itself (the bottom border goes first, then the
 title) instead of being clipped by the host, and a one-row Details pane shows
 the task's state rather than a bare label. Their diffs are in
 `../__snapshots__/overlay-frame.pin.test.ts.snap`.
+
+## The shell group title rename
+
+The shell group title was renamed from `Background tasks` to `Shell commands`
+(the tasks are `bg_task` shell commands; `Agents` is the sibling group). The
+pre-refactor fixture keeps the old label as the historical record, so the pin
+test normalises the label — and the two pad cells the shorter title leaves
+before the border — before comparing a frame against it. The merged fixture
+carries the new label.
