@@ -61,7 +61,7 @@ TARGETS=()
 TARGET=""
 LIST_ONLY=false
 ALL=false
-# The enabled packs as "name<TAB>dir" rows, resolved once below (ADR-016).
+# The enabled packs as "name<TAB>dir" rows, resolved once below (ADR-018).
 PACKS_ROWS=""
 
 # ---------------------------------------------------------------------------
@@ -201,7 +201,7 @@ if [ ! -r "$REGISTRY" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Resolve the enabled packs once, in this shell (ADR-016).
+# Resolve the enabled packs once, in this shell (ADR-018).
 #
 # Every helper below runs through command substitution, so the loader's memo
 # lives in a subshell and evaporates on return. Resolving here costs one parse

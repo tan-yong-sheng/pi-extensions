@@ -385,7 +385,7 @@ section "uninstall parity"
 # behind, which is how the extension binaries (dcg, pueue, pueued) once
 # survived an uninstall. Kit markers are reverted by scripts/teardown.sh; a
 # pack's marker is reverted by that pack's own uninstall.sh, because the
-# teardown cannot know about packs (ADR-016).
+# teardown cannot know about packs (ADR-018).
 while IFS= read -r marker; do
   [ -n "$marker" ] || continue
   # Process substitution, not a pipe: grep -q exits on the first match and

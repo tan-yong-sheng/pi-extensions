@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/packs-deploy.sh - the target side of operator packs (ADR-016).
+# lib/packs-deploy.sh - the target side of operator packs (ADR-018).
 #
 # Sourced by deploy.sh only, after lib/packs.sh. It holds the two functions
 # that touch a target: packs_install_host and packs_uninstall_host. They
