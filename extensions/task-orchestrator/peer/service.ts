@@ -60,7 +60,34 @@ export type PeerInbox = {
 	};
 	admission: { senders: number; seen: number; outboundBudget: number };
 	recent: Array<{ instanceId: string; messageId: string; status: string; at: number }>;
+	/** Everything that arrived for this session, newest first, with its body.
+	 *
+	 * The admission ledger above is a receipt log: it knows a message was
+	 * accepted, refused or dropped, but not what it said. A viewer that wants
+	 * to show what was said needs the body, so this ring keeps it. */
+	history: PeerInboundRecord[];
 };
+
+/** One inbound message, with the body it carried. */
+export type PeerInboundRecord = {
+	messageId: string;
+	from: { name: string; ref: string };
+	summary: string;
+	/** The message body, trimmed to MAX_HISTORY_TEXT_CHARS. */
+	text: string;
+	receivedAt: number;
+	/** Delivery state: accepted, queued, refused, dropped, expired, ... */
+	state: string;
+};
+
+/** How many inbound messages the ring keeps. A session that receives a
+ * thousand messages should not grow without bound, and the overlay only ever
+ * shows the recent ones. */
+const MAX_HISTORY = 100;
+
+/** Body kept per inbound message. Enough to read what was said, short enough
+ * that the ring stays small. */
+const MAX_HISTORY_TEXT_CHARS = 2000;
 
 export type PeerServiceHost = {
 	/** Agent identity shown to peers. */
@@ -162,6 +189,57 @@ export function createPeerService(opts: {
 	const admission = createAdmissionPolicy();
 	const ledger = createStatusLedger();
 	const pending: PendingRow[] = [];
+	// The inbound ring: what arrived, with its body. The ledger keeps the
+	// receipt, the ring keeps the content. Insertion order is arrival order,
+	// so trimming drops the oldest arrival.
+	const history = new Map<string, PeerInboundRecord>();
+
+	/** messageId is scoped to the sender instance, not globally: two peers may
+	 * legitimately reuse the same id, so the key is the full instanceId plus
+	 * the id. The 8-char display ref is not unique enough for that. */
+	function inboundKey(sender: PublicPeer, frame: MessageFrame): string {
+		return `${sender.instanceId}\u0000${frame.messageId}`;
+	}
+
+	/** Record an inbound message, or update the state of one already
+	 * recorded. The first sighting wins the timestamp and the position, so a
+	 * queued message that is later accepted keeps the time it arrived, not
+	 * the time it was handed over. */
+	function recordInbound(
+		sender: PublicPeer,
+		frame: MessageFrame,
+		details: IncomingDetails,
+		state: string,
+		now: number,
+	): void {
+		const key = inboundKey(sender, frame);
+		const existing = history.get(key);
+		if (existing) {
+			existing.state = state;
+			return;
+		}
+		history.set(key, {
+			messageId: frame.messageId,
+			from: { name: sender.name, ref: sender.ref },
+			summary: details.summary,
+			text: details.text.slice(0, MAX_HISTORY_TEXT_CHARS),
+			receivedAt: now,
+			state,
+		});
+		while (history.size > MAX_HISTORY) {
+			const oldest = history.keys().next().value;
+			if (oldest === undefined) break;
+			history.delete(oldest);
+		}
+	}
+
+	/** Settle a row without ever inserting one: an outcome that lands after the
+	 * message was evicted must not re-insert it at the front and trim a newer
+	 * arrival instead. */
+	function settleInbound(sender: PublicPeer, frame: MessageFrame, state: string): void {
+		const existing = history.get(inboundKey(sender, frame));
+		if (existing) existing.state = state;
+	}
 
 	// The pending queue is the receiver half of "queued" receipts: the
 	// sender already marked its outbox row confirmed, so these rows must
@@ -214,6 +292,7 @@ export function createPeerService(opts: {
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
 				});
+				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
 			persistPending();
 		} catch {
@@ -286,6 +365,11 @@ export function createPeerService(opts: {
 			admit: (sender, frame) => admission.admit(sender, frame, Date.now()),
 			deliver: (sender, frame, key) => deliver(sender, frame, key),
 			onRespond: (key, status) => ledger.set(key, status, Date.now()),
+			// Refusals answered before deliver() still count as arrived: the
+			// sender gets a receipt, so the receiver's history must show the
+			// message it just turned away.
+			noteRefusal: (sender, frame, status) =>
+				recordInbound(sender, frame, detailsFor(sender, frame), status, Date.now()),
 		});
 		await new Promise<void>((resolve, reject) => {
 			server!.server.once("error", reject);
@@ -351,36 +435,47 @@ export function createPeerService(opts: {
 
 	async function deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus> {
 		const now = Date.now();
+		const details = detailsFor(sender, frame);
 		if (stopped) {
 			ledger.set(key, "dropped_cancelled", now);
+			recordInbound(sender, frame, details, "dropped_cancelled", now);
 			return "dropped_cancelled";
 		}
 		if (shuttingDown) {
 			ledger.set(key, "dropped", now);
+			recordInbound(sender, frame, details, "dropped", now);
 			return "dropped";
 		}
 		if (inbound !== "accept") {
 			ledger.set(key, "refused", now);
+			recordInbound(sender, frame, details, "refused", now);
 			return "refused";
 		}
-		const details = detailsFor(sender, frame);
 		if (host.canSubmit()) {
+			// Record before the await: a submission still in flight must be
+			// visible, and arrival order must not depend on which submit
+			// resolves first.
+			recordInbound(sender, frame, details, "submitting", now);
 			try {
 				await host.submit(details);
 				ledger.set(key, "accepted", now);
+				settleInbound(sender, frame, "accepted");
 				return "accepted";
 			} catch (error) {
 				ledger.set(key, "injection_failed", now);
+				settleInbound(sender, frame, "injection_failed");
 				throw error;
 			}
 		}
 		if (pending.length >= MAX_PENDING) {
 			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
 		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0 });
 		persistPending();
 		ledger.set(key, "queued", now);
+		recordInbound(sender, frame, details, "queued", now);
 		return "queued";
 	}
 
@@ -394,17 +489,20 @@ export function createPeerService(opts: {
 			if (now - row.createdAt > QUEUE_TTL_MS) {
 				pending.splice(index, 1);
 				ledger.set(row.key, "expired", now);
+				settleInbound(row.sender, row.frame, "expired");
 				continue;
 			}
 			try {
 				await host.submit(row.details);
 				pending.splice(index, 1);
 				ledger.set(row.key, "accepted", now);
+				settleInbound(row.sender, row.frame, "accepted");
 			} catch {
 				row.attempts += 1;
 				if (row.attempts >= 3) {
 					pending.splice(index, 1);
 					ledger.set(row.key, "injection_failed", now);
+					settleInbound(row.sender, row.frame, "injection_failed");
 				}
 				break;
 			}
@@ -534,6 +632,7 @@ export function createPeerService(opts: {
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
+			history: [...history.values()].reverse().slice(0, MAX_HISTORY),
 			recent: ledger
 				.entries()
 				.sort((a, b) => b.at - a.at)
