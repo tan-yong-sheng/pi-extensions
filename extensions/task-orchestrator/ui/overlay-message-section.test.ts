@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
-import type { PeerInbox } from "../peer/service.ts";
+import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import type { PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, messageStamp, type PeerMessages } from "./message-section.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
 const theme: any = new Proxy({}, { get: (_target, prop) => (prop === "bold" ? (text: string) => text : (_color: string, text?: string) => text ?? "") });
@@ -42,66 +43,186 @@ function outboxRow(overrides: Partial<PeerOutboundRow> = {}): PeerOutboundRow {
 	};
 }
 
-function inboxWith(rows: PeerInbox["pending"]["rows"]): PeerInbox {
+function inboundRecord(overrides: Partial<PeerInboundRecord> = {}): PeerInboundRecord {
 	return {
-		self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
-		pending: { count: rows.length, rows },
-		admission: { senders: 0, seen: 0, outboundBudget: 0 },
-		recent: [],
-		notifies: [],
-		history: [],
+		messageId: "msg-1",
+		from: { name: "beta", ref: "a1b2" },
+		summary: "please rerun the suite",
+		text: "please rerun the suite\n\nfull body here",
+		receivedAt: 1_700_000_000_000,
+		state: "accepted",
+		...overrides,
 	};
 }
 
-function waitingRow(id: string, summary = "please rerun the suite") {
-	return { messageId: id, from: { name: "beta", ref: "a1b2" }, summary, createdAt: 1_700_000_000_000 };
+function inboxWith(history: PeerInboundRecord[]): PeerInbox {
+	return {
+		self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+		pending: { count: 0, rows: [] },
+		admission: { senders: 0, seen: 0, outboundBudget: 0 },
+		recent: [],
+		notifies: [],
+		history,
+	};
 }
 
-describe("session-level Messages section", () => {
-	test("lists waiting inbound and outbound rows beside the task list", () => {
-		const text = renderList(() => ({
-			inbox: inboxWith([waitingRow("msg-1"), waitingRow("msg-2", "second message")]),
-			outbox: [
-				outboxRow(),
-				outboxRow({ id: "row-2", target: "gamma", state: "dropped", attempts: 0, lastError: "not_found: no live peer" }),
+const messages = (inbound: PeerInboundRecord[] = [], outbound: PeerOutboundRow[] = []): PeerMessages => ({
+	inbox: inboxWith(inbound),
+	outbox: outbound,
+});
+
+describe("message-section rows", () => {
+	test("messageSectionRow is empty when there are no messages", () => {
+		expect(messageSectionRow(messages(), 80, theme)).toBe("");
+	});
+
+	test("messageSectionRow shows counts and the newest event", () => {
+		const row = messageSectionRow(messages(
+			[inboundRecord()],
+			[outboxRow()],
+		), 80, theme);
+		expect(row).toContain("Messages (2)");
+		expect(row).toContain("1 in");
+		expect(row).toContain("1 out");
+	});
+
+	test("messageRows merges inbound history and outbox newest-first", () => {
+		const rows = messageRows(messages(
+			[inboundRecord({ messageId: "old-in", receivedAt: 1_700_000_000_000 })],
+			[outboxRow({ id: "new-out", createdAt: 1_700_000_100_000, updatedAt: 1_700_000_100_000 })],
+		));
+		expect(rows.map((row) => row.id)).toEqual(["out:new-out", "in:old-in"]);
+		expect(rows[0]!.direction).toBe("out");
+		expect(rows[1]!.direction).toBe("in");
+		expect(rows[1]!.peer).toBe("beta [a1b2]");
+	});
+
+	test("messageRows orders newest-first by date and time, not by time of day alone", () => {
+		const day = 24 * 60 * 60 * 1000;
+		const rows = messageRows(messages(
+			[
+				inboundRecord({ messageId: "yesterday", receivedAt: 1_700_000_000_000 }),
+				inboundRecord({ messageId: "today", receivedAt: 1_700_000_000_000 + day }),
 			],
-		}));
-		expect(text).toContain("Messages");
-		expect(text).toContain("waiting (2)");
-		expect(text).toContain("outbox (2)");
-		expect(text).toContain("beta");
-		expect(text).toContain("please rerun the suite");
-		expect(text).toContain("2 attempts");
-		expect(text).toContain("not_found: no live peer");
-		expect(text).toContain("gamma");
+			[outboxRow({ id: "tomorrow", createdAt: 1_700_000_000_000 + 2 * day })],
+		));
+		expect(rows.map((row) => row.id)).toEqual(["out:tomorrow", "in:today", "in:yesterday"]);
+		// The stamp carries the date too, so a row from another day is not
+		// mistaken for one that happened earlier today.
+		const stamp = messageStamp(1_700_000_000_000);
+		expect(stamp).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 	});
 
-	test("caps each bucket at two rows", () => {
-		const text = renderList(() => ({
-			inbox: inboxWith([waitingRow("m1"), waitingRow("m2"), waitingRow("m3")]),
-			outbox: [outboxRow({ id: "r1" }), outboxRow({ id: "r2", target: "gamma" }), outboxRow({ id: "r3", target: "delta" })],
-		}));
-		expect(text).toContain("waiting (3)");
-		expect(text).toContain("outbox (3)");
-		expect(text.match(/attempts/g)?.length ?? 0).toBeLessThanOrEqual(3);
+	test("messagePaneRows prints the full date and time on every row", () => {
+		const rows = messagePaneRows(messages([inboundRecord({ receivedAt: 1_700_000_000_000 })]), null, 120, theme);
+		expect(rows[0]).toContain(messageStamp(1_700_000_000_000));
 	});
 
-	test("an empty inbox and outbox renders nothing at all", () => {
-		const text = renderList(() => ({}));
-		expect(text).not.toContain("Messages");
-		expect(text).toContain("#1");
+	test("messageRows caps the pane at MESSAGE_PANE_ROW_CAP", () => {
+		const inbound = Array.from({ length: 30 }, (_, index) => inboundRecord({ messageId: `m${index}`, receivedAt: index }));
+		expect(messageRows(messages(inbound))).toHaveLength(20);
 	});
 
-	test("the section renders with no tasks in the session", () => {
+	test("messagePaneRows marks the selected row and shows peer + summary", () => {
+		const rows = messagePaneRows(messages([inboundRecord()]), "in:msg-1", 80, theme);
+		expect(rows[0]).toContain("❯");
+		expect(rows[0]).toContain("beta [a1b2]");
+		expect(rows[0]).toContain("please rerun the suite");
+	});
+
+	test("messageBodyRows renders the selected message body", () => {
+		const rows = messageBodyRows(messageRows(messages([inboundRecord()]))[0]!, 80, theme);
+		const text = rows.join("\n");
+		expect(text).toContain("full body here");
+	});
+
+	test("message body text cannot smuggle terminal escapes or control chars", () => {
+		const record = inboundRecord({ text: "safe \x1b[31mred\x1b[0m \x07bell\r\nnext line" });
+		const rows = messageBodyRows(messageRows(messages([record]))[0]!, 80, theme);
+		const text = rows.join("\n");
+		expect(text).not.toContain("\x1b");
+		expect(text).not.toContain("\x07");
+		expect(text).not.toContain("\r");
+		expect(text).toContain("safe red");
+		expect(text).toContain("next line");
+	});
+
+	test("messageBodyRows wraps long lines instead of truncating them", () => {
+		const record = inboundRecord({ text: `start ${"word ".repeat(30)}end` });
+		const rows = messageBodyRows(messageRows(messages([record]))[0]!, 40, theme);
+		const text = rows.join("\n");
+		expect(rows.length).toBeGreaterThan(3);
+		expect(text).not.toContain("…");
+		expect(text).toContain("start");
+		expect(text).toContain("end");
+	});
+
+	test("styled rows never exceed the width once ANSI bytes are added", () => {
+		// A theme that wraps every styled span in real ANSI escapes, like the
+		// terminal theme does - slicing the string would cut visible text.
+		const ansiTheme: any = new Proxy({}, {
+			get: (_target, prop) => (prop === "bold"
+				? (text: string) => `\x1b[1m${text}\x1b[0m`
+				: (_color: string, text?: string) => `\x1b[31m${text ?? ""}\x1b[0m`),
+		});
+		const pane = messagePaneRows(messages([inboundRecord()]), "in:msg-1", 40, ansiTheme);
+		for (const row of pane) expect(visibleWidth(row)).toBeLessThanOrEqual(40);
+		const section = messageSectionRow(messages([inboundRecord()]), 40, ansiTheme);
+		expect(visibleWidth(section)).toBeLessThanOrEqual(40);
+	});
+});
+
+describe("inspector integration", () => {
+	test("the list shows a single Messages row, not per-message rows", () => {
+		const output = renderList(() => messages([inboundRecord()], [outboxRow()]));
+		expect(output).toContain("Messages (2)");
+		// The old design rendered "waiting (n)" / "outbox (n)" buckets.
+		expect(output).not.toContain("waiting (");
+		expect(output).not.toContain("outbox (");
+		// The Messages row renders below the task list, so it comes last.
+		expect(output.indexOf("Messages (2)")).toBeGreaterThan(output.indexOf("#2"));
+	});
+
+	test("Enter on the Messages row opens the pane with the message body", () => {
 		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 40, {
-			peerMessages: () => ({ outbox: [outboxRow()] }),
+			peerMessages: () => messages([inboundRecord()], [outboxRow()]),
 		});
 		clearInterval(inspector.timer);
 		inspector.loading = false;
-		inspector.tasks = [];
-		const text = (inspector.render(100) as string[]).join("\n");
-		expect(text).toContain("Messages");
-		expect(text).toContain("outbox (1)");
-		expect(text).toContain("No tasks in the current session.");
+		inspector.tasks = [task(1), task(2)];
+		inspector.selected = 0;
+		// The Messages row renders below the task list, so it is the last
+		// row in selection order: down past both tasks lands on it.
+		inspector.handleInput("s");
+		inspector.handleInput("s");
+		inspector.handleInput("\r");
+		const output = (inspector.render(100) as string[]).join("\n");
+		expect(output).toContain("Messages (2)");
+		expect(output).toContain("beta [a1b2]");
+		expect(output).toContain("full body here");
+	});
+
+	test("page keys scroll the message pane instead of being swallowed", () => {
+		const records = Array.from({ length: 40 }, (_, index) => inboundRecord({ messageId: `msg-${index}`, text: `body ${index}` }));
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 20, {
+			peerMessages: () => messages(records, []),
+		});
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		inspector.tasks = [task(1)];
+		inspector.selected = 0;
+		inspector.render(100);
+		// One task, so a single down lands on the Messages row; Enter opens
+		// the pane, then pageDown must move the scroll instead of being eaten.
+		// handleInput takes raw terminal bytes: pageDown is ESC[6~, home ESC[H.
+		inspector.handleInput("s");
+		inspector.handleInput("\r");
+		inspector.render(100);
+		inspector.handleInput("\x1b[6~");
+		inspector.render(100);
+		expect(inspector.messages.scroll).toBeGreaterThan(0);
+		inspector.handleInput("\x1b[H");
+		inspector.render(100);
+		expect(inspector.messages.scroll).toBe(0);
 	});
 });
