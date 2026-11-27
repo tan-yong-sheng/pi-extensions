@@ -543,6 +543,25 @@ Revoke an existing link in the remote's Settings → Connections.
 | Start a box that does not exist yet | `./remote-agent-bootstrap/start.sh instabox:<name>` (creates it) |
 | Add a host | Append a `Host` block to `~/.config/remote-agent-bootstrap/ssh_config` |
 | Rotate gateway key | Update `MAGPIE_GATEWAY_KEY` in `config.toml`, re-run `deploy.sh` |
+| Install an extra tool | Add its name to `[packs] enabled` in `config.toml`, then re-run `deploy.sh` |
+
+### Extra tools (packs)
+
+The kit installs what every target needs. When you want one more app or CLI
+on your boxes - `agent-browser` is the shipped example - add it to
+`[packs]` in `config.toml` instead of editing the registry:
+
+```toml
+[packs]
+enabled = ["agent-browser"]
+```
+
+Then re-run `./remote-agent-bootstrap/deploy.sh`. `status.sh` gains a
+`packs` column, and `./remote-agent-bootstrap/status.sh packs` shows each
+host's pack state. `./remote-agent-bootstrap/deploy.sh --uninstall` removes
+packs before the components, in reverse order. A pack you write yourself
+lives in `~/.config/remote-agent-bootstrap/deploy/<name>/`; the contract is
+in `docs/ADR-018-custom-packs.md`.
 
 ---
 

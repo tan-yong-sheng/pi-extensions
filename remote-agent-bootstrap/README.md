@@ -148,6 +148,60 @@ is rejected. The file holds secrets: keep it at mode 0600
 ./providers/instabox.sh list
 ```
 
+### Packs (optional)
+
+The registry installs what every target needs. A **pack** installs an app
+or CLI only you want - `agent-browser` is the shipped example - without
+putting it in `lib/components.tsv`, where ADR-003's parity rule would
+force it onto every host.
+
+```toml
+# ~/.config/remote-agent-bootstrap/config.toml
+[packs]
+enabled = ["agent-browser"]
+```
+
+A pack is a directory with a `pack.toml` manifest and an `install.sh`.
+Three sources are searched:
+
+```
+scripts/packs/<name>/        shipped with the kit
+~/.config/remote-agent-bootstrap/deploy/<name>/   your own
+custom_paths in config.toml  more directories; ~ and relative paths
+                             (relative to ~/.config/remote-agent-bootstrap)
+```
+
+A name found in two sources is an error, not a shadow. `enabled` is the
+only switch that installs; a pack sitting in a directory is not enough,
+because `deploy.sh` runs as root. `disabled` is a guard, not a second
+switch: it records packs this kit must not install, listing one that is
+also enabled is an error, and a registry component has no opt-out.
+
+```bash
+./deploy.sh --host laptop-vm     # installs the enabled packs after the components
+./status.sh                      # overview gains a `packs` column
+./status.sh packs                # per-host pack state
+./deploy.sh --uninstall --host laptop-vm   # removes recorded + enabled packs first
+```
+
+A pack that declares `uninstall = "script"` gets its `uninstall.sh` run;
+one that declares `uninstall = "none"` is named in the output, because
+`scripts/teardown.sh` cannot know about it. What gets removed is what the
+target recorded as installed (`$HOME/.rb-packs-installed`, written by
+every successful pack install) unioned with the enabled list, so disabling
+a pack after it was installed does not strand it on the host. The manifest
+is a contract:
+unknown keys, a name that is not the directory, a missing `install.sh`, a
+name in two sources, a pack enabled twice, `after` naming a pack you did
+not enable and an `after` cycle all fail the deploy rather than installing
+something unexpected.
+
+Authoring your own: copy `scripts/packs/agent-browser/`, keep `name`
+equal to the directory, fill in `label`, `purpose`, `probe`, `version`,
+`after`, `install` and `uninstall`, and run `scripts/test-packs.sh` plus
+`scripts/check-components.sh` before you commit it. Full contract:
+`docs/ADR-018-custom-packs.md`.
+
 ## Usage
 
 ```bash

@@ -90,6 +90,10 @@ source "$DIR/lib/preflight.sh"
 source "$DIR/lib/t3.sh"
 # shellcheck source=lib/magpie-sync.sh
 source "$DIR/lib/magpie-sync.sh"
+# shellcheck source=lib/packs.sh
+source "$DIR/lib/packs.sh"
+# shellcheck source=lib/packs-deploy.sh
+source "$DIR/lib/packs-deploy.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
@@ -498,6 +502,18 @@ deploy_component() {
 }
 
 # ---------------------------------------------------------------------------
+# Packs
+#
+# A pack is an app or CLI the operator asked for by name in config.toml's
+# [packs] table (ADR-018). Packs live outside the registry because their set
+# is per-operator, but they obey the same rule: what deploy.sh installs,
+# status.sh reports. lib/packs.sh holds the manifest contract and the
+# control-machine resolution; lib/packs-deploy.sh holds the two functions
+# that touch a target (packs_install_host, packs_uninstall_host), kept out
+# of this file because it is already past the repo's file-size gate.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
 # Deploy to one target
 # ---------------------------------------------------------------------------
 # uninstall_host — remove what the deploy installed, on the target and in the
@@ -540,7 +556,22 @@ uninstall_host() {
     echo "    [skip] remote T3 teardown: $TRANSPORT_TARGET is unreachable"
   fi
 
-  # 2. Remove the rest of what the deploy installed, on the target.
+  # 2. Remove the packs FIRST, in reverse install order.
+  #
+  #    They went on last, so they come off first: a pack may wrap or extend a
+  #    component that scripts/teardown.sh is about to remove underneath it.
+  #    The set is what the target recorded as installed, so a pack disabled
+  #    since it went on is removed too.
+  if [ "$DRY_RUN" = true ]; then
+    echo "    [dry-run] would remove the packs recorded on the target and the enabled ones"
+    packs_uninstall_host
+  elif transport_run "$TARGET" 'true' >/dev/null 2>&1; then
+    packs_uninstall_host
+  else
+    echo "    [skip] pack removal: $TRANSPORT_TARGET is unreachable"
+  fi
+
+  # 3. Remove the rest of what the deploy installed, on the target.
   if [ "$DRY_RUN" = true ]; then
     echo "    [dry-run] would run scripts/teardown.sh on the target"
   else
@@ -745,7 +776,17 @@ deploy_host() {
     fi
   done < <(registry_rows)
 
-  # 3. Pairing happens AFTER every host is deployed (see pair_host and the
+  # 3. Install the enabled packs (ADR-018).
+  #
+  #    After the registry on purpose: a pack adds a tool to a working host,
+  #    and its order only has to hold among packs. A pack failure fails the
+  #    host.
+  if ! packs_install_host; then
+    echo "  [FAIL] a pack failed; stopping this host" >&2
+    return 1
+  fi
+
+  # 4. Pairing happens AFTER every host is deployed (see pair_host and the
   #    pairing phase in the run section). Pairing is interactive — the
   #    desktop app asks the operator to approve each environment — so it
   #    cannot be interleaved with the installs: several dialogs opening at
