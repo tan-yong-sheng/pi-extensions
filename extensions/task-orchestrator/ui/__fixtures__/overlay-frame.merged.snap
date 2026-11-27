@@ -27,7 +27,7 @@ exports[`render behaviour pin (merged golden frames) list only, mixed states acr
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
 │   #4    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
-│ Background tasks (2)                                                                                                 │
+│ Shell commands (2)                                                                                                   │
 │   #5    ● Running     0s        sh /tmp/gate.sh                                                                      │
 │   #6    ✓ Completed   0s        sh /tmp/gate.sh                                                                      │
 │                                                                                                                      │
@@ -47,7 +47,7 @@ exports[`render behaviour pin (merged golden frames) list only, narrow terminal:
 │   #3    ■ Stopped     0s        subagent reviewer                            │
 │   #4    ✓ Completed   0s        subagent reviewer                            │
 │                                                                              │
-│ Background tasks (2)                                                         │
+│ Shell commands (2)                                                           │
 │   #5    ● Running     0s        sh /tmp/gate.sh                              │
 │   #6    ✓ Completed   0s        sh /tmp/gate.sh                              │
 │                                                                              │
@@ -67,7 +67,7 @@ exports[`render behaviour pin (merged golden frames) list only, wide terminal st
 │   #3    ■ Stopped     0s        subagent reviewer                                                                                        │
 │   #4    ✓ Completed   0s        subagent reviewer                                                                                        │
 │                                                                                                                                          │
-│ Background tasks (2)                                                                                                                     │
+│ Shell commands (2)                                                                                                                       │
 │   #5    ● Running     0s        sh /tmp/gate.sh                                                                                          │
 │   #6    ✓ Completed   0s        sh /tmp/gate.sh                                                                                          │
 │                                                                                                                                          │

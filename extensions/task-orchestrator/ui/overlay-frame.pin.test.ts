@@ -202,10 +202,20 @@ describe("independent pre-refactor baseline", () => {
 		// renderer: the fixes did not touch them, so they stay pinned to the
 		// frozen pre-refactor fixture. The sixth — many tasks with a pager —
 		// changed on purpose, and the next test says exactly how.
+		// The shell group title was renamed on purpose ("Background tasks" ->
+		// "Shell commands"), so the comparison normalises the label AND the two
+		// pad cells the shorter title leaves before the border: the pre-refactor
+		// fixture stays the frozen historical record.
 		const cases = (await listCases()).filter((entry) => entry.key !== "list only, many tasks with a pager: list-only-many");
 
 		for (const entry of cases) {
-			expect(entry.actual.join("\n")).toBe(preRefactorFrame(entry.key));
+			const actual = entry.actual
+				.map((line) => {
+					if (!line.includes("Shell commands (")) return line;
+					return line.replace("Shell commands", "Background tasks").replace(/ {2}│$/, "│");
+				})
+				.join("\n");
+			expect(actual).toBe(preRefactorFrame(entry.key));
 		}
 	});
 
