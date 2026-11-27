@@ -380,10 +380,12 @@ The run is destructive in the middle. Use a disposable host.
 ## Step 7: Pair a T3 environment
 
 The deploy pairs by itself: after installing the stack on every host it
-mints a token on each target and links it into your local T3 Code app, so
-`deploy.sh` alone leaves the environment usable. Skip it with `--no-pair`
-and pair later with `t3-pair.sh`, which is also the way to re-pair when a
-token has expired:
+mints a peer-link token on each target and links it into your local T3
+Code app, so `deploy.sh` alone leaves the host usable from the `t3` CLI.
+Skip it with `--no-pair` and pair later with `t3-pair.sh`, which is also
+the way to re-pair when a token has expired — and the way to add the
+app's **Environments** entry, which `deploy.sh` deliberately does not
+mint:
 
 ```bash
 ./remote-agent-bootstrap/t3-pair.sh              # every configured host
@@ -399,10 +401,11 @@ Pairing mints two credentials, and they are separate:
   **Environments** list. It is one-time, and a human has to click
   **Allow**.
 
-Only the app link fills the app's list, so both `deploy.sh` and
-`t3-pair.sh` print it and try to open it. If the app did not come to the
-foreground, the printed link is the way to use it — there is no second
-copy of it.
+Only the app link fills the app's list, so `t3-pair.sh` prints it and
+tries to open it — `deploy.sh` leaves that half to you because the app
+asks for one human **Allow** per environment, which does not belong in
+a scripted deploy. If the app did not come to the foreground, the
+printed link is the way to use it — there is no second copy of it.
 
 A **peer link expires**. The CLI records the date, and when it passes the
 environment stops being reachable and the app's list shows an error with
@@ -430,28 +433,22 @@ using a single `t3 pair` output for both would leave one of them dead:
 the peer link consumes the token, and the app then gets `auth_invalid`
 and reports **"The environment credential is invalid."**
 
-Pairing is the one interactive step of a deploy. The T3 Code app asks you
-to approve each environment, so the deploy asks first, one host at a time:
+`deploy.sh` pairs the peer link only — no prompt, no terminal needed.
+A host that already has a peer link is reported and skipped; a host that
+failed to deploy is never offered:
 
 ```text
   ------------------------------------------------------------
-    Pairing T3 environments
+    Pairing T3 environments (peer links)
 
-    Each host below becomes an environment in the T3 Code app.
-    Linking asks you to approve it once, in the app.
+    Each host below becomes a peer link (Labs "Linked environments").
+    The app's Environments catalog is separate: ./t3-pair.sh <host>
+    mints and offers the app link when you want it.
   ------------------------------------------------------------
 
-  [1/2] Pair instabox:work-box-01? (Y/n) Y
         [OK] linked (Linked environments): https://instabox-work-box-01.example.ts.net
-        [*] T3 Code is asking to add this environment — click Allow to finish.
-
-  [2/2] Pair instabox:work-box-02? (Y/n) n
-        [2/2] instabox:work-box-02 — skipped (pair later with ./t3-pair.sh instabox:work-box-02)
+        [OK] already linked: instabox-work-box-02
 ```
-
-Answer `n` to skip a host and pair it later. A host that failed to deploy
-is never offered. Without a terminal (a cron job, a CI run) the pairing
-phase is skipped with a note rather than hanging on a prompt.
 
 The phase ends with a summary that names what happened to every host and
 why. The cause is repeated there on purpose: the detail lines above are
@@ -462,6 +459,7 @@ why.
 ```text
 ============================================================
   Pairing: 1 linked, 1 failed, 0 skipped
+  (peer links only - ./t3-pair.sh <host> adds the app's Environments entry)
 ------------------------------------------------------------
   instabox:work-box-01         linked         https://instabox-work-box-01.example.ts.net
   instabox:work-box-02         failed         tailscale control connection is unhealthy
@@ -501,20 +499,21 @@ other:
 | Credential | What it does | How you get it |
 | --- | --- | --- |
 | The peer link | `t3 environment list` shows the host; the CLI can reach it | `t3 environment link`, run by the deploy |
-| The app link | The host appears in the app's **Environments** list | The `t3code://` link, opened in the app, then **Allow** |
+| The app link | The host appears in the app's **Environments** list | `./t3-pair.sh <host>`, which mints and offers the `t3code://` link, then **Allow** |
 
-So a host can be peer-linked and still missing from the app. The deploy
-mints an app link whenever the target's T3 build returns one, including for a host that is
-already peer-linked: the peer link is left alone, because replacing a
-working one would change nothing, and the app link is minted, because
-without it the app has no reason to list the host. The link is printed
-as well as opened, so it can be opened again — it is one-time, and
-"open it again" is exactly what you need when the app does not come to
-the foreground.
+So a host can be peer-linked and still missing from the app — that is the
+normal state after a `deploy.sh`. The deploy pairs the peer link only and
+never mints an app link: the app's **Allow** is a human step, and a
+scripted deploy cannot (and should not) click it. When you want the app's
+Environments entry, run `./t3-pair.sh <host>` — it mints a fresh app link
+even for a host that is already peer-linked, because the app has no other
+reason to list it. The link is printed as well as opened, so it can be
+opened again — it is one-time, and "open it again" is exactly what you
+need when the app does not come to the foreground.
 
 Until a human clicks **Allow**, the host is still missing from the app.
 That approval cannot be automated from here, and the deploy does not
-pretend otherwise: it says which hosts are waiting for it.
+pretend otherwise: it leaves the app link to `./t3-pair.sh` and says so.
 
 With `--no-link` it prints the `t3 environment link` command for you to run
 by hand instead:
