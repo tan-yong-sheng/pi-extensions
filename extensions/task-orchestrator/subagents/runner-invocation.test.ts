@@ -363,8 +363,11 @@ describe("shell tasks never resolve to the runner", () => {
 		const walk = (dir: string) => {
 			for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
 				const p = path.join(dir, e.name);
+				// Dot-directories hold checkouts, not source: .worktrees/ nests
+				// whole worktrees of this repo, and a scan that walks into one
+				// counts the same file once per checkout.
 				if (e.isDirectory()) {
-					if (e.name !== "node_modules" && e.name !== "docs") walk(p);
+					if (!e.name.startsWith(".") && e.name !== "node_modules" && e.name !== "docs") walk(p);
 					continue;
 				}
 				if (!e.name.endsWith(".ts") || e.name.endsWith(".test.ts")) continue;

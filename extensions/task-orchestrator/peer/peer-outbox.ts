@@ -39,6 +39,12 @@ export type PeerOutboundState = "pending" | "sent" | "confirmed" | "dropped";
 
 export type PeerOutboundRow = {
 	id: string;
+	/** Pi session id of the session that queued the row. The file is shared
+	 * by every session on the machine, so a view must filter on this: only
+	 * the session that sent a message may see it in its own outbox. Absent
+	 * on rows written before this field existed, and those have no owner to
+	 * show. */
+	owner?: string;
 	target: string;
 	message: string;
 	summary?: string;
@@ -208,6 +214,7 @@ function coerceRow(value: unknown): PeerOutboundRow | undefined {
 		lastError: typeof value.lastError === "string" ? value.lastError : undefined,
 		nextAttemptAt: typeof value.nextAttemptAt === "number" ? value.nextAttemptAt : undefined,
 		claimedAt: typeof value.claimedAt === "number" ? value.claimedAt : undefined,
+		owner: typeof value.owner === "string" && value.owner ? value.owner : undefined,
 		createdAt: typeof value.createdAt === "number" ? value.createdAt : 0,
 		updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
 	};
@@ -341,10 +348,11 @@ export class PeerOutbox {
 	/** Queue a message. It is durable before the first attempt, so a
 	 * refusal cannot lose it. A storage failure throws: the caller must
 	 * not claim the message is durable when it is not. */
-	submit(target: string, message: string, summary?: string): PeerOutboundRow {
+	submit(target: string, message: string, summary?: string, owner?: string): PeerOutboundRow {
 		const at = this.now();
 		const row: PeerOutboundRow = {
 			id: randomUUID(),
+			owner,
 			target,
 			message,
 			summary,
@@ -360,22 +368,35 @@ export class PeerOutbox {
 		return row;
 	}
 
-	list(): PeerOutboundRow[] {
-		return this.store.load().outbound;
+	/** Every row in the shared file, or only one session's rows when
+	 * `owner` is given. A view passes `owner`; the flush pass does not,
+	 * because a pending row still has to be replayed after its owning
+	 * session exited. */
+	list(options?: { owner?: string }): PeerOutboundRow[] {
+		const rows = this.store.load().outbound;
+		return options?.owner === undefined ? rows : rows.filter((row) => row.owner === options.owner);
 	}
 
-	status(id: string): PeerOutboundRow | undefined {
-		return this.store.load().outbound.find((row) => row.id === id);
+	/** One row by id. When `owner` is given, only that session's row is
+	 * found: an explicit id must not be a way around the owner filter. A
+	 * row written before owners existed belongs to nobody, so no session
+	 * can read it. */
+	status(id: string, owner?: string): PeerOutboundRow | undefined {
+		const row = this.store.load().outbound.find((candidate) => candidate.id === id);
+		if (!row) return undefined;
+		if (owner !== undefined && row.owner !== owner) return undefined;
+		return row;
 	}
 
 	/** Re-arm a row now: clears the backoff, makes it auto-retryable, and
 	 * lets the next flush try again. Used after the operator resumed the
 	 * receiver, or to re-attempt an uncertain receipt. */
-	retry(id: string): PeerOutboundRow | undefined {
+	retry(id: string, owner?: string): PeerOutboundRow | undefined {
 		let found: PeerOutboundRow | undefined;
 		this.store.update((state) => {
 			const row = state.outbound.find((r) => r.id === id);
 			if (!row) return;
+			if (owner !== undefined && row.owner !== owner) return;
 			if (row.state === "confirmed" || row.state === "dropped") {
 				found = { ...row };
 				return;
@@ -392,11 +413,12 @@ export class PeerOutbox {
 
 	/** Withdraw a row before it delivers. A confirmed or already dropped row
 	 * is returned unchanged: the receipt is the record and is not rewritten. */
-	cancel(id: string): PeerOutboundRow | undefined {
+	cancel(id: string, owner?: string): PeerOutboundRow | undefined {
 		let found: PeerOutboundRow | undefined;
 		this.store.update((state) => {
 			const row = state.outbound.find((r) => r.id === id);
 			if (!row) return;
+			if (owner !== undefined && row.owner !== owner) return;
 			if (row.state !== "confirmed" && row.state !== "dropped") {
 				row.state = "dropped";
 				row.auto = false;
