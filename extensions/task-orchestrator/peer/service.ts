@@ -20,6 +20,7 @@ import {
 	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
 	TOTAL_BUDGET,
+	WIRE_VERSION,
 	cleanLine,
 	cleanName,
 	codePointLength,
@@ -30,6 +31,7 @@ import {
 	type InboundMode,
 	type IncomingDetails,
 	type MessageFrame,
+	type NotifyFrame,
 	type Peer,
 	type PeerStatus,
 	type PublicPeer,
@@ -60,6 +62,10 @@ export type PeerInbox = {
 	};
 	admission: { senders: number; seen: number; outboundBudget: number };
 	recent: Array<{ instanceId: string; messageId: string; status: string; at: number }>;
+	/** Last idle/busy push each peer sent us (ADR-0009), keyed by the
+	 * sender's instanceId. Presence is best-effort: a missing row means
+	 * the peer never notified, not that it is busy. */
+	notifies: Array<{ instanceId: string; ref: string; kind: "idle" | "busy"; at: number }>;
 	/** Everything that arrived for this session, newest first, with its body.
 	 *
 	 * The admission ledger above is a receipt log: it knows a message was
@@ -193,6 +199,9 @@ export function createPeerService(opts: {
 	// receipt, the ring keeps the content. Insertion order is arrival order,
 	// so trimming drops the oldest arrival.
 	const history = new Map<string, PeerInboundRecord>();
+	// Last notify push per sender instance (ADR-0009). Insertion order is
+	// arrival order; the cap drops the oldest.
+	const lastNotify = new Map<string, { ref: string; kind: "idle" | "busy"; at: number }>();
 
 	/** messageId is scoped to the sender instance, not globally: two peers may
 	 * legitimately reuse the same id, so the key is the full instanceId plus
@@ -324,7 +333,7 @@ export function createPeerService(opts: {
 	function buildPeer(): Peer {
 		return {
 			version: 2,
-			protocol: 1,
+			protocol: WIRE_VERSION,
 			id: opts.session.id,
 			instanceId: registry.self.instanceId,
 			name: cleanName(host.name),
@@ -370,6 +379,15 @@ export function createPeerService(opts: {
 			// message it just turned away.
 			noteRefusal: (sender, frame, status) =>
 				recordInbound(sender, frame, detailsFor(sender, frame), status, Date.now()),
+			notify: {
+				onNotify(sender, frame) {
+					lastNotify.set(sender.instanceId, { ref: sender.ref, kind: frame.kind, at: frame.at });
+					if (lastNotify.size > 256) {
+						const oldest = lastNotify.keys().next().value;
+						if (oldest !== undefined) lastNotify.delete(oldest);
+					}
+				},
+			},
 		});
 		await new Promise<void>((resolve, reject) => {
 			server!.server.once("error", reject);
@@ -579,6 +597,29 @@ export function createPeerService(opts: {
 		}
 	}
 
+	/** Presence is one-shot and best-effort: the registry heartbeat remains
+	 * the fallback signal, so a failed notify is swallowed. Resends are
+	 * throttled per peer so a flapping phase cannot spam connections. */
+	const NOTIFY_RESEND_MS = 60_000;
+	const notifySentAt = new Map<string, number>();
+
+	async function sendNotify(peer: Peer, kind: "idle" | "busy"): Promise<void> {
+		const now = Date.now();
+		const last = notifySentAt.get(peer.instanceId);
+		if (last !== undefined && now - last < NOTIFY_RESEND_MS) return;
+		notifySentAt.set(peer.instanceId, now);
+		if (notifySentAt.size > 256) {
+			const oldest = notifySentAt.keys().next().value;
+			if (oldest !== undefined) notifySentAt.delete(oldest);
+		}
+		const frame: NotifyFrame = { v: 2, type: "notify", requestId: randomUUID(), kind, at: now };
+		try {
+			await exchange({ peer, from: current, notify: frame, timeoutMs: SEND_TIMEOUT_MS, socketPathFor });
+		} catch {
+			// Best effort by design (ADR-0009).
+		}
+	}
+
 	function list(): PublicPeer[] {
 		registry.pruneDeadPeers(processAlive);
 		return registry
@@ -603,10 +644,12 @@ export function createPeerService(opts: {
 		if (rows.length === 0) lines.push("No other live Pi sessions in this namespace.");
 		for (const peer of rows) {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
+			const note = lastNotify.get(peer.instanceId);
+			const notify = note ? ` lastNotify=${note.kind}@${new Date(note.at).toISOString()}` : "";
 			// A directory name may hold a newline or a control character, and
 			// this listing is one row per line, so the path is cleaned before
 			// it is shown.
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}`);
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}`);
 		}
 		return lines.join("\n");
 	}
@@ -632,6 +675,12 @@ export function createPeerService(opts: {
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
+			notifies: [...lastNotify.entries()].map(([instanceId, note]) => ({
+				instanceId,
+				ref: note.ref,
+				kind: note.kind,
+				at: note.at,
+			})),
 			history: [...history.values()].reverse().slice(0, MAX_HISTORY),
 			recent: ledger
 				.entries()
@@ -653,8 +702,17 @@ export function createPeerService(opts: {
 		start,
 		stop,
 		setPhase(next) {
+			const changed = phase !== next;
 			phase = next;
 			publish({ status: next });
+			// Tell live peers we went idle so their presence updates without
+			// waiting for a message round-trip (ADR-0009). Only a real
+			// transition notifies, and sendNotify throttles per peer.
+			if (changed && next === "idle" && current && !shuttingDown) {
+				for (const peer of registry.registeredPeers()) {
+					if (peer.instanceId !== registry.self.instanceId) void sendNotify(peer, "idle");
+				}
+			}
 		},
 		setInbound(mode) {
 			inbound = mode;

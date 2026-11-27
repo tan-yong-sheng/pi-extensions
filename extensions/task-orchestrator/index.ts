@@ -2198,7 +2198,10 @@ export default function (pi: ExtensionAPI) {
 					// cross-checking pids or session ids. The peers are passed
 					// in so the registry is read once and the text and the
 					// details come from the same snapshot.
-					return resultText(`${replayedNote}${peerServiceFor().status(peers)}`, { peers });
+					return resultText(`${replayedNote}${peerServiceFor().status(peers)}`, {
+						peers,
+						notifies: peerServiceFor().inbox().notifies,
+					});
 				}
 				if (action === "cancel") {
 					const id = typeof params.id === "string" ? params.id.trim() : "";

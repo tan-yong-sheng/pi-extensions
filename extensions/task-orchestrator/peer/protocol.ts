@@ -16,7 +16,12 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export const WIRE_VERSION = 1;
+export const WIRE_VERSION = 2;
+/** Versions this build accepts on hello/message/response. v1 stays
+ * accepted for one release so a rolling upgrade keeps working; notify
+ * frames require v2 (ADR-0009). */
+export const SUPPORTED_VERSIONS = [1, 2] as const;
+export type WireVersion = (typeof SUPPORTED_VERSIONS)[number];
 export const REGISTRATION_VERSION = 2;
 /** Capability token from the upstream package. Kept verbatim (it is not a
  * readable name) because peers compare it exactly. */
@@ -48,7 +53,7 @@ export type InboundMode = "accept" | "refuse";
  * except over a 0600 socket to a process with the same uid. */
 export type Peer = {
 	version: typeof REGISTRATION_VERSION;
-	protocol: typeof WIRE_VERSION;
+	protocol: WireVersion;
 	id: string;
 	instanceId: string;
 	name: string;
@@ -66,7 +71,7 @@ export type GitContext = { worktree: string; branch: string | null; head: string
 export type PublicPeer = Omit<Peer, "token"> & { ref: string; git?: GitContext | null };
 
 export type HelloFrame = {
-	v: typeof WIRE_VERSION;
+	v: WireVersion;
 	type: "hello";
 	requestId: string;
 	token: string;
@@ -76,7 +81,7 @@ export type HelloFrame = {
 };
 
 export type MessageFrame = {
-	v: typeof WIRE_VERSION;
+	v: WireVersion;
 	type: "message";
 	requestId: string;
 	messageId: string;
@@ -87,7 +92,7 @@ export type MessageFrame = {
 };
 
 export type ResponseFrame = {
-	v: typeof WIRE_VERSION;
+	v: WireVersion;
 	type: "response";
 	requestId: string;
 	ok: boolean;
@@ -99,6 +104,16 @@ export type ResponseFrame = {
 	retryable?: boolean;
 	next?: string;
 	peer?: { id: string; instanceId: string; pid: number };
+};
+
+/** One-shot presence push (ADR-0009): a peer announces an idle/busy
+ * transition on its own connection. v2-only; v1 peers never see it. */
+export type NotifyFrame = {
+	v: 2;
+	type: "notify";
+	requestId: string;
+	kind: "idle" | "busy";
+	at: number;
 };
 
 export type IncomingDetails = {
@@ -261,6 +276,10 @@ export function frameReader(onLine: (line: string) => boolean, onError: (code: s
 	};
 }
 
+export function supportedVersion(value: unknown): value is WireVersion {
+	return typeof value === "number" && (SUPPORTED_VERSIONS as readonly number[]).includes(value);
+}
+
 export function validCapabilities(value: unknown) {
 	return value === undefined || (Array.isArray(value) && value.length <= 8 && value.every((item) => typeof item === "string" && item.length <= 64));
 }
@@ -269,7 +288,7 @@ export function isResponse(value: unknown): value is ResponseFrame {
 	if (!value || typeof value !== "object") return false;
 	const frame = value as Partial<ResponseFrame>;
 	return (
-		frame.v === WIRE_VERSION &&
+		supportedVersion(frame.v) &&
 		frame.type === "response" &&
 		validId(frame.requestId) &&
 		typeof frame.ok === "boolean" &&
@@ -287,7 +306,7 @@ export function isHello(value: unknown): value is HelloFrame {
 	if (!value || typeof value !== "object") return false;
 	const frame = value as Partial<HelloFrame>;
 	return (
-		frame.v === WIRE_VERSION &&
+		supportedVersion(frame.v) &&
 		frame.type === "hello" &&
 		validCapabilities(frame.capabilities) &&
 		validId(frame.requestId) &&
@@ -312,7 +331,7 @@ export function isMessage(value: unknown): value is MessageFrame {
 	if (!value || typeof value !== "object") return false;
 	const frame = value as Partial<MessageFrame>;
 	return (
-		frame.v === WIRE_VERSION &&
+		supportedVersion(frame.v) &&
 		frame.type === "message" &&
 		validId(frame.requestId) &&
 		validId(frame.messageId) &&
@@ -326,5 +345,18 @@ export function isMessage(value: unknown): value is MessageFrame {
 		typeof frame.sentAt === "number" &&
 		Number.isSafeInteger(frame.sentAt) &&
 		(frame.goalId === undefined || validId(frame.goalId))
+	);
+}
+
+export function isNotify(value: unknown): value is NotifyFrame {
+	if (!value || typeof value !== "object") return false;
+	const frame = value as Partial<NotifyFrame>;
+	return (
+		frame.v === WIRE_VERSION &&
+		frame.type === "notify" &&
+		validId(frame.requestId) &&
+		(frame.kind === "idle" || frame.kind === "busy") &&
+		typeof frame.at === "number" &&
+		Number.isSafeInteger(frame.at)
 	);
 }
