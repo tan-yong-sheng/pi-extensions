@@ -74,12 +74,20 @@ case "\$1" in
   *) echo "$major" ;;
 esac
 EOF
+  else
+    # "No node at all" has to survive /usr/bin and /bin being on PATH: a real
+    # node there would otherwise decide the case. This stub is found first and
+    # cannot run, so the pack sees a host with no usable node.
+    cat > "$bin/node" <<'NODE'
+#!/usr/bin/env bash
+exit 127
+NODE
   fi
   for tool in sha256sum tar uname mktemp id cat grep awk sed chmod mkdir rm cp mv ln printf; do
     command -v "$tool" >/dev/null 2>&1 || true
   done
   chmod +x "$bin/curl" "$bin/npm"
-  [ "$major" -gt 0 ] && chmod +x "$bin/node"
+  chmod +x "$bin/node"
   # npm's global prefix is the fake one; make it writable so the install takes
   # the user prefix path rather than asking for passwordless sudo.
   mkdir -p "$home/.npm-global/lib/node_modules"
@@ -95,6 +103,15 @@ make_tarball() {  # $1 = file
   chmod +x "$stage/node-v24.22.3-linux-x64/bin/node"
   tar -czf "$1" -C "$stage" node-v24.22.3-linux-x64
   rm -rf "$stage"
+}
+
+# A runtime install.sh accepts as already unpacked, so the private-node path
+# can be exercised without a network or a digest match.
+seed_node_runtime() {  # $1 = home
+  local d="$1/.local/share/agent-browser/node-v24.22.3-linux-x64"
+  mkdir -p "$d/bin"
+  printf '#!/usr/bin/env bash\necho v24.22.3\n' > "$d/bin/node"
+  chmod +x "$d/bin/node"
 }
 
 run_install() {  # $1 = home, $2 = major, $3 = tarball; echoes rc, keeps $home/out.log
@@ -139,7 +156,48 @@ check "a host without node takes the pinned build too" "1" "$rc"
 check "the fetch was attempted" "1" \
   "$([ -f "$home/curl.log" ] && echo 1 || echo 0)"
 
-# 4. a pack install must be pinned.
+# 4. a host without a new enough node but with the pack's runtime already
+#    unpacked: no download, and the CLI becomes a wrapper around it.
+home="$WORK/seeded"
+make_home "$home" 22
+seed_node_runtime "$home"
+make_tarball "$WORK/d.tar.gz"
+env -i HOME="$home" PATH="$home/bin:/usr/bin:/bin" \
+    RB_FAKE_HOME="$home" RB_FAKE_NODE_TARBALL="$WORK/d.tar.gz" \
+    RB_FAKE_NPM_PREFIX="$home/.npm-global" \
+    bash "$INSTALL" 0.36.0 > "$home/out.log" 2>&1
+rc=$?
+check "a seeded pack runtime installs without a download" "0" "$rc"
+check "no fetch is attempted with the runtime present" "0" \
+  "$([ -f "$home/curl.log" ] && echo 1 || echo 0)"
+check "the CLI is a wrapper, not a symlink, with the pack runtime" "1" \
+  "$([ -f "$home/.local/bin/agent-browser" ] && [ ! -L "$home/.local/bin/agent-browser" ] && echo 1 || echo 0)"
+check "the wrapper names the launcher it execs" "1" \
+  "$(grep -c "exec \"$home/.npm-global/bin/agent-browser\"" "$home/.local/bin/agent-browser" 2>/dev/null || true)"
+
+# 5. the same install after a host-node install left a symlink at the CLI
+#    path. Writing the wrapper through that link would replace the real
+#    launcher with a wrapper that execs itself, so the link must go first.
+home="$WORK/relink"
+make_home "$home" 22
+seed_node_runtime "$home"
+make_tarball "$WORK/e.tar.gz"
+mkdir -p "$home/.npm-global/bin" "$home/.local/bin"
+printf '#!/usr/bin/env bash\necho "agent-browser 0.36.0"\n' > "$home/.npm-global/bin/agent-browser"
+chmod +x "$home/.npm-global/bin/agent-browser"
+ln -s "$home/.npm-global/bin/agent-browser" "$home/.local/bin/agent-browser"
+env -i HOME="$home" PATH="$home/bin:/usr/bin:/bin" \
+    RB_FAKE_HOME="$home" RB_FAKE_NODE_TARBALL="$WORK/e.tar.gz" \
+    RB_FAKE_NPM_PREFIX="$home/.npm-global" \
+    bash "$INSTALL" 0.36.0 > "$home/out.log" 2>&1
+rc=$?
+check "re-installing over a symlinked CLI still succeeds" "0" "$rc"
+check "the CLI is a regular wrapper afterwards, not the old link" "1" \
+  "$([ -f "$home/.local/bin/agent-browser" ] && [ ! -L "$home/.local/bin/agent-browser" ] && echo 1 || echo 0)"
+check "the real launcher was not overwritten by the wrapper" "1" \
+  "$(grep -c 'agent-browser 0.36.0' "$home/.npm-global/bin/agent-browser" 2>/dev/null || true)"
+
+# 6. a pack install must be pinned.
 out="$(cd "$WORK" && env -i HOME="$WORK/pin" PATH=/usr/bin:/bin bash "$INSTALL" 2>&1)"
 rc=$?
 check "an unpinned pack version fails" "1" "$rc"

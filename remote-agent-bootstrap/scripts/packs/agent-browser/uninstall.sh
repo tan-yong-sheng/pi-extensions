@@ -13,29 +13,41 @@ export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 
 MARKER="$HOME/.rb-installed-agent-browser"
 
-# The pack unpacks its own node when the host's is older than 24, so its npm is
-# the one that recorded the global install. Put that runtime first when it is
-# there, or the uninstall would ask a different prefix and leave the package.
-NODE_DIR=""
-for d in "$HOME"/.local/share/agent-browser/node-*; do
-  [ -d "$d" ] && NODE_DIR="$d"
-done
-[ -z "$NODE_DIR" ] || export PATH="$NODE_DIR/bin:$PATH"
-
 # --- the package -----------------------------------------------------------
 # Unconditional, whatever the prefix: the pack may have been installed under
 # the user's prefix or root's, and a prefix that has since changed must not
 # leave the package behind while this script reports success.
-if command -v npm >/dev/null 2>&1; then
+#
+# It may also have been installed twice - once with the pack's own node and
+# once with the host's after that was upgraded to 24 - and each install went to
+# a different npm prefix. Both are tried, the pack's runtime first because it
+# is the one that recorded the install; whichever prefix holds the package
+# removes it.
+HOST_PATH="$PATH"
+NODE_DIR=""
+for d in "$HOME"/.local/share/agent-browser/node-*; do
+  [ -d "$d" ] && NODE_DIR="$d"
+done
+
+uninstall_once() {
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "    [skip] npm is not installed; no package to remove"
+    return 0
+  fi
   echo "    [*] npm uninstall -g agent-browser"
   if [ "$(id -u)" -eq 0 ] || [ -w "$(npm prefix -g)/lib/node_modules" ]; then
     npm uninstall -g agent-browser >/dev/null 2>&1 || true
   elif sudo -n true 2>/dev/null; then
     sudo -n npm uninstall -g agent-browser >/dev/null 2>&1 || true
   fi
-else
-  echo "    [skip] npm is not installed; no package to remove"
+}
+
+if [ -n "$NODE_DIR" ]; then
+  PATH="$NODE_DIR/bin:$HOST_PATH"
+  uninstall_once
+  PATH="$HOST_PATH"
 fi
+uninstall_once
 
 rm -f "$HOME/.local/bin/agent-browser"
 
