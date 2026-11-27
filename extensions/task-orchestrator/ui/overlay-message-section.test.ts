@@ -4,7 +4,7 @@ import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, messageStamp, type PeerMessages } from "./message-section.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
 const theme: any = new Proxy({}, { get: (_target, prop) => (prop === "bold" ? (text: string) => text : (_color: string, text?: string) => text ?? "") });
@@ -94,6 +94,27 @@ describe("message-section rows", () => {
 		expect(rows[0]!.direction).toBe("out");
 		expect(rows[1]!.direction).toBe("in");
 		expect(rows[1]!.peer).toBe("beta [a1b2]");
+	});
+
+	test("messageRows orders newest-first by date and time, not by time of day alone", () => {
+		const day = 24 * 60 * 60 * 1000;
+		const rows = messageRows(messages(
+			[
+				inboundRecord({ messageId: "yesterday", receivedAt: 1_700_000_000_000 }),
+				inboundRecord({ messageId: "today", receivedAt: 1_700_000_000_000 + day }),
+			],
+			[outboxRow({ id: "tomorrow", createdAt: 1_700_000_000_000 + 2 * day })],
+		));
+		expect(rows.map((row) => row.id)).toEqual(["out:tomorrow", "in:today", "in:yesterday"]);
+		// The stamp carries the date too, so a row from another day is not
+		// mistaken for one that happened earlier today.
+		const stamp = messageStamp(1_700_000_000_000);
+		expect(stamp).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+	});
+
+	test("messagePaneRows prints the full date and time on every row", () => {
+		const rows = messagePaneRows(messages([inboundRecord({ receivedAt: 1_700_000_000_000 })]), null, 120, theme);
+		expect(rows[0]).toContain(messageStamp(1_700_000_000_000));
 	});
 
 	test("messageRows caps the pane at MESSAGE_PANE_ROW_CAP", () => {

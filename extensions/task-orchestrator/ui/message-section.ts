@@ -59,9 +59,18 @@ function bodyText(text: string): string {
 		.replace(/\p{Cf}/gu, "");
 }
 
-function clock(at: number): string {
+/** A message stamp: the date AND the time, in local time.
+ *
+ * A bare "18:43" is ambiguous - yesterday's 18:43 looks identical, and the
+ * list spans days. So every stamp carries its date, and rows are ordered by
+ * the same value, so the order reads as a timeline.
+ */
+export function messageStamp(at: number): string {
 	const date = new Date(at);
-	return Number.isNaN(date.getTime()) ? "?" : date.toISOString().slice(11, 19);
+	if (Number.isNaN(date.getTime())) return "?";
+	const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+	const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:${String(date.getSeconds()).padStart(2, "0")}`;
+	return `${day} ${time}`;
 }
 
 function peerLabel(name: string, ref: string): string {
@@ -105,6 +114,9 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 		});
 	}
 
+	// Newest first, across both directions. Sort is stable, so messages that
+	// share a millisecond keep the order they arrived in instead of wobbling
+	// between renders.
 	return rows.sort((a, b) => b.at - a.at).slice(0, MESSAGE_PANE_ROW_CAP);
 }
 
@@ -116,7 +128,7 @@ export function messageSectionRow(messages: PeerMessages, width: number, theme: 
 	const inCount = rows.filter((row) => row.direction === "in").length;
 	const outCount = rows.length - inCount;
 	const newest = rows[0]!;
-	const when = clock(newest.at);
+	const when = messageStamp(newest.at);
 	const parts = [
 		theme.fg("accent", "Messages"),
 		theme.fg("muted", `(${rows.length})`),
@@ -146,8 +158,8 @@ export function messagePaneRows(
 		const marker = row.id === selectedId ? "❯" : " ";
 		const arrow = row.direction === "in" ? "←" : "→";
 		const state = theme.fg("muted", row.state);
-		const text = theme.fg("toolOutput", flat(row.summary, Math.max(10, width - 34)));
-		const when = theme.fg("muted", clock(row.at));
+		const text = theme.fg("toolOutput", flat(row.summary, Math.max(10, width - 52)));
+		const when = theme.fg("muted", messageStamp(row.at));
 		const line = `${marker} ${when} ${arrow} ${theme.fg("accent", row.peer)} ${text} ${state}`;
 		// truncateToWidth, not slice: the styled segments carry ANSI bytes and
 		// a plain slice would cut visible text short (and could split an
