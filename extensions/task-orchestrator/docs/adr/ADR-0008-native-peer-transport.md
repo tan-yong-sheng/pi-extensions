@@ -35,9 +35,9 @@ enable it.**
 
 1. `peer/protocol.ts` is the wire contract, ported verbatim from
    `pi-cross-session@2.4.0` (MIT): frame shapes (`hello`, `message`,
-   `response`), the registration record, the capability strings
-   (`cancel-safe-queue-v1`, `goal-scoped-peer-v1`), every size and rate
-   limit, `DeliveryError` codes and retryable set, and the validators.
+   `response`), the registration record, the capability string
+   (`cancel-safe-queue-v1`), every size and rate limit, `DeliveryError`
+   codes and retryable set, and the validators.
    Two sessions running different versions of this extension still
    interoperate because the wire format did not change.
 2. `peer/registry.ts` owns discovery: `~/.pi/agent/peers/<instanceId>.json`
@@ -78,8 +78,11 @@ enable it.**
 
 ## What this does NOT say
 
-- It does not port `peer_goal`, goal binding, the mesh continuation
-  bridge, RPC, or the `cross-session-guard`/`inbound`/`rpc` flags.
+- It does not port `peer_goal`, the mesh continuation bridge, RPC, or
+  the `cross-session-guard`/`inbound`/`rpc` flags. The goal binding the
+  port once carried (`goalId` on frames, the `goal-scoped-peer-v1`
+  capability, the bridge prefix guard) was removed: nothing ever set a
+  goal id, so it was dead weight rather than a half-built feature.
   Measured usage does not justify them yet; adding them later is a new
   ADR, not an amendment here.
 - It does not promise delivery. `confirmed` still means the receiver's
