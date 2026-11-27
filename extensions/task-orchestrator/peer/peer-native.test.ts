@@ -504,4 +504,25 @@ describe("peer service end to end", () => {
 		b.resume();
 		expect(b.inbox().self.latched).toBe(false);
 	});
+
+	test("inbox history keeps the inbound body and delivery state", async () => {
+		const dir = tempDir("peer-e2e-history-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		await a.send({ target: "beta", text: "history body check" });
+		await Bun.sleep(50);
+		const history = b.inbox().history;
+		expect(history).toHaveLength(1);
+		expect(history[0]?.text).toBe("history body check");
+		expect(history[0]?.state).toBe("accepted");
+		expect(history[0]?.from.name).toBe("alpha");
+	});
 });
