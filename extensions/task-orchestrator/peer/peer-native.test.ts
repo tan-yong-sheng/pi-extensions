@@ -504,4 +504,104 @@ describe("peer service end to end", () => {
 		b.resume();
 		expect(b.inbox().self.latched).toBe(false);
 	});
+
+	test("inbox history keeps the inbound body and delivery state", async () => {
+		const dir = tempDir("peer-e2e-history-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		await a.send({ target: "beta", text: "history body check" });
+		await Bun.sleep(50);
+		const history = b.inbox().history;
+		expect(history).toHaveLength(1);
+		expect(history[0]?.text).toBe("history body check");
+		expect(history[0]?.state).toBe("accepted");
+		expect(history[0]?.from.name).toBe("alpha");
+	});
+
+	test("history records a refused message with its body", async () => {
+		const dir = tempDir("peer-e2e-history-refused-");
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+		b.setInbound("refuse");
+		await Bun.sleep(20);
+		await expect(a.send({ target: "beta", text: "turned away" })).rejects.toThrow(DeliveryError);
+		await Bun.sleep(20);
+		const history = b.inbox().history;
+		expect(history).toHaveLength(1);
+		expect(history[0]?.text).toBe("turned away");
+		expect(history[0]?.state).toBe("refused");
+	});
+
+	test("history keeps the newest 100 messages", async () => {
+		const dir = tempDir("peer-e2e-history-cap-");
+		// Five senders, 21 messages each: one sender alone would hit the
+		// per-sender rate limit (30 tokens, refilled at 0.5/s) long before
+		// the 100-row cap is reached.
+		const senders = ["alpha", "beta", "gamma", "delta", "epsilon"].map((name, index) =>
+			createPeerService({
+				agentDir: dir,
+				session: { id: `s${index}`, name, cwd: "/tmp" },
+				host: host(name, []),
+			}),
+		);
+		const receiver = createPeerService({
+			agentDir: dir,
+			session: { id: "receiver", name: "receiver", cwd: "/tmp" },
+			host: host("receiver", []),
+		});
+		cleanups.push(async () => {
+			for (const sender of senders) await sender.stop();
+			await receiver.stop();
+		});
+		for (const sender of senders) await sender.start();
+		await receiver.start();
+		for (let round = 0; round < 21; round += 1) {
+			for (const [index, sender] of senders.entries()) {
+				await sender.send({ target: "receiver", text: `s${index}-m${round}` });
+			}
+		}
+		await Bun.sleep(50);
+		const history = receiver.inbox().history;
+		expect(history).toHaveLength(100);
+		// The five oldest arrivals are evicted; the newest is kept.
+		expect(history.some((row) => row.text === "s0-m0")).toBe(false);
+		expect(history.some((row) => row.text === "s4-m20")).toBe(true);
+	});
+
+	test("history trims a long body and keeps two senders' ids apart", async () => {
+		const dir = tempDir("peer-e2e-history-trim-");
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const c = createPeerService({ agentDir: dir, session: { id: "sc", name: "gamma", cwd: "/tmp" }, host: host("gamma", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await c.stop();
+			await b.stop();
+		});
+		await a.start();
+		await c.start();
+		await b.start();
+		const long = "x".repeat(2500);
+		await a.send({ target: "beta", text: long, messageId: "shared-1" });
+		await c.send({ target: "beta", text: "from gamma", messageId: "shared-1" });
+		await Bun.sleep(50);
+		const history = b.inbox().history;
+		expect(history).toHaveLength(2);
+		expect(history.find((row) => row.from.name === "alpha")?.text).toHaveLength(2000);
+		expect(history.find((row) => row.from.name === "gamma")?.text).toBe("from gamma");
+	});
 });
