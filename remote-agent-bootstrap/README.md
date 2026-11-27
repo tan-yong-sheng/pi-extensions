@@ -7,11 +7,11 @@ Minimal fleet deployment for Magpie + Pi agent on remote Linux hosts.
 - Installs Tailscale, Magpie, and the `remote-magpie` provider on a target
 - Installs the Magpie web daemon as a systemd user service (`--web --lan`)
 - Installs T3 Code (headless CLI) and runs `t3 serve` as a systemd user service
-- Pairs the T3 environment: after every host is installed, an interactive
-  deploy asks once per host and links it into the local T3 Code app, so one
-  command leaves the host usable. A non-interactive deploy skips pairing;
-  use `--no-pair` to skip it yourself or `./t3-pair.sh <target>` later.
-  The T3 Code app asks you to approve each environment, one at a time.
+- Pairs the T3 environment: after every host is installed, `deploy.sh`
+  links it into the local T3 Code app's peer list (Labs "Linked
+  environments"), so one command leaves the host usable from the CLI.
+  The app's Environments catalog is a separate, human-approved credential;
+  use `./t3-pair.sh <target>` to add it.
 - Installs the coding agent runtime (`@earendil-works/pi-coding-agent`; select with `--coding-agent <name>`)
 - Installs the external binaries the extensions need (`dcg`, `pueue`)
 - Syncs `extensions/` and `dotfiles/` from this repo via `git archive HEAD extensions dotfiles`, then mirrors `dotfiles/.config/` into the target's `~/.config/`
@@ -259,7 +259,7 @@ equal to the directory, fill in `label`, `purpose`, `probe`, `version`,
 | `--dry-run` | off | Show what would run, change nothing |
 | `--coding-agent <name>` | `pi` | Install named coding agent (currently: `pi`) |
 | `--no-pair` | off | Skip the T3 pairing step (pair later with `./t3-pair.sh`) |
-| `--no-open` | off | Print the app link instead of opening it |
+| `--no-open` | off | Deprecated no-op; deploy.sh no longer mints app links |
 | `--pair-ttl <duration>` | `15m` | Pairing token lifetime |
 | `--pair-access <mode>` | `full-access` | Access granted to the local T3 Code app |
 | `--uninstall` | off | Remove what the deploy installed (or use `./uninstall.sh`) |
@@ -277,7 +277,13 @@ There are no opt-out flags. A deploy installs every component in
 | `--label <text>` | `from-<control-host>` | Label shown in the remote's connections list |
 | `--link` | on | Link the environment into the local T3 Code app after pairing |
 | `--no-link` | off | Mint the token and print the link command instead of linking |
+| `--app-only` | off | Re-offer the app link without re-linking the peer link |
 | `--dry-run` | off | Print what would happen, change nothing |
+
+On a terminal with none of the mode flags above, `t3-pair.sh` asks per
+host which credential to mint: `[1]` peer link only, `[2]` app link only,
+`[3]` both (the default on Enter), `[n]` skip. Flags and non-TTY runs
+skip the prompt and pair both, as before.
 
 Tailscale is required for pairing: there is no LAN-only mode. The script
 publishes the endpoint over Tailscale Serve HTTPS and refuses to mint a
@@ -438,8 +444,8 @@ only your machine can consume.
 ./t3-pair.sh --no-link          # mint the token, print the link command
 ```
 
-`deploy.sh` runs that pairing phase by default on a terminal; `--no-pair`
-or a non-TTY run skips it, and `t3-pair.sh` is the manual path.
+`deploy.sh` runs that pairing phase by default — peer links only, no
+prompt — and `t3-pair.sh` is the manual path.
 
 Tailscale is required. `t3 pair --tailscale` publishes the server over
 Tailscale Serve HTTPS and mints the token against the `https://*.ts.net` URL,
@@ -475,19 +481,19 @@ pairs without a trip to Settings → Labs.
 
 `t3 pair` mints a second one-time credential alongside the token: an
 `App link` (`t3code://…`) that adds the environment to the desktop app's
-environment switcher. There is no CLI for the app's encrypted connection
-catalog, so `deploy.sh` opens the link for you — printing it as well, or
-leaving it printed with `--no-open` — and the app asks for one
-confirmation, then stores the environment itself.
+**Environments** switcher. There is no CLI for the app's encrypted
+connection catalog, so adding the host there needs a human to approve the
+link in the app. `deploy.sh` leaves that half alone: run
+`./t3-pair.sh <host>` when you want the app's Environments entry, and it
+mints and offers the app link for you.
 
 The peer link and the app link are separate credentials. The peer link is
 what `t3 environment list` shows; the app link is what puts the host in
 the app's **Environments** list. A host can be peer-linked and still
-missing from the app, so `deploy.sh` mints an app link every time it pairs
-— including for a host that is already peer-linked, where the working
-peer link is left alone. The link is printed as well as opened, so it can
-be opened again. Until a human clicks **Allow**, the host is still
-missing from the app, and the deploy says which hosts are waiting.
+missing from the app, and `deploy.sh` reports the peer link only — the
+app link is never minted by a deploy. The summary names which hosts got a
+peer link and which failed, and points at `./t3-pair.sh <host>` for the
+rest.
 
 Tokens expire, so re-run `t3-pair.sh` for a fresh one; revoke an
 existing link in the remote's Settings → Connections.
@@ -498,6 +504,7 @@ survives a long run or a piped log:
 
 ```text
   Pairing: 1 linked, 1 failed, 0 skipped
+  (peer links only - ./t3-pair.sh <host> adds the app's Environments entry)
   instabox:work-box-01         linked         https://instabox-work-box-01.example.ts.net
   instabox:work-box-02         failed         tailscale control connection is unhealthy
 ```
