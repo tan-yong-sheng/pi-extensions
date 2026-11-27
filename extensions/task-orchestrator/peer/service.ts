@@ -26,6 +26,7 @@ import {
 	isWellFormedText,
 	messageSummary,
 	publicPeer,
+	REGISTRATION_PROTOCOL,
 	validTimestamp,
 	type GitContext,
 	type InboundMode,
@@ -333,11 +334,7 @@ export function createPeerService(opts: {
 	function buildPeer(): Peer {
 		return {
 			version: 2,
-			// Stays 1 for the whole v2 release: the previous release only
-			// reads registrations whose protocol is exactly 1, and it must
-			// keep discovering this session during a rolling upgrade. Frame
-			// acceptance is advertised separately, below.
-			protocol: 1,
+			protocol: REGISTRATION_PROTOCOL,
 			notify: true,
 			id: opts.session.id,
 			instanceId: registry.self.instanceId,
@@ -690,7 +687,7 @@ export function createPeerService(opts: {
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
-			notifies: [...lastNotify.entries()].map(([instanceId, note]) => ({
+			notifies: [...lastNotify.entries()].slice(-MAX_SEEN_INBOX_ROWS).map(([instanceId, note]) => ({
 				instanceId,
 				ref: note.ref,
 				kind: note.kind,
