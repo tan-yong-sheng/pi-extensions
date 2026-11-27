@@ -90,6 +90,20 @@ export type SendReceipt = {
 	target?: PublicPeer;
 };
 
+/** One outbound peer message. The fields are an object, not positional
+ * arguments: the optional ones (summary, messageId, goalId, signal) are
+ * easy to shift by one when they follow each other. */
+export type SendOptions = {
+	/** Peer name, id, or "name [ref]". */
+	target: string;
+	text: string;
+	summary?: string;
+	/** Reuse a message id to make a retry idempotent for the receiver. */
+	messageId?: string;
+	goalId?: string;
+	signal?: AbortSignal;
+};
+
 export type PeerService = {
 	start(): Promise<void>;
 	stop(): Promise<void>;
@@ -104,7 +118,7 @@ export type PeerService = {
 	/** Peers, latch state and what arrived. */
 	inbox(limit?: number): PeerInbox;
 	status(): string;
-	send(target: string, text: string, summary?: string, messageId?: string, goalId?: string, signal?: AbortSignal): Promise<SendReceipt>;
+	send(options: SendOptions): Promise<SendReceipt>;
 	/** Flush queued inbound messages; call whenever the host becomes idle. */
 	flushPending(): Promise<void>;
 	readonly instanceId: string;
@@ -416,7 +430,8 @@ export function createPeerService(opts: {
 		return { peer: matches[0] };
 	}
 
-	async function send(target: string, text: string, summary?: string, messageId?: string, goalId?: string, signal?: AbortSignal): Promise<SendReceipt> {
+	async function send(options: SendOptions): Promise<SendReceipt> {
+		const { target, text, summary, messageId, goalId, signal } = options;
 		if (!current) throw new DeliveryError("not_ready", "Peer service is not running");
 		if (shuttingDown) throw new DeliveryError("not_ready", "Peer service is shutting down");
 		if (!isWellFormedText(text) || codePointLength(text) > MAX_MESSAGE_CHARS) {
