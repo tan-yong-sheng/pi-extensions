@@ -273,8 +273,7 @@ while IFS= read -r script; do
     test-transport-sources.sh) continue ;;
     test-start-probe.sh) continue ;;
     test-packs.sh) continue ;;
-    test-packs-status.sh) continue ;;
-    test-magpie-sync-status.sh) continue ;;
+    test-packs-status.sh | test-group-dispatch.sh | test-magpie-sync-status.sh) continue ;;
     component-state.sh) continue ;;
     verify-fleet.sh) continue ;;
   esac
@@ -298,7 +297,11 @@ for pm in $probe_modes; do
   case "$pm" in
     group:*)
       g="${pm#group:}"
-      if ! groups | grep -qxF "$g"; then
+      # Ask `groups` into a variable first: through a pipe under pipefail a
+      # producer that still has lines to write after grep -q exits reports
+      # SIGPIPE, and the check would blame a group that is registered.
+      known_groups="$(groups)"
+      if ! grep -qxF -- "$g" <<< "$known_groups"; then
         fail "group probe mode '$pm' has no registry group '$g'"
       fi
       ;;

@@ -118,8 +118,16 @@ group_components() {
 }
 
 # registry_is_group CANDIDATE — true when CANDIDATE names a group.
+#
+# The producer runs into a variable, not a pipe: under `set -o pipefail`
+# `registry_groups | grep -qx` breaks whenever the match is not the last line,
+# because grep -q exits early and the still-writing awk takes SIGPIPE, so the
+# pipeline reports 141 and the group is misread as a component. Feeding grep
+# a here-string keeps the producer's exit status out of the answer.
 registry_is_group() {
-  registry_groups | grep -qx "$1"
+  local groups
+  groups="$(registry_groups)" || return 1
+  grep -qxF -- "$1" <<< "$groups"
 }
 
 # retired_component CANDIDATE — print the group that now owns a component
