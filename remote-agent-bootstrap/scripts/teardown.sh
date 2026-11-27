@@ -524,6 +524,8 @@ fi
 # ---------------------------------------------------------------------------
 remove "/tmp/.gw_key" "the staged gateway key"
 remove "/tmp/.ts_key" "the staged Tailscale key"
+remove "/tmp/.mg_sync_secret" "the staged magpie sync secret"
+remove "/tmp/.mg_sync_pass" "the staged magpie sync passphrase"
 
 printf '    %s removed, %s left in place\n' "$removed" "$kept"
 if [ "$failures" -gt 0 ]; then

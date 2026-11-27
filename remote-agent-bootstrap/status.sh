@@ -365,23 +365,23 @@ case "$GROUP" in
     done
     ;;
   magpie)
-    printf "%-18s %-10s %-10s %s\n" "HOST" "PRESENT" "DAEMON" "VERSION"
-    printf "%-18s %-10s %-10s %s\n" "------------------" "----------" "----------" "------------------------"
+    printf "%-18s %-10s %-10s %-8s %s\n" "HOST" "PRESENT" "DAEMON" "SYNC" "VERSION"
+    printf "%-18s %-10s %-10s %-8s %s\n" "------------------" "----------" "----------" "--------" "------------------------"
     for host in "${TARGETS[@]}"; do
       TARGET="$host"; DISPLAY_HOST="$(transport_display_name "$host")"
       if ! transport_reachable "$TARGET"; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "OFFLINE"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
       if ! out="$(probe_remote group:magpie 2>/dev/null)"; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "-" "-" "ERROR"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "ERROR"
         ERRORS=$((ERRORS + 1)); continue
       fi
-      IFS='|' read -r present daemon ver <<< "$out"
+      IFS='|' read -r present daemon sync ver <<< "$out"
       if [ "${present:-0}" != "1" ]; then
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "MISSING" "-" "-" "-"
       else
-        printf "%-18s %-10s %-10s %s\n" "$DISPLAY_HOST" "OK" "${daemon:--}" "${ver:--}"
+        printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "OK" "${daemon:--}" "${sync:--}" "${ver:--}"
       fi
       ONLINE=$((ONLINE + 1))
     done
