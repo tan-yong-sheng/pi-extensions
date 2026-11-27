@@ -17,7 +17,8 @@ set -euo pipefail
 #
 #   overview         one "<group>:<status>" pair per group, so the caller
 #                    reads a column by key and a new group cannot shift
-#                    the columns of an existing one.
+#                    the columns of an existing one. Its second argument is
+#                    the magpie sync section set (see below).
 #
 #   packs            one "name|present|version" line per enabled pack
 #                    (ADR-018). The enabled list arrives as the second
@@ -35,6 +36,11 @@ set -euo pipefail
 #   group:dotfiles  the same manifest path
 #   packs           the enabled pack list, one "name<TAB>probe-command"
 #                   line per pack
+#   overview        the magpie sync section set (see below)
+#   group:magpie    the same
+#
+# The magpie sync section set is the control machine's configured
+# [services.magpie.sync] sections csv; empty means the library-only shape.
 mode="${1:-overview}"
 
 export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
@@ -293,12 +299,13 @@ if [ "$magpie_present" -eq 1 ] && [ -r "$sync_json" ]; then
   if [ "$(jbool followServer)" = "true" ]; then sync_follow="on"; else sync_follow="off"; fi
   sync_auto="$(jnum autoEvery)"
   [ -n "$sync_auto" ] || sync_auto="off"
-  # The fleet shape: follower, library only, every other section off.
-  if [ "$sync_library" = "yes" ] && [ "$sync_providers" = "no" ] \
-     && [ "$sync_settings" = "no" ] && [ "$sync_profiles" = "no" ] \
-     && [ "$sync_agents" = "no" ] && [ "$sync_memory" = "no" ] \
-     && [ "$sync_usage" = "no" ] && [ "$sync_signins" = "no" ] \
-     && [ "$sync_keys" = "no" ] && [ "$sync_follow" = "on" ]; then
+  # The caller's csv ($2) is the expected section set; empty keeps the
+  # library-only fleet shape. keys and follow are not sections.
+  sync_expected="${2:-library}"
+  sw() { case ",$sync_expected," in *",$1,"*) printf yes ;; *) printf no ;; esac; }
+  live="|$sync_providers|$sync_settings|$sync_profiles|$sync_agents|$sync_library|$sync_memory|$sync_usage|$sync_signins"
+  want="|$(sw providers)|$(sw settings)|$(sw profiles)|$(sw agents)|$(sw library)|$(sw memory)|$(sw usage)|$(sw sign-ins)"
+  if [ "$live" = "$want" ] && [ "$sync_follow" = "on" ] && [ "$sync_keys" = "no" ]; then
     sync_stat="OK"
   else
     sync_stat="PARTIAL"

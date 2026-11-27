@@ -48,6 +48,8 @@ source "$DIR/lib/config.sh"
 source "$DIR/lib/accounts.sh"
 # shellcheck source=lib/packs.sh
 source "$DIR/lib/packs.sh"
+# shellcheck source=lib/magpie-sync.sh
+source "$DIR/lib/magpie-sync.sh"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.toml}"
@@ -161,6 +163,7 @@ case " $* " in
   *" -h "*|*" --help "*) usage; exit 0 ;;
 esac
 
+magpie_sync_sections=""
 if [ -f "$CONFIG_FILE" ]; then
   rb_config_require_python || exit 1
   rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
@@ -168,6 +171,10 @@ if [ -f "$CONFIG_FILE" ]; then
     echo "Cannot resolve the enabled packs from $CONFIG_FILE." >&2
     exit 1
   fi
+  # The configured magpie sync sections; the probe compares the target's
+  # live sync.json against them. Empty keeps the library-only fleet shape.
+  eval "$(load_magpie_sync)"
+  magpie_sync_sections="${MAGPIE_SYNC_SECTIONS:-}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -384,7 +391,7 @@ if [ "$MODE" = "overview" ]; then
       OFFLINE=$((OFFLINE + 1))
       continue
     fi
-    if ! out="$(probe_remote overview 2>/dev/null)"; then
+    if ! out="$(probe_remote overview "$magpie_sync_sections" 2>/dev/null)"; then
       row_args=("$DISPLAY_HOST")
       for g in "${OVERVIEW_GROUPS[@]}"; do row_args+=("ERROR"); done
       # shellcheck disable=SC2059
@@ -457,7 +464,7 @@ case "$GROUP" in
         printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "OFFLINE"
         OFFLINE=$((OFFLINE + 1)); continue
       fi
-      if ! out="$(probe_remote group:magpie 2>/dev/null)"; then
+      if ! out="$(probe_remote group:magpie "$magpie_sync_sections" 2>/dev/null)"; then
         printf "%-18s %-10s %-10s %-8s %s\n" "$DISPLAY_HOST" "-" "-" "-" "ERROR"
         ERRORS=$((ERRORS + 1)); continue
       fi
