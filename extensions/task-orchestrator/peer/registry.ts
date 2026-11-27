@@ -95,6 +95,7 @@ function validPeer(value: unknown, socketPathFor: (id: string) => string): value
 		Number.isFinite(peer.updatedAt) &&
 		(peer.status === "idle" || peer.status === "busy") &&
 		(peer.inbound === "accept" || peer.inbound === "refuse") &&
+		(peer.notify === undefined || typeof peer.notify === "boolean") &&
 		typeof peer.socketPath === "string" &&
 		peer.socketPath === socketPathFor(peer.instanceId) &&
 		typeof peer.token === "string" &&

@@ -5,7 +5,7 @@
 // agent dir - the same layout two Pi sessions share in production.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -105,6 +105,9 @@ describe("protocol", () => {
 		// Notify is the only v2-only frame: a v1 peer never sees one.
 		expect(isNotify({ v: 1, type: "notify", requestId: "n1", kind: "idle", at: 1 })).toBe(false);
 		expect(isNotify({ v: 2, type: "notify", requestId: "n1", kind: "away", at: 1 })).toBe(false);
+		// Past the Date range, toISOString() throws: reject at the validator so
+		// a peer cannot take the listing down.
+		expect(isNotify({ v: 2, type: "notify", requestId: "n1", kind: "idle", at: 9_007_199_254_740_991 })).toBe(false);
 	});
 
 	test("DeliveryError classifies retryable and receipt-unknown codes", () => {
@@ -352,20 +355,46 @@ describe("peer service end to end", () => {
 
 		a.setPhase("busy");
 		a.setPhase("idle");
+		await Bun.sleep(150);
+		const first = b.inbox().notifies[0];
+		expect(first.kind).toBe("idle");
+		expect(first.ref).toBeTruthy();
+		expect(first.at).toBeGreaterThan(0);
+
 		// A repeated idle is not a transition, and a busy transition never
-		// notifies; the per-peer resend throttle covers a fast flap.
+		// notifies; the per-peer resend throttle covers a fast flap. The
+		// receiver keeps one row per sender, so a second frame would replace
+		// the timestamp: proving it did not change proves nothing was sent.
+		a.setPhase("idle");
 		a.setPhase("busy");
 		a.setPhase("idle");
 		await Bun.sleep(150);
-
 		const notes = b.inbox().notifies;
 		expect(notes).toHaveLength(1);
-		expect(notes[0].kind).toBe("idle");
-		expect(notes[0].ref).toBeTruthy();
-		expect(notes[0].at).toBeGreaterThan(0);
+		expect(notes[0].at).toBe(first.at);
 		// Presence is not a message: nothing was delivered or queued.
 		expect(receivedB).toHaveLength(0);
 		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("registration stays readable by the previous release", async () => {
+		const dir = tempDir("peer-e2e-registration-");
+		const a = createPeerService({
+			agentDir: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha", []),
+		});
+		cleanups.push(async () => {
+			await a.stop();
+		});
+		await a.start();
+
+		const written = JSON.parse(readFileSync(peerPaths(dir, process.platform, process.getuid?.() ?? 0).registrationPathFor(a.instanceId), "utf8"));
+		// The previous release only reads protocol === 1 registrations, and it
+		// must keep discovering this session during a rolling upgrade; notify
+		// support is advertised by its own field, which old readers ignore.
+		expect(written.protocol).toBe(1);
+		expect(written.notify).toBe(true);
 	});
 
 	test("status names this session first and prints each peer's cwd", async () => {

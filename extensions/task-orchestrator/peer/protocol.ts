@@ -44,6 +44,13 @@ export const DEDUP_WINDOW_MS = 30_000;
 export const SEND_TIMEOUT_MS = 5_000;
 export const FIRST_LINE_TIMEOUT_MS = 30_000;
 export const HEARTBEAT_MS = 30_000;
+/** Largest timestamp a Date can hold: anything past it throws in
+ * toISOString() and would take the peer listing down. */
+export const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+export function validTimestamp(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIMESTAMP_MS;
+}
 
 export type PeerStatus = "idle" | "busy";
 export type InboundMode = "accept" | "refuse";
@@ -63,6 +70,10 @@ export type Peer = {
 	updatedAt: number;
 	status: PeerStatus;
 	inbound: InboundMode;
+	/** This build accepts a v2 notify frame. Optional so a registration
+	 * written by the previous release still reads as valid: the field's
+	 * absence means "do not notify me", not "corrupt registration". */
+	notify?: boolean;
 	socketPath: string;
 	token: string;
 };
@@ -356,7 +367,6 @@ export function isNotify(value: unknown): value is NotifyFrame {
 		frame.type === "notify" &&
 		validId(frame.requestId) &&
 		(frame.kind === "idle" || frame.kind === "busy") &&
-		typeof frame.at === "number" &&
-		Number.isSafeInteger(frame.at)
+		validTimestamp(frame.at)
 	);
 }
