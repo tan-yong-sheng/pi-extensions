@@ -26,6 +26,7 @@ function snapshot(overrides: Partial<PeerInbox["pending"]> = {}): PeerInbox {
 		},
 		admission: { senders: 1, seen: 1, outboundBudget: 10 },
 		recent: [],
+		notifies: [],
 		history: [],
 	};
 }
