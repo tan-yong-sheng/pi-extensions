@@ -93,6 +93,10 @@ git -C "$work/home/.pi/agent" add extensions >/dev/null 2>&1 || true
 git -C "$work/home/.pi/agent" -c user.email=t@example.com -c user.name=t \
   commit -qm fixture >/dev/null 2>&1 || true
 export HOME="$work/home"
+# status.sh prefers PI_AGENT_DIR over $HOME/.pi/agent, so name the fixture's
+# checkout explicitly: an inherited PI_AGENT_DIR would point at whatever
+# checkout happens to run the suite (or at nothing).
+export PI_AGENT_DIR="$work/home/.pi/agent"
 
 export XDG_CONFIG_HOME="$work"
 # status.sh reads SSH_CONFIG_FILE before it applies XDG_CONFIG_HOME, so the
