@@ -27,6 +27,7 @@ the area you are changing; the ADR index says which.
 | [ADR-013](docs/ADR-013-deploy-provisions-the-target.md) | The deploy creates the machine when it does not exist |
 | [ADR-014](docs/ADR-014-config-toml-is-the-only-prerequisite.md) | `config.toml` is the only prerequisite; `ssh_config` is a convenience |
 | [ADR-015](docs/ADR-015-preflight-validates-credentials.md) | The deploy validates its credentials before it spends money |
+| [ADR-016](docs/ADR-016-fleet-sync-carries-the-library-only.md) | Fleet sync carries the library only; provider and agent routing stay kit-driven |
 
 Four more **ADR documents are not on this branch yet**. Read them on the
 `docs/secrets-hooks-spec` branch and check each ADR's Status line before you
@@ -68,9 +69,26 @@ money: account keys against the provider API, and the gateway key and URL
 against `/v1/models`. The Tailscale auth key is not checked — no endpoint
 validates one, and the Admin API never returns the key secret, so a check
 could not prove the secret works. Target registration is the final test.
+
 A dead credential stops the deploy in seconds, before any machine is
 created. `status.sh` and `--uninstall` never run the preflight: both must
 work when credentials are broken.
+
+**ADR-016** fixes what magpie sync will carry to a fleet machine once the
+planned `magpie-sync` component lands (the ADR is Proposed; nothing is
+implemented yet). Only the library (skills, MCP servers, instructions) will
+sync; providers, settings, profiles, agents, memory, usage and sign-ins will
+not. Provider registration and agent
+routing stay in the kit, because the hub provider's gateway key is stripped
+by `keys=no` and because a fleet binding (`hub/group/router-coding`) differs
+from the control machine's own (`group/router-coding`). The target posture is
+that provider API keys and subscriptions stay on the control machine — but
+today the control machine's own sync still uploads them, so the shared bucket
+file is the real boundary: the control machine that uploads it must run
+`keys=no` and `sign-ins=no`, and the bucket's contents must be checked once
+before any fleet node receives the passphrase. Sync settings live under
+`[services.magpie.sync]`, with exactly one transport table below it
+(`[services.magpie.sync.s3]`, `[services.magpie.sync.webdav]`).
 
 `docs/SPEC-minimal-remote-agent-bootstrap.md` is the surface the kit
 implements.
