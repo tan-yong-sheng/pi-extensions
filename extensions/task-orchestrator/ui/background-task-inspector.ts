@@ -390,7 +390,7 @@ export class TaskInspector implements Component {
 	}
 
 	// chains++ (Step 1): no chain partition — flat visual order: Agents
-	// first, then Background tasks. Selection is an index into this order,
+	// first, then Shell commands. Selection is an index into this order,
 	// not into the sorted flat list, so up/down never jumps unexpectedly.
 	// chainAfter edges still show per-row (fitTaskSummary `after` suffix)
 	// and drive downstream offer + Details "Needed by" below.
@@ -1013,7 +1013,7 @@ export class TaskInspector implements Component {
 		const activeShell = shellTasks.filter(isActiveTask).length;
 		const groups = [
 			{ title: "Agents", tasks: localAgents },
-			{ title: "Background tasks", tasks: shellTasks },
+			{ title: "Shell commands", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
 		// Peer messages are session state.
