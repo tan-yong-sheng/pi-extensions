@@ -14,7 +14,7 @@
 // still running upstream and a session running this port can talk to each
 // other during a rolling upgrade. Do not rename a code or a capability.
 
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 export const WIRE_VERSION = 1;
 export const REGISTRATION_VERSION = 2;
@@ -37,7 +37,6 @@ export const RATE_CAPACITY = 30;
 export const RATE_REFILL_PER_SECOND = 0.5;
 export const DEDUP_WINDOW_MS = 30_000;
 export const SEND_TIMEOUT_MS = 5_000;
-export const PROBE_TIMEOUT_MS = 350;
 export const FIRST_LINE_TIMEOUT_MS = 30_000;
 export const HEARTBEAT_MS = 30_000;
 
@@ -200,6 +199,21 @@ export function publicPeer(peer: Peer, git?: GitContext | null): PublicPeer {
 export function equalSecret(left: unknown, right: string) {
 	if (typeof left !== "string" || !/^[0-9a-f]{64}$/.test(left) || !/^[0-9a-f]{64}$/.test(right)) return false;
 	return timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
+}
+
+/** Dedup identity of one inbound message. Two sessions may legitimately
+ * reuse a messageId, so the sender's instance id is part of the key.
+ * This is the single owner of the format: the link layer and the
+ * admission policy must agree on it, or a retry is seen as new. */
+export function messageKeyFor(instanceId: string, messageId: string): string {
+	return `${instanceId}:${messageId}`;
+}
+
+/** Dedup identity of one inbound body. The same body under a different goal
+ * is not a duplicate, so the goal id is part of the key. */
+export function textKeyFor(instanceId: string, goalId: string | undefined, text: string): string {
+	const textHash = createHash("sha256").update(text).digest("hex");
+	return `${instanceId}:${goalId ?? ""}:${textHash}`;
 }
 
 export function encodeFrame(frame: object) {
