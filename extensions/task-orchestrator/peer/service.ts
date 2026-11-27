@@ -20,13 +20,13 @@ import {
 	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
 	TOTAL_BUDGET,
-	WIRE_VERSION,
 	cleanLine,
 	cleanName,
 	codePointLength,
 	isWellFormedText,
 	messageSummary,
 	publicPeer,
+	validTimestamp,
 	type GitContext,
 	type InboundMode,
 	type IncomingDetails,
@@ -333,7 +333,12 @@ export function createPeerService(opts: {
 	function buildPeer(): Peer {
 		return {
 			version: 2,
-			protocol: WIRE_VERSION,
+			// Stays 1 for the whole v2 release: the previous release only
+			// reads registrations whose protocol is exactly 1, and it must
+			// keep discovering this session during a rolling upgrade. Frame
+			// acceptance is advertised separately, below.
+			protocol: 1,
+			notify: true,
 			id: opts.session.id,
 			instanceId: registry.self.instanceId,
 			name: cleanName(host.name),
@@ -603,15 +608,24 @@ export function createPeerService(opts: {
 	const NOTIFY_RESEND_MS = 60_000;
 	const notifySentAt = new Map<string, number>();
 
+	/** Drop stamps that no longer block anything, so the map never grows past
+	 * the peers that were notified inside one window (no size cap that could
+	 * evict a live stamp and let a 60s throttle slip). */
+	function pruneNotifyStamps(now: number): void {
+		for (const [instanceId, at] of notifySentAt) {
+			if (now - at >= NOTIFY_RESEND_MS) notifySentAt.delete(instanceId);
+		}
+	}
+
 	async function sendNotify(peer: Peer, kind: "idle" | "busy"): Promise<void> {
+		// Only a peer that advertises the frame can read it; an old peer would
+		// answer the connection with a refusal it cannot report.
+		if (peer.notify !== true) return;
 		const now = Date.now();
 		const last = notifySentAt.get(peer.instanceId);
 		if (last !== undefined && now - last < NOTIFY_RESEND_MS) return;
+		pruneNotifyStamps(now);
 		notifySentAt.set(peer.instanceId, now);
-		if (notifySentAt.size > 256) {
-			const oldest = notifySentAt.keys().next().value;
-			if (oldest !== undefined) notifySentAt.delete(oldest);
-		}
 		const frame: NotifyFrame = { v: 2, type: "notify", requestId: randomUUID(), kind, at: now };
 		try {
 			await exchange({ peer, from: current, notify: frame, timeoutMs: SEND_TIMEOUT_MS, socketPathFor });
@@ -645,7 +659,8 @@ export function createPeerService(opts: {
 		for (const peer of rows) {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
 			const note = lastNotify.get(peer.instanceId);
-			const notify = note ? ` lastNotify=${note.kind}@${new Date(note.at).toISOString()}` : "";
+			const stamp = note ? (validTimestamp(note.at) ? new Date(note.at).toISOString() : "invalid") : "";
+			const notify = note ? ` lastNotify=${note.kind}@${stamp}` : "";
 			// A directory name may hold a newline or a control character, and
 			// this listing is one row per line, so the path is cleaned before
 			// it is shown.
