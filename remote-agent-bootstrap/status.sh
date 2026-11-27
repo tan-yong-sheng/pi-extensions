@@ -142,6 +142,35 @@ retired_component() {
 }
 
 # ---------------------------------------------------------------------------
+# Resolve the enabled packs once, in this shell (ADR-018).
+#
+# Every helper below runs through command substitution, so the loader's memo
+# lives in a subshell and evaporates on return. Resolving here costs one parse
+# for the whole run, and a config the loader refuses is fatal: status must not
+# answer "no packs" to a question it could only half read.
+#
+# This runs before the arguments are parsed: the parser asks
+# registry_is_group whether an argument names a group, and the "packs" group
+# only exists when a pack is enabled. Resolved later, "packs" would look like
+# a host name and be probed as one.
+#
+# A help request parses no config, so the usage text stays readable even
+# when the config is broken.
+# ---------------------------------------------------------------------------
+case " $* " in
+  *" -h "*|*" --help "*) usage; exit 0 ;;
+esac
+
+if [ -f "$CONFIG_FILE" ]; then
+  rb_config_require_python || exit 1
+  rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
+  if ! PACKS_ROWS="$(packs_enabled_list)"; then
+    echo "Cannot resolve the enabled packs from $CONFIG_FILE." >&2
+    exit 1
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # Parse arguments
 # ---------------------------------------------------------------------------
 while [ $# -gt 0 ]; do
@@ -198,23 +227,6 @@ fi
 if [ ! -r "$REGISTRY" ]; then
   echo "Registry not found or unreadable: $REGISTRY" >&2
   exit 1
-fi
-
-# ---------------------------------------------------------------------------
-# Resolve the enabled packs once, in this shell (ADR-018).
-#
-# Every helper below runs through command substitution, so the loader's memo
-# lives in a subshell and evaporates on return. Resolving here costs one parse
-# for the whole run, and a config the loader refuses is fatal: status must not
-# answer "no packs" to a question it could only half read.
-# ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
-  rb_config_require_python || exit 1
-  rb_config_parse "$CONFIG_FILE" >/dev/null || exit 1
-  if ! PACKS_ROWS="$(packs_enabled_list)"; then
-    echo "Cannot resolve the enabled packs from $CONFIG_FILE." >&2
-    exit 1
-  fi
 fi
 
 if [ "$LIST_ONLY" = true ]; then

@@ -129,6 +129,16 @@ if ! rb_bounded 120 ./scripts/test-packs.sh; then
   fail "the pack loader does not behave as specified"
 fi
 
+# --- 3d. the packs drill-down ---------------------------------------------
+#
+# status.sh answers the "packs" group, which exists only when a pack is
+# enabled. The drill-down is reached through the same argument parser as
+# every other group, so it is checked there too.
+section "packs drill-down"
+if ! rb_bounded 120 ./scripts/test-packs-status.sh; then
+  fail "status.sh does not answer the packs group"
+fi
+
 # --- 3b. dcg guard policy ---------------------------------------------------
 #
 # The policy under dotfiles/.config/dcg is what stands between an agent and a
