@@ -435,6 +435,11 @@ while IFS= read -r marker; do
 done < <(grep -rhoE 'rb-(installed|enabled)-[a-z-]+' \
   deploy.sh uninstall.sh lib/*.sh scripts/*.sh scripts/packs/*/*.sh 2>/dev/null | sort -u)
 
+section "agent-browser pack node"
+if ! rb_bounded 120 ./scripts/test-pack-agent-browser-node.sh; then
+  fail "the agent-browser pack does not get the node >= 24 it needs"
+fi
+
 section "result"
 if [ "$failures" -eq 0 ]; then
   echo "OK: all kit checks passed"

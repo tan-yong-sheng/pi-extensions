@@ -13,6 +13,15 @@ export PATH="$HOME/.local/bin:$HOME/.magpie/bin:$PATH"
 
 MARKER="$HOME/.rb-installed-agent-browser"
 
+# The pack unpacks its own node when the host's is older than 24, so its npm is
+# the one that recorded the global install. Put that runtime first when it is
+# there, or the uninstall would ask a different prefix and leave the package.
+NODE_DIR=""
+for d in "$HOME"/.local/share/agent-browser/node-*; do
+  [ -d "$d" ] && NODE_DIR="$d"
+done
+[ -z "$NODE_DIR" ] || export PATH="$NODE_DIR/bin:$PATH"
+
 # --- the package -----------------------------------------------------------
 # Unconditional, whatever the prefix: the pack may have been installed under
 # the user's prefix or root's, and a prefix that has since changed must not
@@ -38,6 +47,13 @@ if [ -f "$MARKER" ]; then
   rm -f "$MARKER"
 else
   echo "    [skip] $HOME/.agent-browser: no install marker, left in place"
+fi
+
+# The unpacked node runtime lives under a path only this pack writes, so it
+# needs no marker: a reinstall recreates it.
+if [ -n "$NODE_DIR" ]; then
+  rm -rf "$HOME/.local/share/agent-browser"
+  echo "    [OK] removed the pack's node runtime"
 fi
 
 if command -v agent-browser >/dev/null 2>&1; then
