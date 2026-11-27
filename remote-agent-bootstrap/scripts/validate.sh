@@ -151,6 +151,17 @@ if ! rb_bounded 120 ./scripts/test-magpie-sync-status.sh; then
   fail "status.sh does not compare the magpie sync against the configured sections"
 fi
 
+# --- 3f. the group dispatch ----------------------------------------------
+#
+# Every registry group is reached through registry_is_group(), which asks
+# registry_groups(). While that ran as a pipeline, enabling a pack made the
+# producer's last write take SIGPIPE once grep -q had exited, so every group
+# but the last one was misread as a component.
+section "group dispatch"
+if ! rb_bounded 120 ./scripts/test-group-dispatch.sh; then
+  fail "status.sh does not answer every group drill-down"
+fi
+
 # --- 3b. dcg guard policy ---------------------------------------------------
 #
 # The policy under dotfiles/.config/dcg is what stands between an agent and a
