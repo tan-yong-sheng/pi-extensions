@@ -117,7 +117,9 @@ export type PeerService = {
 	list(): PublicPeer[];
 	/** Peers, latch state and what arrived. */
 	inbox(limit?: number): PeerInbox;
-	status(): string;
+	/** The listing. Pass the peers you already read to avoid a second
+	 * registry read. */
+	status(peers?: readonly PublicPeer[]): string;
 	send(options: SendOptions): Promise<SendReceipt>;
 	/** Flush queued inbound messages; call whenever the host becomes idle. */
 	flushPending(): Promise<void>;
@@ -488,18 +490,25 @@ export function createPeerService(opts: {
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
-	function status(): string {
+	/** The listing, one row per live session. The caller may pass the peers
+	 * it already read: listing the same peers twice reads the registry
+	 * twice and can print a text and a detail list from two different
+	 * snapshots. */
+	function status(peers?: readonly PublicPeer[]): string {
 		const lines: string[] = [];
 		if (current) {
 			lines.push(
-				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""}`,
+				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
 			);
 		}
-		const peers = list();
-		if (peers.length === 0) lines.push("No other live Pi sessions in this namespace.");
-		for (const peer of peers) {
+		const rows = peers ?? list();
+		if (rows.length === 0) lines.push("No other live Pi sessions in this namespace.");
+		for (const peer of rows) {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid}${git}`);
+			// A directory name may hold a newline or a control character, and
+			// this listing is one row per line, so the path is cleaned before
+			// it is shown.
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}`);
 		}
 		return lines.join("\n");
 	}

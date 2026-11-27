@@ -312,6 +312,63 @@ describe("peer service end to end", () => {
 		expect(receivedA).toHaveLength(0);
 	});
 
+	test("status names this session first and prints each peer's cwd", async () => {
+		const dir = tempDir("peer-e2e-status-");
+		const a = createPeerService({
+			agentDir: dir,
+			session: { id: "sa", name: "alpha", cwd: "/tmp/alpha-dir" },
+			host: host("alpha", []),
+		});
+		const b = createPeerService({
+			agentDir: dir,
+			session: { id: "sb", name: "beta", cwd: "/tmp/beta-dir" },
+			host: host("beta", []),
+		});
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const text = a.status();
+		expect(text).toContain("This session:");
+		expect(text).toContain("alpha");
+		expect(text).toContain("cwd=/tmp/alpha-dir");
+		expect(text).toContain("beta");
+		expect(text).toContain("cwd=/tmp/beta-dir");
+		// The self line comes first, so a reader knows which row is "me".
+		expect(text.indexOf("This session:")).toBeLessThan(text.indexOf("beta"));
+	});
+
+	test("a directory name with a newline stays on one row", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "peer-status-"));
+		cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+		const a = createPeerService({
+			agentDir: dir,
+			session: { id: "sa", name: "alpha", cwd: "/tmp/alpha\ndir" },
+			host: host("alpha", []),
+		});
+		const b = createPeerService({
+			agentDir: dir,
+			session: { id: "sb", name: "beta", cwd: "/tmp/beta\tdir" },
+			host: host("beta", []),
+		});
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const text = a.status();
+		// One row per session: a control character in the path must not
+		// split a row into two.
+		expect(text.split("\n").filter((line) => line.includes("cwd=")).length).toBe(2);
+		expect(text).toContain("cwd=/tmp/alpha dir");
+		expect(text).toContain("cwd=/tmp/beta dir");
+	});
+
 	test("a duplicate messageId is refused by the receiver", async () => {
 		const dir = tempDir("peer-e2e-dup-");
 		const received: IncomingDetails[] = [];
