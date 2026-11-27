@@ -183,14 +183,6 @@ if [ -z "$LABEL" ]; then
   LABEL="from-$(hostname -s 2>/dev/null || echo control)"
 fi
 
-# A dry run never invokes the local CLI, so it must not require one.
-if [ "$DO_LINK" = true ] && [ "$DRY_RUN" != true ] && [ -z "$(rb_t3_cli)" ]; then
-  echo "ERROR: no usable local 't3' CLI (looked on PATH and in ~/.local/bin)." >&2
-  echo "       Linking needs the T3 Code CLI on this machine." >&2
-  echo "       Use --no-link to mint the token and print the link command instead." >&2
-  exit 1
-fi
-
 echo "============================================================"
 echo "  T3 ENVIRONMENT PAIRING"
 echo "============================================================"
@@ -220,6 +212,16 @@ fi
 PAIR_CHOOSE=false
 if [ "$APP_ONLY" = false ] && [ "$LINK_SET" = false ] && [ -t 0 ]; then
   PAIR_CHOOSE=true
+fi
+
+# A dry run never invokes the local CLI, so it must not require one. With
+# --app-only or the per-host chooser the CLI is only needed when a peer
+# link is actually attempted, which is decided per host below.
+if [ "$DO_LINK" = true ] && [ "$DRY_RUN" != true ] && [ "$APP_ONLY" != true ] && [ "$PAIR_CHOOSE" != true ] && [ -z "$(rb_t3_cli)" ]; then
+  echo "ERROR: no usable local 't3' CLI (looked on PATH and in ~/.local/bin)." >&2
+  echo "       Linking needs the T3 Code CLI on this machine." >&2
+  echo "       Use --no-link to mint the token and print the link command instead." >&2
+  exit 1
 fi
 
 # ---------------------------------------------------------------------------
@@ -339,13 +341,29 @@ for host in "${TARGETS[@]}"; do
     esac
   fi
 
+  # The chooser can pick "app link only" for every host; the local CLI is
+  # only needed when this host will actually attempt a peer link.
+  if [ "$DO_LINK" = true ] && [ "$DRY_RUN" != true ] && [ "$HOST_APP_ONLY" != true ] && [ -z "$(rb_t3_cli)" ]; then
+    echo "  [FAIL] no usable local 't3' CLI; a peer link needs it."
+    echo "         Install the T3 Code CLI, or choose app link only / skip."
+    PAIR_FAILED=$((PAIR_FAILED + 1))
+    continue
+  fi
+
+  # Peer-link-only hosts never see the app credential, so ask the remote
+  # to skip minting it. App-only and "both" still need it.
+  REMOTE_MODE="both"
+  if [ "$HOST_OFFER_APP" = false ]; then
+    REMOTE_MODE="peer"
+  fi
+
   # The remote's exit status is kept rather than discarded: a run that prints a
   # code but then fails (for example while recording the link) still has to be
   # reported, so the operator knows to re-pair instead of debugging the app.
   # The output is collected even on failure because SERVE_STATE and PAIR_FAIL:
   # on stderr are what explain the failure.
   REMOTE_RC=0
-  REMOTE_OUT="$(transport_run_script "$TARGET" "$DIR/scripts/t3-pair.sh" "$TTL" "$LABEL" 2>&1)" || REMOTE_RC=$?
+  REMOTE_OUT="$(transport_run_script "$TARGET" "$DIR/scripts/t3-pair.sh" "$TTL" "$LABEL" "$REMOTE_MODE" 2>&1)" || REMOTE_RC=$?
 
   STATE="$(printf '%s\n' "$REMOTE_OUT" | awk -F': ' '/^SERVE_STATE:/ {print $2}' | tail -1)"
   ROW="$(printf '%s\n' "$REMOTE_OUT" | awk -F'\t' '$1 == "URL" {print; exit}')"
