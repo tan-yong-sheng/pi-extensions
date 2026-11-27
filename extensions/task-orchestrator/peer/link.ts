@@ -208,6 +208,9 @@ export type ConnectionHost = {
 	deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus>;
 	/** Called with every response we send, so the ledger stays accurate. */
 	onRespond?(key: string, status: string): void;
+	/** Called for a message this session refuses before handing it to the
+	 * host, so a receiver's history still shows what it turned away. */
+	noteRefusal?(sender: PublicPeer, frame: MessageFrame, status: string): void;
 };
 
 const MAX_LINES_PER_CONNECTION = 2;
@@ -287,22 +290,26 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			// dropped. These mirror deliver()'s first branches; deliver()
 			// keeps its own checks for state that flips mid-flight.
 			if (host.stopped()) {
+				host.noteRefusal?.(sender, frame, "dropped_cancelled");
 				respond(frame.requestId, false, "dropped_cancelled");
 				socket.end();
 				return false;
 			}
 			if (host.shuttingDown()) {
+				host.noteRefusal?.(sender, frame, "dropped");
 				respond(frame.requestId, false, "dropped");
 				socket.end();
 				return false;
 			}
 			if (!host.accepting()) {
+				host.noteRefusal?.(sender, frame, "refused");
 				respond(frame.requestId, false, "refused");
 				socket.end();
 				return false;
 			}
 			const admission = host.admit(sender, frame);
 			if (!admission.admitted) {
+				host.noteRefusal?.(sender, frame, admission.reason);
 				respond(frame.requestId, false, admission.reason);
 				socket.end();
 				return false;
