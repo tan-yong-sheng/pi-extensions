@@ -116,7 +116,13 @@ chmod +x "$BIN/t3"
 
 # --- canned component-state answers ------------------------------------
 # Keys are the components.tsv keys; state_for() reads the first token after '='.
-COMPONENTS="tailscale magpie magpie-daemon provider agent-routing pi t3 t3-daemon extensions ext-deps dotfiles-repo dotfiles"
+#
+# The list is read from the registry instead of being written out here: the
+# verifier checks every deployable component in the registry, so a hardcoded
+# list falls behind the moment a component is added and the test then fails
+# for a reason that has nothing to do with the restore (the component was
+# never reported, so phase 4 rejected the target).
+COMPONENTS="$(awk -F'|' '$1 !~ /^#/ && $1 != "" && $5 == "deploy" {print $1}' "$DIR/lib/components.tsv" | tr '\n' ' ')"
 MARKERS=".rb-installed-tailscale .rb-installed-pi .rb-installed-ext-deps .rb-dotfiles-manifest"
 
 state_lines() { # state -> key=value lines for every component
