@@ -273,6 +273,7 @@ while IFS= read -r script; do
     test-transport-sources.sh) continue ;;
     test-start-probe.sh) continue ;;
     test-packs.sh) continue ;;
+    test-packs-status.sh) continue ;;
     component-state.sh) continue ;;
     verify-fleet.sh) continue ;;
   esac
