@@ -133,6 +133,14 @@ host_deployed() {
   done
   return 1
 }
+
+# pair_phase calls transport_resolve to normalize the target before
+# remote_run_script. The stub does nothing: the test asserts on the
+# report, not on transport resolution, and the real resolver needs a
+# tailscale/ssh config the test does not have.
+transport_resolve() {
+  :
+}
 STUBS
 
 # Source the stubs first, then the functions: the functions call the stubs,

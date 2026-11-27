@@ -864,7 +864,10 @@ pair_host() {
     return 0
   fi
 
-  pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" 2>&1 || true)"
+  # The deploy only consumes the peer link (t3 environment link), never
+  # the app credential, so ask the remote for peer mode and skip the
+  # second `t3 pair` entirely.
+  pair_out="$(remote_run_script "$SCRIPTS_DIR/t3-pair.sh" "$PAIR_TTL" "from-$(hostname -s 2>/dev/null || echo control)" "peer" 2>&1 || true)"
   pair_row="$(printf '%s\n' "$pair_out" | awk -F'\t' '$1 == "URL" {print; exit}')"
 
   if [ -z "$pair_row" ]; then

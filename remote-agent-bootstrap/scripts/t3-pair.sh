@@ -17,17 +17,34 @@
 # Output, for the caller to parse:
 #   SERVE_STATE: ACTIVE | INACTIVE | NO_T3 | NO_TAILSCALE | LOGGED_OUT | DEGRADED
 #   URL<TAB>TOKEN<TAB>EXPIRES      (only when a token was minted)
+#   APP<TAB>APP_LINK<TAB>EXPIRES   (only in "both" mode when the app link minted)
+#
+# MODE (third arg, default "both"):
+#   peer  mint only the peer-link token; no second `t3 pair`, no APP row.
+#         deploy.sh uses this: the deploy consumes the peer link and never
+#         the app credential, so minting it would leave a live secret unused.
+#   both  also mint the app-link token (t3-pair.sh default; needed when the
+#         operator may want the app's Environments entry).
 #
 # Exit 0 when a token was minted; non-zero when it was not, with the reason
 # on stderr as PAIR_FAIL: <reason>.
 #
-# Usage: t3-pair.sh [ttl] [label]
+# Usage: t3-pair.sh [ttl] [label] [peer|both]
 set -uo pipefail
 
 TTL="${1:-15m}"
 LABEL="${2:-from-control}"
+MODE="${3:-both}"
 
 export PATH="$HOME/.local/bin:$PATH"
+
+case "$MODE" in
+  peer|both) ;;
+  *)
+    echo "PAIR_FAIL: invalid mode '$MODE' (expected peer or both)" >&2
+    exit 2
+    ;;
+esac
 
 # The token lifetime is interpolated into a command line by the caller.
 # Restrict it here too, at the last hop, so a crafted value cannot become
@@ -179,32 +196,35 @@ esac
 # is what puts the host in the app's environment list. The caller is told,
 # so the operator knows to pair again for the app.
 APP_LINK=""
-APP_OUT="$(timeout 90 t3 pair --tailscale --ttl "$TTL" --label "$LABEL-app" 2>&1 || true)"
-APP_TOKEN="$(printf '%s\n' "$APP_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
-APP_LINK="$(printf '%s\n' "$APP_OUT" | awk -F': +' '/^[[:space:]]*App link:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+if [ "$MODE" != "peer" ]; then
+  APP_OUT="$(timeout 90 t3 pair --tailscale --ttl "$TTL" --label "$LABEL-app" 2>&1 || true)"
+  APP_TOKEN="$(printf '%s\n' "$APP_OUT" | awk -F': ' '/^[[:space:]]*Token:/ {print $2}' | tail -1 | tr -d '[:space:]')"
+  APP_LINK="$(printf '%s\n' "$APP_OUT" | awk -F': +' '/^[[:space:]]*App link:/ {print $2}' | tail -1 | tr -d '[:space:]')"
 
-# The app link has to carry the SECOND token, not the first. A t3 build
-# that prints an app link without one is not usable here: that link
-# would carry the peer link's token, which the peer link consumes, and
-# the app would report "The environment credential is invalid."
-if [ -n "$APP_LINK" ] && [ -n "$APP_TOKEN" ]; then
-  case "$APP_LINK" in
-    *"$APP_TOKEN"*) : ;;
-    *)
-      APP_LINK=""
-      ;;
-  esac
-elif [ -n "$APP_LINK" ]; then
-  # A link with no parseable Token: cannot be proven to carry the second
-  # token, so it is dropped rather than emitted unvalidated.
-  APP_LINK=""
+  # The app link has to carry the SECOND token, not the first. A t3 build
+  # that prints an app link without one is not usable here: that link
+  # would carry the peer link's token, which the peer link consumes, and
+  # the app would report "The environment credential is invalid."
+  if [ -n "$APP_LINK" ] && [ -n "$APP_TOKEN" ]; then
+    case "$APP_LINK" in
+      *"$APP_TOKEN"*) : ;;
+      *)
+        APP_LINK=""
+        ;;
+    esac
+  elif [ -n "$APP_LINK" ]; then
+    # A link with no parseable Token: cannot be proven to carry the second
+    # token, so it is dropped rather than emitted unvalidated.
+    APP_LINK=""
+  fi
 fi
 
 printf 'URL\t%s\t%s\t%s\n' "$BASE_URL" "$TOKEN" "$EXPIRES"
 # Emit the app link only when present: older t3 builds do not mint one, and
-# consumers (deploy.sh) treat a missing row as "app flow unavailable".
+# consumers (deploy.sh) treat a missing row as "app flow unavailable". In
+# "peer" mode the row is intentionally absent, not a failure.
 if [ -n "$APP_LINK" ]; then
   printf 'APP\t%s\t%s\n' "$APP_LINK" "$EXPIRES"
-else
+elif [ "$MODE" != "peer" ]; then
   echo "APP_FAIL: no app link with its own token" >&2
 fi
