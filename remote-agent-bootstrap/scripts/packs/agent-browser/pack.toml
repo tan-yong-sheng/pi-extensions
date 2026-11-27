@@ -13,9 +13,11 @@ version = "0.36.0"
 # Runs on the target. `agent-browser --version` is the CLI's own check.
 probe = "agent-browser --version"
 
-# Ordering only. node >= 24 is NOT installed by this pack: ext-deps installs
-# node for the pi extensions, and install.sh fails with the version it found
-# when that is missing or too old. A component `after` needs no pack ordering.
+# Ordering only. agent-browser's launcher needs node >= 24 and the host's node
+# is whatever pi and ext-deps left there (v22 on a stock InstaBox; ext-deps
+# only picks a runner, it never installs node), so install.sh uses an existing
+# node >= 24 when there is one and otherwise unpacks the pinned build into
+# ~/.local/share/agent-browser and wraps the CLI around it.
 after = ["ext-deps"]
 
 install   = "script"
