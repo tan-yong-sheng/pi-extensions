@@ -15,7 +15,6 @@ import {
 	CAPABILITY,
 	DeliveryError,
 	FIRST_LINE_TIMEOUT_MS,
-	GOAL_CAPABILITY,
 	MAX_FRAME_BYTES,
 	SEND_TIMEOUT_MS,
 	encodeFrame,
@@ -108,7 +107,7 @@ export function exchange(options: ExchangeOptions): Promise<ResponseFrame> {
 			requestId: message?.requestId ?? `probe-${Date.now()}`,
 			token: peer.token,
 			target: { id: peer.id, instanceId: peer.instanceId },
-			capabilities: [CAPABILITY, GOAL_CAPABILITY],
+			capabilities: [CAPABILITY],
 			...(from && { from: { id: from.id, instanceId: from.instanceId, token: from.token } }),
 		};
 
@@ -240,7 +239,7 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			ok,
 			status,
 			...(error && { error }),
-			capabilities: [CAPABILITY, GOAL_CAPABILITY],
+			capabilities: [CAPABILITY],
 			code: status,
 			state: status,
 			retryable: !ok && ["busy", "queue_full", "rate_limited"].includes(status),

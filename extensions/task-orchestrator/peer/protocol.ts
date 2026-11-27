@@ -21,7 +21,6 @@ export const REGISTRATION_VERSION = 2;
 /** Capability token from the upstream package. Kept verbatim (it is not a
  * readable name) because peers compare it exactly. */
 export const CAPABILITY = "cancel-safe-queue-v1";
-export const GOAL_CAPABILITY = "goal-scoped-peer-v1";
 
 export const MAX_FRAME_BYTES = 1_048_576;
 export const MAX_MESSAGE_CHARS = 1_000_000;
@@ -83,7 +82,6 @@ export type MessageFrame = {
 	text: string;
 	summary: string;
 	sentAt: number;
-	goalId?: string;
 };
 
 export type ResponseFrame = {
@@ -107,7 +105,6 @@ export type IncomingDetails = {
 	summary: string;
 	messageId: string;
 	sentAt: number;
-	goalId?: string;
 };
 
 export type SenderState = { tokens: number; updatedAt: number };
@@ -209,11 +206,11 @@ export function messageKeyFor(instanceId: string, messageId: string): string {
 	return `${instanceId}:${messageId}`;
 }
 
-/** Dedup identity of one inbound body. The same body under a different goal
- * is not a duplicate, so the goal id is part of the key. */
-export function textKeyFor(instanceId: string, goalId: string | undefined, text: string): string {
+/** Dedup identity of one inbound body: sender plus body hash, so a retry is
+ * a duplicate and the same words from a different sender are not. */
+export function textKeyFor(instanceId: string, text: string): string {
 	const textHash = createHash("sha256").update(text).digest("hex");
-	return `${instanceId}:${goalId ?? ""}:${textHash}`;
+	return `${instanceId}:${textHash}`;
 }
 
 export function encodeFrame(frame: object) {
@@ -324,7 +321,6 @@ export function isMessage(value: unknown): value is MessageFrame {
 		!!frame.summary.trim() &&
 		codePointLength(frame.summary) <= 200 &&
 		typeof frame.sentAt === "number" &&
-		Number.isSafeInteger(frame.sentAt) &&
-		(frame.goalId === undefined || validId(frame.goalId))
+		Number.isSafeInteger(frame.sentAt)
 	);
 }
