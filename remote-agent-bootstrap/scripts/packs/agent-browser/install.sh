@@ -39,14 +39,54 @@ if [ -z "$VERSION" ]; then
   fail "the agent-browser pack has no version in its manifest. A pack install must be pinned; set version in pack.toml."
 fi
 
-# --- prerequisites ---------------------------------------------------------
-# Node is not installed by this pack. Saying so here is the difference between
-# "deploy failed at pack step 3 with a npm: not found" and a path to the fix.
-command -v node >/dev/null 2>&1 || fail "node is not installed; the extensions component (ext-deps) installs it, and agent-browser needs >= 24."
-command -v npm >/dev/null 2>&1 || fail "npm is not installed; the extensions component (ext-deps) installs it."
-node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-[ "$node_major" -ge 24 ] 2>/dev/null \
-  || fail "agent-browser needs node >= 24, found $(node --version 2>/dev/null || echo none)."
+# --- node ---------------------------------------------------------------
+# agent-browser's launcher is a node script whose package pins engines
+# {"node": ">=24.0.0"}. The target's node is whatever the pi installer and
+# ext-deps left behind (v22 on a stock InstaBox), and ext-deps only picks a
+# runner, it never installs node. So the pack carries the runtime it needs
+# instead of demanding a fleet-wide node upgrade: an existing node >= 24 is
+# used as is, and anything older is replaced by this pinned build.
+NODE_VERSION="v24.22.3"
+NODE_SHA_linux_x64="061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"
+NODE_SHA_linux_arm64="261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8"
+
+node_major_of() { "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
+
+NODE_DIR=""
+host_node="$(command -v node 2>/dev/null || true)"
+if [ -n "$host_node" ] && [ "$(node_major_of "$host_node")" -ge 24 ] 2>/dev/null; then
+  echo "    [*] using node $("$host_node" --version) from $host_node"
+else
+  case "$(uname -m)" in
+    x86_64|amd64)  node_arch=linux-x64;   node_sha="$NODE_SHA_linux_x64" ;;
+    aarch64|arm64) node_arch=linux-arm64; node_sha="$NODE_SHA_linux_arm64" ;;
+    *) fail "no pinned node build for $(uname -m); install node >= 24 on this host and re-run." ;;
+  esac
+  NODE_DIR="$HOME/.local/share/agent-browser/node-$NODE_VERSION-$node_arch"
+  if [ ! -x "$NODE_DIR/bin/node" ]; then
+    echo "    [*] node >= 24 is not on this host; fetching $NODE_VERSION $node_arch"
+    tarball="$(mktemp "${TMPDIR:-/tmp}/rb-node.XXXXXX.tar.gz")"
+    rm -rf "$NODE_DIR.unpack"
+    trap 'rm -f "$tarball"; rm -rf "$NODE_DIR.unpack"' EXIT
+    curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-$node_arch.tar.gz" -o "$tarball" \
+      || fail "could not download node $NODE_VERSION from nodejs.org; the pack needs node >= 24."
+    got="$( { sha256sum "$tarball" 2>/dev/null || shasum -a 256 "$tarball" 2>/dev/null; } | cut -d' ' -f1)"
+    if [ "$got" != "$node_sha" ]; then
+      fail "node tarball digest $got != pinned $node_sha; refusing to install it. Review https://nodejs.org/dist/$NODE_VERSION/ and update NODE_SHA_* in scripts/packs/agent-browser/install.sh."
+    fi
+    mkdir -p "$NODE_DIR.unpack" "$(dirname "$NODE_DIR")"
+    tar -xzf "$tarball" -C "$NODE_DIR.unpack" || fail "could not extract the node tarball."
+    rm -rf "$NODE_DIR"
+    mv "$NODE_DIR.unpack/node-$NODE_VERSION-$node_arch" "$NODE_DIR"
+    rm -rf "$NODE_DIR.unpack" "$tarball"
+    trap - EXIT
+  fi
+  [ -x "$NODE_DIR/bin/node" ] || fail "node $NODE_VERSION was not unpacked at $NODE_DIR"
+  echo "    [*] node $NODE_VERSION unpacked at $NODE_DIR"
+fi
+# npm from the chosen runtime, and the launcher's `#!/usr/bin/env node` too.
+export PATH="${NODE_DIR:+$NODE_DIR/bin:}$PATH"
+command -v npm >/dev/null 2>&1 || fail "npm is not on PATH; the node runtime this pack installs ships one."
 
 # --- the package -----------------------------------------------------------
 echo "    [*] npm install -g agent-browser@$VERSION"
@@ -87,7 +127,21 @@ fi
 
 # --- a stable path on PATH -------------------------------------------------
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$BIN" "$HOME/.local/bin/agent-browser"
+if [ -n "$NODE_DIR" ]; then
+  # A symlink would run the launcher with `#!/usr/bin/env node`, which finds
+  # the host's older node first. A shell wrapper puts this pack's runtime in
+  # front for the CLI and for the Chromium download it spawns.
+  cat > "$HOME/.local/bin/agent-browser" <<SHIM
+#!/bin/sh
+# Written by the agent-browser pack: the CLI is a node script that needs the
+# runtime the pack unpacked, not the host's older node.
+export PATH="$NODE_DIR/bin:\$PATH"
+exec "$BIN" "\$@"
+SHIM
+  chmod +x "$HOME/.local/bin/agent-browser"
+else
+  ln -sfn "$BIN" "$HOME/.local/bin/agent-browser"
+fi
 
 # Ownership marker: uninstall.sh removes ~/.agent-browser (the profile and the
 # downloaded browser) only when this pack wrote the marker, so a directory that
