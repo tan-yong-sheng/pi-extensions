@@ -13,12 +13,12 @@ describe("dedup keys", () => {
 		expect(messageKeyFor("instance-b", "m-1")).not.toBe(messageKeyFor("instance-a", "m-1"));
 	});
 
-	test("the text key separates the same body under a different goal", () => {
-		expect(textKeyFor("instance-a", "goal-1", "hello")).not.toBe(textKeyFor("instance-a", "goal-2", "hello"));
-		expect(textKeyFor("instance-a", "goal-1", "hello")).toBe(textKeyFor("instance-a", "goal-1", "hello"));
+	test("the text key is stable for a repeated body from one sender", () => {
+		expect(textKeyFor("instance-a", "hello")).toBe(textKeyFor("instance-a", "hello"));
 	});
 
-	test("the text key treats a missing goal as the empty goal", () => {
-		expect(textKeyFor("instance-a", undefined, "hello")).toBe(textKeyFor("instance-a", "", "hello"));
+	test("the text key separates senders and bodies", () => {
+		expect(textKeyFor("instance-a", "hello")).not.toBe(textKeyFor("instance-b", "hello"));
+		expect(textKeyFor("instance-a", "hello")).not.toBe(textKeyFor("instance-a", "hello "));
 	});
 });
