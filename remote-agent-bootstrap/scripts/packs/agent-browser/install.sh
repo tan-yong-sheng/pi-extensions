@@ -126,21 +126,34 @@ else
 fi
 
 # --- a stable path on PATH -------------------------------------------------
+CLI="$HOME/.local/bin/agent-browser"
 mkdir -p "$HOME/.local/bin"
 if [ -n "$NODE_DIR" ]; then
   # A symlink would run the launcher with `#!/usr/bin/env node`, which finds
   # the host's older node first. A shell wrapper puts this pack's runtime in
   # front for the CLI and for the Chromium download it spawns.
-  cat > "$HOME/.local/bin/agent-browser" <<SHIM
+  # The old entry has to go first: a previous install may have left a symlink
+  # to the real launcher, and `cat >` follows it - overwriting that launcher
+  # with a wrapper whose `exec` target is itself.
+  if [ "$BIN" = "$CLI" ]; then
+    fail "the installed executable is $CLI itself (npm's global prefix bin is $HOME/.local/bin); a wrapper cannot live at the path it execs. Install node >= 24 on this host, or move npm's global prefix elsewhere."
+  fi
+  rm -f "$CLI" 2>/dev/null || true
+  if [ -e "$CLI" ] || [ -L "$CLI" ]; then
+    fail "cannot replace $CLI; it is not a file this pack can remove."
+  fi
+  cat > "$CLI" <<SHIM
 #!/bin/sh
 # Written by the agent-browser pack: the CLI is a node script that needs the
 # runtime the pack unpacked, not the host's older node.
 export PATH="$NODE_DIR/bin:\$PATH"
 exec "$BIN" "\$@"
 SHIM
-  chmod +x "$HOME/.local/bin/agent-browser"
+  chmod +x "$CLI"
 else
-  ln -sfn "$BIN" "$HOME/.local/bin/agent-browser"
+  # The binary is already runnable with the host's node; only a path that is
+  # not the install's own target needs a link.
+  [ "$BIN" = "$CLI" ] || ln -sfn "$BIN" "$CLI"
 fi
 
 # Ownership marker: uninstall.sh removes ~/.agent-browser (the profile and the
