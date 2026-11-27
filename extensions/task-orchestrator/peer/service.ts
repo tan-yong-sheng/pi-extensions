@@ -118,7 +118,7 @@ export type SendReceipt = {
 };
 
 /** One outbound peer message. The fields are an object, not positional
- * arguments: the optional ones (summary, messageId, goalId, signal) are
+ * arguments: the optional ones (summary, messageId, signal) are
  * easy to shift by one when they follow each other. */
 export type SendOptions = {
 	/** Peer name, id, or "name [ref]". */
@@ -127,7 +127,6 @@ export type SendOptions = {
 	summary?: string;
 	/** Reuse a message id to make a retry idempotent for the receiver. */
 	messageId?: string;
-	goalId?: string;
 	signal?: AbortSignal;
 };
 
@@ -162,8 +161,6 @@ type PendingRow = {
 	createdAt: number;
 	attempts: number;
 };
-
-const BRIDGE_PREFIX = "cross-session:bridge:v1\n";
 
 export function createPeerService(opts: {
 	agentDir: string;
@@ -429,7 +426,6 @@ export function createPeerService(opts: {
 			summary: frame.summary,
 			messageId: frame.messageId,
 			sentAt: frame.sentAt,
-			...(frame.goalId && { goalId: frame.goalId }),
 		};
 	}
 
@@ -531,7 +527,7 @@ export function createPeerService(opts: {
 	}
 
 	async function send(options: SendOptions): Promise<SendReceipt> {
-		const { target, text, summary, messageId, goalId, signal } = options;
+		const { target, text, summary, messageId, signal } = options;
 		if (!current) throw new DeliveryError("not_ready", "Peer service is not running");
 		if (shuttingDown) throw new DeliveryError("not_ready", "Peer service is shutting down");
 		if (!isWellFormedText(text) || codePointLength(text) > MAX_MESSAGE_CHARS) {
@@ -542,9 +538,6 @@ export function createPeerService(opts: {
 		if ("error" in resolved) throw new DeliveryError("not_found", resolved.error);
 		const peer = resolved.peer;
 		const id = messageId && /^[A-Za-z0-9_-]{1,128}$/.test(messageId) ? messageId : randomUUID();
-		if (goalId && text.startsWith(BRIDGE_PREFIX)) {
-			throw new DeliveryError("invalid_goal", "Bridge frames cannot carry a goalId");
-		}
 		if (budget <= 0) throw new DeliveryError("busy", "Peer send budget exhausted for this incarnation");
 		budget -= 1;
 		const frame: MessageFrame = {
@@ -555,7 +548,6 @@ export function createPeerService(opts: {
 			text,
 			summary: messageSummary(text, summary),
 			sentAt: Date.now(),
-			...(goalId && { goalId }),
 		};
 		try {
 			const response = await exchange({

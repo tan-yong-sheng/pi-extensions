@@ -15,8 +15,7 @@ import {
 	RATE_CAPACITY,
 	RATE_REFILL_PER_SECOND,
 	messageKeyFor,
-	textKeyFor,
-	type Admission,
+	textKeyFor,	type Admission,
 	type MessageFrame,
 	type PublicPeer,
 	type SenderState,
@@ -35,8 +34,8 @@ export function createAdmissionPolicy(): AdmissionPolicy {
 	/** messageKey -> expiry. Keyed by instanceId+messageId so two sessions
 	 * may legitimately reuse a messageId. */
 	const seenMessages = new Map<string, number>();
-	/** textHash -> expiry. Keyed by instanceId+goalId+sha256(text) so the
-	 * same body under a different goal is not treated as a duplicate. */
+	/** textHash -> expiry. Keyed by instanceId+sha256(text) so the same body
+	 * sent twice by one session is a duplicate. */
 	const seenTexts = new Map<string, number>();
 	const senders = new Map<string, SenderState>();
 
@@ -83,7 +82,7 @@ export function createAdmissionPolicy(): AdmissionPolicy {
 			prune(seenTexts, now, MAX_SEEN_MESSAGES);
 
 			const messageKey = messageKeyFor(sender.instanceId, frame.messageId);
-			const textKey = textKeyFor(sender.instanceId, frame.goalId, frame.text);
+			const textKey = textKeyFor(sender.instanceId, frame.text);
 			if (seenMessages.has(messageKey) || seenTexts.has(textKey)) {
 				return { admitted: false, reason: "duplicate" };
 			}
