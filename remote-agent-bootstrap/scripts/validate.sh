@@ -172,6 +172,12 @@ if ! rb_bounded 120 ./scripts/test-deploy-failure.sh; then
   fail "a failing component does not fail the deploy"
 fi
 
+# --- 7b. control exports reach the remote ---------------------------------
+section "control exports"
+if ! rb_bounded 120 ./scripts/test-deploy-export.sh; then
+  fail "a [control] value declared in config.toml does not reach the remote"
+fi
+
 # --- 8b. credential preflight ---------------------------------------------
 section "credential preflight"
 if ! rb_bounded 120 ./scripts/test-preflight.sh; then
