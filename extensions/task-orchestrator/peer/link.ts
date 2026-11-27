@@ -22,10 +22,12 @@ import {
 	frameReader,
 	isHello,
 	isMessage,
+	isNotify,
 	isResponse,
 	messageKeyFor,
 	type HelloFrame,
 	type MessageFrame,
+	type NotifyFrame,
 	type Peer,
 	type PublicPeer,
 	type ResponseFrame,
@@ -58,6 +60,9 @@ export type ExchangeOptions = {
 	peer: Peer;
 	from: Peer | null;
 	message?: MessageFrame;
+	/** Presence push instead of a message (ADR-0009). One-shot: hello,
+	 * then the notify frame, then one response. */
+	notify?: NotifyFrame;
 	timeoutMs?: number;
 	signal?: AbortSignal;
 	socketPathFor: (id: string) => string;
@@ -67,7 +72,7 @@ export type ExchangeOptions = {
  * optionally the message frame, then exactly one response frame. The whole
  * exchange shares one deadline and one abort signal. */
 export function exchange(options: ExchangeOptions): Promise<ResponseFrame> {
-	const { peer, from, message, socketPathFor } = options;
+	const { peer, from, message, notify, socketPathFor } = options;
 	const timeoutMs = options.timeoutMs ?? SEND_TIMEOUT_MS;
 	return new Promise((resolve, reject) => {
 		const socket = connect(peer.socketPath);
@@ -104,7 +109,7 @@ export function exchange(options: ExchangeOptions): Promise<ResponseFrame> {
 		const hello: HelloFrame = {
 			v: 1,
 			type: "hello",
-			requestId: message?.requestId ?? `probe-${Date.now()}`,
+			requestId: message?.requestId ?? notify?.requestId ?? `probe-${Date.now()}`,
 			token: peer.token,
 			target: { id: peer.id, instanceId: peer.instanceId },
 			capabilities: [CAPABILITY],
@@ -114,6 +119,7 @@ export function exchange(options: ExchangeOptions): Promise<ResponseFrame> {
 		socket.on("connect", () => {
 			socket.write(encodeFrame(hello));
 			if (message) socket.write(encodeFrame(message));
+			else if (notify) socket.write(encodeFrame(notify));
 		});
 
 		socket.on("data", (chunk: Buffer) => {
@@ -145,7 +151,7 @@ export function exchange(options: ExchangeOptions): Promise<ResponseFrame> {
 					fail("invalid_response", "Peer response is not a valid response frame");
 					return;
 				}
-				const expected = message?.requestId ?? hello.requestId;
+				const expected = message?.requestId ?? notify?.requestId ?? hello.requestId;
 				if (parsed.requestId !== expected) {
 					fail("invalid_response", "Peer response requestId does not match the request");
 					return;
@@ -210,6 +216,13 @@ export type ConnectionHost = {
 	/** Called for a message this session refuses before handing it to the
 	 * host, so a receiver's history still shows what it turned away. */
 	noteRefusal?(sender: PublicPeer, frame: MessageFrame, status: string): void;
+	/** Called for an authenticated notify frame (ADR-0009). Presence is
+	 * not a message: no admission, no dedup, no ledger. */
+	notify?: NotifyHost;
+};
+
+export type NotifyHost = {
+	onNotify?(sender: PublicPeer, frame: NotifyFrame): void;
 };
 
 const MAX_LINES_PER_CONNECTION = 2;
@@ -271,7 +284,23 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 				arm();
 				return true;
 			}
-			if (!isMessage(parsed) || !hello) return false;
+			if (!hello) return false;
+			if (isNotify(parsed)) {
+				const frame = parsed;
+				const from = hello.from;
+				if (!from) return false;
+				const described = host.describeSender({ id: from.id, instanceId: from.instanceId, token: from.token });
+				if (!described) {
+					respond(frame.requestId, false, "unknown_sender", "No live registration for this sender");
+					socket.end();
+					return false;
+				}
+				host.notify?.onNotify?.(described, frame);
+				respond(frame.requestId, true, "ok");
+				socket.end();
+				return false;
+			}
+			if (!isMessage(parsed)) return false;
 			const frame = parsed;
 			const from = hello.from;
 			if (!from) return false;

@@ -16,8 +16,20 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export const WIRE_VERSION = 1;
+export const WIRE_VERSION = 2;
+/** Versions this build accepts on hello/message/response. v1 stays
+ * accepted for one release so a rolling upgrade keeps working; notify
+ * frames require v2 (ADR-0009). */
+export const SUPPORTED_VERSIONS = [1, 2] as const;
+export type WireVersion = (typeof SUPPORTED_VERSIONS)[number];
 export const REGISTRATION_VERSION = 2;
+/** Protocol number written into this session's registration. It stays 1
+ * for the whole v2 release: the previous release only reads registrations
+ * whose protocol is exactly 1, and it must keep discovering this session
+ * during a rolling upgrade. Wire-version acceptance is advertised by the
+ * optional `notify` field instead (ADR-0009). Do not "fix" this back to
+ * WIRE_VERSION. */
+export const REGISTRATION_PROTOCOL = 1;
 /** Capability token from the upstream package. Kept verbatim (it is not a
  * readable name) because peers compare it exactly. */
 export const CAPABILITY = "cancel-safe-queue-v1";
@@ -38,6 +50,13 @@ export const DEDUP_WINDOW_MS = 30_000;
 export const SEND_TIMEOUT_MS = 5_000;
 export const FIRST_LINE_TIMEOUT_MS = 30_000;
 export const HEARTBEAT_MS = 30_000;
+/** Largest timestamp a Date can hold: anything past it throws in
+ * toISOString() and would take the peer listing down. */
+export const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+export function validTimestamp(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIMESTAMP_MS;
+}
 
 export type PeerStatus = "idle" | "busy";
 export type InboundMode = "accept" | "refuse";
@@ -47,7 +66,7 @@ export type InboundMode = "accept" | "refuse";
  * except over a 0600 socket to a process with the same uid. */
 export type Peer = {
 	version: typeof REGISTRATION_VERSION;
-	protocol: typeof WIRE_VERSION;
+	protocol: WireVersion;
 	id: string;
 	instanceId: string;
 	name: string;
@@ -57,6 +76,10 @@ export type Peer = {
 	updatedAt: number;
 	status: PeerStatus;
 	inbound: InboundMode;
+	/** This build accepts a v2 notify frame. Optional so a registration
+	 * written by the previous release still reads as valid: the field's
+	 * absence means "do not notify me", not "corrupt registration". */
+	notify?: boolean;
 	socketPath: string;
 	token: string;
 };
@@ -65,7 +88,7 @@ export type GitContext = { worktree: string; branch: string | null; head: string
 export type PublicPeer = Omit<Peer, "token"> & { ref: string; git?: GitContext | null };
 
 export type HelloFrame = {
-	v: typeof WIRE_VERSION;
+	v: WireVersion;
 	type: "hello";
 	requestId: string;
 	token: string;
@@ -75,7 +98,7 @@ export type HelloFrame = {
 };
 
 export type MessageFrame = {
-	v: typeof WIRE_VERSION;
+	v: WireVersion;
 	type: "message";
 	requestId: string;
 	messageId: string;
@@ -85,7 +108,7 @@ export type MessageFrame = {
 };
 
 export type ResponseFrame = {
-	v: typeof WIRE_VERSION;
+	v: WireVersion;
 	type: "response";
 	requestId: string;
 	ok: boolean;
@@ -97,6 +120,16 @@ export type ResponseFrame = {
 	retryable?: boolean;
 	next?: string;
 	peer?: { id: string; instanceId: string; pid: number };
+};
+
+/** One-shot presence push (ADR-0009): a peer announces an idle/busy
+ * transition on its own connection. v2-only; v1 peers never see it. */
+export type NotifyFrame = {
+	v: 2;
+	type: "notify";
+	requestId: string;
+	kind: "idle" | "busy";
+	at: number;
 };
 
 export type IncomingDetails = {
@@ -258,6 +291,10 @@ export function frameReader(onLine: (line: string) => boolean, onError: (code: s
 	};
 }
 
+export function supportedVersion(value: unknown): value is WireVersion {
+	return typeof value === "number" && (SUPPORTED_VERSIONS as readonly number[]).includes(value);
+}
+
 export function validCapabilities(value: unknown) {
 	return value === undefined || (Array.isArray(value) && value.length <= 8 && value.every((item) => typeof item === "string" && item.length <= 64));
 }
@@ -266,7 +303,7 @@ export function isResponse(value: unknown): value is ResponseFrame {
 	if (!value || typeof value !== "object") return false;
 	const frame = value as Partial<ResponseFrame>;
 	return (
-		frame.v === WIRE_VERSION &&
+		supportedVersion(frame.v) &&
 		frame.type === "response" &&
 		validId(frame.requestId) &&
 		typeof frame.ok === "boolean" &&
@@ -284,7 +321,7 @@ export function isHello(value: unknown): value is HelloFrame {
 	if (!value || typeof value !== "object") return false;
 	const frame = value as Partial<HelloFrame>;
 	return (
-		frame.v === WIRE_VERSION &&
+		supportedVersion(frame.v) &&
 		frame.type === "hello" &&
 		validCapabilities(frame.capabilities) &&
 		validId(frame.requestId) &&
@@ -309,7 +346,7 @@ export function isMessage(value: unknown): value is MessageFrame {
 	if (!value || typeof value !== "object") return false;
 	const frame = value as Partial<MessageFrame>;
 	return (
-		frame.v === WIRE_VERSION &&
+		supportedVersion(frame.v) &&
 		frame.type === "message" &&
 		validId(frame.requestId) &&
 		validId(frame.messageId) &&
@@ -322,5 +359,17 @@ export function isMessage(value: unknown): value is MessageFrame {
 		codePointLength(frame.summary) <= 200 &&
 		typeof frame.sentAt === "number" &&
 		Number.isSafeInteger(frame.sentAt)
+	);
+}
+
+export function isNotify(value: unknown): value is NotifyFrame {
+	if (!value || typeof value !== "object") return false;
+	const frame = value as Partial<NotifyFrame>;
+	return (
+		frame.v === WIRE_VERSION &&
+		frame.type === "notify" &&
+		validId(frame.requestId) &&
+		(frame.kind === "idle" || frame.kind === "busy") &&
+		validTimestamp(frame.at)
 	);
 }

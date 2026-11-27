@@ -48,6 +48,7 @@ function inboxWith(rows: PeerInbox["pending"]["rows"]): PeerInbox {
 		pending: { count: rows.length, rows },
 		admission: { senders: 0, seen: 0, outboundBudget: 0 },
 		recent: [],
+		notifies: [],
 		history: [],
 	};
 }

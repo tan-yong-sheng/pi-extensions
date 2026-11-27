@@ -17,7 +17,7 @@ import {
 	DeliveryError,
 	MAX_REGISTRATION_BYTES,
 	REGISTRATION_VERSION,
-	WIRE_VERSION,
+	supportedVersion,
 	type Peer,
 	validInstance,
 	validId,
@@ -76,7 +76,7 @@ function validPeer(value: unknown, socketPathFor: (id: string) => string): value
 	const peer = value as Partial<Peer>;
 	return (
 		peer.version === REGISTRATION_VERSION &&
-		peer.protocol === WIRE_VERSION &&
+		supportedVersion(peer.protocol) &&
 		typeof peer.id === "string" &&
 		peer.id.length > 0 &&
 		peer.id.length <= 512 &&
@@ -95,6 +95,7 @@ function validPeer(value: unknown, socketPathFor: (id: string) => string): value
 		Number.isFinite(peer.updatedAt) &&
 		(peer.status === "idle" || peer.status === "busy") &&
 		(peer.inbound === "accept" || peer.inbound === "refuse") &&
+		(peer.notify === undefined || typeof peer.notify === "boolean") &&
 		typeof peer.socketPath === "string" &&
 		peer.socketPath === socketPathFor(peer.instanceId) &&
 		typeof peer.token === "string" &&
