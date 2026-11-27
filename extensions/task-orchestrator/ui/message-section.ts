@@ -1,4 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { cleanName } from "../peer/protocol.ts";
 import type { PeerInbox } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
@@ -48,6 +49,16 @@ function flat(text: string, max = 80): string {
 	return one.length > max ? `${one.slice(0, max - 3)}...` : one;
 }
 
+/** Message text arrives from another session, so it is untrusted terminal
+ * input: strip escape sequences, then neutralize the remaining C0/C1 control
+ * characters and format characters. Newlines survive - they are the
+ * paragraph shape of a body, not a control channel. */
+function bodyText(text: string): string {
+	return stripTerminalSequences(text)
+		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, " ")
+		.replace(/\p{Cf}/gu, "");
+}
+
 function clock(at: number): string {
 	const date = new Date(at);
 	return Number.isNaN(date.getTime()) ? "?" : date.toISOString().slice(11, 19);
@@ -74,8 +85,8 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 			id: `in:${record.messageId}`,
 			at: record.receivedAt,
 			peer: peerLabel(record.from.name, record.from.ref),
-			summary: flat(record.summary || record.text, 80),
-			text: record.text,
+			summary: flat(bodyText(record.summary || record.text), 80),
+			text: bodyText(record.text),
 			state: record.state,
 		});
 	}
@@ -88,8 +99,8 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 			id: `out:${row.id}`,
 			at: row.createdAt,
 			peer: row.target,
-			summary: flat(row.summary || row.message, 80),
-			text: row.message,
+			summary: flat(bodyText(row.summary || row.message), 80),
+			text: bodyText(row.message),
 			state: row.state,
 		});
 	}
@@ -116,7 +127,7 @@ export function messageSectionRow(messages: PeerMessages, width: number, theme: 
 		cleanName(newest.peer),
 	].filter(Boolean).join(" ");
 
-	return theme.fg("muted", parts).slice(0, Math.max(0, width));
+	return truncateToWidth(theme.fg("muted", parts), Math.max(0, width));
 }
 
 /** Pane rows: one line per message, newest first, with the selected one
@@ -138,7 +149,10 @@ export function messagePaneRows(
 		const text = theme.fg("toolOutput", flat(row.summary, Math.max(10, width - 34)));
 		const when = theme.fg("muted", clock(row.at));
 		const line = `${marker} ${when} ${arrow} ${theme.fg("accent", row.peer)} ${text} ${state}`;
-		return line.slice(0, Math.max(0, width));
+		// truncateToWidth, not slice: the styled segments carry ANSI bytes and
+		// a plain slice would cut visible text short (and could split an
+		// escape sequence in half).
+		return truncateToWidth(line, Math.max(0, width));
 	});
 }
 
@@ -147,11 +161,14 @@ export function messageBodyRows(row: MessageRow | null, width: number, theme: Th
 	if (!row) return [];
 	const body = row.text.trim() || row.summary;
 	if (!body) return [theme.fg("muted", "  (empty message)")];
-	const lines = body.split("\n");
+	const inner = Math.max(8, width - 2);
 	const out: string[] = ["", theme.fg("muted", "  ── message ──")];
-	for (const line of lines) {
-		const wrapped = line.length > width ? `${line.slice(0, Math.max(0, width - 1))}…` : line;
-		out.push(`  ${theme.fg("toolOutput", wrapped)}`);
+	for (const line of body.split("\n")) {
+		// Wrap, never truncate: a body is prose, and a truncated paragraph
+		// loses its ending with no way to recover it.
+		for (const piece of wrapTextWithAnsi(line, inner)) {
+			out.push(`  ${theme.fg("toolOutput", piece)}`);
+		}
 	}
 	return out;
 }

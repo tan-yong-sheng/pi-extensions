@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
@@ -112,6 +113,41 @@ describe("message-section rows", () => {
 		const text = rows.join("\n");
 		expect(text).toContain("full body here");
 	});
+
+	test("message body text cannot smuggle terminal escapes or control chars", () => {
+		const record = inboundRecord({ text: "safe \x1b[31mred\x1b[0m \x07bell\r\nnext line" });
+		const rows = messageBodyRows(messageRows(messages([record]))[0]!, 80, theme);
+		const text = rows.join("\n");
+		expect(text).not.toContain("\x1b");
+		expect(text).not.toContain("\x07");
+		expect(text).not.toContain("\r");
+		expect(text).toContain("safe red");
+		expect(text).toContain("next line");
+	});
+
+	test("messageBodyRows wraps long lines instead of truncating them", () => {
+		const record = inboundRecord({ text: `start ${"word ".repeat(30)}end` });
+		const rows = messageBodyRows(messageRows(messages([record]))[0]!, 40, theme);
+		const text = rows.join("\n");
+		expect(rows.length).toBeGreaterThan(3);
+		expect(text).not.toContain("…");
+		expect(text).toContain("start");
+		expect(text).toContain("end");
+	});
+
+	test("styled rows never exceed the width once ANSI bytes are added", () => {
+		// A theme that wraps every styled span in real ANSI escapes, like the
+		// terminal theme does - slicing the string would cut visible text.
+		const ansiTheme: any = new Proxy({}, {
+			get: (_target, prop) => (prop === "bold"
+				? (text: string) => `\x1b[1m${text}\x1b[0m`
+				: (_color: string, text?: string) => `\x1b[31m${text ?? ""}\x1b[0m`),
+		});
+		const pane = messagePaneRows(messages([inboundRecord()]), "in:msg-1", 40, ansiTheme);
+		for (const row of pane) expect(visibleWidth(row)).toBeLessThanOrEqual(40);
+		const section = messageSectionRow(messages([inboundRecord()]), 40, ansiTheme);
+		expect(visibleWidth(section)).toBeLessThanOrEqual(40);
+	});
 });
 
 describe("inspector integration", () => {
@@ -121,6 +157,8 @@ describe("inspector integration", () => {
 		// The old design rendered "waiting (n)" / "outbox (n)" buckets.
 		expect(output).not.toContain("waiting (");
 		expect(output).not.toContain("outbox (");
+		// The Messages row renders below the task list, so it comes last.
+		expect(output.indexOf("Messages (2)")).toBeGreaterThan(output.indexOf("#2"));
 	});
 
 	test("Enter on the Messages row opens the pane with the message body", () => {
@@ -131,12 +169,38 @@ describe("inspector integration", () => {
 		inspector.loading = false;
 		inspector.tasks = [task(1), task(2)];
 		inspector.selected = 0;
-		// Move up onto the Messages row (index 0 of the extended selection).
-		inspector.handleInput("w");
+		// The Messages row renders below the task list, so it is the last
+		// row in selection order: down past both tasks lands on it.
+		inspector.handleInput("s");
+		inspector.handleInput("s");
 		inspector.handleInput("\r");
 		const output = (inspector.render(100) as string[]).join("\n");
 		expect(output).toContain("Messages (2)");
 		expect(output).toContain("beta [a1b2]");
 		expect(output).toContain("full body here");
+	});
+
+	test("page keys scroll the message pane instead of being swallowed", () => {
+		const records = Array.from({ length: 40 }, (_, index) => inboundRecord({ messageId: `msg-${index}`, text: `body ${index}` }));
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 20, {
+			peerMessages: () => messages(records, []),
+		});
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		inspector.tasks = [task(1)];
+		inspector.selected = 0;
+		inspector.render(100);
+		// One task, so a single down lands on the Messages row; Enter opens
+		// the pane, then pageDown must move the scroll instead of being eaten.
+		// handleInput takes raw terminal bytes: pageDown is ESC[6~, home ESC[H.
+		inspector.handleInput("s");
+		inspector.handleInput("\r");
+		inspector.render(100);
+		inspector.handleInput("\x1b[6~");
+		inspector.render(100);
+		expect(inspector.messagesScroll).toBeGreaterThan(0);
+		inspector.handleInput("\x1b[H");
+		inspector.render(100);
+		expect(inspector.messagesScroll).toBe(0);
 	});
 });

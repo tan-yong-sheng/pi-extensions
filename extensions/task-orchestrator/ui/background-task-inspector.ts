@@ -75,14 +75,18 @@ function sortTasks(tasks: PueueTask[]): PueueTask[] {
 export class TaskInspector implements Component {
 	private tasks: PueueTask[] = [];
 	private selected = 0;
-	/** The Messages pseudo-row sits above every task row. `selectedTask`
-	 * returns undefined while it is focused, which is what keeps the
-	 * task-only keys (k/r/o/f, Details) away from it. */
+	/** The Messages pseudo-row sits BELOW every task row, matching where
+	 * `buildList` renders it. `selectedTask` returns undefined while it is
+	 * focused, which is what keeps the task-only keys (k/r/o/f, Details)
+	 * away from it. */
 	private messagesFocused = false;
 	/** Which message the pane has selected, by `MessageRow.id`. */
 	private messageSelectedId: string | undefined;
 	/** Scroll offset into the message pane, in rows. */
 	private messagesScroll = 0;
+	/** Body rows the detail window showed on the last render; the message
+	 * pane reads it to keep the selection inside the window. */
+	private detailCapacity = 0;
 	private expanded = false;
 	private output = "";
 	// Control-inbox state for the SELECTED task, for the Details pane's
@@ -256,8 +260,41 @@ export class TaskInspector implements Component {
 					const at = rows.findIndex((row) => row.id === this.messageSelectedId);
 					const next = Math.min(Math.max(0, (at < 0 ? 0 : at) + delta), rows.length - 1);
 					this.messageSelectedId = rows[next]!.id;
+					// Keep the selected row inside the pane window instead of
+					// jumping back to the top on every move. The pane body is
+					// the message list followed by the selected body, so the
+					// selected list row sits at body index `next`.
+					const capacity = this.detailCapacity;
+					if (capacity > 0) {
+						if (next < this.messagesScroll) this.messagesScroll = next;
+						else if (next >= this.messagesScroll + capacity) {
+							this.messagesScroll = next - capacity + 1;
+						}
+					}
+					this.requestRender();
+				}
+				// The pane owns the keyboard, so it needs the same scroll keys
+				// the Details body has - without them a long history or body
+				// is unreachable once the list fills the window.
+				if (matchesKey(data, "pageUp")) {
+					this.messagesScroll = Math.max(0, this.messagesScroll - 8);
+					this.requestRender();
+					return;
+				}
+				if (matchesKey(data, "pageDown")) {
+					this.messagesScroll += 8;
+					this.requestRender();
+					return;
+				}
+				if (matchesKey(data, "home")) {
 					this.messagesScroll = 0;
 					this.requestRender();
+					return;
+				}
+				if (matchesKey(data, "end")) {
+					this.messagesScroll = Number.MAX_SAFE_INTEGER;
+					this.requestRender();
+					return;
 				}
 				return;
 			}
@@ -468,16 +505,26 @@ export class TaskInspector implements Component {
 
 	private moveSelection(delta: number): void {
 		const ordered = this.orderedTasks();
-		const rows = ordered.length + 1; // +1: the Messages row above them
+		// The Messages row only exists while there are messages to show; a
+		// focused row that stopped rendering would swallow the cursor.
+		const hasMessages = messageRows(this.peerMessages()).length > 0;
+		if (this.messagesFocused && !hasMessages) {
+			this.messagesFocused = false;
+			this.expanded = false;
+		}
+		const rows = ordered.length + (hasMessages ? 1 : 0); // +1: the Messages row below them
 		if (rows === 0) return;
-		const at = this.messagesFocused ? 0 : this.selected + 1;
+		// Messages renders below the task list (see buildList), so it is the
+		// LAST row, not the first: navigation follows the visible order.
+		const messagesIndex = ordered.length;
+		const at = this.messagesFocused ? messagesIndex : this.selected;
 		const next = Math.min(Math.max(0, at + delta), rows - 1);
 		// Leaving the Messages row collapses its pane: `expanded` now belongs
 		// to the task the cursor lands on, and a stale message pane would
 		// render under that task's header.
-		if (this.messagesFocused && next !== 0) this.expanded = false;
-		this.messagesFocused = next === 0;
-		this.selected = Math.min(next - 1, ordered.length - 1);
+		if (this.messagesFocused && next !== messagesIndex) this.expanded = false;
+		this.messagesFocused = hasMessages && next === messagesIndex;
+		this.selected = Math.max(0, Math.min(next, ordered.length - 1));
 		this.resetSelection(true);
 		this.requestRender();
 	}
@@ -1072,6 +1119,11 @@ export class TaskInspector implements Component {
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
 		// Peer messages are session state.
 		const messagesRow = messageSectionRow(this.peerMessages(), listWidth, this.theme);
+		// The focused Messages row gets the same `❯` marker task rows use, so
+		// the cursor is never on a row that gives no sign of it.
+		const messagesLine = messagesRow
+			? ` ${this.messagesFocused ? theme.fg("accent", "❯ ") : ""}${messagesRow}`
+			: "";
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
@@ -1101,7 +1153,7 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				if (messagesRow) out.push(` ${messagesRow}`);
+				if (messagesLine) out.push(messagesLine);
 				return out.slice(0, rows);
 			}
 			// A budget too small for the summary fence AND a task row must not
@@ -1194,7 +1246,7 @@ export class TaskInspector implements Component {
 			// Hard guarantee: the summary block alone can exceed a tiny budget
 			// (it is emitted before any group allocation runs), and the frame must
 			// never be taller than the host will composite.
-			if (messagesRow) out.push(` ${messagesRow}`);
+			if (messagesLine) out.push(messagesLine);
 			return out.slice(0, rows);
 		};
 
@@ -1264,6 +1316,7 @@ export class TaskInspector implements Component {
 			const wantsPager = body.length > rows - 1;
 			const needsPager = wantsPager && rows - 2 >= 1;
 			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
+			this.detailCapacity = capacity;
 			const windowed = detailWindow(body.length, capacity, scroll);
 			if (hasMessages) this.messagesScroll = windowed.start;
 			else this.detailsScroll = windowed.start;

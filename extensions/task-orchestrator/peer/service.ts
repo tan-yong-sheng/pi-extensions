@@ -204,7 +204,11 @@ export function createPeerService(opts: {
 		state: string,
 		now: number,
 	): void {
-		const existing = history.find((row) => row.messageId === frame.messageId);
+		// messageId is scoped to the sender instance, not globally: two peers
+		// may legitimately reuse the same id, so the dedup key is sender + id.
+		const existing = history.find(
+			(row) => row.messageId === frame.messageId && row.from.ref === sender.ref,
+		);
 		if (existing) {
 			existing.state = state;
 			return;
