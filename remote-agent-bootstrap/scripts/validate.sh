@@ -139,6 +139,18 @@ if ! rb_bounded 120 ./scripts/test-packs-status.sh; then
   fail "status.sh does not answer the packs group"
 fi
 
+# --- 3e. the magpie sync section set ---------------------------------------
+#
+# probe.sh runs on the target and cannot read the control machine's
+# config.toml, so status.sh passes the configured [services.magpie.sync]
+# sections to it. Without that the probe compared the target against a
+# hardcoded library-only shape and reported PARTIAL for a follower that
+# synced exactly what the operator asked for.
+section "magpie sync section set"
+if ! rb_bounded 120 ./scripts/test-magpie-sync-status.sh; then
+  fail "status.sh does not compare the magpie sync against the configured sections"
+fi
+
 # --- 3b. dcg guard policy ---------------------------------------------------
 #
 # The policy under dotfiles/.config/dcg is what stands between an agent and a

@@ -274,6 +274,7 @@ while IFS= read -r script; do
     test-start-probe.sh) continue ;;
     test-packs.sh) continue ;;
     test-packs-status.sh) continue ;;
+    test-magpie-sync-status.sh) continue ;;
     component-state.sh) continue ;;
     verify-fleet.sh) continue ;;
   esac
