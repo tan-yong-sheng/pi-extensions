@@ -87,6 +87,10 @@ Host box-01
 SSH
 
 export XDG_CONFIG_HOME="$work"
+# status.sh reads SSH_CONFIG_FILE before it applies XDG_CONFIG_HOME, so the
+# fixture's ssh_config has to be named explicitly or discovery finds nothing
+# and the overview exits before it prints a table.
+export SSH_CONFIG_FILE="$work/remote-agent-bootstrap/ssh_config"
 export PATH="$work/bin:$PATH"
 
 # --- the drill-down -------------------------------------------------------
@@ -113,13 +117,18 @@ case "$out" in
 esac
 check "packs is not probed as a host name" "no" "$phantom"
 
-# The overview is where a phantom "packs" host used to show up: the row
-# for a host that does not exist.
-overview="$("$DIR/status.sh" 2>&1)"
-case "$overview" in
-  *"packs "*) phantom_row=yes ;;
-  *) phantom_row=no ;;
-esac
+# The overview is where a phantom "packs" host used to show up: a row whose
+# host column is "packs". The footer names the groups ("Groups: ... packs"),
+# so the check reads the host column of the table rows, not the whole output.
+overview_rc=0
+overview="$("$DIR/status.sh" 2>&1)" || overview_rc=$?
+check "the overview runs against the fixture" "0" "$overview_rc"
+
+if printf '%s\n' "$overview" | grep -q '^packs[[:space:]]'; then
+  phantom_row=yes
+else
+  phantom_row=no
+fi
 check "the overview has no row for a host named packs" "no" "$phantom_row"
 
 # --- the group listing ----------------------------------------------------
