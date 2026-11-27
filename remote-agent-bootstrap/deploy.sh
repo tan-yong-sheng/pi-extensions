@@ -88,6 +88,8 @@ source "$DIR/lib/accounts.sh"
 source "$DIR/lib/preflight.sh"
 # shellcheck source=lib/t3.sh
 source "$DIR/lib/t3.sh"
+# shellcheck source=lib/magpie-sync.sh
+source "$DIR/lib/magpie-sync.sh"
 
 PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/remote-agent-bootstrap"
@@ -142,6 +144,8 @@ load_control() {
     [ -n "$value" ] && printf 'export %s=%q\n' "$v" "$value"
   done
 }
+# load_magpie_sync, stage_magpie_sync_secrets and deploy_magpie_sync_component
+# live in lib/magpie-sync.sh (sourced above).
 # ---------------------------------------------------------------------------
 # Parse arguments
 # ---------------------------------------------------------------------------
@@ -209,6 +213,7 @@ fi
 # argument parsing, so --help works without a config file.
 ensure_config_parsed
 eval "$(load_control)"
+eval "$(load_magpie_sync)"
 
 if [ "$ALL" = true ]; then
   # ADR-014 decision 2: the declared fleet, then the API, then the
@@ -445,6 +450,7 @@ deploy_component() {
             magpie-daemon.sh) remote_run_script "$SCRIPTS_DIR/$name" "$MAGPIE_DAEMON_FLAGS" || rc=$? ;;
             provider.sh)       remote_run_script "$SCRIPTS_DIR/$name" "$GATEWAY_URL" || rc=$? ;;
             coding-agent.sh)   remote_run_script "$SCRIPTS_DIR/$name" "$CODING_AGENT" || rc=$? ;;
+            magpie-sync.sh)    deploy_magpie_sync_component || rc=$? ;;
             *)                 remote_run_script "$SCRIPTS_DIR/$name" || rc=$? ;;
           esac
           if [ "$rc" -ne 0 ]; then
@@ -719,6 +725,7 @@ deploy_host() {
           staged="$staged /tmp/.gw_key"
         fi
         ;;
+      magpie-sync)         staged="$staged$(stage_magpie_sync_secrets)" ;;
     esac
     # A component that fails must stop the deploy.
     #

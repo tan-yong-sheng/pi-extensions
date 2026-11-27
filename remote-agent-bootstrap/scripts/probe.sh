@@ -230,6 +230,77 @@ if command -v magpie >/dev/null 2>&1; then
   done
 fi
 
+# --- magpie sync -----------------------------------------------------------
+# magpie writes its s3 sync state to $HOME/.config/magpie/sync.json, a flat
+# JSON object. The probe has no jq on the target guaranteed, so the values
+# are pulled with sed. Only the fields the status surface needs are read;
+# anything else in the file is ignored.
+#
+# sync_stat is the group-level word: OK when the machine is a follower that
+# syncs exactly the library (the fleet shape), PARTIAL when sync is
+# configured but carries more than the library, OFF when sync.json is
+# absent, MISSING when magpie itself is absent.
+sync_json="${XDG_CONFIG_HOME:-$HOME/.config}/magpie/sync.json"
+sync_conf="0"
+sync_transport="-"
+sync_library="-"
+sync_providers="-"
+sync_settings="-"
+sync_profiles="-"
+sync_agents="-"
+sync_memory="-"
+sync_usage="-"
+sync_signins="-"
+sync_keys="-"
+sync_follow="-"
+sync_auto="-"
+sync_stat="OFF"
+if [ "$magpie_present" -eq 1 ] && [ -r "$sync_json" ]; then
+  # `|| true` on every helper: a sed failure (unreadable file, malformed
+  # JSON) must not kill the probe — an unreadable sync.json is simply
+  # reported as unconfigured.
+  jstr() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$sync_json" 2>/dev/null | head -1 || true; }
+  jbool() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" "$sync_json" 2>/dev/null | head -1 || true; }
+  jnum() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$sync_json" 2>/dev/null | head -1 || true; }
+  yn() { case "$1" in true) printf 'yes' ;; false) printf 'no' ;; *) printf '%s' "${1:--}" ;; esac; }
+  # magpie omits a section from sync.json until it is set, so an absent key
+  # means the section's built-in default, not "unknown". Verified against
+  # magpie 0.1.4759: providers/settings/profiles/agents/library/keys/memory
+  # default to synced, usage/signIns default to off. jsec applies that
+  # default so the fleet-shape check below sees the effective state.
+  jsec() { case "$(jbool "$1")" in true) printf 'yes' ;; false) printf 'no' ;; *) printf '%s' "$2" ;; esac; }
+  url="$(jstr url)"
+  sync_transport="${url%%://*}"
+  [ -n "$sync_transport" ] && [ "$sync_transport" != "$url" ] || sync_transport="-"
+  sync_conf="1"
+  sync_library="$(jsec library yes)"
+  sync_providers="$(jsec providers yes)"
+  sync_settings="$(jsec settings yes)"
+  sync_profiles="$(jsec profiles yes)"
+  sync_agents="$(jsec agents yes)"
+  sync_memory="$(jsec memory yes)"
+  sync_usage="$(jsec usage no)"
+  sync_signins="$(jsec signIns no)"
+  sync_keys="$(jsec keys yes)"
+  if [ "$(jbool followServer)" = "true" ]; then sync_follow="on"; else sync_follow="off"; fi
+  sync_auto="$(jnum autoEvery)"
+  [ -n "$sync_auto" ] || sync_auto="off"
+  # The fleet shape: follower, library only, every other section off.
+  if [ "$sync_library" = "yes" ] && [ "$sync_providers" = "no" ] \
+     && [ "$sync_settings" = "no" ] && [ "$sync_profiles" = "no" ] \
+     && [ "$sync_agents" = "no" ] && [ "$sync_memory" = "no" ] \
+     && [ "$sync_usage" = "no" ] && [ "$sync_signins" = "no" ] \
+     && [ "$sync_keys" = "no" ] && [ "$sync_follow" = "on" ]; then
+    sync_stat="OK"
+  else
+    sync_stat="PARTIAL"
+  fi
+elif [ "$magpie_present" -eq 1 ]; then
+  sync_stat="OFF"
+else
+  sync_stat="MISSING"
+fi
+
 # --- dotfiles repo tree ----------------------------------------------------
 # The tracked dotfiles tree as synced into ~/.pi/agent/dotfiles. This is the
 # payload; whether it has been mirrored into $HOME is the dotfiles mode
@@ -278,6 +349,12 @@ if [ "$magpie_present" -eq 1 ]; then
     magpie_col="PARTIAL"
   else
     magpie_col="OK"
+  fi
+  # A configured sync that carries more than the library is a fleet-health
+  # problem, not a detail-table footnote: fold it into the group cell. An
+  # unconfigured target (sync_conf=0) keeps sync optional and is untouched.
+  if [ "$sync_conf" = "1" ] && [ "$sync_stat" = "PARTIAL" ] && [ "$magpie_col" = "OK" ]; then
+    magpie_col="PARTIAL"
   fi
 fi
 
@@ -345,8 +422,13 @@ case "$mode" in
     echo "$ts_present|$ts_state|$ts_ip|$ts_ver|$ts_online|$ts_health"
     ;;
   group:magpie)
-    # present|daemon|version
-    echo "$magpie_present|$daemon|$magpie_ver"
+    # present|daemon|sync|version
+    echo "$magpie_present|$daemon|$sync_stat|$magpie_ver"
+    ;;
+  magpie-sync)
+    # configured|transport|library|providers|settings|profiles|agents|
+    # memory|usage|sign-ins|keys|follow|auto
+    echo "$sync_conf|$sync_transport|$sync_library|$sync_providers|$sync_settings|$sync_profiles|$sync_agents|$sync_memory|$sync_usage|$sync_signins|$sync_keys|$sync_follow|$sync_auto"
     ;;
   group:t3)
     # present|version|service|mode
