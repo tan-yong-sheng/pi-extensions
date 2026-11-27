@@ -219,6 +219,90 @@ check "the error names the file" "bad.toml" \
 check "parse output is JSON" "object" \
   "$(rb_config_parse "$work/config.toml" | jq -r 'type')"
 
+# --- the [control] manifest (ADR-017) ---------------------------------------------
+# RB_CONTROL_KEYS is the single list of [control] keys. Every line must be
+# NAME:required|optional:secret|setting, with unique names, so deploy.sh and
+# the docs cannot drift from it.
+check "the manifest is not empty" "yes" \
+  "$([ -n "$(printf '%s' "$RB_CONTROL_KEYS" | grep -m1 . || true)" ] && echo yes || echo no)"
+check "the manifest names are unique" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1 | sort -u | wc -l | tr -d ' ')" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1 | wc -l | tr -d ' ')"
+check "every manifest line is NAME:required|optional:secret|setting" "0" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | grep -cvE '^[A-Z][A-Z0-9_]*:(required|optional):(secret|setting)$')"
+# rb_control_keys must be the manifest, one name per line, in order — derived
+# here from the manifest rather than restated, so a fourth key needs no edit.
+check "rb_control_keys lists every manifest name, in order" \
+  "$(printf '%s' "$RB_CONTROL_KEYS" | cut -d: -f1)" \
+  "$(rb_control_keys)"
+check "a required secret key reports required" "required" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_KEY required)"
+check "a required secret key reports secret" "secret" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_KEY kind)"
+check "an optional setting key reports optional" "optional" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_URL required)"
+check "an optional setting key reports setting" "setting" \
+  "$(rb_control_key_attr MAGPIE_GATEWAY_URL kind)"
+check "an optional secret key reports optional" "optional" \
+  "$(rb_control_key_attr TAILSCALE_AUTH_KEY required)"
+rb_control_key_attr NO_SUCH_KEY required >/dev/null 2>&1
+undeclared_rc=$?
+check "an undeclared name returns 1" "1" "$undeclared_rc"
+rb_control_key_attr MAGPIE_GATEWAY_KEY bogus >/dev/null 2>&1
+unknown_field_rc=$?
+check "an unknown field returns 2" "2" "$unknown_field_rc"
+
+# The docs mirror the manifest; a key added to one but not the other is drift.
+# The match is anchored to the line that documents the key — the README's
+# environment-variable table row and GUIDE's bullet — so a stray mention
+# elsewhere cannot stand in for a missing entry.
+docs_missing=""
+for name in $(rb_control_keys); do
+  grep -qE "^\| \`$name\` \|" "$DIR/README.md" ||
+    docs_missing="$docs_missing README:$name"
+  grep -qE "^- \`$name\` " "$DIR/GUIDE.md" ||
+    docs_missing="$docs_missing GUIDE:$name"
+done
+check "every control key has a README table row and a GUIDE bullet" "" "$docs_missing"
+
+# The other direction: a documented key the manifest no longer declares is
+# stale documentation, and it is the direction that misleads an operator.
+# GUIDE's bullets are exactly the [control] set, so the check runs there.
+# README's table also lists variables that are not [control] keys, so its
+# rows cannot be read as the control set.
+manifest_names="$(rb_control_keys | sort -u)"
+docs_stale=""
+for name in $(grep -oE '^- `[A-Z][A-Z0-9_]*` ' "$DIR/GUIDE.md" | sed -e 's/^- `//' -e 's/` $//'); do
+  printf '%s\n' "$manifest_names" | grep -qx "$name" ||
+    docs_stale="$docs_stale GUIDE:$name"
+done
+check "no documented control key is missing from the manifest" "" "$docs_stale"
+
+# --- the export follows the manifest (ADR-017) ----------------------------------
+# rb_control_export is the production path the deploy uses to fill the
+# environment from [control]. A key declared in the manifest is exported;
+# a value already in the environment wins; nothing but [control] is
+# exported.
+cat > "$work/export.toml" << 'EOF'
+[control]
+magpie_gateway_key = "sk-from-file"
+declared_key = "value-from-file"
+GH_TOKEN = "ghp_target_must_not_leak"
+EOF
+export_out="$(env -u DECLARED_KEY -u MAGPIE_GATEWAY_KEY -u GH_TOKEN \
+  bash -c 'source "$1/lib/config.sh"
+RB_CONTROL_KEYS="MAGPIE_GATEWAY_KEY:required:secret
+DECLARED_KEY:optional:setting"
+rb_control_export "$2"' _ "$DIR" "$work/export.toml")"
+check "a manifest key is exported from the file" "value-from-file" \
+  "$(printf '%s\n' "$export_out" | sed -n 's/^export DECLARED_KEY=//p' | tr -d "'\"")"
+check "a declared key is exported" "sk-from-file" \
+  "$(printf '%s\n' "$export_out" | sed -n 's/^export MAGPIE_GATEWAY_KEY=//p' | tr -d "'\"")"
+check "a key already in the environment is not taken from the file" "" \
+  "$(MAGPIE_GATEWAY_KEY=value-from-env bash -c 'source "$1/lib/config.sh"; rb_control_export "$2"' _ "$DIR" "$work/export.toml" | grep -c '^export MAGPIE_GATEWAY_KEY=' | grep -v '^0$')"
+check "a key the manifest does not declare is not exported" "" \
+  "$(printf '%s\n' "$export_out" | grep -c 'GH_TOKEN' | grep -v '^0$')"
+
 echo
 echo "=== result: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]

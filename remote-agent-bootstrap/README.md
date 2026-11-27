@@ -129,7 +129,9 @@ An account saved with the older `instabox_api_key` name still works — the
 kit reads both, and `api_key` wins if both are present (ADR-012).
 
 `deploy.sh` reads `[control]` values automatically. Environment variables
-already set in your shell take precedence. The preflight does not check
+already set in your shell take precedence. The `[control]` keys are declared
+once in `RB_CONTROL_KEYS` (`lib/config.sh`); `deploy.sh` exports exactly
+those names. The preflight does not check
 the Tailscale auth key: no endpoint validates one, and the Admin API never
 returns the key secret, so a check could not prove the secret works. The
 target's own `tailscale up` is the test, and it fails loudly when the key
@@ -278,6 +280,12 @@ Naming a machine is an instruction; listing one is not. That is why the
 fleet never spends money on your behalf.
 
 ## Environment variables
+
+The `[control]` keys (`MAGPIE_GATEWAY_KEY`, `MAGPIE_GATEWAY_URL`,
+`TAILSCALE_AUTH_KEY`) are declared in `RB_CONTROL_KEYS` (`lib/config.sh`),
+which owns the list. The table below has a row for each of those names;
+its other rows are read from the environment directly and are not
+`[control]` keys.
 
 | Var | Required | Default | What it controls |
 |---|---|---|---|
