@@ -22,6 +22,12 @@
 # Usage: scripts/test-group-dispatch.sh
 set -uo pipefail
 
+# Git exports GIT_DIR, GIT_INDEX_FILE and friends to a pre-commit hook. They
+# would point every git call below - and status.sh's own `git -C` when it
+# counts the expected extensions - at the real repository instead of the
+# fixture, which once put a "fixture" commit on the branch under test.
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/rb-group-dispatch.XXXXXX")" || exit 1
@@ -75,6 +81,19 @@ Host box-01
     User nobody
 SSH
 
+# The pi group derives the expected extension count from the control
+# machine's kit checkout ($HOME/.pi/agent), so the fixture carries a small
+# one. Without it `status.sh pi` exits 1 on any machine whose HOME has no
+# checkout - which is exactly how CI ran it.
+mkdir -p "$work/home/.pi/agent/extensions/alpha" "$work/home/.pi/agent/extensions/beta"
+: > "$work/home/.pi/agent/extensions/alpha/alpha.ts"
+: > "$work/home/.pi/agent/extensions/beta/beta.ts"
+git -C "$work/home/.pi/agent" init -q >/dev/null 2>&1 || true
+git -C "$work/home/.pi/agent" add extensions >/dev/null 2>&1 || true
+git -C "$work/home/.pi/agent" -c user.email=t@example.com -c user.name=t \
+  commit -qm fixture >/dev/null 2>&1 || true
+export HOME="$work/home"
+
 export XDG_CONFIG_HOME="$work"
 # status.sh reads SSH_CONFIG_FILE before it applies XDG_CONFIG_HOME, so the
 # fixture's ssh_config has to be named explicitly or discovery finds nothing.
@@ -90,6 +109,18 @@ for group in $groups; do
   out="$("$DIR/status.sh" "$group" box-01 2>&1)"
   rc=$?
 
+  # When a group goes wrong the reason matters more than the count, so the
+  # command's own output is printed with the failing assertion.
+  if [ "$rc" -ne 0 ]; then
+    echo "  --- status.sh $group exited $rc; its output was:"
+    printf '%s\n' "$out" | sed 's/^/      /'
+  fi
+  # When a group goes wrong the reason matters more than the count, so the
+  # command's own output is printed with the failing assertion.
+  if [ "$rc" -ne 0 ]; then
+    echo "  --- status.sh $group exited $rc; its output was:"
+    printf '%s\n' "$out" | sed 's/^/      /'
+  fi
   check "status.sh $group exits 0" "0" "$rc"
 
   if printf '%s\n' "$out" | grep -q "^  $group status"; then
