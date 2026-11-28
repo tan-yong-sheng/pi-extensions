@@ -86,7 +86,8 @@ function ambiguousSession(candidates: TargetCandidate[]): string {
  *
  * Target forms: exact session name, full session uuid, `name [ref]`,
  * instance id, instance-id prefix, Pueue id (`42` or `pueue:42`), and an
- * agent-name stem that matches exactly one subagent.
+ * agent-name stem that matches exactly one subagent (`scout` or
+ * `pueue:scout`).
  *
  * Precedence, in order:
  *  1. exact session matches (name, uuid, instance id, `name [ref]`);
@@ -120,13 +121,15 @@ export function resolveTarget(target: string, participants: ParticipantSet): Res
 
 	// A numeric target names a subagent task. Checked after exact session
 	// names so a session whose name is all digits still wins.
+	// The pueue: prefix is part of the subagent grammar, so it is stripped
+	// before both the task-id and the agent-stem lookups.
 	const numeric = wanted.replace(/^pueue:/i, "");
 	if (/^\d+$/.test(numeric) && Number.isSafeInteger(Number(numeric))) {
 		const byId = subagents.filter((subagent) => subagent.taskId === Number(numeric));
 		if (byId.length === 1) return { kind: "subagent", subagent: byId[0]! };
 	}
 
-	const stem = wanted.toLowerCase();
+	const stem = numeric.toLowerCase();
 	const byStem = subagents.filter(
 		(subagent) =>
 			typeof subagent.agentName === "string" && subagent.agentName.toLowerCase().startsWith(stem),
