@@ -41,3 +41,18 @@ One entry per merged or rejected community PR. Format:
 - **Author:** @tan-yong-sheng
 - **Decision:** merged (09b6553)
 - **Lesson:** Two extension-level issues (#167 bypass vectors, #168 retry loops) were closed with one config+logic patch: `$`-token skipping was the root cause of the `$HOME` bypass, and `ToolCallEventResult.terminate` already existed as the stop signal — no new mechanism needed. The other five #167 vectors (herdr pane read, sudo, cp/mv, python -c, dd) stay documented ceilings; they are token-scanning limits, not one-line fixes. Remaining #167 vectors stay open.
+
+### PR #203 — fix(pr-merge-guard): close nine bypass routes and require thread ownership
+- **Author:** @tan-yong-sheng
+- **Decision:** needs-changes (left open at 60554fd; regression reported in a PR comment)
+- **Lesson:** A rewrite that fixes nine review findings can still ship a fresh regression: the new `injectMatchHeadCommit` position filter accepted only matches preceded by `;`, `|&`, `(` or start-of-command, so `GH_TOKEN=x gh pr merge 5`, `sudo gh pr merge 5` and `if x; then gh pr merge 5; fi` were all blocked with "this route cannot be pinned" — shapes PR #201 pinned fine. Reproduce the *old* behaviour with a handler-level probe (mock `gh`, clean snapshot) before declaring a guard rewrite equivalent; a green suite does not cover the call shapes the previous version supported. Second lesson: the same owner may push a fix commit to a PR branch mid-loop, so always `git fetch origin <head-branch>` and re-read the head before reviewing — a stale base reviewed twice is wasted work.
+
+### PR #204 — docs(reports): record PR #201 and #202 triage lessons
+- **Author:** @tan-yong-sheng
+- **Decision:** merged (30bb880)
+- **Lesson:** The lessons report is itself a reviewable PR, and its worktree must live under `extensions/.worktrees/` — a worktree at the repo root fails the pre-push validate hook because `extensions/node_modules` is missing there. `git worktree remove --force` and `git branch -D` are both blocked by this repo's git guardrails, so a misplaced worktree stays on disk until the owner removes it.
+
+### PR #213 — feat(task-orchestrator): tell a session which peer sessions are live
+- **Author:** @tan-yong-sheng
+- **Decision:** merged (7368ac0)
+- **Lesson:** A 291-line SDK-free module can be verified without running the app: check every integration point against the installed SDK types (`sendMessage` options, `SessionStartEvent.reason`, `peerService.list()` returning `PublicPeer` with `instanceId`/`name`/`cwd` and already excluding self), then `bun test` the new suite (15 pass) and the full `bun run validate` (2200 pass / 0 fail). Hidden presence lines are safe only because `display:false` + `deliverAs:"steer"` + `triggerTurn:false` keep them out of the user's view and out of the model's turn loop.
