@@ -146,6 +146,43 @@ branches before deleting it.**
   commands get blocked is a behavior change that deserves its own PR.
 - Seen 1× (2026-11-29).
 
+**`git branch -d` refuses a branch whose commits are already in main by
+a different SHA — use `git cherry` to tell that case apart.**
+- Pass 4 hit 15 branches that `git cherry origin/main` reported as fully
+  patch-equivalent (`+` count 0) but that `git branch -d` still
+  refused: "not yet merged to refs/remotes/origin/<branch>, even though
+  it is merged to HEAD". The cause is SHA identity — the branch tip is
+  not an ancestor of `origin/main` because main carries the same change
+  under a different commit SHA (squash merge, rebased PR, or an
+  amended commit).
+- The safe test is `git cherry origin/main <branch> | grep -c '^+'`:
+  0 means every ordinary commit in the branch is already present in
+  main, so the branch carries no unique work even though its SHA is not
+  an ancestor. `git merge-base --is-ancestor` is the wrong test for
+  this case — it says NOT-ANCESTOR and would wrongly keep the branch.
+- `git cherry` skips merge commits, so a 0 count is NOT sufficient
+  evidence that a branch is safe to force-delete: a branch can hold a
+  unique conflict resolution inside a merge commit while every ordinary
+  commit is already in main. Check `git rev-list --merges
+  origin/main..<branch>` separately and inspect any merge it reports
+  before recommending `git branch -D`. Approval from a human does not
+  replace that check — the approval covers the branch you described,
+  so describe it accurately.
+- Read the refusal text for what it actually says: "not yet merged to
+  refs/remotes/origin/<branch>" names the branch's configured upstream,
+  which is not necessarily `origin/main`. Check
+  `git rev-parse --abbrev-ref <branch>@{upstream}` before concluding the
+  branch is unmerged relative to main.
+- `git branch -D` is then the only way to remove those, and it is a
+  forced ref update, so it needs explicit approval. Do not reach for it
+  by default: confirm `cherry` shows 0, that no merge commit hides
+  unique work, and that no worktree has the branch checked out, then
+  let the human approve the force.
+- The complement is the branches that genuinely hold work: 8 of the
+  remaining ones had 1–8 unique patches (`+` count above 0) and were
+  kept regardless of how old they looked.
+- Seen 1× (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
