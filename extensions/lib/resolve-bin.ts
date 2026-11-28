@@ -2,11 +2,20 @@ import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import type { BinaryDependency } from "./binary-deps.ts";
 
 export interface ResolveExecutableOptions {
 	envVar?: string;
 	names: string | readonly string[];
 	candidates?: readonly string[];
+	/**
+	 * Look only at the environment override and PATH.
+	 *
+	 * A consumer that spawns a bare name cannot use a copy that lives in a
+	 * Pi-managed bin directory: the shell would not find it. `pathOnly`
+	 * keeps the resolution honest for such a consumer.
+	 */
+	pathOnly?: boolean;
 }
 
 function commandNames(names: string | readonly string[]): string[] {
@@ -89,10 +98,12 @@ export function resolveExecutable(
 		: undefined;
 	if (override && isRunnable(override)) return override;
 
-	const candidates = [
-		...(options.candidates ?? []),
-		...platformBinDirs().flatMap((dir) => names.map((name) => join(dir, name))),
-	];
+	const candidates = options.pathOnly
+		? []
+		: [
+				...(options.candidates ?? []),
+				...platformBinDirs().flatMap((dir) => names.map((name) => join(dir, name))),
+			];
 	for (const candidate of candidates) {
 		if (isRunnable(candidate)) return candidate;
 	}
@@ -107,4 +118,33 @@ export function resolveExecutable(
 		if (resolved) return resolved;
 	}
 	return null;
+}
+
+/**
+ * Resolve a binary the way a consumer that spawns its bare name does: the
+ * environment override, then PATH only. A consumer that spawns `gh` cannot use
+ * a copy found in a Pi-managed bin directory, so reporting one would claim a
+ * capability the consumer does not have.
+ */
+export function resolveOnPath(
+	options: ResolveExecutableOptions,
+): string | null {
+	return resolveExecutable({ ...options, pathOnly: true });
+}
+
+/** The part of a declared dependency that decides where its binary is found. */
+export type DependencyLookup = Pick<
+	BinaryDependency,
+	"name" | "envVar" | "alternatives" | "lookup"
+>;
+
+/**
+ * Resolve a declared dependency through the seam its consumer uses, so every
+ * report (doctor, session warnings) agrees with runtime behaviour.
+ */
+export function resolveDependency(dep: DependencyLookup): string | null {
+	const options: ResolveExecutableOptions = dep.envVar
+		? { envVar: dep.envVar, names: dep.name }
+		: { names: [dep.name, ...(dep.alternatives ?? [])] };
+	return dep.lookup === "path" ? resolveOnPath(options) : resolveExecutable(options);
 }

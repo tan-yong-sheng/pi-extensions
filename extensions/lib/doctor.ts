@@ -12,7 +12,7 @@
  *
  * Exit codes: 0 all good, 1 a required binary is missing, 2 usage error.
  */
-import { resolveExecutable } from "./resolve-bin.ts";
+import { resolveDependency } from "./resolve-bin.ts";
 import {
 	BINARY_DEPENDENCIES,
 	type BinaryDependency,
@@ -62,11 +62,7 @@ function detectVersion(dep: BinaryDependency, resolved: string | null): string |
 function buildReport(): Report[] {
 	const reports: Report[] = [];
 	for (const dep of BINARY_DEPENDENCIES) {
-		const resolved = resolveExecutable(
-			dep.envVar
-				? { envVar: dep.envVar, names: dep.name }
-				: { names: [dep.name, ...(dep.alternatives ?? [])] },
-		);
+		const resolved = resolveDependency(dep);
 		reports.push({
 			name: dep.name,
 			label: dep.label,

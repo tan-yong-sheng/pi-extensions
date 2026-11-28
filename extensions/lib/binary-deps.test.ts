@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { BINARY_DEPENDENCIES, requiredBinaryDependencies } from "./binary-deps.ts";
+import { resolveDependency, resolveExecutable, resolveOnPath } from "./resolve-bin.ts";
 
 // `DEPENDENCIES.md` is the human view of `lib/binary-deps.ts`. The docs
 // already drifted once: they told the reader to `brew install pueue`, which
@@ -14,6 +16,64 @@ const ROOT = path.resolve(import.meta.dir, "..");
 function readDeps(): string {
 	return fs.readFileSync(path.join(ROOT, "DEPENDENCIES.md"), "utf-8");
 }
+
+describe("declared lookup matches how consumers spawn", () => {
+	test("gh is PATH-resolved because the guard spawns its bare name", () => {
+		// `pr-merge-guard/index.ts` spawns `gh`, so a copy the doctor finds in a
+		// Pi-managed bin directory would be a capability it does not have.
+		const gh = BINARY_DEPENDENCIES.find((d) => d.name === "gh");
+		expect(gh?.lookup).toBe("path");
+	});
+
+	test("resolveDependency honours the environment override either way", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dep-lookup-"));
+		const fake = path.join(dir, "gh");
+		fs.writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		const previous = process.env.PI_PR_GUARD_GH;
+		process.env.PI_PR_GUARD_GH = fake;
+		try {
+			const options = { name: "gh", envVar: "PI_PR_GUARD_GH" };
+			expect(resolveDependency({ ...options, lookup: "path" })).toBe(fake);
+			expect(resolveDependency(options)).toBe(fake);
+		} finally {
+			if (previous === undefined) delete process.env.PI_PR_GUARD_GH;
+			else process.env.PI_PR_GUARD_GH = previous;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("lookup decides where a binary is found", () => {
+	test("a PATH consumer does not pick up a binary that is only a candidate", () => {
+		// `pr-merge-guard/index.ts` spawns a bare `gh`, so a copy that only exists
+		// in a known bin directory is a capability the consumer does not have.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dep-candidate-"));
+		const fake = path.join(dir, "gh");
+		fs.writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		try {
+			expect(resolveExecutable({ names: "gh", candidates: [fake] })).toBe(fake);
+			expect(resolveOnPath({ names: "gh", candidates: [fake] })).not.toBe(fake);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a PATH consumer still finds the binary on PATH", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dep-path-"));
+		const fake = path.join(dir, "gh");
+		fs.writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		const previous = process.env.PATH;
+		process.env.PATH = dir;
+		try {
+			expect(resolveOnPath({ names: "gh" })).toBe(fake);
+			expect(resolveDependency({ name: "gh", lookup: "path" })).toBe(fake);
+		} finally {
+			if (previous === undefined) delete process.env.PATH;
+			else process.env.PATH = previous;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("DEPENDENCIES.md matches lib/binary-deps.ts", () => {
 	test("every dependency's source URL appears in the doc", () => {
