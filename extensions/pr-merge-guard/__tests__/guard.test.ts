@@ -3,7 +3,6 @@ import prMergeGuard, {
   resolveReviewThread,
 } from "../index.ts";
 import { remediesFor } from "../guard-command.ts";
-import { PR_WAIT_SCRIPT } from "../../lib/pr-wait.ts";
 import type {
   GhResult,
 } from "../index.ts";
@@ -343,7 +342,9 @@ describe("per-reason remedies", () => {
 
   it("names the exact wait command for pending CI", () => {
     const [line] = remediesFor(["ci-pending"], { number: 232, slug: "o/r" });
-    expect(line).toContain(`${PR_WAIT_SCRIPT} 232 --repo o/r --until ready`);
+    // Same env-independence as pr-ci-notice.test.ts: the binary is the
+    // absolute script path when present, bare `pr-wait` otherwise.
+    expect(line).toContain("pr-wait 232 --repo o/r --until ready");
     expect(line).toContain("do not poll");
   });
 

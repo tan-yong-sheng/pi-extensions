@@ -6,7 +6,6 @@ import prCiNotice, {
   prFromCreateOutput,
   pushedPr,
 } from "../pr-ci-notice.ts";
-import { PR_WAIT_SCRIPT } from "../lib/pr-wait.ts";
 
 const OPEN_PR = JSON.stringify({
   number: 232,
@@ -74,7 +73,10 @@ describe("ciNotice", () => {
   it("names the exact wait command, with repo and PR number", () => {
     const note = ciNotice({ number: 232, slug: "o/r" }, "push");
     expect(note).toContain("PR #232 (o/r)");
-    expect(note).toContain(`${PR_WAIT_SCRIPT} 232 --repo o/r --until ready`);
+    // Env-independent: the prefix is the absolute script path when it
+    // exists (this machine) and bare `pr-wait` otherwise (CI, fresh
+    // machines); both end with "pr-wait".
+    expect(note).toContain("pr-wait 232 --repo o/r --until ready");
     expect(note).toContain("do not poll");
   });
 });
