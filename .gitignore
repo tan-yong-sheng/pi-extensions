@@ -18,6 +18,8 @@
 !/settings.json
 !/.opencodereview/
 !/extensions/
+!/LESSONS.md
+!/.agents/
 !/lefthook.yml
 !/path-gate.sh
 !/.circleci/
