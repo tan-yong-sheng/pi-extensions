@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import prMergeGuard, {
   resolveReviewThread,
 } from "../index.ts";
+import { remediesFor } from "../guard-command.ts";
 import type {
   GhResult,
 } from "../index.ts";
@@ -329,5 +330,48 @@ describe("merge guard covers every surface a merge command can arrive through", 
     };
     await handler({ type: "session_start" }, ctx);
     expect(notifications).toHaveLength(0);
+  });
+});
+
+describe("per-reason remedies", () => {
+  it("names the thread tool with the PR number for unresolved threads", () => {
+    const [line] = remediesFor(["unresolved-threads"], { number: 232, slug: "o/r" });
+    expect(line).toContain("pr_review_thread action=list pr=232");
+    expect(line).toContain("action=resolve");
+  });
+
+  it("names the exact wait command for pending CI", () => {
+    const [line] = remediesFor(["ci-pending"], { number: 232, slug: "o/r" });
+    // Same env-independence as pr-ci-notice.test.ts: the binary is the
+    // absolute script path when present, bare `pr-wait` otherwise.
+    expect(line).toContain("pr-wait 232 --repo o/r --until ready");
+    expect(line).toContain("do not poll");
+  });
+
+  it("gives one remedy per code, in guard order, without duplicates", () => {
+    const lines = remediesFor(
+      ["unresolved-threads", "ci-pending", "unresolved-threads"],
+      { number: 7, slug: "o/r" },
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("Review threads");
+    expect(lines[1]).toContain("CI still running");
+  });
+
+  it("returns no remedy for prose-only refusals", () => {
+    expect(remediesFor([], { number: 7 })).toEqual([]);
+  });
+
+  it("targets the repository the merge named, not the current checkout's", () => {
+    // `gh pr merge 7 -R other/repo` resolves PR 7 in other/repo; `gh pr ready 7`
+    // without --repo would mark this checkout's PR 7 ready instead.
+    const lines = remediesFor(["unresolved-threads", "ci-failing", "draft"], {
+      number: 7,
+      slug: "other/repo",
+    }).join(" ");
+    expect(lines).toContain("repoOverride=other/repo");
+    expect(lines).toContain("gh pr checks 7 --repo other/repo");
+    expect(lines).toContain("gh pr ready 7 --repo other/repo");
+    expect(lines).not.toMatch(/gh pr (checks|ready) 7(?! --repo)/);
   });
 });
