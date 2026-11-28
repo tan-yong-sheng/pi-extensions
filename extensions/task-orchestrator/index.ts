@@ -51,6 +51,7 @@ import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
 import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
+import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./dispatch/danger-patterns.ts";
 import { TaskInspector } from "./ui/background-task-inspector.ts";
@@ -798,6 +799,67 @@ function peerOutboxFor(): PeerOutbox {
 	return peerOutbox;
 }
 
+/** Route a `peer send` target that names one of this session's subagents
+ * down that run's control inbox as a mid-run steer (#220). Returns null
+ * when the target is an ordinary session target, so the caller keeps its
+ * peer-socket path byte-for-byte unchanged. */
+async function peerSendSubagentResult(
+	target: string,
+	message: string,
+	sessionId: string,
+	signal: AbortSignal | undefined,
+): Promise<ToolResult | null> {
+	if (!sessionId) return null; // no session scope: nothing to route against
+	// Pueue may be missing or its daemon stopped. Ordinary peer sends must
+	// not depend on that lookup, so a failed listing only narrows what
+	// this session can be addressed as — it never blocks the peer path.
+	let tasks: PueueTask[] = [];
+	let subagentListUnavailable = false;
+	try {
+		tasks = await sessionTasks(sessionId, sessionGroups(sessionId), signal);
+	} catch {
+		subagentListUnavailable = true;
+	}
+	const subagents = tasks
+		.filter((task) => taskMetadata(task).subagentAgent)
+		.map((task) => ({ taskId: task.id, agentName: taskMetadata(task).subagentAgent }));
+	const sessions = (peerService?.list() ?? []).map((peer) => ({
+		name: peer.name,
+		id: peer.id,
+		instanceId: peer.instanceId,
+	}));
+	const route = routePeerSendTarget(target, { sessions, subagents, subagentsUnavailable: subagentListUnavailable });
+	if (route.kind === "peer") return null;
+	if (route.kind === "refused") {
+		return {
+			content: [{ type: "text", text: modelText(route.reason) }],
+			details: { error: route.reason },
+			isError: true,
+		};
+	}
+	const task = tasks.find((item) => item.id === route.taskId);
+	if (!task) return null; // unreachable: the resolver only returns own tasks
+	const outcome = await runInboxAction({
+		op: "steer",
+		task,
+		numericId: route.taskId,
+		message,
+		sessionId,
+		controlInboxOf: (id) => deliveryHost().blob(id)?.controlInbox,
+		// The steer receipt is a marker line in the child's log, and the
+		// default window (LOG_LINES) is far too small to still hold it.
+		readLog: async (id) => (await captureTaskOutput(id, SUBAGENT_LOG_LINES)) ?? "",
+	});
+	if (outcome.refused) {
+		return {
+			content: [{ type: "text", text: modelText(outcome.text) }],
+			details: { ...outcome.details, route: "subagent", error: outcome.text },
+			isError: true,
+		};
+	}
+	return resultText(outcome.text, { ...outcome.details, route: "subagent" });
+}
+
 
 function resultText(text: string, details: unknown = {}): ToolResult {
 	return { content: [{ type: "text", text: modelText(text) }], details };
@@ -836,9 +898,9 @@ function queueSettledNotify(task: PueueTask, sessionId: string, live: PueueTask[
 // chains++ (Step 1): chainInputsBackend/chainInputSummaries/collectChainInput
 // removed with chain-inputs.ts. No re-exports: external importers were
 // verified absent (only index/task-backend/subagent/tests imported them).
-async function captureTaskOutput(numericId: number): Promise<string | undefined> {
+async function captureTaskOutput(numericId: number, lines: number = LOG_LINES): Promise<string | undefined> {
 	try {
-		const logResult = await runPueue(["log", "--json", "--lines", String(LOG_LINES), String(numericId)]);
+		const logResult = await runPueue(["log", "--json", "--lines", String(lines), String(numericId)]);
 		if (logResult.code !== 0 || !logResult.stdout.trim()) return undefined;
 		const logs = parseJson<Record<string, { output?: string }>>(logResult, "pueue log");
 		const output = logs[String(numericId)]?.output;
@@ -2184,6 +2246,8 @@ export default function (pi: ExtensionAPI) {
 					const message = typeof params.message === "string" ? params.message : "";
 					if (!target) return errorResult("send requires target");
 					if (!message) return errorResult("send requires message");
+					const routed = sessionId ? await peerSendSubagentResult(target, message, sessionId, _signal) : null;
+					if (routed) return routed;
 					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined, sessionId);
 					const result = await outbox.attempt(row.id);
 					const state = result ? result.row.state : row.state;
