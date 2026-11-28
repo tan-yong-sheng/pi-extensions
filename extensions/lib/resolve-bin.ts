@@ -108,3 +108,49 @@ export function resolveExecutable(
 	}
 	return null;
 }
+
+/**
+ * Resolve a binary the way a consumer that spawns its bare name does: the
+ * environment override, then PATH only. A consumer that spawns `gh` cannot use
+ * a copy found in a Pi-managed bin directory, so reporting one would claim a
+ * capability the consumer does not have.
+ */
+export function resolveOnPath(
+	options: ResolveExecutableOptions,
+): string | null {
+	const names = commandNames(options.names);
+	const override = options.envVar
+		? process.env[options.envVar]?.trim()
+		: undefined;
+	if (override && isRunnable(override)) return override;
+
+	const pathEntries = (process.env.PATH || "").split(delimiter).filter(Boolean);
+	for (const name of names) {
+		for (const dir of pathEntries) {
+			const candidate = join(dir, name);
+			if (isRunnable(candidate)) return candidate;
+		}
+		const resolved = pathLookup(name);
+		if (resolved) return resolved;
+	}
+	return null;
+}
+
+/** The part of a declared dependency that decides where its binary is found. */
+export interface DependencyLookup {
+	name: string;
+	envVar?: string;
+	alternatives?: string[];
+	lookup?: "resolve" | "path";
+}
+
+/**
+ * Resolve a declared dependency through the seam its consumer uses, so every
+ * report (doctor, session warnings) agrees with runtime behaviour.
+ */
+export function resolveDependency(dep: DependencyLookup): string | null {
+	const options: ResolveExecutableOptions = dep.envVar
+		? { envVar: dep.envVar, names: dep.name }
+		: { names: [dep.name, ...(dep.alternatives ?? [])] };
+	return dep.lookup === "path" ? resolveOnPath(options) : resolveExecutable(options);
+}

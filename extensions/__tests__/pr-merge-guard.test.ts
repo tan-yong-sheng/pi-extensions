@@ -310,6 +310,31 @@ describe("merge routes that hide the merge", () => {
     expect(findMergeSites("gh pr merge 5 --disable-auto", cwd)).toHaveLength(0);
   });
 
+  it("merges when --disable-auto is false, last flag winning", () => {
+    expect(findMergeSites("gh pr merge 5 --disable-auto=false", cwd)).toHaveLength(1);
+    expect(findMergeSites("gh pr merge 5 --disable-auto --disable-auto=false", cwd)).toHaveLength(1);
+    expect(findMergeSites("gh pr merge 5 --disable-auto=false --disable-auto", cwd)).toHaveLength(0);
+  });
+
+  it("does not treat --admin=false as a bypass", () => {
+    const sites = findMergeSites("gh pr merge 5 --admin=false", cwd);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].admin).toBeUndefined();
+  });
+
+  it("checks the host after GH_REPO is applied", () => {
+    const foreign = findMergeSites("GH_REPO=ghe.example.com/o/r gh pr merge 5", cwd);
+    expect(foreign).toHaveLength(1);
+    expect(foreign[0].unverifiable).toContain("non-github.com host");
+    const local = findMergeSites("GH_REPO=o/r gh pr merge 5", cwd);
+    expect(local).toHaveLength(1);
+    expect(local[0].unverifiable).toBeUndefined();
+  });
+
+  it("passes a read-only GraphQL query on another host", () => {
+    expect(findMergeSites("gh api graphql --hostname ghe.example.com -f 'query=query{viewer{login}}'", cwd)).toHaveLength(0);
+  });
+
   it("refuses a GraphQL query read from a file or stdin", () => {
     const fromFile = findMergeSites("gh api graphql -F query=@payload.graphql", cwd);
     expect(fromFile).toHaveLength(1);
@@ -816,6 +841,17 @@ describe("injectMatchHeadCommit", () => {
     expect(injectMatchHeadCommit("gh pr merge 12", "not-an-oid")).toBeNull();
     expect(injectMatchHeadCommit("gh pr merge 12 && gh pr merge 12", "abc1234")).toBeNull();
   });
+
+  it("ignores a mention inside a quoted argument", () => {
+    expect(injectMatchHeadCommit('gh pr merge 12 --body "see gh pr merge docs"', "abc1234")).toBe(
+      'gh pr merge --match-head-commit abc1234 12 --body "see gh pr merge docs"',
+    );
+  });
+
+  it("refuses when the only mention is an echo argument", () => {
+    expect(injectMatchHeadCommit("echo 'gh pr merge 12'", "abc1234")).toBeNull();
+    expect(injectMatchHeadCommit("printf gh pr merge 12", "abc1234")).toBeNull();
+  });
 });
 
 describe("merge guard tool_call handler", () => {
@@ -859,6 +895,61 @@ describe("merge guard tool_call handler", () => {
     expect((event.input as { command: string }).command).toBe(
       "gh pr merge --match-head-commit aaaaaaaabbbb https://github.com/o/r/pull/132 --squash",
     );
+  });
+
+  it("blocks an unpinnable route even when the text mentions gh pr merge", async () => {
+    const { event, result } = await runHandler(
+      "gh api -X PUT repos/o/r/pulls/132/merge; echo 'gh pr merge'",
+      (args) => ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
+    );
+    expect(result).toEqual({ block: true, reason: expect.stringContaining("cannot be pinned") });
+    expect((event.input as { command: string }).command).toBe("gh api -X PUT repos/o/r/pulls/132/merge; echo 'gh pr merge'");
+  });
+
+  it("leaves an already-correct pin alone", async () => {
+    const command = "gh pr merge https://github.com/o/r/pull/132 --match-head-commit aaaaaaaa";
+    const { event, result } = await runHandler(command, (args) =>
+      ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
+    );
+    expect(result).toBeUndefined();
+    expect((event.input as { command: string }).command).toBe(command);
+  });
+
+  it("blocks a pin that disagrees with the validated head", async () => {
+    const { result } = await runHandler(
+      "gh pr merge https://github.com/o/r/pull/132 --match-head-commit deadbeef",
+      (args) => ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
+    );
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("pinned to deadbeef");
+  });
+
+  it("blocks a pull request that lives on another host", async () => {
+    const foreign = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 132,
+            state: "OPEN",
+            isDraft: false,
+            mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
+            reviewDecision: null,
+            headRefOid: "aaaaaaaabbbb",
+            url: "https://ghe.example.com/o/r/pull/132",
+            statusCheckRollup: { state: "SUCCESS" },
+            reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+          },
+        },
+      },
+    });
+    const { result } = await runHandler("gh pr merge 132 -R o/r", (args) =>
+      ghOk(args.join(" ").includes("statusCheckRollup") ? foreign : HEAD),
+    );
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("non-github.com host");
   });
 
   it("blocks and reports the validated head when a thread is unresolved", async () => {
@@ -907,6 +998,25 @@ describe("merge guard tool_call handler", () => {
     const r = result as { block?: boolean; reason?: string } | undefined;
     expect(r?.block).toBe(true);
     expect(r?.reason).toContain("cannot be pinned");
+  });
+
+  it("accepts an owner whose case differs from the API", async () => {
+    const { tools, pi } = fakePi();
+    prMergeGuard(pi, async (args) => {
+      const out = isThreadLookup(args)
+        ? JSON.stringify({ data: { node: { pullRequest: { number: 7, repository: { nameWithOwner: "OctoCat/Repo" } } } } })
+        : JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } });
+      return ghOk(out);
+    });
+    const res = await tools[0].execute(
+      "tc1",
+      { action: "resolve", owner: "octocat", repo: "repo", number: 7, threadIds: ["PRRT_1"], disposition: "addressed" },
+      undefined,
+      undefined,
+      { cwd: "/x" },
+    );
+    expect(res.isError).toBe(false);
+    expect(res.content[0].text).toContain("Resolved 1 review thread(s)");
   });
 
   it("refuses a thread from another pull request", async () => {

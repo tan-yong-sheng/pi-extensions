@@ -28,7 +28,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findBinaryDependency } from "./binary-deps.ts";
-import { resolveExecutable } from "./resolve-bin.ts";
+import { resolveDependency } from "./resolve-bin.ts";
 
 /** What the caller knows about the binary it needs. */
 export interface MissingDependency {
@@ -167,12 +167,10 @@ export function createDependencyReporter(
 	return {
 		report,
 		resolve(ctx, dependency, resolveOptions = {}) {
+			const declared = findBinaryDependency(dependency.name);
 			const resolved = resolveOptions.resolve
 				? resolveOptions.resolve()
-				: resolveExecutable({
-						envVar: findBinaryDependency(dependency.name)?.envVar || undefined,
-						names: dependency.name,
-					});
+				: resolveDependency(declared ?? { name: dependency.name });
 			if (resolved !== null) return resolved;
 			report(ctx, dependency);
 			return null;
