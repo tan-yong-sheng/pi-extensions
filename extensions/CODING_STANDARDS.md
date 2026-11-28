@@ -116,3 +116,20 @@ A type error is erased at load and arrives in a live session as `undefined`.
   such a name belongs to the check that reads it and has no contract field.
 - Secrets are never written to a file, a log, a test fixture, or a commit
   message. If one is found, rotate it before removing it.
+
+## 9. Acceptance rows
+
+A change is ready to merge when each row below is satisfied and the PR
+body or commit body says which checks ran and what they printed at the
+head that was reviewed. An unchecked row is listed as not run — never
+left out.
+
+| Rule | What a reviewer looks at |
+|---|---|
+| A merge records what was run | The PR/commit body names the commands (`bun run typecheck`, `bun test`, the smoke) and their result at the reviewed head, not "tested locally" |
+| A change reaches every sibling of what it touches | The sibling list is written down before the change lands — every other caller, route, key shape or format that shares the changed code is named and checked |
+| A guard is reviewed for its bypass surface | Every route into the thing the guard protects is enumerated and exercised, including the ones the guard itself does not know about |
+
+The first two rows are the ones this repo's own reviews keep re-learning
+(`LESSONS.md` at the repo root); promote a row here when a lesson has been
+seen on three distinct days.

@@ -11,13 +11,15 @@ else stays on the machine.
 
 ## What is tracked
 
-Seven entries, and nothing else:
+Nine entries, and nothing else:
 
 ```
 .gitignore        ignores local state (bun.lock, caches) this repo does not track
 README.md         this file
 settings.json     Pi settings: default model/provider, compaction, tools
 extensions/       the extension collection (see extensions/README.md)
+LESSONS.md        what recent merged work got wrong, and the rule that catches it
+.agents/skills/   project-level agent skills (weekly review)
 lefthook.yml      the git-hook wiring (see "The gates" below)
 .opencodereview/  review rules for the open-code-review tool
 dotfiles/         a mirror of selected $HOME dotfiles, configuration for other tools
