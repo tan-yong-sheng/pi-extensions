@@ -72,7 +72,10 @@ def extract(label):
         if name == "subagent":
             evidence["subagent_results"].append(txt[:1200])
         if name == "bg_task":
-            evidence["bg_task_results"].append(txt[:3000])
+            # Keep the TAIL: a status result starts with the command line and
+            # early events, so the child's final answer — the thing a reviewer
+            # needs — sits at the end. The head is in the raw session.out.
+            evidence["bg_task_results"].append(txt[-8000:])
 
         if "command:" in txt and "runner.ts" in txt or ("command:" in txt and "pi --mode" in txt):
             # capture the command line
