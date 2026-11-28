@@ -17,7 +17,7 @@
 // (peer/target-resolver.ts), so `peer send` and the `subagent` control
 // channel cannot drift apart again.
 
-import { resolveTarget, type ParticipantSet } from "../peer/target-resolver.ts";
+import { couldBeRunStem, isRunReference, resolveTarget, type ParticipantSet } from "../peer/target-resolver.ts";
 
 /** The participant set a `peer send` is routed against.
  *
@@ -25,7 +25,12 @@ import { resolveTarget, type ParticipantSet } from "../peer/target-resolver.ts";
  * subagents (Pueue down, daemon stopped). The subagent branch of the
  * grammar is then unusable, so a target that could be a subagent is
  * refused with that reason instead of a misleading "no live peer". */
-export type SendParticipantSet = ParticipantSet & { subagentsUnavailable?: boolean };
+export type SendParticipantSet = ParticipantSet & {
+	subagentsUnavailable?: boolean;
+	/** Agent names from the registry, used to recognise an agent-name stem
+	 * while the subagent list is unavailable. */
+	agentNames?: readonly string[];
+};
 
 /** Where a `peer send` target should be delivered. */
 export type PeerSendRoute =
@@ -33,11 +38,11 @@ export type PeerSendRoute =
 	| { kind: "subagent"; taskId: number }
 	| { kind: "refused"; reason: string };
 
-/** A target that names a Pueue task rather than a session: `42` or
- * `pueue:42`. Only these get the subagent-aware refusal; every other
- * unknown target keeps the peer path's own error, so session-target
- * behaviour is unchanged (spec: peer-subagent-addressing.md). */
-const PUEUE_TARGET = /^(?:pueue:)?\d+$/i;
+/** A target that could name a run rather than a session: `42`, `pueue:42`,
+ * or — only while the subagent list is unreadable — the stem of a known
+ * agent name. Every other unknown target keeps the peer path's own error,
+ * so session-target behaviour is unchanged (spec:
+ * peer-subagent-addressing.md). */
 
 /** The valid target forms, named once so every refusal teaches the same
  * grammar. */
@@ -68,7 +73,7 @@ export function routePeerSendTarget(target: string, participants: SendParticipan
 	if (resolved.candidates.some((candidate) => candidate.kind === "subagent")) {
 		return { kind: "refused", reason: resolved.reason };
 	}
-	if (PUEUE_TARGET.test(wanted)) {
+	if (isRunReference(wanted) || (participants.subagentsUnavailable === true && couldBeRunStem(wanted, participants.agentNames ?? []))) {
 		if (participants.subagentsUnavailable) {
 			return { kind: "refused", reason: `Cannot list this session's subagents right now, so "${wanted}" cannot be resolved.` };
 		}
