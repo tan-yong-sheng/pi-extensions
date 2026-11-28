@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, resolveInboxTargetId, type SingleResult, type UsageStats } from "./subagent.ts";
+import { childToolSelection, DISPATCH_GUIDANCE, discoverAgents, getResultOutput, isFailedResult, resolveCallMode, resolveExecutionMode, resolveInboxTargetId, type SingleResult, type UsageStats } from "./subagent.ts";
 import { getRunnerInvocation } from "./runner-invocation.ts";
 import { encode } from "../model/task-label.ts";
 import type { PueueTask } from "../model/task-state.ts";
@@ -291,5 +291,22 @@ describe("resolveInboxTargetId (control-channel target)", () => {
 		// A wrong pueue id must report "unknown task", not silently steer
 		// some other subagent whose name happens to look numeric.
 		expect(resolveInboxTargetId("pueue:404", tasks)).toBeNull();
+	});
+});
+
+describe("childToolSelection (a child keeps the peer tool)", () => {
+	test("a declared tool list gains peer so the child can message back", () => {
+		expect(childToolSelection(["read", "grep", "find", "ls", "bash"])).toEqual([
+			"read", "grep", "find", "ls", "bash", "peer",
+		]);
+	});
+
+	test("an already-listed peer is not duplicated", () => {
+		expect(childToolSelection(["read", "peer"])).toEqual(["read", "peer"]);
+	});
+
+	test("no declared list means no --tools flag and the default selection", () => {
+		expect(childToolSelection(undefined)).toBeUndefined();
+		expect(childToolSelection([])).toBeUndefined();
 	});
 });
