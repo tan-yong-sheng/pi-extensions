@@ -27,6 +27,7 @@ import {
 	type ControlKind,
 } from "./control-inbox.ts";
 import { readRunIdentity, type RunIdentity, type RunIdentityCause } from "./run-identity.ts";
+import { isActiveState } from "../model/task-state.ts";
 
 export { FOLLOW_UP_LOG_MARKER, STEER_LOG_MARKER };
 
@@ -350,10 +351,10 @@ async function deliverControlRequest(
 	const message = target.message;
 	if (message.trim() === "") return { ok: false, reason: `${lane.noun} message is empty` };
 
-	if (target.state === "done") {
+	if (!isActiveState(target.state)) {
 		return {
 			ok: false,
-			reason: `pueue:${target.numericId} is no longer running (state: done) — ${lane.purpose}. Dispatch a new task instead.`,
+			reason: `pueue:${target.numericId} has finished (state: ${target.state}) — ${lane.purpose}. Dispatch a new task instead.`,
 		};
 	}
 	const resolved = resolveControlInbox(target);

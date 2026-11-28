@@ -48,6 +48,7 @@ import {
 } from "./notify-status.ts";
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
+import { notFoundRefusal } from "./refusal-text.ts";
 
 /** What arrived for this session and what became of it. The peer
  * counterpart of the subagent control inbox. */
@@ -553,7 +554,7 @@ export function createPeerService(opts: {
 			exact.length > 0
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
-		if (matches.length === 0) return { error: `No live peer matches "${wanted}"` };
+		if (matches.length === 0) return { error: notFoundRefusal(wanted) };
 		if (matches.length > 1) {
 			return { error: ambiguityError(matches, host.gitContext) };
 		}
