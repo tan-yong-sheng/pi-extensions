@@ -7,7 +7,12 @@
 // Seam: discovery. Callers ask which peers exist and where a peer's socket
 // is; they never learn the file layout. Identity is the agent dir, so every
 // session under one Pi home shares one namespace and never sees peers from
-// another home.
+// another home. Registrations are ephemeral: they die with the machine, so
+// they live under the shared tmp root (ADR-0012), namespaced by the agent
+// dir. <agentDir>/peers is still read for one release so an older build
+// keeps discovering peers during a rolling upgrade (see writeRegistration).
+
+import { bgTasksTmpDir } from "../model/task-state.ts";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -24,27 +29,44 @@ import {
 } from "./protocol.ts";
 
 export type PeerPaths = {
-	/** <agentDir>/peers: one <instanceId>.json registration per session. */
+	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
 	baseDir: string;
+	/** <agentDir>/peers: where releases before ADR-0012 still look. */
+	legacyBaseDir: string;
 	/** Per-uid socket directory, shared by every session in this namespace. */
 	runtimeDir: string;
-	/** sha256(agentDir) hex, first 12 chars: isolates sockets per Pi home. */
+	/** sha256(agentDir) hex, first 12 chars: isolates peers per Pi home. */
 	namespace: string;
 	socketPathFor: (instanceId: string) => string;
 	registrationPathFor: (instanceId: string) => string;
+	legacyRegistrationPathFor: (instanceId: string) => string;
 };
 
 /** Namespaces are derived from the agent dir, not the username: two users
  * on one machine must never share a peer namespace. Windows keeps the
  * legacy pipe name; isolation there relies on registration-file ACLs and
  * the bearer token, not the pipe name. */
-export function peerPaths(agentDir: string, platform: NodeJS.Platform, uid: number): PeerPaths {
-	const namespace = createHash("sha256").update(agentDir).digest("hex").slice(0, 12);
-	const baseDir = join(agentDir, "peers");
+/** The namespace of a Pi home: sha256(agentDir) truncated to 12 hex chars.
+ * Every path built under the shared tmp root carries it, so two Pi homes on
+ * one machine never share runtime state (ADR-0012). */
+export function peerNamespace(agentDir: string): string {
+	return createHash("sha256").update(agentDir).digest("hex").slice(0, 12);
+}
+
+export function peerPaths(
+	agentDir: string,
+	platform: NodeJS.Platform,
+	uid: number,
+	tmpRoot: string = bgTasksTmpDir(),
+): PeerPaths {
+	const namespace = peerNamespace(agentDir);
+	const baseDir = join(tmpRoot, "peers", namespace);
+	const legacyBaseDir = join(agentDir, "peers");
 	const runtimeDir =
 		platform === "win32" ? "" : join(tmpdir(), `pi-peers-${uid}-${namespace}`);
 	return {
 		baseDir,
+		legacyBaseDir,
 		runtimeDir,
 		namespace,
 		socketPathFor: (instanceId: string) =>
@@ -52,6 +74,7 @@ export function peerPaths(agentDir: string, platform: NodeJS.Platform, uid: numb
 				? `\\\\.\\pipe\\pi-peer-${namespace}-${instanceId}`
 				: posix.join(runtimeDir, `${instanceId}.sock`),
 		registrationPathFor: (instanceId: string) => join(baseDir, `${instanceId}.json`),
+		legacyRegistrationPathFor: (instanceId: string) => join(legacyBaseDir, `${instanceId}.json`),
 	};
 }
 
@@ -117,15 +140,20 @@ export type PeerRegistry = {
 	publish(peer: Peer): void;
 };
 
+/** Registration file name: one file per live session, named by instance id. */
+const REGISTRATION_FILE = /^[0-9a-f]{32}\.json$/;
+
 export function createPeerRegistry(opts: {
 	agentDir: string;
 	platform?: NodeJS.Platform;
 	uid?: number;
+	/** Root for ephemeral runtime state; defaults to <tmp>/pi-bg-tasks. */
+	tmpRoot?: string;
 	session: { id: string; instanceId?: string; name: string; cwd: string; pid: number };
 }): PeerRegistry {
 	const platform = opts.platform ?? process.platform;
 	const uid = opts.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
-	const paths = peerPaths(opts.agentDir, platform, uid);
+	const paths = peerPaths(opts.agentDir, platform, uid, opts.tmpRoot ?? bgTasksTmpDir());
 	const self = {
 		id: opts.session.id,
 		instanceId: opts.session.instanceId ?? randomUUID().replaceAll("-", ""),
@@ -145,55 +173,81 @@ export function createPeerRegistry(opts: {
 
 		readPeer(instanceId: string): Peer | null {
 			if (!validInstance(instanceId)) return null;
-			const path = paths.registrationPathFor(instanceId);
-			let stat;
-			try {
-				stat = lstatSync(path);
-			} catch {
-				return null;
+			// New location first, then the pre-ADR-0012 location: an older
+			// build still writes <agentDir>/peers, and both builds must see
+			// each other during a rolling upgrade.
+			for (const path of [paths.registrationPathFor(instanceId), paths.legacyRegistrationPathFor(instanceId)]) {
+				let stat;
+				try {
+					stat = lstatSync(path);
+				} catch {
+					continue;
+				}
+				if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_REGISTRATION_BYTES) continue;
+				if (typeof process.getuid === "function" && stat.uid !== process.getuid()) continue;
+				if ((stat.mode & 0o077) !== 0) continue;
+				try {
+					const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+					if (validPeer(parsed, paths.socketPathFor)) return parsed;
+				} catch {
+					// Fall through to the legacy location.
+				}
 			}
-			if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_REGISTRATION_BYTES) return null;
-			if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return null;
-			if ((stat.mode & 0o077) !== 0) return null;
-			try {
-				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-				return validPeer(parsed, paths.socketPathFor) ? parsed : null;
-			} catch {
-				return null;
-			}
+			return null;
 		},
 
 		registeredPeers(): Peer[] {
-			let names: string[];
-			try {
-				names = readdirSync(paths.baseDir);
-			} catch {
-				return [];
+			const ids = new Set<string>();
+			for (const dir of [paths.baseDir, paths.legacyBaseDir]) {
+				let names: string[];
+				try {
+					names = readdirSync(dir);
+				} catch {
+					continue;
+				}
+				for (const name of names.slice(0, 512)) {
+					if (!REGISTRATION_FILE.test(name)) continue;
+					ids.add(name.slice(0, -5));
+				}
 			}
 			const peers: Peer[] = [];
-			for (const name of names.slice(0, 512)) {
-				if (!/^[0-9a-f]{32}\.json$/.test(name)) continue;
-				const peer = this.readPeer(name.slice(0, -5));
+			for (const id of [...ids].slice(0, 512)) {
+				const peer = this.readPeer(id);
 				if (peer) peers.push(peer);
 			}
 			return peers;
 		},
 
 		writeRegistration(peer: Peer): void {
-			ensurePrivateDir(paths.baseDir);
 			if (platform !== "win32") ensurePrivateDir(paths.runtimeDir);
-			const path = paths.registrationPathFor(peer.instanceId);
-			const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-			writeFileSync(tmp, JSON.stringify(peer), { mode: 0o600 });
-			chmodSync(tmp, 0o600);
-			renameSync(tmp, path);
+			// The legacy copy is what an older build reads; it carries the
+			// same socket path (the socket location did not move), so both
+			// builds validate it identically. Dropped with the fallback.
+			for (const dir of [paths.baseDir, paths.legacyBaseDir]) {
+				try {
+					ensurePrivateDir(dir);
+					const path = join(dir, `${peer.instanceId}.json`);
+					const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+					writeFileSync(tmp, JSON.stringify(peer), { mode: 0o600 });
+					chmodSync(tmp, 0o600);
+					renameSync(tmp, path);
+				} catch {
+					// A registration write failure must not take the session
+					// down: the other location may still have worked.
+				}
+			}
 		},
 
 		removePeer(peer: Pick<Peer, "instanceId">): void {
-			try {
-				rmSync(paths.registrationPathFor(peer.instanceId), { force: true });
-			} catch {
-				// A peer that already vanished is not an error.
+			for (const path of [
+				paths.registrationPathFor(peer.instanceId),
+				paths.legacyRegistrationPathFor(peer.instanceId),
+			]) {
+				try {
+					rmSync(path, { force: true });
+				} catch {
+					// A peer that already vanished is not an error.
+				}
 			}
 			if (platform !== "win32") {
 				try {
