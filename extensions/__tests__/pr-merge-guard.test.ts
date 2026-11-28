@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import prMergeGuard, {
+  checkMergeTarget,
   evaluateMerge,
   fetchHeadOid,
+  fetchPullRequestById,
   fetchReviewThreads,
   findMergeSites,
   formatUnresolvedThreads,
@@ -18,6 +20,15 @@ import prMergeGuard, {
 } from "../pr-merge-guard.ts";
 
 const cwd = "/sess";
+
+// The resolve/reply paths ask which PR a thread belongs to before touching it.
+const THREAD_PR_JSON = JSON.stringify({
+  data: { node: { pullRequest: { number: 7, repository: { nameWithOwner: "o/r" } } } },
+});
+
+function isThreadLookup(args: string[]): boolean {
+  return args.some((a) => a.includes("PullRequestReviewThread"));
+}
 
 function baseSnapshot(overrides: Partial<PrSnapshot> = {}): PrSnapshot {
   return {
@@ -42,6 +53,7 @@ describe("parsePrUrl", () => {
       owner: "tan-yong-sheng",
       repo: "pi-extensions",
       number: 132,
+      host: "github.com",
     });
   });
   it("parses an enterprise-host URL", () => {
@@ -49,6 +61,7 @@ describe("parsePrUrl", () => {
       owner: "acme",
       repo: "widgets",
       number: 7,
+      host: "github.company.com",
     });
   });
   it("rejects non-PR URLs", () => {
@@ -269,12 +282,88 @@ describe("evaluateMerge", () => {
   });
 });
 
-describe("checkMergeTarget admin / graphql-incomplete short-circuits", () => {
-  // These are exercised through the pure verdict path; the gh runner is not
-  // needed because admin and graphql-incomplete return before any fetch.
-  it("admin target shape", () => {
-    const t: MergeTarget = { admin: true, cwd, label: "gh pr merge" };
-    expect(t.admin).toBe(true);
+describe("checkMergeTarget short-circuits", () => {
+  // admin, unverifiable and graphql-incomplete return before any fetch, so the
+  // runner must never be called: a verdict that needed gh would prove nothing.
+  const never: GhRunner = async () => {
+    throw new Error("the runner must not be called");
+  };
+
+  it("refuses --admin through checkMergeTarget", async () => {
+    const v = await checkMergeTarget({ admin: true, cwd, label: "gh pr merge" }, never);
+    expect(v.allow).toBe(false);
+    expect(v.reasons.join(" ")).toContain("--admin");
+  });
+
+  it("refuses a route it cannot verify", async () => {
+    const v = await checkMergeTarget(
+      { cwd, label: "gh api graphql mergePullRequest", unverifiable: "the query came from a file" },
+      never,
+    );
+    expect(v.allow).toBe(false);
+    expect(v.reasons.join(" ")).toContain("cannot be verified");
+  });
+});
+
+describe("merge routes that hide the merge", () => {
+  it("does not treat --disable-auto as a merge", () => {
+    expect(findMergeSites("gh pr merge 5 --disable-auto", cwd)).toHaveLength(0);
+  });
+
+  it("refuses a GraphQL query read from a file or stdin", () => {
+    const fromFile = findMergeSites("gh api graphql -F query=@payload.graphql", cwd);
+    expect(fromFile).toHaveLength(1);
+    expect(fromFile[0].unverifiable).toContain("file or stdin");
+    const viaInput = findMergeSites("gh api graphql --input payload.json", cwd);
+    expect(viaInput).toHaveLength(1);
+    expect(viaInput[0].unverifiable).toContain("file or stdin");
+  });
+
+  it("refuses another host", () => {
+    for (const cmd of [
+      "gh pr merge 5 -R enterprise.example.com/o/r",
+      "gh pr merge https://ghe.example.com/o/r/pull/5",
+      "gh api graphql --hostname ghe.example.com -f 'query=mutation{mergePullRequest}'",
+    ]) {
+      const sites = findMergeSites(cmd, cwd);
+      expect(sites).toHaveLength(1);
+      expect(sites[0].unverifiable).toContain("non-github.com host");
+    }
+  });
+
+  it("refuses a pullRequestId that names a different pull request", async () => {
+    const sites = findMergeSites(
+      "gh api graphql -f 'query=mutation{mergePullRequest(input:{pullRequestId:\"PR_other\"})}' -F owner=o -F repo=r -F number=7",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].pullRequestId).toBe("PR_other");
+    const snapshot = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 7,
+            state: "OPEN",
+            isDraft: false,
+            mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
+            reviewDecision: null,
+            headRefOid: "abc1234",
+            url: "https://github.com/o/r/pull/7",
+            statusCheckRollup: { state: "SUCCESS" },
+            reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+          },
+        },
+      },
+    });
+    const v = await checkMergeTarget(sites[0], async (args) => {
+      const out = args.some((a) => a.startsWith("query=query($id:ID!)"))
+        ? JSON.stringify({ data: { node: { number: 9, repository: { nameWithOwner: "o/r" } } } })
+        : snapshot;
+      return { ok: true, code: 0, stdout: out, stderr: "" };
+    });
+    expect(v.allow).toBe(false);
+    expect(v.reasons.join(" ")).toContain("via pullRequestId");
   });
 });
 
@@ -528,6 +617,7 @@ describe("pr_review_thread tool", () => {
     const calls: string[][] = [];
     prMergeGuard(pi, async (args) => {
       calls.push(args);
+      if (isThreadLookup(args)) return ghOk(THREAD_PR_JSON);
       return ghOk(JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } }));
     });
     const res = await tools[0].execute(
@@ -546,15 +636,17 @@ describe("pr_review_thread tool", () => {
     );
     expect(res.isError).toBeFalsy();
     expect(res.content[0].text).toContain("Resolved 2");
-    expect(calls).toHaveLength(2);
-    expect(calls[0]).toContain("threadId=PRRT_1");
-    expect(calls[1]).toContain("threadId=PRRT_2");
+    const mutations = calls.filter((c) => !isThreadLookup(c));
+    expect(mutations).toHaveLength(2);
+    expect(mutations[0]).toContain("threadId=PRRT_1");
+    expect(mutations[1]).toContain("threadId=PRRT_2");
   });
 
   it("reports partial resolve failures", async () => {
     const { tools, pi } = fakePi();
     let n = 0;
     prMergeGuard(pi, async (args) => {
+      if (isThreadLookup(args)) return ghOk(THREAD_PR_JSON);
       n += 1;
       const id = args.find((a) => a.startsWith("threadId="))?.slice(9);
       const resolved = id === "PRRT_1";
@@ -584,6 +676,7 @@ describe("pr_review_thread tool", () => {
     const calls: string[][] = [];
     prMergeGuard(pi, async (args) => {
       calls.push(args);
+      if (isThreadLookup(args)) return ghOk(THREAD_PR_JSON);
       return ghOk(JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: "C1" } } } }));
     });
     const res = await tools[0].execute(
@@ -595,7 +688,7 @@ describe("pr_review_thread tool", () => {
     );
     expect(res.isError).toBeFalsy();
     expect(res.content[0].text).toContain("Replied");
-    expect(calls[0]).toContain("body=fixed in abc");
+    expect(calls.find((c) => c.some((a) => a.startsWith("body=")))).toContain("body=fixed in abc");
   });
 
   it("requires a PR selector", async () => {
@@ -807,5 +900,31 @@ describe("merge guard tool_call handler", () => {
     const r = result as { block?: boolean; reason?: string } | undefined;
     expect(r?.block).toBe(true);
     expect(r?.reason).toContain("head moved");
+  });
+
+  it("blocks a passing merge route it cannot pin to the validated head", async () => {
+    const { result } = await runHandler("gh api -X PUT repos/o/r/pulls/7/merge", () => ghOk(SNAPSHOT));
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("cannot be pinned");
+  });
+
+  it("refuses a thread from another pull request", async () => {
+    const { tools, pi } = fakePi();
+    prMergeGuard(pi, async (args) => {
+      const out = isThreadLookup(args)
+        ? JSON.stringify({ data: { node: { pullRequest: { number: 9, repository: { nameWithOwner: "o/other" } } } } })
+        : JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } });
+      return ghOk(out);
+    });
+    const res = await tools[0].execute(
+      "tc1",
+      { action: "resolve", owner: "o", repo: "r", number: 7, threadIds: ["PRRT_1"], disposition: "addressed" },
+      undefined,
+      undefined,
+      { cwd: "/x" },
+    );
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain("belongs to o/other#9");
   });
 });

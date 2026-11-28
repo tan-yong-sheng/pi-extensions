@@ -74,6 +74,10 @@ export interface MergeTarget {
   admin?: boolean;
   /** GraphQL mergePullRequest whose owner/repo/number could not all be resolved. */
   graphqlIncomplete?: boolean;
+  /** Why this route cannot be validated at all (file-backed query, foreign host). */
+  unverifiable?: string;
+  /** Literal pullRequestId from a mergePullRequest mutation, when present. */
+  pullRequestId?: string;
   cwd: string;
   /** True when the cwd could not be resolved statically (cd through a variable, etc.). */
   unresolvedCwd?: boolean;
@@ -125,6 +129,7 @@ const PR_MERGE_BOOL_FLAGS = new Set([
 function parsePrMergeArgs(args: string[]): MergeTarget | null {
   let repoOverride: string | undefined;
   let admin = false;
+  let disableAuto = false;
   let selector: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -138,6 +143,7 @@ function parsePrMergeArgs(args: string[]): MergeTarget | null {
       const name = eq === -1 ? a : a.slice(0, eq);
       const inline = eq === -1 ? undefined : a.slice(eq + 1);
       if (name === "--admin") { admin = true; continue; }
+      if (name === "--disable-auto") { disableAuto = true; continue; }
       if (PR_MERGE_VALUE_FLAGS.has(name)) {
         if (inline !== undefined) {
           if (name === "-R" || name === "--repo") repoOverride = inline;
@@ -171,9 +177,15 @@ function parsePrMergeArgs(args: string[]): MergeTarget | null {
     // Positional: number, url, or branch.
     if (selector === undefined) selector = a;
   }
+  // `--disable-auto` cancels a queued auto-merge; it never merges, so it is
+  // not a merge attempt and must not be gated.
+  if (disableAuto) return null;
   const t: MergeTarget = { label: "gh pr merge", cwd: "" };
   if (repoOverride !== undefined) t.repoOverride = repoOverride;
   if (admin) t.admin = true;
+  if (repoOverride !== undefined && !isDefaultHost(repoOverride)) {
+    t.unverifiable = `the merge targets a non-github.com host (${repoOverride.split("/")[0]})`;
+  }
   if (selector !== undefined) {
     t.selector = selector;
     const n = Number(selector);
@@ -184,6 +196,9 @@ function parsePrMergeArgs(args: string[]): MergeTarget | null {
         t.number = parsed.number;
         t.owner = parsed.owner;
         t.repoName = parsed.repo;
+        if (!DEFAULT_HOSTS.has(parsed.host.toLowerCase())) {
+          t.unverifiable = `the PR URL points at a non-github.com host (${parsed.host})`;
+        }
       }
     }
   }
@@ -222,13 +237,23 @@ export function injectMatchHeadCommit(command: string, oid: string): string | nu
   return `${command.slice(0, at)} --match-head-commit ${oid}${command.slice(at)}`;
 }
 
-/** Parse a GitHub PR URL into owner/repo/number. */
-export function parsePrUrl(url: string): { owner: string; repo: string; number: number } | null {
+/** Parse a GitHub PR URL into owner/repo/number, keeping the host for the host check. */
+export function parsePrUrl(url: string): { owner: string; repo: string; number: number; host: string } | null {
   const m = PR_URL_RE.exec(url);
   if (!m) return null;
   const number = Number(m[3]);
   if (!Number.isInteger(number) || number <= 0) return null;
-  return { owner: m[1], repo: m[2], number };
+  const host = /https?:\/\/([^/]+)\//.exec(url)?.[1] ?? "github.com";
+  return { owner: m[1], repo: m[2], number, host };
+}
+
+const DEFAULT_HOSTS = new Set(["github.com", "www.github.com"]);
+
+/** True when a repo override (OWNER/REPO or HOST/OWNER/REPO) points at github.com. */
+export function isDefaultHost(repoSpec: string): boolean {
+  const parts = repoSpec.split("/").filter((p) => p.length > 0);
+  if (parts.length <= 2) return true;
+  return DEFAULT_HOSTS.has(parts[0].toLowerCase());
 }
 
 /** Parse a REST merge endpoint path into owner/repo/number. */
@@ -243,6 +268,8 @@ export function parseRestMergeEndpoint(endpoint: string): { owner: string; repo:
 /** Parse `gh api ...` args. */
 function parseGhApiArgs(args: string[]): MergeTarget | null {
   let method = "GET";
+  let sawInput = false;
+  let hostnameFlag: string | undefined;
   const positionals: string[] = [];
   const fields: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -264,6 +291,19 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
         let fv: string | undefined = inline;
         if (fv === undefined && i + 1 < args.length) { i++; fv = args[i]; }
         if (fv !== undefined) fields.push(fv);
+        continue;
+      }
+      if (name === "--input") {
+        sawInput = true;
+        if (inline === undefined && i + 1 < args.length) i++;
+        continue;
+      }
+      if (name === "--hostname") {
+        hostnameFlag = inline;
+        if (hostnameFlag === undefined && i + 1 < args.length) {
+          i++;
+          hostnameFlag = args[i];
+        }
         continue;
       }
       if (GH_API_VALUE_FLAGS.has(name)) {
@@ -302,8 +342,29 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
   // GraphQL merge mutation.
   const isGraphql = endpoint === "graphql" || positionals.some((p) => p === "graphql");
   if (isGraphql) {
+    const hostname = hostnameFlag;
+    if (hostname !== undefined && !DEFAULT_HOSTS.has(hostname.toLowerCase())) {
+      return {
+        label: "gh api graphql mergePullRequest",
+        cwd: "",
+        unverifiable: `the request targets a non-github.com host (${hostname})`,
+      };
+    }
     const queryField = fields.find((f) => f.startsWith("query="));
     const query = queryField ? queryField.slice("query=".length) : "";
+    // A query read from a file, stdin, or --input cannot be inspected, so a
+    // mergePullRequest inside it would skip every check. Refuse it.
+    if (queryField === undefined || query.startsWith("@")) {
+      if (sawInput || query.startsWith("@")) {
+        return {
+          label: "gh api graphql mergePullRequest",
+          cwd: "",
+          unverifiable:
+            "the GraphQL query is read from a file or stdin, so a mergePullRequest inside it cannot be inspected",
+        };
+      }
+      return null;
+    }
     if (!query.includes("mergePullRequest")) return null;
     const t: MergeTarget = { label: "gh api graphql mergePullRequest", graphqlIncomplete: true, cwd: "" };
     let owner: string | undefined;
@@ -320,6 +381,17 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
         const n = Number(val);
         if (Number.isInteger(n) && n > 0) number = n;
       }
+    }
+    // mergePullRequest merges pullRequestId; owner/repo/number only describe
+    // the query variables. A literal id (or a variable holding one) can name a
+    // different PR than the one the variables point at, so it is checked
+    // against the resolved target before the merge is allowed.
+    const literal = /pullRequestId\s*:\s*"([^"]+)"/.exec(query);
+    const variable = /pullRequestId\s*:\s*\$(\w+)/.exec(query);
+    if (literal) t.pullRequestId = literal[1];
+    else if (variable) {
+      const f = fields.find((x) => x.startsWith(`${variable[1]}=`));
+      if (f) t.pullRequestId = f.slice(variable[1].length + 1);
     }
     if (owner && repo && number !== undefined) {
       t.owner = owner;
@@ -687,6 +759,111 @@ const HEAD_OID_QUERY =
   "query($owner:String!,$repo:String!,$number:Int!){" +
   "repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}}";
 
+const NODE_PR_QUERY =
+  "query($id:ID!){node(id:$id){... on PullRequest{number repository{nameWithOwner}}}}";
+
+/** Resolve a PullRequest node id to its repository and number. */
+export async function fetchPullRequestById(
+  id: string,
+  runGh: GhRunner,
+): Promise<{ owner?: string; repo?: string; number?: number; error?: string }> {
+  const res = await runGh(
+    ["api", "graphql", "-f", `query=${NODE_PR_QUERY}`, "-F", `id=${id}`],
+    undefined,
+  );
+  if (!res.ok) {
+    return { error: (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300) };
+  }
+  let data: {
+    data?: { node?: { number?: number; repository?: { nameWithOwner?: string } } | null };
+    errors?: { message?: string }[];
+  };
+  try {
+    data = JSON.parse(res.stdout) as typeof data;
+  } catch {
+    return { error: "gh api graphql returned non-JSON output" };
+  }
+  if (data.errors && data.errors.length > 0) {
+    return { error: data.errors.map((e) => e.message ?? "unknown").join("; ").slice(0, 300) };
+  }
+  const node = data.data?.node;
+  const nameWithOwner = node?.repository?.nameWithOwner;
+  const number = node?.number;
+  if (typeof nameWithOwner !== "string" || typeof number !== "number") {
+    return { error: "no pull request has that id" };
+  }
+  const slash = nameWithOwner.indexOf("/");
+  if (slash <= 0) return { error: `unexpected repository name "${nameWithOwner}"` };
+  return { owner: nameWithOwner.slice(0, slash), repo: nameWithOwner.slice(slash + 1), number };
+}
+
+const THREAD_PR_QUERY =
+  "query($id:ID!){node(id:$id){... on PullRequestReviewThread{pullRequest{number repository{nameWithOwner}}}}}";
+
+/**
+ * Which pull request a review thread belongs to. A thread id from one PR would
+ * otherwise close or answer a conversation on another PR.
+ */
+export async function threadPullRequest(
+  threadId: string,
+  runGh: GhRunner,
+): Promise<{ owner?: string; repo?: string; number?: number; error?: string }> {
+  const res = await runGh(
+    ["api", "graphql", "-f", `query=${THREAD_PR_QUERY}`, "-F", `id=${threadId}`],
+    undefined,
+  );
+  if (!res.ok) {
+    return { error: (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300) };
+  }
+  let data: {
+    data?: {
+      node?: {
+        pullRequest?: { number?: number; repository?: { nameWithOwner?: string } };
+      } | null;
+    };
+    errors?: { message?: string }[];
+  };
+  try {
+    data = JSON.parse(res.stdout) as typeof data;
+  } catch {
+    return { error: "gh api graphql returned non-JSON output" };
+  }
+  if (data.errors && data.errors.length > 0) {
+    return { error: data.errors.map((e) => e.message ?? "unknown").join("; ").slice(0, 300) };
+  }
+  const pr = data.data?.node?.pullRequest;
+  const nameWithOwner = pr?.repository?.nameWithOwner;
+  const number = pr?.number;
+  if (typeof nameWithOwner !== "string" || typeof number !== "number") {
+    return { error: "no review thread has that id" };
+  }
+  const slash = nameWithOwner.indexOf("/");
+  if (slash <= 0) return { error: `unexpected repository name "${nameWithOwner}"` };
+  return { owner: nameWithOwner.slice(0, slash), repo: nameWithOwner.slice(slash + 1), number };
+}
+
+/** Refuse a thread id that belongs to a different pull request. */
+async function checkThreadOwnership(
+  threadId: string,
+  owner: string,
+  repo: string,
+  number: number,
+  runGh: GhRunner,
+): Promise<string | undefined> {
+  const ownerPr = await threadPullRequest(threadId, runGh);
+  if (ownerPr.error) {
+    return `could not verify that thread ${threadId} belongs to ${owner}/${repo}#${number}: ${ownerPr.error}`;
+  }
+  if (
+    ownerPr.owner !== owner ||
+    ownerPr.repo?.toLowerCase() !== repo.toLowerCase() ||
+    ownerPr.number !== number
+  ) {
+    return `thread ${threadId} belongs to ${ownerPr.owner}/${ownerPr.repo}#${ownerPr.number}, not ${owner}/${repo}#${number}`;
+  }
+  return undefined;
+}
+
 /** List every review thread on a PR, paginated. Exported for tests. */
 export async function fetchReviewThreads(
   owner: string,
@@ -930,6 +1107,15 @@ export async function checkMergeTarget(
   if (target.admin) {
     return { allow: false, reasons: ["`gh pr merge --admin` bypasses branch protection and merge requirements"], error: "admin" };
   }
+  if (target.unverifiable) {
+    return {
+      allow: false,
+      reasons: [
+        `this merge route cannot be verified: ${target.unverifiable}; use \`gh pr merge <n>\` or the GitHub UI so the guard can check it`,
+      ],
+      error: "unverifiable",
+    };
+  }
   if (target.graphqlIncomplete) {
     return {
       allow: false,
@@ -960,6 +1146,32 @@ export async function checkMergeTarget(
     return { allow: false, reasons: [`could not verify merge criteria: ${fetched.error ?? "unknown"}`], error: "fetch" };
   }
   const snapshot = fetched.snapshot;
+
+  // mergePullRequest merges the node named by pullRequestId, which need not be
+  // the PR the owner/repo/number variables describe. Resolve the id and refuse
+  // a merge whose mutation targets a different pull request.
+  if (target.pullRequestId) {
+    const idPr = await fetchPullRequestById(target.pullRequestId, runGh);
+    if (idPr.error) {
+      return {
+        allow: false,
+        reasons: [`could not verify that pullRequestId ${target.pullRequestId} is PR #${snapshot.number}: ${idPr.error}`],
+        error: "pull-request-id",
+        headRefOid: snapshot.headRefOid ?? undefined,
+      };
+    }
+    if (idPr.owner !== resolved.owner || idPr.repo !== resolved.repo || idPr.number !== resolved.number) {
+      return {
+        allow: false,
+        reasons: [
+          `the mutation targets ${idPr.owner}/${idPr.repo}#${idPr.number} via pullRequestId, not ${resolved.owner}/${resolved.repo}#${resolved.number}`,
+        ],
+        error: "pull-request-id",
+        headRefOid: snapshot.headRefOid ?? undefined,
+      };
+    }
+  }
+
   const verdict = evaluateMerge(snapshot);
   if (!verdict.allow) {
     return { ...verdict, headRefOid: snapshot.headRefOid ?? undefined };
@@ -1044,8 +1256,13 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
             true,
           );
         }
-        const results = [];
+        const results: { id: string; ok: boolean; error?: string }[] = [];
         for (const id of ids) {
+          const foreign = await checkThreadOwnership(id, owner, repo, number, runGh);
+          if (foreign) {
+            results.push({ id, ok: false, error: foreign });
+            continue;
+          }
           const r = await resolveReviewThread(id, runGh);
           results.push({ id, ok: r.ok, error: r.error });
         }
@@ -1070,6 +1287,8 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
       // reply
       if (!params.threadId) return textResult("action=reply needs threadId (node id from action=list)", { ok: false }, true);
       if (!params.body || !params.body.trim()) return textResult("action=reply needs a non-empty body", { ok: false }, true);
+      const foreign = await checkThreadOwnership(params.threadId, owner, repo, number, runGh);
+      if (foreign) return textResult(foreign, { ok: false }, true);
       const replied = await replyToReviewThread(params.threadId, params.body, runGh);
       if (!replied.ok) return textResult(`Reply failed: ${replied.error ?? "unknown"}`, { ok: false }, true);
       return textResult(`Replied on review thread ${params.threadId}.`, { ok: true, threadId: params.threadId });
@@ -1106,10 +1325,43 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
     }
 
     // Pin the merge to the exact head we validated. GitHub then refuses the
-    // merge itself if the PR moved between this check and the merge.
-    if (heads.length === 1) {
-      const pinned = injectMatchHeadCommit(command, heads[0]);
-      if (pinned !== null) event.input.command = pinned;
+    // merge itself if the PR moved between this check and the merge. A route
+    // that cannot carry the pin (gh api REST or GraphQL, several merges in one
+    // command) is refused rather than merged on a stale check.
+    if (heads.length !== 1) {
+      return {
+        block: true,
+        reason:
+          "PR merge blocked by pr-merge-guard. This command merges more than one pull request, so a single " +
+          "validated head cannot be pinned; merge them one at a time with `gh pr merge <n>`.",
+      };
+    }
+    const pinned = injectMatchHeadCommit(command, heads[0]);
+    if (pinned === null) {
+      return {
+        block: true,
+        reason:
+          `PR merge blocked by pr-merge-guard (validated head ${heads[0]}): this route cannot be pinned to the ` +
+          "validated head, so the PR could move between the check and the merge. Use `gh pr merge <n>` or the GitHub UI.",
+      };
+    }
+    event.input.command = pinned;
+  });
+
+  // A missing gh silently disables every check, so say so once instead of
+  // blocking each merge with no explanation of why.
+  pi.on("session_start", async (_event, ctx) => {
+    const probe = await runGh(["--version"], undefined);
+    if (probe.ok) return;
+    const message =
+      "pr-merge-guard: gh CLI not found (" +
+      (probe.stderr || probe.stdout || `exit ${probe.code}`).trim().slice(0, 200) +
+      "); every PR merge will be blocked until it is on PATH or PI_PR_GUARD_GH points at it.";
+    try {
+      const ui = (ctx as { ui?: { setStatus?: (key: string, text: string) => void } }).ui;
+      ui?.setStatus?.("pr-merge-guard", message);
+    } catch {
+      // Status reporting must never affect the guard.
     }
   });
 }

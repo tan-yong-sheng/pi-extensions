@@ -265,6 +265,18 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 			"The extension only activates under NONO_CAP_FILE, which the sandbox itself sets. Installing the binary does not sandbox a session by itself.",
 	},
 	{
+		name: "gh",
+		label: "gh (GitHub CLI)",
+		purpose: "Reads pull request state and resolves review threads; required by the PR merge guard.",
+		consumers: ["pr-merge-guard.ts"],
+		severity: "optional",
+		envVar: "PI_PR_GUARD_GH",
+		install: "none",
+		source: "https://github.com/cli/cli",
+		degradeMode:
+			"Every merge is blocked because the guard cannot verify it, and one session_start warning names the missing binary.",
+	},
+	{
 		name: "git",
 		label: "git",
 		purpose: "Version control; required by the repository guards.",

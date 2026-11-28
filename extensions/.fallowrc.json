@@ -15,6 +15,7 @@
     "orca-titlebar-spinner.ts",
     "pi-perf.ts",
     "queue-steer/index.ts",
+    "pr-merge-guard.ts",
     "protected-paths.ts",
     "rtk.ts",
     "scheduler.ts",
