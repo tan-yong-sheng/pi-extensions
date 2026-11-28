@@ -17,7 +17,13 @@
 //
 // Privacy: a path is filtered at record time, so a denylisted path is
 // never written to the log and no peer can learn it existed. The denylist
-// is a module constant — no configuration, no environment variable.
+// is a module constant — no configuration, no environment variable. It is
+// a sample of well-known secret homes and file names, not a guarantee: a
+// credential file with an unrecognized name still reaches the log.
+//
+// The kill rule's counters live in each session's own log and are
+// cumulative: a guard rebuilt after a reload or a new peer service resumes
+// from the persisted numbers, so restarting cannot reset the experiment.
 //
 // Known gap: writes performed by the `bash` tool are invisible here; only
 // the `write` and `edit` tools are observed.
@@ -41,6 +47,9 @@ export type WriteStats = {
 	warned: number;
 	/** Warnings this session answered with a read of the same path. */
 	reread: number;
+	/** Warnings whose write completed before any read: the agent overwrote
+	 * the file it was warned about. Counted apart, not counted as success. */
+	overwritten: number;
 };
 
 export type WriteLog = {
@@ -75,6 +84,16 @@ const DENIED_PATH_SEGMENTS = [
 	".azure",
 	".kube",
 	".password-store",
+	".docker",
+];
+
+/** Path fragments that must never reach a shared log — the credential homes
+ * that live inside an otherwise harmless directory (`.config`, `.docker`).
+ * Matched against a slash-normalized path, so Windows separators agree. */
+const DENIED_PATH_FRAGMENTS = [
+	"/.config/gcloud/",
+	"/.config/gh/hosts.yml",
+	"/.docker/config.json",
 ];
 
 /** File names that must never reach a shared log. */
@@ -87,15 +106,34 @@ const DENIED_FILE_NAMES = [
 	"id_dsa",
 	"id_ecdsa",
 	"id_ed25519",
+	".git-credentials",
+	".netrc",
+	".npmrc",
+	".pypirc",
+	".pgpass",
+	"terraform.tfstate",
 ];
 
-const DENIED_FILE_SUFFIXES = [".env", ".pem", ".key", ".p12", ".pfx", ".keystore"];
+const DENIED_FILE_SUFFIXES = [
+	".env",
+	".pem",
+	".key",
+	".p12",
+	".pfx",
+	".keystore",
+	".jks",
+	".ovpn",
+	".tfstate",
+	"_credentials.json",
+];
 
 /** True when the path must never be published to peers. */
 export function isDeniedPath(path: string): boolean {
 	const segments = path.split(/[\\/]/);
 	if (segments.some((segment) => DENIED_PATH_SEGMENTS.includes(segment))) return true;
 	if (segments.some((segment) => DENIED_FILE_NAMES.includes(segment))) return true;
+	const slashed = path.split("\\").join("/").toLowerCase();
+	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
 	const name = basename(path).toLowerCase();
 	if (DENIED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
 	// ".env", ".env.local", ".env.production" — every dotfile variant.
@@ -109,6 +147,15 @@ export function isDeniedPath(path: string): boolean {
  * which is exactly the case where a collision starts. */
 export function normalizeWritePath(path: string, cwd: string): string {
 	return resolve(cwd, path);
+}
+
+/** The key two paths are compared by. macOS and Windows treat differently
+ * cased paths as one file, so the guard must too or a collision slips
+ * through on exactly those platforms. */
+export function pathKey(path: string): string {
+	return process.platform === "darwin" || process.platform === "win32"
+		? path.toLowerCase()
+		: path;
 }
 
 /** Read a peer's write log. A missing or broken log means "no writes". */
@@ -127,11 +174,15 @@ export function readWriteLog(path: string): WriteLog | null {
 			if (!entry || typeof entry.path !== "string" || typeof entry.ts !== "number") continue;
 			writes.push({ path: entry.path, ts: entry.ts });
 		}
-		const stats = parsed.stats ?? { warned: 0, reread: 0 };
+		const stats: Partial<WriteStats> = parsed.stats ?? {};
 		return {
 			v: 1,
 			writes,
-			stats: { warned: Number(stats.warned) || 0, reread: Number(stats.reread) || 0 },
+			stats: {
+				warned: Number(stats.warned) || 0,
+				reread: Number(stats.reread) || 0,
+				overwritten: Number(stats.overwritten) || 0,
+			},
 		};
 	} catch {
 		return null;
@@ -172,7 +223,7 @@ export type CollisionGuard = {
 	onToolCall(toolName: string, toolCallId: string, path: string | undefined): void;
 	/** Called after a tool ran: records the write, or counts the re-read. */
 	onToolExecutionEnd(toolName: string, toolCallId: string, path: string | undefined, isError: boolean): void;
-	/** The warning text this session would emit for a path. */
+	/** The kill rule's counters, cumulative for this session. */
 	stats(): WriteStats;
 };
 
@@ -199,12 +250,17 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 	const pending = new Map<string, PendingCall>();
 	/** Paths currently being written, by tool call id. */
 	const calls = new Map<string, PendingCall>();
-	let warned = 0;
-	let reread = 0;
+	// Resume the experiment's counters from the log this session already
+	// published. A rebuilt guard would otherwise restart at zero and
+	// overwrite the only record the kill rule has.
+	const prior = enabled ? readWriteLog(logPath)?.stats : undefined;
+	let warned = prior?.warned ?? 0;
+	let reread = prior?.reread ?? 0;
+	let overwritten = prior?.overwritten ?? 0;
 
 	function ownLog(): WriteLog {
 		const existing = readWriteLog(logPath);
-		return existing ?? { v: 1, writes: [], stats: { warned: 0, reread: 0 } };
+		return existing ?? { v: 1, writes: [], stats: { warned: 0, reread: 0, overwritten: 0 } };
 	}
 
 	function peerLog(instanceId: string): WriteLog | null {
@@ -231,7 +287,7 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 		writeWriteLog(logPath, {
 			v: 1,
 			writes: log.writes,
-			stats: { warned, reread },
+			stats: { warned, reread, overwritten },
 		});
 	}
 
@@ -246,17 +302,23 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 			if (isDeniedPath(absolute)) return;
 			if (warned >= COLLISION_MAX_PER_SESSION) return;
 			const at = now();
+			let emittedAny = false;
 			for (const peer of otherPeers()) {
-				const key = JSON.stringify([peer.instanceId, absolute]);
+				// Stop at the session cap rather than at the first peer: every
+				// warning is one steered line, and a three-way collision is
+				// three of them.
+				if (warned >= COLLISION_MAX_PER_SESSION) break;
+				const key = JSON.stringify([peer.instanceId, pathKey(absolute)]);
 				if ((emitted.get(key) ?? 0) >= COLLISION_MAX_PER_PAIR) continue;
 				const log = peerLog(peer.instanceId);
 				if (!log) continue;
 				const hit = log.writes.find(
-					(entry) => entry.path === absolute && at - entry.ts <= COLLISION_WINDOW_MS,
+					(entry) => pathKey(entry.path) === pathKey(absolute) && at - entry.ts <= COLLISION_WINDOW_MS,
 				);
 				if (!hit) continue;
 				emitted.set(key, (emitted.get(key) ?? 0) + 1);
 				warned += 1;
+				emittedAny = true;
 				const minutes = Math.max(0, Math.round((at - hit.ts) / 60_000));
 				const age = minutes === 0 ? "just now" : `${minutes}min ago`;
 				options.warn(
@@ -266,10 +328,12 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 				if (call) {
 					call.warnedPeer = { instanceId: peer.instanceId, name: peer.name };
 					call.warnedAt = at;
-					pending.set(absolute, { ...call });
+					pending.set(pathKey(absolute), { ...call });
 				}
-				break;
 			}
+			// Persist the warning as it is emitted: an agent that stops or
+			// switches paths right after a warning still owes the denominator.
+			if (emittedAny) publishWrites();
 		},
 
 		onToolExecutionEnd(toolName, toolCallId, path, isError) {
@@ -277,16 +341,19 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 			const call = calls.get(toolCallId);
 			calls.delete(toolCallId);
 			if (toolName === "read") {
+				// A read that failed is not evidence the agent responded.
+				if (isError) return;
 				const absolute = call?.path ?? (path ? normalizeWritePath(path, self.cwd) : undefined);
 				if (!absolute) return;
-				const waiting = pending.get(absolute);
+				const key = pathKey(absolute);
+				const waiting = pending.get(key);
 				if (!waiting || waiting.warnedAt === undefined) return;
 				if (now() - waiting.warnedAt > COLLISION_REREAD_WINDOW_MS) {
-					pending.delete(absolute);
+					pending.delete(key);
 					return;
 				}
 				reread += 1;
-				pending.delete(absolute);
+				pending.delete(key);
 				publishWrites();
 				return;
 			}
@@ -295,15 +362,25 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 			const absolute = call?.path ?? (path ? normalizeWritePath(path, self.cwd) : undefined);
 			if (!absolute) return;
 			if (isDeniedPath(absolute)) return;
+			// The warned write completed: the agent overwrote the file without
+			// re-reading it. Count it apart and stop waiting — a read from
+			// here on is verification, not a response to the warning.
+			const key = pathKey(absolute);
+			const waiting = pending.get(key);
+			if (waiting && waiting.warnedAt !== undefined && waiting.warnedAt === call?.warnedAt) {
+				overwritten += 1;
+				pending.delete(key);
+			}
 			const log = ownLog();
 			const writes = [{ path: absolute, ts: now() }, ...log.writes]
 				.slice(0, COLLISION_MAX_ENTRIES);
-			writeWriteLog(logPath, { v: 1, writes, stats: { warned, reread } });
+			writeWriteLog(logPath, { v: 1, writes, stats: { warned, reread, overwritten } });
 			cache.delete(self.instanceId);
 		},
 
+		/** The kill rule's counters, cumulative for this session. */
 		stats() {
-			return { warned, reread };
+			return { warned, reread, overwritten };
 		},
 	};
 }

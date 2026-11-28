@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
 import {
 	COLLISION_MAX_PER_PAIR,
+	COLLISION_MAX_PER_SESSION,
 	createCollisionGuard,
 	isDeniedPath,
 	readWriteLog,
@@ -139,7 +140,7 @@ describe("collision guard", () => {
 		guardB.onToolCall("read", "c3", "/tmp/project/app.ts");
 		guardB.onToolExecutionEnd("read", "c3", undefined, false);
 
-		expect(guardB.stats()).toEqual({ warned: 1, reread: 1 });
+		expect(guardB.stats()).toEqual({ warned: 1, reread: 1, overwritten: 0 });
 	});
 
 	test("forgets a peer's write once the window has passed", async () => {
@@ -220,7 +221,6 @@ describe("collision guard", () => {
 		expect(isDeniedPath("/home/u/.ssh/config")).toBe(true);
 		expect(isDeniedPath("/home/u/.gnupg/secring.gpg")).toBe(true);
 		expect(isDeniedPath("/home/u/.aws/credentials")).toBe(true);
-		expect("/home/u/.aws/credentials").toBeTruthy();
 		expect(isDeniedPath("/home/u/project/.env")).toBe(true);
 		expect(isDeniedPath("/home/u/project/.env.local")).toBe(true);
 		expect(isDeniedPath("/home/u/project/server.pem")).toBe(true);
@@ -228,5 +228,157 @@ describe("collision guard", () => {
 		expect(isDeniedPath("/etc/shadow")).toBe(true);
 		expect(isDeniedPath("/home/u/project/app.ts")).toBe(false);
 		expect(isDeniedPath("/home/u/project/environment.ts")).toBe(false);
+	});
+
+	test("the denylist covers the credential homes inside .config and .docker", () => {
+		expect(isDeniedPath("/home/u/.config/gcloud/application_default_credentials.json")).toBe(true);
+		expect(isDeniedPath("/home/u/.config/gh/hosts.yml")).toBe(true);
+		expect(isDeniedPath("/home/u/.docker/config.json")).toBe(true);
+		expect(isDeniedPath("/home/u/.git-credentials")).toBe(true);
+		expect(isDeniedPath("/home/u/.netrc")).toBe(true);
+		expect(isDeniedPath("/home/u/.npmrc")).toBe(true);
+		expect(isDeniedPath("/home/u/project/terraform.tfstate")).toBe(true);
+		expect(isDeniedPath("/home/u/project/cert.jks")).toBe(true);
+		expect(isDeniedPath("/home/u/project/app.ts")).toBe(false);
+	});
+
+	test("a failed read does not count as the agent responding", async () => {
+		const { a, b } = await twoSessions("collision-failedread-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		write(guardA, "c1", "/tmp/project/app.ts");
+		guardB.onToolCall("write", "c2", "/tmp/project/app.ts");
+		guardB.onToolCall("read", "c3", "/tmp/project/app.ts");
+		guardB.onToolExecutionEnd("read", "c3", undefined, true);
+
+		expect(guardB.stats()).toEqual({ warned: 1, reread: 0, overwritten: 0 });
+	});
+
+	test("a failed write is not recorded as a peer write", async () => {
+		const { a, b } = await twoSessions("collision-failedwrite-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		guardA.onToolCall("write", "c1", "/tmp/project/app.ts");
+		guardA.onToolExecutionEnd("write", "c1", undefined, true);
+		guardB.onToolCall("write", "c2", "/tmp/project/app.ts");
+
+		expect(warnings).toEqual([]);
+	});
+
+	test("a warned write that completes is counted apart from a re-read", async () => {
+		const { a, b } = await twoSessions("collision-overwrite-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		write(guardA, "c1", "/tmp/project/app.ts");
+		guardB.onToolCall("write", "c2", "/tmp/project/app.ts");
+		guardB.onToolExecutionEnd("write", "c2", undefined, false);
+		// A read after the overwrite is verification, not a response.
+		guardB.onToolCall("read", "c3", "/tmp/project/app.ts");
+		guardB.onToolExecutionEnd("read", "c3", undefined, false);
+
+		expect(guardB.stats()).toEqual({ warned: 1, reread: 0, overwritten: 1 });
+	});
+
+	test("the warning count survives a rebuilt guard", async () => {
+		const { a, b } = await twoSessions("collision-rebuild-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		write(guardA, "c1", "/tmp/project/app.ts");
+		guardB.onToolCall("write", "c2", "/tmp/project/app.ts");
+
+		expect(guardB.stats().warned).toBe(1);
+		// A rebuilt guard (a reload, a new peer service) resumes from the log.
+		const rebuilt = guardFor(b, warnings, () => at);
+		expect(rebuilt.stats().warned).toBe(1);
+	});
+
+	test("the warning is persisted as soon as it is emitted", async () => {
+		const { a, b } = await twoSessions("collision-persist-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		write(guardA, "c1", "/tmp/project/app.ts");
+		guardB.onToolCall("write", "c2", "/tmp/project/app.ts");
+
+		const logPath = b.registry.paths.writeLogPathFor(b.registry.self.instanceId);
+		expect(readWriteLog(logPath)?.stats.warned).toBe(1);
+	});
+
+	test("the session cap stops warnings after ten", async () => {
+		const { a, b } = await twoSessions("collision-cap-", "/tmp");
+		let at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		for (let i = 0; i < COLLISION_MAX_PER_SESSION + 3; i += 1) {
+			// Step past the peer-log cache TTL so each write is seen fresh.
+			at += 10_000;
+			write(guardA, `c${i}`, `/tmp/project/file-${i}.ts`);
+			guardB.onToolCall("write", `b${i}`, `/tmp/project/file-${i}.ts`);
+		}
+
+		expect(warnings).toHaveLength(COLLISION_MAX_PER_SESSION);
+	});
+
+	test("the write log is removed with the peer registration", async () => {
+		const { a } = await twoSessions("collision-cleanup-", "/tmp");
+		const at = Date.now();
+		const guardA = guardFor(a, [], () => at);
+
+		write(guardA, "c1", "/tmp/project/app.ts");
+		const logPath = a.registry.paths.writeLogPathFor(a.registry.self.instanceId);
+		expect(existsSync(logPath)).toBe(true);
+
+		a.registry.removePeer(a.registry.self);
+
+		expect(existsSync(logPath)).toBe(false);
+	});
+
+	test("every matching peer is named, not just the first", async () => {
+		const dir = tempDir("collision-multi-");
+		const mk = (id: string, name: string) =>
+			createPeerService({
+				agentDir: dir,
+				tmpRoot: dir,
+				session: { id, name, cwd: "/tmp" },
+				host: host(name),
+			});
+		const a = mk("session-a", "alpha");
+		const b = mk("session-b", "beta");
+		const c = mk("session-c", "gamma");
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+			await c.stop();
+		});
+		await a.start();
+		await b.start();
+		await c.start();
+
+		const at = Date.now();
+		const warnings: string[] = [];
+		write(guardFor(a, [], () => at), "a1", "/tmp/project/app.ts");
+		write(guardFor(b, [], () => at), "b1", "/tmp/project/app.ts");
+		const guardC = guardFor(c, warnings, () => at);
+		guardC.onToolCall("write", "c1", "/tmp/project/app.ts");
+
+		expect(warnings).toHaveLength(2);
+		expect(warnings.join("\n")).toContain('session "alpha"');
+		expect(warnings.join("\n")).toContain('session "beta"');
 	});
 });

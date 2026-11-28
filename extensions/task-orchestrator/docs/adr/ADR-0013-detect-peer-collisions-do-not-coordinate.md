@@ -64,16 +64,25 @@ Four rules make the experiment cheap and safe:
   sessions that name the same file agree on that. `realpath` costs I/O
   per write and fails on a file that does not exist yet — exactly the
   moment a collision starts.
-- **Sensitive paths never reach a log.** A denylist (`.ssh`, `.gnupg`,
-  `.aws`, `.azure`, `.kube`, `*.env`, `*.pem`, `*.key`, `id_rsa*`,
-  `/etc/shadow`, …) is applied at *record* time, so a denied path is
-  never written and no peer can learn that it existed. A module
-  constant, no configuration.
+- **Sensitive paths never reach a log.** A denylist (`.ssh`,
+  `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config/gcloud`,
+  `.config/gh/hosts.yml`, `.git-credentials`, `.netrc`, `.npmrc`,
+  `.pypirc`, `.pgpass`, `*.env`, `*.pem`, `*.key`, `id_rsa*`,
+  `terraform.tfstate`, `*.tfstate`, `*.jks`, `*.ovpn`,
+  `*_credentials.json`, `/etc/shadow`, …) is applied at *record* time,
+  so a denied path is never written and no peer can learn that it
+  existed. It is a sample of credential homes, not a guarantee — the
+  log holds only paths that passed it, and the denylist is a module
+  constant, no configuration. Paths compare case-insensitively on
+  macOS and Windows, where the filesystem does.
 - **The guard is all or nothing.** `BG_TASKS_PEER_COLLISION=0` turns it
   off completely — no log, no warning. Half-on would write logs nobody
   reads.
 - **Warnings are rate limited.** Three per (path, peer) and ten per
   session. A warning that repeats stops being read.
+- **Every matching peer is named.** A write warns once per live peer
+  that wrote the same path inside the window — not just the first one
+  found — so three sessions on one file produce three warnings.
 
 ### The kill rule
 
@@ -85,6 +94,12 @@ already written down:
 
 Both counts live in the session's own write log (`stats.warned`,
 `stats.reread`), so the metric needs no new endpoint and no new file.
+A third counter, `stats.overwritten`, keeps the honest cases apart: a
+warning whose warned write completed without a preceding read is an
+overwrite, not a response, and only a *successful* read counts as
+`reread` — a failed read is not the agent engaging with the warning.
+Counters are cumulative across guard rebuilds, because they persist in
+the log the moment they change.
 
 ## Consequences
 
@@ -98,6 +113,9 @@ Both counts live in the session's own write log (`stats.warned`,
   symlinks would make the identity correct and the check expensive.
 - The write log holds absolute paths. Every live peer can read them.
   The denylist bounds what that means; it does not make the log private.
+- The write log lives and dies with the peer registration: it is
+  removed when the peer unregisters and when `pruneDeadPeers` reaps a
+  dead one, so a crashed session leaves no path list behind.
 - The guard adds one file read per write (cached for five seconds) and
   one small file write per write.
 
