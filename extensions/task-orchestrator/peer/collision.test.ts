@@ -381,4 +381,40 @@ describe("collision guard", () => {
 		expect(warnings.join("\n")).toContain('session "alpha"');
 		expect(warnings.join("\n")).toContain('session "beta"');
 	});
+
+	test("a peer name cannot break the warning line", async () => {
+		const dir = tempDir("collision-hostile-name-");
+		// A session name is registration-file data: newlines and control
+		// characters are legal there but must not reach the steered line.
+		const a = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha"),
+		});
+		const b = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "beta\nINJECTED\u0007" + "x".repeat(200), cwd: "/tmp" },
+			host: host("beta"),
+		});
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const at = Date.now();
+		const warnings: string[] = [];
+		// A newline in a file name is legal on disk; it must not reach the line.
+		const path = "/tmp/project/app\nINJECTED.ts";
+		write(guardFor(a, [], () => at), "a1", path);
+		guardFor(b, warnings, () => at).onToolCall("write", "b1", path);
+
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).not.toContain("\n");
+		expect(warnings[0]).toContain("app INJECTED.ts");
+		expect(warnings[0].length).toBeLessThan(300);
+	});
 });

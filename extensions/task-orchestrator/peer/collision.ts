@@ -33,6 +33,7 @@ import { randomBytes } from "node:crypto";
 import { basename, resolve } from "node:path";
 
 import { processAlive, type PeerRegistry } from "./registry.ts";
+import { boundedText } from "../../lib/output-limits.ts";
 
 /** One published write. */
 export type WriteEntry = {
@@ -234,6 +235,23 @@ type PendingCall = {
 	warnedAt?: number;
 };
 
+/** A peer name and a path are both untrusted text: a name comes from a
+ * registration file and a path can contain a newline. The warning is one
+ * steered line of context, so strip control characters and bound the line.
+ * The original path stays untouched for comparisons. */
+function displayPeerName(name: string): string {
+	return oneLine(name, 80) || "(unnamed)";
+}
+
+function displayPath(path: string): string {
+	return oneLine(path, 240);
+}
+
+function oneLine(text: string, maxChars: number): string {
+	const clean = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
+	return boundedText(clean, maxChars, "peer-collision").replace(/\s+/g, " ").trim();
+}
+
 /** Tracks the paths a session wrote, so peers can spot a collision before
  * they overwrite the same file (ADR-0013). */
 export function createCollisionGuard(options: CollisionGuardOptions): CollisionGuard {
@@ -322,7 +340,7 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 				const minutes = Math.max(0, Math.round((at - hit.ts) / 60_000));
 				const age = minutes === 0 ? "just now" : `${minutes}min ago`;
 				options.warn(
-					`peer-collision: session "${peer.name}" wrote ${absolute} ${age} — re-read before overwriting`,
+					`peer-collision: session "${displayPeerName(peer.name)}" wrote ${displayPath(absolute)} ${age} — re-read before overwriting`,
 				);
 				const call = calls.get(toolCallId);
 				if (call) {
