@@ -50,7 +50,7 @@ One entry per merged or rejected community PR. Format:
 ### PR #204 — docs(reports): record PR #201 and #202 triage lessons
 - **Author:** @tan-yong-sheng
 - **Decision:** merged (30bb880)
-- **Lesson:** The lessons report is itself a reviewable PR, and its worktree must live under `extensions/.worktrees/` — a worktree at the repo root fails the pre-push validate hook because `extensions/node_modules` is missing there. `git worktree remove --force` and `git branch -D` are both blocked by this repo's git guardrails, so a misplaced worktree stays on disk until the owner removes it.
+- **Lesson:** The lessons report is itself a reviewable PR. Its worktree must live under `extensions/.worktrees/` **and** must have `extensions/node_modules` copied in — a worktree at the repo root fails the pre-push validate hook because `extensions/node_modules` is missing there, and a fresh `extensions/.worktrees/*` worktree fails the same way until you copy the dependencies (`cp -a ../node_modules ./extensions/node_modules` from the agent-home checkout). `git worktree remove --force` and `git branch -D` are both blocked by this repo's git guardrails, so a misplaced worktree stays on disk until the owner removes it.
 
 ### PR #213 — feat(task-orchestrator): tell a session which peer sessions are live
 - **Author:** @tan-yong-sheng
