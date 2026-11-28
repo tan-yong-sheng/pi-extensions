@@ -276,7 +276,7 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		name: "gh",
 		label: "gh (GitHub CLI)",
 		purpose: "Reads pull request state and resolves review threads; required by the PR merge guard.",
-		consumers: ["pr-merge-guard.ts"],
+		consumers: ["pr-merge-guard/index.ts"],
 		severity: "optional",
 		envVar: "PI_PR_GUARD_GH",
 		// The guard spawns `gh`, so it only finds a PATH entry.
