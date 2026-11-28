@@ -578,6 +578,21 @@ async function resolveSubagentModel(
 	return { error: `Unknown model "${query}". Did you mean one of: ${rows.slice(0, 8).join(", ")}? Set params.model to an exact provider/model, or omit model to inherit.` };
 }
 
+/**
+ * Tool selection for a child run. A plain-name `--tools` list replaces the
+ * whole selection — extension tools included — so a child whose agent
+ * declares a narrow set (scout, planner, reviewer) loses `peer` and cannot
+ * hand a finding back to its parent or a sibling. `peer` is always kept;
+ * with no declared list the flag is omitted and the default selection
+ * already includes it.
+ */
+export function childToolSelection(tools: readonly string[] | undefined): string[] | undefined {
+	if (!tools || tools.length === 0) return undefined;
+	const merged = [...tools];
+	if (!merged.includes("peer")) merged.push("peer");
+	return merged;
+}
+
 export async function runSingleAgent(
 	defaultCwd: string,
 	dispatchDefaults: DispatchDefaults,
@@ -614,7 +629,8 @@ export async function runSingleAgent(
 	const perAgentThinking = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
 	const thinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinking;
 	if (thinking) args.push("--thinking", thinking);
-	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	const childTools = childToolSelection(agent.tools);
+	if (childTools) args.push("--tools", childTools.join(","));
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
 	const currentResult: SingleResult = {
@@ -886,7 +902,8 @@ export async function runSingleAgentBackground(
 	const effectiveThinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinkingBg;
 	if (effectiveModel) args.push("--model", effectiveModel);
 	if (effectiveThinking) args.push("--thinking", effectiveThinking);
-	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	const childToolsBg = childToolSelection(agent.tools);
+	if (childToolsBg) args.push("--tools", childToolsBg.join(","));
 	let promptFile: string | null = null;
 	if (agent.systemPrompt.trim()) {
 		const tmp = await writePromptToTempFilePersistent(agent.name, agent.systemPrompt);
