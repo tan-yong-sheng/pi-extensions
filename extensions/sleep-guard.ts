@@ -93,6 +93,26 @@ export function isForegroundWait(command: string, minWaitS = DEFAULT_MIN_WAIT_S)
   return false;
 }
 
+/**
+ * `gh` subcommands an agent polls while waiting for CI. Only consulted once a
+ * foreground sleep has already been found, so this never widens what blocks.
+ */
+const CI_POLL = /\bgh\s+(?:pr\s+(?:checks|view)\b|run\s+(?:watch|view)\b|api\s+(?:graphql\b|repos\/\S+\/(?:check-runs|actions\/runs)\b))/;
+
+/**
+ * A targeted reason for a `sleep` that only polls CI. The generic sleep block
+ * says "do not poll"; this names the door to use instead, because the
+ * CI-poll sleeps in the 30-day trace all hit the generic message and retried.
+ */
+export function ciWaitSteer(command: string): string | null {
+  if (!CI_POLL.test(command)) return null;
+  return [
+    "Blocked: this waits on CI with a foreground `sleep`.",
+    "Polling CI with sleep burns a turn per check and still reads a stale status.",
+    "Instead: check once now (`gh pr checks`), and if checks are still pending, background the watcher — `bg_task` running `gh pr checks --watch` or `gh run watch <id>` — so its completion wakes you. Do not sleep-loop.",
+  ].join("\n");
+}
+
 function blockReason(command: string): string {
   return [
     "Blocked: this command waits on a foreground `sleep`.",
@@ -116,6 +136,6 @@ export default function sleepGuard(pi: ExtensionAPI) {
     if (!isBashToolCall(event)) return;
     const command = String(event.input?.command ?? "");
     if (!isForegroundWait(command, minWaitS)) return;
-    return { block: true, reason: blockReason(command) };
+    return { block: true, reason: ciWaitSteer(command) ?? blockReason(command) };
   });
 }
