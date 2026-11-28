@@ -59,11 +59,23 @@ absent and the cwd still distinguishes the candidates.
 - `gitContext` is wired for the first time (`index.ts` passes
   `peerGitContext`). The peer listing's `git` field, which was declared
   but never populated, now appears on rows too.
-- The git probe is synchronous and cached. A listing of N peers costs at
-  most N `git rev-parse` calls per 30s window, and only for peers whose
-  cwd is a repository.
+- The git probe is synchronous and cached per cwd for 30s. An uncached
+  probe spawns three `git rev-parse` calls (`--show-toplevel`, `HEAD`,
+  `--abbrev-ref HEAD`, and the last two are skipped once the cwd proves
+  not to be a repository). So a listing of N peers costs at most 3(N)
+  calls per 30s, and in practice one set per distinct cwd, since peers
+  in one worktree share it. Measured: ~4ms uncached, ~0.006ms cached.
+- The child environment is scrubbed with `gitChildEnv()`. A Pi session
+  started from a hook or a script inherits `GIT_DIR`, and git honours it
+  over cwd — without the scrub every peer would report one repository's
+  head and branch. `git-context.test.ts` pins this.
+- The binary goes through `resolveExecutable({ names: ["git"], envVar:
+  "GIT_BIN" })`, so `GIT_BIN` overrides it like every other tool in this
+  extension. No git on the machine means no branch on any row, not an
+  error.
 - `peer-native.test.ts` is untouched; the new behavior is covered by
-  `peer-status.test.ts` and the existing end-to-end notify test.
+  `peer-status.test.ts`, `git-context.test.ts` and the existing
+  end-to-end notify test.
 
 ## Alternatives considered
 
