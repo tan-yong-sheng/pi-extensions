@@ -361,4 +361,17 @@ describe("per-reason remedies", () => {
   it("returns no remedy for prose-only refusals", () => {
     expect(remediesFor([], { number: 7 })).toEqual([]);
   });
+
+  it("targets the repository the merge named, not the current checkout's", () => {
+    // `gh pr merge 7 -R other/repo` resolves PR 7 in other/repo; `gh pr ready 7`
+    // without --repo would mark this checkout's PR 7 ready instead.
+    const lines = remediesFor(["unresolved-threads", "ci-failing", "draft"], {
+      number: 7,
+      slug: "other/repo",
+    }).join(" ");
+    expect(lines).toContain("repoOverride=other/repo");
+    expect(lines).toContain("gh pr checks 7 --repo other/repo");
+    expect(lines).toContain("gh pr ready 7 --repo other/repo");
+    expect(lines).not.toMatch(/gh pr (checks|ready) 7(?! --repo)/);
+  });
 });

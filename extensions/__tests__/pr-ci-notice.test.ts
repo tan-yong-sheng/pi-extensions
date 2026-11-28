@@ -4,6 +4,7 @@ import prCiNotice, {
   isPrCreate,
   isPush,
   prFromCreateOutput,
+  pushedCheckout,
   pushedPr,
 } from "../pr-ci-notice.ts";
 
@@ -81,6 +82,14 @@ describe("ciNotice", () => {
   });
 });
 
+describe("pushedCheckout", () => {
+  it("returns the -C directory a push targets", () => {
+    expect(pushedCheckout("git -C /repo push origin main")).toBe("/repo");
+    expect(pushedCheckout("git -C /repo -C /other push")).toBe("/other");
+    expect(pushedCheckout("git push origin main")).toBeUndefined();
+  });
+});
+
 describe("pushedPr", () => {
   it("returns the open PR for the branch", async () => {
     const pr = await pushedPr("/repo", async () => ({ ok: true, stdout: OPEN_PR, stderr: "" }));
@@ -107,6 +116,20 @@ describe("pr-ci-notice tool_result hook", () => {
     expect(out.content[1].text).toContain("PR #232");
     expect(out.content[1].text).toContain("--until ready");
     expect(out.structuredContent).toEqual({ exit_code: 0 });
+  });
+
+  it("looks the pushed PR up in the -C checkout, not the session cwd", async () => {
+    // `git -C /worktree push` must ask gh in /worktree: asking in the session's
+    // cwd names that checkout's PR for the same branch name.
+    const { pi, handlers } = fakePi();
+    const cwds: string[] = [];
+    prCiNotice(pi as never, async (_args, cwd) => {
+      cwds.push(cwd);
+      return { ok: true, stdout: OPEN_PR, stderr: "" };
+    });
+    await handlers.tool_result(bashResult("git -C /worktree push origin feat/x", "pushed"), { cwd: "/repo" });
+
+    expect(cwds).toEqual(["/worktree"]);
   });
 
   it("stays silent on a failed push, a dry run, and a push without a PR", async () => {

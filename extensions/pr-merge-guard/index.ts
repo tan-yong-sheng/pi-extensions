@@ -51,7 +51,7 @@ import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "../lib/bash-tool-call.ts";
 import { createDependencyReporter } from "../lib/dependency-notify.ts";
 import { guardCommand } from "./guard-command.ts";
-import { LISTED_THREAD_CAP, PR_REVIEW_THREAD_TOOL, PrReviewThreadParams, formatUnresolvedThreads, resolveToolPr, textResult } from "./pr-review-thread-tool.ts";
+import { PR_REVIEW_THREAD_TOOL, PrReviewThreadParams, formatUnresolvedThreads, resolveToolPr, textResult } from "./pr-review-thread-tool.ts";
 import { defaultRunGh } from "./gh-runner.ts";
 import type { GhRunner } from "./gh-runner.ts";
 import { checkThreadOwnership, fetchReviewThreads, replyToReviewThread, resolveReviewThread } from "./review-threads.ts";
@@ -117,7 +117,9 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
           const selected = (listed.threads ?? []).filter(
             (t) => !t.isResolved && (params.filter === "all" || t.isOutdated),
           );
-          ids = selected.slice(0, LISTED_THREAD_CAP).map((t) => t.id);
+          // No cap: `filter` promises to resolve every matching thread, and the
+          // fetch above already refused a partial list (listed.trimmed).
+          ids = selected.map((t) => t.id);
           if (ids.length === 0) {
             return textResult(`No unresolved ${params.filter === "outdated" ? "outdated " : ""}review threads to resolve.`, {
               ok: true,

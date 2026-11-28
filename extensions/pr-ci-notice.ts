@@ -67,6 +67,24 @@ export function isPush(command: string): boolean {
   return !/--dry-run|\s-n\b|--delete|\s-d\b|--prune/.test(command);
 }
 
+/**
+ * The checkout a `git -C <dir> push` targets. Without it, a push from a
+ * worktree was looked up in the session's cwd and the notice named that
+ * checkout's PR instead (greptile P2 on PR #249). The last `-C` wins, as git
+ * applies them in order.
+ */
+export function pushedCheckout(command: string): string | undefined {
+  let dir: string | undefined;
+  for (const segment of command.split(/[|;&]+/)) {
+    if (!/\bgit\b/.test(segment) || !/\bpush\b/.test(segment)) continue;
+    const matches = [...segment.matchAll(/(?:^|\s)-C\s+("[^"]+"|'[^']+'|\S+)/g)];
+    if (matches.length > 0) {
+      dir = matches[matches.length - 1][1].replace(/^["']|["']$/g, "");
+    }
+  }
+  return dir;
+}
+
 /** True when the command creates a PR. */
 export function isPrCreate(command: string): boolean {
   return /\bgh\s+pr\s+create\b/.test(command);
@@ -123,7 +141,7 @@ export default function prCiNotice(pi: ExtensionAPI, runGh: RunGh = defaultRunGh
     if (created) {
       notices.push(ciNotice(created, "create"));
     } else if (isPush(command)) {
-      const pr = await pushedPr(ctx.cwd, runGh);
+      const pr = await pushedPr(pushedCheckout(command) ?? ctx.cwd, runGh);
       if (pr) notices.push(ciNotice(pr, "push"));
     }
     if (notices.length === 0) return;

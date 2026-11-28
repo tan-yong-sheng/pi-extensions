@@ -22,23 +22,28 @@ export function remediesFor(
   pr?: { slug?: string; number?: number },
 ): string[] {
   const n = pr?.number ?? "<PR#>";
+  // A merge may name another repository (`-R other/repo`). Every remedy has to
+  // target that repository too, or it silently acts on the current checkout's
+  // PR of the same number — `gh pr ready 7` would touch the wrong draft.
+  const repo = pr?.slug ? ` --repo ${pr.slug}` : "";
+  const repoArg = pr?.slug ? ` repoOverride=${pr.slug}` : "";
   const out: string[] = [];
   const add = (code: MergeBlockCode, text: string) => {
     if (codes.includes(code) && !out.includes(text)) out.push(text);
   };
   add(
     "unresolved-threads",
-    `Review threads: \`pr_review_thread action=list pr=${n}\` (activate the tool with tool_search if it is not loaded), ` +
+    `Review threads: \`pr_review_thread action=list pr=${n}${repoArg}\` (activate the tool with tool_search if it is not loaded), ` +
       "then action=resolve with the thread ids once the fix is in the branch.",
   );
   add(
     "ci-pending",
     `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the PR is green or ready; do not poll \`gh pr checks\`.`,
   );
-  add("ci-failing", `CI failed: \`gh pr checks ${n}\` names the failing job; fix it and push again.`);
+  add("ci-failing", `CI failed: \`gh pr checks ${n}${repo}\` names the failing job; fix it and push again.`);
   add("conflict", "Conflicts: fetch the base branch, rebase this branch onto it, and push.");
   add("behind", "Behind: rebase onto the base branch and push (or let the PR update its branch).");
-  add("draft", `Draft: \`gh pr ready ${n}\` when it is ready for review.`);
+  add("draft", `Draft: \`gh pr ready ${n}${repo}\` when it is ready for review.`);
   add("changes-requested", "Changes requested: address the review, then re-request review.");
   add("unknown", "Mergeability not computed yet: retry in a moment.");
   add("blocked", "Blocked by branch protection: see the required checks and reviews.");
@@ -103,10 +108,9 @@ export async function guardCommand(
   }
   if (blocked.length > 0) {
     const failures = blocked.map((b) => `${b.label}${b.headNote}: ${b.detail}`);
-    const remedies = remediesFor(
-      blocked.flatMap((b) => b.codes),
-      blocked.find((b) => b.pr)?.pr,
-    );
+    // Per blocked PR, not one list for all of them: mixing PR #1's codes with
+    // PR #2's number would tell the agent to run PR #1's fix against PR #2.
+    const remedies = [...new Set(blocked.flatMap((b) => remediesFor(b.codes ?? [], b.pr)))];
     return {
       blocked: true,
       reason:
