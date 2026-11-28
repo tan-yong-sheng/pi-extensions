@@ -75,4 +75,20 @@ describe("routePeerSendTarget", () => {
 		expect(route.kind).toBe("refused");
 		if (route.kind === "refused") expect(route.reason).toContain("Ambiguous");
 	});
+
+	test("an unavailable subagent list refuses a pueue-style target", () => {
+		const route = routePeerSendTarget("42", participants({ subagents: [], subagentsUnavailable: true }));
+		expect(route.kind).toBe("refused");
+		if (route.kind === "refused") {
+			expect(route.reason).toContain("Cannot list this session's subagents");
+		}
+	});
+
+	test("an unavailable subagent list does not block a session target", () => {
+		expect(routePeerSendTarget("01a22246", participants({ subagents: [], subagentsUnavailable: true }))).toEqual({ kind: "peer" });
+	});
+
+	test("an unavailable subagent list does not block an unknown session-style target", () => {
+		expect(routePeerSendTarget("not-a-peer", participants({ subagents: [], subagentsUnavailable: true }))).toEqual({ kind: "peer" });
+	});
 });
