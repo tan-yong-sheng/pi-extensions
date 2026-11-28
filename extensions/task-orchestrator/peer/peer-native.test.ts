@@ -536,6 +536,78 @@ describe("peer service end to end", () => {
 		expect(received[0].text).toBe("queued across restart");
 	});
 
+	test("a hex session name resolves as a target, not as an instanceId prefix", async () => {
+		// Production names are session-id prefixes (8 hex chars) and ids are
+		// full uuids, so a bare name must not be read as an instanceId prefix.
+		const dir = tempDir("peer-e2e-hexname-");
+		const received: IncomingDetails[] = [];
+		const sessionId = "01a22246-fd9d-7328-af1a-3b4d2e0a8a70";
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: sessionId, name: "01a22246", cwd: "/tmp" }, host: host("01a22246", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const receipt = await a.send({ target: "01a22246", text: "hello by name" });
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("hello by name");
+	});
+
+	test("an instanceId prefix still resolves when no peer carries that name", async () => {
+		const dir = tempDir("peer-e2e-prefix-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const target = a.list().find((peer) => peer.name === "beta")!.instanceId.slice(0, 8);
+		const receipt = await a.send({ target, text: "hello by ref" });
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("hello by ref");
+	});
+
+	test("an exact name wins over a competing instanceId prefix", async () => {
+		// The two ways to match overlap: a peer's NAME can be the same hex
+		// string another peer's instanceId starts with. The name is what
+		// the listing shows, so the exact name must win.
+		const dir = tempDir("peer-e2e-competing-");
+		const byName: IncomingDetails[] = [];
+		const byPrefix: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const named = createPeerService({ agentDir: dir, session: { id: "01a22246-fd9d-7328-af1a-3b4d2e0a8a70", name: "01a22246", cwd: "/tmp" }, host: host("01a22246", byName) });
+		const prefixed = createPeerService({ agentDir: dir, session: { id: "sc", instanceId: `01a22246${"c".repeat(24)}`, name: "charlie", cwd: "/tmp" }, host: host("charlie", byPrefix) });
+		cleanups.push(async () => {
+			await a.stop();
+			await named.stop();
+			await prefixed.stop();
+		});
+		await a.start();
+		await named.start();
+		await prefixed.start();
+
+		// charlie's instanceId starts with the hex string that is also
+		// 01a22246's name, so both branches match and the winner matters.
+
+		const receipt = await a.send({ target: "01a22246", text: "hello by exact name" });
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(byName).toHaveLength(1);
+		expect(byName[0].text).toBe("hello by exact name");
+		expect(byPrefix).toHaveLength(0);
+	});
+
 	test("unknown target is refused before any socket work", async () => {
 		const dir = tempDir("peer-e2e-unknown-");
 		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
