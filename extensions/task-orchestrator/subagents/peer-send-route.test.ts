@@ -1,9 +1,7 @@
 // peer-send-route.test.ts — #220: where a `peer send` target goes.
 
 import { describe, expect, test } from "bun:test";
-import { routePeerSendTarget } from "./peer-send-route.ts";
-import type { ParticipantSet } from "../peer/target-resolver.ts";
-
+import { routePeerSendTarget, type SendParticipantSet } from "./peer-send-route.ts";
 const sessions = [
 	{ name: "01a22246", id: "01a22246-fd9d-7328-af1a-3b4d2e0a8a70", instanceId: "a".repeat(32) },
 	{ name: "01a221ed", id: "01a221ed-0000-0000-0000-000000000000", instanceId: "b".repeat(32) },
@@ -14,7 +12,7 @@ const subagents = [
 	{ taskId: 43, agentName: "reviewer" },
 ];
 
-const participants = (over: Partial<ParticipantSet> = {}): ParticipantSet => ({
+const participants = (over: Partial<SendParticipantSet> = {}): SendParticipantSet => ({
 	sessions,
 	subagents,
 	...over,
