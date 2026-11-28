@@ -150,6 +150,13 @@ describe("subagent targets", () => {
 		expect(resolved.subagent.agentName).toBe("scout");
 	});
 
+	test("a pueue: prefixed agent name stem resolves to the subagent task", () => {
+		const resolved = resolveTarget("pueue:scout", participants());
+		expect(resolved.kind).toBe("subagent");
+		if (resolved.kind !== "subagent") return;
+		expect(resolved.subagent.taskId).toBe(42);
+	});
+
 	test("an ambiguous agent stem returns the candidate list", () => {
 		const other = subagent({ taskId: 43, agentName: "scout-deep" });
 		const resolved = resolveTarget("scout", participants({ subagents: [subagent(), other] }));
