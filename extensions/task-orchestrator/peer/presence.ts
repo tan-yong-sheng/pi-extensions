@@ -16,9 +16,15 @@
 
 import { boundedText } from "../../lib/output-limits.ts";
 
-/** The minimum this module needs to know about a peer. */
+/**
+ * The minimum this module needs to know about a peer.
+ *
+ * `id` is the session id, which survives a reload; `instanceId` does
+ * not, so keying on it would report every reload as a leave and a
+ * join.
+ */
 export type PresencePeer = {
-	instanceId: string;
+	id: string;
 	name: string;
 	cwd: string;
 };
@@ -38,8 +44,6 @@ export type PeerPresenceOptions = {
 	throttleMs?: number;
 	/** Names shown inline before the list is truncated. Defaults to 5. */
 	maxInline?: number;
-	/** Say the peers when `start()` runs. Defaults to true. */
-	announceOnStart?: boolean;
 	now?: () => number;
 };
 
@@ -55,10 +59,7 @@ export type PeerPresence = {
 };
 
 /** How the running session hands presence its peers and receives a line. */
-export type PeerPresenceWiring = PeerPresenceHost & {
-	/** Why this session started. A resumed one already holds the line. */
-	reason?: "startup" | "reload" | "new" | "resume" | "fork";
-};
+export type PeerPresenceWiring = PeerPresenceHost;
 
 const DEFAULT_POLL_MS = 5_000;
 const DEFAULT_THROTTLE_MS = 60_000;
@@ -70,7 +71,7 @@ function clean(text: string): string {
 
 /** One peer, the way a human would say it: `alice (/home/me/repo)`. */
 function describePeer(peer: PresencePeer): string {
-	const name = clean(peer.name) || peer.instanceId.slice(0, 8);
+	const name = clean(peer.name) || peer.id.slice(0, 8);
 	return `${name} (${clean(peer.cwd)})`;
 }
 
@@ -124,11 +125,10 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
 	const throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
 	const maxInline = options.maxInline ?? DEFAULT_MAX_INLINE;
-	const announceOnStart = options.announceOnStart ?? true;
 	const now = options.now ?? (() => Date.now());
 	const host = options.host;
 
-	/** What we last saw, by instance id. */
+	/** What we last saw, by session id. */
 	let known = new Map<string, PresencePeer>();
 	/** Last time we said something about a peer. */
 	const lastEventAt = new Map<string, number>();
@@ -147,11 +147,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 
 	function currentPeers(): PresencePeer[] {
 		try {
-			return host.list().map((peer) => ({
-				instanceId: peer.instanceId,
-				name: peer.name,
-				cwd: peer.cwd,
-			}));
+			return host.list().map((peer) => ({ id: peer.id, name: peer.name, cwd: peer.cwd }));
 		} catch {
 			// A listing failure must never break the session.
 			return [];
@@ -175,8 +171,10 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	function start(): void {
 		stopped = false;
 		const peers = currentPeers();
-		known = new Map(peers.map((peer) => [peer.instanceId, peer]));
-		if (announceOnStart) void say(formatSnapshot(peers, maxInline));
+		known = new Map(peers.map((peer) => [peer.id, peer]));
+		lastEventAt.clear();
+		pending.clear();
+		void say(formatSnapshot(peers, maxInline));
 		if (stopped || timer) return;
 		timer = setInterval(() => {
 			void tick();
@@ -189,7 +187,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		const peers = currentPeers();
 		// The snapshot already names everyone live, so re-baseline: a churn
 		// event about the same set would only repeat what was just said.
-		known = new Map(peers.map((peer) => [peer.instanceId, peer]));
+		known = new Map(peers.map((peer) => [peer.id, peer]));
 		pending.clear();
 		void say(formatSnapshot(peers, maxInline));
 	}
@@ -198,9 +196,9 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	async function tick(): Promise<void> {
 		if (stopped) return;
 		const peers = currentPeers();
-		const seen = new Map(peers.map((peer) => [peer.instanceId, peer]));
-		const joined = peers.filter((peer) => !known.has(peer.instanceId));
-		const left = [...known.values()].filter((peer) => !seen.has(peer.instanceId));
+		const seen = new Map(peers.map((peer) => [peer.id, peer]));
+		const joined = peers.filter((peer) => !known.has(peer.id));
+		const left = [...known.values()].filter((peer) => !seen.has(peer.id));
 		known = seen;
 
 		const at = now();
@@ -208,14 +206,14 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// cancels its own pending change: the model never heard about it, and
 		// the net effect on the live set is nothing.
 		for (const peer of left) {
-			const pendingChange = pending.get(peer.instanceId);
-			if (pendingChange?.kind === "joined") pending.delete(peer.instanceId);
-			else pending.set(peer.instanceId, { kind: "left", peer, at });
+			const pendingChange = pending.get(peer.id);
+			if (pendingChange?.kind === "joined") pending.delete(peer.id);
+			else pending.set(peer.id, { kind: "left", peer, at });
 		}
 		for (const peer of joined) {
-			const pendingChange = pending.get(peer.instanceId);
-			if (pendingChange?.kind === "left") pending.delete(peer.instanceId);
-			else pending.set(peer.instanceId, { kind: "joined", peer, at });
+			const pendingChange = pending.get(peer.id);
+			if (pendingChange?.kind === "left") pending.delete(peer.id);
+			else pending.set(peer.id, { kind: "joined", peer, at });
 		}
 
 		// Report every pending change whose throttle window has passed. The
@@ -224,11 +222,11 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// one waits for the window to pass.
 		const reportJoined: PresencePeer[] = [];
 		const reportLeft: PresencePeer[] = [];
-		for (const [instanceId, change] of pending) {
-			const last = lastEventAt.get(instanceId);
+		for (const [id, change] of pending) {
+			const last = lastEventAt.get(id);
 			if (last !== undefined && at - last < throttleMs) continue;
-			pending.delete(instanceId);
-			lastEventAt.set(instanceId, at);
+			pending.delete(id);
+			lastEventAt.set(id, at);
 			if (change.kind === "joined") reportJoined.push(change.peer);
 			else reportLeft.push(change.peer);
 		}
@@ -265,16 +263,15 @@ let live: PeerPresence | null = null;
 /**
  * Start (or restart) presence for this session.
  *
- * Only a fresh session announces the peers. A reload, resume, or fork
- * re-reads a session file that already holds the line the previous
- * incarnation injected, so saying it again would repeat it.
+ * Every start announces, whatever the reason. A reload, resume, or fork
+ * re-reads a session file that holds the line the previous incarnation
+ * injected — but that line can be stale (the peers it names have since
+ * left), and a session that started with no peers holds no line at all.
+ * Re-stating the current set is the only way both cases end up true.
  */
 export function startPeerPresence(wiring: PeerPresenceWiring): void {
 	stopPeerPresence();
-	live = createPeerPresence({
-		host: wiring,
-		announceOnStart: wiring.reason === "startup" || wiring.reason === "new",
-	});
+	live = createPeerPresence({ host: wiring });
 	live.start();
 }
 

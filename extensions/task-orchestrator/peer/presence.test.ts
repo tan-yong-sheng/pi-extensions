@@ -11,7 +11,7 @@ import { describe, expect, test } from "bun:test";
 import { createPeerPresence, formatEvents, formatSnapshot, type PresencePeer } from "./presence.ts";
 
 function peer(name: string, cwd = "/home/me/repo"): PresencePeer {
-	return { instanceId: name.padEnd(32, "0"), name, cwd };
+	return { id: name.padEnd(32, "0"), name, cwd };
 }
 
 describe("formatSnapshot", () => {
@@ -29,7 +29,7 @@ describe("formatSnapshot", () => {
 	test("truncates past the inline limit and says how many are left", () => {
 		const peers = ["a", "b", "c", "d", "e", "f", "g"].map((n) => peer(n));
 		const line = formatSnapshot(peers, 5);
-		expect(line).toContain("e");
+		expect(line).toContain("e (/home/me/repo)");
 		expect(line).not.toContain("f (");
 		expect(line).toContain("+2 more");
 	});
@@ -71,6 +71,37 @@ describe("createPeerPresence", () => {
 		await Promise.resolve();
 		expect(said.length).toBe(1);
 		expect(said[0]).toContain("alice");
+		presence.stop();
+	});
+
+	test("announces again when the session restarts", async () => {
+		const said: string[] = [];
+		const presence = createPeerPresence({
+			host: { list: () => [peer("alice")], inject: (text) => void said.push(text) },
+		});
+		// A reload, resume, or fork lands here: the file it re-reads may hold
+		// a stale line or none at all, so the current set is stated again.
+		presence.start();
+		await Promise.resolve();
+		presence.start();
+		await Promise.resolve();
+		expect(said).toHaveLength(2);
+		expect(said[1]).toBe(said[0]);
+		presence.stop();
+	});
+
+	test("a reloaded peer keeps its identity and is not a leave and a join", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+		});
+		presence.start();
+		// Same session id, new incarnation: nothing to report.
+		peers = [{ ...peer("alice"), name: "alice" }];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.filter((line) => line.includes("joined") || line.includes("left"))).toHaveLength(0);
 		presence.stop();
 	});
 
