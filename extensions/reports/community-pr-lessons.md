@@ -56,3 +56,8 @@ One entry per merged or rejected community PR. Format:
 - **Author:** @tan-yong-sheng
 - **Decision:** merged (7368ac0)
 - **Lesson:** A 291-line SDK-free module can be verified without running the app: check every integration point against the installed SDK types (`sendMessage` options, `SessionStartEvent.reason`, `peerService.list()` returning `PublicPeer` with `instanceId`/`name`/`cwd` and already excluding self), then `bun test` the new suite (15 pass) and the full `bun run validate` (2200 pass / 0 fail). Hidden presence lines are safe only because `display:false` + `deliverAs:"steer"` + `triggerTurn:false` keep them out of the user's view and out of the model's turn loop.
+
+### Loop re-check — 2026-11-29 hygiene pass
+- **Author:** n/a
+- **Decision:** n/a
+- **Lesson:** Re-verified the blacklist precondition: `gh pr list --state all` still shows every PR authored by @tan-yong-sheng; zero community PRs have ever been submitted, blacklist stays empty. The same pass found no malicious or injected code in `extensions/` (no eval/exec of untrusted input, no obfuscated payloads, no unexpected network calls) — the only rot was self-inflicted: ~24 MB of raw `verify-102/evidence/` session streams tracked in git, now distilled and gitignored. Keep the raw-streams-never-tracked rule for future `verify-*` dirs.
