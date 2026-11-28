@@ -22,7 +22,7 @@
 // is a real participant the user meant. The `pueue:` prefix keeps its
 // task meaning: it names a run, never a session.
 
-import { resolveTarget, type ParticipantSet, type SessionParticipant } from "../peer/target-resolver.ts";
+import { couldBeRunStem, isRunReference, resolveTarget, type ParticipantSet, type SessionParticipant } from "../peer/target-resolver.ts";
 import { taskMetadata } from "../model/task-label.ts";
 import type { PueueTask } from "../model/task-state.ts";
 
@@ -72,6 +72,9 @@ export type PeerControlParticipants = {
 	/** True when this session's task list could not be read, so a task
 	 * reference cannot be ruled in or out. */
 	tasksUnavailable?: boolean;
+	/** Agent names from the registry, used to recognise an agent-name stem
+	 * while the task list is unavailable. */
+	agentNames?: readonly string[];
 };
 
 /**
@@ -98,7 +101,10 @@ export function routePeerControlTarget(target: string, participants: PeerControl
 	const resolved = resolveTarget(target, participantSet);
 	if (resolved.kind === "session") return { kind: "session", session: resolved.session };
 	if (resolved.kind === "subagent") return { kind: "subagent", taskId: resolved.subagent.taskId };
-	if (participants.tasksUnavailable && looksLikeTaskReference(target)) {
+	if (
+		participants.tasksUnavailable &&
+		(isRunReference(target) || couldBeRunStem(target, participants.agentNames ?? []))
+	) {
 		return {
 			kind: "unlisted",
 			reason:
@@ -107,12 +113,6 @@ export function routePeerControlTarget(target: string, participants: PeerControl
 		};
 	}
 	return { kind: "unknown", reason: resolved.reason, candidates: resolved.candidates };
-}
-
-/** A target that names a run rather than a session. */
-function looksLikeTaskReference(target: string): boolean {
-	const wanted = target.trim().replace(/^@/, "");
-	return /^(?:pueue:)?\d+$/i.test(wanted);
 }
 
 function candidateText(candidate: PeerControlCandidate): string {

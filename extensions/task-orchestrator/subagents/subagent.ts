@@ -1267,7 +1267,16 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 				} catch {
 					tasksUnavailable = true;
 				}
-				const participants = { tasks, sessions: peerSessions, tasksUnavailable };
+				const participants = {
+					tasks,
+					sessions: peerSessions,
+					tasksUnavailable,
+					// Agent names come from the registry, not from Pueue, so they
+					// still recognise a run's stem while the task list is down.
+					agentNames: tasksUnavailable
+						? discoverAgents(ctx.cwd, "both").agents.map((agent) => agent.name)
+						: [],
+				};
 				const route = routePeerControlTarget(inboxId, participants);
 				if (route.kind !== "subagent") {
 					// The session case already ran above, so this is a target

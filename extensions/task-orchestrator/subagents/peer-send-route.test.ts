@@ -89,4 +89,14 @@ describe("routePeerSendTarget", () => {
 	test("an unavailable subagent list does not block an unknown session-style target", () => {
 		expect(routePeerSendTarget("not-a-peer", participants({ subagents: [], subagentsUnavailable: true }))).toEqual({ kind: "peer" });
 	});
+
+	test("an unavailable subagent list refuses an agent-name stem", () => {
+		const route = routePeerSendTarget("sco", participants({ subagents: [], subagentsUnavailable: true, agentNames: ["scout"] }));
+		expect(route.kind).toBe("refused");
+		if (route.kind === "refused") expect(route.reason).toContain("Cannot list this session's subagents");
+	});
+
+	test("an agent-name stem with the list available keeps the peer path when nothing matches", () => {
+		expect(routePeerSendTarget("sco", participants({ subagents: [], agentNames: ["scout"] }))).toEqual({ kind: "peer" });
+	});
 });
