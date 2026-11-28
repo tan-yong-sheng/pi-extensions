@@ -56,7 +56,12 @@ notification that points at it.**
    a reload it would sit silent while its watcher baselines the peers
    that arrived in between; and a resumed session re-reads a line that
    may name peers which have since left. Restating the current set is
-   the one action that makes both cases true.
+   the one action that makes both cases true. The line is stated even
+   when nobody else is live ("No other Pi sessions are live here"), so
+   a session whose peers have all left is corrected rather than left
+   holding a line that names them. A listing that *fails* is not an
+   empty list and says nothing: the previous line stays the last thing
+   the model was told, which beats a confident wrong claim.
 3. A peer is identified by its session id, not its instance id. The
    instance id is minted per incarnation, so keying on it would report
    every `/reload` of any session as a leave followed by a join.
@@ -67,11 +72,18 @@ notification that points at it.**
    peer whose join and leave cancel out is never mentioned. Status
    flips (`idle`/`busy`) are not presence events — ADR-0009 already
    pushes those to peers that asked for them.
-5. On `session_compact`, the presence line is said again, because the
+5. A departure is held for a 15 s grace window before it is reported.
+   A `/reload` removes the old registration before the new one is
+   written, so a poll landing in that gap sees a peer that is about to
+   return. Without the hold, every reload of any session looked like a
+   departure followed, 60 s later, by a join — and the join's delay
+   came from the throttle, so the pair could not cancel out. A peer
+   that comes back inside the window cancels its own departure.
+6. On `session_compact`, the presence line is said again, because the
    compaction dropped it with the rest of the old context.
-6. The presence watcher stops on `session_shutdown`, reload included,
+7. The presence watcher stops on `session_shutdown`, reload included,
    so no timer outlives the incarnation that started it.
-7. No guard is added to `peer action="send"`. A dead target already
+8. No guard is added to `peer action="send"`. A dead target already
    fails loudly at the socket write, and the registry prunes dead pids
    when it is read.
 
@@ -85,7 +97,10 @@ notification that points at it.**
 - The cost is one injected line per session plus one per change. A
   machine with many short-lived sessions sees more churn lines; the
   60 s per-peer throttle bounds it, and the line names at most five
-  peers with the rest counted so it cannot grow without limit.
+  peers with the rest counted so it cannot grow without limit. A
+  departure is delayed by the grace window, so a peer that quits is
+  heard about up to 15 s late; a peer that reloads is not heard about
+  at all, which is the point.
 - Presence is a snapshot, not a history. A resumed or forked session
   reads the line its session file already holds, which may be out of
   date; the start announcement restates the current set, so the
