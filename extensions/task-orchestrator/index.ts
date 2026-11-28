@@ -16,6 +16,8 @@
 //   BG_TASKS_MAX_OUTPUT_CHARS model-visible output cap (default: 100000)
 //   BG_TASKS_LOG_LINES        default log lines returned by status (default: 15; per-call override via the logLines param)
 //   BG_TASKS_POLL_MS          footer and inspector polling interval (default: 3000)
+//   BG_TASKS_PEER_COLLISION   peer collision guard (default: enabled; set "0" to
+//                             disable it entirely — no write log, no warning)
 //
 // Control channel: every dispatched background subagent runs through the
 // runner, so its control inbox is always live and action=inbox op=steer /
@@ -109,6 +111,7 @@ import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
+import { createCollisionHook } from "./peer/collision-hook.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
@@ -1789,6 +1792,33 @@ export default function (pi: ExtensionAPI) {
 		deliver: (context, message) => context.ui.notify(message, "warning"),
 	});
 
+	// The peer collision guard (ADR-0013). The listeners live here because
+	// this is the only file allowed to touch the SDK; the guard itself is
+	// SDK-free (peer/collision-hook.ts).
+	const peerCollisionRaw = process.env.BG_TASKS_PEER_COLLISION;
+	if (peerCollisionRaw !== undefined && peerCollisionRaw !== "" && peerCollisionRaw !== "0" && peerCollisionRaw !== "1") {
+		footerDebug(`BG_TASKS_PEER_COLLISION="${peerCollisionRaw}" is not 0 or 1; treating it as enabled`);
+	}
+	const collisionGuard = createCollisionHook({
+		getPeerService: () => peerService,
+		enabled: peerCollisionRaw !== "0",
+		deliver: (message) => {
+			try {
+				pi.sendMessage({ customType: "peer-collision", content: message, display: true }, { deliverAs: "steer", triggerTurn: false });
+			} catch {
+				// A session that cannot take a steer still keeps its write log.
+			}
+		},
+	});
+
+	pi.on("tool_call", (event) => {
+		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
+	});
+
+	pi.on("tool_execution_end", (event) => {
+		collisionGuard.onToolExecutionEnd(event.toolName, event.toolCallId, event.isError === true);
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		const command = executionCommand(event.toolName, event.input);
 		if (!command) return;
@@ -2041,6 +2071,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		collisionGuard.onShutdown();
 		const sessionId = ctx.sessionManager.getSessionId();
 		shuttingDown = true;
 		stopPeerPresence();
