@@ -205,3 +205,34 @@ describe("peer service idle status", () => {
 		}
 	});
 });
+
+describe("peer service listing annotations", () => {
+	test("an annotation map marks only the matching peer's row", async () => {
+		const dir = tempDir("peer-annot-");
+		const a = createPeerService({
+			agentDir: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha", []),
+		});
+		const b = createPeerService({
+			agentDir: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp" },
+			host: host("beta", []),
+		});
+		try {
+			await a.start();
+			await b.start();
+			const peers = a.list();
+			const marks = new Map([[b.instanceId, " subagent=pueue:7"]]);
+			const text = a.status(peers, marks);
+			expect(text).toMatch(/beta \[[0-9a-f]+\][^\n]*subagent=pueue:7/);
+			// The same snapshot without annotations stays byte-identical to
+			// before: no mark leaks onto the row.
+			expect(a.status(peers)).not.toContain("subagent=pueue:7");
+		} finally {
+			await a.stop();
+			await b.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
