@@ -43,6 +43,7 @@ import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
+import { deliverPeerControlMessage, type PeerControlBridge } from "./subagent-peer-target.ts";
 import { processDelivery } from "../delivery/delivery.ts";
 import { resolveSessionGroups } from "../backend/session-groups.ts";
 import { sessionTasks } from "../backend/task-ops.ts";
@@ -1160,7 +1161,7 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 }
 
 // ── Registration helper called from task-orchestrator/index.ts ──
-export function registerSubagent(pi: any) {
+export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
@@ -1225,6 +1226,23 @@ export function registerSubagent(pi: any) {
 				const tasks = await sessionTasks(sessionId, groupNames, signal);
 				const numericId = resolveInboxTargetId(inboxId, tasks);
 				if (numericId === null) {
+					// Not one of this session's subagents: it may still name a live
+					// peer session (#221), which the peer bridge delivers to.
+					const peerDelivery = await deliverPeerControlMessage({
+						target: inboxId,
+						op: parsed.op,
+						message: typeof params.message === "string" ? params.message : undefined,
+						tasks,
+						sessionId,
+						bridge: peerBridge,
+					});
+					if (peerDelivery.handled) {
+						return {
+							content: [{ type: "text", text: peerDelivery.text }],
+							details: { ...makeDetails([]), ...peerDelivery.details },
+							isError: peerDelivery.isError,
+						};
+					}
 					return {
 						content: [{ type: "text", text: `Unknown task id: ${inboxId}. Use bg_task action=list to see the tasks in the ${groupName} group.` }],
 						details: makeDetails([]),

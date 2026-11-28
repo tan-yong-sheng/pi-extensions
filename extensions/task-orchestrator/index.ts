@@ -50,6 +50,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
 import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
+import type { PeerControlBridge } from "./subagents/subagent-peer-target.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
 import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
 import { bindHostShims } from "./host-shims.ts";
@@ -792,6 +793,33 @@ function peerServiceFor(): PeerService {
 }
 
 const peerTransport = createNativePeerTransport(peerServiceFor);
+/** The bridge that lets the `subagent` tool's control channel reach a
+ * live peer session (#221). sessions() reads the same registry the peer
+ * tool lists; send() goes through the same outbox+transport path as
+ * `peer send`, so the message arrives indistinguishable. Both are lazy:
+ * registerSubagent runs before session_start creates the peer service. */
+const peerControlBridge: PeerControlBridge = {
+	sessions: () =>
+		(peerService?.list() ?? []).map((peer) => ({
+			name: peer.name,
+			id: peer.id,
+			instanceId: peer.instanceId,
+		})),
+	send: async (target, message, sessionId) => {
+		const outbox = peerOutboxFor();
+		const row = outbox.submit(target, message, undefined, sessionId);
+		const result = await outbox.attempt(row.id);
+		const state = result ? result.row.state : row.state;
+		const reason = result?.outcome.reason ? ` (${result.outcome.reason})` : "";
+		const sent = result?.row ?? row;
+		return {
+			text: `Peer message ${state}: ${peerRowSummary(sent)}${reason}`,
+			details: { id: sent.id, state, reason: result?.outcome.reason },
+			isError: state === "dropped",
+		};
+	},
+};
+
 let peerOutbox: PeerOutbox | null = null;
 
 function peerOutboxFor(): PeerOutbox {
@@ -1692,7 +1720,7 @@ const PUEUE_DEPENDENCY: MissingDependency = { name: "pueue" };
 const PUEUED_DEPENDENCY: MissingDependency = { name: "pueued" };
 
 export default function (pi: ExtensionAPI) {
-	registerSubagent(pi);
+	registerSubagent(pi, peerControlBridge);
 	registerSubtaskCommand(pi);
 	configureCompletionNotifier();
 
