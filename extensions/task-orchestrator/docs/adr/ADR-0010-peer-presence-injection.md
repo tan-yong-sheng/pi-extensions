@@ -50,21 +50,28 @@ notification that points at it.**
    `+N more` count and a pointer to `peer action="peers"`. The line is
    a `customType: "peer-presence"` message with `display: false` and
    `triggerTurn: false`, so it reaches the model as context without
-   interrupting a running turn. A reload, resume, or fork re-reads a
-   session file that already holds the line, so only `startup` and
-   `new` announce.
-3. The presence module polls the peer list every 5 s and reports joins
+   interrupting a running turn. Every start announces, whatever its
+   reason. Gating on `startup`/`new` looked cheaper, but it fails both
+   ways: a session that started with no peers writes no line, so after
+   a reload it would sit silent while its watcher baselines the peers
+   that arrived in between; and a resumed session re-reads a line that
+   may name peers which have since left. Restating the current set is
+   the one action that makes both cases true.
+3. A peer is identified by its session id, not its instance id. The
+   instance id is minted per incarnation, so keying on it would report
+   every `/reload` of any session as a leave followed by a join.
+4. The presence module polls the peer list every 5 s and reports joins
    and leaves, coalesced into one line per poll and throttled to one
    event per peer per 60 s. A change that falls inside the window is
    held, not dropped: it is reported when the window passes, and a
    peer whose join and leave cancel out is never mentioned. Status
    flips (`idle`/`busy`) are not presence events — ADR-0009 already
    pushes those to peers that asked for them.
-4. On `session_compact`, the presence line is said again, because the
+5. On `session_compact`, the presence line is said again, because the
    compaction dropped it with the rest of the old context.
-5. The presence watcher stops on `session_shutdown`, reload included,
+6. The presence watcher stops on `session_shutdown`, reload included,
    so no timer outlives the incarnation that started it.
-6. No guard is added to `peer action="send"`. A dead target already
+7. No guard is added to `peer action="send"`. A dead target already
    fails loudly at the socket write, and the registry prunes dead pids
    when it is read.
 
@@ -79,6 +86,9 @@ notification that points at it.**
   machine with many short-lived sessions sees more churn lines; the
   60 s per-peer throttle bounds it, and the line names at most five
   peers with the rest counted so it cannot grow without limit.
-- Presence is a snapshot, not a history: a resumed or forked session
-  reads the line its session file already holds, and churn that
-  happened while it was not running is never reported.
+- Presence is a snapshot, not a history. A resumed or forked session
+  reads the line its session file already holds, which may be out of
+  date; the start announcement restates the current set, so the
+  newest line is the authoritative one and older ones are visibly
+  superseded. Churn that happens while a session is not running is
+  never replayed as an event — only the resulting set is stated.
