@@ -26,6 +26,7 @@ import {
 	submitControlRequest,
 	type ControlKind,
 } from "./control-inbox.ts";
+import { readRunIdentity, type RunIdentity, type RunIdentityCause } from "./run-identity.ts";
 
 export { FOLLOW_UP_LOG_MARKER, STEER_LOG_MARKER };
 
@@ -189,6 +190,45 @@ export function cancelControlInbox(target: ControlInboxTarget): ControlInboxCanc
 		}
 	}
 	return { ok: true, inbox, alreadyClosed };
+}
+
+/** What the parent can say about a run's published peer identity (#219).
+ *
+ * The causes map one-to-one onto the reader's own, so the parent can
+ * tell "ask again in a moment" apart from "this run will never publish
+ * one" — the two need different next steps. */
+export type RunPeerIdentity =
+	| { ok: true; inbox: string; identity: RunIdentity }
+	| { ok: false; cause: RunIdentityCause | ControlRefusalCause; reason: string };
+
+/** Read the peer identity a subagent run published into its control
+ * inbox (#219), or the reason there is none.
+ *
+ * This is the parent half of the identity channel: the child published
+ * through publishRunIdentity, and this turns the parent's own Pueue id
+ * into the peer identity it needs in order to address that child as a
+ * peer. A shell task, a run with no recorded inbox, an inbox that never
+ * received an identity, a closed inbox and a malformed file are all
+ * reported with their own cause rather than collapsed into one "no
+ * identity". */
+export function runPeerIdentity(target: ControlInboxTarget): RunPeerIdentity {
+	const resolved = resolveControlInbox(target);
+	if (!resolved.ok) {
+		if (resolved.cause === "not-a-subagent") {
+			return { ok: false, cause: resolved.cause, reason: `${REFUSAL_TEXT[resolved.cause](target.numericId)} — it has no control inbox, so it cannot publish a peer identity.` };
+		}
+		return { ok: false, cause: resolved.cause, reason: REFUSAL_TEXT[resolved.cause](target.numericId) };
+	}
+	const inbox = resolved.inbox;
+	const read = readRunIdentity(inbox);
+	if (!read.ok) {
+		return {
+			ok: false,
+			cause: read.cause,
+			reason: `pueue:${target.numericId} peer identity unavailable (${read.cause}): ${read.reason}`,
+		};
+	}
+	return { ok: true, inbox, identity: read.identity };
 }
 
 /** How long the client waits for the child's outcome line before
