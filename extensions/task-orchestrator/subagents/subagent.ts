@@ -43,7 +43,13 @@ import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
-import { deliverPeerControlMessage, type PeerControlBridge } from "./subagent-peer-target.ts";
+import {
+	deliverPeerControlMessage,
+	peerControlRefusal,
+	resolvePeerSessionTarget,
+	routePeerControlTarget,
+	type PeerControlBridge,
+} from "./subagent-peer-target.ts";
 import { processDelivery } from "../delivery/delivery.ts";
 import { resolveSessionGroups } from "../backend/session-groups.ts";
 import { sessionTasks } from "../backend/task-ops.ts";
@@ -1221,35 +1227,66 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 					};
 				}
 				const sessionId = ctx.sessionManager.getSessionId();
-				const groupNames = await resolveSessionGroups(sessionId, signal);
-				const groupName = groupNames[0]!;
-				const tasks = await sessionTasks(sessionId, groupNames, signal);
-				const numericId = resolveInboxTargetId(inboxId, tasks);
-				if (numericId === null) {
-					// Not one of this session's subagents: it may still name a live
-					// peer session (#221), which the peer bridge delivers to.
+				const peerSessions = peerBridge?.sessions() ?? [];
+				// A live peer session is resolved BEFORE any Pueue work, so a
+				// peer target stays reachable when the daemon is missing or
+				// slow, and an exact session name wins over a task
+				// reference that shares its stem (#221).
+				const peerSession = resolvePeerSessionTarget(inboxId, peerSessions);
+				if (peerSession) {
 					const peerDelivery = await deliverPeerControlMessage({
 						target: inboxId,
 						op: parsed.op,
 						message: typeof params.message === "string" ? params.message : undefined,
-						tasks,
+						participants: { tasks: [], sessions: peerSessions },
 						sessionId,
 						bridge: peerBridge,
 					});
-					if (peerDelivery.handled) {
+					if (peerDelivery.kind === "sent") {
 						return {
 							content: [{ type: "text", text: peerDelivery.text }],
-							details: { ...makeDetails([]), ...peerDelivery.details },
-							isError: peerDelivery.isError,
+							details: { ...makeDetails([]), ...(peerDelivery.details ?? {}) },
+							...(peerDelivery.isError === true ? { isError: true } : {}),
 						};
 					}
+					return {
+						content: [{ type: "text", text: peerDelivery.kind === "refused" ? peerDelivery.text : "" }],
+						details: makeDetails([]),
+						isError: true,
+					};
+				}
+				// Task discovery is best-effort: a task reference that cannot
+				// be checked is reported as unlisted, never as missing.
+				let tasks: PueueTask[] = [];
+				let tasksUnavailable = false;
+				let groupName = "default";
+				try {
+					const groupNames = await resolveSessionGroups(sessionId, signal);
+					groupName = groupNames[0] ?? groupName;
+					tasks = await sessionTasks(sessionId, groupNames, signal);
+				} catch {
+					tasksUnavailable = true;
+				}
+				const participants = { tasks, sessions: peerSessions, tasksUnavailable };
+				const route = routePeerControlTarget(inboxId, participants);
+				if (route.kind !== "subagent") {
+					// The session case already ran above, so this is a target
+					// that names nothing: refuse and name the valid forms.
+					return {
+						content: [{ type: "text", text: peerControlRefusal(inboxId, route) }],
+						details: makeDetails([]),
+						isError: true,
+					};
+				}
+				const numericId = route.taskId;
+				const task = tasks.find((item) => item.id === numericId);
+				if (!task) {
 					return {
 						content: [{ type: "text", text: `Unknown task id: ${inboxId}. Use bg_task action=list to see the tasks in the ${groupName} group.` }],
 						details: makeDetails([]),
 						isError: true,
 					};
 				}
-				const task = tasks.find((item) => item.id === numericId)!;
 				const outcome = await runInboxAction({
 					op: parsed.op,
 					task,

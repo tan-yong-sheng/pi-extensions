@@ -807,14 +807,24 @@ const peerControlBridge: PeerControlBridge = {
 		})),
 	send: async (target, message, sessionId) => {
 		const outbox = peerOutboxFor();
+		// Replay whatever is due before acting: a message a peer refused
+		// earlier stays pending until something flushes the outbox, and the
+		// control channel is that something.
+		const replayed = await outbox.flush();
+		const replayedNote =
+			replayed.length > 0
+				? `Replayed ${replayed.length} pending peer message(s): ${replayed
+						.map((entry) => `${entry.row.id} ${entry.row.state}`)
+						.join(", ")}. `
+				: "";
 		const row = outbox.submit(target, message, undefined, sessionId);
 		const result = await outbox.attempt(row.id);
 		const state = result ? result.row.state : row.state;
 		const reason = result?.outcome.reason ? ` (${result.outcome.reason})` : "";
 		const sent = result?.row ?? row;
 		return {
-			text: `Peer message ${state}: ${peerRowSummary(sent)}${reason}`,
-			details: { id: sent.id, state, reason: result?.outcome.reason },
+			text: `${replayedNote}Peer message ${state}: ${peerRowSummary(sent)}${reason}`,
+			details: { id: sent.id, state, reason: result?.outcome.reason, replayed: replayed.length },
 			isError: state === "dropped",
 		};
 	},
