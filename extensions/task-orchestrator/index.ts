@@ -51,6 +51,7 @@ import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
 import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
+import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./dispatch/danger-patterns.ts";
 import { TaskInspector } from "./ui/background-task-inspector.ts";
@@ -796,6 +797,49 @@ let peerOutbox: PeerOutbox | null = null;
 function peerOutboxFor(): PeerOutbox {
 	if (!peerOutbox) peerOutbox = new PeerOutbox(filePeerStore(), peerTransport);
 	return peerOutbox;
+}
+
+/** Route a `peer send` target that names one of this session's subagents
+ * down that run's control inbox as a mid-run steer (#220). Returns null
+ * when the target is an ordinary session target, so the caller keeps its
+ * peer-socket path byte-for-byte unchanged. */
+async function peerSendSubagentResult(
+	target: string,
+	message: string,
+	sessionId: string,
+	signal: AbortSignal | undefined,
+): Promise<ToolResult | null> {
+	if (!sessionId) return null; // no session scope: nothing to route against
+	const tasks = await sessionTasks(sessionId, sessionGroups(sessionId), signal);
+	const subagents = tasks
+		.filter((task) => taskMetadata(task).subagentAgent)
+		.map((task) => ({ taskId: task.id, agentName: taskMetadata(task).subagentAgent }));
+	const sessions = (peerService?.list() ?? []).map((peer) => ({
+		name: peer.name,
+		id: peer.id,
+		instanceId: peer.instanceId,
+	}));
+	const route = routePeerSendTarget(target, { sessions, subagents });
+	if (route.kind === "peer") return null;
+	if (route.kind === "refused") {
+		return {
+			content: [{ type: "text", text: modelText(route.reason) }],
+			details: { error: route.reason },
+			isError: true,
+		};
+	}
+	const task = tasks.find((item) => item.id === route.taskId);
+	if (!task) return null; // unreachable: the resolver only returns own tasks
+	const outcome = await runInboxAction({
+		op: "steer",
+		task,
+		numericId: route.taskId,
+		message,
+		sessionId,
+		controlInboxOf: (id) => deliveryHost().blob(id)?.controlInbox,
+		readLog: async (id) => (await captureTaskOutput(id)) ?? "",
+	});
+	return resultText(outcome.text, { ...outcome.details, route: "subagent" });
 }
 
 
@@ -2184,6 +2228,8 @@ export default function (pi: ExtensionAPI) {
 					const message = typeof params.message === "string" ? params.message : "";
 					if (!target) return errorResult("send requires target");
 					if (!message) return errorResult("send requires message");
+					const routed = sessionId ? await peerSendSubagentResult(target, message, sessionId, _signal) : null;
+					if (routed) return routed;
 					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined, sessionId);
 					const result = await outbox.attempt(row.id);
 					const state = result ? result.row.state : row.state;
