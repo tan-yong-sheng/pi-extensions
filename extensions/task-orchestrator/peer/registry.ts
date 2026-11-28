@@ -40,6 +40,9 @@ export type PeerPaths = {
 	socketPathFor: (instanceId: string) => string;
 	registrationPathFor: (instanceId: string) => string;
 	legacyRegistrationPathFor: (instanceId: string) => string;
+	/** Write log: the paths this session wrote recently, published so
+	 * peers can spot a collision before they overwrite (ADR-0013). */
+	writeLogPathFor: (instanceId: string) => string;
 };
 
 /** Namespaces are derived from the agent dir, not the username: two users
@@ -75,6 +78,7 @@ export function peerPaths(
 				: posix.join(runtimeDir, `${instanceId}.sock`),
 		registrationPathFor: (instanceId: string) => join(baseDir, `${instanceId}.json`),
 		legacyRegistrationPathFor: (instanceId: string) => join(legacyBaseDir, `${instanceId}.json`),
+		writeLogPathFor: (instanceId: string) => join(baseDir, `${instanceId}.writes.json`),
 	};
 }
 
@@ -252,6 +256,10 @@ export function createPeerRegistry(opts: {
 			for (const path of [
 				paths.registrationPathFor(peer.instanceId),
 				paths.legacyRegistrationPathFor(peer.instanceId),
+				// The write log is the peer's observation history (ADR-0013);
+				// leaving it behind keeps absolute paths alive in a directory
+				// that is meant to be ephemeral (ADR-0012).
+				paths.writeLogPathFor(peer.instanceId),
 			]) {
 				try {
 					rmSync(path, { force: true });
