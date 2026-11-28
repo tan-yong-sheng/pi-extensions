@@ -55,9 +55,11 @@ notification that points at it.**
    `new` announce.
 3. The presence module polls the peer list every 5 s and reports joins
    and leaves, coalesced into one line per poll and throttled to one
-   event per peer per 60 s. Status flips (`idle`/`busy`) are not
-   presence events — ADR-0009 already pushes those to peers that asked
-   for them.
+   event per peer per 60 s. A change that falls inside the window is
+   held, not dropped: it is reported when the window passes, and a
+   peer whose join and leave cancel out is never mentioned. Status
+   flips (`idle`/`busy`) are not presence events — ADR-0009 already
+   pushes those to peers that asked for them.
 4. On `session_compact`, the presence line is said again, because the
    compaction dropped it with the rest of the old context.
 5. The presence watcher stops on `session_shutdown`, reload included,
@@ -75,7 +77,8 @@ notification that points at it.**
   status, branches, and messages.
 - The cost is one injected line per session plus one per change. A
   machine with many short-lived sessions sees more churn lines; the
-  60 s per-peer throttle bounds it.
-- A peer that starts before this extension was loaded is invisible
-  until the next session start or compaction, because presence has no
-  backfill for peers that joined earlier.
+  60 s per-peer throttle bounds it, and the line names at most five
+  peers with the rest counted so it cannot grow without limit.
+- Presence is a snapshot, not a history: a resumed or forked session
+  reads the line its session file already holds, and churn that
+  happened while it was not running is never reported.
