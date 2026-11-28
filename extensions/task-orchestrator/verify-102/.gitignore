@@ -1,0 +1,14 @@
+# Raw PTY/event-stream captures are regenerable via session.py + extract.py;
+# the distilled digests under evidence/distilled/ and the *-extracted.json
+# summaries are the durable record. Do not commit the raw streams — each
+# session.out is ~3 MB of JSONL events.
+evidence/*.out
+evidence/*.out.gz
+evidence/*.jsonl
+evidence/*.jsonl.gz
+evidence/*.err
+evidence/*.err.gz
+evidence/*.txt
+evidence/*.txt.gz
+run/
+run-off/

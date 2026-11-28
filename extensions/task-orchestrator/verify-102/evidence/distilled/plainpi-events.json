@@ -1,0 +1,66 @@
+{
+ "source": "plainpi-events.jsonl",
+ "turns": 0,
+ "event_count": 27,
+ "marker_counts": {
+  "message_start": 4,
+  "message_update": 13
+ },
+ "event_types": [
+  "agent_end",
+  "agent_settled",
+  "agent_start",
+  "message_end",
+  "message_start",
+  "message_update",
+  "session",
+  "turn_end",
+  "turn_start"
+ ],
+ "events": [
+  {
+   "type": "session",
+   "id": "01a1c733-51b3-76bf-81b4-392f8b8da5eb",
+   "version": 3,
+   "cwd": "/home/tys203831/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102"
+  },
+  {
+   "type": "agent_start"
+  },
+  {
+   "type": "turn_start"
+  },
+  {
+   "type": "message_end",
+   "turn": null
+  },
+  {
+   "type": "message_end",
+   "turn": null,
+   "text": "Reply with exactly PLAIN_PI_OK and nothing else."
+  },
+  {
+   "type": "message_end",
+   "turn": null,
+   "text": "> 🧭 **ai-memory: your usual choices** (cross-project profile)\n> Your usual choices from other projects. Use them as defaults when this project's rules and the u",
+   "customType": "ai-memory-handoff"
+  },
+  {
+   "type": "message_end",
+   "turn": null,
+   "stopReason": "stop",
+   "text": "PLAIN_PI_OK",
+   "model": "group/router-coding"
+  },
+  {
+   "type": "turn_end",
+   "turn": null
+  },
+  {
+   "type": "agent_end"
+  },
+  {
+   "type": "agent_settled"
+  }
+ ]
+}

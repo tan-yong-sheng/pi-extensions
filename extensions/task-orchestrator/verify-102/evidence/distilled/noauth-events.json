@@ -1,0 +1,64 @@
+{
+ "source": "noauth-events.jsonl",
+ "turns": 0,
+ "event_count": 14,
+ "marker_counts": {
+  "message_start": 4
+ },
+ "event_types": [
+  "agent_end",
+  "agent_settled",
+  "agent_start",
+  "message_end",
+  "message_start",
+  "session",
+  "turn_end",
+  "turn_start"
+ ],
+ "events": [
+  {
+   "type": "session",
+   "id": "01a1c737-88a2-75cf-8048-cad0d5e82b3b",
+   "version": 3,
+   "cwd": "/home/tys203831/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102"
+  },
+  {
+   "type": "agent_start"
+  },
+  {
+   "type": "turn_start"
+  },
+  {
+   "type": "message_end",
+   "turn": null
+  },
+  {
+   "type": "message_end",
+   "turn": null,
+   "text": "Reply with exactly OK and nothing else."
+  },
+  {
+   "type": "message_end",
+   "turn": null,
+   "text": "> 🧭 **ai-memory: your usual choices** (cross-project profile)\n> Your usual choices from other projects. Use them as defaults when this project's rules and the u",
+   "customType": "ai-memory-handoff"
+  },
+  {
+   "type": "message_end",
+   "turn": null,
+   "stopReason": "error",
+   "errorMessage": "404: {\"code\":null,\"message\":\"magpie knows no model \\\"nonexistent/model-xyz\\\" Name a model as provider/model (as /v1/models lists it), a routing group's id or name, or a bare model id (one served by several providers goes to the group magpie found for it, else to the first of them in the Providers order); it has agnes/agnes-2.5-flash, agnes/agnes-3.0-flash, agnes/agnes-video-2.5, agnes/agnes-video-2.5-flash, ai-studio/gemini-3.8-flash, ai-studio/gemini-flash-latest, ai-studio/gemini-flash-lite-latest, ai-studio/gemini-pro-latest, amd-radeon-cloud-china/DeepSeek-V4.1-Flash, amd-radeon-cloud-global/DeepSeek-V4.1-Flash, antigravity/claude-sonnet-4-6, antigravity/gemini-3.1-flash-image, antigravity/gemini-3.8-flash, cline/cline-free/nemotron-3.5-super-vl, codex/gpt-6-luna, cohere/command-a-plus-05-2026, devin/swe-2-flash, google/models/gemini-3.6-flash, google/models/gemini-3.7-flash, google/models/gemini-3.8-flash, google/models/gemini-flash-latest, google/models/gemini-flash-lite-latest, grok/grok-4.6, group/agg-claude-glm-minimax, group/agg-codestral, group/agg-deepseek, group/agg-devin, group/agg-gemini-3.8-flash, group/agg-nvidia-nemotron, group/role-device-use, group/role-high-complexity-vision-recognition, group/role-low-complexity-vision-recognition, group/role-medium-complexity-vision-recognition, group/role-orchestration-planning, group/role-ui-ux-design, group/router-coding, group/router-image-generation, group/router-vision-recognition, kilo/nvidia/nemotron-3.5-super-vl:free, kiro/glm-5, llm7/codestral-latest, minimax-code-global/MiniMax-M3.1-Flash, mistral/codestral-latest, mistral/ministral-14b-latest, modelscope-ai/deepseek-ai/DeepSeek-V4.1-Flash-1017, nvidia/minimaxai/minimax-m3.1-flash, nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b, nvidia/stepfun-ai/step-5-preview, ollama-cloud/nemotron-3-ultra, opencode-zen-free/beam-free, opencode-zen-free/big-pickle, opencode-zen-free/deepseek-v4.1-flash-free, opencode-zen-free/flint-40b-free, opencode-zen-free/glm-5.3-flash-free, opencode-zen-free/iceman-free, opencode-zen-free/inkling-2-small-free, opencode-zen-free/longcat-2.5-free, opencode-zen-free/mimo-v2.6-flash-free, opencode-zen-free/minimax-m3.1-flash-free, opencode-zen-free/nemotron-3.5-lightning-free, opencode-zen-free/nemotron-3.5-super-vl-free, openrouter/nvidia/nemotron-3.5-super-vl:free, sensenova/sensenova-6.8-flash-lite\",\"param\":null,\"type\":\"not_found_error\"}",
+   "model": "nonexistent/model-xyz"
+  },
+  {
+   "type": "turn_end",
+   "turn": null
+  },
+  {
+   "type": "agent_end"
+  },
+  {
+   "type": "agent_settled"
+  }
+ ]
+}
