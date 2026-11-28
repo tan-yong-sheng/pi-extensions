@@ -531,14 +531,16 @@ export function createPeerService(opts: {
 		if (!wanted) return { error: "Target is required" };
 		const peers = registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
 		const named = /^(.*\S)\s+\[([0-9a-f]{6,32})\]$/.exec(wanted);
-		const matches = peers.filter((peer) => {
-			if (named) {
-				return peer.name === named[1] && peer.instanceId.startsWith(named[2]);
-			}
-			if (/^[0-9a-f]{32}$/.test(wanted)) return peer.instanceId === wanted;
-			if (/^[0-9a-f]{6,32}$/.test(wanted)) return peer.instanceId.startsWith(wanted);
+		// Exact identifiers win over prefixes: session names and short refs are both hex,
+		// so a bare 8-char name must not be mistaken for an instanceId prefix.
+		const exact = peers.filter((peer) => {
+			if (named) return peer.name === named[1] && peer.instanceId.startsWith(named[2]);
 			return peer.name === wanted || peer.id === wanted || peer.instanceId === wanted;
 		});
+		const matches =
+			exact.length > 0
+				? exact
+				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
 		if (matches.length === 0) return { error: `No live peer matches "${wanted}"` };
 		if (matches.length > 1) {
 			return { error: `Ambiguous session; use name [ref]: ${matches.map((peer) => `${peer.name} [${peerRef(peer.instanceId)}]`).join(", ")}` };
