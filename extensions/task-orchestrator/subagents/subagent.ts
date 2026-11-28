@@ -43,6 +43,7 @@ import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
+import { couldBeRunStem, isRunReference } from "../peer/target-resolver.ts";
 import {
 	deliverPeerControlMessage,
 	peerControlRefusal,
@@ -1272,27 +1273,32 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 						isError: true,
 					};
 				}
+				// A target that cannot name a run needs no task list: the
+				// session case already ran above, and anything else is
+				// unknown. Reading Pueue here made every refusal wait on the
+				// daemon (#243). Agent names come from the registry, not
+				// from Pueue, so they recognise a run's stem either way.
+				const agentNames = discoverAgents(ctx.cwd, "both").agents.map((agent) => agent.name);
+				const mayNameRun = isRunReference(inboxId) || couldBeRunStem(inboxId, agentNames);
 				// Task discovery is best-effort: a task reference that cannot
 				// be checked is reported as unlisted, never as missing.
 				let tasks: PueueTask[] = [];
 				let tasksUnavailable = false;
 				let groupName = "default";
-				try {
-					const groupNames = await resolveSessionGroups(sessionId, signal);
-					groupName = groupNames[0] ?? groupName;
-					tasks = await sessionTasks(sessionId, groupNames, signal);
-				} catch {
-					tasksUnavailable = true;
+				if (mayNameRun) {
+					try {
+						const groupNames = await resolveSessionGroups(sessionId, signal);
+						groupName = groupNames[0] ?? groupName;
+						tasks = await sessionTasks(sessionId, groupNames, signal);
+					} catch {
+						tasksUnavailable = true;
+					}
 				}
 				const participants = {
 					tasks,
 					sessions: peerSessions,
 					tasksUnavailable,
-					// Agent names come from the registry, not from Pueue, so they
-					// still recognise a run's stem while the task list is down.
-					agentNames: tasksUnavailable
-						? discoverAgents(ctx.cwd, "both").agents.map((agent) => agent.name)
-						: [],
+					agentNames,
 				};
 				const route = routePeerControlTarget(inboxId, participants);
 				if (route.kind !== "subagent") {
