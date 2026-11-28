@@ -14,9 +14,12 @@ function peer(name: string, cwd = "/home/me/repo"): PresencePeer {
 	return { id: name.padEnd(32, "0"), name, cwd };
 }
 
+/** Past the grace window, so a held departure may be reported. */
+const PAST_GRACE = 30_000;
+
 describe("formatSnapshot", () => {
-	test("is empty when nobody else is live", () => {
-		expect(formatSnapshot([])).toBe("");
+	test("says so when nobody else is live", () => {
+		expect(formatSnapshot([])).toBe("No other Pi sessions are live here.");
 	});
 
 	test("names every live peer with its cwd", () => {
@@ -98,21 +101,24 @@ describe("createPeerPresence", () => {
 			pollIntervalMs: 5,
 		});
 		presence.start();
-		// Same session id, new incarnation: nothing to report.
-		peers = [{ ...peer("alice"), name: "alice" }];
+		// A reload: the registration is gone for a poll, then the same
+		// session id is back. Nothing to report.
+		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		peers = [peer("alice")];
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.filter((line) => line.includes("joined") || line.includes("left"))).toHaveLength(0);
 		presence.stop();
 	});
 
-	test("says nothing at start when no other session is live", async () => {
+	test("says at start that nobody else is live", async () => {
 		const said: string[] = [];
 		const presence = createPeerPresence({
 			host: { list: () => [], inject: (text) => void said.push(text) },
 		});
 		presence.start();
 		await Promise.resolve();
-		expect(said.length).toBe(0);
+		expect(said).toEqual(["No other Pi sessions are live here."]);
 		presence.stop();
 	});
 
@@ -140,15 +146,21 @@ describe("createPeerPresence", () => {
 		presence.stop();
 	});
 
-	test("reports a leave", async () => {
+	test("reports a leave once the grace window has passed", async () => {
 		const said: string[] = [];
 		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
 		const presence = createPeerPresence({
 			host: { list: () => peers, inject: (text) => void said.push(text) },
 			pollIntervalMs: 5,
+			now: () => clock,
 		});
 		presence.start();
 		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		// Still inside the grace window: a peer that comes back cancels this.
+		expect(said.some((line) => line.includes("left: alice"))).toBe(false);
+		clock += PAST_GRACE;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
 		presence.stop();
@@ -172,7 +184,7 @@ describe("createPeerPresence", () => {
 		peers = [];
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.some((line) => line.includes("left: alice"))).toBe(false);
-		clock += 60_000;
+		clock += PAST_GRACE + 60_000;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
 		presence.stop();
@@ -189,8 +201,11 @@ describe("createPeerPresence", () => {
 			now: () => clock,
 		});
 		presence.start();
-		// Alice leaves: reported at once.
+		// Alice leaves: the departure is held until the grace window passes.
 		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("left: alice"))).toBe(false);
+		clock += PAST_GRACE;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
 		// She comes back inside the window: the join waits.
@@ -199,6 +214,8 @@ describe("createPeerPresence", () => {
 		expect(said.some((line) => line.includes("joined: alice"))).toBe(false);
 		// She leaves again before the window ends: the net change is nothing.
 		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += PAST_GRACE;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		clock += 120_000;
 		await new Promise((resolve) => setTimeout(resolve, 40));
@@ -234,6 +251,47 @@ describe("createPeerPresence", () => {
 		await Promise.resolve();
 		expect(said.length).toBe(2);
 		expect(said[1]).toBe(said[0]);
+		presence.stop();
+	});
+});
+
+describe("a peer that comes back", () => {
+	test("a reload gap does not announce a departure", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 200,
+			now: () => clock,
+		});
+		presence.start();
+		// The registration is gone for one poll, then the same session is back.
+		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		peers = [peer("alice")];
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(said.filter((line) => line.includes("joined") || line.includes("left"))).toHaveLength(0);
+		presence.stop();
+	});
+
+	test("a peer that stays gone is reported after the grace window", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 200,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += PAST_GRACE;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
 		presence.stop();
 	});
 });

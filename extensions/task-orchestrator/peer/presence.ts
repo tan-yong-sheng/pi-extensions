@@ -42,6 +42,16 @@ export type PeerPresenceOptions = {
 	pollIntervalMs?: number;
 	/** Minimum gap between two events about the same peer. Defaults to 60 s. */
 	throttleMs?: number;
+	/**
+	 * How long a peer may be missing before its departure is reported.
+	 *
+	 * A reload removes the old registration before the new one is
+	 * written, so a poll landing in that gap sees a peer that is about to
+	 * come back. Holding departures for a grace window lets that peer
+	 * cancel its own departure instead of being announced as gone and
+	 * then, again, as new. Defaults to 15 s.
+	 */
+	graceMs?: number;
 	/** Names shown inline before the list is truncated. Defaults to 5. */
 	maxInline?: number;
 	now?: () => number;
@@ -63,6 +73,7 @@ export type PeerPresenceWiring = PeerPresenceHost;
 
 const DEFAULT_POLL_MS = 5_000;
 const DEFAULT_THROTTLE_MS = 60_000;
+const DEFAULT_GRACE_MS = 15_000;
 const DEFAULT_MAX_INLINE = 5;
 
 function clean(text: string): string {
@@ -83,7 +94,10 @@ const MAX_LINE_CHARS = 600;
  * `maxInline`, plus a pointer to the pull-based listing for the rest.
  */
 export function formatSnapshot(peers: readonly PresencePeer[], maxInline = DEFAULT_MAX_INLINE): string {
-	if (peers.length === 0) return "";
+	// An empty list is a fact worth stating: it corrects a line that named
+	// peers which have all left. A listing that FAILED is not a fact, and
+	// is never turned into one (see listPeers below).
+	if (peers.length === 0) return "No other Pi sessions are live here.";
 	const shown = peers.slice(0, maxInline).map(describePeer);
 	const rest = peers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";
@@ -124,6 +138,7 @@ export function formatEvents(
 export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
 	const throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
+	const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
 	const maxInline = options.maxInline ?? DEFAULT_MAX_INLINE;
 	const now = options.now ?? (() => Date.now());
 	const host = options.host;
@@ -145,17 +160,26 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let stopped = false;
 
-	function currentPeers(): PresencePeer[] {
+	/**
+	 * The live peers, or null when the list could not be read.
+	 *
+	 * A failed listing is not the same as an empty one. Returning [] for a
+	 * failure would make the module claim that nobody is live — a false
+	 * statement the model would act on. null means "do not know", and the
+	 * module then says nothing.
+	 */
+	function currentPeers(): PresencePeer[] | null {
 		try {
 			return host.list().map((peer) => ({ id: peer.id, name: peer.name, cwd: peer.cwd }));
 		} catch {
 			// A listing failure must never break the session.
-			return [];
+			return null;
 		}
 	}
 
 	function snapshot(): string {
-		return formatSnapshot(currentPeers(), maxInline);
+		const peers = currentPeers();
+		return peers === null ? "" : formatSnapshot(peers, maxInline);
 	}
 
 	async function say(text: string): Promise<void> {
@@ -170,11 +194,15 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	/** Announce who is here, then start watching for churn. */
 	function start(): void {
 		stopped = false;
-		const peers = currentPeers();
+		const listed = currentPeers();
+		const peers = listed ?? [];
 		known = new Map(peers.map((peer) => [peer.id, peer]));
 		lastEventAt.clear();
 		pending.clear();
-		void say(formatSnapshot(peers, maxInline));
+		// A failed listing says nothing: the previous line, if any, stays
+		// the last thing the model was told, which is better than a wrong
+		// claim that nobody is live.
+		if (listed !== null) void say(formatSnapshot(peers, maxInline));
 		if (stopped || timer) return;
 		timer = setInterval(() => {
 			void tick();
@@ -185,6 +213,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	/** Say the peers again (after a compaction dropped the old line). */
 	function refresh(): void {
 		const peers = currentPeers();
+		if (peers === null) return;
 		// The snapshot already names everyone live, so re-baseline: a churn
 		// event about the same set would only repeat what was just said.
 		known = new Map(peers.map((peer) => [peer.id, peer]));
@@ -196,6 +225,8 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	async function tick(): Promise<void> {
 		if (stopped) return;
 		const peers = currentPeers();
+		// A failed listing changes nothing: what we knew stays known.
+		if (peers === null) return;
 		const seen = new Map(peers.map((peer) => [peer.id, peer]));
 		const joined = peers.filter((peer) => !known.has(peer.id));
 		const left = [...known.values()].filter((peer) => !seen.has(peer.id));
@@ -223,6 +254,10 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		const reportJoined: PresencePeer[] = [];
 		const reportLeft: PresencePeer[] = [];
 		for (const [id, change] of pending) {
+			// A departure is held until the peer has been gone for the grace
+			// window: a reload briefly drops its registration, and the peer
+			// that comes back cancels its own pending departure.
+			if (change.kind === "left" && at - change.at < graceMs) continue;
 			const last = lastEventAt.get(id);
 			if (last !== undefined && at - last < throttleMs) continue;
 			pending.delete(id);
