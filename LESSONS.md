@@ -113,6 +113,39 @@ uncommitted work.**
   that is where the disk pressure comes from, not tracked files.
 - Seen 1× (2026-11-29).
 
+**Merged branches pile up silently — `git branch --merged origin/main`
+plus `git branch -d` is the safe sweep.**
+- Pass 3 found 233 local branches; 60 were fully merged into
+  `origin/main` and checked out nowhere. `git branch -d` (lowercase)
+  refuses anything unmerged, so the sweep cannot lose a commit — the
+  worst case is a branch whose tip is an ancestor of main, i.e. already
+  preserved. 59 deleted, `backup/` prefixes kept by hand.
+- The complement is the dangerous half: 168 branches are NOT merged and
+  mostly carry unique commits (review snapshots `check-*`, `audit/*`,
+  `archive/*`, rescue branches). They need per-branch triage, not a
+  bulk delete — `git branch -D` on those is the irreversible path.
+- Cross-check before deleting: `git worktree list --porcelain` for
+  branches a worktree has checked out (git refuses those anyway, but
+  the list explains the survivors), and keep `backup/*` and
+  `rescue/*` names regardless of merge state — the name is the intent.
+- Seen 1× (2026-11-29).
+
+**A guard helper with zero callers is a seam, not dead code — check the
+branches before deleting it.**
+- `onBashCommand` in `extensions/lib/bash-tool-call.ts` looked like a
+  dead export on main, but `git grep` on `origin/chore/cc-04-maintainability`
+  shows it wired into `pr-size-guard.ts` and `push-divergence-guard.ts`.
+  Its `check` callback returns `Promise<void>`, so it observes rather
+  than blocks — the blocking guards (`git-trunk-commit-guard`,
+  `git-branch-move-guard`, `git-repo-gates`) cannot adopt it as-is; they
+  would need a blocking-capable dual-surface seam first.
+- The real gap it documents: those three guards hook only `tool_call`,
+  so a user-typed `! git push` bypasses the divergence and PR-size
+  gates. `pr-merge-guard` already covers `user_bash` for exactly this
+  reason. Filed as a finding, not fixed — changing what user-typed
+  commands get blocked is a behavior change that deserves its own PR.
+- Seen 1× (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
