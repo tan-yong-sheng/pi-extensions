@@ -13,6 +13,11 @@ error means the caller cannot tell which guard fired.
 - `refusals.closed` — op on a closed inbox refuses.
 - `refusals.silent-standalone` — `onCompletion: silent` with no `after:` deps
   is refused at plan time.
+- `refusals.unknown-agent` — dispatching an agent name that no
+  `agents/<name>.md` defines is refused before pueue is touched.
+- `refusals.shell-target` — `bg_task` status/kill aimed at a shell task, and
+  any control op on a task without an inbox, refuses instead of silently
+  doing nothing.
 
 ## How to get to it (user POV)
 
@@ -21,11 +26,16 @@ or invalid targets.
 
 ## Driving it with session.py
 
-Preconditions: doctor green; `run/` (flag on). `refusals2.json` is the current
-matrix; `refusals.json` is the earlier version kept for history — prefer
-`refusals2.json`.
+Preconditions: doctor green; `run/` prepared. Two scenarios split the matrix:
+
+- `refusals.json` — plan-time refusals: `onCompletion: silent` standing alone,
+  and an unknown agent name.
+- `refusals2.json` — control-op refusals: a shell task as a control target, a
+  closed inbox, and an unknown pueue id.
 
 ```sh
+python3 scripts/session.py refusals-live scenarios/refusals.json 240
+python3 scripts/extract.py refusals-live
 python3 scripts/session.py refusals2-live scenarios/refusals2.json 360
 python3 scripts/extract.py refusals2-live
 ```
@@ -43,6 +53,8 @@ Observables:
 - A refusal is a PASS when it carries the right reason; it is a FAIL when the
   op silently succeeds or errors generically. Do not count "the tool returned
   an error" as proof — read the reason.
-- `refusals.json` vs `refusals2.json`: the older file predates the distinct-
-  reason work; if you run it, expect some reasons to be less specific. That
-  difference is historical, not a regression.
+- `refusals.json` vs `refusals2.json`: split by when the guard fires — plan
+  time (before pueue) versus control-op time (after dispatch). Both are part of
+  the matrix; neither supersedes the other.
+- Finished-task steering is proven by `q5-window.json` (a steer sent after the
+  run ended), not by a dedicated refusal scenario.

@@ -1,0 +1,5 @@
+[
+ "Call the subagent tool with agent=\"{agent}\", background=true, model=\"{model}\", thinkingLevel=\"off\", task=\"Reply with exactly the word DISPATCH_DONE and nothing else. Do not use any tools.\" Report the returned task id and group.",
+ "Call bg_task action=status for the task id with logLines=3 and report the FULL command line shown (the 'command:' line) verbatim, plus the task state.",
+ "Wait for the task to finish: call bg_task action=wait with id=<task id> and timeout=120. Then report the final state and the exact final assistant answer text."
+]

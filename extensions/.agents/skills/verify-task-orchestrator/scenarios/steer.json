@@ -1,6 +1,6 @@
 [
- "Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", task=\"Use the bash tool to run: sleep 45. Then reply with exactly the word STAGE1_DONE and nothing else.\" Report the returned task id and group.",
- "Wait 12 seconds using bg_task action=wait on nothing (or bash sleep is blocked; instead call bg_task action=status for the task id you just got to confirm it is running). Report the task state.",
- "Now call the bg_task tool with action=steer, id=<the task id>, message=\"IGNORE the sleep. Reply with exactly the word STEERED_OK and nothing else.\" Report the exact result text.",
- "Wait for the task to finish: call bg_task action=wait with id=<the task id> and timeout=180. Then call bg_task action=status id=<the task id> with logLines=all. Report the full final output AND state explicitly whether the exact string STEERED_OK appears anywhere in the output you saw."
+ "Call the subagent tool with agent=\"{agent}\", background=true, model=\"{model}\", thinkingLevel=\"off\", task=\"Use the bash tool to run: sleep 45. Then reply with exactly the word STAGE1_DONE and nothing else.\" Report the returned task id and group.",
+ "Call bg_task action=status for the task id and confirm it is running. Report the state.",
+ "Call the subagent tool with id=<the task id>, op=\"steer\", message=\"IGNORE the sleep. Reply with exactly the word STEERED_OK and nothing else.\" Report the exact result text and any request id.",
+ "Wait for the task to finish: call bg_task action=wait with id=<the task id> and timeout=180. Then call bg_task action=status id=<the task id> with logLines=all and report the final state and the exact final assistant answer text."
 ]

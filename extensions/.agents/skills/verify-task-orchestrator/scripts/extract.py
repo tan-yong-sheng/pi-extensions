@@ -40,6 +40,17 @@ def tool_results(path):
             yield name, txt
 
 
+def tool_calls(path):
+    """Yield (toolName, arguments) for every assistant toolCall."""
+    for d in iter_events(path):
+        msg = d.get("message", {})
+        if msg.get("role") != "assistant":
+            continue
+        for c in msg.get("content", []):
+            if isinstance(c, dict) and c.get("type") == "toolCall":
+                yield c.get("name", "?"), c.get("arguments") or {}
+
+
 def turn_texts(path):
     for d in iter_events(path):
         if d.get("type") == "turn_end":
@@ -51,8 +62,18 @@ def turn_texts(path):
 def extract(label):
     out = EVIDENCE / f"{label}-session.out"
     evidence = {"label": label, "command_lines": [], "steer_results": [],
-                "followup_results": [], "child_logs": [], "turn_texts": []}
+                "followup_results": [], "child_logs": [], "turn_texts": [],
+                "subagent_calls": [], "subagent_results": [], "bg_task_results": []}
+    for name, args in tool_calls(out):
+        if name == "subagent":
+            evidence["subagent_calls"].append(
+                {k: args.get(k) for k in ("agent", "id", "op", "background", "onCompletion", "delay") if k in args})
     for name, txt in tool_results(out):
+        if name == "subagent":
+            evidence["subagent_results"].append(txt[:1200])
+        if name == "bg_task":
+            evidence["bg_task_results"].append(txt[:3000])
+
         if "command:" in txt and "runner.ts" in txt or ("command:" in txt and "pi --mode" in txt):
             # capture the command line
             m = re.search(r"command: (.+)", txt)
@@ -74,6 +95,9 @@ def extract(label):
           f"{len(evidence['steer_results'])} steer, "
           f"{len(evidence['followup_results'])} followup, "
           f"{len(evidence['child_logs'])} childlogs, "
+          f"{len(evidence['subagent_calls'])} subagent calls, "
+          f"{len(evidence['subagent_results'])} subagent results, "
+          f"{len(evidence['bg_task_results'])} bg_task results, "
           f"{len(evidence['turn_texts'])} turns")
     return evidence
 

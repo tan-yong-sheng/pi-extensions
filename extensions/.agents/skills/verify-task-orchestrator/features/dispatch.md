@@ -2,46 +2,51 @@
 
 A `subagent` call with `background=true` is picked up by pueue and executed by
 `extensions/task-orchestrator/subagents/runner.ts`, not by a bare `pi` process.
-With the control-channel flag off, the same call still completes but through a
-different command line — that difference is the observable.
+That command line is the observable: it is the difference between "the
+orchestrator ran this" and "something else did".
+
+There is no on/off switch to compare against. The control channel is always on —
+the runner refuses to start without `PI_AGENT_INBOX`, and dispatch always
+injects it. If you want a negative control, use a case the dispatcher must
+reject (see `refusals.md`), not a settings flag that no code reads.
 
 ## Sub-features
 
-- `dispatch.flagon` — flag on: command line contains `subagents/runner.ts`.
-- `dispatch.flagoff` — flag off: dispatch completes; command line differs.
-- `dispatch.settle` — `bg_task action=wait`/`status` reports done (success).
+- `dispatch.background` — background `subagent` dispatch runs under
+  `subagents/runner.ts`.
+- `dispatch.settle` — `bg_task action=wait`/`status` reports `done (success)`
+  and carries the child's final answer.
 
 ## How to get to it (user POV)
 
-- Flag on: any agent calls `subagent` with `background=true` inside a session
-  whose cwd has `taskOrchestrator.controlChannel: true`.
-- Flag off: the same call in a cwd without that setting.
+An agent calls `subagent` with `background=true` and reads the answer back with
+`bg_task action=status id=pueue:<n>`.
 
 ## Driving it with session.py
 
-Preconditions: doctor green; `run/` for flagon, `run-off/` for flagoff.
+Preconditions: doctor green; `run/` prepared.
 
 ```sh
-python3 scripts/session.py flagon-live scenarios/flagon.json 240
-python3 scripts/extract.py flagon-live
-python3 scripts/session.py flagoff-live scenarios/flagoff.json 240 run-off
-python3 scripts/extract.py flagoff-live
+python3 scripts/session.py dispatch-live scenarios/dispatch.json 240
+python3 scripts/extract.py dispatch-live
 ```
 
 Observables:
 
-- `flagon-live-extracted.json` → `command_lines[0]` contains
+- `command_lines[0]` in `evidence/dispatch-live-extracted.json` contains
   `extensions/task-orchestrator/subagents/runner.ts`.
-- `flagoff-live-extracted.json` → `command_lines[0]` does NOT contain
-  `runner.ts` (plain pi invocation).
-- Both: a turn text reports the final answer marker (`FLAG_ON_DONE` /
-  `FLAG_OFF_DONE`) and task state `done (success)`.
+- A turn text reports the final answer marker (`DISPATCH_DONE`) and the task
+  state `done (success)`.
+- `subagent_calls` shows `agent` = `ORCH_AGENT` and `background` true.
 
 ## Gotchas
 
-- The flag lives in the RUN DIR's `.pi/settings.json`, not the agent dir —
-  running flagon.json against `run-off` silently tests the wrong path. Check
-  the command line, not the scenario name.
+- A bare `pi` command line means the child ran outside the orchestrator and the
+  run proves nothing about the channel. Check the command line, not the
+  scenario name.
+- The agent dir (`ORCH_AGENT_DIR`) decides which extension code loads. Pointing
+  it at an installed copy of pi's agent dir verifies someone else's build;
+  session.py refuses when that copy is not this checkout.
 - `sleep`-style foreground waits inside the child are blocked; the child may
   work around it with its own nested bg_task. That is allowed; judge only the
   dispatch path and final answer.

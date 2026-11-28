@@ -1,8 +1,4 @@
 [
-"Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", task=\"Reply with exactly the word QUICK_DONE and nothing else. Do not use any tools.\" Report the returned task id.",
-"Also call the bg_task tool with action=start, command=\"sleep 30\", and report the returned shell task id.",
-"Wait for the subagent task to finish: call bg_task action=wait with id=<subagent task id> and timeout=120. Confirm it is done.",
-"Now call bg_task action=steer with id=<subagent task id> (the FINISHED one), message=\"too late\". Report the EXACT result text.",
-"Now call bg_task action=steer with id=<shell task id> (the shell job), message=\"steer a shell\". Report the EXACT result text.",
-"Also call bg_task action=steer with id=<subagent task id> using action=followup instead, message=\"followup on finished\". Report the EXACT result text."
+ "Call the subagent tool with agent=\"{agent}\", background=true, onCompletion=\"silent\", task=\"Reply with exactly NOPE and nothing else.\" Report the EXACT text of the error or refusal you get.",
+ "Call the subagent tool with agent=\"no-such-agent-for-verification\", background=true, task=\"Reply with exactly NOPE and nothing else.\" Report the EXACT text of the error or refusal you get."
 ]

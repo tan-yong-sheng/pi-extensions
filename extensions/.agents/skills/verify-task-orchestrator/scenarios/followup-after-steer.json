@@ -1,7 +1,7 @@
 [
-"Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", task=\"Use the bash tool to run: sleep 40. Then reply with exactly the word BASE_DONE and nothing else.\" Report the returned task id and group.",
-"Wait 10 seconds, then call bg_task action=status for the task id to confirm it is running. Report the state.",
-"Call bg_task action=steer with id=<the task id>, message=\"Change your final reply: after the sleep, reply with exactly the word STEER_PHASE and nothing else.\" Report the exact result text.",
-"Immediately after the steer, call bg_task action=followup with id=<the task id>, message=\"After you finish, also append a second line: FOLLOWUP_SEEN.\" Report the exact result text.",
-"Wait for the task to finish: call bg_task action=wait with id=<the task id> and timeout=200. Then call bg_task action=status id=<the task id> with logLines=all and report the FULL final output and the exact final assistant answer text (every line)."
+ "Call the subagent tool with agent=\"{agent}\", background=true, model=\"{model}\", thinkingLevel=\"off\", task=\"Use the bash tool to run: sleep 40. Then reply with exactly the word BASE_DONE and nothing else.\" Report the returned task id and group.",
+ "Wait 10 seconds by calling bg_task action=status for the task id a few times; report the state once it is running.",
+ "Call the subagent tool with id=<the task id>, op=\"steer\", message=\"Change your final reply: after the sleep, reply with exactly the word STEER_PHASE and nothing else.\" Report the exact result text.",
+ "Immediately after the steer, call the subagent tool with id=<the task id>, op=\"followup\", message=\"After you finish, also append a second line: FOLLOWUP_SEEN.\" Report the exact result text.",
+ "Wait for the task to finish: call bg_task action=wait with id=<the task id> and timeout=180. Then call bg_task action=status id=<the task id> with logLines=all and report EVERY assistant answer text in order."
 ]

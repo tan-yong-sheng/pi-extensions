@@ -19,7 +19,7 @@ effect. The scenario engineers the window with a `delay` on dispatch.
 
 ## Driving it with session.py
 
-Preconditions: doctor green; `run/` (flag on); scenario `prestart.json`.
+Preconditions: doctor green; `run/` prepared; scenario `prestart.json`.
 
 ```sh
 python3 scripts/session.py prestart-live scenarios/prestart.json 360

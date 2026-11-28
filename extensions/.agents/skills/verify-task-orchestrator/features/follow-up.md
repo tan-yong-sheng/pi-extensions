@@ -21,7 +21,7 @@ to deliver it.
 
 ## Driving it with session.py
 
-Preconditions: doctor green; `run/` (flag on).
+Preconditions: doctor green; `run/` prepared (`scripts/setup-run-dir.sh`).
 
 ```sh
 python3 scripts/session.py fup-steer scenarios/followup-after-steer.json 360

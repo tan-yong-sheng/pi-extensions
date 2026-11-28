@@ -18,7 +18,7 @@ lives in the subagent control channel.)
 
 ## Driving it with session.py
 
-Preconditions: doctor green; `run/` (flag on); scenario `steer.json` —
+Preconditions: doctor green; `run/` prepared; scenario `steer.json` —
 dispatch a `sleep 45` child, confirm running, steer it to reply `STEERED_OK`,
 wait for settle.
 
