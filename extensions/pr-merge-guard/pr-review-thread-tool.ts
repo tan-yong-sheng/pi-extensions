@@ -10,7 +10,7 @@ import type { ReviewThread } from "./review-threads.ts";
 // ---------------------------------------------------------------------------
 
 export const PR_REVIEW_THREAD_TOOL = "pr_review_thread";
-const LISTED_THREAD_CAP = 25;
+export const LISTED_THREAD_CAP = 25;
 const COMMENT_SNIPPET_CAP = 240;
 
 export const PrReviewThreadParams = Type.Object({
@@ -31,6 +31,14 @@ export const PrReviewThreadParams = Type.Object({
   threadId: Type.Optional(Type.String({ description: "Review-thread node id from action=list (for resolve/reply)" })),
   threadIds: Type.Optional(
     Type.Array(Type.String(), { description: "Review-thread node ids to resolve (for resolve)" }),
+  ),
+  filter: Type.Optional(
+    StringEnum(["outdated", "all"] as const, {
+      description:
+        "Bulk resolve when threadIds is omitted: \"outdated\" resolves every unresolved thread GitHub already " +
+        "marked outdated (its diff hunk moved); \"all\" resolves every unresolved thread and is only correct when " +
+        "each fix is in the branch. Still requires a disposition.",
+    }),
   ),
   body: Type.Optional(Type.String({ description: "Reply text (for reply)" })),
   disposition: Type.Optional(
