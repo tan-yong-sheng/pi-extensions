@@ -49,6 +49,22 @@ describe("routePeerControlTarget", () => {
 		expect(route).toEqual({ kind: "subagent", taskId: 42 });
 	});
 
+	test("an agent-name stem with the task list unavailable is unlisted, not unknown", () => {
+		const route = routePeerControlTarget("sco", participants({ tasksUnavailable: true, agentNames: ["scout", "reviewer"] }));
+		expect(route.kind).toBe("unlisted");
+		if (route.kind === "unlisted") expect(route.reason).toContain("Cannot list this session's subagents");
+	});
+
+	test("a stem no known agent name matches stays unknown during an outage", () => {
+		const route = routePeerControlTarget("nothing-here", participants({ tasksUnavailable: true, agentNames: ["scout"] }));
+		expect(route.kind).toBe("unknown");
+	});
+
+	test("a stem stays unknown during an outage when no agent names are known", () => {
+		const route = routePeerControlTarget("sco", participants({ tasksUnavailable: true }));
+		expect(route.kind).toBe("unknown");
+	});
+
 	test("an exact session name beats a task with the same stem", () => {
 		const scoutSession = { name: "scout", id: "scout-session-id", instanceId: "d".repeat(32) };
 		const route = routePeerControlTarget(

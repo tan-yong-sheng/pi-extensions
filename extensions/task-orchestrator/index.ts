@@ -49,7 +49,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
-import { registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
+import { discoverAgents, registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
 import type { PeerControlBridge } from "./subagents/subagent-peer-target.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
 import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
@@ -846,6 +846,7 @@ async function peerSendSubagentResult(
 	message: string,
 	sessionId: string,
 	signal: AbortSignal | undefined,
+	cwd: string,
 ): Promise<ToolResult | null> {
 	if (!sessionId) return null; // no session scope: nothing to route against
 	// Pueue may be missing or its daemon stopped. Ordinary peer sends must
@@ -866,7 +867,12 @@ async function peerSendSubagentResult(
 		id: peer.id,
 		instanceId: peer.instanceId,
 	}));
-	const route = routePeerSendTarget(target, { sessions, subagents, subagentsUnavailable: subagentListUnavailable });
+	// Agent names come from the registry, not from Pueue, so they still
+	// recognise a run's stem while the subagent list is down.
+	const agentNames = subagentListUnavailable
+		? discoverAgents(cwd, "both").agents.map((agent) => agent.name)
+		: [];
+	const route = routePeerSendTarget(target, { sessions, subagents, subagentsUnavailable: subagentListUnavailable, agentNames });
 	if (route.kind === "peer") return null;
 	if (route.kind === "refused") {
 		return {
@@ -2284,7 +2290,7 @@ export default function (pi: ExtensionAPI) {
 					const message = typeof params.message === "string" ? params.message : "";
 					if (!target) return errorResult("send requires target");
 					if (!message) return errorResult("send requires message");
-					const routed = sessionId ? await peerSendSubagentResult(target, message, sessionId, _signal) : null;
+					const routed = sessionId ? await peerSendSubagentResult(target, message, sessionId, _signal, ctx.sessionManager.getCwd()) : null;
 					if (routed) return routed;
 					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined, sessionId);
 					const result = await outbox.attempt(row.id);

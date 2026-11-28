@@ -163,3 +163,24 @@ export function resolveTarget(target: string, participants: ParticipantSet): Res
 		candidates: [],
 	};
 }
+
+const RUN_REFERENCE = /^(?:pueue:)?\d+$/i;
+
+/** True when `target` names a run by its Pueue id: `42` or `pueue:42`. */
+export function isRunReference(target: string): boolean {
+	return RUN_REFERENCE.test(target.trim().replace(/^@/, ""));
+}
+
+/** True when `target` could be the agent-name stem of a run.
+ *
+ * The resolver's stem branch is `agentName.toLowerCase().startsWith(stem)`,
+ * and agent names come from the agent registry rather than from Pueue, so
+ * they stay knowable while this session's task list does not. Callers use
+ * this only when the task list is unavailable, where an unknown target must
+ * not be reported as "no live peer matches". */
+export function couldBeRunStem(target: string, agentNames: readonly string[]): boolean {
+	const wanted = target.trim().replace(/^@/, "");
+	const stem = wanted.replace(/^pueue:/i, "").toLowerCase();
+	if (stem === "" || agentNames.length === 0) return false;
+	return agentNames.some((name) => name.toLowerCase().startsWith(stem));
+}
