@@ -10,6 +10,7 @@ import {
 	followUpTask,
 	parseFollowUpLogLine,
 	parseSteerLogLine,
+	runPeerIdentity,
 	steerTask,
 	STEER_LOG_MARKER,
 	type ControlClientDeps,
@@ -451,6 +452,89 @@ describe("controlInboxStatus (#101)", () => {
 		const report = controlInboxStatus({ numericId: 9, subagentAgent: "scout" });
 		expect(report.ok).toBe(false);
 		if (!report.ok) expect(report.reason).toContain("no recorded control inbox");
+	});
+});
+
+describe("runPeerIdentity (#219)", () => {
+	const IDENTITY = {
+		instanceId: "a".repeat(32),
+		sessionId: "01a22246-fd9d-7328-af1a-3b4d2e0a8a70",
+		name: "01a22246",
+	};
+
+	test("a published identity comes back with its inbox", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt } = await import("./control-inbox.ts");
+			const { publishRunIdentity } = await import("./run-identity.ts");
+			createControlInboxAt(dir);
+			publishRunIdentity(dir, IDENTITY);
+			const report = runPeerIdentity({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(report.ok).toBe(true);
+			if (report.ok) {
+				expect(report.inbox).toBe(dir);
+				expect(report.identity).toEqual(IDENTITY);
+			}
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a shell task is refused as not-a-subagent", () => {
+		const report = runPeerIdentity({ numericId: 9 });
+		expect(report.ok).toBe(false);
+		if (!report.ok) {
+			expect(report.cause).toBe("not-a-subagent");
+			expect(report.reason).toContain("no control inbox");
+		}
+	});
+
+	test("a subagent with no recorded inbox reports that fact", () => {
+		const report = runPeerIdentity({ numericId: 9, subagentAgent: "scout" });
+		expect(report.ok).toBe(false);
+		if (!report.ok) {
+			expect(report.cause).toBe("no-inbox-recorded");
+			expect(report.reason).toContain("no recorded control inbox");
+		}
+	});
+
+	test("a recorded but absent inbox reports no-inbox", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const gone = join(dir, "never-created.inbox");
+			const report = runPeerIdentity({ numericId: 7, subagentAgent: "scout", controlInbox: gone });
+			expect(report.ok).toBe(false);
+			if (!report.ok) expect(report.cause).toBe("no-inbox");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("an open inbox with no identity yet reports not-published", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt } = await import("./control-inbox.ts");
+			createControlInboxAt(dir);
+			const report = runPeerIdentity({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(report.ok).toBe(false);
+			if (!report.ok) expect(report.cause).toBe("not-published");
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a closed inbox with no identity reports closed", async () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const { createControlInboxAt } = await import("./control-inbox.ts");
+			createControlInboxAt(dir);
+			closeControlInbox(dir);
+			const report = runPeerIdentity({ numericId: 7, subagentAgent: "scout", controlInbox: dir });
+			expect(report.ok).toBe(false);
+			if (!report.ok) expect(report.cause).toBe("closed");
+		} finally {
+			cleanup();
+		}
 	});
 });
 

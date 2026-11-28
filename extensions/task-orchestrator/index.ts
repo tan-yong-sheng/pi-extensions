@@ -109,6 +109,7 @@ import { createPeerService, type PeerInbox, type PeerService } from "./peer/serv
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
+import { publishRunIdentity } from "./subagents/run-identity.ts";
 import {
 	peerRowSummary,
 	unifiedInboxAnswer,
@@ -1846,6 +1847,21 @@ export default function (pi: ExtensionAPI) {
 		} catch (error) {
 			peerService = null;
 			peerNotify?.(`Peer service failed to start: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		// A dispatched child publishes its peer identity into its control
+		// inbox (#219) so the parent can address this session as a peer.
+		// Best effort: a publish that fails must not stop the session.
+		const runInbox = process.env.PI_AGENT_INBOX;
+		const runRegistration = peerService?.registration;
+		if (runInbox && runRegistration) {
+			const published = publishRunIdentity(runInbox, {
+				instanceId: runRegistration.instanceId,
+				sessionId: runRegistration.id,
+				name: runRegistration.name,
+			});
+			if (!published.ok) {
+				peerNotify?.(`Peer identity not published: ${published.reason}`);
+			}
 		}
 		// Presence (ADR-0010): name the other live sessions.
 		startPeerPresence({
