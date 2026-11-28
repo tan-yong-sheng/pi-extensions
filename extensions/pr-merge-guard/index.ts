@@ -51,7 +51,7 @@ import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "../lib/bash-tool-call.ts";
 import { createDependencyReporter } from "../lib/dependency-notify.ts";
 import { guardCommand } from "./guard-command.ts";
-import { PR_REVIEW_THREAD_TOOL, PrReviewThreadParams, formatUnresolvedThreads, resolveToolPr, textResult } from "./pr-review-thread-tool.ts";
+import { LISTED_THREAD_CAP, PR_REVIEW_THREAD_TOOL, PrReviewThreadParams, formatUnresolvedThreads, resolveToolPr, textResult } from "./pr-review-thread-tool.ts";
 import { defaultRunGh } from "./gh-runner.ts";
 import type { GhRunner } from "./gh-runner.ts";
 import { checkThreadOwnership, fetchReviewThreads, replyToReviewThread, resolveReviewThread } from "./review-threads.ts";
@@ -64,12 +64,19 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
   pi.registerTool({
     name: PR_REVIEW_THREAD_TOOL,
     label: "PR review threads",
+    // Deferred: the schema costs ~535 tokens every turn, but the tool is only
+    // needed while a PR has open review threads. `tool_search` finds and
+    // activates it on demand. Observed use over 12h (74 calls) shows the model
+    // writes the same GraphQL by hand from the shell, so this is a
+    // measured-cost deferral, not a capability removal.
+    exposure: "deferred",
     description:
       "Inspect and close review threads on a pull request. The merge guard refuses `gh pr merge` while any " +
       "review thread is unresolved, so use this to see those threads and to close the ones whose concern is " +
       "already fixed. action=list returns unresolved threads with the node id, path:line, outdated flag, and " +
       "opening comment - read the code first and only resolve a thread when the fix is actually in the branch. " +
-      "action=resolve marks thread ids resolved; action=reply posts a reply without resolving. Identify the PR " +
+      "action=resolve marks thread ids resolved, or with filter=\"outdated\"|\"all\" resolves the matching " +
+      "unresolved threads in one call; action=reply posts a reply without resolving. Identify the PR " +
       "with `pr` (number, URL, or branch) or with owner+repo+number.",
     parameters: PrReviewThreadParams,
 
@@ -93,9 +100,38 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
       }
 
       if (params.action === "resolve") {
-        const ids = [...(params.threadIds ?? []), ...(params.threadId ? [params.threadId] : [])];
+        let ids = [...(params.threadIds ?? []), ...(params.threadId ? [params.threadId] : [])];
+        // One-call bulk resolve: fetch the threads here instead of making the
+        // caller run action=list first. Observed failure mode: 5 of 20
+        // thread-blocked sessions listed and then stopped, never resolving.
+        if (ids.length === 0 && params.filter) {
+          const listed = await fetchReviewThreads(owner, repo, number, runGh);
+          if (listed.error) return textResult(listed.error, { ok: false }, true);
+          if (listed.truncated) {
+            return textResult(
+              "too many review threads to bulk-resolve safely; pass explicit threadIds from action=list",
+              { ok: false },
+              true,
+            );
+          }
+          const selected = (listed.threads ?? []).filter(
+            (t) => !t.isResolved && (params.filter === "all" || t.isOutdated),
+          );
+          ids = selected.slice(0, LISTED_THREAD_CAP).map((t) => t.id);
+          if (ids.length === 0) {
+            return textResult(`No unresolved ${params.filter === "outdated" ? "outdated " : ""}review threads to resolve.`, {
+              ok: true,
+              results: [],
+              disposition: params.disposition,
+            });
+          }
+        }
         if (ids.length === 0) {
-          return textResult("action=resolve needs threadId or threadIds (node ids from action=list)", { ok: false }, true);
+          return textResult(
+            "action=resolve needs threadId/threadIds (node ids from action=list), or filter=\"outdated\"|\"all\" to resolve in one call",
+            { ok: false },
+            true,
+          );
         }
         if (!params.disposition) {
           return textResult(

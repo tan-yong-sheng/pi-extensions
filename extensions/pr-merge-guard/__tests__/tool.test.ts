@@ -93,6 +93,44 @@ describe("pr_review_thread tool", () => {
     expect(mutations[1]).toContain("threadId=PRRT_2");
   });
 
+  it("bulk-resolves the outdated threads in one call with filter", async () => {
+    const { tools, pi } = fakePi();
+    const calls: string[][] = [];
+    const listed = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                { ...threadNode, id: "PRRT_OLD", isOutdated: true },
+                { ...threadNode, id: "PRRT_NEW", isOutdated: false },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    });
+    prMergeGuard(pi, async (args) => {
+      calls.push(args);
+      if (isThreadLookup(args)) return ghOk(THREAD_PR_JSON);
+      if (args.join(" ").includes("reviewThreads")) return ghOk(listed);
+      return ghOk(JSON.stringify({ data: { resolveReviewThread: { thread: { id: "x", isResolved: true } } } }));
+    });
+    const res = await tools[0].execute(
+      "tc1",
+      { action: "resolve", owner: "o", repo: "r", number: 7, filter: "outdated", disposition: "addressed" },
+      undefined,
+      undefined,
+      { cwd: "/x" },
+    );
+    expect(res.isError).toBeFalsy();
+    expect(res.content[0].text).toContain("Resolved 1");
+    const mutations = calls.filter((c) => !isThreadLookup(c) && !c.join(" ").includes("reviewThreads"));
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toContain("threadId=PRRT_OLD");
+  });
+
   it("reports partial resolve failures", async () => {
     const { tools, pi } = fakePi();
     let n = 0;
@@ -228,7 +266,7 @@ describe("pr_review_thread tool", () => {
       { cwd: "/x" },
     );
     expect(noIds.isError).toBe(true);
-    expect(noIds.content[0].text).toContain("threadId or threadIds");
+    expect(noIds.content[0].text).toContain("filter");
   });
 
   it("refuses to resolve without a disposition", async () => {

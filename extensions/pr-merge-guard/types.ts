@@ -47,8 +47,27 @@ export interface PrSnapshot {
   threadsTruncated: boolean;
 }
 
+/** One machine-readable blocking fact; the guard maps each to a remedy. */
+export type MergeBlockCode =
+  | "draft"
+  | "conflict"
+  | "behind"
+  | "unknown"
+  | "blocked"
+  | "changes-requested"
+  | "threads-truncated"
+  | "unresolved-threads"
+  | "ci-failing"
+  | "ci-pending";
+
 export interface MergeVerdict {
   allow: boolean;
   reasons: string[];
+  /**
+   * Machine-readable companions to `reasons`, for the per-reason remedy.
+   * Refusals that are not a PR criterion (bad repo override, unresolvable PR,
+   * admin bypass) carry prose only, so this stays optional.
+   */
+  codes?: MergeBlockCode[];
 }
 
