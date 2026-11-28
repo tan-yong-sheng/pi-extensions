@@ -41,8 +41,7 @@ Make the session and the subagent one addressable set, with one grammar, in
 the tools that already exist.
 
 - Fix target resolution so an exact name, id, or instanceId always wins
-  over a prefix guess. (Shipped as commit `033d57e` on branch
-  `fix/peer-resolve-target`; live-verified.)
+  over a prefix guess. (Shipped in PR #217, commit `7289a82`; live-verified.)
 - Record the peer instanceId a dispatched subagent registers under, in the
   dispatch record the parent already keeps, so a parent can resolve
   `pueue:42` to that child's peer identity — and so a child can resolve
@@ -126,9 +125,10 @@ above them. No new transport, no change to the Pi SDK, no new daemon.
   Exact matches (name, id, instanceId) are checked first; the hex-prefix
   branch applies only when no peer carries the wanted name. The prefix
   branch stays, because instanceId prefixes are still a legitimate target.
-  Shipped as `033d57e` on `fix/peer-resolve-target`; the test
-  "a hex session name resolves as a target, not as an instanceId prefix"
-  fails on the old code and passes on the new.
+  Shipped in PR #217 as `7289a82`; the test "a hex session name resolves as
+  a target, not as an instanceId prefix" fails on the old code and passes
+  on the new, and "an exact name wins over a competing instanceId prefix"
+  pins the precedence when both rules match.
 - **Do not add a second transport.** The session↔subagent mapping is a
   *resolution* concern, not a transport concern. The peer socket and the
   control inbox stay as they are.
