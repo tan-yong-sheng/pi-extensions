@@ -19,6 +19,14 @@
 
 import { resolveTarget, type ParticipantSet } from "../peer/target-resolver.ts";
 
+/** The participant set a `peer send` is routed against.
+ *
+ * `subagentsUnavailable` says the caller could not list this session's
+ * subagents (Pueue down, daemon stopped). The subagent branch of the
+ * grammar is then unusable, so a target that could be a subagent is
+ * refused with that reason instead of a misleading "no live peer". */
+export type SendParticipantSet = ParticipantSet & { subagentsUnavailable?: boolean };
+
 /** Where a `peer send` target should be delivered. */
 export type PeerSendRoute =
 	| { kind: "peer" }
@@ -43,8 +51,13 @@ const TARGET_FORMS =
  * Precedence comes from the shared resolver: an exact session name wins
  * over a numeric task id, so a session that happens to be named like a
  * task id is still addressed as a session.
+ *
+ * When the caller could not list its subagents, the subagent branch of
+ * the grammar is unusable. A target that could be a subagent is refused
+ * with that reason; every other target stays on the peer path, so a
+ * Pueue outage never blocks ordinary peer messages.
  */
-export function routePeerSendTarget(target: string, participants: ParticipantSet): PeerSendRoute {
+export function routePeerSendTarget(target: string, participants: SendParticipantSet): PeerSendRoute {
 	const resolved = resolveTarget(target, participants);
 	if (resolved.kind === "subagent") return { kind: "subagent", taskId: resolved.subagent.taskId };
 	if (resolved.kind === "session") return { kind: "peer" };
@@ -56,6 +69,9 @@ export function routePeerSendTarget(target: string, participants: ParticipantSet
 		return { kind: "refused", reason: resolved.reason };
 	}
 	if (PUEUE_TARGET.test(wanted)) {
+		if (participants.subagentsUnavailable) {
+			return { kind: "refused", reason: `Cannot list this session's subagents right now, so "${wanted}" cannot be resolved.` };
+		}
 		return { kind: "refused", reason: `${resolved.reason}. ${TARGET_FORMS}` };
 	}
 	return { kind: "peer" };
