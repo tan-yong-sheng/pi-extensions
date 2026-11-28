@@ -1846,7 +1846,6 @@ export default function (pi: ExtensionAPI) {
 		startPeerPresence({
 			list: () => peerService?.list() ?? [],
 			inject: (t) => pi.sendMessage({ customType: "peer-presence", content: t, display: false }, { triggerTurn: false, deliverAs: "steer" }),
-			reason: event.reason,
 		});
 	});
 
