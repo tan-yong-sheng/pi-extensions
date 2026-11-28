@@ -1,0 +1,82 @@
+<!-- reviewed-through: 4c37238 (2026-11-29 00:50 +0800) -->
+
+# Lessons
+
+What recent merged work got wrong here, and the rule that would have caught it.
+
+Each lesson is one rule, then the evidence, then the days it was seen. A lesson
+seen on **3 or more distinct days** moves into a rule file
+(`extensions/CODING_STANDARDS.md`) and is checked from then on. The days
+matter, not the commits: one bad afternoon is not a pattern.
+
+This file is loaded by the weekly review skill and by anything that wants the
+history. Keep it lean. Promote first, trim second.
+
+## Windows reviewed
+
+- 2026-11-20 → 2026-11-29: 60 commits, 12 merges. One guard (pr-merge-guard)
+  merged in four rounds on a single day; peer addressing was spread across
+  three features and each merge forced the previous one to be re-derived.
+
+## Rules that came out of it
+
+**A merge guard is reviewed for its bypass surface before it merges, not
+after.**
+- 2dde3e3 (#201): the guard shipped at 1,926 lines with no bypass table.
+  bff25e0, fa4eba4 and 60554fd (same day) then closed bypass routes, OCR
+  bypass findings, and the `--disable-auto=f` path, plus the
+  `bg_task`/`user_bash` gaps. Cost: four merge rounds for one feature.
+- Seen 1× (2026-11-28).
+
+**A change reaches every sibling of what it touches, and the sibling list is
+written down before the change lands.**
+- 0691eef (#218) built one shared target resolver, then e89fd7b and 400199c
+  (11-28, 11-29) had to make the peer, subagent and pueue-prefixed callers
+  agree with it.
+- e281dae: the worktrees the new worktree rule needed `node_modules` copied
+  in, which the rule did not say.
+- Seen 2× (2026-11-28, 2026-11-29).
+
+**A merge records what was run, at the head that was reviewed.**
+- All 12 merges in the window carry a one-line body and nothing else, so a
+  later reader cannot tell whether the change was tested, and at which commit.
+- fa4eba4 and 2dde3e3 are the exception: their bodies say what changed.
+- Seen 1× (2026-11-28).
+
+**A second reader with no stake finds what the author cannot.**
+- fa4eba4: the open-code-review pass found the OCR bypass route and the
+  `f/F` boolean that the author had not looked at.
+- Done right: 2dde3e3 named the surfaces it intercepts before merging them.
+- Seen 1× (2026-11-28).
+
+**Verification evidence is distilled before it lands in git, not after.**
+- `verify-102/evidence/` carried ~24 MB of tracked raw `*-session.out` /
+  `*.jsonl` PTY-and-event streams. The loop pass replaced them with
+  `evidence/distilled/*.json` projections plus the existing
+  `*-extracted.json` summaries (~300 KB total) and gitignored the raw
+  streams, which `session.py` + `extract.py` regenerate.
+- Rule for the next `verify-*` dir: raw captures are never tracked; only
+  distilled digests and extracted summaries are.
+- Seen 1× (2026-11-29).
+
+**Concurrent sessions move files mid-task — re-check before assuming
+untracked work is stable.**
+- During this pass `LESSONS.md` and `.agents/` disappeared from the root
+  working tree; a peer session had moved them into
+  `.worktrees/feat%2Fweekly-review-lessons/`. Nothing was lost, but a
+  `git add -A` or a "missing file" panic would have been wrong.
+- Same class: 48 stashes (several marked superseded) and 59 worktrees
+  (several dirty with real uncommitted work) — cleanup must not
+  `stash drop` or `worktree remove` blindly.
+- Seen 1× (2026-11-29).
+
+## Moved to the rules
+
+- (none yet — the first promotion happens after three distinct days)
+
+## Not doing yet
+
+The Reply Desk (a human approval page before the loop posts publicly) and the
+community-PR trust boundary are deferred. Revisit when the first PR from
+someone other than the owner arrives; until then the owner is the only
+reviewer and there is nothing to approve.
