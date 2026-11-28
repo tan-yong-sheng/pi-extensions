@@ -9,7 +9,9 @@ import { fetchHeadOid, fetchPullRequestById } from "./review-threads.ts";
 export async function checkMergeTarget(
   target: MergeTarget,
   runGh: GhRunner,
-): Promise<MergeVerdict & { error?: string; headRefOid?: string }> {
+): Promise<
+  MergeVerdict & { error?: string; headRefOid?: string; pr?: { slug: string; number: number } }
+> {
   if (target.admin) {
     return { allow: false, reasons: ["`gh pr merge --admin` bypasses branch protection and merge requirements"], error: "admin" };
   }
@@ -116,7 +118,11 @@ export async function checkMergeTarget(
 
   const verdict = evaluateMerge(snapshot);
   if (!verdict.allow) {
-    return { ...verdict, headRefOid: snapshot.headRefOid ?? undefined };
+    return {
+      ...verdict,
+      headRefOid: snapshot.headRefOid ?? undefined,
+      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
+    };
   }
 
   // The head can move between the snapshot and the merge. Re-read it now and
