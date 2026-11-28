@@ -1,0 +1,138 @@
+import { describe, expect, it } from "bun:test";
+import protectedPaths from "../protected-paths.ts";
+
+type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+
+/** Register the extension against a fake pi and return its tool_call handler. */
+function setup(): Handler {
+  const handlers: Handler[] = [];
+  const pi = {
+    on: (name: string, fn: Handler) => {
+      if (name === "tool_call") handlers.push(fn);
+    },
+  };
+  protectedPaths(pi as never);
+  return handlers[0];
+}
+
+const CTX = { cwd: "/home/tys203831", hasUI: false };
+
+function bash(command: string) {
+  return { toolName: "bash", input: { command } };
+}
+
+describe("protected-paths: $HOME env expansion (#167)", () => {
+  const call = setup();
+
+  it("blocks $HOME path into a protected dir", async () => {
+    const r = (await call(bash("cat $HOME/.config/magpie/sync.json"), CTX)) as {
+      block?: boolean;
+      reason?: string;
+    } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("denied by protected-paths");
+  });
+
+  it("blocks ${HOME} brace form", async () => {
+    const r = (await call(bash("cat ${HOME}/.config/magpie/sync.json"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks $XDG_CONFIG_HOME form", async () => {
+    const r = (await call(bash("cat $XDG_CONFIG_HOME/magpie/sync.json"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks $USERPROFILE form", async () => {
+    const r = (await call(bash("cat $USERPROFILE/.config/magpie/sync.json"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("still skips an unknown $VAR (documented ceiling)", async () => {
+    const r = await call(bash("cat $SOME_UNKNOWN_VAR/.config/magpie/sync.json"), CTX);
+    expect(r).toBeUndefined();
+  });
+});
+
+describe("protected-paths: new DENY entries (#167)", () => {
+  const call = setup();
+
+  it("blocks ~/.config/google-chrome", async () => {
+    const r = (await call(bash("cat ~/.config/google-chrome/Default/Cookies"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks ~/.config/kimchi", async () => {
+    const r = (await call(bash("cat ~/.config/kimchi/config.json"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks ~/.config/nono", async () => {
+    const r = (await call(bash("cat ~/.config/nono/profiles.json"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks guardrails.json and .guardrails-loaded", async () => {
+    const a = (await call(bash("cat ~/.pi/agent/extensions/guardrails.json"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    const b = (await call(bash("cat ~/.pi/agent/extensions/.guardrails-loaded"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(a?.block).toBe(true);
+    expect(b?.block).toBe(true);
+  });
+});
+
+describe("protected-paths: denial counter + terminate (#168)", () => {
+  const call = setup();
+  const target = "cat ~/.grok/config.toml";
+
+  it("does not terminate on the first two denials, terminates on the third", async () => {
+    const r1 = (await call(bash(target), CTX)) as {
+      block?: boolean;
+      reason?: string;
+      terminate?: boolean;
+    } | undefined;
+    expect(r1?.block).toBe(true);
+    expect(r1?.reason).toContain("[attempt 1/3]");
+    expect(r1?.terminate).toBeUndefined();
+
+    const r2 = (await call(bash(target), CTX)) as {
+      block?: boolean;
+      reason?: string;
+      terminate?: boolean;
+    } | undefined;
+    expect(r2?.reason).toContain("[attempt 2/3]");
+    expect(r2?.terminate).toBeUndefined();
+
+    const r3 = (await call(bash(target), CTX)) as {
+      block?: boolean;
+      reason?: string;
+      terminate?: boolean;
+    } | undefined;
+    expect(r3?.reason).toContain("[attempt 3/3]");
+    expect(r3?.terminate).toBe(true);
+    expect(r3?.reason).toContain("STOP retrying");
+  });
+});
+
+describe("protected-paths: allows unprotected commands", () => {
+  it("returns undefined for an allowed command", async () => {
+    const call = setup();
+    const r = await call(bash("ls /tmp"), CTX);
+    expect(r).toBeUndefined();
+  });
+});
