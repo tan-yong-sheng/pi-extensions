@@ -1,8 +1,0 @@
-[
-"Call the bg_task tool with action=start, command=\"sleep 60\", and report the returned shell task id.",
-"Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", task=\"Reply with exactly the word QUICK_DONE and nothing else. Do not use any tools.\" Report the returned task id.",
-"Immediately call bg_task action=steer with id=<shell task id>, message=\"steer a shell job\". Report the EXACT result text (this is the shell-job refusal while the shell is still running).",
-"Wait for the subagent task to finish: call bg_task action=wait with id=<subagent task id> and timeout=120. Confirm it is done.",
-"Now call bg_task action=steer with id=<subagent task id> (the FINISHED one), message=\"too late\". Report the EXACT result text.",
-"Also call bg_task action=followup with id=<subagent task id>, message=\"followup on finished\". Report the EXACT result text."
-]

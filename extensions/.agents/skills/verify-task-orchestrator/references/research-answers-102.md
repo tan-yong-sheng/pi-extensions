@@ -1,13 +1,15 @@
 # Issue #102 — answers to research §8 open questions
 
-Each answer cites the distilled evidence under
-`extensions/task-orchestrator/verify-102/evidence/distilled/` (JSON projections
-of the raw `*-session.out` / `*.jsonl` streams, which are gitignored; rebuild
-them with `distill.py`). A digest keeps the complete event-type set,
-`stopReason` / `errorMessage`, `tool_execution_*` results, `queue_update`
-steering payloads and the session header, so each claim below is checkable
-without the raw stream.
-All runs
+> Provenance: these answers were produced at commit `eaf14ff`. The raw evidence
+> files they cite (`extensions/task-orchestrator/verify-102/evidence/…`) are not
+> in this skill; read them from that commit, e.g.
+> `git show eaf14ff:extensions/task-orchestrator/verify-102/evidence/runner-session-events.jsonl`.
+> Small committed digests of the same streams live in this skill at
+> `evidence/distilled/` (e.g. `runner-session-events.json`, `plainpi-events.json`,
+> `q2-followup-end-session.json`) — prefer those for citation. The harness that
+> produced them is `scripts/` in this skill.
+
+Each answer cites the evidence file under `extensions/task-orchestrator/verify-102/evidence/`. All runs
 used the real dispatch path (headless pi → `subagent` tool → pueue → runner)
 against `magpie/group/router-coding` unless noted.
 
@@ -23,8 +25,8 @@ agent_end, agent_settled, agent_start, message_end, message_start,
 message_update, session, turn_end, turn_start
 ```
 
-Evidence: `extensions/task-orchestrator/verify-102/evidence/distilled/runner-session-events.json` (runner,
-`runner.ts --session …`) vs `extensions/task-orchestrator/verify-102/evidence/distilled/plainpi-events.json`
+Evidence: `extensions/task-orchestrator/verify-102/evidence/runner-session-events.jsonl` (runner,
+`runner.ts --session …`) vs `extensions/task-orchestrator/verify-102/evidence/plainpi-events.jsonl`
 (plain `pi --mode json -p --no-session`). A scripted set comparison returned
 `identical: True` with empty runner-only and plain-only diffs. The runner's
 `session` header is byte-shaped like the CLI's
@@ -48,9 +50,8 @@ the child produced TWO assistant turns in one process:
 - turn 1 answer: `FIRST_ANSWER`
 - turn 2 answer (the follow-up): `SECOND_TURN_RAN`
 
-Evidence: `extensions/task-orchestrator/verify-102/evidence/distilled/q2-followup-end-session.json`
-(the `bg_task action=status … logLines=all` result enumerating both turns:
-`FIRST_ANSWER` then `SECOND_TURN_RAN`) and
+Evidence: `extensions/task-orchestrator/verify-102/evidence/q2-followup-end-session.out` turn 3 (the
+`bg_task action=status … logLines=all` result enumerating both turns) and
 `q2-followup-end-extracted.json`. The `@@task-orchestrator-follow-up …
 disposition=queued` marker appears between turn 1 and turn 2 in the child log.
 The process stayed alive for the queued turn and then settled
@@ -91,7 +92,7 @@ magpie knows no model …"}` then `agent_settled` and exited 0 (same contract as
 `pi --mode json -p`: only text mode inspects stopReason). The control inbox
 was left with a `CLOSED` marker. Submitting a steer to that CLOSED inbox via
 `submitControlRequest` returned `{"ok":false,"reason":"inbox is closed"}`
-(evidence: `evidence/distilled/noauth-events.json`, `evidence/distilled/noauth-stderr.json`, and the inline
+(evidence: `noauth-events.jsonl`, `noauth-stderr.txt`, and the inline
 `submitControlRequest` probe). So steer/followUp neither crash nor hang on a
 model/auth failure; they degrade to the same refusal the parent already gives
 for a finished task.
@@ -104,7 +105,7 @@ two independent guards.**
 - Parent side (`deliverControlRequest` in `control-client.ts`): if the daemon
   already reports `state: done`, the steer is refused with
   "no longer running (state: done) — there is no live turn to steer" (observed
-  live in `evidence/distilled/q5-window-session.json`: polls went running→running→done, then the
+  live in `q5-window-session.out`: polls went running→running→done, then the
   steer was refused with exactly that text).
 - Inbox side (`submitControlRequest` in `control-inbox.ts`): the runner
   publishes a `CLOSED` marker in the inbox's final critical section

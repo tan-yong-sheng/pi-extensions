@@ -261,7 +261,7 @@ def main():
     elif len(argv) == 1:
         evidence_dir, out_dir = argv[0], os.path.join(argv[0], "distilled")
     else:
-        evidence_dir = os.path.join(HERE, "evidence")
+        evidence_dir = os.path.normpath(os.path.join(HERE, "..", "evidence"))
         out_dir = os.path.join(evidence_dir, "distilled")
     os.makedirs(out_dir, exist_ok=True)
 
