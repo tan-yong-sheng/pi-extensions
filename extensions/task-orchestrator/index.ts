@@ -87,6 +87,7 @@ import {
 	pausedGroupsOf,
 	stashedGroupsOf,
 	taskId,
+	taskSessionIdOf,
 	taskState,
 	type PueueTask,
 	type Scope,
@@ -112,6 +113,7 @@ import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
 import { publishRunIdentity } from "./subagents/run-identity.ts";
+import { collectChildPeerIds, type ChildPeerId } from "./subagents/child-peer-ids.ts";
 import {
 	peerRowSummary,
 	unifiedInboxAnswer,
@@ -837,6 +839,38 @@ function peerOutboxFor(): PeerOutbox {
 	return peerOutbox;
 }
 
+/** Peer ids of this session's live subagent children, keyed by numeric
+ * task id (#222). Best-effort like peerSendSubagentResult: a Pueue or
+ * inbox failure yields an empty map, never a failed listing, and a child
+ * whose identity is not published yet is simply absent.
+ *
+ * `tasks` is the caller's already-fetched task snapshot when it has one
+ * (the task listing reads the daemon once); without it the tasks are
+ * fetched here. Only tasks owned by this session count. */
+async function childPeerIds(
+	sessionId: string | undefined,
+	peers: readonly { instanceId: string }[],
+	signal: AbortSignal | undefined,
+	tasks?: readonly PueueTask[],
+): Promise<Map<number, ChildPeerId>> {
+	if (!sessionId) return new Map();
+	let owned: readonly PueueTask[];
+	if (tasks) {
+		owned = tasks.filter((task) => taskSessionIdOf(task) === sessionId);
+	} else {
+		try {
+			owned = await sessionTasks(sessionId, sessionGroups(sessionId), signal);
+		} catch {
+			return new Map();
+		}
+	}
+	return collectChildPeerIds({
+		tasks: owned,
+		inboxDirFor: (taskId) => deliveryHost().blob(taskId)?.controlInbox,
+		liveInstanceIds: new Set(peers.map((peer) => peer.instanceId)),
+	});
+}
+
 /** Route a `peer send` target that names one of this session's subagents
  * down that run's control inbox as a mid-run steer (#220). Returns null
  * when the target is an ordinary session target, so the caller keeps its
@@ -1466,11 +1500,18 @@ async function handleAction({
 		await refreshFooter();
 		// C2-lite: text assembly lives in status-log.ts (composeListBody)
 		// where a test pins it; the tool body only fetches pre-shaped
-		// inputs (delivery stats, sender receipts).
+		// inputs (delivery stats, sender receipts). Each live subagent
+		// child's row also carries the peer id it registered under (#222).
+		const childPeers = await childPeerIds(sessionId, peerService?.list() ?? [], signal, tasks);
 		const stats = bgTasksDeliveryStats();
 		const body = composeListBody({
 			scope: listScope,
-			rowLines: normalized.map(listRowLine),
+			rowLines: normalized.map((task) => {
+				const line = listRowLine(task);
+				const numericId = typeof task.numericId === "number" ? task.numericId : undefined;
+				const child = numericId === undefined ? undefined : childPeers.get(numericId);
+				return child ? `${line} peer=${child.peerName} [${child.peerRef}]` : line;
+			}),
 			delivery: stats,
 			receipts: sender.recent(sessionId),
 			dupeSummary: sender.dupeSummary(sessionId),
@@ -2337,12 +2378,21 @@ export default function (pi: ExtensionAPI) {
 				}
 				if (action === "peers") {
 					const peers = peerServiceFor().list();
+					// Mark the rows that are this session's live subagents: each
+					// child's peer identity is published in its control inbox
+					// (#219), so the listing can say which Pueue child a peer
+					// row is (#222). Best-effort: no Pueue, no marks.
+					const childPeers = await childPeerIds(sessionId, peers, _signal);
+					const marks = new Map<string, string>();
+					for (const child of childPeers.values()) {
+						marks.set(child.instanceId, ` subagent=pueue:${child.taskId}`);
+					}
 					// status() names this session first and prints each peer's
 					// cwd, so the reader can tell "me" from "another" without
 					// cross-checking pids or session ids. The peers are passed
 					// in so the registry is read once and the text and the
 					// details come from the same snapshot.
-					return resultText(`${replayedNote}${peerServiceFor().status(peers)}`, {
+					return resultText(`${replayedNote}${peerServiceFor().status(peers, marks)}`, {
 						peers,
 						notifies: peerServiceFor().inbox().notifies,
 					});

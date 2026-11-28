@@ -159,8 +159,9 @@ export type PeerService = {
 	/** Peers, latch state and what arrived. */
 	inbox(limit?: number): PeerInbox;
 	/** The listing. Pass the peers you already read to avoid a second
-	 * registry read. */
-	status(peers?: readonly PublicPeer[]): string;
+	 * registry read; `annotations` maps a peer's instanceId to a suffix
+	 * appended to its row (e.g. which subagent child it is, #222). */
+	status(peers?: readonly PublicPeer[], annotations?: ReadonlyMap<string, string>): string;
 	send(options: SendOptions): Promise<SendReceipt>;
 	/** Flush queued inbound messages; call whenever the host becomes idle. */
 	flushPending(): Promise<void>;
@@ -649,7 +650,7 @@ export function createPeerService(opts: {
 	 * it already read: listing the same peers twice reads the registry
 	 * twice and can print a text and a detail list from two different
 	 * snapshots. */
-	function status(peers?: readonly PublicPeer[]): string {
+	function status(peers?: readonly PublicPeer[], annotations?: ReadonlyMap<string, string>): string {
 		const lines: string[] = [];
 		if (current) {
 			lines.push(
@@ -662,10 +663,11 @@ export function createPeerService(opts: {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
 			const note = lastNotify.get(peer.instanceId);
 			const notify = note ? notifySuffix(note) : "";
+			const annotation = annotations?.get(peer.instanceId) ?? "";
 			// A directory name may hold a newline or a control character, and
 			// this listing is one row per line, so the path is cleaned before
 			// it is shown.
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}`);
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}`);
 		}
 		return lines.join("\n");
 	}
