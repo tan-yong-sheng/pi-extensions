@@ -2,10 +2,58 @@ import { injectMatchHeadCommit } from "./command-target.ts";
 import { findMergeSites } from "./merge-sites.ts";
 import type { GhRunner } from "./gh-runner.ts";
 import { checkMergeTarget } from "./check-merge-target.ts";
+import type { MergeBlockCode } from "./types.ts";
+import { prWaitCommand } from "../lib/pr-wait.ts";
 
 // ---------------------------------------------------------------------------
 // The one check, shared by every surface a merge command can arrive through
 // ---------------------------------------------------------------------------
+
+/**
+ * One remedy per blocking fact, naming the command that clears it.
+ *
+ * Evidence (session mining, 2026-11): one generic sentence told every blocked
+ * merge to "fix CI/conflicts separately", so 9 of 15 CI-pending blocks retried
+ * the merge and 14 of 20 thread blocks never called the thread tool at all.
+ * The remedy has to be the next command, not a category.
+ */
+export function remediesFor(
+  codes: MergeBlockCode[],
+  pr?: { slug?: string; number?: number },
+): string[] {
+  const n = pr?.number ?? "<PR#>";
+  // A merge may name another repository (`-R other/repo`). Every remedy has to
+  // target that repository too, or it silently acts on the current checkout's
+  // PR of the same number — `gh pr ready 7` would touch the wrong draft.
+  const repo = pr?.slug ? ` --repo ${pr.slug}` : "";
+  const repoArg = pr?.slug ? ` repoOverride=${pr.slug}` : "";
+  const out: string[] = [];
+  const add = (code: MergeBlockCode, text: string) => {
+    if (codes.includes(code) && !out.includes(text)) out.push(text);
+  };
+  add(
+    "unresolved-threads",
+    `Review threads: \`pr_review_thread action=list pr=${n}${repoArg}\` (activate the tool with tool_search if it is not loaded), ` +
+      "then action=resolve with the thread ids once the fix is in the branch.",
+  );
+  add(
+    "ci-pending",
+    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the PR is green or ready; do not poll \`gh pr checks\`.`,
+  );
+  add("ci-failing", `CI failed: \`gh pr checks ${n}${repo}\` names the failing job; fix it and push again.`);
+  add("conflict", "Conflicts: fetch the base branch, rebase this branch onto it, and push.");
+  add("behind", "Behind: rebase onto the base branch and push (or let the PR update its branch).");
+  add("draft", `Draft: \`gh pr ready ${n}${repo}\` when it is ready for review.`);
+  add("changes-requested", "Changes requested: address the review, then re-request review.");
+  add("unknown", "Mergeability not computed yet: retry in a moment.");
+  add("blocked", "Blocked by branch protection: see the required checks and reviews.");
+  add("threads-truncated", "More than 1000 review threads: resolve the rest in the GitHub UI.");
+  return out;
+}
+
+/** The generic sentence, kept for refusals that are not a merge criterion. */
+const FALLBACK_ADVICE =
+  "Use the pr_review_thread tool (activate it with tool_search if it is not already loaded) to inspect and resolve review threads; fix CI/conflicts separately.";
 
 /** What the guard decided about one command. */
 export interface GuardOutcome {
@@ -36,7 +84,13 @@ export async function guardCommand(
   const sites = findMergeSites(command, cwd);
   if (sites.length === 0) return { blocked: false };
 
-  const failures: string[] = [];
+  const blocked: {
+    label: string;
+    detail: string;
+    headNote: string;
+    codes: MergeBlockCode[];
+    pr?: { slug: string; number: number };
+  }[] = [];
   const heads: string[] = [];
   for (const site of sites) {
     const verdict = await checkMergeTarget(site, runGh);
@@ -44,16 +98,25 @@ export async function guardCommand(
       if (verdict.headRefOid) heads.push(verdict.headRefOid);
       continue;
     }
-    const detail = verdict.reasons.length > 0 ? verdict.reasons.join("; ") : "merge criteria not met";
-    const headNote = verdict.headRefOid ? ` (validated head ${verdict.headRefOid})` : "";
-    failures.push(`${site.label}${headNote}: ${detail}`);
+    blocked.push({
+      label: site.label,
+      detail: verdict.reasons.length > 0 ? verdict.reasons.join("; ") : "merge criteria not met",
+      headNote: verdict.headRefOid ? ` (validated head ${verdict.headRefOid})` : "",
+      codes: verdict.codes ?? [],
+      pr: verdict.pr,
+    });
   }
-  if (failures.length > 0) {
+  if (blocked.length > 0) {
+    const failures = blocked.map((b) => `${b.label}${b.headNote}: ${b.detail}`);
+    // Per blocked PR, not one list for all of them: mixing PR #1's codes with
+    // PR #2's number would tell the agent to run PR #1's fix against PR #2.
+    const remedies = [...new Set(blocked.flatMap((b) => remediesFor(b.codes ?? [], b.pr)))];
     return {
       blocked: true,
       reason:
         `PR merge blocked by pr-merge-guard. ${failures.join(" | ")}. ` +
-        "Use the pr_review_thread tool to inspect and resolve review threads; fix CI/conflicts separately, or merge via the GitHub UI if you have the authority.",
+        `${remedies.length > 0 ? remedies.join(" ") : FALLBACK_ADVICE} ` +
+        "Or merge via the GitHub UI if you have the authority.",
     };
   }
 

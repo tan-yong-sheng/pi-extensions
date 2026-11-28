@@ -113,6 +113,76 @@ uncommitted work.**
   that is where the disk pressure comes from, not tracked files.
 - Seen 1× (2026-11-29).
 
+**Merged branches pile up silently — `git branch --merged origin/main`
+plus `git branch -d` is the safe sweep.**
+- Pass 3 found 233 local branches; 60 were fully merged into
+  `origin/main` and checked out nowhere. `git branch -d` (lowercase)
+  refuses anything unmerged, so the sweep cannot lose a commit — the
+  worst case is a branch whose tip is an ancestor of main, i.e. already
+  preserved. 59 deleted, `backup/` prefixes kept by hand.
+- The complement is the dangerous half: 168 branches are NOT merged and
+  mostly carry unique commits (review snapshots `check-*`, `audit/*`,
+  `archive/*`, rescue branches). They need per-branch triage, not a
+  bulk delete — `git branch -D` on those is the irreversible path.
+- Cross-check before deleting: `git worktree list --porcelain` for
+  branches a worktree has checked out (git refuses those anyway, but
+  the list explains the survivors), and keep `backup/*` and
+  `rescue/*` names regardless of merge state — the name is the intent.
+- Seen 1× (2026-11-29).
+
+**A guard helper with zero callers is a seam, not dead code — check the
+branches before deleting it.**
+- `onBashCommand` in `extensions/lib/bash-tool-call.ts` looked like a
+  dead export on main, but `git grep` on `origin/chore/cc-04-maintainability`
+  shows it wired into `pr-size-guard.ts` and `push-divergence-guard.ts`.
+  Its `check` callback returns `Promise<void>`, so it observes rather
+  than blocks — the blocking guards (`git-trunk-commit-guard`,
+  `git-branch-move-guard`, `git-repo-gates`) cannot adopt it as-is; they
+  would need a blocking-capable dual-surface seam first.
+- The real gap it documents: those three guards hook only `tool_call`,
+  so a user-typed `! git push` bypasses the divergence and PR-size
+  gates. `pr-merge-guard` already covers `user_bash` for exactly this
+  reason. Filed as a finding, not fixed — changing what user-typed
+  commands get blocked is a behavior change that deserves its own PR.
+- Seen 1× (2026-11-29).
+
+**`git branch -d` refuses a branch whose commits are already in main by
+a different SHA — use `git cherry` to tell that case apart.**
+- Pass 4 hit 15 branches that `git cherry origin/main` reported as fully
+  patch-equivalent (`+` count 0) but that `git branch -d` still
+  refused: "not yet merged to refs/remotes/origin/<branch>, even though
+  it is merged to HEAD". The cause is SHA identity — the branch tip is
+  not an ancestor of `origin/main` because main carries the same change
+  under a different commit SHA (squash merge, rebased PR, or an
+  amended commit).
+- The safe test is `git cherry origin/main <branch> | grep -c '^+'`:
+  0 means every ordinary commit in the branch is already present in
+  main, so the branch carries no unique work even though its SHA is not
+  an ancestor. `git merge-base --is-ancestor` is the wrong test for
+  this case — it says NOT-ANCESTOR and would wrongly keep the branch.
+- `git cherry` skips merge commits, so a 0 count is NOT sufficient
+  evidence that a branch is safe to force-delete: a branch can hold a
+  unique conflict resolution inside a merge commit while every ordinary
+  commit is already in main. Check `git rev-list --merges
+  origin/main..<branch>` separately and inspect any merge it reports
+  before recommending `git branch -D`. Approval from a human does not
+  replace that check — the approval covers the branch you described,
+  so describe it accurately.
+- Read the refusal text for what it actually says: "not yet merged to
+  refs/remotes/origin/<branch>" names the branch's configured upstream,
+  which is not necessarily `origin/main`. Check
+  `git rev-parse --abbrev-ref <branch>@{upstream}` before concluding the
+  branch is unmerged relative to main.
+- `git branch -D` is then the only way to remove those, and it is a
+  forced ref update, so it needs explicit approval. Do not reach for it
+  by default: confirm `cherry` shows 0, that no merge commit hides
+  unique work, and that no worktree has the branch checked out, then
+  let the human approve the force.
+- The complement is the branches that genuinely hold work: 8 of the
+  remaining ones had 1–8 unique patches (`+` count above 0) and were
+  kept regardless of how old they looked.
+- Seen 1× (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
