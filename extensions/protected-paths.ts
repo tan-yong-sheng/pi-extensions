@@ -8,8 +8,8 @@
  *
  * Known limitation: rules match the path a tool names, so a directory-rooted
  * read (`rg foo ~/.pi/agent`) still walks over the protected files inside it.
- * Bash glob expansion (`cat *.ts`), `$VAR` indirection, and `eval` strings also
- * still get through, and a bare directory token is never blocked (blocking
+ * Bash glob expansion (`cat *.ts`), unknown `$VAR` indirection, and `eval`
+ * strings also still get through, and a bare directory token is never blocked (blocking
  * ancestors would also block `cd ~`, `ls ~` and `ls /` - a bad trade). Any
  * secret that does come back is still caught by the secret-guard extension,
  * which scans every tool result and fails closed under TUI/RPC.
@@ -144,6 +144,13 @@ const DENY = [
   "~/.hermes/auth.json",
   "~/.hermes/config.yaml",
   "~/.skills-manager/.secret.key",
+
+  // ── Browser / sandbox / guardrails ─────────────────────────
+  "~/.config/google-chrome",
+  "~/.config/kimchi",
+  "~/.config/nono",
+  "~/.pi/agent/extensions/guardrails.json",
+  "~/.pi/agent/extensions/.guardrails-loaded",
 ];
 
 const DENY_ANYWHERE = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"];
@@ -192,6 +199,34 @@ const denied = (raw: string, cwd: string) => {
   return RULES.some((rule) => covers(rule, abs) || covers(rule, canonical(abs)));
 };
 
+/** Env vars we can resolve to a real path before the `$`-skip in the bash scan. */
+const KNOWN_ENV_VARS = new Map<string, string>([
+  ["HOME", homedir()],
+  ["USERPROFILE", homedir()],
+  ["XDG_CONFIG_HOME", join(homedir(), ".config")],
+]);
+
+/**
+ * Expand `$VAR`/`${VAR}` for KNOWN_ENV_VARS. Returns null when the token still
+ * references any other `$` var, so the caller keeps skipping it (documented
+ * ceiling) rather than checking a half-resolved path.
+ */
+function expandKnownEnvVars(token: string): string | null {
+  const expanded = token.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => {
+    const v = KNOWN_ENV_VARS.get(name);
+    return v === undefined ? m : v;
+  });
+  return expanded.includes("$") ? null : expanded;
+}
+
+/**
+ * Per-target denial counter (#168). Module scope = session scope: a /reload or
+ * /new re-imports this file and resets it; within one session the count for a
+ * given target only ever goes up, which is what lets us stop a retry loop.
+ */
+const DENIAL_LIMIT = 3;
+const denialCounts = new Map<string, number>();
+
 export default function(pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const input = event.input as Record<string, unknown> | undefined;
@@ -204,8 +239,10 @@ export default function(pi: ExtensionAPI) {
       // it names the protected file. (The old filter kept only tokens with
       // `/` or leading `~`, so a bare filename slipped through untouched -
       // while the edit tool, which passes an explicit path, blocked fine.)
-      // Skipped: `$VAR` indirection and `NAME=value` assignments - neither
-      // can name a path. Flags (`-i`, `--foo`) are skipped, but an attached
+      // Skipped: unknown `$VAR` indirection (known HOME/USERPROFILE/
+      // XDG_CONFIG_HOME are resolved at the `$` branch below) and
+      // `NAME=value` assignments. Flags (`-i`, `--foo`) are skipped, but an
+      // attached
       // `--opt=PATH` value IS inspected (OCR round 3: --file=~/.pi/... would
       // otherwise bypass the scan). Tradeoff: a bare word matching
       // DENY_ANYWHERE (e.g. `echo id_rsa`) blocks even though it reads
@@ -217,7 +254,14 @@ export default function(pi: ExtensionAPI) {
           if (eq > 0 && eq < t.length - 1) targets.push(t.slice(eq + 1));
           continue;
         }
-        if (t.startsWith("$")) continue;
+        if (t.startsWith("$")) {
+          // Resolve the env vars we know (HOME, USERPROFILE, XDG_CONFIG_HOME)
+          // so `$HOME/.config/magpie` is checked like `~/.config/magpie`
+          // (#167 bypass #1). Any other `$VAR` stays skipped.
+          const expanded = expandKnownEnvVars(t);
+          if (expanded !== null) targets.push(expanded);
+          continue;
+        }
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue;
         targets.push(t);
       }
@@ -230,7 +274,19 @@ export default function(pi: ExtensionAPI) {
     const hit = targets.find((t) => denied(t, ctx.cwd));
     if (!hit) return;
 
-    if (ctx.hasUI) ctx.ui.notify(`Blocked: ${hit} is protected`, "warning");
-    return { block: true, reason: `"${hit}" is denied by protected-paths` };
+    const count = (denialCounts.get(hit) ?? 0) + 1;
+    denialCounts.set(hit, count);
+
+    const attempt = `[attempt ${count}/${DENIAL_LIMIT}]`;
+    const stopping = count >= DENIAL_LIMIT;
+    const reason = stopping
+      ? `"${hit}" is denied by protected-paths ${attempt}. STOP retrying this target with different path spellings, wrappers (sudo, env, base64) or encodings - they all resolve to the same protected path. Ask the user for approval, or use an explicitly approved channel (e.g. herdr pane run) if one is available.`
+      : `"${hit}" is denied by protected-paths ${attempt}.`;
+
+    if (ctx.hasUI) ctx.ui.notify(`Blocked: ${hit} is protected ${attempt}`, "warning");
+
+    // terminate:true only takes effect when every result in the batch sets it,
+    // so a parallel batch with one allowed call won't stop early - best effort.
+    return stopping ? { block: true, reason, terminate: true } : { block: true, reason };
   });
 }
