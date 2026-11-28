@@ -88,6 +88,14 @@ export interface BinaryDependency {
 	 */
 	sha256?: Record<string, string>;
 	/**
+	 * How the consumer finds the binary. `resolve` (the default) is
+	 * `resolveExecutable`: env override, then Pi-managed bin dirs, then PATH.
+	 * `path` is PATH only, for a consumer that spawns the bare name and so
+	 * cannot use a binary found outside PATH - doctor must report what that
+	 * consumer will actually find.
+	 */
+	lookup?: "resolve" | "path";
+	/**
 	 * What the extension does when the binary is absent. Recorded here so the
 	 * doctor can say "silently inactive" instead of "missing".
 	 */
@@ -271,6 +279,8 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		consumers: ["pr-merge-guard.ts"],
 		severity: "optional",
 		envVar: "PI_PR_GUARD_GH",
+		// The guard spawns `gh`, so it only finds a PATH entry.
+		lookup: "path",
 		install: "none",
 		source: "https://github.com/cli/cli",
 		degradeMode:

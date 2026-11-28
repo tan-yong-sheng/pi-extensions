@@ -78,6 +78,10 @@ export interface MergeTarget {
   unverifiable?: string;
   /** Literal pullRequestId from a mergePullRequest mutation, when present. */
   pullRequestId?: string;
+  /** Merge route: only `gh pr merge` can carry the head pin. */
+  route?: "pr-merge" | "api";
+  /** `--match-head-commit` the caller already passed, when present. */
+  matchHeadCommit?: string;
   cwd: string;
   /** True when the cwd could not be resolved statically (cd through a variable, etc.). */
   unresolvedCwd?: boolean;
@@ -125,11 +129,21 @@ const PR_MERGE_BOOL_FLAGS = new Set([
   "-s", "--squash",
 ]);
 
+/**
+ * A pflag boolean, which may be written `--flag=false`. The last occurrence
+ * wins, as it does for pflag, so `--disable-auto --disable-auto=false` merges.
+ */
+function flagValue(inline: string | undefined): boolean {
+  if (inline === undefined) return true;
+  return !/^(?:false|0|no)$/i.test(inline);
+}
+
 /** Parse `gh pr merge ...` args (everything after "merge"). */
 function parsePrMergeArgs(args: string[]): MergeTarget | null {
   let repoOverride: string | undefined;
   let admin = false;
   let disableAuto = false;
+  let matchHeadCommit: string | undefined;
   let selector: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -142,14 +156,16 @@ function parsePrMergeArgs(args: string[]): MergeTarget | null {
       const eq = a.indexOf("=");
       const name = eq === -1 ? a : a.slice(0, eq);
       const inline = eq === -1 ? undefined : a.slice(eq + 1);
-      if (name === "--admin") { admin = true; continue; }
-      if (name === "--disable-auto") { disableAuto = true; continue; }
+      if (name === "--admin") { admin = flagValue(inline); continue; }
+      if (name === "--disable-auto") { disableAuto = flagValue(inline); continue; }
       if (PR_MERGE_VALUE_FLAGS.has(name)) {
         if (inline !== undefined) {
           if (name === "-R" || name === "--repo") repoOverride = inline;
+          else if (name === "--match-head-commit") matchHeadCommit = inline;
         } else if (i + 1 < args.length) {
           i++;
           if (name === "-R" || name === "--repo") repoOverride = args[i];
+          else if (name === "--match-head-commit") matchHeadCommit = args[i];
         }
         continue;
       }
@@ -180,12 +196,10 @@ function parsePrMergeArgs(args: string[]): MergeTarget | null {
   // `--disable-auto` cancels a queued auto-merge; it never merges, so it is
   // not a merge attempt and must not be gated.
   if (disableAuto) return null;
-  const t: MergeTarget = { label: "gh pr merge", cwd: "" };
+  const t: MergeTarget = { label: "gh pr merge", route: "pr-merge", cwd: "" };
   if (repoOverride !== undefined) t.repoOverride = repoOverride;
+  if (matchHeadCommit !== undefined) t.matchHeadCommit = matchHeadCommit;
   if (admin) t.admin = true;
-  if (repoOverride !== undefined && !isDefaultHost(repoOverride)) {
-    t.unverifiable = `the merge targets a non-github.com host (${repoOverride.split("/")[0]})`;
-  }
   if (selector !== undefined) {
     t.selector = selector;
     const n = Number(selector);
@@ -227,11 +241,48 @@ const PR_URL_RE = /https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
  * GitHub itself refuses the merge if the head moved after we validated it.
  * Returns null when the command cannot be rewritten safely.
  */
+/** True when `index` sits inside a single-, double-, or backtick quote. */
+function isQuoted(text: string, index: number): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < index; i++) {
+    const ch = text[i];
+    if (quote === null) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+    } else if (ch === quote && !(quote !== "'" && text[i - 1] === "\\")) {
+      quote = null;
+    }
+  }
+  return quote !== null;
+}
+
+/** True when only separators and spacing precede `index`: it starts a command. */
+function startsCommand(text: string, index: number): boolean {
+  let i = index - 1;
+  while (i >= 0 && /\s/.test(text[i])) i--;
+  if (i < 0) return true;
+  return ";|&(\n".includes(text[i]);
+}
+
+/** True when two oids name the same commit, allowing an abbreviated one. */
+export function sameCommit(a: string, b: string): boolean {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  if (x === y) return true;
+  const [short, long] = x.length < y.length ? [x, y] : [y, x];
+  return short.length >= 7 && long.startsWith(short);
+}
+
 export function injectMatchHeadCommit(command: string, oid: string): string | null {
-  if (!/^[0-9a-f]{7,40}$/.test(oid)) return null;
-  const matches = [...command.matchAll(/\bgh\s+pr\s+merge\b/g)];
-  if (matches.length !== 1) return null;
+  if (!/^[0-9a-f]{7,40}$/i.test(oid)) return null;
   if (command.includes("--match-head-commit")) return null;
+  // Only a real command counts: `gh pr merge` inside a --body string or an
+  // `echo` argument must not receive the flag while the merge goes unpinned.
+  const matches = [...command.matchAll(/\bgh\s+pr\s+merge\b/g)].filter((m) => {
+    const at = m.index ?? 0;
+    return !isQuoted(command, at) && startsCommand(command, at);
+  });
+  if (matches.length !== 1) return null;
   const match = matches[0];
   const at = (match.index ?? 0) + match[0].length;
   return `${command.slice(0, at)} --match-head-commit ${oid}${command.slice(at)}`;
@@ -342,22 +393,15 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
   // GraphQL merge mutation.
   const isGraphql = endpoint === "graphql" || positionals.some((p) => p === "graphql");
   if (isGraphql) {
-    const hostname = hostnameFlag;
-    if (hostname !== undefined && !DEFAULT_HOSTS.has(hostname.toLowerCase())) {
-      return {
-        label: "gh api graphql mergePullRequest",
-        cwd: "",
-        unverifiable: `the request targets a non-github.com host (${hostname})`,
-      };
-    }
     const queryField = fields.find((f) => f.startsWith("query="));
     const query = queryField ? queryField.slice("query=".length) : "";
     // A query read from a file, stdin, or --input cannot be inspected, so a
-    // mergePullRequest inside it would skip every check. Refuse it.
+    // mergePullRequest inside it would skip every check. Refuse that route.
     if (queryField === undefined || query.startsWith("@")) {
       if (sawInput || query.startsWith("@")) {
         return {
           label: "gh api graphql mergePullRequest",
+          route: "api",
           cwd: "",
           unverifiable:
             "the GraphQL query is read from a file or stdin, so a mergePullRequest inside it cannot be inspected",
@@ -365,8 +409,18 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
       }
       return null;
     }
+    // A literal query that cannot merge is not a merge site, whatever host it
+    // reads from: only an actual mutation needs the host check below.
     if (!query.includes("mergePullRequest")) return null;
-    const t: MergeTarget = { label: "gh api graphql mergePullRequest", graphqlIncomplete: true, cwd: "" };
+    if (hostnameFlag !== undefined && !DEFAULT_HOSTS.has(hostnameFlag.toLowerCase())) {
+      return {
+        label: "gh api graphql mergePullRequest",
+        route: "api",
+        cwd: "",
+        unverifiable: `the request targets a non-github.com host (${hostnameFlag})`,
+      };
+    }
+    const t: MergeTarget = { label: "gh api graphql mergePullRequest", route: "api", graphqlIncomplete: true, cwd: "" };
     let owner: string | undefined;
     let repo: string | undefined;
     let number: number | undefined;
@@ -409,6 +463,7 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
       if (parsed) {
         return {
           label: `gh api ${p}`,
+          route: "api",
           owner: parsed.owner,
           repoName: parsed.repo,
           number: parsed.number,
@@ -481,6 +536,12 @@ function findMergeSitesIn(command: string, start: CwdState): MergeTarget[] {
     const ghRepo = env.GH_REPO;
     if (ghRepo && !target.repoOverride && !target.owner) {
       target.repoOverride = ghRepo;
+    }
+    // The host check belongs after the override is applied: GH_REPO can name a
+    // host that -R never did, and checking earlier would read the PR on the
+    // default server while the merge lands on the enterprise one.
+    if (target.repoOverride !== undefined && !target.unverifiable && !isDefaultHost(target.repoOverride)) {
+      target.unverifiable = `the repository override targets a non-github.com host (${target.repoOverride.split("/")[0]})`;
     }
     target.cwd = cur.path;
     if (cur.unresolved) target.unresolvedCwd = true;
@@ -854,8 +915,9 @@ async function checkThreadOwnership(
   if (ownerPr.error) {
     return `could not verify that thread ${threadId} belongs to ${owner}/${repo}#${number}: ${ownerPr.error}`;
   }
+  // GitHub owner and repository names are case-insensitive.
   if (
-    ownerPr.owner !== owner ||
+    ownerPr.owner?.toLowerCase() !== owner.toLowerCase() ||
     ownerPr.repo?.toLowerCase() !== repo.toLowerCase() ||
     ownerPr.number !== number
   ) {
@@ -1147,6 +1209,36 @@ export async function checkMergeTarget(
   }
   const snapshot = fetched.snapshot;
 
+  // A PR that lives on another host is read through that host but pinned
+  // against this one; refuse it rather than trust a cross-host comparison.
+  const url = parsePrUrl(snapshot.url);
+  if (url && !DEFAULT_HOSTS.has(url.host.toLowerCase())) {
+    return {
+      allow: false,
+      reasons: [
+        `the pull request lives on a non-github.com host (${url.host}); the guard only pins github.com merges, so merge this one via the GitHub UI`,
+      ],
+      error: "host",
+      headRefOid: snapshot.headRefOid ?? undefined,
+    };
+  }
+
+  // A pin the caller already passed either matches the head we just validated
+  // (nothing to add) or disagrees with it (the caller is merging a head this
+  // check did not see).
+  if (target.matchHeadCommit !== undefined && snapshot.headRefOid) {
+    if (!sameCommit(target.matchHeadCommit, snapshot.headRefOid)) {
+      return {
+        allow: false,
+        reasons: [
+          `the merge is pinned to ${target.matchHeadCommit}, but the current head is ${snapshot.headRefOid}; drop --match-head-commit and let the guard pin the head it validated`,
+        ],
+        error: "pin-mismatch",
+        headRefOid: snapshot.headRefOid,
+      };
+    }
+  }
+
   // mergePullRequest merges the node named by pullRequestId, which need not be
   // the PR the owner/repo/number variables describe. Resolve the id and refuse
   // a merge whose mutation targets a different pull request.
@@ -1325,9 +1417,17 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
     }
 
     // Pin the merge to the exact head we validated. GitHub then refuses the
-    // merge itself if the PR moved between this check and the merge. A route
-    // that cannot carry the pin (gh api REST or GraphQL, several merges in one
-    // command) is refused rather than merged on a stale check.
+    // merge itself if the PR moved between this check and the merge. An API
+    // route cannot carry the pin, so it is refused rather than merged on a
+    // stale check; so is a command that merges more than one PR.
+    if (sites.some((site) => site.route !== "pr-merge")) {
+      return {
+        block: true,
+        reason:
+          `PR merge blocked by pr-merge-guard (validated head ${heads[0] ?? "unknown"}): this route cannot be pinned to the ` +
+          "validated head, so the PR could move between the check and the merge. Use `gh pr merge <n>` or the GitHub UI.",
+      };
+    }
     if (heads.length !== 1) {
       return {
         block: true,
@@ -1336,6 +1436,9 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
           "validated head cannot be pinned; merge them one at a time with `gh pr merge <n>`.",
       };
     }
+    // checkMergeTarget already refused a pin that disagrees with the head, so
+    // a pin that survives is the one we would have written ourselves.
+    if (sites[0].matchHeadCommit !== undefined) return;
     const pinned = injectMatchHeadCommit(command, heads[0]);
     if (pinned === null) {
       return {
