@@ -146,6 +146,29 @@ branches before deleting it.**
   commands get blocked is a behavior change that deserves its own PR.
 - Seen 1× (2026-11-29).
 
+**`git branch -d` refuses a branch whose commits are already in main by
+a different SHA — use `git cherry` to tell that case apart.**
+- Pass 4 hit 15 branches that `git cherry origin/main` reported as fully
+  patch-equivalent (`+` count 0) but that `git branch -d` still
+  refused: "not yet merged to refs/remotes/origin/<branch>, even though
+  it is merged to HEAD". The cause is SHA identity — the branch tip is
+  not an ancestor of `origin/main` because main carries the same change
+  under a different commit SHA (squash merge, rebased PR, or an
+  amended commit).
+- The safe test is `git cherry origin/main <branch> | grep -c '^+'`:
+  0 means every patch in the branch is already present in main, so the
+  branch carries no unique work even though its SHA is not an ancestor.
+  `git merge-base --is-ancestor` is the wrong test for this case — it
+  says NOT-ANCESTOR and would wrongly keep the branch.
+- `git branch -D` is then the only way to remove those, and it is a
+  forced ref update, so it needs explicit approval. Do not reach for it
+  by default: confirm `cherry` shows 0 and that no worktree has the
+  branch checked out, then let the human approve the force.
+- The complement is the branches that genuinely hold work: 8 of the
+  remaining ones had 1–8 unique patches (`+` count above 0) and were
+  kept regardless of how old they looked.
+- Seen 1× (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
