@@ -63,11 +63,22 @@ describe("steerTask refusals", () => {
 		if (!report.ok) expect(report.reason).toContain("empty");
 	});
 
-	test("a finished task reports no longer running, not success", async () => {
+	test("a finished task reports has finished, not success", async () => {
 		const report = await steerTask(deps(), target({ state: "done" }));
 		expect(report.ok).toBe(false);
 		if (!report.ok) {
-			expect(report.reason).toContain("no longer running");
+			expect(report.reason).toContain("has finished");
+			expect(report.reason).toContain("state: done");
+			expect(report.reason).toContain("pueue:42");
+		}
+	});
+
+	test("a killed task is refused as finished, not as an unknown target", async () => {
+		const report = await steerTask(deps(), target({ state: "killed" }));
+		expect(report.ok).toBe(false);
+		if (!report.ok) {
+			expect(report.reason).toContain("has finished");
+			expect(report.reason).toContain("state: killed");
 			expect(report.reason).toContain("pueue:42");
 		}
 	});

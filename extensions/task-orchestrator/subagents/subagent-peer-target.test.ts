@@ -104,6 +104,7 @@ describe("peerControlRefusal", () => {
 		const route = routePeerControlTarget("nothing-here", participants());
 		const text = peerControlRefusal("nothing-here", route);
 		expect(text).toContain('Unknown target "nothing-here"');
+		expect(text).toContain("Valid targets");
 		expect(text).toContain("pueue:<id>");
 		expect(text).toContain("instance-id prefix");
 	});

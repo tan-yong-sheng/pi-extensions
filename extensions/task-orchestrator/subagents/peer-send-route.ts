@@ -18,6 +18,7 @@
 // channel cannot drift apart again.
 
 import { couldBeRunStem, isRunReference, resolveTarget, type ParticipantSet } from "../peer/target-resolver.ts";
+import { TARGET_FORMS } from "../peer/refusal-text.ts";
 
 /** The participant set a `peer send` is routed against.
  *
@@ -43,12 +44,6 @@ export type PeerSendRoute =
  * agent name. Every other unknown target keeps the peer path's own error,
  * so session-target behaviour is unchanged (spec:
  * peer-subagent-addressing.md). */
-
-/** The valid target forms, named once so every refusal teaches the same
- * grammar. */
-const TARGET_FORMS =
-	"Valid targets: a session name, a full session uuid, name [ref], an instance id, " +
-	"an instance-id prefix, or pueue:<id> of one of this session's running subagents.";
 
 /**
  * Route one `peer send` target.

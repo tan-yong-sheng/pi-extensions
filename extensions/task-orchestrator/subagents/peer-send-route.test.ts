@@ -49,6 +49,7 @@ describe("routePeerSendTarget", () => {
 		expect(route.kind).toBe("refused");
 		if (route.kind === "refused") {
 			expect(route.reason).toContain("No live peer matches");
+			expect(route.reason).toContain("Valid targets");
 			expect(route.reason).toContain("pueue:<id>");
 			expect(route.reason).toContain("instance-id prefix");
 		}
