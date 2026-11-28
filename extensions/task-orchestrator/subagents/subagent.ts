@@ -43,6 +43,7 @@ import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
+import { recordRunName, runNamesForSession } from "./run-names.ts";
 import { couldBeRunStem, isRunReference } from "../peer/target-resolver.ts";
 import {
 	deliverPeerControlMessage,
@@ -966,7 +967,12 @@ export async function runSingleAgentBackground(
 		syncPolicy: () => {},
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),
-		noteDispatch: (sid, id, entry) => noteDispatch(sid, id, entry),
+		noteDispatch: (sid, id, entry) => {
+			// Keep the run's name addressable after its definition is gone
+			// (inline agent, deleted or renamed file) — see run-names.ts.
+			recordRunName(sid, entry.subagentAgent);
+			noteDispatch(sid, id, entry);
+		},
 		removeDispatch: (id) => removeDispatch(id),
 		stampCreatedAt: (groupName, id) => { void stampDaemonCreatedAt(groupName, id); },
 		spawnWaiter: (sid, id) => spawnCompletionWaiter(sid, id),
@@ -1276,9 +1282,14 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 				// A target that cannot name a run needs no task list: the
 				// session case already ran above, and anything else is
 				// unknown. Reading Pueue here made every refusal wait on the
-				// daemon (#243). Agent names come from the registry, not
-				// from Pueue, so they recognise a run's stem either way.
-				const agentNames = discoverAgents(ctx.cwd, "both").agents.map((agent) => agent.name);
+				// daemon (#243). Agent names come from the registry AND the
+				// session's dispatched-run record, not from Pueue, so they
+				// recognise a run's stem even for inline agents or a
+				// definition deleted after dispatch (Greptile on #247).
+				const agentNames = [...new Set([
+					...discoverAgents(ctx.cwd, "both").agents.map((agent) => agent.name),
+					...runNamesForSession(sessionId),
+				])];
 				const mayNameRun = isRunReference(inboxId) || couldBeRunStem(inboxId, agentNames);
 				// Task discovery is best-effort: a task reference that cannot
 				// be checked is reported as unlisted, never as missing.
