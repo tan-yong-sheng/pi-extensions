@@ -106,9 +106,11 @@ see the other.
 - `peer/registry.ts` gains `legacyBaseDir` and
   `legacyRegistrationPathFor`, and `readPeer` / `registeredPeers` /
   `writeRegistration` / `removePeer` span both locations.
-- The peer registration no longer appears in `~/.pi/agent/peers`, and
-  that directory is left behind empty by older builds; the next release
-  removes it once the fallback is dropped.
+- Peer registrations are written under both the shared tmp root and
+  `<agentDir>/peers` while the legacy fallback remains. The legacy copy
+  keeps this session visible to older builds; it stops being written
+  when the fallback is removed. Until then, `<agentDir>/peers` is not
+  stale state and must not be cleaned up by hand.
 - `/tmp` is cleared at every boot on this machine, so peer
   registrations disappear across reboots. That is correct — a
   registration is a running process, and no process survives the boot.

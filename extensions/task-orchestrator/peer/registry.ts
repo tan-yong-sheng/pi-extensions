@@ -223,6 +223,8 @@ export function createPeerRegistry(opts: {
 			// The legacy copy is what an older build reads; it carries the
 			// same socket path (the socket location did not move), so both
 			// builds validate it identically. Dropped with the fallback.
+			const failures: unknown[] = [];
+			let written = 0;
 			for (const dir of [paths.baseDir, paths.legacyBaseDir]) {
 				try {
 					ensurePrivateDir(dir);
@@ -231,10 +233,18 @@ export function createPeerRegistry(opts: {
 					writeFileSync(tmp, JSON.stringify(peer), { mode: 0o600 });
 					chmodSync(tmp, 0o600);
 					renameSync(tmp, path);
-				} catch {
-					// A registration write failure must not take the session
-					// down: the other location may still have worked.
+					written += 1;
+				} catch (error) {
+					// One location may still have worked; only a total
+					// failure means this session cannot be discovered.
+					failures.push(error);
 				}
+			}
+			if (written === 0) {
+				throw new DeliveryError(
+					"refused",
+					`cannot write peer registration to ${paths.baseDir} or ${paths.legacyBaseDir}`,
+				);
 			}
 		},
 

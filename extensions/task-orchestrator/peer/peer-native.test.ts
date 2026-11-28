@@ -153,6 +153,7 @@ describe("registry", () => {
 		const dir = tempDir("peer-registry-");
 		const registry = createPeerRegistry({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
 		});
 		const peer: Peer = {
@@ -212,6 +213,7 @@ describe("registry", () => {
 		const dir = tempDir("peer-registry-legacy-");
 		const registry = createPeerRegistry({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
 		});
 		const peer: Peer = {
@@ -239,6 +241,36 @@ describe("registry", () => {
 		);
 		expect(registry.readPeer(peer.instanceId)?.name).toBe("legacy");
 		expect(registry.registeredPeers()).toHaveLength(1);
+	});
+
+	test("a registration that cannot be written anywhere throws", () => {
+		const dir = tempDir("peer-registry-unwritable-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
+		});
+		const peer: Peer = {
+			version: 2,
+			protocol: 1,
+			id: "s1",
+			instanceId: registry.self.instanceId,
+			name: "alpha",
+			cwd: "/tmp",
+			pid: process.pid,
+			startedAt: 1,
+			updatedAt: 2,
+			status: "idle",
+			inbound: "accept",
+			socketPath: registry.paths.socketPathFor(registry.self.instanceId),
+			token: registry.newToken(),
+		};
+		// Both destinations live under a path that is a file, so neither
+		// directory can be created.
+		writeFileSync(join(dir, "peers"), "not a directory");
+		// A total failure must surface: a session nobody can discover sends
+		// messages that fail with unknown_sender.
+		expect(() => registry.writeRegistration(peer)).toThrow();
 	});
 
 	test("socket path is namespaced per agent dir", () => {
@@ -356,11 +388,13 @@ describe("peer service end to end", () => {
 		const receivedB: IncomingDetails[] = [];
 		const a = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
 			host: host("alpha", receivedA),
 		});
 		const b = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "session-b", name: "beta", cwd: "/tmp" },
 			host: host("beta", receivedB),
 		});
@@ -392,11 +426,13 @@ describe("peer service end to end", () => {
 		const receivedB: IncomingDetails[] = [];
 		const a = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
 			host: host("alpha", receivedA),
 		});
 		const b = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "session-b", name: "beta", cwd: "/tmp" },
 			host: host("beta", receivedB),
 		});
@@ -435,6 +471,7 @@ describe("peer service end to end", () => {
 		const dir = tempDir("peer-e2e-registration-");
 		const a = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
 			host: host("alpha", []),
 		});
@@ -443,7 +480,7 @@ describe("peer service end to end", () => {
 		});
 		await a.start();
 
-		const written = JSON.parse(readFileSync(peerPaths(dir, process.platform, process.getuid?.() ?? 0).registrationPathFor(a.instanceId), "utf8"));
+		const written = JSON.parse(readFileSync(peerPaths(dir, process.platform, process.getuid?.() ?? 0, dir).registrationPathFor(a.instanceId), "utf8"));
 		// The previous release only reads protocol === 1 registrations, and it
 		// must keep discovering this session during a rolling upgrade; notify
 		// support is advertised by its own field, which old readers ignore.
@@ -455,11 +492,13 @@ describe("peer service end to end", () => {
 		const dir = tempDir("peer-e2e-status-");
 		const a = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "sa", name: "alpha", cwd: "/tmp/alpha-dir" },
 			host: host("alpha", []),
 		});
 		const b = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "sb", name: "beta", cwd: "/tmp/beta-dir" },
 			host: host("beta", []),
 		});
@@ -485,11 +524,13 @@ describe("peer service end to end", () => {
 		cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
 		const a = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "sa", name: "alpha", cwd: "/tmp/alpha\ndir" },
 			host: host("alpha", []),
 		});
 		const b = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "sb", name: "beta", cwd: "/tmp/beta\tdir" },
 			host: host("beta", []),
 		});
@@ -511,8 +552,8 @@ describe("peer service end to end", () => {
 	test("a duplicate messageId is refused by the receiver", async () => {
 		const dir = tempDir("peer-e2e-dup-");
 		const received: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -530,8 +571,8 @@ describe("peer service end to end", () => {
 	test("a message refused while latched can be retried after resume", async () => {
 		const dir = tempDir("peer-e2e-latch-retry-");
 		const received: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -564,8 +605,8 @@ describe("peer service end to end", () => {
 			authority: (details) => `authority:${details.from.name}`,
 			notify: () => {},
 		};
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -579,7 +620,7 @@ describe("peer service end to end", () => {
 
 		await b.stop();
 		canSubmit = true;
-		const b2 = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: busyHost });
 		cleanups.push(async () => {
 			await b2.stop();
 		});
@@ -596,8 +637,8 @@ describe("peer service end to end", () => {
 		const dir = tempDir("peer-e2e-hexname-");
 		const received: IncomingDetails[] = [];
 		const sessionId = "01a22246-fd9d-7328-af1a-3b4d2e0a8a70";
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: sessionId, name: "01a22246", cwd: "/tmp" }, host: host("01a22246", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "01a22246", cwd: "/tmp" }, host: host("01a22246", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -615,8 +656,8 @@ describe("peer service end to end", () => {
 	test("an instanceId prefix still resolves when no peer carries that name", async () => {
 		const dir = tempDir("peer-e2e-prefix-");
 		const received: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -639,9 +680,9 @@ describe("peer service end to end", () => {
 		const dir = tempDir("peer-e2e-competing-");
 		const byName: IncomingDetails[] = [];
 		const byPrefix: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const named = createPeerService({ agentDir: dir, session: { id: "01a22246-fd9d-7328-af1a-3b4d2e0a8a70", name: "01a22246", cwd: "/tmp" }, host: host("01a22246", byName) });
-		const prefixed = createPeerService({ agentDir: dir, session: { id: "sc", instanceId: `01a22246${"c".repeat(24)}`, name: "charlie", cwd: "/tmp" }, host: host("charlie", byPrefix) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const named = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "01a22246-fd9d-7328-af1a-3b4d2e0a8a70", name: "01a22246", cwd: "/tmp" }, host: host("01a22246", byName) });
+		const prefixed = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sc", instanceId: `01a22246${"c".repeat(24)}`, name: "charlie", cwd: "/tmp" }, host: host("charlie", byPrefix) });
 		cleanups.push(async () => {
 			await a.stop();
 			await named.stop();
@@ -664,7 +705,7 @@ describe("peer service end to end", () => {
 
 	test("unknown target is refused before any socket work", async () => {
 		const dir = tempDir("peer-e2e-unknown-");
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
 		cleanups.push(async () => {
 			await a.stop();
 		});
@@ -675,8 +716,8 @@ describe("peer service end to end", () => {
 	test("inbound refuse drops messages with a receipt", async () => {
 		const dir = tempDir("peer-e2e-refuse-");
 		const received: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -693,8 +734,8 @@ describe("peer service end to end", () => {
 	test("inbox reports latch state and recent inbound statuses", async () => {
 		const dir = tempDir("peer-e2e-inbox-");
 		const received: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -719,8 +760,8 @@ describe("peer service end to end", () => {
 	test("inbox history keeps the inbound body and delivery state", async () => {
 		const dir = tempDir("peer-e2e-history-");
 		const received: IncomingDetails[] = [];
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -739,8 +780,8 @@ describe("peer service end to end", () => {
 
 	test("history records a refused message with its body", async () => {
 		const dir = tempDir("peer-e2e-history-refused-");
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
 		cleanups.push(async () => {
 			await a.stop();
 			await b.stop();
@@ -765,12 +806,14 @@ describe("peer service end to end", () => {
 		const senders = ["alpha", "beta", "gamma", "delta", "epsilon"].map((name, index) =>
 			createPeerService({
 				agentDir: dir,
+				tmpRoot: dir,
 				session: { id: `s${index}`, name, cwd: "/tmp" },
 				host: host(name, []),
 			}),
 		);
 		const receiver = createPeerService({
 			agentDir: dir,
+			tmpRoot: dir,
 			session: { id: "receiver", name: "receiver", cwd: "/tmp" },
 			host: host("receiver", []),
 		});
@@ -795,9 +838,9 @@ describe("peer service end to end", () => {
 
 	test("history trims a long body and keeps two senders' ids apart", async () => {
 		const dir = tempDir("peer-e2e-history-trim-");
-		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
-		const c = createPeerService({ agentDir: dir, session: { id: "sc", name: "gamma", cwd: "/tmp" }, host: host("gamma", []) });
-		const b = createPeerService({ agentDir: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const c = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sc", name: "gamma", cwd: "/tmp" }, host: host("gamma", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
 		cleanups.push(async () => {
 			await a.stop();
 			await c.stop();
