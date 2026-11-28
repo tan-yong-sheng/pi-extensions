@@ -11,7 +11,9 @@ import { oneLine } from "./notify-status.ts";
  * when the message carries no assistant text. Non-assistant messages and
  * tool-call-only messages both yield undefined. */
 export function assistantStatus(message: unknown): string | undefined {
-	const content = (message as { content?: unknown } | null)?.content;
+	const msg = message as { role?: unknown; content?: unknown } | null;
+	if (msg?.role !== "assistant") return undefined;
+	const content = msg.content;
 	if (!Array.isArray(content)) return undefined;
 	for (let index = content.length - 1; index >= 0; index -= 1) {
 		const part = content[index] as { type?: unknown; text?: unknown } | null;
