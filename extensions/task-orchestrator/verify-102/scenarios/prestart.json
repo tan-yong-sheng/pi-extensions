@@ -1,6 +1,0 @@
-[
-"Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", delay=\"20 seconds\", task=\"Reply with exactly the word NORMAL_REPLY and nothing else. Do not use any tools.\" Report the returned task id and group.",
-"IMMEDIATELY (no waiting) call bg_task action=steer with id=<the task id>, message=\"Before you do anything else, reply with exactly the word PRESTART_STEERED and nothing else.\" Report the exact result text.",
-"Also IMMEDIATELY call bg_task action=status for the task id and report its state (queued/stashed/running).",
-"Wait for the task to finish: call bg_task action=wait with id=<the task id> and timeout=200. Then call bg_task action=status id=<the task id> with logLines=all and report the FULL final output and the exact final assistant answer text."
-]

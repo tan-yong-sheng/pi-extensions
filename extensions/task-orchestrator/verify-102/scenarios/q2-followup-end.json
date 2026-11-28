@@ -1,5 +1,0 @@
-[
-"Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", task=\"Reply with exactly the word FIRST_ANSWER and nothing else. Do not use any tools. Finish quickly.\" Report the returned task id.",
-"As fast as possible, call bg_task action=followup with id=<task id>, message=\"Now reply with exactly the word SECOND_TURN_RAN and nothing else.\" Report the exact result text.",
-"Wait for the task to fully finish: call bg_task action=wait with id=<task id> and timeout=180. Then call bg_task action=status id=<task id> with logLines=all and report the FULL final output and EVERY assistant answer text in order (there may be more than one turn)."
-]

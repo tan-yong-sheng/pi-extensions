@@ -1,5 +1,0 @@
-[
-"Call the subagent tool with agent=\"test-engineer\", background=true, model=\"magpie/group/router-coding\", thinkingLevel=\"off\", task=\"Reply with exactly the word FAST_DONE and nothing else. Do not use any tools. Finish as fast as possible.\" Report the returned task id.",
-"Poll bg_task action=status for the task id in a tight loop (call it 3 times quickly) until you see state done, then IMMEDIATELY call bg_task action=steer with id=<task id>, message=\"last second steer\". Report the EXACT result text and the state you saw.",
-"Report what happened."
-]
