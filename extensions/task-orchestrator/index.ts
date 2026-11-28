@@ -87,6 +87,7 @@ import {
 	pausedGroupsOf,
 	stashedGroupsOf,
 	taskId,
+	taskSessionIdOf,
 	taskState,
 	type PueueTask,
 	type Scope,
@@ -841,23 +842,33 @@ function peerOutboxFor(): PeerOutbox {
 /** Peer ids of this session's live subagent children, keyed by numeric
  * task id (#222). Best-effort like peerSendSubagentResult: a Pueue or
  * inbox failure yields an empty map, never a failed listing, and a child
- * whose identity is not published yet is simply absent. */
+ * whose identity is not published yet is simply absent.
+ *
+ * `tasks` is the caller's already-fetched task snapshot when it has one
+ * (the task listing reads the daemon once); without it the tasks are
+ * fetched here. Only tasks owned by this session count. */
 async function childPeerIds(
 	sessionId: string | undefined,
 	peers: readonly { instanceId: string }[],
 	signal: AbortSignal | undefined,
+	tasks?: readonly PueueTask[],
 ): Promise<Map<number, ChildPeerId>> {
 	if (!sessionId) return new Map();
-	try {
-		const tasks = await sessionTasks(sessionId, sessionGroups(sessionId), signal);
-		return collectChildPeerIds({
-			tasks,
-			inboxDirFor: (taskId) => deliveryHost().blob(taskId)?.controlInbox,
-			liveInstanceIds: new Set(peers.map((peer) => peer.instanceId)),
-		});
-	} catch {
-		return new Map();
+	let owned: readonly PueueTask[];
+	if (tasks) {
+		owned = tasks.filter((task) => taskSessionIdOf(task) === sessionId);
+	} else {
+		try {
+			owned = await sessionTasks(sessionId, sessionGroups(sessionId), signal);
+		} catch {
+			return new Map();
+		}
 	}
+	return collectChildPeerIds({
+		tasks: owned,
+		inboxDirFor: (taskId) => deliveryHost().blob(taskId)?.controlInbox,
+		liveInstanceIds: new Set(peers.map((peer) => peer.instanceId)),
+	});
 }
 
 /** Route a `peer send` target that names one of this session's subagents
@@ -1491,7 +1502,7 @@ async function handleAction({
 		// where a test pins it; the tool body only fetches pre-shaped
 		// inputs (delivery stats, sender receipts). Each live subagent
 		// child's row also carries the peer id it registered under (#222).
-		const childPeers = await childPeerIds(sessionId, peerService?.list() ?? [], signal);
+		const childPeers = await childPeerIds(sessionId, peerService?.list() ?? [], signal, tasks);
 		const stats = bgTasksDeliveryStats();
 		const body = composeListBody({
 			scope: listScope,
