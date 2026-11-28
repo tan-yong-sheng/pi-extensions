@@ -710,7 +710,10 @@ describe("peer service end to end", () => {
 			await a.stop();
 		});
 		await a.start();
-		await expect(a.send({ target: "nobody", text: "hi" })).rejects.toThrow(/No live peer matches/);
+		const attempt = a.send({ target: "nobody", text: "hi" });
+		await expect(attempt).rejects.toThrow(/No live peer matches/);
+		// #223: the refusal teaches the accepted target forms.
+		await expect(attempt).rejects.toThrow(/Valid targets/);
 	});
 
 	test("inbound refuse drops messages with a receipt", async () => {

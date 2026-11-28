@@ -23,6 +23,7 @@
 // task meaning: it names a run, never a session.
 
 import { couldBeRunStem, isRunReference, resolveTarget, type ParticipantSet, type SessionParticipant } from "../peer/target-resolver.ts";
+import { TARGET_FORMS } from "../peer/refusal-text.ts";
 import { taskMetadata } from "../model/task-label.ts";
 import type { PueueTask } from "../model/task-state.ts";
 
@@ -37,12 +38,6 @@ export type PeerControlRoute =
 export type PeerControlCandidate =
 	| { kind: "session"; name: string; ref: string }
 	| { kind: "subagent"; taskId: number; agentName?: string };
-
-/** The valid target forms, named once so every refusal teaches the
- * same grammar. */
-export const CONTROL_TARGET_FORMS =
-	"Valid targets: pueue:<id> or an agent-name stem of one of this session's subagents, " +
-	"or a live peer session name, full session uuid, name [ref], instance id, or instance-id prefix.";
 
 /**
  * Resolve a target against the live peer sessions alone.
@@ -130,13 +125,13 @@ function candidateText(candidate: PeerControlCandidate): string {
  */
 export function peerControlRefusal(target: string, route: PeerControlRoute): string {
 	const wanted = target.trim().replace(/^@/, "");
-	if (route.kind === "unlisted") return `${route.reason} ${CONTROL_TARGET_FORMS}`;
-	if (route.kind !== "unknown") return `Unknown target "${wanted}". ${CONTROL_TARGET_FORMS}`;
+	if (route.kind === "unlisted") return `${route.reason} ${TARGET_FORMS}`;
+	if (route.kind !== "unknown") return `Unknown target "${wanted}". ${TARGET_FORMS}`;
 	const candidates = route.candidates.map(candidateText);
 	if (candidates.length > 0) {
-		return `Ambiguous target "${wanted}": ${candidates.join(", ")}. ${CONTROL_TARGET_FORMS}`;
+		return `Ambiguous target "${wanted}": ${candidates.join(", ")}. ${TARGET_FORMS}`;
 	}
-	return `Unknown target "${wanted}". ${CONTROL_TARGET_FORMS}`;
+	return `Unknown target "${wanted}". ${TARGET_FORMS}`;
 }
 
 /** What the bridge can do for a peer session. */
