@@ -181,6 +181,8 @@ export function createPeerService(opts: {
 	agentDir: string;
 	platform?: NodeJS.Platform;
 	uid?: number;
+	/** Root for ephemeral runtime state; defaults to <tmp>/pi-bg-tasks. */
+	tmpRoot?: string;
 	session: { id: string; instanceId?: string; name: string; cwd: string; pid?: number };
 	host: PeerServiceHost;
 	signal?: AbortSignal;
@@ -190,6 +192,7 @@ export function createPeerService(opts: {
 		agentDir: opts.agentDir,
 		platform: opts.platform,
 		uid: opts.uid,
+		tmpRoot: opts.tmpRoot,
 		session: {
 			id: opts.session.id,
 			instanceId: opts.session.instanceId,
