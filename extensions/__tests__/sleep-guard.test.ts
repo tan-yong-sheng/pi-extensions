@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isForegroundWait, sleepSeconds } from "../sleep-guard.ts";
+import { ciWaitSteer, isForegroundWait, sleepSeconds } from "../sleep-guard.ts";
 
 /** Whether the guard blocks, at the default 2s threshold. */
 const blocks = (cmd: string) => isForegroundWait(cmd);
@@ -114,5 +114,30 @@ describe("isForegroundWait — known over-blocks", () => {
   });
   it("blocks a sleep passed to timeout", () => {
     expect(blocks("timeout 5 sleep 30")).toBe(true);
+  });
+});
+
+describe("ciWaitSteer — points a CI sleep-poll at a door", () => {
+  it("steers the traced CI-poll shapes", () => {
+    for (const cmd of [
+      "sleep 60 && gh pr checks 12",
+      "sleep 5 && gh pr view --json mergeStateStatus",
+      "sleep 60; gh run watch 12345",
+      "sleep 30 && gh api graphql -f query='...'",
+      "sleep 60 && gh api repos/o/r/commits/abc/check-runs",
+    ]) {
+      expect(ciWaitSteer(cmd)).not.toBeNull();
+    }
+  });
+  it("names the background-watcher door", () => {
+    const reason = ciWaitSteer("sleep 60 && gh pr checks 12")!;
+    expect(reason).toContain("gh pr checks --watch");
+    expect(reason).toContain("bg_task");
+  });
+  it("stays quiet for a non-CI sleep", () => {
+    expect(ciWaitSteer("sleep 30 && npm test")).toBeNull();
+    expect(ciWaitSteer("sleep 30")).toBeNull();
+    // A gh command that is not a CI poll does not trigger the steer.
+    expect(ciWaitSteer("sleep 30 && gh pr create --fill")).toBeNull();
   });
 });

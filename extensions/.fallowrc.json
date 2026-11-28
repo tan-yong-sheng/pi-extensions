@@ -3,9 +3,11 @@
   "entry": [
     "ai-memory-pi.ts",
     "bash-timeout.ts",
+    "chain-exit-code.ts",
     "dcg-guard.ts",
     "dirty-repo-guard.ts",
     "git-branch-move-guard.ts",
+    "git-push-annotations.ts",
     "git-trunk-commit-guard.ts",
     "herdr-agent-state.ts",
     "magpie.ts",
