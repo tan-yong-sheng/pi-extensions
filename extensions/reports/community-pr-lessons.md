@@ -61,3 +61,8 @@ One entry per merged or rejected community PR. Format:
 - **Author:** n/a
 - **Decision:** n/a
 - **Lesson:** Re-verified the blacklist precondition: `gh pr list --state all` still shows every PR authored by @tan-yong-sheng; zero community PRs have ever been submitted, blacklist stays empty. The same pass found no malicious or injected code in `extensions/` (no eval/exec of untrusted input, no obfuscated payloads, no unexpected network calls) — the only rot was self-inflicted: ~24 MB of raw `verify-102/evidence/` session streams tracked in git, now distilled and gitignored. Keep the raw-streams-never-tracked rule for future `verify-*` dirs.
+
+### PR #231 — chore(verify-102): distill evidence streams, gitignore raw captures
+- **Author:** @tan-yong-sheng
+- **Decision:** merged (c5cba32)
+- **Lesson:** A 3,398-line evidence cleanup is legitimate when the diff is deletions of regenerable raw streams (24 MB of `*-session.out` / `*.jsonl`) replaced by ~15 small digests plus `distill.py` to rebuild them — record the pr-size exception with that justification. Review caught the real trap: the first digests dropped `stopReason`/`errorMessage`, `queue_update` payloads, tool results and the session header, so the docs cited facts the files no longer contained. A digest is only valid if every quoted string in the citing doc re-finds in it; re-run the citations against the projection, not the source. Also: never reply to a review thread naming a fix commit before `git log` shows it on the branch.

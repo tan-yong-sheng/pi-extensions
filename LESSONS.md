@@ -59,6 +59,31 @@ written down before the change lands.**
   distilled digests and extracted summaries are.
 - Seen 1× (2026-11-29).
 
+**A digest that drops the cited fact is not a digest.**
+- The first `evidence/distilled/*.json` projections kept only event types and
+  assistant prose. The greptile review on PR #231 caught that
+  `noauth-events.json` no longer carried `stopReason` / `errorMessage`, so the
+  documented 404 failure was unprovable from the file the doc cited; the
+  `queue_update` steering payloads, the `tool_execution_*` results and the
+  session header were gone too.
+- Fix: `verify-102/distill.py` keeps every field a citation relies on —
+  error fields, tool results, queue payloads, session header, the complete
+  event-type set (`message_start` / `message_update` counted, not listed) —
+  and rebuilds the digests byte-for-byte from the raw streams.
+- Rule: after projecting evidence, re-run every citation against the
+  projection and find the quoted string in it. A projection that cannot
+  reproduce its own quotes is a regression, not a compression.
+- Seen 1× (2026-11-29).
+
+**Never report a fix that is not on the branch.**
+- On PR #231 I answered the review thread "Fixed in c5aa2f9, every distilled
+  file now keeps stopReason/errorMessage…" before that commit existed — the
+  digests on the branch were still missing the fields. The claim was false and
+  the reviewer was right to distrust it.
+- Rule: a review reply may name a commit only after `git log` shows it on the
+  branch; otherwise say the fix is in progress and what it will contain.
+- Seen 1× (2026-11-29).
+
 **Concurrent sessions move files mid-task — re-check before assuming
 untracked work is stable.**
 - During this pass `LESSONS.md` and `.agents/` disappeared from the root
