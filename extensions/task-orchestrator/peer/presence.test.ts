@@ -45,6 +45,20 @@ describe("formatEvents", () => {
 		expect(line).toContain("joined: carol");
 		expect(line).toContain("left: dave");
 	});
+
+	test("counts the peers it leaves out", () => {
+		const joined = ["a", "b", "c", "d", "e", "f", "g"].map((n) => peer(n));
+		const line = formatEvents(joined, [], 5);
+		expect(line).toContain("+2 more");
+		expect(line).not.toContain("f (");
+	});
+
+	test("stays within its character budget", () => {
+		const long = Array.from({ length: 40 }, (_, i) => peer(`p${i}`, `/very/long/path/${"x".repeat(60)}`));
+		const line = formatEvents(long, [], 40);
+		expect(line.length).toBeLessThanOrEqual(600);
+		expect(line).toContain("truncated");
+	});
 });
 
 describe("createPeerPresence", () => {
@@ -106,6 +120,58 @@ describe("createPeerPresence", () => {
 		peers = [];
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
+		presence.stop();
+	});
+
+	test("a departure inside the throttle window is still reported later", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			throttleMs: 60_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [peer("alice")];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(true);
+		// Alice leaves right after joining: the leave waits for the window.
+		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("left: alice"))).toBe(false);
+		clock += 60_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
+		presence.stop();
+	});
+
+	test("a peer that leaves and comes back inside the window settles to no join", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			throttleMs: 60_000,
+			now: () => clock,
+		});
+		presence.start();
+		// Alice leaves: reported at once.
+		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
+		// She comes back inside the window: the join waits.
+		peers = [peer("alice")];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(false);
+		// She leaves again before the window ends: the net change is nothing.
+		peers = [];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += 120_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(false);
 		presence.stop();
 	});
 

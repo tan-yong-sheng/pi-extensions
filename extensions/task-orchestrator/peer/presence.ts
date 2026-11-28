@@ -14,6 +14,8 @@
 // never has to remember to ask. Both read the same registry, but only
 // one of them decides what the model is told.
 
+import { boundedText } from "../../lib/output-limits.ts";
+
 /** The minimum this module needs to know about a peer. */
 export type PresencePeer = {
 	instanceId: string;
@@ -72,6 +74,9 @@ function describePeer(peer: PresencePeer): string {
 	return `${name} (${clean(peer.cwd)})`;
 }
 
+/** How long a presence line may be before it is cut. */
+const MAX_LINE_CHARS = 600;
+
 /**
  * The one-line snapshot: every live peer inline, truncated past
  * `maxInline`, plus a pointer to the pull-based listing for the rest.
@@ -84,16 +89,35 @@ export function formatSnapshot(peers: readonly PresencePeer[], maxInline = DEFAU
 	return `Other Pi sessions are live here: ${shown.join(", ")}${tail}. Use peer action="peers" for the full list with status.`;
 }
 
-/** The one-line churn report: who joined, who left. */
+/**
+ * The one-line churn report: who joined, who left.
+ *
+ * Bounded like the snapshot: only `maxInline` peers are named, the rest
+ * are counted, and the whole line is cut to `MAX_LINE_CHARS`. A batch of
+ * sessions starting at once must not be able to inject an unbounded
+ * hidden message into every watching session.
+ */
 export function formatEvents(
 	joined: readonly PresencePeer[],
 	left: readonly PresencePeer[],
+	maxInline = DEFAULT_MAX_INLINE,
 ): string {
 	const parts: string[] = [];
-	if (joined.length > 0) parts.push(`joined: ${joined.map(describePeer).join(", ")}`);
-	if (left.length > 0) parts.push(`left: ${left.map(describePeer).join(", ")}`);
+	const name = (label: string, peers: readonly PresencePeer[]): void => {
+		if (peers.length === 0) return;
+		const shown = peers.slice(0, maxInline).map(describePeer);
+		const rest = peers.length - shown.length;
+		const tail = rest > 0 ? `, +${rest} more` : "";
+		parts.push(`${label}: ${shown.join(", ")}${tail}`);
+	};
+	name("joined", joined);
+	name("left", left);
 	if (parts.length === 0) return "";
-	return `Peer presence changed — ${parts.join("; ")}. Use peer action="peers" for the full list.`;
+	return boundedText(
+		`Peer presence changed — ${parts.join("; ")}. Use peer action="peers" for the full list.`,
+		MAX_LINE_CHARS,
+		"peer presence",
+	);
 }
 
 export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
@@ -108,6 +132,16 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	let known = new Map<string, PresencePeer>();
 	/** Last time we said something about a peer. */
 	const lastEventAt = new Map<string, number>();
+	/**
+	 * The net unreported change per peer, with when it was seen.
+	 *
+	 * A change suppressed by the throttle waits here instead of being
+	 * dropped: a peer that leaves within a minute of joining was already
+	 * announced, and the model must hear that it left. A peer whose join
+	 * AND leave were both suppressed cancels out and never reaches the
+	 * model at all.
+	 */
+	const pending = new Map<string, { kind: "joined" | "left"; peer: PresencePeer; at: number }>();
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let stopped = false;
 
@@ -156,6 +190,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// The snapshot already names everyone live, so re-baseline: a churn
 		// event about the same set would only repeat what was just said.
 		known = new Map(peers.map((peer) => [peer.instanceId, peer]));
+		pending.clear();
 		void say(formatSnapshot(peers, maxInline));
 	}
 
@@ -167,23 +202,38 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		const joined = peers.filter((peer) => !known.has(peer.instanceId));
 		const left = [...known.values()].filter((peer) => !seen.has(peer.instanceId));
 		known = seen;
-		if (joined.length === 0 && left.length === 0) return;
 
 		const at = now();
-		const reported: PresencePeer[] = [];
-		for (const peer of [...joined, ...left]) {
-			const last = lastEventAt.get(peer.instanceId);
-			if (last !== undefined && at - last < throttleMs) continue;
-			lastEventAt.set(peer.instanceId, at);
-			reported.push(peer);
+		// Fold the new changes into the pending set. A peer that flips back
+		// cancels its own pending change: the model never heard about it, and
+		// the net effect on the live set is nothing.
+		for (const peer of left) {
+			const pendingChange = pending.get(peer.instanceId);
+			if (pendingChange?.kind === "joined") pending.delete(peer.instanceId);
+			else pending.set(peer.instanceId, { kind: "left", peer, at });
 		}
-		if (reported.length === 0) return;
-		const reportedIds = new Set(reported.map((peer) => peer.instanceId));
-		const text = formatEvents(
-			joined.filter((peer) => reportedIds.has(peer.instanceId)),
-			left.filter((peer) => reportedIds.has(peer.instanceId)),
-		);
-		await say(text);
+		for (const peer of joined) {
+			const pendingChange = pending.get(peer.instanceId);
+			if (pendingChange?.kind === "left") pending.delete(peer.instanceId);
+			else pending.set(peer.instanceId, { kind: "joined", peer, at });
+		}
+
+		// Report every pending change whose throttle window has passed. The
+		// window is measured from the last thing we said ABOUT THAT PEER:
+		// a first change is reported at once, a change right after another
+		// one waits for the window to pass.
+		const reportJoined: PresencePeer[] = [];
+		const reportLeft: PresencePeer[] = [];
+		for (const [instanceId, change] of pending) {
+			const last = lastEventAt.get(instanceId);
+			if (last !== undefined && at - last < throttleMs) continue;
+			pending.delete(instanceId);
+			lastEventAt.set(instanceId, at);
+			if (change.kind === "joined") reportJoined.push(change.peer);
+			else reportLeft.push(change.peer);
+		}
+		if (reportJoined.length === 0 && reportLeft.length === 0) return;
+		await say(formatEvents(reportJoined, reportLeft, maxInline));
 	}
 
 	function stop(): void {
@@ -194,6 +244,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		}
 		known = new Map();
 		lastEventAt.clear();
+		pending.clear();
 	}
 
 	return { start, refresh, stop, snapshot };
