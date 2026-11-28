@@ -18,7 +18,7 @@
 // the file layout, the atomic write, the causes a read can fail for —
 // stays inside.
 
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { controlInboxClosed } from "./control-inbox.ts";
 import {
@@ -30,6 +30,10 @@ import {
 
 /** The file inside a control inbox that holds the run's peer identity. */
 export const RUN_IDENTITY_FILE = "identity.json";
+
+/** The most an identity may weigh. The real file is ~150 bytes; the cap
+ * exists so a run cannot make its parent read an arbitrary blob. */
+const MAX_IDENTITY_BYTES = 4 * 1024;
 
 /** The identity a child publishes: the peer registration it created. */
 export type RunIdentity = {
@@ -114,7 +118,23 @@ export function readRunIdentity(inboxDir: string): RunIdentityResult {
 		return { ok: false, cause: "no-inbox", reason: `control inbox does not exist: ${inboxDir}` };
 	}
 	const path = join(inboxDir, RUN_IDENTITY_FILE);
+	// The child writes this file, so read it the way the registry reads a
+	// registration: no symlink, a real file, and a size the format allows.
+	// A run that plants something else is malformed, not a crash.
 	if (existsSync(path)) {
+		let stat: ReturnType<typeof lstatSync>;
+		try {
+			stat = lstatSync(path);
+		} catch (error) {
+			return {
+				ok: false,
+				cause: "malformed",
+				reason: `published identity is not readable: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+		if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_IDENTITY_BYTES) {
+			return { ok: false, cause: "malformed", reason: "published identity is not a regular file within the size limit" };
+		}
 		let raw: unknown;
 		try {
 			raw = JSON.parse(readFileSync(path, "utf8"));

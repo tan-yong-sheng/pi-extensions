@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -148,6 +148,28 @@ describe("readRunIdentity", () => {
 			cleanup();
 		}
 	});
+	test("refuses a symlinked or oversized identity instead of following it", () => {
+		const { dir, cleanup } = tmpDir();
+		try {
+			const inbox = join(dir, "inbox");
+			mkdirSync(inbox);
+			const elsewhere = join(dir, "elsewhere.json");
+			writeFileSync(elsewhere, JSON.stringify(IDENTITY));
+			symlinkSync(elsewhere, join(inbox, "identity.json"));
+			const linked = readRunIdentity(inbox);
+			expect(linked.ok).toBe(false);
+			if (!linked.ok) expect(linked.cause).toBe("malformed");
+
+			rmSync(join(inbox, "identity.json"));
+			writeFileSync(join(inbox, "identity.json"), JSON.stringify({ ...IDENTITY, name: "x".repeat(5000) }));
+			const oversized = readRunIdentity(inbox);
+			expect(oversized.ok).toBe(false);
+			if (!oversized.ok) expect(oversized.cause).toBe("malformed");
+		} finally {
+			cleanup();
+		}
+	});
+
 	test("reports malformed for bad JSON and for missing fields", () => {
 		const { dir, cleanup } = tmpDir();
 		try {
