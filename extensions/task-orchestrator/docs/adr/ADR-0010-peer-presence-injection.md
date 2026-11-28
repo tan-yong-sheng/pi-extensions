@@ -1,0 +1,84 @@
+# ADR-0010: Peer presence is injected into the session, not pulled on demand
+
+Status: accepted (2026-11-28)
+Scope: `task-orchestrator` extension — the peer presence module
+(`peer/presence.ts`) and the session lifecycle wiring in `index.ts`
+
+## Context
+
+The peer subsystem (ADR-0007, ADR-0008, ADR-0009) makes other Pi
+sessions *reachable*: a session registers itself on `session_start`,
+peers can list each other with `peer action="peers"`, and messages
+arrive as peer messages. Nothing, however, tells a session that other
+sessions exist. The registry on disk knows; the model's context does
+not. An agent that needs to know a peer is working on the same repo has
+to remember to spend a tool call asking.
+
+That pull model has a specific failure mode. A long task is exactly
+when knowing about a peer matters most, and exactly when an agent is
+least likely to call `peer action="peers"` — it is mid-task, and the
+tool is one more thing to remember. The state also goes stale the
+moment it is written: a list read at the start of a task says nothing
+about a peer that joins twenty minutes later.
+
+The alternatives were considered and rejected:
+
+- A static line in the system prompt telling the agent to refresh
+  peers before deciding. Under-used by construction (the agent is
+  already deep in the task), it costs a tool call per decision, and the
+  prompt-written state is stale immediately.
+- Volatile peer state inside the system prompt. The system prompt is
+  rebuilt per run; injecting a live peer list there invalidates the
+  cached prefix on every change and burns tokens on every turn.
+- A separate extension for presence. The registry instance and the
+  peer service that owns "who is live" already live in this extension;
+  a second extension would need its own reader of the same files and a
+  second owner of the same fact.
+
+## Decision
+
+**A live Pi session is told about the other live sessions, once per
+session and once per change, through a hidden custom message. The
+listing stays pull-based and authoritative; presence is a push
+notification that points at it.**
+
+1. `peer/presence.ts` owns the wording and the timing, and nothing
+   else. It is SDK-free like the rest of `peer/`: callers hand it a
+   `list()` and an `inject(text)`, and it decides what is said.
+2. On `session_start`, the extension injects one line naming every
+   other live peer with its cwd, truncated past five names with a
+   `+N more` count and a pointer to `peer action="peers"`. The line is
+   a `customType: "peer-presence"` message with `display: false` and
+   `triggerTurn: false`, so it reaches the model as context without
+   interrupting a running turn. A reload, resume, or fork re-reads a
+   session file that already holds the line, so only `startup` and
+   `new` announce.
+3. The presence module polls the peer list every 5 s and reports joins
+   and leaves, coalesced into one line per poll and throttled to one
+   event per peer per 60 s. A change that falls inside the window is
+   held, not dropped: it is reported when the window passes, and a
+   peer whose join and leave cancel out is never mentioned. Status
+   flips (`idle`/`busy`) are not presence events — ADR-0009 already
+   pushes those to peers that asked for them.
+4. On `session_compact`, the presence line is said again, because the
+   compaction dropped it with the rest of the old context.
+5. The presence watcher stops on `session_shutdown`, reload included,
+   so no timer outlives the incarnation that started it.
+6. No guard is added to `peer action="send"`. A dead target already
+   fails loudly at the socket write, and the registry prunes dead pids
+   when it is read.
+
+## Consequences
+
+- A session knows about its peers without spending a tool call, and
+  learns about a peer that joins mid-task.
+- The presence line is advisory: it says who is live, not what they
+  are doing. The `peer` tool remains the only source of truth for
+  status, branches, and messages.
+- The cost is one injected line per session plus one per change. A
+  machine with many short-lived sessions sees more churn lines; the
+  60 s per-peer throttle bounds it, and the line names at most five
+  peers with the rest counted so it cannot grow without limit.
+- Presence is a snapshot, not a history: a resumed or forked session
+  reads the line its session file already holds, and churn that
+  happened while it was not running is never reported.
