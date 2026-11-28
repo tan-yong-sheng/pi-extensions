@@ -18,7 +18,13 @@ otherwise reply to the PR or close it.
 There is no Discord server for this project — skip that part of the
 magpie loop entirely rather than looking for one.
 
-This loop is weekly. When the pass is done, re-arm with
-`/loop 7d <this prompt>` if you are running fixed-interval, or call
-schedule_wakeup with prompt "/loop <this prompt>" and a 3600 second delay
-if you are running self-paced, so the next pass is a week away.
+After the issue and PR pass, run the lesson capture too: invoke the
+`weekly-review` skill (`.agents/skills/weekly-review/SKILL.md`) over the
+commits merged since `<!-- reviewed-through: -->` in `LESSONS.md`, record
+the lessons and their `Seen N×` day counts, and promote any lesson seen on
+3 or more distinct days into `extensions/CODING_STANDARDS.md`.
+
+This loop is weekly. Re-arm it with the fixed-interval form
+`/loop 7d <this prompt>`. Do not run it self-paced: a self-paced wake-up
+can only wait up to 3600 seconds, so it would fire hourly instead of
+weekly.

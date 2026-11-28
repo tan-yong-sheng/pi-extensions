@@ -49,6 +49,27 @@ written down before the change lands.**
 - Done right: 2dde3e3 named the surfaces it intercepts before merging them.
 - Seen 1× (2026-11-28).
 
+**Verification evidence is distilled before it lands in git, not after.**
+- `verify-102/evidence/` carried ~24 MB of tracked raw `*-session.out` /
+  `*.jsonl` PTY-and-event streams. The loop pass replaced them with
+  `evidence/distilled/*.json` projections plus the existing
+  `*-extracted.json` summaries (~300 KB total) and gitignored the raw
+  streams, which `session.py` + `extract.py` regenerate.
+- Rule for the next `verify-*` dir: raw captures are never tracked; only
+  distilled digests and extracted summaries are.
+- Seen 1× (2026-11-29).
+
+**Concurrent sessions move files mid-task — re-check before assuming
+untracked work is stable.**
+- During this pass `LESSONS.md` and `.agents/` disappeared from the root
+  working tree; a peer session had moved them into
+  `.worktrees/feat%2Fweekly-review-lessons/`. Nothing was lost, but a
+  `git add -A` or a "missing file" panic would have been wrong.
+- Same class: 48 stashes (several marked superseded) and 59 worktrees
+  (several dirty with real uncommitted work) — cleanup must not
+  `stash drop` or `worktree remove` blindly.
+- Seen 1× (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
