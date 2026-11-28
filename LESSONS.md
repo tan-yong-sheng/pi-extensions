@@ -100,8 +100,12 @@ uncommitted work.**
 - Pass 2 of the hygiene loop reclaimed ~4 GB by removing 29 stale
   worktrees. The safe-removal check that worked: `git status --porcelain`
   for tracked-dirty AND real untracked (excluding `node_modules/`, `dist/`,
-  `.pi/`), `gh pr list --state all --head <branch>` for open-PR branches,
-  last-commit date, and `/proc/*/cwd` for live sessions inside the tree.
+  `.pi/`), plus `git status --porcelain --ignored` for ignored-but-present
+  local files — the repo's root `/*` ignore rule hides new top-level files
+  from the plain status, so a worktree holding ignored notes would look
+  clean and get deleted — then `gh pr list --state all --head <branch>` for
+  open-PR branches, last-commit date, and `/proc/*/cwd` for live sessions
+  inside the tree.
 - Merged-PR branches are always safe (content is in main and the ref
   survives); detached-HEAD worktrees are the risky class — their commits
   may not be reachable from any branch, so they stay until checked.
