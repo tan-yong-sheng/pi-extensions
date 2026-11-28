@@ -109,6 +109,7 @@ import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
+import { installCollisionGuard } from "./peer/collision-hook.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
@@ -1788,6 +1789,8 @@ export default function (pi: ExtensionAPI) {
 		consumer: "bg-tasks",
 		deliver: (context, message) => context.ui.notify(message, "warning"),
 	});
+
+	installCollisionGuard(pi, { getPeerService: () => peerService, debug: footerDebug });
 
 	pi.on("tool_call", async (event, ctx) => {
 		const command = executionCommand(event.toolName, event.input);
