@@ -106,6 +106,7 @@ import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
+import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import {
 	peerRowSummary,
 	unifiedInboxAnswer,
@@ -1841,11 +1842,19 @@ export default function (pi: ExtensionAPI) {
 			peerService = null;
 			peerNotify?.(`Peer service failed to start: ${error instanceof Error ? error.message : String(error)}`);
 		}
+		// Presence (ADR-0010): name the other live sessions.
+		startPeerPresence({
+			list: () => peerService?.list() ?? [],
+			inject: (t) => pi.sendMessage({ customType: "peer-presence", content: t, display: false }, { triggerTurn: false, deliverAs: "steer" }),
+			reason: event.reason,
+		});
 	});
 
 	pi.on("agent_start", () => {
 		peerService?.setPhase("busy");
 	});
+
+	pi.on("session_compact", () => refreshPeerPresence());
 
 	pi.on("agent_settled", async (event) => {
 		peerService?.setPhase("idle");
@@ -1861,6 +1870,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
 		shuttingDown = true;
+		stopPeerPresence();
 		// The peer incarnation ends with the session (reload included):
 		// stop before the reload early-return so the socket and
 		// registration never outlive the session that owns them.
