@@ -157,6 +157,9 @@ export type PeerService = {
 	 * are dropped until resume() or a new incarnation. */
 	latch(): void;
 	list(): PublicPeer[];
+	/** The registry behind this service: who is alive, and where their
+	 * write logs live (ADR-0013). One registry, one truth. */
+	readonly registry: PeerRegistry;
 	/** Peers, latch state and what arrived. */
 	inbox(limit?: number): PeerInbox;
 	/** The listing. Pass the peers you already read to avoid a second
@@ -717,6 +720,7 @@ export function createPeerService(opts: {
 	return {
 		start,
 		stop,
+		registry,
 		setPhase(next, status) {
 			const changed = phase !== next;
 			phase = next;

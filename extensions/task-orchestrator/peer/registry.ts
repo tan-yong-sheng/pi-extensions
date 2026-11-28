@@ -40,6 +40,9 @@ export type PeerPaths = {
 	socketPathFor: (instanceId: string) => string;
 	registrationPathFor: (instanceId: string) => string;
 	legacyRegistrationPathFor: (instanceId: string) => string;
+	/** Write log: the paths this session wrote recently, published so
+	 * peers can spot a collision before they overwrite (ADR-0013). */
+	writeLogPathFor: (instanceId: string) => string;
 };
 
 /** Namespaces are derived from the agent dir, not the username: two users
@@ -75,6 +78,7 @@ export function peerPaths(
 				: posix.join(runtimeDir, `${instanceId}.sock`),
 		registrationPathFor: (instanceId: string) => join(baseDir, `${instanceId}.json`),
 		legacyRegistrationPathFor: (instanceId: string) => join(legacyBaseDir, `${instanceId}.json`),
+		writeLogPathFor: (instanceId: string) => join(baseDir, `${instanceId}.writes.json`),
 	};
 }
 
