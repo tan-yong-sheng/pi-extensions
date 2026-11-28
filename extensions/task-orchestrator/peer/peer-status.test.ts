@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
 import type { GitContext, IncomingDetails } from "./protocol.ts";
 import { assistantStatus } from "./assistant-status.ts";
-import { notifyStatus, oneLine, peerCandidate } from "./notify-status.ts";
+import { notifyStatus, notifySuffix, oneLine, peerCandidate } from "./notify-status.ts";
 import { isNotify } from "./protocol.ts";
 import type { Peer } from "./protocol.ts";
 
@@ -111,6 +111,18 @@ describe("notify frame", () => {
 	test("a frame with an over-long or non-string status is rejected", () => {
 		expect(isNotify({ v: 2, type: "notify", requestId: "r1", kind: "idle", at: 1, status: "x".repeat(201) })).toBe(false);
 		expect(isNotify({ v: 2, type: "notify", requestId: "r1", kind: "idle", at: 1, status: 42 })).toBe(false);
+	});
+});
+
+describe("notifySuffix", () => {
+	test("shows the status after the stamp", () => {
+		expect(notifySuffix({ ref: "01234567", kind: "idle", at: 0, status: "Shipped it" })).toBe(
+			' lastNotify=idle@1970-01-01T00:00:00.000Z "Shipped it"',
+		);
+	});
+
+	test("a bad timestamp reads invalid instead of throwing", () => {
+		expect(notifySuffix({ ref: "01234567", kind: "idle", at: Number.NaN })).toContain("@invalid");
 	});
 });
 
