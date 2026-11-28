@@ -15,6 +15,7 @@
     "orca-titlebar-spinner.ts",
     "pi-perf.ts",
     "queue-steer/index.ts",
+    "pr-merge-guard/index.ts",
     "protected-paths.ts",
     "rtk.ts",
     "scheduler.ts",
@@ -65,6 +66,12 @@
         ]
       },
       {
+        "name": "pr-merge-guard",
+        "patterns": [
+          "pr-merge-guard/**"
+        ]
+      },
+      {
         "name": "root-entries",
         "patterns": [
           "*.ts"
@@ -88,6 +95,13 @@
         "from": "todo",
         "allow": [
           "shared"
+        ]
+      },
+      {
+        "from": "pr-merge-guard",
+        "allow": [
+          "shared",
+          "root-entries"
         ]
       },
       {

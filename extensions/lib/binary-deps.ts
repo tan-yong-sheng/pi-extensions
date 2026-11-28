@@ -88,6 +88,14 @@ export interface BinaryDependency {
 	 */
 	sha256?: Record<string, string>;
 	/**
+	 * How the consumer finds the binary. `resolve` (the default) is
+	 * `resolveExecutable`: env override, then Pi-managed bin dirs, then PATH.
+	 * `path` is PATH only, for a consumer that spawns the bare name and so
+	 * cannot use a binary found outside PATH - doctor must report what that
+	 * consumer will actually find.
+	 */
+	lookup?: "resolve" | "path";
+	/**
 	 * What the extension does when the binary is absent. Recorded here so the
 	 * doctor can say "silently inactive" instead of "missing".
 	 */
@@ -263,6 +271,20 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		},
 		degradeMode:
 			"The extension only activates under NONO_CAP_FILE, which the sandbox itself sets. Installing the binary does not sandbox a session by itself.",
+	},
+	{
+		name: "gh",
+		label: "gh (GitHub CLI)",
+		purpose: "Reads pull request state and resolves review threads; required by the PR merge guard.",
+		consumers: ["pr-merge-guard/index.ts"],
+		severity: "optional",
+		envVar: "PI_PR_GUARD_GH",
+		// The guard spawns `gh`, so it only finds a PATH entry.
+		lookup: "path",
+		install: "none",
+		source: "https://github.com/cli/cli",
+		degradeMode:
+			"Every merge is blocked because the guard cannot verify it, and one session_start warning names the missing binary.",
 	},
 	{
 		name: "git",
