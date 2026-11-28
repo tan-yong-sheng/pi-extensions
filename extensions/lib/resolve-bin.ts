@@ -2,11 +2,20 @@ import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import type { BinaryDependency } from "./binary-deps.ts";
 
 export interface ResolveExecutableOptions {
 	envVar?: string;
 	names: string | readonly string[];
 	candidates?: readonly string[];
+	/**
+	 * Look only at the environment override and PATH.
+	 *
+	 * A consumer that spawns a bare name cannot use a copy that lives in a
+	 * Pi-managed bin directory: the shell would not find it. `pathOnly`
+	 * keeps the resolution honest for such a consumer.
+	 */
+	pathOnly?: boolean;
 }
 
 function commandNames(names: string | readonly string[]): string[] {
@@ -89,10 +98,12 @@ export function resolveExecutable(
 		: undefined;
 	if (override && isRunnable(override)) return override;
 
-	const candidates = [
-		...(options.candidates ?? []),
-		...platformBinDirs().flatMap((dir) => names.map((name) => join(dir, name))),
-	];
+	const candidates = options.pathOnly
+		? []
+		: [
+				...(options.candidates ?? []),
+				...platformBinDirs().flatMap((dir) => names.map((name) => join(dir, name))),
+			];
 	for (const candidate of candidates) {
 		if (isRunnable(candidate)) return candidate;
 	}
@@ -118,31 +129,14 @@ export function resolveExecutable(
 export function resolveOnPath(
 	options: ResolveExecutableOptions,
 ): string | null {
-	const names = commandNames(options.names);
-	const override = options.envVar
-		? process.env[options.envVar]?.trim()
-		: undefined;
-	if (override && isRunnable(override)) return override;
-
-	const pathEntries = (process.env.PATH || "").split(delimiter).filter(Boolean);
-	for (const name of names) {
-		for (const dir of pathEntries) {
-			const candidate = join(dir, name);
-			if (isRunnable(candidate)) return candidate;
-		}
-		const resolved = pathLookup(name);
-		if (resolved) return resolved;
-	}
-	return null;
+	return resolveExecutable({ ...options, pathOnly: true });
 }
 
 /** The part of a declared dependency that decides where its binary is found. */
-export interface DependencyLookup {
-	name: string;
-	envVar?: string;
-	alternatives?: string[];
-	lookup?: "resolve" | "path";
-}
+export type DependencyLookup = Pick<
+	BinaryDependency,
+	"name" | "envVar" | "alternatives" | "lookup"
+>;
 
 /**
  * Resolve a declared dependency through the seam its consumer uses, so every
