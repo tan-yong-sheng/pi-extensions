@@ -8,6 +8,7 @@ import {
 	codePointLength,
 	isWellFormedText,
 	NOTIFY_STATUS_MAX_CHARS,
+	validTimestamp,
 } from "./protocol.ts";
 import type { GitContext, NotifyFrame, Peer } from "./protocol.ts";
 
@@ -75,7 +76,7 @@ export function notifyInboxRow(instanceId: string, note: NotifyNote): NotifyInbo
 
 /** The ` lastNotify=idle@<iso> "status"` suffix a peer row shows. */
 export function notifySuffix(note: NotifyNote): string {
-	const stamp = new Date(note.at).toISOString();
+	const stamp = validTimestamp(note.at) ? new Date(note.at).toISOString() : "invalid";
 	const status = note.status ? ` "${cleanLine(note.status, NOTIFY_STATUS_MAX_CHARS)}"` : "";
 	return ` lastNotify=${note.kind}@${stamp}${status}`;
 }
