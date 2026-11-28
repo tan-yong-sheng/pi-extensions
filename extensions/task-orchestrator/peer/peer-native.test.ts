@@ -578,6 +578,36 @@ describe("peer service end to end", () => {
 		expect(received[0].text).toBe("hello by ref");
 	});
 
+	test("an exact name wins over a competing instanceId prefix", async () => {
+		// The two ways to match overlap: a peer's NAME can be the same hex
+		// string another peer's instanceId starts with. The name is what
+		// the listing shows, so the exact name must win.
+		const dir = tempDir("peer-e2e-competing-");
+		const byName: IncomingDetails[] = [];
+		const byPrefix: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const named = createPeerService({ agentDir: dir, session: { id: "01a22246-fd9d-7328-af1a-3b4d2e0a8a70", name: "01a22246", cwd: "/tmp" }, host: host("01a22246", byName) });
+		const prefixed = createPeerService({ agentDir: dir, session: { id: "sc", instanceId: `01a22246${"c".repeat(24)}`, name: "charlie", cwd: "/tmp" }, host: host("charlie", byPrefix) });
+		cleanups.push(async () => {
+			await a.stop();
+			await named.stop();
+			await prefixed.stop();
+		});
+		await a.start();
+		await named.start();
+		await prefixed.start();
+
+		// charlie's instanceId starts with the hex string that is also
+		// 01a22246's name, so both branches match and the winner matters.
+
+		const receipt = await a.send({ target: "01a22246", text: "hello by exact name" });
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(byName).toHaveLength(1);
+		expect(byName[0].text).toBe("hello by exact name");
+		expect(byPrefix).toHaveLength(0);
+	});
+
 	test("unknown target is refused before any socket work", async () => {
 		const dir = tempDir("peer-e2e-unknown-");
 		const a = createPeerService({ agentDir: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
