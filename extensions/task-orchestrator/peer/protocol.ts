@@ -50,6 +50,9 @@ export const DEDUP_WINDOW_MS = 30_000;
 export const SEND_TIMEOUT_MS = 5_000;
 export const FIRST_LINE_TIMEOUT_MS = 30_000;
 export const HEARTBEAT_MS = 30_000;
+
+/** Longest one-line status a notify frame may carry (ADR-0011). */
+export const NOTIFY_STATUS_MAX_CHARS = 200;
 /** Largest timestamp a Date can hold: anything past it throws in
  * toISOString() and would take the peer listing down. */
 export const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;
@@ -130,6 +133,9 @@ export type NotifyFrame = {
 	requestId: string;
 	kind: "idle" | "busy";
 	at: number;
+	/** One-line status of the turn that just settled (ADR-0011). Optional so a
+	 * v2 peer that predates it keeps validating the frame. */
+	status?: string;
 };
 
 export type IncomingDetails = {
@@ -370,6 +376,10 @@ export function isNotify(value: unknown): value is NotifyFrame {
 		frame.type === "notify" &&
 		validId(frame.requestId) &&
 		(frame.kind === "idle" || frame.kind === "busy") &&
-		validTimestamp(frame.at)
+		validTimestamp(frame.at) &&
+		(frame.status === undefined ||
+			(typeof frame.status === "string" &&
+				isWellFormedText(frame.status) &&
+				codePointLength(frame.status) <= NOTIFY_STATUS_MAX_CHARS))
 	);
 }
