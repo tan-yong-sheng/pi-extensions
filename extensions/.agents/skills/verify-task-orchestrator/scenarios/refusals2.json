@@ -1,0 +1,9 @@
+[
+ "Call the bg_task tool with action=start, command=\"sleep 90\", and report the returned shell task id.",
+ "Call the subagent tool with id=<shell task id>, op=\"read\". Report the EXACT result text (this is the shell-job refusal while the shell is still running).",
+ "Call the subagent tool with agent=\"{agent}\", background=true, model=\"{model}\", thinkingLevel=\"off\", task=\"Use the bash tool to run: sleep 60. Then reply with exactly the word HOLD_DONE and nothing else.\" Report the returned subagent task id.",
+ "Call the subagent tool with id=<subagent task id>, op=\"close\". Report the EXACT result text.",
+ "Now call the subagent tool with id=<subagent task id>, op=\"steer\", message=\"too late\". Report the EXACT result text (this is the closed-inbox refusal).",
+ "Call the subagent tool with id=\"pueue:999999999\", op=\"read\". Report the EXACT result text (this is the unknown-id refusal).",
+ "Clean up: call bg_task action=kill for the subagent task id and for the shell task id, and report both results."
+]

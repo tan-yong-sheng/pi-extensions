@@ -17,8 +17,9 @@ against `magpie/group/router-coding` unless noted.
 
 **Answer: Yes — identical event-type set on real runs.**
 
-The runner child (flag on) and a plain `pi --mode json -p --no-session` child
-(flag off / direct) both emit exactly the same set of top-level event types:
+The runner child (through `runner.ts`) and a plain
+`pi --mode json -p --no-session` child (direct, no runner) both emit exactly the
+same set of top-level event types:
 
 ```
 agent_end, agent_settled, agent_start, message_end, message_start,

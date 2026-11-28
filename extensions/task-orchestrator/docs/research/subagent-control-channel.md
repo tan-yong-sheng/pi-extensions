@@ -438,8 +438,14 @@ recorded rather than silently inherited.
 Each question was answered on a real run through the real dispatch path
 (headless pi → `subagent` tool → pueue → runner) against
 `magpie/group/router-coding`. Full write-up and evidence paths:
-`extensions/task-orchestrator/verify-102/research-answers.md`; raw evidence
-under `extensions/task-orchestrator/verify-102/evidence/`.
+`extensions/.agents/skills/verify-task-orchestrator/references/research-answers-102.md`;
+the acceptance-criteria table is in
+`extensions/.agents/skills/verify-task-orchestrator/references/results-102.md`.
+The raw session logs are not in the repo — they were produced at commit
+`eaf14ff` and are readable with
+`git show eaf14ff:extensions/task-orchestrator/verify-102/evidence/<file>`.
+The re-runnable harness now lives in
+`extensions/.agents/skills/verify-task-orchestrator/scripts/`.
 
 1. **Same event stream? — Yes.** Runner child and plain `pi --mode json -p`
    child emit an identical top-level event-type set
