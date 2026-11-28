@@ -95,6 +95,24 @@ untracked work is stable.**
   `stash drop` or `worktree remove` blindly.
 - Seen 1× (2026-11-29).
 
+**`git worktree remove` keeps the branch — the only thing it can lose is
+uncommitted work.**
+- Pass 2 of the hygiene loop reclaimed ~4 GB by removing 29 stale
+  worktrees. The safe-removal check that worked: `git status --porcelain`
+  for tracked-dirty AND real untracked (excluding `node_modules/`, `dist/`,
+  `.pi/`), plus `git status --porcelain --ignored` for ignored-but-present
+  local files — the repo's root `/*` ignore rule hides new top-level files
+  from the plain status, so a worktree holding ignored notes would look
+  clean and get deleted — then `gh pr list --state all --head <branch>` for
+  open-PR branches, last-commit date, and `/proc/*/cwd` for live sessions
+  inside the tree.
+- Merged-PR branches are always safe (content is in main and the ref
+  survives); detached-HEAD worktrees are the risky class — their commits
+  may not be reachable from any branch, so they stay until checked.
+- Each worktree costs 30–500 MB, almost all of it `node_modules` copies;
+  that is where the disk pressure comes from, not tracked files.
+- Seen 1× (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
