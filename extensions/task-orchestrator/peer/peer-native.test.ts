@@ -5,7 +5,7 @@
 // agent dir - the same layout two Pi sessions share in production.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -175,16 +175,70 @@ describe("registry", () => {
 		expect(read?.name).toBe("alpha");
 		expect(registry.registeredPeers()).toHaveLength(1);
 
-		// A world-readable registration must be ignored.
-		const path = registry.paths.registrationPathFor(peer.instanceId);
-		chmodSync(path, 0o644);
+		// The registration is written to both locations (ADR-0012): the new
+		// one under the tmp root, the legacy one under <agentDir>/peers, so a
+		// build from the previous release still discovers this session.
+		expect(existsSync(registry.paths.registrationPathFor(peer.instanceId))).toBe(true);
+		expect(existsSync(registry.paths.legacyRegistrationPathFor(peer.instanceId))).toBe(true);
+
+		// A world-readable registration must be ignored. Both copies are
+		// corrupted, because either one alone still answers the read.
+		for (const path of [
+			registry.paths.registrationPathFor(peer.instanceId),
+			registry.paths.legacyRegistrationPathFor(peer.instanceId),
+		]) {
+			chmodSync(path, 0o644);
+		}
 		expect(registry.readPeer(peer.instanceId)).toBeNull();
-		chmodSync(path, 0o600);
+		for (const path of [
+			registry.paths.registrationPathFor(peer.instanceId),
+			registry.paths.legacyRegistrationPathFor(peer.instanceId),
+		]) {
+			chmodSync(path, 0o600);
+		}
 
 		// A symlink must be ignored.
-		rmSync(path);
-		symlinkSync(join(dir, "elsewhere.json"), path);
+		for (const path of [
+			registry.paths.registrationPathFor(peer.instanceId),
+			registry.paths.legacyRegistrationPathFor(peer.instanceId),
+		]) {
+			rmSync(path);
+			symlinkSync(join(dir, "elsewhere.json"), path);
+		}
 		expect(registry.readPeer(peer.instanceId)).toBeNull();
+	});
+
+	test("a registration written by an older build is still discovered", () => {
+		const dir = tempDir("peer-registry-legacy-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
+		});
+		const peer: Peer = {
+			version: 2,
+			protocol: 1,
+			id: "s1",
+			instanceId: registry.self.instanceId,
+			name: "legacy",
+			cwd: "/tmp",
+			pid: process.pid,
+			startedAt: 1,
+			updatedAt: 2,
+			status: "idle",
+			inbound: "accept",
+			socketPath: registry.paths.socketPathFor(registry.self.instanceId),
+			token: registry.newToken(),
+		};
+		// Only the legacy location holds the registration: this is what an
+		// older build's disk looks like to a new build.
+		mkdirSync(join(dir, "peers"), { recursive: true, mode: 0o700 });
+		writeFileSync(
+			registry.paths.legacyRegistrationPathFor(peer.instanceId),
+			JSON.stringify(peer),
+			{ mode: 0o600 },
+		);
+		expect(registry.readPeer(peer.instanceId)?.name).toBe("legacy");
+		expect(registry.registeredPeers()).toHaveLength(1);
 	});
 
 	test("socket path is namespaced per agent dir", () => {
