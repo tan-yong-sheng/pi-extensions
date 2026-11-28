@@ -1,0 +1,4 @@
+{
+ "source": "noauth-stderr.txt",
+ "content": "Warning: Model \"nonexistent/model-xyz\" not found for provider \"magpie\". Using custom model id.\n"
+}

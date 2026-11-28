@@ -1,0 +1,1 @@
+{"source":"resume-events.jsonl","turns":1,"event_count":6,"events":[{"type":"session","id":"01a1c732-4a8c-70a4-8dac-63a9f52dd38b"},{"type":"agent_start"},{"type":"message_end","turn":1,"role":"assistant","text":"SESSION_SHAPE_OK"},{"type":"turn_end","turn":1},{"type":"agent_end"},{"type":"agent_settled"}]}

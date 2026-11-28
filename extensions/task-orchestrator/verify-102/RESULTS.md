@@ -5,7 +5,12 @@ All scenarios drove the REAL dispatch path: a headless `pi` session (PTY via
 `subagent` tool with `background=true`, which went through `dispatchTask` →
 `pueue add` (Stashed) → `pueue env set PI_AGENT_INBOX` → `pueue start`. The
 child ran under the pueue daemon against the real model
-`magpie/group/router-coding`. Evidence files live beside this file.
+`magpie/group/router-coding`. Evidence lives under `evidence/`: the distilled
+digests in `evidence/distilled/` (small JSON projections of the raw event
+streams, cited below), the parsed `*-extracted.json` per scenario, and the
+research answers. Raw `*-session.out` / `*.jsonl` / `*.err` streams are
+gitignored — they are regenerable via `session.py` + `extract.py` and would
+otherwise add ~24 MB of transcript noise per run.
 
 Harness lives at `extensions/task-orchestrator/verify-102/`. Run dir for
 flag-on scenarios: `verify-102/run/.pi/settings.json` (inside the harness)
@@ -16,13 +21,13 @@ contains `{"taskOrchestrator":{"controlChannel":true}}`. Flag-off run dir
 
 | # | Criterion | Result | Evidence |
 |---|-----------|--------|----------|
-| 1 | Mid-run steer visible in output + final answer | **PASS** | `steer-session.out`, `steer-extracted.json` — task pueue:1100 ran under `runner.ts`; `bg_task action=steer` returned "Steer queued by the runner (request req-05fe023d…)"; final assistant answer was `STEERED_OK` (the correction), not the original `STAGE1_DONE`. |
-| 2 | Follow-up queued during steer applied after; final answer reflects it | **PASS** | `followup-after-steer-session.out` — steer "…STEER_PHASE…" then follow-up "…append FOLLOWUP_SEEN"; final answer was exactly `STEER_PHASE\nFOLLOWUP_SEEN`. |
-| 3 | Pre-start steer applied when runner starts | **PASS** | `prestart-session.out` — task dispatched with `delay=20s`; steer sent immediately (task still queued/stashed) returned "queued — the runner has not reported an outcome yet; it will be applied on its next watch tick"; `queue_update` event shows the steering message pending before turn 1; final answer `PRESTART_STEERED`. |
-| 4a | Steer vs FINISHED subagent refuses, distinct reason | **PASS** | `refusals2-session.out` turn 5: `Steer refused for pueue:1102: pueue:1102 is no longer running (state: done) — there is no live turn to steer. Dispatch a new task instead.` |
-| 4b | Steer vs SHELL job refuses, distinct reason | **PASS** | `refusals2-session.out` turn 2: `Steer refused for pueue:1101: pueue:1101 is a shell task, not a subagent — it has no model turn to steer.` (shell was still running `sleep 60`). |
+| 1 | Mid-run steer visible in output + final answer | **PASS** | `evidence/distilled/steer-session.json`, `evidence/steer-extracted.json` — task pueue:1100 ran under `runner.ts`; `bg_task action=steer` returned "Steer queued by the runner (request req-05fe023d…)"; final assistant answer was `STEERED_OK` (the correction), not the original `STAGE1_DONE`. |
+| 2 | Follow-up queued during steer applied after; final answer reflects it | **PASS** | `evidence/distilled/followup-after-steer-session.json` — steer "…STEER_PHASE…" then follow-up "…append FOLLOWUP_SEEN"; final answer was exactly `STEER_PHASE\nFOLLOWUP_SEEN`. |
+| 3 | Pre-start steer applied when runner starts | **PASS** | `evidence/distilled/prestart-session.json` — task dispatched with `delay=20s`; steer sent immediately (task still queued/stashed) returned "queued — the runner has not reported an outcome yet; it will be applied on its next watch tick"; `queue_update` event shows the steering message pending before turn 1; final answer `PRESTART_STEERED`. |
+| 4a | Steer vs FINISHED subagent refuses, distinct reason | **PASS** | `evidence/distilled/refusals2-session.json`: `Steer refused for pueue:1102: pueue:1102 is no longer running (state: done) — there is no live turn to steer. Dispatch a new task instead.` |
+| 4b | Steer vs SHELL job refuses, distinct reason | **PASS** | `evidence/distilled/refusals2-session.json`: `Steer refused for pueue:1101: pueue:1101 is a shell task, not a subagent — it has no model turn to steer.` (shell was still running `sleep 60`). |
 | 5 | Flag OFF produces child identical to today's | **PASS** | `flagon-extracted.json` vs `flagoff-extracted.json` command lines below. |
-| 6 | Runner session file + transcript same shape; resume works | **PASS** | `runner-session.jsonl` (7-line JSONL, `{"type":"session","version":3,…}` header) written by `runner.ts --session <path>`; `pi --session <path>` resumed it and correctly recalled `SESSION_SHAPE_OK` (`resume-events.jsonl`). |
+| 6 | Runner session file + transcript same shape; resume works | **PASS** | `evidence/distilled/runner-session.json` (distilled from the 7-line `runner-session.jsonl`, `{"type":"session","version":3,…}` header) written by `runner.ts --session <path>`; `pi --session <path>` resumed it and correctly recalled `SESSION_SHAPE_OK` (`evidence/distilled/resume-events.json`). |
 | 7 | Five research open questions answered | **PASS** | See `research-answers.md`. |
 | 8 | Exercised through real dispatch path at least once | **PASS** | Every scenario above used the real `subagent` tool → pueue → runner path. |
 
@@ -57,7 +62,9 @@ python3 extract.py <label>
 `session.py` runs one headless pi session (cwd defaults to `./run`; pass
 `./run-off` as the 4th arg for the flag-off run). `extract.py` pulls command
 lines, steer/follow-up results, child-log tails and turn texts out of the raw
-`*-session.out` JSONL into `*-extracted.json`. Scenario step files:
+`*-session.out` JSONL into `*-extracted.json` (a smaller `distilled/*.json`
+projection of the same stream is kept for citation; the raw stream itself is
+gitignored). Scenario step files:
 `scenarios/{steer,followup-after-steer,prestart,refusals2,flagon,flagoff,q2-followup-end,q5-window}.json`.
 `refusals.json` was superseded by `refusals2.json` (the first let the shell
 `sleep 30` finish before the steer, so both refusals were "done"; refusals2
