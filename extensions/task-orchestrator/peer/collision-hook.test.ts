@@ -1,0 +1,152 @@
+// collision-hook.test.ts
+//
+// The hook owns the guard's lifecycle, not the detection: the guard is
+// created lazily (the peer registry only exists once a session started),
+// rebuilt when the peer service instance changes, and dropped on shutdown.
+// These tests pin that lifecycle and the wiring contract with `index.ts`:
+// the hook takes plain callbacks and never touches the SDK itself
+// (CODING_STANDARDS.md §2).
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createCollisionHook, toolPath } from "./collision-hook.ts";
+import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
+
+const cleanups: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+	while (cleanups.length) await cleanups.pop()!();
+});
+
+function tempDir(prefix: string) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+function host(name: string): PeerServiceHost {
+	return {
+		name,
+		submit() {},
+		canSubmit: () => true,
+		authority: (details) => `authority:${details.from.name}`,
+		notify: () => {},
+	};
+}
+
+async function oneSession(prefix: string, cwd: string) {
+	const dir = tempDir(prefix);
+	const service = createPeerService({
+		agentDir: dir,
+		tmpRoot: dir,
+		session: { id: "session-a", name: "alpha", cwd },
+		host: host("alpha"),
+	});
+	cleanups.push(async () => {
+		await service.stop();
+	});
+	await service.start();
+	return { dir, service };
+}
+
+describe("collision hook", () => {
+	test("reads the path out of a tool input", () => {
+		expect(toolPath({ path: "/tmp/x.ts" })).toBe("/tmp/x.ts");
+		expect(toolPath({ path: 42 })).toBeUndefined();
+		expect(toolPath(null)).toBeUndefined();
+		expect(toolPath("nope")).toBeUndefined();
+	});
+
+	test("does nothing before a peer service exists", () => {
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => null,
+			deliver: (message) => warnings.push(message),
+		});
+
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+		hook.onToolExecutionEnd("write", "c1", false);
+
+		expect(warnings).toEqual([]);
+	});
+
+	test("a disabled hook writes no log and warns nobody", async () => {
+		const { service } = await oneSession("collision-hook-off-", "/tmp");
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => service,
+			deliver: (message) => warnings.push(message),
+			enabled: false,
+		});
+
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+		hook.onToolExecutionEnd("write", "c1", false);
+
+		expect(warnings).toEqual([]);
+		const logPath = service.registry.paths.writeLogPathFor(service.registry.self.instanceId);
+		expect(existsSync(logPath)).toBe(false);
+	});
+
+	test("warns when a live peer wrote the same path", async () => {
+		const dir = tempDir("collision-hook-warn-");
+		const alpha = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha"),
+		});
+		const beta = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp" },
+			host: host("beta"),
+		});
+		cleanups.push(async () => {
+			await alpha.stop();
+			await beta.stop();
+		});
+		await alpha.start();
+		await beta.start();
+
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => beta,
+			deliver: (message) => warnings.push(message),
+		});
+
+		// Alpha writes the file, the way the guard publishes a write.
+		const logPath = alpha.registry.paths.writeLogPathFor(alpha.registry.self.instanceId);
+		writeFileSync(
+			logPath,
+			JSON.stringify({
+				v: 1,
+				writes: [{ path: "/tmp/x.ts", ts: Date.now() }],
+				stats: { warned: 0, reread: 0, overwritten: 0 },
+			}),
+		);
+
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain("peer-collision:");
+		expect(warnings[0]).toContain('session "alpha"');
+	});
+
+	test("a shutdown drops the guard", async () => {
+		const { service } = await oneSession("collision-hook-down-", "/tmp");
+		const warnings: string[] = [];
+		let live: PeerService | null = service;
+		const hook = createCollisionHook({
+			getPeerService: () => live,
+			deliver: (message) => warnings.push(message),
+		});
+
+		hook.onShutdown();
+		live = null;
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+
+		expect(warnings).toEqual([]);
+	});
+});

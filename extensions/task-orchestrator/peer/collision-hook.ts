@@ -1,45 +1,50 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+// collision-hook.ts
+//
+// Seam: the guard's wiring, SDK-free. This module owns the lazy
+// lifecycle — the guard needs the peer registry, which only exists once a
+// session has started, so it is created on first use and rebuilt whenever
+// the peer service instance changes.
+//
+// It stays SDK-free on purpose (CODING_STANDARDS.md §2): the listeners
+// live in `index.ts`, the only file in this extension allowed to touch the
+// Pi SDK. This module hands `index.ts` plain callbacks to call and takes
+// plain callbacks to deliver a warning, so nothing here imports the host
+// package.
 
 import { createCollisionGuard, type CollisionGuard } from "./collision.ts";
 import type { PeerService } from "./service.ts";
 
-/** Wires the peer collision guard (ADR-0013) into the extension's existing
- * tool hooks. It owns its own listeners so the entry point stays a single
- * install call: the guard needs the peer registry, which only exists once a
- * session has started, so it is created lazily on the first tool call and
- * rebuilt whenever the peer service instance changes. */
-
 export type CollisionHookOptions = {
 	/** The live peer service, or null before session_start / after shutdown. */
 	getPeerService: () => PeerService | null;
-	debug?: (message: string) => void;
+	/** Deliver a warning to the agent. Non-blocking. */
+	deliver: (message: string) => void;
+	/** False disables the guard entirely: no log, no warning. */
+	enabled?: boolean;
 };
 
-let guard: CollisionGuard | null = null;
-let guardService: PeerService | null = null;
-let enabled: boolean | null = null;
-
-function collisionEnabled(debug?: (message: string) => void): boolean {
-	if (enabled !== null) return enabled;
-	const raw = process.env.BG_TASKS_PEER_COLLISION;
-	// On unless exactly "0": a guard that writes logs but never warns is worse
-	// than either extreme. An unrecognized value is treated as on, once.
-	enabled = raw !== "0";
-	if (raw !== undefined && raw !== "" && raw !== "0" && raw !== "1") {
-		debug?.(`BG_TASKS_PEER_COLLISION="${raw}" is not 0 or 1; treating it as enabled`);
-	}
-	return enabled;
-}
+/** The callbacks `index.ts` wires to the Pi SDK's tool events. */
+export type CollisionHook = {
+	/** `pi.on("tool_call")` — warn before a write happens. */
+	onToolCall(toolName: string, toolCallId: string, input: unknown): void;
+	/** `pi.on("tool_execution_end")` — record the write, count the re-read. */
+	onToolExecutionEnd(toolName: string, toolCallId: string, isError: boolean): void;
+	/** `pi.on("session_shutdown")` — drop the guard. */
+	onShutdown(): void;
+};
 
 /** The path a write/read tool call targets, or undefined for any other tool. */
-function toolPath(input: unknown): string | undefined {
+export function toolPath(input: unknown): string | undefined {
 	if (typeof input !== "object" || input === null) return undefined;
 	const record = input as Record<string, unknown>;
 	return typeof record.path === "string" ? record.path : undefined;
 }
 
-/** Install the guard's listeners. Safe to call once per extension load. */
-export function installCollisionGuard(pi: ExtensionAPI, options: CollisionHookOptions): void {
+/** Build the guard's callbacks. The caller owns the SDK wiring. */
+export function createCollisionHook(options: CollisionHookOptions): CollisionHook {
+	let guard: CollisionGuard | null = null;
+	let guardService: PeerService | null = null;
+
 	const current = (): CollisionGuard | null => {
 		const service = options.getPeerService();
 		if (!service) {
@@ -48,7 +53,7 @@ export function installCollisionGuard(pi: ExtensionAPI, options: CollisionHookOp
 			return null;
 		}
 		if (guard && guardService === service) return guard;
-		if (!collisionEnabled(options.debug)) {
+		if (options.enabled === false) {
 			guard = null;
 			guardService = null;
 			return null;
@@ -58,28 +63,22 @@ export function installCollisionGuard(pi: ExtensionAPI, options: CollisionHookOp
 			registry: service.registry,
 			session: { instanceId: self.instanceId, name: self.name, cwd: self.cwd },
 			enabled: true,
-			warn: (message) => {
-				try {
-					pi.sendMessage({ customType: "peer-collision", content: message, display: true }, { deliverAs: "steer", triggerTurn: false });
-				} catch {
-					// A session that cannot take a steer still keeps its write log.
-				}
-			},
+			warn: options.deliver,
 		});
 		guardService = service;
 		return guard;
 	};
 
-	pi.on("tool_call", (event) => {
-		current()?.onToolCall(event.toolName, event.toolCallId, toolPath(event.input));
-	});
-
-	pi.on("tool_execution_end", (event) => {
-		current()?.onToolExecutionEnd(event.toolName, event.toolCallId, undefined, event.isError === true);
-	});
-
-	pi.on("session_shutdown", () => {
-		guard = null;
-		guardService = null;
-	});
+	return {
+		onToolCall(toolName, toolCallId, input) {
+			current()?.onToolCall(toolName, toolCallId, toolPath(input));
+		},
+		onToolExecutionEnd(toolName, toolCallId, isError) {
+			current()?.onToolExecutionEnd(toolName, toolCallId, undefined, isError);
+		},
+		onShutdown() {
+			guard = null;
+			guardService = null;
+		},
+	};
 }
