@@ -129,7 +129,9 @@ binary either degrades or blocks.
 | `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
-| `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+ | a refusal explaining the alternatives | nothing | — |
+| `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+; a CI-poll sleep gets a steer naming `gh pr checks --watch` and `bg_task` | a refusal explaining the alternatives | nothing | — |
+| `git-push-annotations.ts` | Annotates a failed `git push` result: names the lefthook pre-push job that failed, and warns when a `\| tail` pipe hid the hook output | a note appended to the tool result | nothing | — |
+| `chain-exit-code.ts` | Annotates a failed compound command whose non-zero exit code came from the last segment, not from the git/gh command before it | a note appended to the tool result | nothing | — |
 | `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | the `lib/scheduler-*.ts` helpers | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` (vendored from dcg's Pi recipe; dcg has no Pi installer) | a refusal on the command | `dcg` | warns, runs without (fails open) |

@@ -17,6 +17,19 @@ type Decision = { deny: boolean; reason: string };
 // so a broken install never wedges Pi. Flip this to fail closed instead.
 const UNAVAILABLE: Decision = { deny: false, reason: "" };
 
+/**
+ * True when dcg's denial is a parse failure, not a destructive-command match.
+ * dcg misreads some heredocs as PowerShell and answers exit 1 with "A visible
+ * PowerShell alias/executable block script has syntax that dcg cannot safely
+ * segment". That is a guard limitation: dcg found no dangerous command, it
+ * just could not read the line. Blocking on it stopped legitimate
+ * `git commit -F - <<'EOF'` and `gh pr create --body-file` work (30-day trace).
+ * A real deny names a rule_id and its reason never contains this phrase.
+ */
+export function isDcgSegmentFailure(reason: string): boolean {
+  return /cannot safely segment/i.test(reason);
+}
+
 function dcgDecision(command: string): Promise<Decision> {
   return new Promise((resolve) => {
     // Resolve exactly once: "error" and "close" can both fire, and a
@@ -58,6 +71,11 @@ function dcgDecision(command: string): Promise<Decision> {
         try {
           const parsed = JSON.parse(stdout) as { reason?: unknown; rule_id?: unknown } | null;
           if (typeof parsed?.reason === "string") reason = parsed.reason;
+          // A parse failure is not evidence of a destructive command; fail open.
+          if (isDcgSegmentFailure(reason)) {
+            settle(UNAVAILABLE);
+            return;
+          }
           if (typeof parsed?.rule_id === "string") reason += ` [${parsed.rule_id}]`;
         } catch {
           /* keep the default reason */
