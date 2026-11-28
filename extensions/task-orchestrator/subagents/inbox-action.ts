@@ -24,7 +24,8 @@
 // lookup and the pueue log reader as inputs and returns plain text plus
 // a details object. Both callers own their own tool-result shape.
 
-import { cancelControlInbox, controlInboxStatus, CONTROL_DEADLINE_MS, followUpTask, steerTask, type ControlClientDeps } from "./control-client.ts";
+import { cancelControlInbox, controlInboxStatus, CONTROL_DEADLINE_MS, followUpTask, runPeerIdentity, steerTask, type ControlClientDeps, type ControlInboxTarget } from "./control-client.ts";
+import { resolveRunPeer } from "./run-identity.ts";
 import { displayId, taskState, type PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
 import { firstLineSummary } from "../ui/overlay-layout.ts";
@@ -228,6 +229,24 @@ export function controlClientDeps(readLog: (numericId: number) => Promise<string
 	};
 }
 
+/** The peer address this run published (#219), resolved through the shared
+ * target resolver so a Pueue id means the same thing here as it does to the
+ * messaging tools. The identity itself comes from the control inbox; this
+ * only turns it into the session the parent can address. */
+function peerIdentitySentence(target: ControlInboxTarget, numericId: number): string {
+	const resolved = resolveRunPeer(`pueue:${numericId}`, {
+		sessions: [],
+		subagents: [{ taskId: numericId, agentName: target.subagentAgent }],
+		identityOf: () => {
+			const identity = runPeerIdentity(target);
+			return identity.ok ? { identity: identity.identity } : { reason: identity.reason };
+		},
+	});
+	if (!resolved.ok) return `Peer identity: ${resolved.reason}.`;
+	const { name, instanceId } = resolved.session;
+	return `Peer identity: ${name} [${instanceId.slice(0, 8)}].`;
+}
+
 /** Run one control-channel operation against one task. */
 export async function runInboxAction(request: InboxActionRequest): Promise<InboxActionResult> {
 	const { op, task, numericId, sessionId } = request;
@@ -249,7 +268,7 @@ export async function runInboxAction(request: InboxActionRequest): Promise<Inbox
 		];
 		if (status.rejected > 0) parts.push(`${status.rejected} rejected`);
 		return {
-			text: `Control-inbox status for ${displayId(numericId)}: ${parts.join(", ")}.`,
+			text: `Control-inbox status for ${displayId(numericId)}: ${parts.join(", ")}. ${peerIdentitySentence(target, numericId)}`,
 			details: { ...details, controlInbox: status },
 			refused: false,
 		};
