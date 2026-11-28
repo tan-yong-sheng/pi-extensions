@@ -8,16 +8,19 @@ error means the caller cannot tell which guard fired.
 ## Sub-features
 
 - `refusals.finished` — steer to a done task refuses with a finished-state
-  reason.
-- `refusals.unknown` — steer/follow-up to an unknown pueue id refuses.
-- `refusals.closed` — op on a closed inbox refuses.
+  reason. Proven by `q5-window.json` (steer sent after the run ended).
+- `refusals.unknown` — steer/follow-up to an unknown pueue id refuses. Proven
+  by `refusals2.json`.
+- `refusals.closed` — op on a closed inbox refuses. Proven by
+  `refusals2.json` (inbox closed, then a steer against it).
 - `refusals.silent-standalone` — `onCompletion: silent` with no `after:` deps
-  is refused at plan time.
+  is refused at plan time. Proven by `refusals.json`.
 - `refusals.unknown-agent` — dispatching an agent name that no
-  `agents/<name>.md` defines is refused before pueue is touched.
+  `agents/<name>.md` defines is refused before pueue is touched. Proven by
+  `refusals.json`.
 - `refusals.shell-target` — `bg_task` status/kill aimed at a shell task, and
   any control op on a task without an inbox, refuses instead of silently
-  doing nothing.
+  doing nothing. Proven by `refusals2.json`.
 
 ## How to get to it (user POV)
 
@@ -32,6 +35,8 @@ Preconditions: doctor green; `run/` prepared. Two scenarios split the matrix:
   and an unknown agent name.
 - `refusals2.json` — control-op refusals: a shell task as a control target, a
   closed inbox, and an unknown pueue id.
+- `q5-window.json` — a steer sent after the task finished (the finished-task
+  refusal).
 
 ```sh
 python3 scripts/session.py refusals-live scenarios/refusals.json 240
@@ -44,7 +49,9 @@ Observables:
 
 - Each refused op's result text names a distinct reason (finished / unknown /
   closed / plan-time refusal) — compare the strings pairwise; two ops sharing
-  one generic message is a finding.
+  one generic message is a finding. `refusals.json` covers the plan-time
+  reasons, `refusals2.json` the control-op ones, `q5-window.json` the finished
+  task; every sub-feature above names the scenario that covers it.
 - No refused op produces a runner-side effect (no queued request id for a
   finished task).
 
