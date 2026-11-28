@@ -1,1 +1,125 @@
-{"source":"runner-session.jsonl","turns":0,"event_count":1,"events":[{"type":"session","id":"01a1c732-4a8c-70a4-8dac-63a9f52dd38b"}]}
+{
+ "source": "runner-session.jsonl",
+ "entry_count": 15,
+ "entry_types": [
+  "custom_message",
+  "message",
+  "model_change",
+  "session",
+  "thinking_level_change"
+ ],
+ "entries": [
+  {
+   "type": "session",
+   "id": "01a1c732-4a8c-70a4-8dac-63a9f52dd38b",
+   "version": 3
+  },
+  {
+   "type": "model_change",
+   "id": "149d3958",
+   "provider": "magpie",
+   "modelId": "group/router-coding"
+  },
+  {
+   "type": "thinking_level_change",
+   "id": "8088b30d",
+   "thinkingLevel": "off"
+  },
+  {
+   "type": "message",
+   "id": "6ccc257e",
+   "role": "system"
+  },
+  {
+   "type": "message",
+   "id": "49bcad9e",
+   "role": "user",
+   "content": "Reply with exactly SESSION_SHAPE_OK and nothing else.",
+   "contentTypes": [
+    "text"
+   ]
+  },
+  {
+   "type": "custom_message",
+   "id": "9878cbf5",
+   "customType": "ai-memory-handoff",
+   "content": "> 🧭 **ai-memory: your usual choices** (cross-project profile)\n> Your usual choices from other projects. Use them as defaults when this project's rules and the u"
+  },
+  {
+   "type": "message",
+   "id": "f0339124",
+   "role": "assistant",
+   "stopReason": "stop",
+   "model": "group/router-coding",
+   "content": "SESSION_SHAPE_OK",
+   "contentTypes": [
+    "text",
+    "thinking"
+   ]
+  },
+  {
+   "type": "message",
+   "id": "da200a7f",
+   "role": "system"
+  },
+  {
+   "type": "message",
+   "id": "e97ef85d",
+   "role": "user",
+   "content": "What word did I ask you to reply with earlier? Reply with just that word.",
+   "contentTypes": [
+    "text"
+   ]
+  },
+  {
+   "type": "custom_message",
+   "id": "4ea95513",
+   "customType": "ai-memory-handoff",
+   "content": "> 🧭 **ai-memory: your usual choices** (cross-project profile)\n> Your usual choices from other projects. Use them as defaults when this project's rules and the u"
+  },
+  {
+   "type": "message",
+   "id": "f4001836",
+   "role": "assistant",
+   "stopReason": "stop",
+   "model": "group/router-coding",
+   "content": "SESSION_SHAPE_OK",
+   "contentTypes": [
+    "text",
+    "thinking"
+   ]
+  },
+  {
+   "type": "message",
+   "id": "3ff66db5",
+   "role": "system"
+  },
+  {
+   "type": "message",
+   "id": "67677ef7",
+   "role": "user",
+   "content": "What word did I ask you to reply with earlier? Reply with just that word.",
+   "contentTypes": [
+    "text"
+   ]
+  },
+  {
+   "type": "custom_message",
+   "id": "adace121",
+   "customType": "ai-memory-handoff",
+   "content": "> 🧭 **ai-memory: your usual choices** (cross-project profile)\n> Your usual choices from other projects. Use them as defaults when this project's rules and the u"
+  },
+  {
+   "type": "message",
+   "id": "3b7686d2",
+   "role": "assistant",
+   "stopReason": "stop",
+   "model": "group/router-coding",
+   "content": "SESSION_SHAPE_OK",
+   "contentTypes": [
+    "text",
+    "thinking"
+   ]
+  }
+ ]
+}

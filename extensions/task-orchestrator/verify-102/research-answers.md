@@ -2,7 +2,11 @@
 
 Each answer cites the distilled evidence under
 `extensions/task-orchestrator/verify-102/evidence/distilled/` (JSON projections
-of the raw `*-session.out` / `*.jsonl` streams, which are gitignored).
+of the raw `*-session.out` / `*.jsonl` streams, which are gitignored; rebuild
+them with `distill.py`). A digest keeps the complete event-type set,
+`stopReason` / `errorMessage`, `tool_execution_*` results, `queue_update`
+steering payloads and the session header, so each claim below is checkable
+without the raw stream.
 All runs
 used the real dispatch path (headless pi → `subagent` tool → pueue → runner)
 against `magpie/group/router-coding` unless noted.

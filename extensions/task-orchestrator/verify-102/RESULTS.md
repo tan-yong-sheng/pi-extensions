@@ -10,7 +10,17 @@ digests in `evidence/distilled/` (small JSON projections of the raw event
 streams, cited below), the parsed `*-extracted.json` per scenario, and the
 research answers. Raw `*-session.out` / `*.jsonl` / `*.err` streams are
 gitignored — they are regenerable via `session.py` + `extract.py` and would
-otherwise add ~24 MB of transcript noise per run.
+otherwise add ~24 MB of transcript noise per run. `distill.py` rebuilds the
+digests from the raw streams.
+
+A digest keeps every fact the citations below rely on: the complete
+event-type set (with `message_start` / `message_update` counted rather than
+listed, since those are the bulk of the stream), `stopReason` and
+`errorMessage` on failed turns, `tool_execution_*` results and errors,
+`queue_update` steering/follow-up payloads, and the session header
+(`version`, `id`, `cwd`). Assistant prose is truncated to 160 chars per
+message — long enough to quote the cited result strings, short enough that
+the digests stay reviewable.
 
 Harness lives at `extensions/task-orchestrator/verify-102/`. Run dir for
 flag-on scenarios: `verify-102/run/.pi/settings.json` (inside the harness)
@@ -62,9 +72,13 @@ python3 extract.py <label>
 `session.py` runs one headless pi session (cwd defaults to `./run`; pass
 `./run-off` as the 4th arg for the flag-off run). `extract.py` pulls command
 lines, steer/follow-up results, child-log tails and turn texts out of the raw
-`*-session.out` JSONL into `*-extracted.json` (a smaller `distilled/*.json`
-projection of the same stream is kept for citation; the raw stream itself is
-gitignored). Scenario step files:
+`*-session.out` JSONL into `*-extracted.json`. `distill.py` projects the same
+raw stream into `evidence/distilled/*.json` (kept for citation; the raw
+stream itself is gitignored):
+
+```
+python3 distill.py [evidence_dir] [out_dir]   # defaults: evidence/ -> evidence/distilled/
+``` Scenario step files:
 `scenarios/{steer,followup-after-steer,prestart,refusals2,flagon,flagoff,q2-followup-end,q5-window}.json`.
 `refusals.json` was superseded by `refusals2.json` (the first let the shell
 `sleep 30` finish before the steer, so both refusals were "done"; refusals2
