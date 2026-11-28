@@ -38,6 +38,22 @@ describe("chainExitNote — names the segment that set the exit code", () => {
     expect(note).toContain("npm test");
   });
 
+  it("stays quiet when a short-circuit could have skipped the last segment", () => {
+    // `git push` failing stops the line, so `npm test` never ran; blaming it
+    // would send the agent to a command that was never executed.
+    expect(chainExitNote("git push && npm test")).toBeNull();
+    expect(chainExitNote("git log || true; ls docs/design-plans")).toBeNull();
+    expect(chainExitNote("git status --short; npm test && ls missing")).toBeNull();
+    expect(chainExitNote("git fetch origin & ls missing")).toBeNull();
+  });
+
+  it("keeps a redirect's ampersand out of the short-circuit rule", () => {
+    // `2>&1` and `&>` are redirections, not `&&`; the chain still runs in order.
+    const note = chainExitNote("git status 2>&1; ls missing");
+    expect(note).not.toBeNull();
+    expect(note).toContain("ls missing");
+  });
+
   it("truncates a very long last segment", () => {
     const long = `git status; ${"x".repeat(120)}`;
     const note = chainExitNote(long);

@@ -30,11 +30,25 @@ const PIPE_FILTERS = new Set([
 ]);
 
 /**
+ * `&&` and `||` short-circuit, and `&` backgrounds, so the shell may never run
+ * the last segment: in `git push && npm test` a failed push stops the line and
+ * `npm test` never starts, yet it is still the last segment. Only `;` and a
+ * newline guarantee every segment ran, so only those chains can be blamed on
+ * the last one. A quoted `&&` also silences the note — a false negative is
+ * cheap, a wrong owner sends the agent to a command that never ran.
+ */
+const SHORT_CIRCUIT = /&&|\|\||(?<![&>])&(?![&>])/;
+
+/**
  * Note text when `command` is a compound command whose last segment is not
  * git/gh but an earlier segment is, and the call failed. Returns null when the
  * heuristic does not apply.
  */
 export function chainExitNote(command: string): string | null {
+  // A skipped last segment carries the exit code of nothing, so the whole
+  // attribution falls apart the moment the line can short-circuit.
+  if (SHORT_CIRCUIT.test(command)) return null;
+
   const segments = splitSegments(command);
   if (segments.length < 2) return null;
 
