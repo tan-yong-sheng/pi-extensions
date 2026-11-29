@@ -383,17 +383,30 @@ describe("expire and reclaim", () => {
 });
 
 describe("sweepExpiredLedgers", () => {
-	test("removes a file whose newest record is older than the retention age", () => {
+	test("keeps a file with an inflight record however old it is", () => {
 		const dir = tmpDir();
 		const ledger = ledgerIn(dir, "session-1", () => 1_000_000);
-		// Even an inflight record is swept once it is past the age the
-		// owner's reconcile would expire it at: a session that never
-		// settles again must not leak the file forever.
+		// An inflight record is the only copy of an undelivered message:
+		// the owner's reconcile is the only place that can turn it into a
+		// visible expired-undelivered outcome, so a startup sweep must not
+		// delete it before that happens.
 		ledger.note(record("m1"));
 		const later = 1_000_000 + INBOUND_MAX_AGE_MS + 1;
 		const removed = sweepExpiredLedgers(dir, INBOUND_MAX_AGE_MS, later);
-		expect(removed).toHaveLength(1);
-		expect(existsSync(inboundLedgerPath(dir, "session-1"))).toBe(false);
+		expect(removed).toEqual([]);
+		expect(existsSync(inboundLedgerPath(dir, "session-1"))).toBe(true);
+	});
+
+	test("keeps a file mixing terminal and inflight records", () => {
+		const dir = tmpDir();
+		const ledger = ledgerIn(dir, "session-1", () => 1_000_000);
+		ledger.note(record("m1"));
+		ledger.markDropped("m1", "attempts_exhausted");
+		ledger.note(record("m2"));
+		const later = 1_000_000 + INBOUND_MAX_AGE_MS + 1;
+		const removed = sweepExpiredLedgers(dir, INBOUND_MAX_AGE_MS, later);
+		expect(removed).toEqual([]);
+		expect(existsSync(inboundLedgerPath(dir, "session-1"))).toBe(true);
 	});
 
 	test("keeps a file whose newest record is within the retention age", () => {
