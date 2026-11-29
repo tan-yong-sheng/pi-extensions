@@ -9,15 +9,20 @@
 // file-token gate refuses to grow — the policy would become untested.
 //
 // Pi 1.7.0 delivers a queued custom message through the agent-core steering
-// queue, and `clearQueue()` (Escape, dequeue, tree navigation, compaction
-// restore) destroys that queue without a trace. `pi.sendMessage` resolving
-// only means the message entered a queue, not that it reached the transcript.
-// submit() records every peer-message; reconcile() confirms records whose
-// custom_message entry reached the session file and re-injects the rest —
-// but only after an aborted settle, because a steer queued during the final
-// turn legitimately survives agent_end into the next run, and re-injecting
-// it would duplicate. The ledger file persists across /reload, so a restart
-// never re-delivers a message the transcript already shows.
+// queue, and `pi.sendMessage` resolving only means the message entered a
+// queue, not that it reached the transcript. The queue itself is
+// unobservable: Escape/dequeue destroys it (restoreQueuedMessagesToEditor →
+// session.clearQueue), while programmatic aborts — session.abort(),
+// ctx.abort(), compact() — leave it intact, and agent_settled reports only
+// `aborted`, not which happened. submit() records every peer-message;
+// reconcile() confirms records whose custom_message entry reached the
+// session file and re-injects records this process never queued. A record
+// this process queued keeps its marker on every settle, aborted or not:
+// re-injecting it could duplicate a copy the abort left behind, so the
+// accepted residual is a lost message when the queue copy was destroyed —
+// it expires and notifies after INBOUND_MAX_AGE_MS. The ledger file
+// persists across /reload, so a restart re-injects what the dead process
+// queued and never re-delivers a message the transcript already shows.
 
 import {
 	INBOUND_MAX_AGE_MS,
@@ -57,10 +62,13 @@ export interface InboundPeerDelivery {
 	 * transcript confirmation, or terminal records waiting to be reclaimed.
 	 * Lets the host skip the O(session) getEntries() scan on quiet settles. */
 	hasWork(): boolean;
-	/** Confirm delivered records; on an aborted settle, re-inject the rest.
-	 * The transcript is read through the provider, and only when a record can
-	 * still be confirmed: scanning every session entry is not free. */
-	reconcile(entries: () => readonly unknown[], aborted: boolean): Promise<void>;
+	/** Confirm delivered records and re-inject ledger records this process
+	 * never queued. Records this process queued are never re-injected: the
+	 * steering queue is unobservable, so the queue copy may have survived
+	 * an abort and a re-inject would duplicate it. The transcript is read
+	 * through the provider, and only when a record can still be confirmed:
+	 * scanning every session entry is not free. */
+	reconcile(entries: () => readonly unknown[]): Promise<void>;
 }
 
 export interface InboundPeerOptions {
@@ -220,7 +228,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 			return ledger.inflight().length > 0 || ledger.dropped().length > 0;
 		},
 
-		async reconcile(readEntries, aborted) {
+		async reconcile(readEntries) {
 			const reportStoreFailure = (what: string, messageId: string | undefined, error: unknown) => {
 				notify(
 					`Peer delivery ${what} failed${messageId ? ` for ${messageId}` : ""}: ${error instanceof Error ? error.message : String(error)}`,
@@ -287,21 +295,14 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 				reportStoreFailure("confirm", undefined, error);
 				return;
 			}
-			// A normal settle leaves records this process queued alone: a
-			// steer queued after the final poll survives agent_end for the
-			// next run, so re-injecting would duplicate it. Only an
-			// aborted settle — clearQueue() ran — proves the queue copy is
-			// gone. A record loaded from the ledger file was never queued
-			// by this process, so it has no queue copy at all: it is
-			// re-injected on the first settle, normal or aborted.
-			if (aborted) {
-				// The abort cleared the queue, so the queuedHere markers are
-				// stale: if a re-injection below fails, a later normal settle
-				// must still retry it instead of skipping the record.
-				for (const record of ledger.inflight()) queuedHere.delete(record.messageId);
-			}
+			// A record this process queued keeps its marker on every settle,
+			// aborted or not: the steering queue is unobservable, so its
+			// queue copy may have survived the abort and re-injecting would
+			// duplicate it. Only a record loaded from the ledger file — a
+			// fresh process after /reload — has no queue copy and is
+			// re-injected on the first settle.
 			for (const record of ledger.inflight()) {
-				if (!aborted && queuedHere.has(record.messageId)) continue;
+				if (queuedHere.has(record.messageId)) continue;
 				// A submit whose send is still in flight owns this record:
 				// re-injecting now would race the original queue operation.
 				if ((sends.get(record.messageId)?.pending ?? 0) > 0) continue;
@@ -317,7 +318,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 				// Reserve the attempt durably BEFORE the send: a crash after
 				// the queue accepts the message but before the count is
 				// persisted would leave the old count, letting the next
-				// aborted settle repeat it forever and bypass the cap. A
+				// settle repeat it forever and bypass the cap. A
 				// crash here consumes an attempt without delivery — bounded
 				// by the cap. A failed send counts as an attempt too.
 				try {
