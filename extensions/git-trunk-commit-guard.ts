@@ -531,6 +531,10 @@ function isPushSkippable(rest: string[]): boolean {
 /**
  * The refspec arguments of a `git push`, with the remote name/URL and every
  * option (and its value) removed. `--` ends option parsing.
+ *
+ * The remote is normally the first positional argument (`git push origin
+ * main`). A `--repo` option names the remote instead (`git push --repo=<url>
+ * main`), so with `--repo` every positional argument is a refspec.
  */
 function pushRefspecs(rest: string[]): string[] {
   const refspecs: string[] = [];
@@ -539,6 +543,16 @@ function pushRefspecs(rest: string[]): string[] {
     const arg = rest[i];
     if (arg === "--") break;
     if (arg.startsWith("-")) {
+      if (arg === "--repo") {
+        // The option names the remote; its value is not a refspec.
+        sawRemote = true;
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--repo=")) {
+        sawRemote = true;
+        continue;
+      }
       if (PUSH_OPTS_WITH_VALUE.has(arg)) i++;
       continue;
     }

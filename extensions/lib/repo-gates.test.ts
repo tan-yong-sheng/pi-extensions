@@ -372,6 +372,14 @@ describe("pushSourceRef", () => {
     expect(pushSourceRef(["-o", "ci.skip", "origin", "main"])).toBe("main");
     expect(pushSourceRef(["--force-with-lease", "origin", "main"])).toBe("main");
   });
+
+  test("treats every positional after --repo as a refspec", () => {
+    expect(pushSourceRef(["--repo=https://github.com/o/r", "feature:main"])).toBe("feature");
+    expect(pushSourceRef(["--repo", "https://github.com/o/r", "feature:main"])).toBe("feature");
+    expect(pushSourceRef(["--repo=https://github.com/o/r", "feature"])).toBe("feature");
+    expect(pushSourceRef(["--repo=https://github.com/o/r"])).toBe("HEAD");
+    expect(pushSourceRef(["--repo=https://github.com/o/r", "a:main", "b:dev"])).toBe("HEAD");
+  });
 });
 
 describe("pushDestinationRef", () => {
@@ -396,6 +404,13 @@ describe("pushDestinationRef", () => {
     expect(pushDestinationRef(["-o", "ci.skip", "origin", "main"])).toBe("main");
     expect(pushDestinationRef(["--force-with-lease", "origin", "feature:main"])).toBe("main");
   });
+
+  test("treats every positional after --repo as a refspec", () => {
+    expect(pushDestinationRef(["--repo=https://github.com/o/r", "feature:main"])).toBe("main");
+    expect(pushDestinationRef(["--repo", "https://github.com/o/r", "feature:main"])).toBe("main");
+    expect(pushDestinationRef(["--repo=https://github.com/o/r", "feature"])).toBe("feature");
+    expect(pushDestinationRef(["--repo=https://github.com/o/r"])).toBe(PUSH_DESTINATION_UNKNOWN);
+  });
 });
 
 describe("findPushSites", () => {
@@ -415,6 +430,13 @@ describe("findPushSites", () => {
     expect(head[0]?.destination).toBe("main");
     const unknown = findPushSites("git push origin", "/repo");
     expect(unknown[0]?.destination).toBe(PUSH_DESTINATION_UNKNOWN);
+  });
+
+  test("reads the refspec of a --repo push", () => {
+    const sites = findPushSites("git push --repo=https://github.com/o/r feature:main", "/repo");
+    expect(sites).toHaveLength(1);
+    expect(sites[0]?.source).toBe("feature");
+    expect(sites[0]?.destination).toBe("main");
   });
 
   test("keeps each push site's own destination in one command", () => {
