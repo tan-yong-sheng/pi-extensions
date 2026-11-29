@@ -1,0 +1,38 @@
+title: Run the specific safety check before a destructive operation
+rule: >-
+  Check that a destructive action (deleting a branch, killing tasks, removing a
+  worktree) is preceded by the exact check that makes it safe, and that only
+  matching items are touched. A branch needs `git rev-list --merges
+  <upstream>..<branch>` and a look at its configured upstream (`git rev-parse
+  --abbrev-ref <branch>@{upstream}`) before `git branch -D`; cleanup must filter
+  on both identifier and state (group prefix AND Running/Paused/Queued/Stashed)
+  and must never delete evidence directories. Human approval does not replace
+  the check.
+severity: critical
+scope: file
+examples:
+  - snippet: >-
+      git branch -D "$branch"                       # Noncompliant: no merge or
+      upstream check
+
+      pueue kill --group pi-bg-tasks-s-1            # Noncompliant: kills
+      completed tasks too
+
+      rm -rf "$run_dir/evidence"                    # Noncompliant: deletes
+      evidence
+    isCorrect: false
+  - snippet: >-
+      upstream=$(git rev-parse --abbrev-ref "$branch@{upstream}")
+
+      merges=$(git rev-list --merges "$upstream..$branch" | wc -l)
+
+      [ "$merges" -eq 0 ] || { echo "$branch has merge commits; inspect before
+      -D"; exit 1; }
+
+      git branch -D "$branch"                       # only after the check
+      passes
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

@@ -1,0 +1,28 @@
+title: Strip control characters and ANSI escapes from untrusted text before output
+rule: >-
+  Check that any peer-supplied, path-supplied or otherwise untrusted string is
+  passed through a sanitizer (ANSI escape and C0/C1 control-character stripping,
+  plus a bounded length) before it is written to a log line, terminal pane or
+  status line. A raw name, path or message body can inject newlines or escape
+  sequences that forge rows or corrupt the display. Keep the original value for
+  comparisons and only sanitize the display copy.
+severity: high
+scope: file
+examples:
+  - snippet: >-
+      const line = `warning: peer ${peer.name} still holds ${path}`;
+
+      ui.setStatus(line);   // Noncompliant: the name or path can carry "\n" or
+      ESC sequences
+    isCorrect: false
+  - snippet: >-
+      const line = `warning: peer ${displayPeerName(peer.name)} still holds
+      ${displayPath(path)}`;
+
+      ui.setStatus(line);   // control chars stripped and text bounded; raw
+      values kept for comparisons
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

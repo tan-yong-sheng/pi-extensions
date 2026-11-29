@@ -1,0 +1,37 @@
+title: Avoid tautological assertions and mocks that cannot fail
+rule: >-
+  Check that every test assertion can actually fail and that the code under test
+  is the real implementation. Assertions on literal values (e.g.
+  expect("isDeniedPath").toBeTruthy()) and stubs that replace the function being
+  tested pass no matter what the code does. Drive the real function or tool
+  (registerSubagent + tool.execute, checkMergeTarget with a runner that throws
+  if called) with inputs that produce a wrong result when the logic is wrong.
+severity: high
+scope: file
+examples:
+  - snippet: |-
+      it("denies sensitive paths", () => {
+        expect("isDeniedPath").toBeTruthy();   // Noncompliant: always passes
+      });
+
+      it("blocks an unpinnable route", () => {
+        const runner = { run: () => { throw new Error("must not run"); } };
+        expect(checkMergeTarget).toBeDefined(); // Noncompliant: the real function is never called
+      });
+    isCorrect: false
+  - snippet: |-
+      it("denies sensitive paths", () => {
+        for (const p of [".env", "id_rsa"]) {
+          expect(isDeniedPath(p)).toBe(true);
+        }
+      });
+
+      it("blocks an unpinnable route", () => {
+        const runner = { run: () => { throw new Error("must not run"); } };
+        expect(findMergeSitesIn(cmd, runner).blocked).toBe(true);
+      });
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

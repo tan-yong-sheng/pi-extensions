@@ -1,0 +1,36 @@
+title: Write files atomically and serialize read-modify-write
+rule: >-
+  Check that a file which is read and rewritten (a queue, a registry, an install
+  record) is updated through a temp file that is renamed over the target, and
+  that concurrent read-modify-write cycles are serialized with a lock file or a
+  claim. Writing in place can leave invalid content behind when the process dies
+  mid-write, and two sessions can overwrite each other's rows with a stale
+  snapshot. A claim lease must also stop two sessions from sending the same
+  pending row.
+severity: high
+scope: file
+examples:
+  - snippet: >-
+      const rows = JSON.parse(await readFile(path, "utf8"));
+
+      rows.push(row);
+
+      await writeFile(path, JSON.stringify(rows));   // Noncompliant: in-place
+      write, no lock
+    isCorrect: false
+  - snippet: |-
+      const release = await acquireLock(`${path}.lock`);
+      try {
+        const rows = JSON.parse(await readFile(path, "utf8"));
+        rows.push(row);
+        const tmp = `${path}.${process.pid}.tmp`;
+        await writeFile(tmp, JSON.stringify(rows));
+        await rename(tmp, path);                     // atomic replace under a lock
+      } finally {
+        await release();
+      }
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

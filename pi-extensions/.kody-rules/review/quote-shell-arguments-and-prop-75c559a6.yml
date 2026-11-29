@@ -1,0 +1,30 @@
+title: Quote shell arguments and propagate exit codes when invoking commands
+rule: >-
+  Check that data passed into a shell command is either an argv element or
+  quoted with shlex.quote(), and that the caller inspects the command's exit
+  status. Embedding serialized strings (json.dumps output) into a shell line
+  loses quoting, so $VAR, backticks and quotes in the data are reinterpreted;
+  and a wrapper that swallows the exit code (or omits `script -e`) records a
+  failing scenario as a pass.
+severity: critical
+scope: file
+examples:
+  - snippet: >-
+      cmd = f"run-scenario --task {json.dumps(task_text)}"
+
+      subprocess.run(f"script -q -c {cmd} /dev/null", shell=True)   #
+      Noncompliant: no quoting, exit code ignored
+    isCorrect: false
+  - snippet: >-
+      cmd = " ".join(shlex.quote(a) for a in ["run-scenario", "--task",
+      task_text])
+
+      proc = subprocess.run(["script", "-q", "-e", "-c", cmd, "/dev/null"])
+
+      if proc.returncode != 0:
+          record_failure(proc.returncode)   # quoted argv, failure propagated
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

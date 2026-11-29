@@ -1,0 +1,34 @@
+title: Validate the environment before running and isolate it from inherited settings
+rule: >-
+  Check that a script or test refuses to start when the environment it depends
+  on is missing or points somewhere else (agent definition absent, tested
+  checkout not the one under test), instead of silently verifying a different
+  thing. Replace stale config files with an explicit variable plus a preflight
+  that exits with a clear message, and clear inherited variables (GIT_DIR,
+  GIT_INDEX_FILE, GIT_WORK_TREE, config paths, API keys) so the fixture, not the
+  caller's shell, decides what is exercised.
+severity: high
+scope: file
+examples:
+  - snippet: >-
+      agent = json.load(open("flagon.json"))["agent"]   # Noncompliant: a stale
+      file silently picks the agent
+
+      repo = os.environ.get("ORCH_REPO", os.getcwd())
+
+      run_scenarios(repo)                                   # may test a
+      different checkout
+    isCorrect: false
+  - snippet: >-
+      agent = os.environ.get("ORCH_AGENT", "test-engineer")
+
+      if not (agent_dir / "agents" / f"{agent}.md").exists():
+          sys.exit(f"unknown agent '{agent}'; available: {available_agents()}")
+      if (agent_dir / "extensions" / "task-orchestrator").resolve() != (repo /
+      "extensions" / "task-orchestrator").resolve():
+          sys.exit("agent dir and repo point at different checkouts")
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

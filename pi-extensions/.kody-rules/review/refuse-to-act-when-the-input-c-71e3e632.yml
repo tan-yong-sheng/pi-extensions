@@ -1,0 +1,30 @@
+title: Refuse to act when the input cannot be verified
+rule: >-
+  Check that a guard blocks when the thing it is supposed to inspect cannot be
+  read: a query that comes from a file, stdin or starts with '@', a target on
+  another host (GHES, HOST/OWNER/REPO, gh api --hostname), a merge route that
+  cannot carry the validated pin, a thread whose pull request cannot be
+  resolved. Treating 'unverifiable' as 'allowed' silently disables the check.
+  Parse the effective context first (apply GH_REPO, read explicit flag values,
+  last occurrence wins) so a real read-only query is not refused by mistake.
+severity: high
+scope: file
+examples:
+  - snippet: >-
+      if (site.query) {
+        checkQuery(site.query);
+      }
+
+      return { allow: true };   // Noncompliant: an absent or file-backed query
+      means nothing is checked
+    isCorrect: false
+  - snippet: |-
+      if (!site.query || site.query.startsWith("@") || site.fromStdin) {
+        return { allow: false, reason: "the GraphQL query is read from a file or stdin, so a mergePullRequest inside it cannot be inspected" };
+      }
+      checkQuery(site.query);
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

@@ -1,0 +1,29 @@
+title: Do not report a refused or failed operation as a success
+rule: >-
+  Check that an operation that was refused or failed is surfaced to the caller
+  as an error (isError: true with the reason in details, a thrown error, or a
+  non-zero exit code) instead of a success result. Reporting 'sent', 'saved' or
+  'done' for a refusal, or a write failure that never reaches the caller, makes
+  callers believe the action took effect. A refused steer must not read as a
+  delivered message.
+severity: critical
+scope: file
+examples:
+  - snippet: |-
+      if (result.refused) {
+        return { content: [{ type: "text", text: `Refused: ${result.reason}` }] };  // Noncompliant: reads as delivered
+      }
+    isCorrect: false
+  - snippet: |-
+      if (result.refused) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Refused: ${result.reason}` }],
+          details: { error: result.reason },
+        };
+      }
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []

@@ -1,0 +1,29 @@
+title: Persist durable state as soon as the event occurs
+rule: >-
+  Check that a record whose loss matters (a warning, a send outcome, a run name,
+  a claim) is written to durable storage immediately after the event that
+  produced it, before any further await, early return or loop iteration. Writing
+  only at the end of a flush, a request or a batch means an agent that stops,
+  switches path or crashes loses the record. Also clear the retry/re-arm state
+  before the send so an interrupted send cannot be repeated implicitly.
+severity: high
+scope: file
+examples:
+  - snippet: >-
+      for (const warning of warnings) {
+        emit(warning);
+      }
+
+      await publishWrites();   // Noncompliant: an agent that stops before this
+      loses every warning
+    isCorrect: false
+  - snippet: |-
+      for (const warning of warnings) {
+        emit(warning);
+        await publishWrites();  // the warning is durable before the next step
+      }
+    isCorrect: true
+inheritance:
+  inheritable: true
+  exclude: []
+  include: []
