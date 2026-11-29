@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import protectedPaths from "../protected-paths.ts";
 
@@ -163,8 +165,9 @@ describe("protected-paths: PR #202 review fixes", () => {
   it("resolves XDG_CONFIG_HOME from the live environment", async () => {
     const call = setup();
     const prev = process.env.XDG_CONFIG_HOME;
-    // A relocated config dir: the protected hosts.yml lives under it.
-    process.env.XDG_CONFIG_HOME = "/home/tys203831/.config/gh";
+    // A relocated config dir: the protected hosts.yml lives under it. Derive
+    // from homedir() so the test holds on CI where HOME differs.
+    process.env.XDG_CONFIG_HOME = join(homedir(), ".config/gh");
     try {
       const r = (await call(bash("cat $XDG_CONFIG_HOME/hosts.yml"), CTX)) as {
         block?: boolean;
