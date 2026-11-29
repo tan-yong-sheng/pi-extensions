@@ -63,8 +63,11 @@ pi --no-session -e <abs path to extension> [--model <provider/model>] --mode jso
 - `--agent-dir <dir>` runs the child against an isolated Pi agent dir: it reads
   that dir's `settings.json`, installs the packages named there, and loads nothing
   from the operator's `extensions/`. Use it when the extension under test is *also*
-  installed in the operator's agent dir: loading it again with `-e` loads both
-  copies, and both copies' hooks fire for the same tool call, so the refusal you
+  installed in the operator's agent dir. Which failure you get depends on what
+  the two copies register (measured on 1.7.0): if they register the same tool
+  name, loading fails with `Tool "…" conflicts with …` — a hard load error that
+  exits 1 before the session starts; if they only duplicate hooks, both copies
+  load and both copies' hooks fire for the same tool call, so the refusal you
   read may come from either one. Isolation is not inert — Pi installs those packages
   into the scratch dir over the network on first run — and it does not keep every
   model. Measured here with a scratch dir holding only the operator's
