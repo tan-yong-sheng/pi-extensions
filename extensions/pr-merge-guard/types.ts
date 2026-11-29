@@ -33,19 +33,9 @@ export interface MergeTarget {
 }
 
 /** The PR facts the guard evaluates. */
-export interface PrSnapshot {
-  number: number;
-  state: string;
-  isDraft: boolean;
-  mergeable: string | null;
-  mergeStateStatus: string | null;
-  reviewDecision: string | null;
-  headRefOid: string | null;
-  url: string;
-  rollupState: string | null;
-  unresolvedThreads: number;
-  threadsTruncated: boolean;
-}
+// PrSnapshot moved to ../lib/pr-snapshot.ts (issue #206); re-exported here so
+// existing `./types.ts` importers keep working.
+export type { PrSnapshot } from "../lib/pr-snapshot.ts";
 
 /** One machine-readable blocking fact; the guard maps each to a remedy. */
 export type MergeBlockCode =

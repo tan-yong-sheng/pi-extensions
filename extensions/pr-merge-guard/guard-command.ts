@@ -1,6 +1,6 @@
 import { injectMatchHeadCommit } from "./command-target.ts";
 import { findMergeSites } from "./merge-sites.ts";
-import type { GhRunner } from "./gh-runner.ts";
+import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { checkMergeTarget } from "./check-merge-target.ts";
 import type { MergeBlockCode } from "./types.ts";
 import { prWaitCommand } from "../lib/pr-wait.ts";

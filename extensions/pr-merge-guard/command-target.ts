@@ -2,7 +2,9 @@ import { extractInnerCommands, splitSegments, splitTokens } from "../lib/shell-t
 import { SHELLS, shellPayload, unwrapPrefixes } from "../git-trunk-commit-guard.ts";
 
 const REST_MERGE_RE = /(?:^|\/)repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/merge\/?$/;
-const PR_URL_RE = /https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
+// parsePrUrl moved to ../lib/pr-snapshot.ts (issue #206); re-exported here so
+// existing `./command-target.ts` importers keep working.
+export { parsePrUrl } from "../lib/pr-snapshot.ts";
 
 function isQuoted(text: string, index: number): boolean {
   let quote: string | null = null;
@@ -89,15 +91,7 @@ export function injectMatchHeadCommit(command: string, oid: string): string | nu
   return `${command.slice(0, at)} --match-head-commit ${oid}${command.slice(at)}`;
 }
 
-/** Parse a GitHub PR URL into owner/repo/number, keeping the host for the host check. */
-export function parsePrUrl(url: string): { owner: string; repo: string; number: number; host: string } | null {
-  const m = PR_URL_RE.exec(url);
-  if (!m) return null;
-  const number = Number(m[3]);
-  if (!Number.isInteger(number) || number <= 0) return null;
-  const host = /https?:\/\/([^/]+)\//.exec(url)?.[1] ?? "github.com";
-  return { owner: m[1], repo: m[2], number, host };
-}
+
 
 export const DEFAULT_HOSTS = new Set(["github.com", "www.github.com"]);
 

@@ -1,5 +1,5 @@
-import type { GhRunner } from "./gh-runner.ts";
-import { THREADS_MAX_PAGES, THREADS_PAGE } from "./snapshot.ts";
+import type { GhRunner } from "../lib/pr-snapshot.ts";
+import { THREADS_MAX_PAGES, THREADS_PAGE } from "../lib/pr-snapshot.ts";
 
 // ---------------------------------------------------------------------------
 // Review-thread inspection and resolution
