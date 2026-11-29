@@ -60,6 +60,24 @@ function runnerFor(site: CommitSite): GitRunner {
 }
 
 /**
+ * The branch a push writes to, for the PR-health lookup (issue #211).
+ * A known refspec destination is used as-is. A bare `git push` (or a `HEAD`
+ * refspec) writes the current branch, resolved at runtime; a detached HEAD
+ * or non-repo cwd resolves to null and the lookup is skipped. A push with
+ * several refspecs names no single branch, so it is skipped too.
+ */
+async function pushedBranch(site: CommitSite, runner: GitRunner): Promise<string | null> {
+  const dest = site.destination;
+  if (dest && dest !== PUSH_DESTINATION_UNKNOWN && dest !== "HEAD") return dest;
+  const bare = dest === "HEAD" || site.barePush === true;
+  if (!bare) return null;
+  const res = await runner(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (res.code !== 0) return null;
+  const name = res.stdout.trim();
+  return name.length > 0 ? name : null;
+}
+
+/**
  * The file-size policy is fixed by the project rules: there is no per-repo
  * override. A configurable override could only live in `.pi/`, which the
  * repository ignores, so it would be a machine-local bypass that no review
@@ -221,8 +239,8 @@ export default function repoGates(pi: ExtensionAPI, runGh: GhRunner = defaultRun
       // never blocks. PI_PR_HEALTH_WARN=0 (command prefix or pi env) disables
       // it; every gh/CLI failure resolves to null inside lookupPrHealth.
       const healthOff = (siteEnv.PI_PR_HEALTH_WARN || process.env.PI_PR_HEALTH_WARN) === "0";
-      const branch = site.destination;
-      if (!healthOff && branch && branch !== PUSH_DESTINATION_UNKNOWN) {
+      const branch = await pushedBranch(site, runner);
+      if (!healthOff && branch) {
         const key = `${site.cwd}\0${branch}`;
         if (!healthSeen.has(key)) {
           healthSeen.add(key);

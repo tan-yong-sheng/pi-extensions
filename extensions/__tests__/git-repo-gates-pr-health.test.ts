@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -172,7 +173,93 @@ describe("push-time PR health warning (issue #210)", () => {
 			if (args[0] === "pr") called = true;
 			return ok(PR_LIST);
 		};
-		await push("git push origin", runGh);
+		await push("git push origin a:main b:dev", runGh);
+		expect(called).toBe(false);
+	});
+});
+
+// Issue #211: pushes whose refspec does not name the remote branch resolve
+// the runtime branch (bare `git push`, `HEAD` refspec) or stay silent.
+describe("runtime branch resolution (issue #211)", () => {
+	function gitRepo(branch: string | null): string {
+		const dir = mkdtempSync(join(tmpdir(), "prhealth-repo-"));
+		dirs.push(dir);
+		const git = (args: string[]) =>
+			execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+		git(["init", "-q"]);
+		git(["config", "user.email", "t@t"]);
+		git(["config", "user.name", "t"]);
+		git(["commit", "-q", "--allow-empty", "-m", "init"]);
+		if (branch === null) git(["checkout", "-q", "--detach", "HEAD"]);
+		else git(["checkout", "-q", "-b", branch]);
+		return dir;
+	}
+
+	async function pushIn(dir: string, command: string, runGh: GhRunner) {
+		const { handlers, sent } = wire(runGh);
+		const result = await handlers[0](
+			{ toolName: "bash", input: { command } },
+			{ cwd: dir, hasUI: false, ui: { notify: () => {} } } as unknown as ExtensionContext,
+		);
+		return { result, sent };
+	}
+
+	it("a bare `git push` looks up the current branch's PR", async () => {
+		const dir = gitRepo("feature");
+		let head: string | undefined;
+		const runGh: GhRunner = async (args) => {
+			if (args[0] === "pr") head = args[args.indexOf("--head") + 1];
+			if (args.join(" ").startsWith("api graphql")) return graphql(1, "FAILURE");
+			return ok(args[0] === "pr" ? PR_LIST : "{}");
+		};
+		const { sent } = await pushIn(dir, "git push", runGh);
+		expect(head).toBe("feature");
+		expect(sent.map((m) => m.content).join("\n")).toContain("PR #42");
+	});
+
+	it("`git push origin` resolves the current branch too", async () => {
+		const dir = gitRepo("feature");
+		let head: string | undefined;
+		const runGh: GhRunner = async (args) => {
+			if (args[0] === "pr") head = args[args.indexOf("--head") + 1];
+			if (args.join(" ").startsWith("api graphql")) return graphql(0, "SUCCESS");
+			return ok(args[0] === "pr" ? PR_LIST : "{}");
+		};
+		await pushIn(dir, "git push origin", runGh);
+		expect(head).toBe("feature");
+	});
+
+	it("a `HEAD` refspec resolves the current branch", async () => {
+		const dir = gitRepo("feature");
+		let head: string | undefined;
+		const runGh: GhRunner = async (args) => {
+			if (args[0] === "pr") head = args[args.indexOf("--head") + 1];
+			if (args.join(" ").startsWith("api graphql")) return graphql(0, "SUCCESS");
+			return ok(args[0] === "pr" ? PR_LIST : "{}");
+		};
+		await pushIn(dir, "git push origin HEAD", runGh);
+		expect(head).toBe("feature");
+	});
+
+	it("a detached HEAD resolves nothing and stays silent", async () => {
+		const dir = gitRepo(null);
+		let called = false;
+		const runGh: GhRunner = async (args) => {
+			if (args[0] === "pr") called = true;
+			return ok(PR_LIST);
+		};
+		const { sent } = await pushIn(dir, "git push", runGh);
+		expect(called).toBe(false);
+		expect(sent.map((m) => m.content).join("\n")).not.toContain("pr-health");
+	});
+
+	it("a push outside a git repo stays silent", async () => {
+		let called = false;
+		const runGh: GhRunner = async (args) => {
+			if (args[0] === "pr") called = true;
+			return ok(PR_LIST);
+		};
+		await pushIn(cwd(), "git push", runGh);
 		expect(called).toBe(false);
 	});
 });

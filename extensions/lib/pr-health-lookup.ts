@@ -23,9 +23,15 @@ export async function lookupPrHealth(
 	cwd: string,
 	runGh: GhRunner = defaultRunGh,
 ): Promise<string | null> {
-	const lookup = await resolveOpenPrForBranch(branch, cwd, runGh);
-	if (lookup.kind !== "found") return null;
-	const res = await fetchSnapshot(lookup.owner, lookup.repo, lookup.number, runGh);
-	if (!res.snapshot) return null;
-	return evaluatePrHealth(res.snapshot).message;
+	try {
+		const lookup = await resolveOpenPrForBranch(branch, cwd, runGh);
+		if (lookup.kind !== "found") return null;
+		const res = await fetchSnapshot(lookup.owner, lookup.repo, lookup.number, runGh);
+		if (!res.snapshot) return null;
+		return evaluatePrHealth(res.snapshot).message;
+	} catch {
+		// Advisory only: a runner that rejects (rather than resolving
+		// { ok: false }) must not break the push.
+		return null;
+	}
 }
