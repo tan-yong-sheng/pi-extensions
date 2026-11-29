@@ -14,6 +14,8 @@ Submitters with 2+ rejected PRs for the same class of problem, or repeated failu
 |---|---|---|---|
 | _(none yet)_ | | | |
 
+One community PR has now been submitted (`app/kody-ai`, PR #256). It was closed unmerged after a single submission, so the 2+ rule is not met and the blacklist stays empty. Re-check the count on every pass before adding a row.
+
 ---
 
 ## Lessons Learned
@@ -81,3 +83,13 @@ One entry per merged or rejected community PR. Format:
 - **Author:** n/a
 - **Decision:** n/a
 - **Lesson:** Blacklist precondition re-verified across all 160 PRs in the repo (`gh pr list --state all --limit 400 --json author`): every one is authored by @tan-yong-sheng — still zero community PRs, blacklist stays empty. Two new open PRs this pass (#248 feat(peer) warn when a live peer wrote the same file recently, #249 feat(pr) name the next command on merge blocks and after git push), both by the owner. `extensions/` tracked tree remains clean (372 files, ~27 MB with `node_modules`; 0 tracked-but-ignored files, 0 backup/secret extensions). The rot was again branch sprawl: pass 4 triaged the 168 branches left unmerged after pass 3 and deleted 8 more that were patch-equivalent to main (`git cherry` `+` count 0) but SHA-unrelated to it, plus 4 branches whose PRs had merged (#244 child-peer-tool, #247 fix/subagent-test-pueue). 15 branches remain that are patch-equivalent to main yet unremovable without a forced ref update — reported for explicit approval rather than forced. Greptile's review of this PR caught the gap in that method: `git cherry` skips merge commits, so the 15 were also checked with `git rev-list --merges origin/main..<branch>` (0 merge commits each) before being reported as safe. The 48 stashes were audited per-file: only 3 (`stash@{2}` pr186-merge-abort leftovers, `stash@{7}` and `stash@{8}` pre-pull .gitignore variants) are byte-identical to main; the other 45 still differ, so no stash was dropped.
+
+### PR #256 — Initialize Centralized Config for Kodus Code Review
+- **Author:** @app/kody-ai (Kodus Code Review bot)
+- **Decision:** closed unmerged by the owner (created 2026-11-29T02:13:43Z, closed 2026-11-29T02:30:46Z)
+- **Lesson:** The first community PR this repo ever saw, and it was a config sync, not a code change: 11 YAML files (`default-kodus-config.yml`, `kodus-config.yml`, and nine `pi-extensions/.kody-rules/review/*.yml` rule files) that re-export the reviewer's settings from the Kodus UI into the repo. The owner closed it with the reason "centralized config was turned off, so these files would never sync. The review settings and Kody Rules stay in the Kodus UI." Read the bot's PR as a mirror of an external product's state, not as a contribution to this codebase: it touched `extensions/.kody-rules/`, a directory that does not exist in the tree, and the rule files encode the reviewer's own prompt text (e.g. `avoid-tautological-assertions`, `quote-shell-arguments-and-prop`) — merged, they would pin a vendor's rules into the repo and create a second, stale source of truth. Two lessons: a config-init PR from an integration bot is not a community contribution and does not count toward the blacklist's 2+ rule, so the blacklist stays empty; and before merging any "add the config" PR, check whether the tool that generated it still writes it — a config PR whose source was disabled is dead on arrival.
+
+### Loop re-check — 2026-11-29 hygiene pass 8
+- **Author:** n/a
+- **Decision:** n/a
+- **Lesson:** The blacklist precondition finally broke: `gh pr list --state all --limit 400 --json author` now shows 166 × @tan-yong-sheng plus 1 × @app/kody-ai — PR #256, closed unmerged (see above). It was the first non-owner PR ever submitted to this repo, and the correct reading was "closed, not rejected": one submission does not meet the 2+ rule, so the blacklist stays empty and the pass records the author as a known submitter. The rot this pass was filesystem, not git: two empty stale directories (`extensions/.worktrees/chore`, `extensions/.worktrees/feat` — left behind when the pass-4 lessons worktree was removed from the wrong root) and one empty probe dir (`extensions/lib/.probes`), all gitignored, all removable with a bare `rmdir`. Lesson: `git worktree remove` deletes the worktree directory but not the per-category parent directories the repo's own convention creates (`extensions/.worktrees/<category>/<name>`), so those parents accumulate as empty shells — check them when auditing disk, and remove them with `rmdir` (which fails safely on a non-empty dir) rather than `rm -rf`.
