@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import protectedPaths from "../protected-paths.ts";
 
@@ -134,5 +136,81 @@ describe("protected-paths: allows unprotected commands", () => {
     const call = setup();
     const r = await call(bash("ls /tmp"), CTX);
     expect(r).toBeUndefined();
+  });
+});
+
+describe("protected-paths: PR #202 review fixes", () => {
+  it("blocks --opt=$HOME/... option values", async () => {
+    const call = setup();
+    const r = (await call(bash("grep --file=$HOME/.config/magpie/sync.json /etc/hosts"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks --opt=${HOME}/... brace form", async () => {
+    const call = setup();
+    const r = (await call(bash("cat --file=${HOME}/.aws/credentials"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("still allows --opt=$UNKNOWN/... (documented ceiling)", async () => {
+    const call = setup();
+    const r = await call(bash("cat --file=$SOME_UNKNOWN_VAR/.aws/credentials"), CTX);
+    expect(r).toBeUndefined();
+  });
+
+  it("resolves XDG_CONFIG_HOME from the live environment", async () => {
+    const call = setup();
+    const prev = process.env.XDG_CONFIG_HOME;
+    // A relocated config dir: the protected hosts.yml lives under it. Derive
+    // from homedir() so the test holds on CI where HOME differs.
+    process.env.XDG_CONFIG_HOME = join(homedir(), ".config/gh");
+    try {
+      const r = (await call(bash("cat $XDG_CONFIG_HOME/hosts.yml"), CTX)) as {
+        block?: boolean;
+      } | undefined;
+      expect(r?.block).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prev;
+    }
+  });
+
+  it("shares the denial counter across spellings of the same file", async () => {
+    const call = setup();
+    const r1 = (await call(bash("cat ~/.docker/config.json"), CTX)) as {
+      reason?: string;
+    } | undefined;
+    expect(r1?.reason).toContain("[attempt 1/3]");
+    // Same canonical file via $HOME expansion - must not restart the count.
+    const r2 = (await call(bash("cat $HOME/.docker/config.json"), CTX)) as {
+      reason?: string;
+    } | undefined;
+    expect(r2?.reason).toContain("[attempt 2/3]");
+  });
+
+  it("resets the denial counter on session_start", async () => {
+    const handlers: Handler[] = [];
+    const sessionHandlers: Handler[] = [];
+    const pi = {
+      on: (name: string, fn: Handler) => {
+        if (name === "tool_call") handlers.push(fn);
+        if (name === "session_start") sessionHandlers.push(fn);
+      },
+    };
+    protectedPaths(pi as never);
+    const call = handlers[0];
+    const sessionStart = sessionHandlers[0];
+    expect(sessionStart).toBeDefined();
+
+    const target = "cat ~/.kube/config";
+    const r1 = (await call(bash(target), CTX)) as { reason?: string } | undefined;
+    expect(r1?.reason).toContain("[attempt 1/3]");
+    await sessionStart?.({}, CTX);
+    const r2 = (await call(bash(target), CTX)) as { reason?: string } | undefined;
+    expect(r2?.reason).toContain("[attempt 1/3]");
   });
 });
