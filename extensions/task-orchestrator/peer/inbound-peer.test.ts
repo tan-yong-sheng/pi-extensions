@@ -81,7 +81,7 @@ describe("submit", () => {
 		expect(sent[0]!.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
 		// A reload keeps the record: a fresh delivery over the same dir sees it.
 		const { sent: sent2, send: send2 } = sentLog();
-		await delivery(dir, "s1", send2).reconcile(() => [], true);
+		await delivery(dir, "s1", send2).reconcile(() => []);
 		expect(sent2).toHaveLength(1);
 		expect(sent2[0]!.message.details).toMatchObject({ messageId: "m1" });
 	});
@@ -93,7 +93,7 @@ describe("submit", () => {
 		};
 		await expect(delivery(dir, "s1", failing).submit(details("m1"))).rejects.toThrow("boom");
 		const { sent, send } = sentLog();
-		await delivery(dir, "s1", send).reconcile(() => [], true);
+		await delivery(dir, "s1", send).reconcile(() => []);
 		expect(sent).toHaveLength(0);
 	});
 
@@ -108,7 +108,7 @@ describe("submit", () => {
 		// still queued. The failure must not delete the durable record.
 		await expect(delivery(dir, "s1", failing).submit(details("m1"))).rejects.toThrow("boom");
 		const { sent, send } = sentLog();
-		await delivery(dir, "s1", send).reconcile(() => [], true);
+		await delivery(dir, "s1", send).reconcile(() => []);
 		expect(sent.map((s) => s.message.details)).toMatchObject([{ messageId: "m1" }]);
 	});
 
@@ -124,7 +124,7 @@ describe("submit", () => {
 		expect(recordedDuringSend).toBe(true);
 		// A reload finds the record and can re-inject it.
 		const { sent, send: send2 } = sentLog();
-		await delivery(dir, "s1", send2).reconcile(() => [], true);
+		await delivery(dir, "s1", send2).reconcile(() => []);
 		expect(sent).toHaveLength(1);
 		expect(sent[0]!.message.details).toMatchObject({ messageId: "m1" });
 	});
@@ -134,7 +134,7 @@ describe("submit", () => {
 		const { sent, send } = sentLog();
 		await delivery(dir, null, send).submit(details("m1"));
 		expect(sent).toHaveLength(1);
-		await delivery(dir, null, send).reconcile(() => [], true);
+		await delivery(dir, null, send).reconcile(() => []);
 		expect(sent).toHaveLength(1);
 	});
 
@@ -155,7 +155,7 @@ describe("submit", () => {
 		]);
 		expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
 		const { sent, send: send2 } = sentLog();
-		await delivery(dir, "s1", send2).reconcile(() => [], true);
+		await delivery(dir, "s1", send2).reconcile(() => []);
 		expect(sent.map((s) => s.message.details)).toMatchObject([{ messageId: "m1" }]);
 	});
 
@@ -241,20 +241,20 @@ describe("reconcile", () => {
 		const d = delivery(dir, "s1", send);
 		await d.submit(details("m1"));
 		sent.length = 0;
-		await d.reconcile(() => [transcriptEntry("m1")], true);
+		await d.reconcile(() => [transcriptEntry("m1")]);
 		expect(sent).toHaveLength(0);
-		// Reload: nothing inflight, so an aborted settle is a no-op.
-		await delivery(dir, "s1", send).reconcile(() => [], true);
+		// Reload: nothing inflight, so a settle is a no-op.
+		await delivery(dir, "s1", send).reconcile(() => []);
 		expect(sent).toHaveLength(0);
 	});
 
-	test("normal settle with no transcript entry does not re-inject (steer may still be queued)", async () => {
+	test("a settle with no transcript entry does not re-inject a record this process queued", async () => {
 		const dir = agentDir();
 		const { sent, send } = sentLog();
 		const d = delivery(dir, "s1", send);
 		await d.submit(details("m1"));
 		sent.length = 0;
-		await d.reconcile(() => [], false);
+		await d.reconcile(() => []);
 		expect(sent).toHaveLength(0);
 	});
 
@@ -266,7 +266,7 @@ describe("reconcile", () => {
 		// process never queued the message, so a normal settle must send it
 		// again — the queue copy died with the previous process.
 		const { sent, send: send2 } = sentLog();
-		await delivery(dir, "s1", send2).reconcile(() => [], false);
+		await delivery(dir, "s1", send2).reconcile(() => []);
 		expect(sent.map((s) => s.message.details)).toMatchObject([{ messageId: "m1" }]);
 	});
 
@@ -283,62 +283,47 @@ describe("reconcile", () => {
 		const d = delivery(dir, "s1", send);
 		const pending = d.submit(details("m1"));
 		// The original queue operation is still in flight: reconcile must
-		// not race it with a second send, even on an aborted settle.
-		await d.reconcile(() => [], true);
+		// not race it with a second send, on any settle.
+		await d.reconcile(() => []);
 		expect(sent).toHaveLength(1);
 		release();
 		await pending;
 	});
 
-	test("a failed re-injection after an aborted settle is retried on a normal settle", async () => {
-		const dir = agentDir();
-		const sent: InboundCustomMessage[] = [];
-		let calls = 0;
-		const send = async (message: InboundCustomMessage) => {
-			calls += 1;
-			// Call 1 is the submit; call 2 is the aborted-settle
-			// re-injection, which fails; call 3 is the normal-settle retry.
-			if (calls === 2) throw new Error("queue busy");
-			sent.push(message);
-		};
-		const d = delivery(dir, "s1", send);
-		await d.submit(details("m1"));
-		expect(sent).toHaveLength(1);
-		// The abort cleared the queue copy; the re-injection fails, so the
-		// record must stay retryable: a later normal settle sends it.
-		await d.reconcile(() => [], true);
-		expect(sent).toHaveLength(1);
-		await d.reconcile(() => [], false);
-		expect(sent).toHaveLength(2);
-		expect(sent[1]?.details).toMatchObject({ messageId: "m1" });
-	});
-
-	test("aborted settle with no transcript entry re-injects the identical message", async () => {
+	test("an aborted settle does not re-inject a record this process queued", async () => {
 		const dir = agentDir();
 		const { sent, send } = sentLog();
 		const d = delivery(dir, "s1", send);
 		const original = details("m1");
 		await d.submit(original);
 		sent.length = 0;
-		await d.reconcile(() => [], true);
-		expect(sent).toHaveLength(1);
-		expect(sent[0]!.message).toEqual(peerMessageCustom(original, "AUTHORITY"));
-		expect(sent[0]!.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
+		// The queue copy may have survived the abort — the extension cannot
+		// see it — so reconcile must not send a second copy. Only a fresh
+		// process (a /reload) has no queue copy and may re-inject.
+		await d.reconcile(() => []);
+		expect(sent).toHaveLength(0);
+		const { sent: sent2, send: send2 } = sentLog();
+		await delivery(dir, "s1", send2).reconcile(() => []);
+		expect(sent2).toHaveLength(1);
+		expect(sent2[0]!.message).toEqual(peerMessageCustom(original, "AUTHORITY"));
+		expect(sent2[0]!.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
 	});
 
 	test("re-injection is capped at INBOUND_MAX_ATTEMPTS then dropped with a notify", async () => {
 		const dir = agentDir();
 		const notes: string[] = [];
 		const { sent, send } = sentLog();
-		const d = delivery(dir, "s1", send, { notify: (t: string) => notes.push(t) });
-		await d.submit(details("m1"));
+		const notify = (t: string) => notes.push(t);
+		await delivery(dir, "s1", send, { notify }).submit(details("m1"));
 		sent.length = 0;
-		// 3 attempts total (attempts counts re-injections after the first send).
+		// Each settle below runs in a fresh process (a /reload): the record
+		// has no queue copy there, so it is re-injected once per settle
+		// until the attempt cap drops it.
 		for (let i = 0; i < 3; i++) {
-			await d.reconcile(() => [], true);
+			await delivery(dir, "s1", send, { notify }).reconcile(() => []);
 		}
 		expect(sent).toHaveLength(3);
-		await d.reconcile(() => [], true);
+		await delivery(dir, "s1", send, { notify }).reconcile(() => []);
 		expect(sent).toHaveLength(3);
 		expect(notes.some((n) => n.includes("dropped"))).toBe(true);
 	});
@@ -355,12 +340,12 @@ describe("reconcile", () => {
 		const ok = sentLog();
 		await delivery(dir, "s1", ok.send).submit(details("m1"));
 		const d = delivery(dir, "s1", send, { notify: (t: string) => notes.push(t) });
-		await d.reconcile(() => [], true);
+		await d.reconcile(() => []);
 		expect(sent).toHaveLength(0);
 		expect(notes.some((n) => n.includes("re-injection failed"))).toBe(true);
-		// The record survives the failed attempt: the next aborted settle retries.
+		// The record survives the failed attempt: the next settle retries.
 		fail = false;
-		await d.reconcile(() => [], true);
+		await d.reconcile(() => []);
 		expect(sent).toHaveLength(1);
 		expect(sent[0]!.details).toMatchObject({ messageId: "m1" });
 	});
@@ -375,9 +360,9 @@ describe("reconcile", () => {
 		};
 		const d = delivery(dir, "s1", failing, { notify: (t: string) => notes.push(t) });
 		// Failed attempts count: the cap is reached instead of retrying forever.
-		for (let i = 0; i < 3; i++) await d.reconcile(() => [], true);
+		for (let i = 0; i < 3; i++) await d.reconcile(() => []);
 		expect(notes.filter((n) => n.includes("re-injection failed")).length).toBe(3);
-		await d.reconcile(() => [], true);
+		await d.reconcile(() => []);
 		expect(notes.filter((n) => n.includes("re-injection failed")).length).toBe(3);
 		expect(notes.some((n) => n.includes("dropped"))).toBe(true);
 	});
@@ -390,11 +375,11 @@ describe("reconcile", () => {
 		const d = delivery(dir, "s1", ok.send, { notify: (t2: string) => notes.push(t2), now: () => t });
 		await d.submit(details("m1"));
 		t += 25 * 60 * 60 * 1000;
-		await d.reconcile(() => [], false);
+		await d.reconcile(() => []);
 		expect(notes.some((n) => n.includes("expired"))).toBe(true);
 		// The expired message is not re-injected.
 		const sent = sentLog();
-		await delivery(dir, "s1", sent.send).reconcile(() => [], true);
+		await delivery(dir, "s1", sent.send).reconcile(() => []);
 		expect(sent.sent).toHaveLength(0);
 	});
 
@@ -402,17 +387,22 @@ describe("reconcile", () => {
 		const dir = agentDir();
 		const notes: string[] = [];
 		const { sent, send } = sentLog();
-		const d = delivery(dir, "s1", send, { notify: (t: string) => notes.push(t) });
+		const notify = (t: string) => notes.push(t);
+		const d = delivery(dir, "s1", send, { notify });
 		await d.submit(details("m1"));
-		// The cap is reached after three re-injections; the next aborted
-		// settle drops the message.
-		for (let i = 0; i < 4; i++) await d.reconcile(() => [], true);
+		// Burn the attempt cap from a fresh process whose re-injections all
+		// fail; the settle after the cap drops the message.
+		const failing = async () => {
+			throw new Error("queue busy");
+		};
+		const dDrop = delivery(dir, "s1", failing, { notify });
+		for (let i = 0; i < 4; i++) await dDrop.reconcile(() => []);
 		expect(notes.some((n) => n.includes("dropped"))).toBe(true);
-		// The sender retries the same message id: it must be sent again.
-		await d.submit(details("m1"));
+		// The sender retries the same message id: submit delivers it again.
 		const before = sent.length;
-		await d.reconcile(() => [], true);
+		await d.submit(details("m1"));
 		expect(sent.length).toBe(before + 1);
+		expect(sent.at(-1)?.message.details).toMatchObject({ messageId: "m1" });
 	});
 
 	test("a message that reached the transcript is confirmed, not expired", async () => {
@@ -425,10 +415,10 @@ describe("reconcile", () => {
 		// The process died before settling: the message is in the transcript
 		// but the ledger still holds it.
 		t += 25 * 60 * 60 * 1000;
-		await d.reconcile(() => [transcriptEntry("m1")], false);
+		await d.reconcile(() => [transcriptEntry("m1")]);
 		expect(notes.some((n) => n.includes("expired"))).toBe(false);
-		// And it is not re-injected on the next aborted settle.
-		await d.reconcile(() => [transcriptEntry("m1")], true);
+		// And it is not re-injected on the next settle.
+		await d.reconcile(() => [transcriptEntry("m1")]);
 		expect(sent).toHaveLength(1);
 	});
 
@@ -437,7 +427,13 @@ describe("reconcile", () => {
 		const { send } = sentLog();
 		const d1 = delivery(dir, "s1", send);
 		await d1.submit(details("m1"));
-		for (let i = 0; i < 4; i++) await d1.reconcile(() => [], true);
+		// Drive the record to dropped: a fresh process whose re-injections
+		// all fail burns the attempt cap.
+		const failing = async () => {
+			throw new Error("queue busy");
+		};
+		const dDrop = delivery(dir, "s1", failing);
+		for (let i = 0; i < 4; i++) await dDrop.reconcile(() => []);
 		// Age the dropped record past the retention window.
 		const path = inboundLedgerPath(dir, "s1");
 		const file = JSON.parse(readFileSync(path, "utf8")) as {
@@ -456,7 +452,7 @@ describe("reconcile", () => {
 		const d2 = delivery(dir, "s1", send, { notify: (t: string) => notes.push(t) });
 		rmSync(path);
 		mkdirSync(path);
-		await d2.reconcile(() => [], true);
+		await d2.reconcile(() => []);
 		expect(notes.some((t) => t.includes("reclaim failed"))).toBe(true);
 	});
 
@@ -471,28 +467,29 @@ describe("reconcile", () => {
 		// and the record has to survive for the next settle.
 		await d.reconcile(() => {
 			throw new Error("session file unreadable");
-		}, true);
+		});
 		expect(notes.some((n) => n.includes("reconcile failed"))).toBe(true);
 		expect(sent).toHaveLength(0);
-		// The next settle finds the record again and delivers it.
-		await d.reconcile(() => [], true);
-		expect(sent).toHaveLength(1);
+		// The record survives: a fresh process (a /reload) re-injects it.
+		const { sent: sent2, send: send2 } = sentLog();
+		await delivery(dir, "s1", send2).reconcile(() => []);
+		expect(sent2).toHaveLength(1);
 	});
 
 	test("ignores transcript entries that are not peer messages", async () => {
 		const dir = agentDir();
+		const ok = sentLog();
+		await delivery(dir, "s1", ok.send).submit(details("m1"));
+		// A fresh process re-injects the record only if the transcript scan
+		// did not confirm it: noise entries must not count as delivery.
 		const { sent, send } = sentLog();
-		const d = delivery(dir, "s1", send);
-		await d.submit(details("m1"));
-		sent.length = 0;
-		await d.reconcile(
+		await delivery(dir, "s1", send).reconcile(
 			() => [
 				{ type: "message", role: "user" },
 				{ type: "custom_message", customType: "peer-presence", details: { messageId: "m1" } },
 				{ type: "custom_message", customType: "peer-message", details: {} },
 				"garbage",
 			],
-			true,
 		);
 		expect(sent).toHaveLength(1);
 	});
@@ -510,7 +507,7 @@ describe("reconcile", () => {
 		const ledgerFile = inboundLedgerPath(dir, "s1");
 		rmSync(ledgerFile, { force: true });
 		mkdirSync(ledgerFile);
-		await d.reconcile(() => [transcriptEntry("m1")], true);
+		await d.reconcile(() => [transcriptEntry("m1")]);
 		expect(notes.some((n) => n.includes("confirm failed"))).toBe(true);
 		// The record is still inflight, so nothing was re-injected blind.
 		expect(sent).toHaveLength(0);
