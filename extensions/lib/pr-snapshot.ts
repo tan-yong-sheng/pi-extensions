@@ -226,3 +226,61 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
 	truncated = true;
 	return { snapshot: { ...(baseFields as Omit<PrSnapshot, "unresolvedThreads" | "threadsTruncated">), unresolvedThreads: unresolved, threadsTruncated: true } };
 }
+
+// ---------------------------------------------------------------------------
+// Branch → open PR lookup (issue #208)
+// ---------------------------------------------------------------------------
+
+/**
+ * What a branch-to-PR lookup found. `none` covers both "no PR at all" and
+ * "only closed/merged PRs" because the query filters `--state open`.
+ */
+export type BranchPrLookup =
+	| { kind: "found"; number: number }
+	| { kind: "none" }
+	| { kind: "error"; error: string };
+
+/**
+ * Resolve a pushed branch to its open pull request.
+ *
+ * `branch` is the remote side of the push refspec (see
+ * `pushDestinationRef` in git-trunk-commit-guard.ts): `main` for
+ * `feature:main`, `refs/heads/new` for `HEAD:refs/heads/new`. A leading
+ * `refs/heads/` is stripped because `gh pr list --head` wants a branch name.
+ *
+ * The gh CLI runs in `cwd` so it resolves the repository from that checkout's
+ * remote, exactly like the push site's own `git push <remote>` would. Every
+ * failure mode — missing gh binary, auth, network, non-GitHub remote, bad
+ * output — returns `{ kind: "error" }`; nothing throws, so a caller on the
+ * push path can swallow it.
+ */
+export async function resolveOpenPrForBranch(
+	branch: string,
+	cwd: string | undefined,
+	runGh: GhRunner,
+): Promise<BranchPrLookup> {
+	const name = branch.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : branch;
+	if (name.length === 0) return { kind: "none" };
+	const res = await runGh(
+		["pr", "list", "--head", name, "--state", "open", "--json", "number", "--limit", "1"],
+		cwd,
+	);
+	if (!res.ok) {
+		return { kind: "error", error: `gh pr list failed: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300)}` };
+	}
+	let data: unknown;
+	try {
+		data = JSON.parse(res.stdout);
+	} catch {
+		return { kind: "error", error: "gh pr list returned non-JSON output" };
+	}
+	if (!Array.isArray(data)) {
+		return { kind: "error", error: "gh pr list returned a non-array result" };
+	}
+	for (const entry of data) {
+		const number = Number((entry as { number?: unknown })?.number);
+		if (Number.isInteger(number) && number > 0) return { kind: "found", number };
+	}
+	if (data.length === 0) return { kind: "none" };
+	return { kind: "error", error: "gh pr list returned entries without a usable number" };
+}
