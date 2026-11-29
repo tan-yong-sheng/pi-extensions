@@ -95,12 +95,12 @@ function isHelp(argv: string[]): boolean {
 
 /**
  * Pi loads the agent dir's `extensions/` AND every `-e` path, so an extension
- * that exists in both places runs twice: both copies' hooks fire for the same
- * tool call (measured on 1.7.0 — two probe copies each logged the call), and
- * either copy's block ends it, so the refusal you read may come from the agent
- * dir's copy rather than the one under test. Tool-name conflicts themselves are
- * diagnostics, not a load error; a duplicated MCP server name is the exception
- * and throws at load. `--agent-dir` is the escape hatch.
+ * that exists in both places is loaded twice. What that costs depends on what
+ * the two copies register (both measured on 1.7.0): the same tool name is a
+ * hard load error — `Tool "…" conflicts with …`, exit 1, nothing runs — while
+ * duplicated hooks both load and both fire for the same tool call, so either
+ * copy's block ends it and the refusal you read may come from the agent dir's
+ * copy rather than the one under test. `--agent-dir` is the escape hatch.
  */
 function agentDirFor(opts: Options): string {
 	// Mirrors the spawn env below: `--env` wins over `--agent-dir`.
