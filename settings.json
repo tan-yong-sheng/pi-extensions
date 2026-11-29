@@ -1,5 +1,9 @@
 {
-  "extensions": [],
+  "extensions": [
+    "-extensions/orca-agent-status.ts",
+    "-extensions/orca-prefill.ts",
+    "-extensions/orca-titlebar-spinner.ts"
+  ],
   "defaultModel": "group/router-coding",
   "defaultProvider": "magpie",
   "compaction": {
@@ -18,7 +22,7 @@
     "autoResize": true,
     "blockImages": false
   },
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.7.0",
   "markdown": {
     "mermaid": "streaming"
   },
@@ -27,7 +31,6 @@
   ],
   "packages": [
     "npm:@tmustier/pi-session-recap",
-    "npm:pi-cross-session",
     "npm:@arhen/pi-core-skill-tool",
     "npm:billion-context",
     {
@@ -60,12 +63,17 @@
   },
   "transport": "auto",
   "deviceId": "2ff9966e-9175-4dc8-926d-e49191170d32",
-  "showCacheMissNotices": true,
   "fullscreenScrollbar": "auto",
   "steeringMode": "one-at-a-time",
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@tmustier/pi-queue-steer\",\"scope\":\"user\"}": "0.2.2",
     "{\"source\":\"npm:@tmustier/pi-session-recap\",\"scope\":\"user\"}": "0.6.1"
   },
-  "followUpMode": "all"
+  "followUpMode": "all",
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  }
 }
