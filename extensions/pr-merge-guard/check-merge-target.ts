@@ -1,9 +1,9 @@
 import type { MergeTarget, MergeVerdict } from "./types.ts";
 import { DEFAULT_HOSTS, parsePrUrl, sameCommit } from "./command-target.ts";
 import { evaluateMerge } from "./evaluate-merge.ts";
-import type { GhRunner } from "./gh-runner.ts";
-import { fetchSnapshot, parseRepoOverride, resolveViaPrView } from "./snapshot.ts";
-import type { ResolvedPr } from "./snapshot.ts";
+import type { GhRunner } from "../lib/pr-snapshot.ts";
+import { fetchSnapshot, parseRepoOverride, resolveViaPrView } from "../lib/pr-snapshot.ts";
+import type { ResolvedPr } from "../lib/pr-snapshot.ts";
 import { fetchHeadOid, fetchPullRequestById } from "./review-threads.ts";
 
 export async function checkMergeTarget(

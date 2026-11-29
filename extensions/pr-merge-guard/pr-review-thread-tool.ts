@@ -1,8 +1,8 @@
 import { Type } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { GhRunner } from "./gh-runner.ts";
-import { resolveViaPrView } from "./snapshot.ts";
-import type { ResolvedPr } from "./snapshot.ts";
+import type { GhRunner } from "../lib/pr-snapshot.ts";
+import { resolveViaPrView } from "../lib/pr-snapshot.ts";
+import type { ResolvedPr } from "../lib/pr-snapshot.ts";
 import type { ReviewThread } from "./review-threads.ts";
 
 // ---------------------------------------------------------------------------
