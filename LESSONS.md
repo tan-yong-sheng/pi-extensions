@@ -193,3 +193,11 @@ The Reply Desk (a human approval page before the loop posts publicly) and the
 community-PR trust boundary are deferred. Revisit when the first PR from
 someone other than the owner arrives; until then the owner is the only
 reviewer and there is nothing to approve.
+
+The second trigger fired on 2026-11-29: PR #256 from @app/kody-ai was the
+first non-owner PR (a config-init PR from the Kodus review bot, closed
+unmerged). That is one closed PR, not a reviewable contribution, so the
+trust boundary stays deferred — but the deferred text no longer holds
+"until then the owner is the only reviewer". Whoever picks this up next
+should decide what a bot-authored config PR deserves: read-only triage
+with no merge authority, versus the same path a human gets.
