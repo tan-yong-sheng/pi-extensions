@@ -8,7 +8,7 @@ import {
   type GitResult,
   type GitRunner,
 } from "./repo-gates.ts";
-import { findPushSites, pushSourceRef } from "../git-trunk-commit-guard.ts";
+import { findPushSites, PUSH_DESTINATION_UNKNOWN, pushDestinationRef, pushSourceRef } from "../git-trunk-commit-guard.ts";
 
 // The gates are only as trustworthy as their decision logic, so these tests
 // drive each verdict through a fake git runner keyed on the exact argv the
@@ -374,11 +374,52 @@ describe("pushSourceRef", () => {
   });
 });
 
+describe("pushDestinationRef", () => {
+  test("uses the refspec destination side", () => {
+    expect(pushDestinationRef(["origin", "feature:main"])).toBe("main");
+    expect(pushDestinationRef(["origin", "HEAD:main"])).toBe("main");
+    expect(pushDestinationRef(["origin", "+HEAD:refs/heads/new"])).toBe("refs/heads/new");
+  });
+
+  test("a bare refspec names the same ref on both sides", () => {
+    expect(pushDestinationRef(["origin", "feature"])).toBe("feature");
+    expect(pushDestinationRef(["origin", "HEAD"])).toBe("HEAD");
+  });
+
+  test("is unknown when the push does not name one ref", () => {
+    expect(pushDestinationRef(["origin"])).toBe(PUSH_DESTINATION_UNKNOWN);
+    expect(pushDestinationRef(["origin", "a", "b"])).toBe(PUSH_DESTINATION_UNKNOWN);
+    expect(pushDestinationRef(["origin", "src:"])).toBe(PUSH_DESTINATION_UNKNOWN);
+  });
+
+  test("skips push options and their values", () => {
+    expect(pushDestinationRef(["-o", "ci.skip", "origin", "main"])).toBe("main");
+    expect(pushDestinationRef(["--force-with-lease", "origin", "feature:main"])).toBe("main");
+  });
+});
+
 describe("findPushSites", () => {
   test("finds a plain push", () => {
     const sites = findPushSites("git push origin HEAD", "/repo");
     expect(sites).toHaveLength(1);
     expect(sites[0]?.cwd).toBe("/repo");
+  });
+
+  test("exposes the remote branch each push writes to", () => {
+    const colon = findPushSites("git push origin feature:main", "/repo");
+    expect(colon[0]?.destination).toBe("main");
+    expect(colon[0]?.source).toBe("feature");
+    const bare = findPushSites("git push origin feature", "/repo");
+    expect(bare[0]?.destination).toBe("feature");
+    const head = findPushSites("git push origin HEAD:main", "/repo");
+    expect(head[0]?.destination).toBe("main");
+    const unknown = findPushSites("git push origin", "/repo");
+    expect(unknown[0]?.destination).toBe(PUSH_DESTINATION_UNKNOWN);
+  });
+
+  test("keeps each push site's own destination in one command", () => {
+    const sites = findPushSites("git push origin a:b && git push upstream c", "/repo");
+    expect(sites.map((s) => s.destination)).toEqual(["b", "c"]);
   });
 
   test("skips --dry-run, --delete and --tags", () => {
