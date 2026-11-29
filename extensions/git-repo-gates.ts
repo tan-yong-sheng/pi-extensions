@@ -50,6 +50,9 @@ import {
   type PrSizeVerdict,
   type DivergenceVerdict,
 } from "./lib/repo-gates.ts";
+import { lookupPrHealth } from "./lib/pr-health-lookup.ts";
+import { PUSH_DESTINATION_UNKNOWN } from "./git-trunk-commit-guard.ts";
+import { defaultRunGh, type GhRunner } from "./lib/pr-snapshot.ts";
 
 /** Bind a git runner to a commit/push site's cwd and git globals. */
 function runnerFor(site: CommitSite): GitRunner {
@@ -131,7 +134,7 @@ function warn(ctx: ExtensionContext, pi: ExtensionAPI, message: string): void {
   }
 }
 
-export default function repoGates(pi: ExtensionAPI) {
+export default function repoGates(pi: ExtensionAPI, runGh: GhRunner = defaultRunGh) {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBashToolCall(event)) return;
     const command = event.input.command;
@@ -162,7 +165,11 @@ export default function repoGates(pi: ExtensionAPI) {
       }
     }
 
-    // --- push sites: divergence then PR-size ---
+    // --- push sites: divergence then PR-size then PR-health advisory ---
+    // The health lookup is deduped per (cwd, branch) per command: two pushes
+    // to the same branch in one command would otherwise pay for the same
+    // gh round-trips twice.
+    const healthSeen = new Set<string>();
     for (const site of findPushSites(command, ctx.cwd)) {
       if (site.unresolvedTarget) continue;
       const runner = runnerFor(site);
@@ -208,6 +215,24 @@ export default function repoGates(pi: ExtensionAPI) {
           return { block: true, reason: prSizeBlockReason(pr) };
         }
         if (pr.status === "warn") warnings.push(prSizeWarnReason(pr));
+      }
+
+      // Advisory only: an unhealthy open PR on the pushed branch warns but
+      // never blocks. PI_PR_HEALTH_WARN=0 (command prefix or pi env) disables
+      // it; every gh/CLI failure resolves to null inside lookupPrHealth.
+      const healthOff = (siteEnv.PI_PR_HEALTH_WARN || process.env.PI_PR_HEALTH_WARN) === "0";
+      const branch = site.destination;
+      if (!healthOff && branch && branch !== PUSH_DESTINATION_UNKNOWN) {
+        const key = `${site.cwd}\0${branch}`;
+        if (!healthSeen.has(key)) {
+          healthSeen.add(key);
+          try {
+            const health = await lookupPrHealth(branch, site.cwd, runGh);
+            if (health) warnings.push(`pr-health gate: ${health}`);
+          } catch {
+            // Advisory path: a lookup bug must not break the push.
+          }
+        }
       }
     }
 
