@@ -2071,11 +2071,15 @@ export default function (pi: ExtensionAPI) {
 		if (event.aborted) peerService?.latch();
 		void peerService?.flushPending();
 		// At-least-once: confirm peer messages against the transcript and
-		// re-inject any the aborted run's queue cleared. Reconcile also
-		// reclaims terminal records, so it runs whenever the ledger has
-		// work - but not on a settle where it would be a no-op scan.
+		// re-inject records this process never queued (a /reload leaves
+		// them in the ledger with no queue copy). Records this process
+		// queued are never re-injected: the steering queue is
+		// unobservable, so the copy may have survived an abort and a
+		// re-inject would duplicate it. Reconcile also reclaims terminal
+		// records, so it runs whenever the ledger has work - but not on a
+		// settle where it would be a no-op scan.
 		if (!shuttingDown && inboundPeer?.hasWork())
-			await inboundPeer.reconcile(() => ctx.sessionManager.getEntries(), event.aborted);
+			await inboundPeer.reconcile(() => ctx.sessionManager.getEntries());
 		if (shuttingDown || deliveryHost().flushable().length === 0) return;
 		flushSettledNotifies();
 		await refreshFooter();
