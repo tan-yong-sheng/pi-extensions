@@ -183,6 +183,17 @@ a different SHA — use `git cherry` to tell that case apart.**
   kept regardless of how old they looked.
 - Seen 1× (2026-11-29).
 
+**A carried-forward note is a hypothesis until it is re-measured.**
+- The loop's pass-11 note claimed the SDK lockfile made CI typecheck a
+  different SDK than the local checkout. Pass 16 re-measured it in a scratch
+  directory: CI runs `bun install` and never reads `package-lock.json`, so
+  local and CI already run the same SDK 1.7.0. The note was wrong in its
+  conclusion and still pointed at a real problem in the opposite direction —
+  the dependency is a floating `"*"`, so CI drifts with every SDK publish.
+- Re-measure a carried note in `/tmp` before acting on it. It is cheap, and
+  a wrong note that is trusted for several passes still produces wrong work.
+- Seen 1x (2026-11-29).
+
 ## Moved to the rules
 
 - (none yet — the first promotion happens after three distinct days)
