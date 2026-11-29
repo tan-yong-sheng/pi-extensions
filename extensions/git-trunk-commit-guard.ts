@@ -430,6 +430,15 @@ export interface CommitSite {
    */
   source?: string;
   /**
+   * For `git push` sites: the remote side of the single refspec, i.e. the ref
+   * the push writes to (`feature:main` → `main`, bare `feature` → `feature`).
+   * `PUSH_DESTINATION_UNKNOWN` when the push has no refspec (it writes the
+   * current branch under its own name) or lists several — the runtime
+   * resolver fills that in. Kept as written on the command line; a leading
+   * `+` is stripped but `refs/heads/` is not.
+   */
+  destination?: string;
+  /**
    * `VAR=value` assignments that prefixed this command segment (e.g.
    * `PI_PR_SIZE_EXCEPTION="why" git push`). The repo-gates handler honors
    * these over the pi process env, matching shell semantics.
@@ -512,10 +521,10 @@ function isPushSkippable(rest: string[]): boolean {
 }
 
 /**
- * The commit a `git push` sends: the source side of its one refspec. `HEAD`
- * when the push has no refspec (pushes the current branch) or lists several.
+ * The refspec arguments of a `git push`, with the remote name/URL and every
+ * option (and its value) removed. `--` ends option parsing.
  */
-export function pushSourceRef(rest: string[]): string {
+function pushRefspecs(rest: string[]): string[] {
   const refspecs: string[] = [];
   let sawRemote = false;
   for (let i = 0; i < rest.length; i++) {
@@ -531,11 +540,45 @@ export function pushSourceRef(rest: string[]): string {
     }
     refspecs.push(arg);
   }
+  return refspecs;
+}
+
+/** Strips one leading force `+` from a refspec. */
+function stripForce(refspec: string): string {
+  return refspec.startsWith("+") ? refspec.slice(1) : refspec;
+}
+
+/**
+ * The commit a `git push` sends: the source side of its one refspec. `HEAD`
+ * when the push has no refspec (pushes the current branch) or lists several.
+ */
+export function pushSourceRef(rest: string[]): string {
+  const refspecs = pushRefspecs(rest);
   if (refspecs.length !== 1) return "HEAD";
-  const refspec = refspecs[0].startsWith("+") ? refspecs[0].slice(1) : refspecs[0];
+  const refspec = stripForce(refspecs[0]);
   const colon = refspec.indexOf(":");
   const source = colon === -1 ? refspec : refspec.slice(0, colon);
   return source.length > 0 ? source : "HEAD";
+}
+
+/**
+ * Marker for a push whose remote side is not statically known: no refspec, or
+ * several. `?` is not a valid git ref character, so it cannot collide with a
+ * real branch; the runtime resolver replaces it.
+ */
+export const PUSH_DESTINATION_UNKNOWN = "?";
+
+/**
+ * The remote side of a `git push` refspec: what the push writes to. `?` when
+ * the shape is not statically known (see `PUSH_DESTINATION_UNKNOWN`).
+ */
+export function pushDestinationRef(rest: string[]): string {
+  const refspecs = pushRefspecs(rest);
+  if (refspecs.length !== 1) return PUSH_DESTINATION_UNKNOWN;
+  const refspec = stripForce(refspecs[0]);
+  const colon = refspec.indexOf(":");
+  const destination = colon === -1 ? refspec : refspec.slice(colon + 1);
+  return destination.length > 0 ? destination : PUSH_DESTINATION_UNKNOWN;
 }
 
 /**
@@ -595,7 +638,10 @@ function findGitCallSitesIn(command: string, start: CwdState, accept: (git: GitC
     const site: CommitSite = { cwd: cur.path, globals: [...git.globals, ...target.globals] };
     if (unresolved) site.unresolvedTarget = unresolved;
     if (Object.keys(env).length > 0) site.env = env;
-    if (git.subcommand === "push") site.source = pushSourceRef(git.rest);
+    if (git.subcommand === "push") {
+      site.source = pushSourceRef(git.rest);
+      site.destination = pushDestinationRef(git.rest);
+    }
     sites.push(site);
   }
   return sites;
