@@ -115,6 +115,7 @@ import { createCollisionHook } from "./peer/collision-hook.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
+import { createInboundPeerDelivery, type InboundPeerDelivery } from "./peer/inbound-peer.ts";
 import { publishRunIdentity } from "./subagents/run-identity.ts";
 import { collectChildPeerIds, type ChildPeerId } from "./subagents/child-peer-ids.ts";
 import {
@@ -787,6 +788,8 @@ function stopFooter(): void {
 let peerService: PeerService | null = null;
 let peerNotify: ((text: string) => void) | null = null;
 let peerLastStatus: string | null = null;
+// At-least-once peer delivery, rebound on session_start (peer/inbound-peer.ts).
+let inboundPeer: InboundPeerDelivery | null = null;
 const peerGitContext = createGitContext(); // cached git probe for peer rows
 
 const PEER_AUTHORITY =
@@ -1901,6 +1904,18 @@ export default function (pi: ExtensionAPI) {
 		shuttingDown = false;
 		const sessionId = ctx.sessionManager.getSessionId();
 		deliveryHost().beginSession(sessionId ?? undefined);
+		// Rebind at-least-once peer delivery; the ledger file survives reload.
+		// Created after peerNotify is assigned below so a quarantine warning
+		// from the ledger sweep reaches the user.
+		const bindInboundPeer = () => {
+			inboundPeer = createInboundPeerDelivery({
+				agentDir: getAgentDir(),
+				sessionId,
+				authority: PEER_AUTHORITY,
+				send: (message, options) => pi.sendMessage(message, options),
+				notify: (text) => peerNotify?.(text),
+			});
+		};
 		// A reload mid-flight must not strand queued follow-ups: the old
 		// process may have queued notifies whose agent_settled fires here.
 		// Kept (not cleared) ON SAME-ID paths so reconcile-adopted
@@ -1977,6 +1992,7 @@ export default function (pi: ExtensionAPI) {
 				// Best effort; a notice must never break session start.
 			}
 		};
+		bindInboundPeer();
 		const peerName = ctx.sessionManager.getSessionName() ?? (sessionId ? sessionId.slice(0, 8) : "pi");
 		const previousPeer = peerService;
 		peerService = createPeerService({
@@ -1989,22 +2005,11 @@ export default function (pi: ExtensionAPI) {
 			host: {
 				name: peerName,
 				async submit(details: IncomingDetails) {
-					const from = details.from;
-					await pi.sendMessage(
-						{
-							customType: "peer-message",
-							content: `Message from another Pi session "${from.name}" (${from.id}, runtime ${from.ref}):\n${details.text}\n\n${PEER_AUTHORITY}`,
-							display: true,
-							details: {
-								from,
-								text: details.text,
-								summary: details.summary,
-								messageId: details.messageId,
-								sentAt: details.sentAt,
-							},
-						},
-						{ triggerTurn: true, deliverAs: "steer" },
-					);
+					// inboundPeer is bound in session_start; null here means
+					// peer delivery was never bound, so fail loudly rather
+					// than silently drop the message.
+					if (!inboundPeer) throw new Error("peer delivery is not bound to a session");
+					await inboundPeer.submit(details);
 				},
 				canSubmit: () => !shuttingDown,
 				authority: () => PEER_AUTHORITY,
@@ -2058,13 +2063,19 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_compact", () => refreshPeerPresence());
 
-	pi.on("agent_settled", async (event) => {
+	pi.on("agent_settled", async (event, ctx) => {
 		peerService?.setPhase("idle", peerLastStatus ?? undefined);
 		peerLastStatus = null;
 		// An observed cancellation latches inbound refusals; the outbox
 		// keeps such rows and replays them after peer action="resume".
 		if (event.aborted) peerService?.latch();
 		void peerService?.flushPending();
+		// At-least-once: confirm peer messages against the transcript and
+		// re-inject any the aborted run's queue cleared. Reconcile also
+		// reclaims terminal records, so it runs whenever the ledger has
+		// work - but not on a settle where it would be a no-op scan.
+		if (!shuttingDown && inboundPeer?.hasWork())
+			await inboundPeer.reconcile(() => ctx.sessionManager.getEntries(), event.aborted);
 		if (shuttingDown || deliveryHost().flushable().length === 0) return;
 		flushSettledNotifies();
 		await refreshFooter();
@@ -2074,6 +2085,7 @@ export default function (pi: ExtensionAPI) {
 		collisionGuard.onShutdown();
 		const sessionId = ctx.sessionManager.getSessionId();
 		shuttingDown = true;
+		inboundPeer = null;
 		stopPeerPresence();
 		// The peer incarnation ends with the session (reload included):
 		// stop before the reload early-return so the socket and
