@@ -23,6 +23,16 @@
 // it expires and notifies after INBOUND_MAX_AGE_MS. The ledger file
 // persists across /reload, so a restart re-injects what the dead process
 // queued and never re-delivers a message the transcript already shows.
+//
+// pi.sendMessage is fire-and-forget: in Pi 1.7.0 it returns void and
+// swallows async send failures into pi's own error event
+// (agent-session.js bindCore → sendCustomMessage().catch(emitError)), so
+// `await opts.send(...)` below can only reject on a synchronous throw
+// (e.g. an inactive extension). An async send failure is unobservable
+// here: the record keeps its queuedHere marker and expires with a notify
+// after INBOUND_MAX_AGE_MS — the same accepted residual as a destroyed
+// queue copy. The try/catch around each send is kept for the synchronous
+// case and for injected sends that do return a rejecting promise.
 
 import {
 	INBOUND_MAX_AGE_MS,
@@ -201,6 +211,10 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 				queuedHere.add(details.messageId);
 			} catch (error) {
 				counter.pending -= 1;
+				// This catch only fires for a synchronous throw: pi's
+				// sendMessage swallows async failures (see the header
+				// note), so a send that fails after this point leaves the
+				// record queuedHere-marked and it expires via reconcile.
 				// A rejected submit is retried by the peer outbox as
 				// injection_failed, so a record this call created must not
 				// stay behind. A record that already existed (a duplicate
@@ -320,7 +334,10 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 				// persisted would leave the old count, letting the next
 				// settle repeat it forever and bypass the cap. A
 				// crash here consumes an attempt without delivery — bounded
-				// by the cap. A failed send counts as an attempt too.
+				// by the cap. A send that throws synchronously counts as a
+				// failed attempt; an async send failure is unobservable
+				// (fire-and-forget, see the header note) and the record
+				// expires via INBOUND_MAX_AGE_MS instead.
 				try {
 					ledger.recordAttempt(record.messageId);
 				} catch (error) {
