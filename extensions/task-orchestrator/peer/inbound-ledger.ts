@@ -161,25 +161,28 @@ export function sweepExpiredLedgers(
 		try {
 			const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<LedgerFile>;
 			if (!Array.isArray(raw.records)) continue;
-			// A file is stale when its newest record is older than the
-			// retention age, whatever its state: an inflight record that old
-			// is past INBOUND_MAX_AGE_MS, so the owner's reconcile would
-			// expire it at the next settle anyway — and a session that never
-			// settles again would otherwise leak the file forever. An invalid
-			// row is not proof the file is stale: keep it for inspection
-			// rather than deleting the only recoverable copy of a message it
-			// may describe.
+			// A file is stale only when every record is terminal (dropped)
+			// and the newest is older than the retention age. An inflight
+			// record is kept however old: the owner's reconcile is the only
+			// place that can turn it into a visible expired-undelivered
+			// outcome, and a startup sweep must not silently delete the
+			// only copy of an undelivered message before that happens. An
+			// invalid row is not proof the file is stale either: keep it for
+			// inspection rather than deleting the only recoverable copy of
+			// a message it may describe.
 			let newest = -Infinity;
 			let valid = true;
+			let hasInflight = false;
 			for (const row of raw.records) {
 				if (!isRecord(row)) {
 					valid = false;
 					break;
 				}
+				if (row.state === "inflight") hasInflight = true;
 				const stamp = row.droppedAt ?? row.notedAt;
 				if (stamp > newest) newest = stamp;
 			}
-			if (!valid || at - newest <= maxAgeMs) continue;
+			if (!valid || hasInflight || at - newest <= maxAgeMs) continue;
 			rmSync(path, { force: true });
 			removed.push(name);
 		} catch {
