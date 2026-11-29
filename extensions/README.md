@@ -124,7 +124,7 @@ binary either degrades or blocks.
 | Extension | What it does | You'll see | Needs | If the binary is missing |
 |---|---|---|---|---|
 | `git-trunk-commit-guard.ts` | Blocks `git commit` directly on `main`, `master`, `release`, `production` | a refusal instead of the commit | `git` | — |
-| `git-repo-gates.ts` | Applies the repo gates to the agent's own `git commit`/`git push`: 5,000-token file limit, PR size, divergence from the base | a refusal, or a steer message naming the fix | `git` ≥ 2.38, `lib/repo-gates.ts`, `git-trunk-commit-guard.ts` | — |
+| `git-repo-gates.ts` | Applies the repo gates to the agent's own `git commit`/`git push`: 5,000-token file limit, PR size, divergence from the base, plus an advisory push-time warning when the pushed branch's open PR has failing/pending CI or unresolved review threads (`PI_PR_HEALTH_WARN=0` disables; merge-time blocking stays with `pr-merge-guard.ts`) | a refusal, or a steer message naming the fix | `git` ≥ 2.38, `lib/repo-gates.ts`, `git-trunk-commit-guard.ts` | — |
 | `git-branch-move-guard.ts` | Blocks `git switch`/`git checkout` moving a checkout off `main`, `master`, `release`, `production`; steers to a worktree | a refusal naming the worktree alternative | `git` | — |
 | `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
@@ -197,7 +197,9 @@ Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_PR_SIZE_BASE` (the revision the `pr-size` repo gate —
 `git-repo-gates.ts` — compares against; also settable per
 branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked
-PR needs), `WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
+PR needs), `PI_PR_HEALTH_WARN=0` (disables the advisory
+push-time PR-health warning in `git-repo-gates.ts`),
+`WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
 (see header of `task-orchestrator/index.ts`). Backend/selection details:
 `web-browser/README.md`.
 
