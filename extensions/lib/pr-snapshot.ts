@@ -236,7 +236,7 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
  * "only closed/merged PRs" because the query filters `--state open`.
  */
 export type BranchPrLookup =
-	| { kind: "found"; number: number }
+	| { kind: "found"; number: number; owner: string; repo: string }
 	| { kind: "none" }
 	| { kind: "error"; error: string };
 
@@ -254,6 +254,24 @@ export type BranchPrLookup =
  * output — returns `{ kind: "error" }`; nothing throws, so a caller on the
  * push path can swallow it.
  */
+/** The owner/repo the cwd's checkout points at, per the gh CLI. */
+async function repoOfCwd(
+	cwd: string | undefined,
+	runGh: GhRunner,
+): Promise<{ owner: string; repo: string } | null> {
+	const res = await runGh(["repo", "view", "--json", "owner,name"], cwd);
+	if (!res.ok) return null;
+	try {
+		const data = JSON.parse(res.stdout) as { owner?: { login?: unknown }; name?: unknown };
+		const owner = typeof data.owner?.login === "string" ? data.owner.login : "";
+		const name = typeof data.name === "string" ? data.name : "";
+		if (!owner || !name) return null;
+		return { owner, repo: name };
+	} catch {
+		return null;
+	}
+}
+
 export async function resolveOpenPrForBranch(
 	branch: string,
 	cwd: string | undefined,
@@ -262,7 +280,7 @@ export async function resolveOpenPrForBranch(
 	const name = branch.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : branch;
 	if (name.length === 0) return { kind: "none" };
 	const res = await runGh(
-		["pr", "list", "--head", name, "--state", "open", "--json", "number", "--limit", "1"],
+		["pr", "list", "--head", name, "--state", "open", "--json", "number,url", "--limit", "1"],
 		cwd,
 	);
 	if (!res.ok) {
@@ -279,7 +297,15 @@ export async function resolveOpenPrForBranch(
 	}
 	for (const entry of data) {
 		const number = Number((entry as { number?: unknown })?.number);
-		if (Number.isInteger(number) && number > 0) return { kind: "found", number };
+		if (!Number.isInteger(number) || number <= 0) continue;
+		const url = typeof (entry as { url?: unknown }).url === "string" ? (entry as { url: string }).url : "";
+		const parsed = parsePrUrl(url);
+		if (parsed) return { kind: "found", number, owner: parsed.owner, repo: parsed.repo };
+		// gh always reports a URL, but if it ever does not, fall back to the
+		// repository the cwd points at — the same one the push targets.
+		const repo = await repoOfCwd(cwd, runGh);
+		if (repo) return { kind: "found", number, owner: repo.owner, repo: repo.repo };
+		return { kind: "error", error: `could not resolve the repository of PR #${number}` };
 	}
 	if (data.length === 0) return { kind: "none" };
 	return { kind: "error", error: "gh pr list returned entries without a usable number" };

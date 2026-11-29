@@ -28,13 +28,13 @@ function runner(map: Record<string, GhResult>) {
 	return { run, cwds };
 }
 
-const LIST_ARGS = "pr list --head main --state open --json number --limit 1";
+const LIST_ARGS = "pr list --head main --state open --json number,url --limit 1";
 
 describe("resolveOpenPrForBranch", () => {
 	test("returns the open PR number for the branch", async () => {
-		const { run } = runner({ [LIST_ARGS]: ok('[{"number":42}]') });
+		const { run } = runner({ [LIST_ARGS]: ok('[{"number":42,"url":"https://github.com/o/r/pull/42"}]') });
 		const res = await resolveOpenPrForBranch("main", "/repo", run);
-		expect(res).toEqual({ kind: "found", number: 42 } satisfies BranchPrLookup);
+		expect(res).toEqual({ kind: "found", number: 42, owner: "o", repo: "r" } satisfies BranchPrLookup);
 	});
 
 	test("passes the push site cwd through to gh", async () => {
@@ -51,10 +51,10 @@ describe("resolveOpenPrForBranch", () => {
 
 	test("strips a refs/heads/ prefix before querying", async () => {
 		const { run } = runner({
-			"pr list --head new --state open --json number --limit 1": ok('[{"number":7}]'),
+			"pr list --head new --state open --json number,url --limit 1": ok('[{"number":7,"url":"https://github.com/o/r/pull/7"}]'),
 		});
 		const res = await resolveOpenPrForBranch("refs/heads/new", "/repo", run);
-		expect(res).toEqual({ kind: "found", number: 7 });
+		expect(res).toEqual({ kind: "found", number: 7, owner: "o", repo: "r" });
 	});
 
 	test("returns none for an empty branch without calling gh", async () => {
@@ -102,9 +102,9 @@ describe("resolveOpenPrForBranch", () => {
 	});
 
 	test("skips malformed entries and uses the first usable number", async () => {
-		const { run } = runner({ [LIST_ARGS]: ok('[{"number":"x"},{"number":9}]') });
+		const { run } = runner({ [LIST_ARGS]: ok('[{"number":"x"},{"number":9,"url":"https://github.com/o/r/pull/9"}]') });
 		const res = await resolveOpenPrForBranch("main", "/repo", run);
-		expect(res).toEqual({ kind: "found", number: 9 });
+		expect(res).toEqual({ kind: "found", number: 9, owner: "o", repo: "r" });
 	});
 
 	test("errors when every entry lacks a usable number", async () => {

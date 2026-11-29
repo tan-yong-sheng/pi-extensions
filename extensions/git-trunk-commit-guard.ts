@@ -439,6 +439,14 @@ export interface CommitSite {
    */
   destination?: string;
   /**
+   * For `git push` sites with no refspec at all (`git push`,
+   * `git push origin`): the push writes the current branch under its own
+   * name, so the remote side is the runtime HEAD branch. Absent/false when
+   * the push lists refspecs — an unknown `destination` then means several
+   * branches, which no single lookup can name.
+   */
+  barePush?: boolean;
+  /**
    * `VAR=value` assignments that prefixed this command segment (e.g.
    * `PI_PR_SIZE_EXCEPTION="why" git push`). The repo-gates handler honors
    * these over the pi process env, matching shell semantics.
@@ -641,6 +649,7 @@ function findGitCallSitesIn(command: string, start: CwdState, accept: (git: GitC
     if (git.subcommand === "push") {
       site.source = pushSourceRef(git.rest);
       site.destination = pushDestinationRef(git.rest);
+      site.barePush = pushRefspecs(git.rest).length === 0;
     }
     sites.push(site);
   }
