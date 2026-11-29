@@ -199,12 +199,20 @@ const denied = (raw: string, cwd: string) => {
   return RULES.some((rule) => covers(rule, abs) || covers(rule, canonical(abs)));
 };
 
-/** Env vars we can resolve to a real path before the `$`-skip in the bash scan. */
-const KNOWN_ENV_VARS = new Map<string, string>([
-  ["HOME", homedir()],
-  ["USERPROFILE", homedir()],
-  ["XDG_CONFIG_HOME", join(homedir(), ".config")],
-]);
+/**
+ * Env vars we resolve to a real path before the `$`-skip in the bash scan.
+ * Values come from the live environment at expansion time so a relocated
+ * config dir (e.g. XDG_CONFIG_HOME=$HOME/.config/gh) is checked where it
+ * actually lives; the fallbacks only apply when the variable is unset.
+ */
+function knownEnvValue(name: string): string | undefined {
+  switch (name) {
+    case "HOME": return process.env.HOME || homedir();
+    case "USERPROFILE": return process.env.USERPROFILE || homedir();
+    case "XDG_CONFIG_HOME": return process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+    default: return undefined;
+  }
+}
 
 /**
  * Expand `$VAR`/`${VAR}` for KNOWN_ENV_VARS. Returns null when the token still
@@ -213,16 +221,20 @@ const KNOWN_ENV_VARS = new Map<string, string>([
  */
 function expandKnownEnvVars(token: string): string | null {
   const expanded = token.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => {
-    const v = KNOWN_ENV_VARS.get(name);
+    const v = knownEnvValue(name);
     return v === undefined ? m : v;
   });
   return expanded.includes("$") ? null : expanded;
 }
 
 /**
- * Per-target denial counter (#168). Module scope = session scope: a /reload or
- * /new re-imports this file and resets it; within one session the count for a
- * given target only ever goes up, which is what lets us stop a retry loop.
+ * Per-target denial counter (#168). Module scope persists across handler
+ * invocations within a session, so session_start clears it: a new session
+ * (and a /reload re-import) starts clean, while within one session the count
+ * for a given target only ever goes up - which is what lets us stop a retry
+ * loop. The key is the canonical path, not the spelling the tool used, so
+ * `cat ~/.aws/credentials`, `cat $HOME/.aws/credentials` and a symlinked
+ * alias all share one counter.
  */
 const DENIAL_LIMIT = 3;
 const denialCounts = new Map<string, number>();
@@ -251,7 +263,14 @@ export default function(pi: ExtensionAPI) {
       for (const t of tokens) {
         if (t.startsWith("-") && t.length > 1) {
           const eq = t.indexOf("=");
-          if (eq > 0 && eq < t.length - 1) targets.push(t.slice(eq + 1));
+          if (eq > 0 && eq < t.length - 1) {
+            // `--opt=$HOME/...` needs the same env expansion as a bare
+            // `$`-token, otherwise the value is checked as a literal string
+            // that resolves nowhere near the protected file (PR #202 review).
+            const value = t.slice(eq + 1);
+            const expanded = value.startsWith("$") ? expandKnownEnvVars(value) : value;
+            if (expanded !== null) targets.push(expanded);
+          }
           continue;
         }
         if (t.startsWith("$")) {
@@ -274,8 +293,11 @@ export default function(pi: ExtensionAPI) {
     const hit = targets.find((t) => denied(t, ctx.cwd));
     if (!hit) return;
 
-    const count = (denialCounts.get(hit) ?? 0) + 1;
-    denialCounts.set(hit, count);
+    // Count against the canonical path so different spellings of the same
+    // file share the retry budget (PR #202 review).
+    const key = canonical(resolve(ctx.cwd, hit.replace(/^~(?=\/|$)/, homedir())));
+    const count = (denialCounts.get(key) ?? 0) + 1;
+    denialCounts.set(key, count);
 
     const attempt = `[attempt ${count}/${DENIAL_LIMIT}]`;
     const stopping = count >= DENIAL_LIMIT;
@@ -288,5 +310,9 @@ export default function(pi: ExtensionAPI) {
     // terminate:true only takes effect when every result in the batch sets it,
     // so a parallel batch with one allowed call won't stop early - best effort.
     return stopping ? { block: true, reason, terminate: true } : { block: true, reason };
+  });
+
+  pi.on("session_start", () => {
+    denialCounts.clear();
   });
 }
