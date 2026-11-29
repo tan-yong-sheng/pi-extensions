@@ -52,8 +52,8 @@ import { isBashToolCall } from "../lib/bash-tool-call.ts";
 import { createDependencyReporter } from "../lib/dependency-notify.ts";
 import { guardCommand } from "./guard-command.ts";
 import { PR_REVIEW_THREAD_TOOL, PrReviewThreadParams, formatUnresolvedThreads, resolveToolPr, textResult } from "./pr-review-thread-tool.ts";
-import { defaultRunGh } from "./gh-runner.ts";
-import type { GhRunner } from "./gh-runner.ts";
+import { defaultRunGh } from "../lib/pr-snapshot.ts";
+import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { checkThreadOwnership, fetchReviewThreads, replyToReviewThread, resolveReviewThread } from "./review-threads.ts";
 
 // ---------------------------------------------------------------------------
@@ -261,8 +261,8 @@ export {
 } from "./command-target.ts";
 export { evaluateMerge } from "./evaluate-merge.ts";
 export { findMergeSites } from "./merge-sites.ts";
-export { defaultRunGh } from "./gh-runner.ts";
-export type { GhResult, GhRunner } from "./gh-runner.ts";
+export { defaultRunGh } from "../lib/pr-snapshot.ts";
+export type { GhResult, GhRunner } from "../lib/pr-snapshot.ts";
 export {
   fetchHeadOid,
   fetchPullRequestById,
@@ -271,8 +271,8 @@ export {
   resolveReviewThread,
 } from "./review-threads.ts";
 export type { ReviewThread, ThreadListResult } from "./review-threads.ts";
-export { fetchSnapshot } from "./snapshot.ts";
-export type { SnapshotResult } from "./snapshot.ts";
+export { fetchSnapshot } from "../lib/pr-snapshot.ts";
+export type { SnapshotResult } from "../lib/pr-snapshot.ts";
 export { formatUnresolvedThreads } from "./pr-review-thread-tool.ts";
 export { checkMergeTarget } from "./check-merge-target.ts";
 export type { MergeTarget, MergeVerdict, PrSnapshot } from "./types.ts";
