@@ -20,7 +20,8 @@
  * 3 the run exceeded --timeout-ms, 4 the session produced no tool call (so it
  * cannot demonstrate anything about a guard) or `pi` itself failed.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { boundedText } from "../../../../lib/output-limits.ts";
 
@@ -90,6 +91,57 @@ function isHelp(argv: string[]): boolean {
 	// Only a bare flag counts. A prompt or expectation may legitimately contain
 	// "-h" (e.g. an `ls -h` journey), so values are not scanned.
 	return argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h");
+}
+
+/**
+ * Pi loads the agent dir's `extensions/` AND every `-e` path, so an extension
+ * that exists in both places runs twice: both copies' hooks fire for the same
+ * tool call (measured on 1.7.0 — two probe copies each logged the call), and
+ * either copy's block ends it, so the refusal you read may come from the agent
+ * dir's copy rather than the one under test. Tool-name conflicts themselves are
+ * diagnostics, not a load error; a duplicated MCP server name is the exception
+ * and throws at load. `--agent-dir` is the escape hatch.
+ */
+function agentDirFor(opts: Options): string {
+	// Mirrors the spawn env below: `--env` wins over `--agent-dir`.
+	return opts.env.PI_CODING_AGENT_DIR ?? opts.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+}
+
+/** Path of the extension relative to the `extensions/` directory it sits in. */
+function extensionKey(path: string): string {
+	const marker = "/extensions/";
+	const at = path.lastIndexOf(marker);
+	if (at !== -1) return path.slice(at + marker.length);
+	return path.split("/").pop() ?? path;
+}
+
+/** A `-path` entry in the agent dir's settings.json disables that extension. */
+function isDisabledInSettings(agentDir: string, live: string): boolean {
+	let settings: { extensions?: unknown };
+	try {
+		settings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")) as { extensions?: unknown };
+	} catch {
+		return false;
+	}
+	const entries = Array.isArray(settings.extensions) ? settings.extensions : [];
+	for (const entry of entries) {
+		if (typeof entry !== "string" || !entry.startsWith("-")) continue;
+		const target = entry.slice(1);
+		const resolved = isAbsolute(target) ? target : join(agentDir, target);
+		if (resolve(resolved) === resolve(live)) return true;
+	}
+	return false;
+}
+
+function liveCollision(opts: Options): string | null {
+	const agentDir = agentDirFor(opts);
+	for (const ext of opts.exts) {
+		const live = join(agentDir, "extensions", extensionKey(ext));
+		if (resolve(live) === resolve(ext)) continue;
+		if (!existsSync(live) || isDisabledInSettings(agentDir, live)) continue;
+		return `${ext} (the agent dir already provides ${live})`;
+	}
+	return null;
 }
 
 function parseArgs(argv: string[]): Parsed {
@@ -169,6 +221,15 @@ function parseArgs(argv: string[]): Parsed {
 	if (opts.label === "") fail("--label is required");
 	if (!/^[A-Za-z0-9._-]+$/.test(opts.label)) fail("--label may only contain A-Za-z0-9._-");
 	if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) fail("--timeout-ms must be a positive number");
+	const collision = liveCollision(opts);
+	if (collision !== null) {
+		console.error(
+			`drive.ts: ${collision} — Pi would load both copies, both copies' hooks run for the same tool call and either ` +
+				`copy can be the one that refuses, so the result would not be attributable to the copy under test. ` +
+				`Pass --agent-dir <isolated dir> so only the extension under test is present.`,
+		);
+		process.exit(2);
+	}
 	return opts;
 }
 
