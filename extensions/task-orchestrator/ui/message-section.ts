@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { cleanName } from "../peer/protocol.ts";
+import { cleanName, messageKeyFor } from "../peer/protocol.ts";
 import type { PeerInbox } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
 
@@ -39,10 +39,10 @@ export type MessageRow = {
 	state: string;
 };
 
-/** How many pane rows one direction contributes before the pane stops
- * growing. The pane has a fixed height; a long history must not push the
- * message being read off the screen. */
-export const MESSAGE_PANE_ROW_CAP = 20;
+/** How many durable outbox rows the pane renders. The outbox grows for
+ * days, so the pane must not materialize and sort all of it on every
+ * render - the list entry carries the true counts instead. */
+export const MESSAGE_OUTBOX_ROW_CAP = 50;
 
 function flat(text: string, max = 80): string {
 	const one = text.replace(/\s+/g, " ").trim();
@@ -91,7 +91,10 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 	for (const record of inbox?.history ?? []) {
 		rows.push({
 			direction: "in",
-			id: `in:${record.messageId}`,
+			// messageIds are only unique per sender, so the row id carries the
+			// sender's instance id too - otherwise two peers reusing an id
+			// would select each other's message.
+			id: `in:${messageKeyFor(record.instanceId, record.messageId)}`,
 			at: record.receivedAt,
 			peer: peerLabel(record.from.name, record.from.ref),
 			summary: flat(bodyText(record.summary || record.text), 80),
@@ -102,7 +105,14 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 
 	// The durable outbox row, not the unified view row: the view row drops the
 	// body, and the pane exists to show the body.
-	for (const row of messages.outbox ?? []) {
+	//
+	// The outbox accumulates for days, so only the newest rows are rendered
+	// (plus every pending row: a pending send is what the reader looks for).
+	// `messageCounts` still reports the true totals.
+	const outbox = messages.outbox ?? [];
+	const pending = outbox.filter((row) => row.state === "pending");
+	const settled = newestBy(outbox.filter((row) => row.state !== "pending"), MESSAGE_OUTBOX_ROW_CAP, (row) => row.createdAt);
+	for (const row of [...pending, ...settled]) {
 		rows.push({
 			direction: "out",
 			id: `out:${row.id}`,
@@ -117,7 +127,31 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 	// Newest first, across both directions. Sort is stable, so messages that
 	// share a millisecond keep the order they arrived in instead of wobbling
 	// between renders.
-	return rows.sort((a, b) => b.at - a.at).slice(0, MESSAGE_PANE_ROW_CAP);
+	return rows.sort((a, b) => b.at - a.at);
+}
+
+/** The newest `cap` items by `at`, without sorting the whole list. */
+function newestBy<T>(items: readonly T[], cap: number, at: (item: T) => number): T[] {
+	if (items.length <= cap) return [...items];
+	const kept: T[] = [];
+	for (const item of items) {
+		if (kept.length < cap) {
+			kept.push(item);
+			continue;
+		}
+		let oldest = 0;
+		for (let index = 1; index < kept.length; index++) if (at(kept[index]!) < at(kept[oldest]!)) oldest = index;
+		if (at(item) > at(kept[oldest]!)) kept[oldest] = item;
+	}
+	return kept;
+}
+
+/** True traffic counts: what the list entry shows, independent of how many
+ * rows the pane renders. */
+export function messageCounts(messages: PeerMessages): { total: number; inbound: number; outbound: number } {
+	const inbound = messages.inbox?.history?.length ?? 0;
+	const outbound = messages.outbox?.length ?? 0;
+	return { total: inbound + outbound, inbound, outbound };
 }
 
 /** The single list row: how much traffic, and when the newest arrived. */
@@ -125,13 +159,16 @@ export function messageSectionRow(messages: PeerMessages, width: number, theme: 
 	const rows = messageRows(messages);
 	if (rows.length === 0) return "";
 
-	const inCount = rows.filter((row) => row.direction === "in").length;
-	const outCount = rows.length - inCount;
+	// The counts are the true traffic, not the number of rendered rows: the
+	// pane renders a window, the list entry reports everything.
+	const counts = messageCounts(messages);
+	const inCount = counts.inbound;
+	const outCount = counts.outbound;
 	const newest = rows[0]!;
 	const when = messageStamp(newest.at);
 	const parts = [
 		theme.fg("accent", "Messages"),
-		theme.fg("muted", `(${rows.length})`),
+		theme.fg("muted", `(${counts.total})`),
 		inCount ? theme.fg("success", `${inCount} in`) : "",
 		outCount ? theme.fg("warning", `${outCount} out`) : "",
 		theme.fg("muted", when),

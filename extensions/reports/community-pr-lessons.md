@@ -36,8 +36,8 @@ One entry per merged or rejected community PR. Format:
 
 ### PR #201 — feat(extensions): add pr-merge-guard for unresolved review threads
 - **Author:** @tan-yong-sheng
-- **Decision:** merged (09b6553 after a6dfaec base)
-- **Lesson:** A 1,926-line client-side merge guard can be verified purely locally: read both files line-by-line, `bun test` targeted (68 pass) + full suite (2174 pass / 0 fail) + sdk-gate, then merge with `--match-head-commit`-style pinning. Two non-blocking gaps recorded in the PR comment: REST/GraphQL merge spellings get no head pin (TOCTOU window), and `pr_review_thread` accepts owner/repo params it never uses. Bot-only PRs still need local evidence — this repo's CI has no GitHub-approval requirement.
+- **Decision:** merged (a6dfaec)
+- **Lesson:** A 1,926-line client-side merge guard can be verified purely locally: read both files line-by-line, `bun test` targeted (68 pass) + full suite (2174 pass / 0 fail) + sdk-gate, then merge with `--match-head-commit`-style pinning. Two non-blocking gaps recorded in the PR comment: REST/GraphQL merge spellings get no head pin (TOCTOU window), and `pr_review_thread` did honour an owner/repo/number selector (corrected 2026-11-30: the tool has since been removed entirely — review threads are now the `pr-review-threads` skill per ADR-0007, PR #284). Bot-only PRs still need local evidence — this repo's CI has no GitHub-approval requirement.
 
 ### PR #202 — fix(protected-paths): resolve known env vars, add missing DENY entries, stop retry loops
 - **Author:** @tan-yong-sheng
