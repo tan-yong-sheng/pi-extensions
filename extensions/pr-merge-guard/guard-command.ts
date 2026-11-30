@@ -38,7 +38,7 @@ export function remediesFor(
   );
   add(
     "ci-pending",
-    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the checks finish, not when the PR is green (exit 1 = a check failed, 8 = still pending); do not poll \`gh pr checks\`.`,
+    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the checks finish, not when the PR is green (exit 0 = all passed, 8 = still pending, other nonzero = a check failed or no checks exist yet, so read its output); do not poll \`gh pr checks\`.`,
   );
   add("ci-failing", `CI failed: \`gh pr checks ${n}${repo}\` names the failing job; fix it and push again.`);
   add("conflict", "Conflicts: fetch the base branch, rebase this branch onto it, and push.");

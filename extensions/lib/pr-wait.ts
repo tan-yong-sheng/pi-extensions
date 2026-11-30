@@ -14,10 +14,11 @@ import { shellQuote } from "./shell-quote.ts";
 
 /**
  * Exact command that waits for one PR's checks instead of polling by hand.
- * `gh pr checks` exit codes: 0 when every check passed, 1 when one failed,
- * 8 when they are still pending. `--watch` returns once the checks finish, so
- * a return means the checks ended, not that the PR is green or ready: a
- * failing check or a draft comes back too.
+ * `gh pr checks` exit codes: 0 when every check passed, 8 when they are still
+ * pending, and any other nonzero exit when a check failed or the command itself
+ * failed (a branch with no checks created yet exits nonzero too). `--watch`
+ * returns once the checks finish, so a return means the checks ended, not that
+ * the PR is green or ready: a failing check or a draft comes back too.
  */
 export function prWaitCommand(pr: number | string, repo?: string): string {
 	const args = ["gh pr checks", shellQuote(String(pr))];
