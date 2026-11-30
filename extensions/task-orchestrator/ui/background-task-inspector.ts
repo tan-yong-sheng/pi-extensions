@@ -26,6 +26,7 @@ import {
 	detailWindow,
 	allocateGroupRows,
 	GROUP_CHROME_ROWS,
+	MESSAGES_SECTION_ROWS,
 	overlayPlan,
 	overlayRowBudget,
 	priorityRows,
@@ -1022,7 +1023,7 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				if (messagesLine) out.push(messagesLine);
+				if (messagesLine && rows >= 2) out.push(messagesLine);
 				return out.slice(0, rows);
 			}
 			// A budget too small for the summary fence AND a task row must not
@@ -1031,9 +1032,10 @@ export class TaskInspector implements Component {
 			// task row to — leaving the overlay with neither the summary nor a
 			// task. The fence only shows when what is left can still render a
 			// group title plus a task.
-			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - (messagesRow ? 1 : 0);
+			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - (messagesRow ? MESSAGES_SECTION_ROWS : 0);
 			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
 			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
+			const messageSeparatorRows = messagesRow && rows - summaryCost - groups.length * GROUP_CHROME_ROWS >= MESSAGES_SECTION_ROWS ? 1 : 0;
 			if (showSummary) {
 				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}${this.peerTotal > 0 ? theme.fg("dim", ` · peers ${this.peerTotal}`) : ""}`);
 				out.push("");
@@ -1050,7 +1052,7 @@ export class TaskInspector implements Component {
 					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
 						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
 				})),
-				Math.max(0, rows - summaryCost - (messagesRow ? 1 : 0)),
+				Math.max(0, rows - summaryCost - messageSeparatorRows - (messagesRow ? 1 : 0)),
 				// The group holding the cursor is never released.
 				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
 			);
@@ -1115,7 +1117,10 @@ export class TaskInspector implements Component {
 			// Hard guarantee: the summary block alone can exceed a tiny budget
 			// (it is emitted before any group allocation runs), and the frame must
 			// never be taller than the host will composite.
-			if (messagesLine) out.push(messagesLine);
+			if (messagesLine) {
+				if (messageSeparatorRows) out.push("");
+				out.push(messagesLine);
+			}
 			return out.slice(0, rows);
 		};
 
