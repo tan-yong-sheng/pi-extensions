@@ -239,6 +239,10 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// event about the same set would only repeat what was just said.
 		known = new Map(peers.map((peer) => [peer.id, peer]));
 		pending.clear();
+		// The snapshot states who is live, so what the model was last told
+		// must be re-baselined with it. A peer absent now keeps no
+		// "joined" claim, so its next arrival is announced again.
+		announced.clear();
 		for (const peer of peers) announced.set(peer.id, "joined");
 		void say(formatSnapshot(peers, maxInline));
 	}

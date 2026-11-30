@@ -362,6 +362,29 @@ describe("the settle window", () => {
 		presence.stop();
 	});
 
+	test("a peer that rejoins after a refresh is announced again", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 5_000,
+			throttleMs: 5_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [];
+		presence.refresh();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		peers = [peer("alice")];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(true);
+		presence.stop();
+	});
+
 	test("a rejoin after a reported departure is announced again", async () => {
 		const said: string[] = [];
 		let peers: PresencePeer[] = [peer("alice")];
