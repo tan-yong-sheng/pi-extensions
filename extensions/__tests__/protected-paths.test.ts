@@ -273,3 +273,16 @@ describe("protected-paths: /proc/self magic links (#167 vector #3)", () => {
     expect(r).toBeUndefined();
   });
 });
+
+describe("protected-paths: /proc/self/cwd/.. ordering (PR #281 review)", () => {
+  it("blocks /proc/self/cwd/.. when parent-of-cwd lands on a protected path", async () => {
+    const call = setup();
+    // cwd = ~/proj → /proc/self/cwd/../.config/magpie = ~/.config/magpie.
+    // resolve() must NOT collapse `cwd/..` lexically against /proc/self first.
+    const ctx = { cwd: join(homedir(), "proj"), hasUI: false };
+    const r = (await call(bash("cat /proc/self/cwd/../.config/magpie/sync.json"), ctx)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+});

@@ -189,20 +189,21 @@ function canonical(p: string): string {
 }
 
 const denied = (raw: string, cwd: string) => {
-  let abs = resolve(cwd, raw.replace(/^~(?=\/|$)/, homedir()));
-
+  // Expand ~ and the /proc/self magic links on the RAW token, before
+  // resolve() normalizes: path.resolve would collapse `cwd/..` lexically
+  // against `/proc/self` and destroy the symlink semantics (PR #281 review).
   // /proc/self/{cwd,root} are magic symlinks a command resolves against its
   // own process: cwd is the command's cwd (ctx.cwd here) and root is /. Left
   // literal they launder a protected path past every rule (#167 vector #3).
   // Other pids' /proc/<pid>/cwd stay a ceiling - the kernel only lets a
   // process read its own magic links without ptrace permission.
-  if (abs.startsWith("/proc/self/")) {
-    abs = resolve(
-      abs
-        .replace(/^\/proc\/self\/cwd(?=\/|$)/, () => cwd)
-        .replace(/^\/proc\/self\/root(?=\/|$)/, () => "/"),
-    );
+  let p = raw.replace(/^~(?=\/|$)/, homedir());
+  if (p.startsWith("/proc/self/")) {
+    p = p
+      .replace(/^\/proc\/self\/cwd(?=\/|$)/, () => cwd)
+      .replace(/^\/proc\/self\/root(?=\/|$)/, () => "/");
   }
+  const abs = resolve(cwd, p);
 
   // Name rules stay lexical: the name is what the caller typed, and resolving
   // every candidate would cost a realpath syscall per rule on every call.
