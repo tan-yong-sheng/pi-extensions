@@ -14,12 +14,23 @@
 
 import {
 	isActiveTask,
+	isManagedGroup,
 	taskSessionIdOf,
 	taskState,
 	type PueueTask,
 } from "../model/task-state.ts";
 
 const PEER_ACTIVITY_ORDER: readonly string[] = ["running", "paused", "queued", "stashed"];
+
+/** Keep only tasks from groups this extension manages.
+ *
+ * The Pueue daemon is shared across every session on the machine, so an
+ * unrelated group's tasks must never reach the peer listing. Same rule the
+ * task listing applies (`isManagedGroup`), applied before anything is
+ * counted or attributed. */
+export function managedPeerTasks(tasks: readonly PueueTask[]): PueueTask[] {
+	return tasks.filter((task) => isManagedGroup(task.group));
+}
 
 /** Counts-only activity for `peer action="peers"`: pull-only, computed from
  * the caller's Pueue snapshot, and limited to state counts so labels,

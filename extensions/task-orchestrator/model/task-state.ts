@@ -447,7 +447,7 @@ export function pausedGroupsOf(state: PueueState): Set<string> {
 	return groupsHolding(state, "paused");
 }
 
-function isManagedGroup(groupName: unknown): boolean {
+export function isManagedGroup(groupName: unknown): boolean {
 	return typeof groupName === "string" && (groupName === GROUP || groupName.startsWith(`${SESSION_GROUP_PREFIX}${GROUP}-`));
 }
 
