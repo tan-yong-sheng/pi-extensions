@@ -1,4 +1,4 @@
-// pr-body-check.ts — gate the pr skill's Summary/Evidence/Merge Danger
+// pr-body-check.ts — gate the pr skill's six-section
 // template at `gh pr create`, and nudge after it.
 //
 // Why this exists: PR review bots (coderabbit, cubic, devin, gemini) decide
@@ -41,23 +41,50 @@ const MAX_NOTE_CHARS = 1600;
 /** `gh pr view` runs on a short leash: a slow network must not delay the create result. */
 const GH_TIMEOUT_MS = 5000;
 
-/** The three template sections, in the order the note lists them. */
-export type PrBodySection = "summary" | "evidence" | "mergeDanger";
+/** The six template sections, in the order the note lists them. */
+export type PrBodySection =
+  | "summary"
+  | "evidence"
+  | "testing"
+  | "risk"
+  | "howToRevert"
+  | "mergeDanger";
 
-export const SECTION_ORDER: readonly PrBodySection[] = ["summary", "evidence", "mergeDanger"];
+export const SECTION_ORDER: readonly PrBodySection[] = [
+  "summary",
+  "evidence",
+  "testing",
+  "risk",
+  "howToRevert",
+  "mergeDanger",
+];
 
 const SECTION_LABELS: Record<PrBodySection, string> = {
   summary: "Summary",
   evidence: "Evidence",
+  testing: "Testing",
+  risk: "Risk",
+  howToRevert: "How to revert",
   mergeDanger: "Merge Danger",
 };
 
 /** Headings that count as each section, normalized (lowercase, single-spaced,
- * trailing punctuation stripped). */
+ * trailing punctuation stripped). `testing`, `risk` and `howToRevert` are
+ * their own sections now; the old catch-all aliases moved with them. */
 const SECTION_ALIASES: Record<PrBodySection, readonly string[]> = {
   summary: ["summary", "overview"],
-  evidence: ["evidence", "verification", "test results", "testing"],
-  mergeDanger: ["merge danger", "merge risk", "blast radius", "risk assessment", "risk"],
+  evidence: ["evidence", "verification", "test results"],
+  testing: ["testing", "test plan", "test coverage", "tests"],
+  risk: ["risk", "risk assessment", "risk level"],
+  howToRevert: [
+    "how to revert",
+    "revert",
+    "revert plan",
+    "rollback",
+    "roll back",
+    "undo changes",
+  ],
+  mergeDanger: ["merge danger", "merge risk", "blast radius"],
 };
 
 export interface GhResult {
@@ -495,7 +522,7 @@ export function missingSections(body: string): PrBodySection[] {
 }
 
 /** The template the note asks the agent to follow. Kept in sync with
- * ~/.pi/agent/skills/pr/SKILL.md; ASCII only because pi output is read in
+ * ~/tan-yong-sheng/skills/pr/SKILL.md; ASCII only because pi output is read in
  * terminals where ambiguous-width glyphs misalign. */
 export const PR_BODY_TEMPLATE = [
   "## Summary",
@@ -506,6 +533,20 @@ export const PR_BODY_TEMPLATE = [
   "",
   "- **Before:** <screenshot/output/failing test run>",
   "  **After:** <screenshot/output/passing test run>",
+  "",
+  "## Testing",
+  "",
+  "<commit SHA, exact commands with expected output, what is covered and not covered>",
+  "",
+  "## Risk",
+  "",
+  "<Low | Medium | High, failure mode, how you would notice, what would raise it>",
+  "",
+  "## How to revert",
+  "",
+  "<fastest mitigation if this breaks prod>",
+  "<state a revert will not undo: migrations, flags, rows, caches; or \"none\">",
+  "<verify-after-revert check>",
   "",
   "## Merge Danger",
   "",

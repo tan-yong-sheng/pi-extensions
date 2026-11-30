@@ -55,7 +55,8 @@ else annotates or steers. A block the agent cannot route around teaches it to
 work around the harness.
 
 **Amendment (2026-11-30): the PR body is policy-bearing at creation.**
-A body that omits the `pr` skill's Summary / Evidence / Merge Danger sections
+A body that omits the `pr` skill's six template sections (Summary / Evidence /
+Testing / Risk / How to revert / Merge Danger)
 is not fixable after the fact: review bots read the body at creation and judge
 on it, and an audit of PRs #1-#291 found only 8 of 185 (4.3%) met the template.
 So `pr-body-check.ts` blocks `gh pr create` in `tool_call` when the body it
