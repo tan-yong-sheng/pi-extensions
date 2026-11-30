@@ -116,6 +116,7 @@ import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
 import { createInboundPeerDelivery, type InboundPeerDelivery } from "./peer/inbound-peer.ts";
+import { peerActivityAnnotations } from "./peer/activity.ts";
 import { publishRunIdentity } from "./subagents/run-identity.ts";
 import { collectChildPeerIds, type ChildPeerId } from "./subagents/child-peer-ids.ts";
 import {
@@ -2425,14 +2426,28 @@ export default function (pi: ExtensionAPI) {
 				}
 				if (action === "peers") {
 					const peers = peerServiceFor().list();
+					// One daemon snapshot feeds both child marks and peer activity
+					// counts; a Pueue outage degrades to no marks, never a failed
+					// listing. Counts only: no labels, commands, envs, or previews.
+					let tasks: PueueTask[] | undefined;
+					try {
+						tasks = Object.values((await allStatusSnapshot(_signal)).tasks ?? {});
+					} catch {
+						tasks = undefined;
+					}
 					// Mark the rows that are this session's live subagents: each
 					// child's peer identity is published in its control inbox
 					// (#219), so the listing can say which Pueue child a peer
 					// row is (#222). Best-effort: no Pueue, no marks.
-					const childPeers = await childPeerIds(sessionId, peers, _signal);
+					const childPeers = await childPeerIds(sessionId, peers, _signal, tasks);
 					const marks = new Map<string, string>();
 					for (const child of childPeers.values()) {
 						marks.set(child.instanceId, ` subagent=pueue:${child.taskId}`);
+					}
+					if (tasks) {
+						for (const [instanceId, activity] of peerActivityAnnotations(peers, tasks)) {
+							marks.set(instanceId, `${marks.get(instanceId) ?? ""}${activity}`);
+						}
 					}
 					// status() names this session first and prints each peer's
 					// cwd, so the reader can tell "me" from "another" without
