@@ -135,6 +135,10 @@ export class TaskInspector implements Component {
 	// and formatDuration use this instead of real now.
 	private readonly nowIso?: string;
 	private readonly peerMessages: () => PeerMessages;
+	private readonly peers: () => number;
+	// Peer count cached per poll tick: the registry probe scans and stats
+	// every registration file, which is too much for render()'s redraw rate.
+	private peerTotal = 0;
 
 	constructor(
 		private readonly theme: Theme,
@@ -147,10 +151,11 @@ export class TaskInspector implements Component {
 		// overlay is open. Default keeps direct construction in tests working
 		// at a realistic 40-row terminal.
 		private readonly terminalRows: () => number = () => 40,
-		options?: { nowIso?: string; peerMessages?: () => PeerMessages },
+		options?: { nowIso?: string; peerMessages?: () => PeerMessages; peers?: () => number },
 	) {
 		this.nowIso = options?.nowIso;
 		this.peerMessages = options?.peerMessages ?? (() => ({}));
+		this.peers = options?.peers ?? (() => 0);
 		this.messages = new MessagePane(this.peerMessages);
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -539,6 +544,12 @@ export class TaskInspector implements Component {
 		try {
 			const tasks = sortTasks(await this.backend.list());
 			this.tasks = tasks;
+			try {
+				this.peerTotal = this.peers();
+			} catch {
+				// A peer-registry failure must not blank the overlay; keep the
+				// last known count.
+			}
 			const ordered = this.orderedTasks();
 			if (selectedId !== undefined) {
 				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
@@ -1024,7 +1035,7 @@ export class TaskInspector implements Component {
 			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
 			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
 			if (showSummary) {
-				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}`);
+				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}${this.peerTotal > 0 ? theme.fg("dim", ` · peers ${this.peerTotal}`) : ""}`);
 				out.push("");
 			}
 			// Live work is funded before finished history: with 16 running

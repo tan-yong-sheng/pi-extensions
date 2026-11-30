@@ -2192,6 +2192,15 @@ export default function (pi: ExtensionAPI) {
 									return {};
 								}
 							},
+							// Live peer sessions for the summary line. list() already
+							// excludes this session and prunes dead registrations.
+							peers: () => {
+								try {
+									return peerService?.list().length ?? 0;
+								} catch {
+									return 0;
+								}
+							},
 						},
 					),
 					// Fluid width: pi-tui resolves the percentage against the
