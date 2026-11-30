@@ -46,6 +46,13 @@ export type DenialOp = "read" | "write";
 
 const denialLog = new Map<string, number[]>(); // "op:canonical-path" -> hit timestamps
 let windowTotal: number[] = []; // all denial timestamps, any target
+/**
+ * Sweep stale keys every this many denials, not on every denial: a per-hit
+ * scan of the whole map is quadratic once targets multiply. Between sweeps at
+ * most this many keys can go stale, so the map stays bounded either way.
+ */
+const SWEEP_EVERY = 64;
+let denialsSinceSweep = 0;
 
 /** Tools that only ever read; everything else non-bash counts as a write. */
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -143,7 +150,10 @@ export function recordDenial(op: DenialOp, target: string, now: number): DenialB
   denialLog.set(key, hits);
   windowTotal = windowTotal.filter((t) => now - t < windowMs);
   windowTotal.push(now);
-  sweepStaleKeys(now, windowMs);
+  if (++denialsSinceSweep >= SWEEP_EVERY) {
+    denialsSinceSweep = 0;
+    sweepStaleKeys(now, windowMs);
+  }
 
   const totalLimit = TOTAL_LIMIT();
   const count = hits.length;
@@ -166,7 +176,8 @@ export function recordDenial(op: DenialOp, target: string, now: number): DenialB
 
 /**
  * Drop budget keys whose hits have all aged out of the window, so a long
- * session cannot grow the map without bound.
+ * session cannot grow the map without bound. Called every SWEEP_EVERY
+ * denials, never per hit.
  */
 function sweepStaleKeys(now: number, windowMs: number): void {
   for (const [key, hits] of denialLog) {
@@ -184,4 +195,5 @@ function sweepStaleKeys(now: number, windowMs: number): void {
 export function resetRateState(): void {
   denialLog.clear();
   windowTotal = [];
+  denialsSinceSweep = 0;
 }
