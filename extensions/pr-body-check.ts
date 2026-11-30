@@ -27,7 +27,7 @@
 // inferring it.
 
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
@@ -255,16 +255,28 @@ export async function extractBody(
     const abs = isAbsolute(bodyFile) ? bodyFile : resolve(cwd, bodyFile);
     let text: string;
     try {
-      // Size first: an oversized body file must never be buffered whole.
+      // Check the type and size before reading: a FIFO or socket would hang
+      // the handler, and an oversized file must never be buffered whole.
       const info = await stat(abs);
+      if (!info.isFile()) {
+        return { uninspectable: `\`--body-file\` ${bodyFile} is not a regular file` };
+      }
       if (info.size > MAX_BODY_FILE_BYTES) {
         return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
       }
-      const buf = await readFile(abs);
-      if (buf.byteLength > MAX_BODY_FILE_BYTES) {
-        return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
+      // Read one byte past the limit so a file that grew since the stat is
+      // still caught without loading it whole.
+      const handle = await open(abs, "r");
+      try {
+        const buf = Buffer.alloc(MAX_BODY_FILE_BYTES + 1);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+        if (bytesRead > MAX_BODY_FILE_BYTES) {
+          return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
+        }
+        text = buf.subarray(0, bytesRead).toString("utf8");
+      } finally {
+        await handle.close();
       }
-      text = buf.toString("utf8");
     } catch (error) {
       return {
         uninspectable: `\`--body-file\` ${bodyFile} could not be read: ${error instanceof Error ? error.message : String(error)}`,

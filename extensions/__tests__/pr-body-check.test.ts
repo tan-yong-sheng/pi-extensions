@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -360,6 +361,16 @@ describe("extractBody", () => {
     writeFileSync(file, "x".repeat(1024 * 1024 + 1));
     const result = await extractBody(["--body-file", file], dir);
     expect(result.uninspectable).toContain("exceeds");
+  });
+
+  it("rejects a body file that is not a regular file", async () => {
+    const result = await extractBody(["--body-file", "/dev/null"], "/repo");
+    expect(result.uninspectable).toContain("stdin");
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    const fifo = join(dir, "pipe");
+    execFileSync("mkfifo", [fifo]);
+    const result2 = await extractBody(["--body-file", fifo], dir);
+    expect(result2.uninspectable).toContain("not a regular file");
   });
 });
 
