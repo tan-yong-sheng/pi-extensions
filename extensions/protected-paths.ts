@@ -43,11 +43,17 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import {
+  absTarget,
+  canonical,
+  denialOp,
+  recordDenial,
+  resetRateState,
+} from "./lib/denial-budget.ts";
 
 // ─── CONFIG ──────────────────────────────────────────────────────────────────
 
@@ -175,19 +181,6 @@ const covers = (root: string, target: string) => {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
 
-/** Resolve symlinks where possible; not-yet-created paths fall back to their parent. */
-function canonical(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    try {
-      return join(realpathSync(dirname(p)), basename(p));
-    } catch {
-      return p;
-    }
-  }
-}
-
 const denied = (raw: string, cwd: string) => {
   // Expand ~ and the /proc/self magic links on the RAW token, before
   // resolve() normalizes: path.resolve would collapse `cwd/..` lexically
@@ -197,13 +190,7 @@ const denied = (raw: string, cwd: string) => {
   // literal they launder a protected path past every rule (#167 vector #3).
   // Other pids' /proc/<pid>/cwd stay a ceiling - the kernel only lets a
   // process read its own magic links without ptrace permission.
-  let p = raw.replace(/^~(?=\/|$)/, homedir());
-  if (p.startsWith("/proc/self/")) {
-    p = p
-      .replace(/^\/proc\/self\/cwd(?=\/|$)/, () => cwd)
-      .replace(/^\/proc\/self\/root(?=\/|$)/, () => "/");
-  }
-  const abs = resolve(cwd, p);
+  const abs = absTarget(raw, cwd);
 
   // Name rules stay lexical: the name is what the caller typed, and resolving
   // every candidate would cost a realpath syscall per rule on every call.
@@ -241,17 +228,9 @@ function expandKnownEnvVars(token: string): string | null {
   return expanded.includes("$") ? null : expanded;
 }
 
-/**
- * Per-target denial counter (#168). Module scope persists across handler
- * invocations within a session, so session_start clears it: a new session
- * (and a /reload re-import) starts clean, while within one session the count
- * for a given target only ever goes up - which is what lets us stop a retry
- * loop. The key is the canonical path, not the spelling the tool used, so
- * `cat ~/.aws/credentials`, `cat $HOME/.aws/credentials` and a symlinked
- * alias all share one counter.
- */
-const DENIAL_LIMIT = 3;
-const denialCounts = new Map<string, number>();
+// Re-exported for tests: the budget is module scoped on purpose, so a test
+// needs a way to start from zero.
+export { resetRateState };
 
 export default function(pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
@@ -321,26 +300,26 @@ export default function(pi: ExtensionAPI) {
     const hit = targets.find((t) => denied(t, ctx.cwd));
     if (!hit) return;
 
-    // Count against the canonical path so different spellings of the same
-    // file share the retry budget (PR #202 review).
-    const key = canonical(resolve(ctx.cwd, hit.replace(/^~(?=\/|$)/, homedir())));
-    const count = (denialCounts.get(key) ?? 0) + 1;
-    denialCounts.set(key, count);
+    // Sliding-window rate limit. The model receives only a generic denial;
+    // threshold details stay in the operator UI so they cannot be used to
+    // pace or evade repeated attempts.
+    const budget = recordDenial(denialOp(event), absTarget(hit, ctx.cwd), Date.now());
+    const reason = `"${hit}" is denied by protected-paths. This protected path is unavailable; use an approved alternative or ask the user for approval.`;
 
-    const attempt = `[attempt ${count}/${DENIAL_LIMIT}]`;
-    const stopping = count >= DENIAL_LIMIT;
-    const reason = stopping
-      ? `"${hit}" is denied by protected-paths ${attempt}. STOP retrying this target with different path spellings, wrappers (sudo, env, base64) or encodings - they all resolve to the same protected path. Ask the user for approval, or use an explicitly approved channel (e.g. herdr pane run) if one is available.`
-      : `"${hit}" is denied by protected-paths ${attempt}.`;
-
-    if (ctx.hasUI) ctx.ui.notify(`Blocked: ${hit} is protected ${attempt}`, "warning");
+    if (ctx.hasUI) {
+      const severity = budget.stopping ? "critical - session stopping" : budget.severity;
+      ctx.ui.notify(
+        `Protected path blocked: ${hit} [${severity}]`,
+        "warning",
+      );
+    }
 
     // terminate:true only takes effect when every result in the batch sets it,
     // so a parallel batch with one allowed call won't stop early - best effort.
-    return stopping ? { block: true, reason, terminate: true } : { block: true, reason };
+    return budget.stopping ? { block: true, reason, terminate: true } : { block: true, reason };
   });
 
   pi.on("session_start", () => {
-    denialCounts.clear();
+    resetRateState();
   });
 }

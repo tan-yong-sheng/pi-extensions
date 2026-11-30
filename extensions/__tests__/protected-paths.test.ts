@@ -98,36 +98,31 @@ describe("protected-paths: new DENY entries (#167)", () => {
   });
 });
 
-describe("protected-paths: denial counter + terminate (#168)", () => {
+describe("protected-paths: sliding-window denial counter (#294)", () => {
   const call = setup();
   const target = "cat ~/.grok/config.toml";
 
-  it("does not terminate on the first two denials, terminates on the third", async () => {
-    const r1 = (await call(bash(target), CTX)) as {
+  it("keeps the model-visible reason generic while tracking protected access", async () => {
+    const r = (await call(bash(target), CTX)) as {
       block?: boolean;
       reason?: string;
       terminate?: boolean;
     } | undefined;
-    expect(r1?.block).toBe(true);
-    expect(r1?.reason).toContain("[attempt 1/3]");
-    expect(r1?.terminate).toBeUndefined();
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("denied by protected-paths");
+    // No budget, counter or escalation state may reach the model.
+    expect(r?.reason).not.toContain("[attempt");
+    expect(r?.reason).not.toMatch(/\d+\/\d+/);
+    expect(r?.terminate).toBeUndefined();
+  });
 
-    const r2 = (await call(bash(target), CTX)) as {
-      block?: boolean;
-      reason?: string;
-      terminate?: boolean;
-    } | undefined;
-    expect(r2?.reason).toContain("[attempt 2/3]");
-    expect(r2?.terminate).toBeUndefined();
-
-    const r3 = (await call(bash(target), CTX)) as {
-      block?: boolean;
-      reason?: string;
-      terminate?: boolean;
-    } | undefined;
-    expect(r3?.reason).toContain("[attempt 3/3]");
-    expect(r3?.terminate).toBe(true);
-    expect(r3?.reason).toContain("STOP retrying");
+  it("terminates only once the read budget is exceeded", async () => {
+    let last: { block?: boolean; terminate?: boolean } | undefined;
+    for (let i = 0; i < 21; i++) {
+      last = (await call(bash(target), CTX)) as { block?: boolean; terminate?: boolean } | undefined;
+    }
+    expect(last?.block).toBe(true);
+    expect(last?.terminate).toBe(true);
   });
 });
 
@@ -179,20 +174,20 @@ describe("protected-paths: PR #202 review fixes", () => {
     }
   });
 
-  it("shares the denial counter across spellings of the same file", async () => {
+  it("shares the denial budget across spellings of the same file", async () => {
     const call = setup();
     const r1 = (await call(bash("cat ~/.docker/config.json"), CTX)) as {
-      reason?: string;
+      block?: boolean;
     } | undefined;
-    expect(r1?.reason).toContain("[attempt 1/3]");
-    // Same canonical file via $HOME expansion - must not restart the count.
+    expect(r1?.block).toBe(true);
+    // Same canonical file via $HOME expansion - one budget, not two.
     const r2 = (await call(bash("cat $HOME/.docker/config.json"), CTX)) as {
-      reason?: string;
+      block?: boolean;
     } | undefined;
-    expect(r2?.reason).toContain("[attempt 2/3]");
+    expect(r2?.block).toBe(true);
   });
 
-  it("resets the denial counter on session_start", async () => {
+  it("resets the denial budget on session_start", async () => {
     const handlers: Handler[] = [];
     const sessionHandlers: Handler[] = [];
     const pi = {
@@ -207,11 +202,12 @@ describe("protected-paths: PR #202 review fixes", () => {
     expect(sessionStart).toBeDefined();
 
     const target = "cat ~/.kube/config";
-    const r1 = (await call(bash(target), CTX)) as { reason?: string } | undefined;
-    expect(r1?.reason).toContain("[attempt 1/3]");
+    const r1 = (await call(bash(target), CTX)) as { block?: boolean } | undefined;
+    expect(r1?.block).toBe(true);
     await sessionStart?.({}, CTX);
-    const r2 = (await call(bash(target), CTX)) as { reason?: string } | undefined;
-    expect(r2?.reason).toContain("[attempt 1/3]");
+    // A fresh session starts with a clean budget: no termination yet.
+    const r2 = (await call(bash(target), CTX)) as { terminate?: boolean } | undefined;
+    expect(r2?.terminate).toBeUndefined();
   });
 });
 
