@@ -22,13 +22,19 @@ export interface GhResult {
 	stderr: string;
 }
 
-export type GhRunner = (args: string[], cwd: string) => Promise<GhResult>;
+export type GhRunner = (
+	args: string[],
+	cwd: string,
+	env?: Record<string, string>,
+) => Promise<GhResult>;
 
 export interface GhInvocation {
 	/** Tokens after `gh`, e.g. ["issue", "create", "--title", "x"]. */
 	args: string[];
 	/** `GH_REPO=` value assigned before the command, if any. */
 	envRepo?: string;
+	/** `GH_HOST=` value assigned before the command, if any. */
+	envHost?: string;
 }
 
 /** Flags on `gh issue create` that consume the following token as their value. */
@@ -38,14 +44,24 @@ const CREATE_VALUE_FLAGS = new Set([
 	"-p", "--project", "-T", "--template", "-t", "--title", "--type",
 ]);
 
-function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
+function defaultRunGh(
+	args: string[],
+	cwd: string,
+	env?: Record<string, string>,
+): Promise<GhResult> {
 	return new Promise((resolve) => {
 		// Bare `gh` on PATH, same reason pr-body-check.ts uses it: a pinned
 		// system path can be denied by the sandbox while the PATH shim works.
 		execFile(
 			process.env.PI_ISSUE_GATE_GH ?? "gh",
 			args,
-			{ cwd, timeout: 5000, maxBuffer: 1024 * 1024, encoding: "utf8" },
+			{
+				cwd,
+				env: env ? { ...process.env, ...env } : process.env,
+				timeout: 5000,
+				maxBuffer: 1024 * 1024,
+				encoding: "utf8",
+			},
 			(error, stdout, stderr) =>
 				resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" }),
 		);
@@ -67,6 +83,7 @@ export function parseGhInvocation(segment: string): GhInvocation | null {
 	const tokens = splitTokens(segment);
 	let index = 0;
 	let envRepo: string | undefined;
+	let envHost: string | undefined;
 
 	while (index < tokens.length) {
 		const token = tokens[index];
@@ -77,6 +94,12 @@ export function parseGhInvocation(segment: string): GhInvocation | null {
 		const repoAssignment = token.match(/^GH_REPO=(.+)$/);
 		if (repoAssignment) {
 			envRepo = repoAssignment[1];
+			index++;
+			continue;
+		}
+		const hostAssignment = token.match(/^GH_HOST=(.+)$/);
+		if (hostAssignment) {
+			envHost = hostAssignment[1];
 			index++;
 			continue;
 		}
@@ -105,7 +128,18 @@ export function parseGhInvocation(segment: string): GhInvocation | null {
 	}
 	const sub = args[commandIndex + 1];
 	if (sub !== "create" && sub !== "new") return null;
-	return { args, envRepo };
+	return { args, envRepo, envHost };
+}
+
+/**
+ * `GH_HOST` override for inspection calls, when the command carried a literal
+ * one. `GH_HOST=gh.example gh issue create -R acme/widgets` must be resolved
+ * against that host, not whatever the extension process points at.
+ */
+export function hostEnv(invocation: GhInvocation): Record<string, string> | undefined {
+	const host = invocation.envHost;
+	if (!host || host.includes("$") || host.includes("`")) return undefined;
+	return /^[A-Za-z0-9_.:-]+$/.test(host) ? { GH_HOST: host } : undefined;
 }
 
 /** Normalize a repo reference (`owner/repo`, URL, or SSH form) to `owner/repo`. */
@@ -160,6 +194,7 @@ async function resolveRepo(
 	const result = await runGh(
 		["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
 		cwd,
+		hostEnv(invocation),
 	);
 	if (!result.ok) return undefined;
 	return normalizeRepo(result.stdout.trim());
@@ -193,8 +228,9 @@ export async function inspectRepo(
 	repo: string,
 	cwd: string,
 	deps: GateDeps,
+	env?: Record<string, string>,
 ): Promise<string | null> {
-	const meta = await deps.runGh(["api", `repos/${repo}`], cwd);
+	const meta = await deps.runGh(["api", `repos/${repo}`], cwd, env);
 	if (!meta.ok) {
 		return `issue-template gate (observe mode): could not check whether ${repo} has Issues enabled. Creation is allowed.`;
 	}
@@ -212,6 +248,7 @@ export async function inspectRepo(
 	const dir = await deps.runGh(
 		["api", `repos/${repo}/contents/.github/ISSUE_TEMPLATE`],
 		cwd,
+		env,
 	);
 	if (dir.ok) {
 		try {
@@ -226,6 +263,7 @@ export async function inspectRepo(
 		const legacy = await deps.runGh(
 			["api", `repos/${repo}/contents/.github/ISSUE_TEMPLATE.md`],
 			cwd,
+			env,
 		);
 		if (legacy.ok) return null;
 		if (/404|not found/i.test(legacy.stderr)) return noTemplatesMessage(repo);
@@ -280,10 +318,12 @@ export function registerIssueTemplateGate(
 				);
 				continue;
 			}
-			if (checkedRepos.has(repo)) continue;
-			checkedRepos.add(repo);
-			const message = await inspectRepo(repo, cwd, gateDeps);
-			if (message) warn(repo, message);
+			const env = hostEnv(invocation);
+			const repoKey = env?.GH_HOST ? `${env.GH_HOST}/${repo}` : repo;
+			if (checkedRepos.has(repoKey)) continue;
+			checkedRepos.add(repoKey);
+			const message = await inspectRepo(repo, cwd, gateDeps, env);
+			if (message) warn(repoKey, message);
 			void ctx;
 		}
 	};

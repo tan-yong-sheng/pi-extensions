@@ -24,19 +24,25 @@ const CTX = { cwd: "/repo" };
 const NOOP_WARN = () => {};
 
 /** Stub gh that answers `api repos/...` calls from a lookup table. */
-function ghStub(routes: Record<string, GhResult>): { runGh: GhRunner; calls: string[][] } {
+function ghStub(routes: Record<string, GhResult>): {
+	runGh: GhRunner;
+	calls: string[][];
+	envs: (Record<string, string> | undefined)[];
+} {
 	const calls: string[][] = [];
+	const envs: (Record<string, string> | undefined)[] = [];
 	// Longest prefix first so `api repos/x` doesn't shadow `api repos/x/contents/...`.
 	const routesSorted = Object.entries(routes).sort((a, b) => b[0].length - a[0].length);
-	const runGh: GhRunner = async (args) => {
+	const runGh: GhRunner = async (args, _cwd, env) => {
 		calls.push(args);
+		envs.push(env);
 		const key = args.join(" ");
 		for (const [prefix, result] of routesSorted) {
 			if (key.startsWith(prefix)) return result;
 		}
 		return { ok: false, stdout: "", stderr: `no route: ${key}` };
 	};
-	return { runGh, calls };
+	return { runGh, calls, envs };
 }
 
 const okJson = (value: unknown): GhResult => ({
@@ -52,8 +58,7 @@ describe("parseGhInvocation", () => {
 		expect(parseGhInvocation("gh issue new --title x")).not.toBeNull();
 	});
 
-	it("matches across prefixes, env assignments, and global flags", () => {
-		expect(parseGhInvocation("sudo env FOO=1 gh issue create -t x")).not.toBeNull();
+	it("matches across prefixes, env assignments, and global flags", () => {		expect(parseGhInvocation("sudo env FOO=1 gh issue create -t x")).not.toBeNull();
 		expect(parseGhInvocation("GH_REPO=acme/widgets gh issue create -t x")?.envRepo).toBe(
 			"acme/widgets",
 		);
@@ -211,8 +216,7 @@ describe("registerIssueTemplateGate", () => {
 		expect(warnings[0]).toContain("acme/widgets");
 	});
 
-	it("ignores non-issue-create commands entirely", async () => {
-		const { handlers, pi } = fakePi();
+	it("ignores non-issue-create commands entirely", async () => {		const { handlers, pi } = fakePi();
 		const warnings: string[] = [];
 		const { runGh, calls } = ghStub({});
 		registerIssueTemplateGate(pi, { runGh, warn: (_k, m) => warnings.push(m) });
@@ -220,5 +224,38 @@ describe("registerIssueTemplateGate", () => {
 		await handlers.get("tool_call")!(bashCall("git push origin main"), CTX);
 		expect(calls).toHaveLength(0);
 		expect(warnings).toHaveLength(0);
+	});
+
+	it("applies an inline GH_HOST to every inspection call", async () => {
+		const { handlers, pi } = fakePi();
+		const warnings: string[] = [];
+		const { runGh, envs } = ghStub({
+			"api repos/acme/widgets": okJson({ has_issues: true }),
+			"api repos/acme/widgets/contents/.github/ISSUE_TEMPLATE": notFound,
+			"api repos/acme/widgets/contents/.github/ISSUE_TEMPLATE.md": notFound,
+		});
+		registerIssueTemplateGate(pi, { runGh, warn: (_k, m) => warnings.push(m) });
+
+		await handlers
+			.get("tool_call")!
+			(
+				bashCall("GH_HOST=gh.example.com gh issue create -R acme/widgets -t x --body y"),
+				CTX,
+			);
+		expect(envs.length).toBeGreaterThan(0);
+		for (const env of envs) expect(env).toEqual({ GH_HOST: "gh.example.com" });
+		expect(warnings).toHaveLength(1);
+	});
+
+	it("does not leak an expandable GH_HOST value into the environment", async () => {
+		const { handlers, pi } = fakePi();
+		const { runGh, envs } = ghStub({
+			"api repos/acme/widgets": okJson({ has_issues: false }),
+		});
+		registerIssueTemplateGate(pi, { runGh, warn: NOOP_WARN });
+		await handlers
+			.get("tool_call")!
+			(bashCall("GH_HOST=$SOME_HOST gh issue create -R acme/widgets -t x --body y"), CTX);
+		for (const env of envs) expect(env).toBeUndefined();
 	});
 });
