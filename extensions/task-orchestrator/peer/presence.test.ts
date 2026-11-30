@@ -14,8 +14,8 @@ function peer(name: string, cwd = "/home/me/repo"): PresencePeer {
 	return { id: name.padEnd(32, "0"), name, cwd };
 }
 
-/** Past the grace window, so a held departure may be reported. */
-const PAST_GRACE = 30_000;
+/** Past every grace window used below, so a held change may be reported. */
+const PAST_GRACE = 90_000;
 
 describe("formatSnapshot", () => {
 	test("says so when nobody else is live", () => {
@@ -129,6 +129,7 @@ describe("createPeerPresence", () => {
 		const presence = createPeerPresence({
 			host: { list: () => peers, inject: (text) => void said.push(text) },
 			pollIntervalMs: 5,
+			graceMs: 0,
 			throttleMs: 60_000,
 			now: () => clock,
 		});
@@ -173,6 +174,7 @@ describe("createPeerPresence", () => {
 		const presence = createPeerPresence({
 			host: { list: () => peers, inject: (text) => void said.push(text) },
 			pollIntervalMs: 5,
+			graceMs: 0,
 			throttleMs: 60_000,
 			now: () => clock,
 		});
@@ -292,6 +294,121 @@ describe("a peer that comes back", () => {
 		clock += PAST_GRACE;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
+		presence.stop();
+	});
+});
+
+describe("the settle window", () => {
+	test("a join is reported only after the change has persisted", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 5_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [peer("alice")];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(false);
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(true);
+		presence.stop();
+	});
+
+	test("an exit and a fast rejoin announce nothing", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 5_000,
+			throttleMs: 5_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [];
+		clock += 2_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		peers = [peer("alice")];
+		clock += 2_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.filter((line) => line.includes("joined:") || line.includes("left:"))).toHaveLength(0);
+		presence.stop();
+	});
+
+	test("a join and a fast exit announce nothing", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 5_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [peer("alice")];
+		clock += 2_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		peers = [];
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.filter((line) => line.includes("joined:") || line.includes("left:"))).toHaveLength(0);
+		presence.stop();
+	});
+
+	test("a peer that rejoins after a refresh is announced again", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 5_000,
+			throttleMs: 5_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [];
+		presence.refresh();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		peers = [peer("alice")];
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(true);
+		presence.stop();
+	});
+
+	test("a rejoin after a reported departure is announced again", async () => {
+		const said: string[] = [];
+		let peers: PresencePeer[] = [peer("alice")];
+		let clock = 1_000;
+		const presence = createPeerPresence({
+			host: { list: () => peers, inject: (text) => void said.push(text) },
+			pollIntervalMs: 5,
+			graceMs: 5_000,
+			throttleMs: 5_000,
+			now: () => clock,
+		});
+		presence.start();
+		peers = [];
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("left: alice"))).toBe(true);
+		peers = [peer("alice")];
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		clock += 6_000;
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(said.some((line) => line.includes("joined: alice"))).toBe(true);
 		presence.stop();
 	});
 });
