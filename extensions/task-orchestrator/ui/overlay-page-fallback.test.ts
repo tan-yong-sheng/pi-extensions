@@ -60,7 +60,7 @@ async function view(cols: number, rows: number, expanded: boolean) {
 	);
 }
 
-const hasList = (rows: string[]) => rows.some((l) => /Agents \(\d+\)/.test(l));
+const hasList = (rows: string[]) => rows.some((l) => /Subagents \(\d+\)/.test(l));
 const hasDetails = (rows: string[]) => rows.some((l) => l.includes("Details · #781"));
 
 describe("full-height Details page on a narrow terminal", () => {
@@ -107,7 +107,7 @@ describe("full-height Details page on a narrow terminal", () => {
 	test("a wide terminal still splits rather than paging", async () => {
 		const rows = await view(140, 40, true);
 		const shared = rows.find((line) =>
-			line.includes("Details · #781") && line.includes("Agents ("),
+			line.includes("Details · #781") && line.includes("Subagents ("),
 		);
 
 		expect(hasList(rows)).toBe(true);
@@ -120,7 +120,7 @@ describe("full-height Details page on a narrow terminal", () => {
 		expect(twoPaneSplit(TWO_PANE_MIN_INNER_WIDTH)).not.toBeNull();
 		const rows = await view(110, 40, true);
 		const shared = rows.find((line) =>
-			line.includes("Details · #781") && line.includes("Agents ("),
+			line.includes("Details · #781") && line.includes("Subagents ("),
 		);
 
 		expect(hasList(rows)).toBe(true);

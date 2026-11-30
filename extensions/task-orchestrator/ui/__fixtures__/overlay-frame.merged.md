@@ -13,7 +13,7 @@ scroll window" in `overlay-frame.pin.test.ts`).
 The SHA-256 of this fixture is:
 
 ```text
-eb86984d48b7e98cde053317fe5944488cab38d36371148905e26ff149bc10e4
+7a63f67b478be73947dc920def6d3865dd50d0283e74f941d914de6fc1eda94a
 ```
 
 The pin test reads this fixed fixture directly. It is not regenerated from the
@@ -41,6 +41,16 @@ frames now degrade the frame itself (the bottom border goes first, then the
 title) instead of being clipped by the host, and a one-row Details pane shows
 the task's state rather than a bare label. Their diffs are in
 `../__snapshots__/overlay-frame.pin.test.ts.snap`.
+
+## The subagent group title rename
+
+The subagent group title was renamed from `Agents` to `Subagents` (the rows
+are pi subagent runs; `Shell commands` is the sibling group). `Subagents` is
+three columns wider than `Agents`, so every group-title line carries three
+fewer pad cells before the border. The pre-refactor fixture keeps the old
+label as the historical record, so the pin test normalises the label — and
+the three pad cells the longer title leaves before the border — before
+comparing a frame against it. The merged fixture carries the new label.
 
 ## The shell group title rename
 

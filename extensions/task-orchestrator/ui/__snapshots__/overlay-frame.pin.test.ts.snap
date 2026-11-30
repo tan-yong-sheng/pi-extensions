@@ -5,7 +5,7 @@ exports[`render golden frames list only, one task: list-only-one 1`] = `
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
 │                                                                                                                      │
-│ Agents (1)                                                                                                           │
+│ Subagents (1)                                                                                                        │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -18,7 +18,7 @@ exports[`render golden frames list only, mixed states across both groups: list-o
 │                                                                                                                      │
 │ Background 2 active · 1 agents · 1 shell                                                                             │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
@@ -38,7 +38,7 @@ exports[`render golden frames list only, narrow terminal: list-only-narrow 1`] =
 │                                                                              │
 │ Background 2 active · 1 agents · 1 shell                                     │
 │                                                                              │
-│ Agents (4)                                                                   │
+│ Subagents (4)                                                                │
 │ ❯ #1    ● Running     0s        subagent reviewer                            │
 │   #2    ✗ Failed      0s        subagent reviewer                            │
 │   #3    ■ Stopped     0s        subagent reviewer                            │
@@ -58,7 +58,7 @@ exports[`render golden frames list only, wide terminal stays one column: list-on
 │                                                                                                                                          │
 │ Background 2 active · 1 agents · 1 shell                                                                                                 │
 │                                                                                                                                          │
-│ Agents (4)                                                                                                                               │
+│ Subagents (4)                                                                                                                            │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                                        │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                                        │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                                        │
@@ -78,7 +78,7 @@ exports[`render golden frames list only, many tasks with a pager: list-only-many
 │                                                                                                                      │
 │ Background 16 active · 16 agents                                                                                     │
 │                                                                                                                      │
-│ Agents (30)                                                                                                          │
+│ Subagents (30)                                                                                                       │
 │ ❯ #100  ● Running     0s        subagent reviewer                                                                    │
 │   #101  ● Running     0s        subagent reviewer                                                                    │
 │   #102  ● Running     0s        subagent reviewer                                                                    │
@@ -123,7 +123,7 @@ exports[`render golden frames details open, narrow (stacked): details-stacked 1`
 │                                          │                                                       │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                          │
 │                                          │ Status       ● Running · 0s                           │
-│ Agents (4)                               │ Agent        reviewer                                 │
+│ Subagents (4)                            │ Agent        reviewer                                 │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                   │
 │   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                   │
 │   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                       │
@@ -158,7 +158,7 @@ exports[`render golden frames details open, wide (two pane): details-two-pane 1`
 │                                          │                                                                                               │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                                                  │
 │                                          │ Status       ● Running · 0s                                                                   │
-│ Agents (4)                               │ Agent        reviewer                                                                         │
+│ Subagents (4)                            │ Agent        reviewer                                                                         │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                                           │
 │   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                                                           │
 │   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                                                               │
@@ -193,7 +193,7 @@ exports[`render golden frames details open, long log with a pager: details-pager
 │                                          │                                                                           │
 │ Background 1 active · 1 agents           │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
-│ Agents (1)                               │ Agent        reviewer                                                     │
+│ Subagents (1)                            │ Agent        reviewer                                                     │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
 │                                          │ Directory    ~/.pi/agent/extensions                                       │
 │                                          │ Group        pi-bg-tasks-s-test                                           │
@@ -226,7 +226,7 @@ exports[`render golden frames stopped task shows a stopped status: details-stopp
 │ Tasks · Current session (1)              │                                                                           │
 │ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
-│ Agents (1)                               │ Details · #9                                                              │
+│ Subagents (1)                            │ Details · #9                                                              │
 │ ❯ #9    ■ Stopped     0s        subagent…│ Status       ■ Stopped · 0s                                               │
 │                                          │ Ended        00:00                                                        │
 │                                          │ Agent        reviewer                                                     │
@@ -280,7 +280,7 @@ exports[`render golden frames short terminal 8 rows (list only): short-8-list 1`
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -290,7 +290,7 @@ exports[`render golden frames short terminal 10 rows (list only): short-10-list 
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -301,7 +301,7 @@ exports[`render golden frames short terminal 12 rows (list only): short-12-list 
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   1 of 4 shown · 3 hidden                                                                                            │
 │                                                                                                                      │
@@ -313,7 +313,7 @@ exports[`render golden frames short terminal 14 rows (list only): short-14-list 
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
@@ -327,7 +327,7 @@ exports[`render golden frames short terminal 16 rows (list only): short-16-list 
 │ Tasks · Current session (6)                                                                                          │
 │ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
@@ -343,7 +343,7 @@ exports[`render golden frames short terminal 20 rows (list only): short-20-list 
 │                                                                                                                      │
 │ Background 2 active · 1 agents · 1 shell                                                                             │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   2 of 4 shown · 2 hidden                                                                                            │
@@ -367,7 +367,7 @@ exports[`render golden frames short terminal 10 rows (details open): short-10-de
 │ Tasks · Current session (6)              │                                                                           │
 │ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
-│ Agents (4)                               │ Details · #1                                                              │
+│ Subagents (4)                            │ Details · #1                                                              │
 │ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
 │                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -378,7 +378,7 @@ exports[`render golden frames short terminal 14 rows (details open): short-14-de
 │ Tasks · Current session (6)              │                                                                           │
 │ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
-│ Agents (4)                               │ Details · #1                                                              │
+│ Subagents (4)                            │ Details · #1                                                              │
 │ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
 │   #2    ✗ Failed      0s        subagent…│ Agent        reviewer                                                     │
 │   #3    ■ Stopped     0s        subagent…│ Command      pi --subagent reviewer                                       │
@@ -394,7 +394,7 @@ exports[`render golden frames short terminal 20 rows (details open): short-20-de
 │                                          │                                                                           │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
-│ Agents (4)                               │ Agent        reviewer                                                     │
+│ Subagents (4)                            │ Agent        reviewer                                                     │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
 │   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                                       │
 │   2 of 4 shown · 2 hidden                │ Group        pi-bg-tasks-s-test                                           │
@@ -413,7 +413,7 @@ exports[`render golden frames confirm modal: stop armed: modal-stop 1`] = `
 │                                                                                                                      │
 │ Background 1 active · 1 agents                                                                                       │
 │                                                                                                                      │
-│ Agents (1)                                                                                                           │
+│ Subagents (1)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 │ Stop #1? k/y = stop · x = silent kill · esc = cancel                                                                 │
@@ -426,7 +426,7 @@ exports[`render golden frames confirm modal: clear armed: modal-clear 1`] = `
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
 │                                                                                                                      │
-│ Agents (1)                                                                                                           │
+│ Subagents (1)                                                                                                        │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 │ Clear finished? c = all 1 · f = successful only 1 · esc = cancel                                                     │
@@ -439,7 +439,7 @@ exports[`render golden frames error banner is capped and marked: error-capped 1`
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
 │                                                                                                                      │
-│ Agents (1)                                                                                                           │
+│ Subagents (1)                                                                                                        │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │ daemon said 0                                                                                                        │
 │ daemon said 1                                                                                                        │

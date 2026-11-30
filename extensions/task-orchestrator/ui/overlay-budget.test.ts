@@ -274,7 +274,7 @@ describe("splitRows", () => {
 	});
 
 	test("splits a short budget fairly instead of starving the second group", () => {
-		// Agents and shell groups share one budget: an equal-share start with
+		// Subagents and shell groups share one budget: an equal-share start with
 		// leftovers handed to whoever is still hungry.
 		const out = splitRows([50, 2], 10);
 
@@ -356,7 +356,7 @@ describe("prioritized split (live work before history)", () => {
 	});
 
 	test("a scarce budget does not let the first group consume all priority", () => {
-		// Agents come first in the group list. Funding priorities group by group
+		// Subagents come first in the group list. Funding priorities group by group
 		// gave agents everything and hid running shell tasks entirely.
 		const shares = splitRowsPrioritized([16, 8], [16, 8], 12);
 

@@ -203,16 +203,26 @@ describe("independent pre-refactor baseline", () => {
 		// frozen pre-refactor fixture. The sixth — many tasks with a pager —
 		// changed on purpose, and the next test says exactly how.
 		// The shell group title was renamed on purpose ("Background tasks" ->
-		// "Shell commands"), so the comparison normalises the label AND the two
-		// pad cells the shorter title leaves before the border: the pre-refactor
-		// fixture stays the frozen historical record.
+		// "Shell commands"), and the subagent group title was renamed on
+		// purpose too ("Agents" -> "Subagents"), so the comparison normalises
+		// both labels AND the pad cells the length change leaves before the
+		// border: the pre-refactor fixture stays the frozen historical record.
 		const cases = (await listCases()).filter((entry) => entry.key !== "list only, many tasks with a pager: list-only-many");
 
 		for (const entry of cases) {
 			const actual = entry.actual
 				.map((line) => {
-					if (!line.includes("Shell commands (")) return line;
-					return line.replace("Shell commands", "Background tasks").replace(/ {2}│$/, "│");
+					let out = line;
+					if (out.includes("Shell commands (")) {
+						out = out.replace("Shell commands", "Background tasks").replace(/ {2}│$/, "│");
+					}
+					// "Subagents" is three columns wider than "Agents", so the
+					// historical frame carries three more pad cells before the
+					// border. Restore the label and those cells.
+					if (out.includes("Subagents (")) {
+						out = out.replace("Subagents (", "Agents (").replace(/│$/, "   │");
+					}
+					return out;
 				})
 				.join("\n");
 			expect(actual).toBe(preRefactorFrame(entry.key));
@@ -247,6 +257,10 @@ describe("independent pre-refactor baseline", () => {
 			.split("\n")
 			.filter((line) => !line.includes("#121"))
 			.map((line) => (line.includes("22 of 30 shown · 8 hidden") ? beforePager : line))
+			// The group title was renamed after this fixture was frozen
+			// ("Agents" -> "Subagents"); put the historical label and its three
+			// extra pad cells back before comparing.
+			.map((line) => (line.includes("Subagents (") ? line.replace("Subagents (", "Agents (").replace(/│$/, "   │") : line))
 			.join("\n");
 
 		expect(normalised).toBe(before);
