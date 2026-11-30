@@ -144,23 +144,40 @@ describe("section detection", () => {
     expect(missingSections("")).toEqual([...SECTION_ORDER]);
   });
 
-  it("reports nothing when all three headings are present", () => {
-    const body = "## Summary\n\nx\n## Evidence\n\ny\n## Merge Danger\n\nz\n";
+  it("reports nothing when all six headings are present", () => {
+    const body =
+      "## Summary\n\nx\n## Evidence\n\ny\n## Testing\n\nt\n## Risk\n\nr\n## How to revert\n\nh\n## Merge Danger\n\nz\n";
     expect(missingSections(body)).toEqual([]);
   });
 
   it("names only the missing sections, in template order", () => {
     const body = "## Summary\n\nAdds a thing.\n";
-    expect(missingSections(body)).toEqual(["evidence", "mergeDanger"]);
+    expect(missingSections(body)).toEqual([
+      "evidence",
+      "testing",
+      "risk",
+      "howToRevert",
+      "mergeDanger",
+    ]);
   });
 
   it("accepts section aliases", () => {
-    const body = "# Overview\n\n## Verification\n\n## Risk\n\n";
+    const body =
+      "# Overview\n\n## Verification\n\n## Test coverage\n\n## Risk assessment\n\n## Rollback\n\n## Blast Radius\n\n";
     expect(missingSections(body)).toEqual([]);
   });
 
+  it("counts Testing, Risk and How to revert as their own sections", () => {
+    // Regression: before the six-section template these headings counted as
+    // Evidence, Merge Danger and nothing respectively.
+    const body =
+      "## Summary\n\nx\n## Testing\n\ny\n## Risk\n\nz\n## How to revert\n\nw\n## Merge Danger\n\nv\n";
+    expect(missingSections(body)).toEqual(["evidence"]);
+  });
+
   it("accepts the Door/Blast Radius field pair as Merge Danger", () => {
-    const body = "## Summary\n\n## Evidence\n\n**Door:** two-way\n**Blast Radius:** one file\n";
+    const body =
+      "## Summary\n\nx\n## Evidence\n\ny\n## Testing\n\nt\n## Risk\n\nr\n## How to revert\n\nh\n**Door:** two-way\n**Blast Radius:** one file\n";
     expect(missingSections(body)).toEqual([]);
   });
 
@@ -175,7 +192,11 @@ describe("section detection", () => {
   });
 
   it("treats a section with only a colon variant as present", () => {
-    expect(missingSections("## Summary:\n\n## Evidence:\n\n## Merge Danger:\n")).toEqual([]);
+    expect(
+      missingSections(
+        "## Summary:\n\n## Evidence:\n\n## Testing:\n\n## Risk:\n\n## How to revert:\n\n## Merge Danger:\n",
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -209,18 +230,18 @@ describe("pr-body-check tool_result handler", () => {
     expect(calls).toEqual([["pr", "view", "42", "--json", "body"]]);
     const text = textOf(result);
     expect(text).toContain("PR #42");
-    expect(text).toContain("Evidence, Merge Danger");
+    expect(text).toContain("Evidence, Testing, Risk, How to revert, Merge Danger");
     expect(text).toContain("## Merge Danger");
   });
 
-  it("stays quiet when all three sections are present", async () => {
-    const body = "## Summary\n\n## Evidence\n\n## Merge Danger\n";
-    const { result } = await fireCreate(body);
+  it("stays quiet when all six sections are present", async () => {
+    const { result } = await fireCreate(FULL_BODY);
     expect(result).toBeUndefined();
   });
 
   it("stays quiet when the Door/Blast Radius pair stands in for Merge Danger", async () => {
-    const body = "## Summary\n\n## Evidence\n\n**Door:** two-way\n**Blast Radius:** one file\n";
+    const body =
+      "## Summary\n\nx\n## Evidence\n\ny\n## Testing\n\nt\n## Risk\n\nr\n## How to revert\n\nh\n**Door:** two-way\n**Blast Radius:** one file\n";
     const { result } = await fireCreate(body);
     expect(result).toBeUndefined();
   });
@@ -327,7 +348,8 @@ describe("createArgs", () => {
   });
 });
 
-const FULL_BODY = "## Summary\n\nx\n## Evidence\n\ny\n## Merge Danger\n\nz\n";
+const FULL_BODY =
+  "## Summary\n\nx\n## Evidence\n\ny\n## Testing\n\nt\n## Risk\n\nr\n## How to revert\n\nh\n## Merge Danger\n\nz\n";
 
 describe("extractBody", () => {
   it("reads --body and --body=X", async () => {
@@ -451,7 +473,7 @@ describe("evaluatePrBodyGate", () => {
       "/repo",
     );
     expect(gate.block).toBe(true);
-    expect(gate.reason).toContain("Evidence, Merge Danger");
+    expect(gate.reason).toContain("Evidence, Testing, Risk, How to revert, Merge Danger");
     expect(gate.reason).toContain(PR_BODY_TEMPLATE);
     expect(gate.reason).toContain(PR_BODY_EXCEPTION_ENV);
   });
@@ -530,7 +552,7 @@ describe("pr-body-check tool_call handler", () => {
       reason?: string;
     };
     expect(result?.block).toBe(true);
-    expect(result?.reason).toContain("Evidence, Merge Danger");
+    expect(result?.reason).toContain("Evidence, Testing, Risk, How to revert, Merge Danger");
   });
 
   it("lets a complete create through", async () => {
