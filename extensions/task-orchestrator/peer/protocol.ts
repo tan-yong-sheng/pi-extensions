@@ -40,6 +40,12 @@ export const MAX_REGISTRATION_BYTES = 64 * 1024;
 export const MAX_PENDING = 50;
 export const TOTAL_BUDGET = 256;
 export const QUEUE_TTL_MS = 30_000;
+
+/** How long a row held by a latched receiver survives. A latched receiver
+ * is holding mail it cannot inject yet (an observed cancellation means the
+ * steering queue may be gone); that mail must not die with the 30s queue
+ * TTL, because the receiver may come back minutes or hours later. */
+export const LATCH_HOLD_TTL_MS = 24 * 60 * 60_000;
 export const MAX_TRACKED_SENDERS = 256;
 export const MAX_SEEN_MESSAGES = 512;
 /** Rows the inbox read returns at most, whatever the caller asks for. */

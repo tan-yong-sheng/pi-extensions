@@ -2056,6 +2056,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_start", () => {
 		peerLastStatus = null;
 		peerService?.setPhase("busy");
+		// A new turn is a safe injection point: clear the latch an aborted
+		// turn left behind and deliver the mail held while latched. resume()
+		// already flushes, so no second flush is needed here. The held rows
+		// arrive as ordinary peer-message steers, so the model sees them
+		// exactly like live deliveries.
+		if (peerService?.inbox().self.latched) peerService.resume();
 	});
 
 	pi.on("message_end", (event) => {
