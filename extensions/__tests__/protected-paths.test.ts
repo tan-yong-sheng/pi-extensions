@@ -214,3 +214,75 @@ describe("protected-paths: PR #202 review fixes", () => {
     expect(r2?.reason).toContain("[attempt 1/3]");
   });
 });
+
+describe("protected-paths: NAME=value operand values (#167)", () => {
+  it("blocks dd of=<protected> write primitive", async () => {
+    const call = setup();
+    const r = (await call(bash("dd if=/tmp/x of=~/.aws/credentials"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks dd if=<protected> read primitive", async () => {
+    const call = setup();
+    const r = (await call(bash("dd if=~/.config/magpie/sync.json of=/tmp/x"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks an env assignment holding a protected path", async () => {
+    const call = setup();
+    const r = (await call(bash("OUT=~/.config/magpie/sync.json cat $OUT"), CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("still allows ordinary NAME=value assignments", async () => {
+    const call = setup();
+    const r = await call(bash("FOO=bar NODE_ENV=production dd if=/tmp/x of=/tmp/y"), CTX);
+    expect(r).toBeUndefined();
+  });
+});
+
+describe("protected-paths: /proc/self magic links (#167 vector #3)", () => {
+  const HOME_CTX = { cwd: homedir(), hasUI: false };
+
+  it("blocks /proc/self/cwd/<protected>", async () => {
+    const call = setup();
+    const r = (await call(bash("cat /proc/self/cwd/.config/magpie/sync.json"), HOME_CTX)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("blocks /proc/self/root/<home path>", async () => {
+    const call = setup();
+    const r = (await call(
+      bash(`cat /proc/self/root${join(homedir(), "/.config/magpie/sync.json")}`),
+      CTX,
+    )) as { block?: boolean } | undefined;
+    expect(r?.block).toBe(true);
+  });
+
+  it("resolves /proc/self/cwd/.. against the command cwd (escapes home)", async () => {
+    const call = setup();
+    const r = await call(bash("cat /proc/self/cwd/../.config/magpie/sync.json"), HOME_CTX);
+    expect(r).toBeUndefined();
+  });
+});
+
+describe("protected-paths: /proc/self/cwd/.. ordering (PR #281 review)", () => {
+  it("blocks /proc/self/cwd/.. when parent-of-cwd lands on a protected path", async () => {
+    const call = setup();
+    // cwd = ~/proj → /proc/self/cwd/../.config/magpie = ~/.config/magpie.
+    // resolve() must NOT collapse `cwd/..` lexically against /proc/self first.
+    const ctx = { cwd: join(homedir(), "proj"), hasUI: false };
+    const r = (await call(bash("cat /proc/self/cwd/../.config/magpie/sync.json"), ctx)) as {
+      block?: boolean;
+    } | undefined;
+    expect(r?.block).toBe(true);
+  });
+});
