@@ -4,7 +4,7 @@ import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, messageStamp, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, messageStamp, MESSAGE_OUTBOX_ROW_CAP, type PeerMessages } from "./message-section.ts";
 import { MessagePane } from "./message-pane.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
@@ -120,12 +120,35 @@ describe("message-section rows", () => {
 		expect(rows[0]).toContain(messageStamp(1_700_000_000_000));
 	});
 
-	test("messageRows returns every message so counts stay true and the pane can scroll to the oldest", () => {
+	test("messageRows returns every inbound message so counts stay true and the pane can scroll to the oldest", () => {
 		const inbound = Array.from({ length: 30 }, (_, index) => inboundRecord({ messageId: `m${index}`, receivedAt: index }));
 		// Nothing is capped away: the pane windows the body and the reader
 		// scrolls, so all 30 rows - and the true count - survive.
 		expect(messageRows(messages(inbound))).toHaveLength(30);
 		expect(messageSectionRow(messages(inbound), 80, theme)).toContain("Messages (30)");
+	});
+
+	test("the durable outbox renders a bounded window, newest first, and the count still reports every row", () => {
+		const outbound = Array.from({ length: 80 }, (_, index) =>
+			outboxRow({ id: `row-${index}`, state: "sent", createdAt: 1_700_000_000_000 + index, updatedAt: 1_700_000_000_000 + index }),
+		);
+		const rows = messageRows(messages([], outbound));
+		// The window is bounded, so a render never materializes the whole
+		// durable outbox - that is what made rendering slow as it grew.
+		expect(rows.length).toBe(MESSAGE_OUTBOX_ROW_CAP);
+		expect(rows[0]!.id).toBe("out:row-79");
+		expect(rows.at(-1)!.id).toBe("out:row-30");
+		// The count still reports the true traffic.
+		expect(messageSectionRow(messages([], outbound), 80, theme)).toContain("Messages (80)");
+	});
+
+	test("a pending outbound row survives the outbox window", () => {
+		const outbound = Array.from({ length: 80 }, (_, index) =>
+			outboxRow({ id: `row-${index}`, state: "sent", createdAt: 1_700_000_000_000 + index, updatedAt: 1_700_000_000_000 + index }),
+		);
+		outbound.push(outboxRow({ id: "row-pending", state: "pending", createdAt: 1_600_000_000_000, updatedAt: 1_600_000_000_000 }));
+		const rows = messageRows(messages([], outbound));
+		expect(rows.some((row) => row.id === "out:row-pending")).toBe(true);
 	});
 
 	test("messageRows keeps senders apart when messageIds collide", () => {
