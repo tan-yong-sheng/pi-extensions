@@ -1,11 +1,11 @@
-// pr-body-check.ts — gate the pr skill's six-section
+// pr-body-check.ts — gate the six-section PR body
 // template at `gh pr create`, and nudge after it.
 //
 // Why this exists: PR review bots (coderabbit, cubic, devin, gemini) decide
 // whether to approve, request changes, or defer to a human. Without a stated
 // door (one-way vs two-way) and blast radius, they guess — and guess
-// conservatively, which costs human attention on every low-risk PR. The `pr`
-// skill's template is the project's convention for stating both, but an audit
+// conservatively, which costs human attention on every low-risk PR. The
+// template below is the project's convention for stating both, but an audit
 // of pi-extensions PRs #1-#291 found only 8 of 185 merged PRs (4.3%) met the
 // full template; 177 did not. Nothing prompted the agent to write the sections
 // at the moment the body was created.
@@ -447,7 +447,7 @@ export interface PrBodyGate {
 function blockReason(detail: string): string {
   return [
     `[pr-body-check] ${detail}`,
-    "The pr skill template needs these sections:",
+    "The PR body template needs these sections:",
     "",
     PR_BODY_TEMPLATE,
     "",
@@ -521,9 +521,8 @@ export function missingSections(body: string): PrBodySection[] {
   return SECTION_ORDER.filter((section) => !hasSection(body, section, headings));
 }
 
-/** The template the note asks the agent to follow. Kept in sync with
- * ~/tan-yong-sheng/skills/pr/SKILL.md; ASCII only because pi output is read in
- * terminals where ambiguous-width glyphs misalign. */
+/** The template the note asks the agent to follow. ASCII only because pi
+ * output is read in terminals where ambiguous-width glyphs misalign. */
 export const PR_BODY_TEMPLATE = [
   "## Summary",
   "",
@@ -564,7 +563,7 @@ export function prBodyNote(prNumber: number, missing: readonly PrBodySection[]):
   const names = missing.map((section) => SECTION_LABELS[section]).join(", ");
   return [
     `[pr-body-check] PR #${prNumber} is missing ${missing.length} template section${missing.length === 1 ? "" : "s"}: ${names}.`,
-    "Add them per the pr skill template:",
+    "Add them per the template:",
     "",
     PR_BODY_TEMPLATE,
     "",

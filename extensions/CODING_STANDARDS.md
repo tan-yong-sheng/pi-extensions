@@ -26,6 +26,12 @@ upstream config disagree, the config wins — then update this file.
   other harness and costs schema on every turn. A feature shaped by Pi's own
   runtime (subagent spawning, background tasks, session-tree `todo`, timed
   wakeups) can only be an extension. See ADR-0007.
+- An extension never depends on an installed skill, and a hook never names
+  one. A remedy, a notice, or a check may not point the agent at a skill or a
+  skill script: its behaviour may not change when a skill is removed, and
+  every command it prints must be runnable on the machine that printed it —
+  an external binary it already declares, or the extension's own code. See
+  ADR-0008.
 - A facade over backends earns its place only with a second concrete
   implementation, and its interface is the intersection of what every
   reachable backend supports. Partially-supported operations get their own
@@ -135,6 +141,7 @@ left out.
 | A change reaches every sibling of what it touches | The sibling list is written down before the change lands — every other caller, route, key shape or format that shares the changed code is named and checked |
 | A guard is reviewed for its bypass surface | Every route into the thing the guard protects is enumerated and exercised, including the ones the guard itself does not know about |
 | A capability any coding agent could use is a skill | If the procedure would run unchanged under another harness, it ships as an agent skill (prose + scripts), not a Pi tool — see ADR-0007 |
+| A hook depends on nothing a user can remove | Every command the hook prints is runnable on the machine that printed it: an external binary the hook already declares, or the hook's own code — never a path under `~/.pi/agent/skills/` and never a skill name — see ADR-0008 |
 
 The first two rows are the ones this repo's own reviews keep re-learning
 (`LESSONS.md` at the repo root); promote a row here when a lesson has been

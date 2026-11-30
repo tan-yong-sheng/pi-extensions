@@ -121,7 +121,7 @@ export function ciNotice(pr: NoticedPr, source: "push" | "create"): string {
   return (
     `[pr-ci-notice] PR #${pr.number}${where} ${verb}; CI runs now. ` +
     `Wait for it before merging: \`${prWaitCommand(pr.number, pr.slug)}\`. ` +
-    "That single call returns at the first green/ready event (exit 1 = action needed); " +
+    "That single call returns when the checks finish (exit 8 = a check failed); " +
     "do not poll `gh pr checks` in a loop."
   );
 }
@@ -134,7 +134,7 @@ export default function prCiNotice(pi: ExtensionAPI, runGh: RunGh = defaultRunGh
     const code = bashExitCode(event);
     if (event.isError || (code !== undefined && code !== 0)) return;
     // The command already waits for CI; a second notice would be noise.
-    if (command.includes("pr-wait")) return;
+    if (command.includes("gh pr checks") && command.includes("--watch")) return;
 
     const notices: string[] = [];
     const created = isPrCreate(command) ? prFromCreateOutput(bashOutputText(event)) : undefined;

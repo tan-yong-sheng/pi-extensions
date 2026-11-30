@@ -4,10 +4,10 @@ import type { GhRunner } from "../lib/pr-snapshot.ts";
 // Pull-request identity lookups
 //
 // The merge guard needs two facts about a pull request: where it lives
-// (owner/repo/number) and the exact head commit it validated. Listing,
-// answering and closing review threads is not the guard's job: it ships as
-// the `pr-review-threads` agent skill, so the agent resolves threads with
-// one implementation instead of a tool surface and a script.
+// (owner/repo/number) and the exact head commit it validated. Review-thread
+// listing and resolving is not the guard's job either: the guard only counts
+// unresolved threads and its remedy names plain `gh api graphql` commands
+// (lib/pr-threads.ts) — ADR-0008.
 // ---------------------------------------------------------------------------
 
 const HEAD_OID_QUERY =
