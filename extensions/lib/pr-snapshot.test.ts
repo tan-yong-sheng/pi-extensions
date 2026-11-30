@@ -283,6 +283,19 @@ describe("fetchSnapshot rollup state", () => {
 		expect(res.error).toContain("check status");
 	});
 
+	test("fails closed when a check-runs entry is null", async () => {
+		const withNull = JSON.stringify({
+			total_count: 1,
+			check_runs: [null],
+		});
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({ rollupGraphql: fail("denied", 1), checkRuns: ok(withNull) }).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
 	test("falls back to REST when GraphQL reports an unknown rollup state", async () => {
 		const res = await fetchSnapshot("o", "r", 7, snapshotRunner({ rollupGraphql: ok(ROLLUP_QUERY("WEIRD")) }).run);
 		expect(res.snapshot?.rollupState).toBe("SUCCESS");

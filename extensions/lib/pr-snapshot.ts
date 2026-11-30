@@ -352,6 +352,9 @@ function checkRunsState(stdout: string): string | null | "invalid" {
 	let pending = false;
 	let failed = false;
 	for (const run of runs) {
+		// A null (or non-object) entry would make `run.status` throw, escaping
+		// fetchSnapshot instead of failing closed through SnapshotResult.
+		if (!run || typeof run !== "object") return "invalid";
 		if (run.status !== "completed") { pending = true; continue; }
 		const c = run.conclusion;
 		if (c === "success" || c === "neutral" || c === "skipped") continue;
