@@ -1,7 +1,7 @@
 // pr-wait.ts — the watcher command, named the same way everywhere it is offered.
 //
 // Evidence (session mining, 2026-11): `gh pr checks --watch` works and exits 0
-// as soon as the PR is green/ready, but nothing named it at the moment an agent
+// once every check has passed, but nothing named it at the moment an agent
 // needed it, so 0 of 15 CI-pending merge blocks were followed by a wait call
 // and 9 retried the merge instead. Both the guard's block message and the
 // post-push notice quote the command from here, so it is spelled once.
@@ -14,8 +14,10 @@ import { shellQuote } from "./shell-quote.ts";
 
 /**
  * Exact command that waits for one PR's checks instead of polling by hand.
- * `gh pr checks --watch` returns when the checks finish: exit 0 when they
- * passed, exit 8 when one failed.
+ * `gh pr checks` exit codes: 0 when every check passed, 1 when one failed,
+ * 8 when they are still pending. `--watch` returns once the checks finish, so
+ * a return means the checks ended, not that the PR is green or ready: a
+ * failing check or a draft comes back too.
  */
 export function prWaitCommand(pr: number | string, repo?: string): string {
 	const args = ["gh pr checks", shellQuote(String(pr))];

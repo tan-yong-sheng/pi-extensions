@@ -34,11 +34,11 @@ export function remediesFor(
   add(
     "unresolved-threads",
     `Review threads: \`${prThreadsListCommand(n, pr?.slug)}\` lists them; close each one with ` +
-      `\`${prThreadsResolveCommand()}\` (append the id and why it is handled) once the fix is in the branch.`,
+      `\`${prThreadsResolveCommand()}\` (replace <THREAD_ID> with the id, and say why it is handled) once the fix is in the branch.`,
   );
   add(
     "ci-pending",
-    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the PR is green or ready; do not poll \`gh pr checks\`.`,
+    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the checks finish, not when the PR is green (exit 1 = a check failed, 8 = still pending); do not poll \`gh pr checks\`.`,
   );
   add("ci-failing", `CI failed: \`gh pr checks ${n}${repo}\` names the failing job; fix it and push again.`);
   add("conflict", "Conflicts: fetch the base branch, rebase this branch onto it, and push.");

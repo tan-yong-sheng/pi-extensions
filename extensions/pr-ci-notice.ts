@@ -121,7 +121,8 @@ export function ciNotice(pr: NoticedPr, source: "push" | "create"): string {
   return (
     `[pr-ci-notice] PR #${pr.number}${where} ${verb}; CI runs now. ` +
     `Wait for it before merging: \`${prWaitCommand(pr.number, pr.slug)}\`. ` +
-    "That single call returns when the checks finish (exit 8 = a check failed); " +
+    "That single call returns when the checks finish (exit 0 = all passed, 1 = a check failed, " +
+    "8 = still pending); " +
     "do not poll `gh pr checks` in a loop."
   );
 }
