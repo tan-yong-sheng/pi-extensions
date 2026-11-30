@@ -127,7 +127,7 @@ binary either degrades or blocks.
 | `git-repo-gates.ts` | Applies the repo gates to the agent's own `git commit`/`git push`: 5,000-token file limit, PR size, divergence from the base, plus an advisory push-time warning when the pushed branch's open PR has failing/pending CI or unresolved review threads (`PI_PR_HEALTH_WARN=0` disables; merge-time blocking stays with `pr-merge-guard.ts`) | a refusal, or a steer message naming the fix | `git` ≥ 2.38, `lib/repo-gates.ts`, `git-trunk-commit-guard.ts` | — |
 | `git-branch-move-guard.ts` | Blocks `git switch`/`git checkout` moving a checkout off `main`, `master`, `release`, `production`; steers to a worktree | a refusal naming the worktree alternative | `git` | — |
 | `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
-| `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …) | a denial when a tool touches one | nothing | — |
+| `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …); repeated denials are counted in a sliding window and stop the session only when the rate is exceeded | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+; a CI-poll sleep gets a steer naming `gh pr checks --watch` and `bg_task` | a refusal explaining the alternatives | nothing | — |
 | `git-push-annotations.ts` | Annotates a failed `git push` result: names the lefthook pre-push job that failed, and warns when a `\| tail` pipe hid the hook output | a note appended to the tool result | nothing | — |
@@ -194,6 +194,13 @@ Binaries resolve lazily: an env-var override wins, then known bin dirs and
 
 Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_SLEEP_GUARD_MIN_S` (seconds, 0 disables the foreground-sleep block, default 2),
+`PI_PROTECTED_PATHS_WINDOW_MS` (sliding window for the protected-path denial
+budget, default 600000), `PI_PROTECTED_PATHS_READ_LIMIT` (denials per protected
+target per window before the session is stopped, default 20),
+`PI_PROTECTED_PATHS_WRITE_LIMIT` (same, for write attempts, default 15),
+`PI_PROTECTED_PATHS_TOTAL_LIMIT` (denials across all protected targets per
+window, default 60), `PI_PROTECTED_PATHS_NO_TERMINATE=1` (keep blocking but never
+stop the session),
 `PI_PR_SIZE_BASE` (the revision the `pr-size` repo gate —
 `git-repo-gates.ts` — compares against; also settable per
 branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked

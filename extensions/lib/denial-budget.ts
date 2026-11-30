@@ -29,7 +29,8 @@ import { isBashToolCall } from "./bash-tool-call.ts";
 
 const envInt = (name: string, fallback: number) => {
   const raw = process.env[name];
-  if (raw === undefined) return fallback;
+  // An empty or blank value is "not set", not zero.
+  if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
 };
@@ -54,10 +55,24 @@ const WRITE_TOOLS = new Set(["write", "edit", "multi_edit", "notebook_edit"]);
  * Bash is ambiguous, so classify by content: output redirection, in-place
  * editors and file-mutating verbs make it a "write"; anything else is a
  * "read" (the common case for touching a protected path is inspection).
- * Errs toward "read" - the larger cap - since a misread only delays a stop.
  */
 const BASH_WRITE_RE =
-  /(?:^|[\s;|&])(?:>>?|tee|mv|cp|rm|rmdir|mkdir|touch|chmod|chown|chgrp|dd|rsync|install|ln|patch)\b|\bsed\s+(?:-\S+\s+)*-i\b|\bgit\s+(?:add|commit|push|merge|rebase|reset|checkout|switch|restore|clean|apply|am|cherry-pick|mv|rm|tag)\b/;
+  // output redirection: ">" or ">>" followed by a target path. "2>&1" is a file
+  // descriptor dup, not a write, so the target must not be "&".
+  /[^>|&]>{1,2}\s*[^\s|;&&]|\btee\b|\bsed\s+(?:-\S+\s+)*-i\b/;
+/** Verbs that mutate, matched anywhere in a command line (covers `git -C dir commit`). */
+const BASH_WRITE_VERB_RE =
+  /\b(?:mv|cp|rm|rmdir|mkdir|touch|chmod|chown|chgrp|dd|rsync|install|ln|patch)\b/;
+/** `git <subcommand>` where the subcommand mutates; flags may precede it. */
+const BASH_GIT_WRITE_RE =
+  /\bgit\b(?:[^\n;|&]*\s)?\b(?:add|commit|push|merge|rebase|reset|checkout|switch|restore|clean|apply|am|cherry-pick|mv|rm|tag|update-index|write-tree)\b/;
+/**
+ * Commands that hide their payload behind an indirection we cannot read
+ * reliably (nested shell, `find -exec`, `xargs`). These are counted as
+ * writes: over-counting a read only spends the smaller write budget, while
+ * under-counting a write would let it slip past the cap.
+ */
+const BASH_INDIRECT_RE = /\b(?:sh|bash|zsh|dash|ksh)\s+-c\b|\bfind\b[^\n]*\s-exec\b|\bxargs\b/;
 
 export function denialOp(event: { toolName?: string; input?: unknown }): DenialOp {
   const name = event.toolName ?? "";
@@ -65,7 +80,15 @@ export function denialOp(event: { toolName?: string; input?: unknown }): DenialO
   if (READ_TOOLS.has(name)) return "read";
   if (name === "bash" || isBashToolCall(event as never)) {
     const cmd = String((event.input as { command?: unknown } | undefined)?.command ?? "");
-    return BASH_WRITE_RE.test(cmd) ? "write" : "read";
+    if (
+      BASH_WRITE_RE.test(cmd) ||
+      BASH_WRITE_VERB_RE.test(cmd) ||
+      BASH_GIT_WRITE_RE.test(cmd) ||
+      BASH_INDIRECT_RE.test(cmd)
+    ) {
+      return "write";
+    }
+    return "read";
   }
   // An unknown tool is assumed to mutate: failing closed costs a blocked
   // call, failing open costs a write to a protected path.
@@ -120,21 +143,37 @@ export function recordDenial(op: DenialOp, target: string, now: number): DenialB
   denialLog.set(key, hits);
   windowTotal = windowTotal.filter((t) => now - t < windowMs);
   windowTotal.push(now);
+  sweepStaleKeys(now, windowMs);
 
   const totalLimit = TOTAL_LIMIT();
   const count = hits.length;
   const total = windowTotal.length;
+  // A limit is the number of denials still allowed; the next one exceeds it.
+  const overTarget = count > limit;
+  const overTotal = total > totalLimit;
   const pct = Math.round((count / limit) * 100);
   const totalPct = Math.round((total / totalLimit) * 100);
   const severityPct = Math.max(pct, totalPct);
   const severity =
-    NO_TERMINATE() && severityPct >= 100 ? "limit reached (termination disabled)" :
-    severityPct >= 100 ? "limit reached" :
+    NO_TERMINATE() && (overTarget || overTotal) ? "limit reached (termination disabled)" :
+    overTarget || overTotal ? "limit reached" :
     severityPct >= 75 ? "critical - stop now" :
     severityPct >= 50 ? "high - repeated access" :
     "normal";
-  const stopping = !NO_TERMINATE() && (count > limit || total >= totalLimit);
+  const stopping = !NO_TERMINATE() && (overTarget || overTotal);
   return { count, limit, total, totalLimit, pct, totalPct, severity, stopping };
+}
+
+/**
+ * Drop budget keys whose hits have all aged out of the window, so a long
+ * session cannot grow the map without bound.
+ */
+function sweepStaleKeys(now: number, windowMs: number): void {
+  for (const [key, hits] of denialLog) {
+    const live = hits.filter((t) => now - t < windowMs);
+    if (live.length === 0) denialLog.delete(key);
+    else denialLog.set(key, live);
+  }
 }
 
 /**

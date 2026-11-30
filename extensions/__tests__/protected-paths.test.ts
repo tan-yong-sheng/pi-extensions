@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "bun:test";
-import protectedPaths from "../protected-paths.ts";
+import { afterEach, describe, expect, it } from "bun:test";
+import protectedPaths, { resetRateState } from "../protected-paths.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 
@@ -18,6 +18,19 @@ function setup(): Handler {
 }
 
 const CTX = { cwd: "/home/tys203831", hasUI: false };
+
+const RATE_ENV_KEYS = [
+  "PI_PROTECTED_PATHS_WINDOW_MS",
+  "PI_PROTECTED_PATHS_READ_LIMIT",
+  "PI_PROTECTED_PATHS_WRITE_LIMIT",
+  "PI_PROTECTED_PATHS_TOTAL_LIMIT",
+  "PI_PROTECTED_PATHS_NO_TERMINATE",
+] as const;
+
+afterEach(() => {
+  for (const key of RATE_ENV_KEYS) delete process.env[key];
+  resetRateState();
+});
 
 function bash(command: string) {
   return { toolName: "bash", input: { command } };
@@ -175,16 +188,23 @@ describe("protected-paths: PR #202 review fixes", () => {
   });
 
   it("shares the denial budget across spellings of the same file", async () => {
+    process.env.PI_PROTECTED_PATHS_READ_LIMIT = "1";
+    process.env.PI_PROTECTED_PATHS_TOTAL_LIMIT = "100";
     const call = setup();
     const r1 = (await call(bash("cat ~/.docker/config.json"), CTX)) as {
       block?: boolean;
+      terminate?: boolean;
     } | undefined;
     expect(r1?.block).toBe(true);
-    // Same canonical file via $HOME expansion - one budget, not two.
+    expect(r1?.terminate).toBeUndefined();
+    // Same canonical file via $HOME expansion - one budget, not two, so the
+    // second spelling exceeds the shared limit and terminates.
     const r2 = (await call(bash("cat $HOME/.docker/config.json"), CTX)) as {
       block?: boolean;
+      terminate?: boolean;
     } | undefined;
     expect(r2?.block).toBe(true);
+    expect(r2?.terminate).toBe(true);
   });
 
   it("resets the denial budget on session_start", async () => {
@@ -202,10 +222,13 @@ describe("protected-paths: PR #202 review fixes", () => {
     expect(sessionStart).toBeDefined();
 
     const target = "cat ~/.kube/config";
+    process.env.PI_PROTECTED_PATHS_READ_LIMIT = "1";
+    process.env.PI_PROTECTED_PATHS_TOTAL_LIMIT = "100";
     const r1 = (await call(bash(target), CTX)) as { block?: boolean } | undefined;
     expect(r1?.block).toBe(true);
     await sessionStart?.({}, CTX);
-    // A fresh session starts with a clean budget: no termination yet.
+    // A fresh session starts with a clean budget: no termination yet, even
+    // though the same target was already denied once in the old session.
     const r2 = (await call(bash(target), CTX)) as { terminate?: boolean } | undefined;
     expect(r2?.terminate).toBeUndefined();
   });

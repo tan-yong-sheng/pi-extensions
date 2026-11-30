@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import protectedPaths, { resetRateState } from "../protected-paths.ts";
+import { denialOp, type DenialOp } from "../lib/denial-budget.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 
@@ -83,10 +84,58 @@ describe("protected-paths: global cap across targets", () => {
     process.env.PI_PROTECTED_PATHS_TOTAL_LIMIT = "4";
     const call = setup();
     let last: { terminate?: boolean } | undefined;
-    for (let i = 0; i < 4; i++) {
+    // The cap allows four denials; the fifth exceeds it.
+    for (let i = 0; i < 5; i++) {
       last = (await call(bash(i % 2 === 0 ? READ_A : READ_B), CTX)) as { terminate?: boolean };
     }
     expect(last?.terminate).toBe(true);
+  });
+
+  it("keeps the global cap on the denial that exceeds it", async () => {
+    process.env.PI_PROTECTED_PATHS_READ_LIMIT = "100";
+    process.env.PI_PROTECTED_PATHS_TOTAL_LIMIT = "2";
+    const call = setup();
+    const first = (await call(bash(READ_A), CTX)) as { terminate?: boolean } | undefined;
+    const second = (await call(bash(READ_B), CTX)) as { terminate?: boolean } | undefined;
+    // The cap allows two denials; the third exceeds it.
+    expect(first?.terminate).toBeUndefined();
+    expect(second?.terminate).toBeUndefined();
+    const third = (await call(bash(READ_A), CTX)) as { terminate?: boolean } | undefined;
+    expect(third?.terminate).toBe(true);
+  });
+});
+
+describe("protected-paths: bash operation classification", () => {
+  const cases: [DenialOp, string][] = [
+    ["read", "cat ~/.grok/config.toml"],
+    ["read", "grep -r secret ~/.grok"],
+    ["write", "cat ~/.grok/config.toml > /tmp/out"],
+    ["write", "cat ~/.grok/config.toml>/tmp/out"],
+    ["write", "cat ~/.grok/config.toml>>/tmp/out"],
+    ["write", "echo x | tee ~/.grok/config.toml"],
+    ["write", "git commit -m x ~/.grok/config.toml"],
+    ["write", "git -C /tmp/repo commit -m x ~/.grok/config.toml"],
+    ["write", "sh -c 'cat ~/.grok/config.toml'"],
+    ["write", "find . -exec cat {} ; ~/.grok/config.toml"],
+    ["write", "xargs cat < ~/.grok/config.toml"],
+  ];
+
+  it("classifies bash commands by what they do", () => {
+    for (const [expected, command] of cases) {
+      expect(denialOp({ toolName: "bash", input: { command } })).toBe(expected);
+    }
+  });
+
+  it("routes a redirect to the write budget, not the read budget", async () => {
+    process.env.PI_PROTECTED_PATHS_READ_LIMIT = "100";
+    process.env.PI_PROTECTED_PATHS_WRITE_LIMIT = "1";
+    process.env.PI_PROTECTED_PATHS_TOTAL_LIMIT = "100";
+    const call = setup();
+    const command = "cat ~/.grok/config.toml > /tmp/out";
+    const first = (await call(bash(command), CTX)) as { terminate?: boolean } | undefined;
+    const second = (await call(bash(command), CTX)) as { terminate?: boolean } | undefined;
+    expect(first?.terminate).toBeUndefined();
+    expect(second?.terminate).toBe(true);
   });
 });
 
