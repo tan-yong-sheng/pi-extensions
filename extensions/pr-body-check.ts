@@ -249,8 +249,17 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
     const words = splitWords(seg);
     const i = skipPrefixes(words);
     if (words[i]?.text === "cd") {
-      const target = words[i + 1]?.text;
-      if (target !== undefined && target !== "" && target !== "-") {
+      const targetWord = words[i + 1];
+      const target = targetWord?.text;
+      // Only a plain path is the directory the shell would use: a target it
+      // expands (`cd "$(git rev-parse --show-toplevel)"`, `cd "$REPO"`) or a
+      // tilde is unknown here, so keep the previous directory instead of
+      // inventing one from text the shell never sees literally.
+      const known =
+        targetWord !== undefined &&
+        !targetWord.expands &&
+        !(target ?? "").startsWith("~");
+      if (known && target !== undefined && target !== "" && target !== "-") {
         dir = isAbsolute(target) ? target : resolve(dir, target);
       }
       continue;

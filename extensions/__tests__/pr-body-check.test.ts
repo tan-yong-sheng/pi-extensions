@@ -313,6 +313,18 @@ describe("createArgs", () => {
     );
     expect(createArgs(`bash -c "cd /abs && gh pr create -F body.md"`, "/repo")?.cwd).toBe("/abs");
   });
+
+  it("keeps the previous cwd for a cd target only the shell knows", () => {
+    // Regression: the raw token text was treated as a path, so a body file
+    // under a real repo root was reported unreadable
+    // (kody PRRT_kwDOU0tErc69nc2r).
+    expect(
+      createArgs(`bash -c 'cd "$(git rev-parse --show-toplevel)" && gh pr create -F body.md'`, "/repo")
+        ?.cwd,
+    ).toBe("/repo");
+    expect(createArgs(`bash -c 'cd $REPO && gh pr create -F body.md'`, "/repo")?.cwd).toBe("/repo");
+    expect(createArgs(`bash -c 'cd ~/src && gh pr create -F body.md'`, "/repo")?.cwd).toBe("/repo");
+  });
 });
 
 const FULL_BODY = "## Summary\n\nx\n## Evidence\n\ny\n## Merge Danger\n\nz\n";
