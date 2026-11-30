@@ -307,7 +307,10 @@ export function registerIssueTemplateGate(
 			if (!invocation) continue;
 
 			const explicitRepo = repoFromArgs(invocation);
-			const cwdKey = `cwd:${cwd}`;
+			// The cwd fallback resolves through `gh repo view`, which honours
+			// GH_HOST, so two hosts in one directory are separate lookups.
+			const env = hostEnv(invocation);
+			const cwdKey = `cwd:${cwd}:${env?.GH_HOST ?? ""}`;
 			if (!explicitRepo && checkedCwds.has(cwdKey)) continue;
 			const repo = await resolveRepo(invocation, cwd, gateDeps.runGh);
 			if (!repo) {
@@ -318,7 +321,6 @@ export function registerIssueTemplateGate(
 				);
 				continue;
 			}
-			const env = hostEnv(invocation);
 			const repoKey = env?.GH_HOST ? `${env.GH_HOST}/${repo}` : repo;
 			if (checkedRepos.has(repoKey)) continue;
 			checkedRepos.add(repoKey);

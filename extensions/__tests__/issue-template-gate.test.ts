@@ -216,7 +216,8 @@ describe("registerIssueTemplateGate", () => {
 		expect(warnings[0]).toContain("acme/widgets");
 	});
 
-	it("ignores non-issue-create commands entirely", async () => {		const { handlers, pi } = fakePi();
+	it("ignores non-issue-create commands entirely", async () => {
+		const { handlers, pi } = fakePi();
 		const warnings: string[] = [];
 		const { runGh, calls } = ghStub({});
 		registerIssueTemplateGate(pi, { runGh, warn: (_k, m) => warnings.push(m) });
@@ -257,5 +258,31 @@ describe("registerIssueTemplateGate", () => {
 			.get("tool_call")!
 			(bashCall("GH_HOST=$SOME_HOST gh issue create -R acme/widgets -t x --body y"), CTX);
 		for (const env of envs) expect(env).toBeUndefined();
+	});
+
+	it("keeps the cwd fallback lookup per GH_HOST", async () => {
+		const { handlers, pi } = fakePi();
+		const warnings: string[] = [];
+		const calls: string[][] = [];
+		// repo view fails on both hosts: the cwd fallback must still run once
+		// per host instead of deduping on cwd alone.
+		const runGh: GhRunner = async (args) => {
+			calls.push(args);
+			return { ok: false, stdout: "", stderr: "HTTP 403" };
+		};
+		registerIssueTemplateGate(pi, { runGh, warn: (_k, m) => warnings.push(m) });
+
+		await handlers
+			.get("tool_call")!
+			(bashCall("GH_HOST=a.example.com gh issue create -t x --body y"), CTX);
+		await handlers
+			.get("tool_call")!
+			(bashCall("GH_HOST=b.example.com gh issue create -t x --body y"), CTX);
+		await handlers
+			.get("tool_call")!
+			(bashCall("GH_HOST=a.example.com gh issue create -t x --body y"), CTX);
+
+		expect(calls).toHaveLength(2);
+		expect(warnings).toHaveLength(2);
 	});
 });
