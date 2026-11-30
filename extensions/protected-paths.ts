@@ -189,7 +189,20 @@ function canonical(p: string): string {
 }
 
 const denied = (raw: string, cwd: string) => {
-  const abs = resolve(cwd, raw.replace(/^~(?=\/|$)/, homedir()));
+  let abs = resolve(cwd, raw.replace(/^~(?=\/|$)/, homedir()));
+
+  // /proc/self/{cwd,root} are magic symlinks a command resolves against its
+  // own process: cwd is the command's cwd (ctx.cwd here) and root is /. Left
+  // literal they launder a protected path past every rule (#167 vector #3).
+  // Other pids' /proc/<pid>/cwd stay a ceiling - the kernel only lets a
+  // process read its own magic links without ptrace permission.
+  if (abs.startsWith("/proc/self/")) {
+    abs = resolve(
+      abs
+        .replace(/^\/proc\/self\/cwd(?=\/|$)/, () => cwd)
+        .replace(/^\/proc\/self\/root(?=\/|$)/, () => "/"),
+    );
+  }
 
   // Name rules stay lexical: the name is what the caller typed, and resolving
   // every candidate would cost a realpath syscall per rule on every call.
@@ -252,8 +265,9 @@ export default function(pi: ExtensionAPI) {
       // `/` or leading `~`, so a bare filename slipped through untouched -
       // while the edit tool, which passes an explicit path, blocked fine.)
       // Skipped: unknown `$VAR` indirection (known HOME/USERPROFILE/
-      // XDG_CONFIG_HOME are resolved at the `$` branch below) and
-      // `NAME=value` assignments. Flags (`-i`, `--foo`) are skipped, but an
+      // XDG_CONFIG_HOME are resolved at the `$` branch below). `NAME=value`
+      // assignments keep their name skipped but the value is inspected like
+      // `--opt=PATH`. Flags (`-i`, `--foo`) are skipped, but an
       // attached
       // `--opt=PATH` value IS inspected (OCR round 3: --file=~/.pi/... would
       // otherwise bypass the scan). Tradeoff: a bare word matching
@@ -281,7 +295,20 @@ export default function(pi: ExtensionAPI) {
           if (expanded !== null) targets.push(expanded);
           continue;
         }
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue;
+        const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(t);
+        if (assign) {
+          // `FOO=~/x` env assignments and operand assignments like `dd
+          // of=~/x` / `dd if=~/x` carry the path in the VALUE, not the
+          // token - inspect it the same way `--opt=PATH` is (#167 vectors
+          // #5/#7). A plain `FOO=bar` resolves nowhere near a rule, so
+          // ordinary assignments still pass.
+          const value = assign[2];
+          if (value) {
+            const expanded = value.startsWith("$") ? expandKnownEnvVars(value) : value;
+            if (expanded !== null) targets.push(expanded);
+          }
+          continue;
+        }
         targets.push(t);
       }
     } else {
