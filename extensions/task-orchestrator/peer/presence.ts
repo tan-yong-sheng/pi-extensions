@@ -43,13 +43,15 @@ export type PeerPresenceOptions = {
 	/** Minimum gap between two events about the same peer. Defaults to 60 s. */
 	throttleMs?: number;
 	/**
-	 * How long a peer may be missing before its departure is reported.
+	 * How long a change must persist before it is reported.
 	 *
-	 * A reload removes the old registration before the new one is
-	 * written, so a poll landing in that gap sees a peer that is about to
-	 * come back. Holding departures for a grace window lets that peer
-	 * cancel its own departure instead of being announced as gone and
-	 * then, again, as new. Defaults to 15 s.
+	 * Applies to joins and departures alike: a peer that flips back
+	 * inside the window cancels its own pending change, so a quick
+	 * exit-and-rejoin — or a join-and-quick-exit — announces nothing.
+	 * It also covers the reload gap, where a poll can land between the
+	 * old registration and the new one. Defaults to 15 s — long enough
+	 * to mask a reload or a quick exit-and-rejoin, short enough that a
+	 * real change is reported without much delay.
 	 */
 	graceMs?: number;
 	/** Names shown inline before the list is truncated. Defaults to 5. */
@@ -73,6 +75,13 @@ export type PeerPresenceWiring = PeerPresenceHost;
 
 const DEFAULT_POLL_MS = 5_000;
 const DEFAULT_THROTTLE_MS = 60_000;
+/**
+ * How long a change must persist before it is reported.
+ *
+ * Kept short: this masks a reload or a quick exit-and-rejoin, not a
+ * real departure. The per-peer throttle above is what stops repeat
+ * events; this is what stops a flap from being announced at all.
+ */
 const DEFAULT_GRACE_MS = 15_000;
 const DEFAULT_MAX_INLINE = 5;
 
@@ -157,6 +166,14 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	 * model at all.
 	 */
 	const pending = new Map<string, { kind: "joined" | "left"; peer: PresencePeer; at: number }>();
+	/**
+	 * What the model was last told about each peer: live ("joined") or
+	 * gone ("left"). The start/refresh snapshot counts as "joined" for
+	 * every peer it names. A pending departure cancelled by a rejoin
+	 * leaves this untouched, which is what lets a fast rejoin stay
+	 * silent instead of earning a duplicate "joined" line.
+	 */
+	const announced = new Map<string, "joined" | "left">();
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let stopped = false;
 
@@ -199,10 +216,14 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		known = new Map(peers.map((peer) => [peer.id, peer]));
 		lastEventAt.clear();
 		pending.clear();
+		announced.clear();
 		// A failed listing says nothing: the previous line, if any, stays
 		// the last thing the model was told, which is better than a wrong
 		// claim that nobody is live.
-		if (listed !== null) void say(formatSnapshot(peers, maxInline));
+		if (listed !== null) {
+			for (const peer of peers) announced.set(peer.id, "joined");
+			void say(formatSnapshot(peers, maxInline));
+		}
 		if (stopped || timer) return;
 		timer = setInterval(() => {
 			void tick();
@@ -218,6 +239,11 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// event about the same set would only repeat what was just said.
 		known = new Map(peers.map((peer) => [peer.id, peer]));
 		pending.clear();
+		// The snapshot states who is live, so what the model was last told
+		// must be re-baselined with it. A peer absent now keeps no
+		// "joined" claim, so its next arrival is announced again.
+		announced.clear();
+		for (const peer of peers) announced.set(peer.id, "joined");
 		void say(formatSnapshot(peers, maxInline));
 	}
 
@@ -243,8 +269,13 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		}
 		for (const peer of joined) {
 			const pendingChange = pending.get(peer.id);
-			if (pendingChange?.kind === "left") pending.delete(peer.id);
-			else pending.set(peer.id, { kind: "joined", peer, at });
+			if (pendingChange?.kind === "left") {
+				// The departure was never reported, so the model still
+				// believes this peer is live: the rejoin is not news.
+				pending.delete(peer.id);
+			} else if (announced.get(peer.id) !== "joined") {
+				pending.set(peer.id, { kind: "joined", peer, at });
+			}
 		}
 
 		// Report every pending change whose throttle window has passed. The
@@ -254,14 +285,16 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		const reportJoined: PresencePeer[] = [];
 		const reportLeft: PresencePeer[] = [];
 		for (const [id, change] of pending) {
-			// A departure is held until the peer has been gone for the grace
-			// window: a reload briefly drops its registration, and the peer
-			// that comes back cancels its own pending departure.
-			if (change.kind === "left" && at - change.at < graceMs) continue;
+			// Every change is held until it has persisted for the grace
+			// window: a peer that flips back cancels its own pending
+			// change, so a quick exit-and-rejoin — or join-and-exit —
+			// announces nothing at all.
+			if (at - change.at < graceMs) continue;
 			const last = lastEventAt.get(id);
 			if (last !== undefined && at - last < throttleMs) continue;
 			pending.delete(id);
 			lastEventAt.set(id, at);
+			announced.set(id, change.kind);
 			if (change.kind === "joined") reportJoined.push(change.peer);
 			else reportLeft.push(change.peer);
 		}
@@ -278,6 +311,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		known = new Map();
 		lastEventAt.clear();
 		pending.clear();
+		announced.clear();
 	}
 
 	return { start, refresh, stop, snapshot };
