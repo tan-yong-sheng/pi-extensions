@@ -1,14 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import prMergeGuard, {
-  resolveReviewThread,
-} from "../index.ts";
+import { existsSync } from "node:fs";
+import prMergeGuard from "../index.ts";
+import { PR_THREADS_SCRIPT } from "../../lib/pr-threads.ts";
 import { remediesFor } from "../guard-command.ts";
 import type {
   GhResult,
 } from "../index.ts";
 import {
   cwd,
-  isThreadLookup,
   fakePi,
 } from "./helpers.ts";
 
@@ -157,44 +156,6 @@ describe("merge guard tool_call handler", () => {
     expect(r?.block).toBe(true);
     expect(r?.reason).toContain("cannot be pinned");
   });
-
-  it("accepts an owner whose case differs from the API", async () => {
-    const { tools, pi } = fakePi();
-    prMergeGuard(pi, async (args) => {
-      const out = isThreadLookup(args)
-        ? JSON.stringify({ data: { node: { pullRequest: { number: 7, repository: { nameWithOwner: "OctoCat/Repo" } } } } })
-        : JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } });
-      return ghOk(out);
-    });
-    const res = await tools[0].execute(
-      "tc1",
-      { action: "resolve", owner: "octocat", repo: "repo", number: 7, threadIds: ["PRRT_1"], disposition: "addressed" },
-      undefined,
-      undefined,
-      { cwd: "/x" },
-    );
-    expect(res.isError).toBe(false);
-    expect(res.content[0].text).toContain("Resolved 1 review thread(s)");
-  });
-
-  it("refuses a thread from another pull request", async () => {
-    const { tools, pi } = fakePi();
-    prMergeGuard(pi, async (args) => {
-      const out = isThreadLookup(args)
-        ? JSON.stringify({ data: { node: { pullRequest: { number: 9, repository: { nameWithOwner: "o/other" } } } } })
-        : JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } });
-      return ghOk(out);
-    });
-    const res = await tools[0].execute(
-      "tc1",
-      { action: "resolve", owner: "o", repo: "r", number: 7, threadIds: ["PRRT_1"], disposition: "addressed" },
-      undefined,
-      undefined,
-      { cwd: "/x" },
-    );
-    expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain("belongs to o/other#9");
-  });
 });
 
 describe("merge guard covers every surface a merge command can arrive through", () => {
@@ -311,9 +272,9 @@ describe("merge guard covers every surface a merge command can arrive through", 
       ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
     };
     await handler({ type: "session_start" }, ctx);
-    expect(notifications).toHaveLength(1);
-    expect(notifications[0].level).toBe("warning");
-    expect(notifications[0].message).toContain("gh");
+    const ghNotices = notifications.filter((n) => n.message.includes("gh"));
+    expect(ghNotices).toHaveLength(1);
+    expect(ghNotices[0].level).toBe("warning");
   });
 
   it("says nothing at session start when the gh CLI is present", async () => {
@@ -329,15 +290,48 @@ describe("merge guard covers every surface a merge command can arrive through", 
       ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
     };
     await handler({ type: "session_start" }, ctx);
-    expect(notifications).toHaveLength(0);
+    const ghNotices = notifications.filter((n) => n.message.includes("gh"));
+    expect(ghNotices).toHaveLength(0);
+  });
+
+  it("warns at session start when the pr-review-threads skill is not installed", async () => {
+    const { named, pi } = fakePi();
+    const notifications: { message: string; level: string }[] = [];
+    prMergeGuard(pi, async (args) => {
+      if (args[0] === "--version") return ghOk("gh version 2.0.0");
+      return ghResponder(args);
+    });
+    const handler = named["session_start"][0];
+    const ctx = {
+      cwd: "/sess",
+      ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
+    };
+    await handler({ type: "session_start" }, ctx);
+    // The skill lives outside this repo, so the warning depends on whether it
+    // is installed on the machine — assert on the condition, not on a fixed
+    // count.
+    const skillNotices = notifications.filter((n) => n.message.includes("pr-review-threads skill"));
+    if (existsSync(PR_THREADS_SCRIPT)) {
+      expect(skillNotices).toHaveLength(0);
+    } else {
+      expect(skillNotices).toHaveLength(1);
+      expect(skillNotices[0].level).toBe("warning");
+      expect(skillNotices[0].message).toContain(PR_THREADS_SCRIPT);
+    }
   });
 });
 
 describe("per-reason remedies", () => {
-  it("names the thread tool with the PR number for unresolved threads", () => {
+  it("names the thread command with the PR number for unresolved threads", () => {
     const [line] = remediesFor(["unresolved-threads"], { number: 232, slug: "o/r" });
-    expect(line).toContain("pr_review_thread action=list pr=232");
-    expect(line).toContain("action=resolve");
+    expect(line).toContain("pr-threads list 232");
+    expect(line).toContain("--repo o/r");
+    expect(line).toContain("pr-review-threads skill");
+    // The resolve half of the remedy must carry the full syntax, including
+    // the reason the skill requires for a non-actionable thread.
+    expect(line).toContain("pr-threads resolve 232");
+    expect(line).toContain("--disposition addressed|non-actionable");
+    expect(line).toContain("--reason");
   });
 
   it("names the exact wait command for pending CI", () => {
@@ -369,7 +363,7 @@ describe("per-reason remedies", () => {
       number: 7,
       slug: "other/repo",
     }).join(" ");
-    expect(lines).toContain("repoOverride=other/repo");
+    expect(lines).toContain("pr-threads list 7 --repo other/repo");
     expect(lines).toContain("gh pr checks 7 --repo other/repo");
     expect(lines).toContain("gh pr ready 7 --repo other/repo");
     expect(lines).not.toMatch(/gh pr (checks|ready) 7(?! --repo)/);

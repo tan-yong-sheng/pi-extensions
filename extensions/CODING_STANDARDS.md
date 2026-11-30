@@ -21,6 +21,11 @@ upstream config disagree, the config wins — then update this file.
   MCP server; hooks, guards, notifications, TUI, and host state are an
   extension (a guard is always an extension — MCP has no pre-call hook);
   what `bash` does in a few lines is neither.
+- When the procedure would be identical under any coding agent, it is an agent
+  skill (prose + scripts), not a Pi tool — a tool there is unavailable to every
+  other harness and costs schema on every turn. A feature shaped by Pi's own
+  runtime (subagent spawning, background tasks, session-tree `todo`, timed
+  wakeups) can only be an extension. See ADR-0007.
 - A facade over backends earns its place only with a second concrete
   implementation, and its interface is the intersection of what every
   reachable backend supports. Partially-supported operations get their own
@@ -129,6 +134,7 @@ left out.
 | A merge records what was run | The PR/commit body names the commands (`bun run typecheck`, `bun test`, the smoke) and their result at the reviewed head, not "tested locally" |
 | A change reaches every sibling of what it touches | The sibling list is written down before the change lands — every other caller, route, key shape or format that shares the changed code is named and checked |
 | A guard is reviewed for its bypass surface | Every route into the thing the guard protects is enumerated and exercised, including the ones the guard itself does not know about |
+| A capability any coding agent could use is a skill | If the procedure would run unchanged under another harness, it ships as an agent skill (prose + scripts), not a Pi tool — see ADR-0007 |
 
 The first two rows are the ones this repo's own reviews keep re-learning
 (`LESSONS.md` at the repo root); promote a row here when a lesson has been

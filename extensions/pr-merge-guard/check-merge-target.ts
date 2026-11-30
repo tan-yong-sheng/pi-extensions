@@ -4,7 +4,7 @@ import { evaluateMerge } from "./evaluate-merge.ts";
 import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { fetchSnapshot, parseRepoOverride, resolveViaPrView } from "../lib/pr-snapshot.ts";
 import type { ResolvedPr } from "../lib/pr-snapshot.ts";
-import { fetchHeadOid, fetchPullRequestById } from "./review-threads.ts";
+import { fetchHeadOid, fetchPullRequestById } from "./pr-lookup.ts";
 
 export async function checkMergeTarget(
   target: MergeTarget,
