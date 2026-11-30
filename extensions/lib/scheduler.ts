@@ -30,7 +30,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SchedulerStatus, type ArmedSchedule } from "./scheduler-status.ts";
 import { schedulerEntry, WAKEUP_ENTRY, type ArmedSet, type SchedulerEntry } from "./scheduler-restore.ts";
-import { MIN_DELAY_S, dynamicPrompt, isLoopContinuation } from "./scheduler-loop.ts";
+import { MIN_DELAY_S, dynamicPrompt, isLoopContinuation, loopTickPrompt } from "./scheduler-loop.ts";
 
 /**
  * One pending wakeup, one fixed-interval loop, and one live self-paced loop
@@ -238,11 +238,15 @@ export class Scheduler {
     clearInterval(this.loop);
     this.loop = undefined;
     this.loopInfo = { seconds, prompt, nextFireAt: Date.now() + seconds * 1000 };
-    // A tick that lands mid-run is dropped, so a slow iteration cannot pile up.
+    // A tick that lands mid-run is queued, not dropped: the single `queued`
+    // slot coalesces missed ticks into one catch-up delivered when the run
+    // settles, so a slow iteration still cannot pile up.
     this.loop = setInterval(() => {
       if (this.loopInfo) this.loopInfo.nextFireAt = Date.now() + seconds * 1000;
+      const tick = loopTickPrompt(prompt);
       try {
-        if (ctx.isIdle()) this.tryFire(prompt);
+        if (ctx.isIdle()) this.tryFire(tick);
+        else this.queueFire(tick);
       } catch {
         this.stopAll();
       }

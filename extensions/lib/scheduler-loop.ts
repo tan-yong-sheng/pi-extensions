@@ -2,8 +2,11 @@
 // Pure parsing and text, kept apart from the timers that act on it.
 
 export const MIN_DELAY_S = 60;
-export const MAX_DELAY_S = 3600;
-export const MAX_LOOP_S = 24 * 86400;
+// One ceiling for a wakeup delay and a loop interval: it sits just under the
+// 2^31-1 ms point where Node's timers overflow and fire immediately, so the
+// cap is the ceiling itself rather than an arbitrary smaller number.
+export const MAX_DELAY_S = 24 * 86400;
+export const MAX_LOOP_S = MAX_DELAY_S;
 
 const UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
 
@@ -37,6 +40,15 @@ export function parseLoop(args: string): LoopCommand {
  */
 export function isLoopContinuation(prompt: string): boolean {
 	return prompt.startsWith("/loop ") || prompt.includes("[/loop, self-paced]");
+}
+
+/**
+ * Prefix on every fixed-interval tick. A scheduled message is otherwise
+ * indistinguishable from a request the user typed, and the model cannot tell
+ * them apart — the header is what says "this came from /loop".
+ */
+export function loopTickPrompt(prompt: string): string {
+	return `[loop tick · scheduled by /loop, not typed by the user]\n${prompt}`;
 }
 
 export function dynamicPrompt(prompt: string): string {

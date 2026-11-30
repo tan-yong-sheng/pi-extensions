@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Scheduler } from "../lib/scheduler.ts";
-import { parseLoop } from "../lib/scheduler-loop.ts";
+import { loopTickPrompt, parseLoop } from "../lib/scheduler-loop.ts";
 import { dockSignature, footerText, formatCountdown, formatInterval, statusReport, type ArmedSchedule } from "../lib/scheduler-status.ts";
 import { fakeCtx, fakeHost, tick } from "./scheduler-helpers.ts";
 
@@ -95,6 +95,48 @@ describe("Scheduler — a wakeup due mid-run is delivered on settle", () => {
 		scheduler.flushDue(fakeCtx({ idle: false, stale: true }));
 		expect(sent).toEqual([]);
 		expect(scheduler.cancelWakeup()).toBe(false);
+	});
+});
+
+describe("Scheduler — a fixed loop tick is never lost", () => {
+	test("a tick that lands mid-run is queued and delivered once the session settles", async () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const busy = fakeCtx({ idle: false });
+
+		scheduler.startLoop(0.05, "ping", busy);
+		await tick(80);
+		// The tick landed while the run was in flight: nothing sent yet, but
+		// the work is held, not dropped.
+		expect(sent).toEqual([]);
+
+		scheduler.flushDue(fakeCtx({ idle: true }));
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("[loop tick");
+		expect(sent[0]).toContain("ping");
+	});
+
+	test("missed ticks coalesce into one catch-up", async () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+		const busy = fakeCtx({ idle: false });
+
+		scheduler.startLoop(0.05, "ping", busy);
+		await tick(180);
+		expect(sent).toEqual([]);
+
+		scheduler.flushDue(fakeCtx({ idle: true }));
+		expect(sent).toHaveLength(1);
+	});
+
+	test("a tick delivered while idle carries the provenance header", async () => {
+		const { pi, sent } = fakeHost();
+		const scheduler = new Scheduler(pi);
+
+		scheduler.startLoop(0.05, "ping", fakeCtx({ idle: true }));
+		await tick(90);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toBe(loopTickPrompt("ping"));
 	});
 });
 
