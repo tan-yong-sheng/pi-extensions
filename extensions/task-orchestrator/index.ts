@@ -116,7 +116,7 @@ import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
 import { createInboundPeerDelivery, type InboundPeerDelivery } from "./peer/inbound-peer.ts";
-import { peerActivityAnnotations } from "./peer/activity.ts";
+import { peerActivityAnnotations, managedPeerTasks } from "./peer/activity.ts";
 import { publishRunIdentity } from "./subagents/run-identity.ts";
 import { collectChildPeerIds, type ChildPeerId } from "./subagents/child-peer-ids.ts";
 import {
@@ -2431,7 +2431,11 @@ export default function (pi: ExtensionAPI) {
 					// listing. Counts only: no labels, commands, envs, or previews.
 					let tasks: PueueTask[] | undefined;
 					try {
-						tasks = Object.values((await allStatusSnapshot(_signal)).tasks ?? {});
+						const snapshot = await allStatusSnapshot(_signal);
+						// Managed groups only: the daemon is shared, so an
+						// unrelated group's tasks must not reach the peer
+						// listing. Same filter the task listing uses.
+						tasks = managedPeerTasks(Object.values(snapshot.tasks ?? {}));
 					} catch {
 						tasks = undefined;
 					}

@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { peerActivityAnnotations } from "./activity.ts";
+import { managedPeerTasks, peerActivityAnnotations } from "./activity.ts";
 import type { PueueTask } from "../model/task-state.ts";
 
 function task(id: number, label: string | undefined, status: Record<string, unknown>): PueueTask {
 	return { id, label, status } as PueueTask;
+}
+
+function groupedTask(id: number, group: string, label: string): PueueTask {
+	return { id, group, label, status: { Running: {} } } as PueueTask;
 }
 
 const peers = [
@@ -39,5 +43,17 @@ describe("peerActivityAnnotations", () => {
 		];
 		const annotations = peerActivityAnnotations([{ id: "peer-a", instanceId: "inst-a" }], tasks);
 		expect(annotations.get("inst-a")).toBe(" activity=running:2");
+	});
+});
+
+describe("managedPeerTasks", () => {
+	test("keeps only tasks from managed groups", () => {
+		const tasks = [
+			groupedTask(1, "bg-tasks", "pi-session:peer-a;completion:follow-up"),
+			groupedTask(2, "pi-bg-tasks-s-0123456789abcdef", "pi-session:peer-a;completion:follow-up"),
+			groupedTask(3, "default", "pi-session:peer-a;completion:follow-up"),
+			groupedTask(4, "someone-elses-group", "pi-session:peer-a;completion:follow-up"),
+		];
+		expect(managedPeerTasks(tasks).map((entry) => entry.id)).toEqual([1, 2]);
 	});
 });
