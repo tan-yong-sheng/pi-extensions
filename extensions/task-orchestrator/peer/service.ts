@@ -345,6 +345,11 @@ export function createPeerService(opts: {
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
 	let shuttingDown = false;
+	// Flushes are serialized: two callers (agent_start's resume+flush and
+	// agent_settled's flush) can ask for a flush at the same time, and a
+	// concurrent pass could submit the same pending row twice. Each flush
+	// waits for the previous one instead of running beside it.
+	let flushChain: Promise<void> = Promise.resolve();
 	let server: PeerServer | null = null;
 	let heartbeat: NodeJS.Timeout | null = null;
 	let budget = TOTAL_BUDGET;
@@ -540,7 +545,18 @@ export function createPeerService(opts: {
 		return "queued";
 	}
 
-	async function flushPending() {
+	async function flushPending(): Promise<void> {
+		// Chain onto the previous flush so two callers never submit the
+		// same held row twice.
+		const run = flushChain.then(() => flushPendingOnce());
+		flushChain = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		await run;
+	}
+
+	async function flushPendingOnce() {
 		if (stopped || shuttingDown || !host.canSubmit()) return;
 		const now = Date.now();
 		for (let index = pending.length - 1; index >= 0; index -= 1) {

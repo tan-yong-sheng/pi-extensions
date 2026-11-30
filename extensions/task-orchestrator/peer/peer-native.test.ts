@@ -597,6 +597,32 @@ describe("peer service end to end", () => {
 		expect(b.inbox().pending.count).toBe(0);
 	});
 
+	test("concurrent flushes submit a held row only once", async () => {
+		const dir = tempDir("peer-e2e-latch-double-flush-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.latch();
+		await a.send({ target: "beta", text: "only once" });
+		expect(b.inbox().pending.count).toBe(1);
+
+		// Two flushes at once (agent_start's resume and agent_settled's
+		// flush) must not submit the same row twice.
+		b.resume();
+		await b.flushPending();
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("only once");
+		expect(b.inbox().pending.count).toBe(0);
+	});
+
 	test("queued inbound survives a receiver restart", async () => {
 		const dir = tempDir("peer-e2e-pending-");
 		const received: IncomingDetails[] = [];
