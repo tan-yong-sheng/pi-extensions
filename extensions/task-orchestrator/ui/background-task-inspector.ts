@@ -399,7 +399,7 @@ export class TaskInspector implements Component {
 		await this.loadLogInto(task, true);
 	}
 
-	// chains++ (Step 1): no chain partition — flat visual order: Agents
+	// chains++ (Step 1): no chain partition — flat visual order: Subagents
 	// first, then Shell commands. Selection is an index into this order,
 	// not into the sorted flat list, so up/down never jumps unexpectedly.
 	// chainAfter edges still show per-row (fitTaskSummary `after` suffix)
@@ -971,7 +971,7 @@ export class TaskInspector implements Component {
 		const activeAgents = localAgents.filter(isActiveTask).length;
 		const activeShell = shellTasks.filter(isActiveTask).length;
 		const groups = [
-			{ title: "Agents", tasks: localAgents },
+			{ title: "Subagents", tasks: localAgents },
 			{ title: "Shell commands", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;

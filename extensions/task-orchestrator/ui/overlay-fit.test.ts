@@ -234,7 +234,7 @@ describe("the two-pane split only exists while Details is open", () => {
 		const rows = inspector.render(90).map((line: string) => line.replace(/\u001b\[[0-9;]*m/g, ""));
 
 		expect(rows.some((line: string) => line.includes("Details ·"))).toBe(true);
-		expect(rows.some((line: string) => /Agents \(\d+\)/.test(line))).toBe(false);
+		expect(rows.some((line: string) => /Subagents \(\d+\)/.test(line))).toBe(false);
 	});
 });
 
