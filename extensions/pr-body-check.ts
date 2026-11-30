@@ -1,0 +1,597 @@
+// pr-body-check.ts — gate the pr skill's Summary/Evidence/Merge Danger
+// template at `gh pr create`, and nudge after it.
+//
+// Why this exists: PR review bots (coderabbit, cubic, devin, gemini) decide
+// whether to approve, request changes, or defer to a human. Without a stated
+// door (one-way vs two-way) and blast radius, they guess — and guess
+// conservatively, which costs human attention on every low-risk PR. The `pr`
+// skill's template is the project's convention for stating both, but an audit
+// of pi-extensions PRs #1-#291 found only 8 of 185 merged PRs (4.3%) met the
+// full template; 177 did not. Nothing prompted the agent to write the sections
+// at the moment the body was created.
+//
+// This hook has two surfaces. `tool_call` is the gate: before `gh pr create`
+// runs, the body it would submit is inspected and the call is blocked when a
+// required section is missing. `tool_result` stays advisory (ADR-0006): after
+// a create succeeds it re-reads the live body and appends one bounded note,
+// covering the cases the gate cannot see (an env bypass, a body gh generated,
+// or a body a review bot rewrote). The gate never edits the body and never
+// sets isError; a non-empty PI_PR_BODY_EXCEPTION env var is the reason-bearing
+// bypass, matching PI_PR_SIZE_EXCEPTION in ADR-0002.
+//
+// Evidence basis: /tmp/soft-hook-research.md (2026-11-30). Headings are
+// matched on a normalized form with a small alias set, and the
+// `**Door:**` / `**Blast Radius:**` field pair counts as Merge Danger evidence
+// even without a heading — formbricks found prose inference unreliable and
+// moved to an explicit section, so this hook asks for the section rather than
+// inferring it.
+
+import { execFile } from "node:child_process";
+import { open, stat } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isBashToolResult } from "@earendil-works/pi-coding-agent";
+import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
+import { boundedText } from "./lib/output-limits.ts";
+import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
+
+/** Ceiling on the appended note. The note is a section list plus the template. */
+const MAX_NOTE_CHARS = 1600;
+
+/** `gh pr view` runs on a short leash: a slow network must not delay the create result. */
+const GH_TIMEOUT_MS = 5000;
+
+/** The three template sections, in the order the note lists them. */
+export type PrBodySection = "summary" | "evidence" | "mergeDanger";
+
+export const SECTION_ORDER: readonly PrBodySection[] = ["summary", "evidence", "mergeDanger"];
+
+const SECTION_LABELS: Record<PrBodySection, string> = {
+  summary: "Summary",
+  evidence: "Evidence",
+  mergeDanger: "Merge Danger",
+};
+
+/** Headings that count as each section, normalized (lowercase, single-spaced,
+ * trailing punctuation stripped). */
+const SECTION_ALIASES: Record<PrBodySection, readonly string[]> = {
+  summary: ["summary", "overview"],
+  evidence: ["evidence", "verification", "test results", "testing"],
+  mergeDanger: ["merge danger", "merge risk", "blast radius", "risk assessment", "risk"],
+};
+
+export interface GhResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+export type RunGh = (args: string[], cwd: string) => Promise<GhResult>;
+
+/** PATH `gh`, for the same reason pr-ci-notice.ts uses it: a pinned system
+ * path can be denied by the sandbox while the PATH shim works. */
+export function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
+  return new Promise((resolve) => {
+    execFile(
+      process.env.PI_PR_BODY_GH ?? "gh",
+      args,
+      { cwd, timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: "utf8" },
+      (error, stdout, stderr) => {
+        resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" });
+      },
+    );
+  });
+}
+
+const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+
+/** `gh pr create` prints the new PR's URL on stdout. */
+export function prFromCreateOutput(output: string): { number: number; slug?: string } | undefined {
+  const url = PR_URL.exec(output)?.[0];
+  if (!url) return undefined;
+  const match = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
+  if (!match) return undefined;
+  return { slug: match[1], number: Number(match[2]) };
+}
+
+/** The shell command a bash tool call ran, when the event carries one. */
+export function bashCommand(event: {
+  input?: unknown;
+  toolCall?: { arguments?: unknown };
+}): string | undefined {
+  const input = event.input;
+  if (input && typeof input === "object" && "command" in input) {
+    const command = (input as { command?: unknown }).command;
+    if (typeof command === "string" && command.trim()) return command;
+  }
+  const args = event.toolCall?.arguments;
+  if (args && typeof args === "object" && "command" in args) {
+    const command = (args as { command?: unknown }).command;
+    if (typeof command === "string" && command.trim()) return command;
+  }
+  return undefined;
+}
+
+/** `gh pr create` — the only command this hook cares about. */
+export function isPrCreate(command: string): boolean {
+  return /\bgh\s+pr\s+create\b/.test(command);
+}
+
+/** Env var that bypasses the pre-create gate; the value is the reason. */
+export const PR_BODY_EXCEPTION_ENV = "PI_PR_BODY_EXCEPTION";
+
+/** `--body-file` larger than this is treated as uninspectable. */
+const MAX_BODY_FILE_BYTES = 1024 * 1024;
+
+/** Flags that make gh generate or fetch the body itself, so the text this
+ * gate can see is not the text the PR gets. */
+const GENERATED_BODY_FLAGS = new Set([
+  "--fill",
+  "--fill-first",
+  "--fill-verbose",
+  "--web",
+  "--editor",
+  "--template",
+]);
+
+/** Non-body flags that consume the next token as their value, so a value that
+ * happens to look like a body flag is not misparsed. */
+const VALUE_FLAGS = new Set([
+  "--title",
+  "--base",
+  "--head",
+  "--repo",
+  "-R",
+  "--assignee",
+  "-a",
+  "--reviewer",
+  "-r",
+  "--label",
+  "-l",
+  "--project",
+  "--milestone",
+]);
+
+/** Commands that run the real command after their own flags. */
+const PREFIX_COMMANDS = new Set([
+  "sudo",
+  "env",
+  "command",
+  "nice",
+  "time",
+  "nohup",
+  "exec",
+]);
+
+/** The flags of those commands that consume the next word as a value, so
+ * `sudo -u root gh pr create` still finds the create. */
+const PREFIX_VALUE_FLAGS: Record<string, string[]> = {
+  sudo: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "-h", "-r", "-t", "-U"],
+  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+  nice: ["-n", "--adjustment"],
+  time: ["-f", "--format", "-o", "--output"],
+  exec: ["-a"],
+};
+
+/** The last path segment: `/usr/bin/gh` is still `gh`. */
+function baseName(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
+
+function isAssignment(word: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
+}
+
+/** A shell that takes its command from a `-c` flag. */
+function isShell(word: string): boolean {
+  return /^(?:ba|da|z|k|fi)?sh$/.test(baseName(word));
+}
+
+/** Skip `VAR=value` assignments and prefix commands with their own flags. */
+function skipPrefixes(words: ShellWord[]): number {
+  let i = 0;
+  for (;;) {
+    while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
+    const command = baseName(words[i]?.text ?? "");
+    if (!PREFIX_COMMANDS.has(command)) return i;
+    const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    i++;
+    while (i < words.length) {
+      const word = words[i]?.text ?? "";
+      if (isAssignment(word)) {
+        i++;
+        continue;
+      }
+      if (!word.startsWith("-")) break;
+      const eq = word.indexOf("=");
+      const flag = eq > 0 ? word.slice(0, eq) : word;
+      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
+    }
+  }
+}
+
+/** The command a shell's `-c` flag carries, if this segment is one. */
+function shellScript(words: ShellWord[], start: number): string | undefined {
+  for (let i = start + 1; i < words.length; i++) {
+    const word = words[i]?.text ?? "";
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) return words[i + 1]?.text;
+    if (!word.startsWith("-")) return undefined;
+  }
+  return undefined;
+}
+
+function createInSegment(
+  words: ShellWord[],
+  cwd: string,
+): ParsedCreate | undefined {
+  const i = skipPrefixes(words);
+  if (
+    baseName(words[i]?.text ?? "") === "gh" &&
+    words[i + 1]?.text === "pr" &&
+    words[i + 2]?.text === "create"
+  ) {
+    return { args: words.slice(i + 3), cwd };
+  }
+  if (isShell(words[i]?.text ?? "")) {
+    const script = shellScript(words, i);
+    if (script !== undefined) return createInScript(script, cwd);
+  }
+  return undefined;
+}
+
+/**
+ * Walk a command string, following `cd` so a `--body-file` inside a nested
+ * shell resolves against the directory the create really runs in.
+ */
+function createInScript(script: string, cwd: string): ParsedCreate | undefined {
+  let dir = cwd;
+  for (const seg of splitSegments(script)) {
+    const words = splitWords(seg);
+    const i = skipPrefixes(words);
+    if (words[i]?.text === "cd") {
+      const targetWord = words[i + 1];
+      const target = targetWord?.text;
+      // Only a plain path is the directory the shell would use: a target it
+      // expands (`cd "$(git rev-parse --show-toplevel)"`, `cd "$REPO"`) or a
+      // tilde is unknown here, so keep the previous directory instead of
+      // inventing one from text the shell never sees literally.
+      const known =
+        targetWord !== undefined &&
+        !targetWord.expands &&
+        !(target ?? "").startsWith("~");
+      if (known && target !== undefined && target !== "" && target !== "-") {
+        dir = isAbsolute(target) ? target : resolve(dir, target);
+      }
+      continue;
+    }
+    const found = createInSegment(words, dir);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** A parsed `gh pr create`: its arguments and the directory it runs in. */
+export interface ParsedCreate {
+  args: ShellWord[];
+  cwd: string;
+}
+
+/**
+ * The first `gh pr create` invocation in a shell command, with `VAR=value`
+ * assignments and prefix commands (`sudo`, `env`, `/usr/bin/`) skipped. A
+ * `bash -c '...'`-style segment is parsed as the command it carries, so a
+ * create hidden in a quoted string is still found. Returns undefined when the
+ * command contains no create invocation.
+ */
+export function createArgs(
+  command: string,
+  cwd: string,
+): ParsedCreate | undefined {
+  return createInScript(command, cwd);
+}
+
+export interface PrBodySource {
+  /** The body text the create would submit, when it can be inspected. */
+  body?: string;
+  /** Why the body cannot be inspected, when body is absent. */
+  uninspectable?: string;
+}
+
+/** A word the shell expands at run time is not the text it will submit.
+ * `splitWords` already decided this per quote context, so a literal
+ * `$schema` inside single quotes stays a body instead of blocking. */
+function expands(word: ShellWord | undefined): boolean {
+  return word?.expands === true;
+}
+
+/**
+ * Extract the PR body a `gh pr create` argv would submit. `--body`/`-b` and
+ * `--body-file` are the only inspectable sources; everything else reports why
+ * it cannot be checked rather than guessing.
+ */
+export async function extractBody(
+  args: ShellWord[],
+  cwd: string,
+): Promise<PrBodySource> {
+  let body: string | undefined;
+  let bodyFile: string | undefined;
+  let bodyFileExpands = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    const tok = word?.text ?? "";
+    if (tok === "--") break;
+    const eq = tok.indexOf("=");
+    const flag = eq > 0 ? tok.slice(0, eq) : tok;
+    const inline = eq > 0 ? tok.slice(eq + 1) : undefined;
+    if (GENERATED_BODY_FLAGS.has(flag)) {
+      return { uninspectable: `\`${flag}\` leaves the body to gh` };
+    }
+    // Skip a value flag's value so it cannot be misread as a body flag.
+    if (VALUE_FLAGS.has(flag)) {
+      if (inline === undefined) i++;
+      continue;
+    }
+    // Glued shorthand: -b"text" or -b=text (pflag accepts both).
+    const gluedShort = tok.startsWith("-b") && !tok.startsWith("--") && tok.length > 2;
+    if (flag === "--body" || flag === "-b" || gluedShort) {
+      const value =
+        inline !== undefined
+          ? { text: inline, expands: expands(word) }
+          : gluedShort
+            ? { text: tok.slice(2).replace(/^=/, ""), expands: expands(word) }
+            : args[++i];
+      if (value === undefined || value.text === "") {
+        return { uninspectable: "`--body` has no value" };
+      }
+      if (value.expands) {
+        return { uninspectable: "the `--body` value contains a command substitution" };
+      }
+      body = value.text;
+      continue;
+    }
+    // `-F` is gh's shorthand for --body-file.
+    const gluedFile = tok.startsWith("-F") && !tok.startsWith("--") && tok.length > 2;
+    if (flag === "--body-file" || flag === "-F" || gluedFile) {
+      const value =
+        inline !== undefined
+          ? { text: inline, expands: expands(word) }
+          : gluedFile
+            ? { text: tok.slice(2).replace(/^=/, ""), expands: expands(word) }
+            : args[++i];
+      if (value === undefined || value.text === "") {
+        return { uninspectable: "\`--body-file\` has no value" };
+      }
+      bodyFile = value.text;
+      bodyFileExpands = value.expands;
+      continue;
+    }
+  }
+  if (body !== undefined && bodyFile !== undefined) {
+    return { uninspectable: "both \`--body\` and \`--body-file\` were given" };
+  }
+  if (bodyFile !== undefined) {
+    if (bodyFile === "-" || bodyFile.startsWith("/dev/") || bodyFileExpands) {
+      return { uninspectable: "\`--body-file\` reads stdin or a substitution" };
+    }
+    const abs = isAbsolute(bodyFile) ? bodyFile : resolve(cwd, bodyFile);
+    let text: string;
+    try {
+      // Check the type and size before reading: a FIFO or socket would hang
+      // the handler, and an oversized file must never be buffered whole.
+      const info = await stat(abs);
+      if (!info.isFile()) {
+        return { uninspectable: `\`--body-file\` ${bodyFile} is not a regular file` };
+      }
+      if (info.size > MAX_BODY_FILE_BYTES) {
+        return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
+      }
+      // Read one byte past the limit so a file that grew since the stat is
+      // still caught without loading it whole.
+      const handle = await open(abs, "r");
+      try {
+        const buf = Buffer.alloc(MAX_BODY_FILE_BYTES + 1);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+        if (bytesRead > MAX_BODY_FILE_BYTES) {
+          return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
+        }
+        text = buf.subarray(0, bytesRead).toString("utf8");
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      return {
+        uninspectable: `\`--body-file\` ${bodyFile} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    return { body: text };
+  }
+  if (body !== undefined) return { body };
+  return {
+    uninspectable:
+      "no \`--body\` or \`--body-file\`; the body would come from an editor or \`--fill\`",
+  };
+}
+
+export interface PrBodyGate {
+  block: boolean;
+  reason?: string;
+}
+
+function blockReason(detail: string): string {
+  return [
+    `[pr-body-check] ${detail}`,
+    "The pr skill template needs these sections:",
+    "",
+    PR_BODY_TEMPLATE,
+    "",
+    `To bypass with a reason, set ${PR_BODY_EXCEPTION_ENV}=\"<why this PR is exempt>\".`,
+  ].join("\n");
+}
+
+/**
+ * Decide whether a `gh pr create` command may run. Pass-through cases return
+ * {block:false}; every failure to verify the body blocks, because the point of
+ * the gate is that the body exists before review bots read it.
+ */
+export async function evaluatePrBodyGate(
+  command: string,
+  cwd: string,
+): Promise<PrBodyGate> {
+  const exception = process.env[PR_BODY_EXCEPTION_ENV]?.trim();
+  if (exception) return { block: false };
+  const parsed = createArgs(command, cwd);
+  if (parsed === undefined) {
+    // No `gh pr create` invocation the tokenizer can see: nothing to gate.
+    // Blocking on the command text alone would also block prose that merely
+    // mentions the command (a commit message, a doc). A create hidden inside
+    // `bash -c '...'` is caught by `createArgs`, which parses the nested
+    // command and its `cd`.
+    return { block: false };
+  }
+  const source = await extractBody(parsed.args, parsed.cwd);
+  if (source.uninspectable !== undefined) {
+    return { block: true, reason: blockReason(source.uninspectable) };
+  }
+  const missing = missingSections(source.body ?? "");
+  if (missing.length === 0) return { block: false };
+  const names = missing.map((section) => SECTION_LABELS[section]).join(", ");
+  return {
+    block: true,
+    reason: blockReason(`the PR body is missing ${names}`),
+  };
+}
+
+/** Lowercase, collapse whitespace, drop trailing `#`/`:` — the formbricks
+ * normalization, so `## Merge Danger:` and `## merge danger` agree. */
+export function normalizeHeading(text: string): string {
+  return text.trim().replace(/^#{1,6}\s+/, "").replace(/\s+/g, " ").toLowerCase().replace(/[#:\s]+$/, "");
+}
+
+/** Markdown headings in a PR body, normalized. */
+export function headingsOf(body: string): string[] {
+  const headings: string[] = [];
+  for (const line of body.split("\n")) {
+    const match = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match) headings.push(normalizeHeading(match[1]));
+  }
+  return headings;
+}
+
+/** True when the body carries the Door/Blast Radius field pair even without a
+ * heading. Both markers are required: one alone is too weak a signal. */
+export function hasDoorBlastRadiusPair(body: string): boolean {
+  return /\*\*\s*door\s*:\*\*/i.test(body) && /\*\*\s*blast radius\s*:\*\*/i.test(body);
+}
+
+function hasSection(body: string, section: PrBodySection, headings: string[]): boolean {
+  if (section === "mergeDanger" && hasDoorBlastRadiusPair(body)) return true;
+  return SECTION_ALIASES[section].some((alias) => headings.includes(alias));
+}
+
+/** The template sections this body is missing, in template order. */
+export function missingSections(body: string): PrBodySection[] {
+  const headings = headingsOf(body);
+  return SECTION_ORDER.filter((section) => !hasSection(body, section, headings));
+}
+
+/** The template the note asks the agent to follow. Kept in sync with
+ * ~/.pi/agent/skills/pr/SKILL.md; ASCII only because pi output is read in
+ * terminals where ambiguous-width glyphs misalign. */
+export const PR_BODY_TEMPLATE = [
+  "## Summary",
+  "",
+  "<diagram, diff-sketch, or tree>",
+  "",
+  "## Evidence",
+  "",
+  "- **Before:** <screenshot/output/failing test run>",
+  "  **After:** <screenshot/output/passing test run>",
+  "",
+  "## Merge Danger",
+  "",
+  "**Door:** <one-way or two-way>",
+  "",
+  "<optional: description>",
+  "",
+  "**Blast Radius:** <one-word description>",
+  "",
+  "<optional: potential ramifications of merge>",
+].join("\n");
+
+/** The advisory note appended to the `gh pr create` result. */
+export function prBodyNote(prNumber: number, missing: readonly PrBodySection[]): string {
+  const names = missing.map((section) => SECTION_LABELS[section]).join(", ");
+  return [
+    `[pr-body-check] PR #${prNumber} is missing ${missing.length} template section${missing.length === 1 ? "" : "s"}: ${names}.`,
+    "Add them per the pr skill template:",
+    "",
+    PR_BODY_TEMPLATE,
+    "",
+    `Before editing, re-read the current body (\`gh pr view ${prNumber} --json body\`) -`,
+    "review bots may have changed it. Non-application repos may omit sections that",
+    "do not apply; add the ones this PR warrants reviewer attention for.",
+  ].join("\n");
+}
+
+/** Fetch the PR body. Returns undefined on any failure: a missing body must
+ * never turn into a false "sections missing" note. */
+async function fetchPrBody(
+  prNumber: number,
+  cwd: string,
+  runGh: RunGh,
+): Promise<string | undefined> {
+  const result = await runGh(
+    ["pr", "view", String(prNumber), "--json", "body"],
+    cwd,
+  );
+  if (!result.ok) return undefined;
+  try {
+    const parsed = JSON.parse(result.stdout) as { body?: unknown };
+    return typeof parsed.body === "string" ? parsed.body : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Register the hook. `runGh` is injectable so tests need no `gh` binary. */
+export function registerPrBodyCheck(pi: ExtensionAPI, runGh: RunGh = defaultRunGh) {
+  pi.on("tool_call", async (event, ctx) => {
+    const command = bashCommand(event);
+    if (!command) return;
+    const gate = await evaluatePrBodyGate(command, ctx.cwd);
+    if (gate.block) {
+      return { block: true, reason: boundedText(gate.reason ?? "", MAX_NOTE_CHARS, "pr-body-check") };
+    }
+  });
+
+  pi.on("tool_result", async (event, ctx) => {
+    if (!isBashToolResult(event)) return;
+    const command = bashCommand(event);
+    if (!command) return;
+    const code = bashExitCode(event);
+    if (event.isError || (code !== undefined && code !== 0)) return;
+    if (!isPrCreate(command)) return;
+
+    const created = prFromCreateOutput(bashOutputText(event));
+    if (!created) return;
+
+    const body = await fetchPrBody(created.number, ctx.cwd, runGh);
+    if (body === undefined) return;
+
+    const missing = missingSections(body);
+    if (missing.length === 0) return;
+
+    return {
+      content: [
+        ...event.content,
+        { type: "text", text: boundedText(prBodyNote(created.number, missing), MAX_NOTE_CHARS, "pr-body-check") },
+      ],
+      // Appending to content without returning structuredContent would drop it.
+      structuredContent: event.structuredContent,
+    };
+  });
+}
+
+export default function (pi: ExtensionAPI) {
+  registerPrBodyCheck(pi);
+}

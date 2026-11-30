@@ -1010,9 +1010,22 @@ function isRedirectAt(segment: string, i: number): boolean {
  * so callers can distinguish "no argument" (bare `cd` → $HOME) from
  * "empty argument" (`cd ""` → fails, cwd unchanged).
  */
-export function splitTokens(segment: string): string[] {
-  const out: string[] = [];
+export interface ShellWord {
+  /** The word with its quotes and escapes removed, as the command receives it. */
+  text: string;
+  /** True when the shell would expand part of the word: an unescaped `$(...)`,
+   * `` `...` ``, or `$VAR` in unquoted or double-quoted text. Single-quoted and
+   * backslash-escaped dollars stay literal. */
+  expands: boolean;
+}
+
+/** Like {@link splitTokens}, but reports whether each word carries a shell
+ * expansion, so a caller can tell a real substitution from literal text that
+ * happens to contain a dollar sign. */
+export function splitWords(segment: string): ShellWord[] {
+  const out: ShellWord[] = [];
   let cur = "";
+  let curExpands = false;
   let quote: string | null = null;
   // True once any token char (including an empty quoted pair) is seen, so
   // `""` yields one empty-string token instead of vanishing.
@@ -1022,8 +1035,9 @@ export function splitTokens(segment: string): string[] {
   let quotedWord = false;
   const flush = (): void => {
     if (!inToken) return;
-    out.push(cur);
+    out.push({ text: cur, expands: curExpands });
     cur = "";
+    curExpands = false;
     inToken = false;
     quotedWord = false;
   };
@@ -1046,6 +1060,9 @@ export function splitTokens(segment: string): string[] {
         cur += ch;
         continue;
       }
+      // Inside double quotes a dollar still expands; inside single quotes it
+      // is literal text, so only the double-quoted branch marks it.
+      if (quote === '"' && expandsAt(segment, i)) curExpands = true;
       cur += ch;
       continue;
     }
@@ -1076,6 +1093,7 @@ export function splitTokens(segment: string): string[] {
       const end = substitutionEnd(segment, i);
       if (end > i) {
         inToken = true;
+        curExpands = true;
         cur += segment.slice(i, end);
         i = end - 1;
         continue;
@@ -1085,11 +1103,13 @@ export function splitTokens(segment: string): string[] {
       const end = backtickEnd(segment, i);
       if (end > i) {
         inToken = true;
+        curExpands = true;
         cur += segment.slice(i, end);
         i = end - 1;
         continue;
       }
     }
+    if (ch === "$" && expandsAt(segment, i)) curExpands = true;
     if (ch === " " || ch === "\t") {
       flush();
       continue;
@@ -1111,6 +1131,24 @@ export function splitTokens(segment: string): string[] {
   }
   flush();
   return out;
+}
+
+/**
+ * The words of one segment with quotes and escapes removed. Use
+ * {@link splitWords} when the caller also needs to know whether a word holds a
+ * shell expansion.
+ */
+export function splitTokens(segment: string): string[] {
+  return splitWords(segment).map((word) => word.text);
+}
+
+/** True when a dollar or backtick at `i` would be expanded by the shell: `$(`
+ * or `${`, a `$NAME`, or a backtick. An escaped `\$` never reaches here. */
+function expandsAt(segment: string, i: number): boolean {
+  const next = segment[i + 1] ?? "";
+  if (segment[i] === "`") return true;
+  if (segment[i] !== "$") return false;
+  return next === "(" || next === "{" || /[A-Za-z_]/.test(next);
 }
 
 
