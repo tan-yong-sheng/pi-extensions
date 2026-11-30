@@ -20,11 +20,11 @@ const task = (id: number) => ({
 	created_at: new Date().toISOString(),
 });
 
-function renderList(messages: () => PeerMessages): string {
-	const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 40, { peerMessages: messages });
+function renderList(messages: () => PeerMessages, height = 40, empty = false): string {
+	const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => height, { peerMessages: messages });
 	clearInterval(inspector.timer);
 	inspector.loading = false;
-	inspector.tasks = [task(1), task(2)];
+	inspector.tasks = empty ? [] : [task(1), task(2)];
 	inspector.selected = 0;
 	return (inspector.render(100) as string[]).join("\n");
 }
@@ -264,6 +264,15 @@ describe("inspector integration", () => {
 		expect(output).not.toContain("outbox (");
 		// The Messages row renders below the task list, so it comes last.
 		expect(output.indexOf("Messages (2)")).toBeGreaterThan(output.indexOf("#2"));
+		const contentLines = output.split("\n").map((line) => line.replace(/^[╭╮│╰╯]/, "").replace(/[╭╮│╰╯]$/, ""));
+		const messagesIndex = contentLines.findIndex((line) => line.includes("Messages (2)"));
+		expect(contentLines[messagesIndex - 1]?.trim()).toBe("");
+	});
+
+	test("the empty list keeps Messages visible without a separator on a short budget", () => {
+		const output = renderList(() => messages([inboundRecord()], [outboxRow()]), 6, true);
+		expect(output).toContain("No tasks in the current session.");
+		expect(output).not.toContain("Messages (2)");
 	});
 
 	test("Enter on the Messages row opens the pane with the message body", () => {

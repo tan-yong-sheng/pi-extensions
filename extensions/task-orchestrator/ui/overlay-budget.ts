@@ -202,6 +202,10 @@ export const GROUP_CHROME_ROWS = 2;
 /** Rows the "Background N active" summary block costs: its line and a blank. */
 export const SUMMARY_ROWS = 2;
 
+/** Rows the Messages section costs in the list: its row plus the blank line
+ * that separates it from the group above. Empty states omit the separator. */
+export const MESSAGES_SECTION_ROWS = 2;
+
 export type Window = { start: number; count: number; above: number; below: number };
 
 /** Shared tail of both window policies: clamp a desired start into the last
