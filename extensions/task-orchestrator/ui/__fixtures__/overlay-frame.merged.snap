@@ -8,7 +8,7 @@ exports[`render behaviour pin (merged golden frames) list only, one task: list-o
 │ Tasks · Current session (1)                                                                                          │
 │ w/s move · Enter details · r restart · c clear · Esc close                                                           │
 │                                                                                                                      │
-│ Agents (1)                                                                                                           │
+│ Subagents (1)                                                                                                        │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -21,7 +21,7 @@ exports[`render behaviour pin (merged golden frames) list only, mixed states acr
 │                                                                                                                      │
 │ Background 2 active · 1 agents · 1 shell                                                                             │
 │                                                                                                                      │
-│ Agents (4)                                                                                                           │
+│ Subagents (4)                                                                                                        │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
@@ -41,7 +41,7 @@ exports[`render behaviour pin (merged golden frames) list only, narrow terminal:
 │                                                                              │
 │ Background 2 active · 1 agents · 1 shell                                     │
 │                                                                              │
-│ Agents (4)                                                                   │
+│ Subagents (4)                                                                │
 │ ❯ #1    ● Running     0s        subagent reviewer                            │
 │   #2    ✗ Failed      0s        subagent reviewer                            │
 │   #3    ■ Stopped     0s        subagent reviewer                            │
@@ -61,7 +61,7 @@ exports[`render behaviour pin (merged golden frames) list only, wide terminal st
 │                                                                                                                                          │
 │ Background 2 active · 1 agents · 1 shell                                                                                                 │
 │                                                                                                                                          │
-│ Agents (4)                                                                                                                               │
+│ Subagents (4)                                                                                                                            │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                                        │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                                        │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                                        │
@@ -81,7 +81,7 @@ exports[`render behaviour pin (merged golden frames) list only, many tasks with 
 │                                                                                                                      │
 │ Background 16 active · 16 agents                                                                                     │
 │                                                                                                                      │
-│ Agents (30)                                                                                                          │
+│ Subagents (30)                                                                                                       │
 │ ❯ #100  ● Running     0s        subagent reviewer                                                                    │
 │   #101  ● Running     0s        subagent reviewer                                                                    │
 │   #102  ● Running     0s        subagent reviewer                                                                    │
