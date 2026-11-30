@@ -10,6 +10,7 @@
     "git-push-annotations.ts",
     "git-trunk-commit-guard.ts",
     "herdr-agent-state.ts",
+    "issue-template-gate.ts",
     "magpie.ts",
     "nono-sandbox.ts",
     "orca-agent-status.ts",
