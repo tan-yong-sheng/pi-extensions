@@ -568,7 +568,7 @@ describe("peer service end to end", () => {
 		expect(received[0].text).toBe("first");
 	});
 
-	test("a message refused while latched can be retried after resume", async () => {
+	test("a message sent while latched is held and delivered on resume", async () => {
 		const dir = tempDir("peer-e2e-latch-retry-");
 		const received: IncomingDetails[] = [];
 		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
@@ -581,15 +581,46 @@ describe("peer service end to end", () => {
 		await b.start();
 
 		b.latch();
-		await expect(a.send({ target: "beta", text: "retry me" })).rejects.toThrow(DeliveryError);
-		b.resume();
-		// The outbox retry reuses the text under a fresh messageId; the
-		// refused attempt must not have poisoned the dedup window.
+		// The latched receiver holds the message instead of dropping it:
+		// the sender gets a "queued" receipt (its durable row settles as
+		// sent) and the body survives in the receiver's pending queue.
 		const receipt = await a.send({ target: "beta", text: "retry me" });
-		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.count).toBe(1);
+		expect(b.inbox().pending.rows[0]?.held).toBe(true);
+		expect(received).toHaveLength(0);
+
+		b.resume();
 		await Bun.sleep(50);
 		expect(received).toHaveLength(1);
 		expect(received[0].text).toBe("retry me");
+		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("concurrent flushes submit a held row only once", async () => {
+		const dir = tempDir("peer-e2e-latch-double-flush-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.latch();
+		await a.send({ target: "beta", text: "only once" });
+		expect(b.inbox().pending.count).toBe(1);
+
+		// Two flushes at once (agent_start's resume and agent_settled's
+		// flush) must not submit the same row twice.
+		b.resume();
+		await b.flushPending();
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("only once");
+		expect(b.inbox().pending.count).toBe(0);
 	});
 
 	test("queued inbound survives a receiver restart", async () => {

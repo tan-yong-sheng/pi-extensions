@@ -17,6 +17,7 @@ import {
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
 	MAX_SEEN_INBOX_ROWS,
+	LATCH_HOLD_TTL_MS,
 	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
 	TOTAL_BUDGET,
@@ -67,7 +68,12 @@ export type PeerInbox = {
 			messageId: string;
 			from: { name: string; ref: string };
 			summary: string;
+			/** Full body, so a held row is readable before it is delivered. */
+			text: string;
 			createdAt: number;
+			/** True while the row waits on the latch rather than on a busy
+			 * agent. A held row survives far longer than a queued one. */
+			held: boolean;
 		}>;
 	};
 	admission: { senders: number; seen: number; outboundBudget: number };
@@ -182,6 +188,11 @@ type PendingRow = {
 	details: IncomingDetails;
 	createdAt: number;
 	attempts: number;
+	/** Held because the receiver was latched when the message arrived.
+	 * A held row survives far longer than a normal queued row: the
+	 * receiver may come back hours later, and the sender already got a
+	 * "queued" receipt for it. */
+	held?: boolean;
 };
 
 export function createPeerService(opts: {
@@ -309,7 +320,9 @@ export function createPeerService(opts: {
 					continue;
 				}
 				// Rows past their TTL expired while the service was down.
-				if (now - r.createdAt > QUEUE_TTL_MS) continue;
+				// A held row waited on the latch, so it keeps the long TTL.
+				const ttl = r.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+				if (now - r.createdAt > ttl) continue;
 				pending.push({
 					key: r.key,
 					sender: r.sender,
@@ -317,6 +330,7 @@ export function createPeerService(opts: {
 					details: r.details,
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
+					...(r.held ? { held: true } : {}),
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -331,6 +345,11 @@ export function createPeerService(opts: {
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
 	let shuttingDown = false;
+	// Flushes are serialized: two callers (agent_start's resume+flush and
+	// agent_settled's flush) can ask for a flush at the same time, and a
+	// concurrent pass could submit the same pending row twice. Each flush
+	// waits for the previous one instead of running beside it.
+	let flushChain: Promise<void> = Promise.resolve();
 	let server: PeerServer | null = null;
 	let heartbeat: NodeJS.Timeout | null = null;
 	let budget = TOTAL_BUDGET;
@@ -472,9 +491,21 @@ export function createPeerService(opts: {
 		const now = Date.now();
 		const details = detailsFor(sender, frame);
 		if (stopped) {
-			ledger.set(key, "dropped_cancelled", now);
-			recordInbound(sender, frame, details, "dropped_cancelled", now);
-			return "dropped_cancelled";
+			// A latched receiver HOLDS the message instead of dropping it.
+			// Dropping was the original defect: the sender kept a durable
+			// row for a message that could never arrive, and the body was
+			// unrecoverable. Holding keeps the sender's promise ("queued")
+			// true and lets the message land once the latch clears.
+			if (pending.length >= MAX_PENDING) {
+				ledger.set(key, "queue_full", now);
+				recordInbound(sender, frame, details, "queue_full", now);
+				return "queue_full";
+			}
+			pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, held: true });
+			persistPending();
+			ledger.set(key, "queued", now);
+			recordInbound(sender, frame, details, "queued", now);
+			return "queued";
 		}
 		if (shuttingDown) {
 			ledger.set(key, "dropped", now);
@@ -514,14 +545,28 @@ export function createPeerService(opts: {
 		return "queued";
 	}
 
-	async function flushPending() {
+	async function flushPending(): Promise<void> {
+		// Chain onto the previous flush so two callers never submit the
+		// same held row twice.
+		const run = flushChain.then(() => flushPendingOnce());
+		flushChain = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		await run;
+	}
+
+	async function flushPendingOnce() {
 		if (stopped || shuttingDown || !host.canSubmit()) return;
 		const now = Date.now();
 		for (let index = pending.length - 1; index >= 0; index -= 1) {
 			const row = pending[index];
 			// Expiry is measured from receipt, matching upstream's
 			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
-			if (now - row.createdAt > QUEUE_TTL_MS) {
+			// A held row gets the long TTL: it was waiting on the latch,
+			// not on a busy agent.
+			const ttl = row.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+			if (now - row.createdAt > ttl) {
 				pending.splice(index, 1);
 				ledger.set(row.key, "expired", now);
 				settleInbound(row.sender, row.frame, "expired");
@@ -696,7 +741,9 @@ export function createPeerService(opts: {
 					messageId: row.frame.messageId,
 					from: { name: row.sender.name, ref: row.sender.ref },
 					summary: row.details.summary,
+					text: row.details.text,
 					createdAt: row.createdAt,
+					held: row.held === true,
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
@@ -745,11 +792,17 @@ export function createPeerService(opts: {
 		resume() {
 			stopped = false;
 			host.notify("Peer inbound resumed; latched refusals cleared.");
+			// Held mail exists precisely because the latch blocked it;
+			// clearing the latch without flushing would leave it parked
+			// until the next settle. agent_start does the same.
+			void flushPending();
 		},
 		latch() {
 			if (stopped) return;
 			stopped = true;
-			host.notify("Peer inbound latched after an observed cancellation; queued peer messages will be dropped until peer action=resume.");
+			host.notify(
+				"Peer inbound latched after an observed cancellation; peer messages are held until peer action=resume (or the next run).",
+			);
 		},
 		list,
 		inbox,

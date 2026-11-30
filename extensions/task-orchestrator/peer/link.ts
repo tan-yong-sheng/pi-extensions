@@ -317,12 +317,12 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			// durable retry would be refused as a duplicate and its row
 			// dropped. These mirror deliver()'s first branches; deliver()
 			// keeps its own checks for state that flips mid-flight.
-			if (host.stopped()) {
-				host.noteRefusal?.(sender, frame, "dropped_cancelled");
-				respond(frame.requestId, false, "dropped_cancelled");
-				socket.end();
-				return false;
-			}
+			//
+			// A latched receiver is NOT refused here: it holds the message
+			// (deliver() queues it) and answers "queued", so the sender's
+			// durable row is confirmed against a promise the receiver
+			// keeps. Refusing here used to destroy the message while the
+			// sender kept retrying it for days.
 			if (host.shuttingDown()) {
 				host.noteRefusal?.(sender, frame, "dropped");
 				respond(frame.requestId, false, "dropped");

@@ -164,7 +164,9 @@ export function peerInboxText(inbox: PeerInbox): string {
 		`Pending inbound: ${pending.count}${pending.count > pending.rows.length ? ` (showing ${pending.rows.length})` : ""}`,
 	];
 	for (const row of pending.rows) {
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}] ${new Date(row.createdAt).toISOString()} ${row.summary}`);
+		const held = row.held ? " (held: latched, delivers on next turn or peer action=resume)" : "";
+		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}] ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
+		if (row.held) lines.push(`    ${row.text}`);
 	}
 	lines.push(
 		`Admission: ${admission.senders} tracked senders, ${admission.seen} seen messages, outbound budget ${admission.outboundBudget}`,
