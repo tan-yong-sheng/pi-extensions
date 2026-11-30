@@ -140,7 +140,7 @@ async function frame(
 		() => {},
 		new FakeTaskBackend(tasks, opts.logs ?? {}),
 		() => {},
-		undefined,
+		() => undefined,
 		() => opts.rows,
 		{ nowIso: NOW },
 	) as unknown as TestInspector;
@@ -336,7 +336,7 @@ describe("render golden frames", () => {
 			() => {},
 			new FakeTaskBackend([task(1, { running: true })]),
 			() => {},
-			undefined,
+			() => undefined,
 			() => 40,
 			{ nowIso: NOW },
 		) as unknown as TestInspector;
@@ -355,7 +355,7 @@ describe("render golden frames", () => {
 			() => {},
 			new FakeTaskBackend([task(1)]),
 			() => {},
-			undefined,
+			() => undefined,
 			() => 40,
 			{ nowIso: NOW },
 		) as unknown as TestInspector;
@@ -374,7 +374,7 @@ describe("render golden frames", () => {
 			() => {},
 			new FakeTaskBackend([task(1)]),
 			() => {},
-			undefined,
+			() => undefined,
 			() => 40,
 			{ nowIso: NOW },
 		) as unknown as TestInspector;
