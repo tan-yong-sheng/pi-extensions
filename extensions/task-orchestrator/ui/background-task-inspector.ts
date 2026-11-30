@@ -17,7 +17,7 @@ import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import type { InboxState } from "./inbox-state.ts";
-import { messageBodyRows, messagePaneRows, messageSectionRow, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messageCounts, messagePaneRows, messageSectionRow, type PeerMessages } from "./message-section.ts";
 import { MessagePane } from "./message-pane.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { downstreamOffer, modalBanner, preStartReason } from "./inspector-prompts.ts";
@@ -1114,9 +1114,11 @@ export class TaskInspector implements Component {
 		// frame composer owns.
 		const messageList = this.messages.rows();
 		const messageSelected = this.messages.selected();
+		// The header counts every message, not just the rows the pane renders.
+		const messageTotals = messageCounts(this.peerMessages());
 		const detailCell: string[] = hasMessages
 			? [
-				` ${theme.fg("accent", theme.bold(`Messages (${messageList.length})`))}`,
+				` ${theme.fg("accent", theme.bold(`Messages (${messageTotals.total})`))}`,
 				...messagePaneRows(this.peerMessages(), this.messages.selectedId ?? null, detailWidth, theme),
 				...messageBodyRows(messageSelected, detailWidth, theme),
 			]

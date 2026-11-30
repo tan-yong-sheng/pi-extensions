@@ -88,6 +88,8 @@ export type PeerInbox = {
 export type PeerInboundRecord = {
 	messageId: string;
 	from: { name: string; ref: string };
+	/** The sender's instance id: messageIds are only unique per sender. */
+	instanceId: string;
 	summary: string;
 	/** The message body, trimmed to MAX_HISTORY_TEXT_CHARS. */
 	text: string;
@@ -244,6 +246,7 @@ export function createPeerService(opts: {
 		history.set(key, {
 			messageId: frame.messageId,
 			from: { name: sender.name, ref: sender.ref },
+			instanceId: sender.instanceId,
 			summary: details.summary,
 			text: details.text.slice(0, MAX_HISTORY_TEXT_CHARS),
 			receivedAt: now,
