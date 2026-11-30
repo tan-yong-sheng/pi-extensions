@@ -20,19 +20,14 @@ export function baseSnapshot(overrides: Partial<PrSnapshot> = {}): PrSnapshot {
 }
 
 export function fakePi() {
-  const tools: {
-    name: string;
-    execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details?: unknown; isError?: boolean }>;
-  }[] = [];
   const handlers: ((event: unknown, ctx: unknown) => Promise<unknown>)[] = [];
   const named: Record<string, ((event: unknown, ctx: unknown) => Promise<unknown>)[]> = {};
   const pi = {
-    registerTool: (t: (typeof tools)[number]) => tools.push(t),
     on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => {
       if (name === "tool_call") handlers.push(fn);
       (named[name] ??= []).push(fn);
     },
   };
-  return { tools, handlers, named, pi: pi as never };
+  return { handlers, named, pi: pi as never };
 }
 

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import prMergeGuard from "../index.ts";
+import { PR_THREADS_SCRIPT } from "../../lib/pr-threads.ts";
 import { remediesFor } from "../guard-command.ts";
 import type {
   GhResult,
@@ -270,9 +272,9 @@ describe("merge guard covers every surface a merge command can arrive through", 
       ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
     };
     await handler({ type: "session_start" }, ctx);
-    expect(notifications).toHaveLength(1);
-    expect(notifications[0].level).toBe("warning");
-    expect(notifications[0].message).toContain("gh");
+    const ghNotices = notifications.filter((n) => n.message.includes("gh"));
+    expect(ghNotices).toHaveLength(1);
+    expect(ghNotices[0].level).toBe("warning");
   });
 
   it("says nothing at session start when the gh CLI is present", async () => {
@@ -288,7 +290,34 @@ describe("merge guard covers every surface a merge command can arrive through", 
       ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
     };
     await handler({ type: "session_start" }, ctx);
-    expect(notifications).toHaveLength(0);
+    const ghNotices = notifications.filter((n) => n.message.includes("gh"));
+    expect(ghNotices).toHaveLength(0);
+  });
+
+  it("warns at session start when the pr-review-threads skill is not installed", async () => {
+    const { named, pi } = fakePi();
+    const notifications: { message: string; level: string }[] = [];
+    prMergeGuard(pi, async (args) => {
+      if (args[0] === "--version") return ghOk("gh version 2.0.0");
+      return ghResponder(args);
+    });
+    const handler = named["session_start"][0];
+    const ctx = {
+      cwd: "/sess",
+      ui: { notify: (message: string, level: string) => notifications.push({ message, level }) },
+    };
+    await handler({ type: "session_start" }, ctx);
+    // The skill lives outside this repo, so the warning depends on whether it
+    // is installed on the machine — assert on the condition, not on a fixed
+    // count.
+    const skillNotices = notifications.filter((n) => n.message.includes("pr-review-threads skill"));
+    if (existsSync(PR_THREADS_SCRIPT)) {
+      expect(skillNotices).toHaveLength(0);
+    } else {
+      expect(skillNotices).toHaveLength(1);
+      expect(skillNotices[0].level).toBe("warning");
+      expect(skillNotices[0].message).toContain(PR_THREADS_SCRIPT);
+    }
   });
 });
 
@@ -298,6 +327,11 @@ describe("per-reason remedies", () => {
     expect(line).toContain("pr-threads list 232");
     expect(line).toContain("--repo o/r");
     expect(line).toContain("pr-review-threads skill");
+    // The resolve half of the remedy must carry the full syntax, including
+    // the reason the skill requires for a non-actionable thread.
+    expect(line).toContain("pr-threads resolve 232");
+    expect(line).toContain("--disposition addressed|non-actionable");
+    expect(line).toContain("--reason");
   });
 
   it("names the exact wait command for pending CI", () => {

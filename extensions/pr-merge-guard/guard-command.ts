@@ -4,7 +4,7 @@ import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { checkMergeTarget } from "./check-merge-target.ts";
 import type { MergeBlockCode } from "./types.ts";
 import { prWaitCommand } from "../lib/pr-wait.ts";
-import { prThreadsListCommand } from "../lib/pr-threads.ts";
+import { prThreadsListCommand, prThreadsResolveCommand } from "../lib/pr-threads.ts";
 
 // ---------------------------------------------------------------------------
 // The one check, shared by every surface a merge command can arrive through
@@ -34,7 +34,8 @@ export function remediesFor(
   add(
     "unresolved-threads",
     `Review threads: \`${prThreadsListCommand(n, pr?.slug)}\` lists them; close each one with the pr-review-threads skill ` +
-      "(resolve --id <ID> --disposition addressed|non-actionable) once the fix is in the branch.",
+      `(\`${prThreadsResolveCommand(n, pr?.slug)} <ID> --disposition addressed|non-actionable [--reason "<why>"]\`) ` +
+      "once the fix is in the branch.",
   );
   add(
     "ci-pending",

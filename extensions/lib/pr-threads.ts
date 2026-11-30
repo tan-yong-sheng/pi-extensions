@@ -27,3 +27,15 @@ export function prThreadsListCommand(pr: number | string, repo?: string): string
 	if (repo) args.push("--repo", shellQuote(repo));
 	return args.join(" ");
 }
+
+/**
+ * The command that resolves one review thread of a pull request.
+ *
+ * The thread id is left as a placeholder: the caller appends the id the
+ * listing printed, then the disposition the skill requires.
+ */
+export function prThreadsResolveCommand(pr: number | string, repo?: string): string {
+	const args = [PR_THREADS_SCRIPT, "resolve", shellQuote(String(pr))];
+	if (repo) args.push("--repo", shellQuote(repo));
+	return args.join(" ");
+}

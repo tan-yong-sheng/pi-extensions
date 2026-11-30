@@ -49,11 +49,13 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
 import { isBashToolCall } from "../lib/bash-tool-call.ts";
 import { createDependencyReporter } from "../lib/dependency-notify.ts";
 import { guardCommand } from "./guard-command.ts";
 import { defaultRunGh } from "../lib/pr-snapshot.ts";
 import type { GhRunner } from "../lib/pr-snapshot.ts";
+import { PR_THREADS_SCRIPT } from "../lib/pr-threads.ts";
 
 // ---------------------------------------------------------------------------
 // Extension entrypoint
@@ -111,6 +113,19 @@ export default function prMergeGuard(pi: ExtensionAPI, runGh: GhRunner = default
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    // The remedy for an unresolved-thread block names the pr-review-threads
+    // script. If the skill is not installed, that command does not exist, so
+    // say so once instead of handing out a dead command.
+    if (!existsSync(PR_THREADS_SCRIPT)) {
+      try {
+        ctx.ui.notify(
+          `pr-review-threads skill is not installed: ${PR_THREADS_SCRIPT} is missing, so the remedy for an unresolved-thread merge block cannot run. Install the skill.`,
+          "warning",
+        );
+      } catch {
+        // Reporting must never affect the guard.
+      }
+    }
     const probe = await runGh(["--version"], undefined);
     if (probe.ok) return;
     dependencyReporter.report(ctx, {
