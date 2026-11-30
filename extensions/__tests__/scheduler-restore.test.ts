@@ -334,11 +334,15 @@ describe("Scheduler — entries are written for restore", () => {
 		scheduler.startLoop(0.02, "second", ctx);
 
 		// Without the replacement the first interval would still fire "first".
+		// The tick carries the provenance header, so only the prompt line is
+		// compared.
 		await tick(30);
-		expect(sent).toEqual(["second"]);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("second");
+		expect(sent[0]).not.toContain("first");
 		scheduler.stopAll();
 		await tick(50);
-		expect(sent).toEqual(["second"]);
+		expect(sent).toHaveLength(1);
 	});
 
 	test("a stale runtime on append is swallowed, not thrown", () => {

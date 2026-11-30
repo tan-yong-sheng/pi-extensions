@@ -102,7 +102,7 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
     promptGuidelines: [
       `Use schedule_wakeup when you need to act later: a follow-up, a poll for a state change you cannot subscribe to, or a self-paced loop.`,
       `One wakeup is pending at a time. A new call replaces any earlier one; stop: true cancels it.`,
-      `The delay is clamped to ${MIN_DELAY_S}-${MAX_DELAY_S} seconds. Shorter delays round up; longer ones round down.`,
+      `The delay is clamped to ${MIN_DELAY_S}-${MAX_DELAY_S} seconds and is measured from now, not added to an earlier delay. Shorter delays round up; longer ones round down. The tool result states the exact fire time.`,
       `A pending wakeup survives /reload; a deadline that passed while Pi was down is dropped rather than fired late.`,
       `Do not poll by sleeping in bash. Use schedule_wakeup or bg_task instead.`,
     ],
@@ -129,11 +129,13 @@ export function registerScheduler(pi: ExtensionAPI, scheduler: Scheduler): void 
       // have a reason to keep the prompt on record.
       const seconds = clampDelay(params.delaySeconds);
       scheduler.scheduleWakeup(seconds, params.prompt, ctx);
-      const fireAt = new Date(Date.now() + seconds * 1000).toISOString();
+      const fireAtMs = Date.now() + seconds * 1000;
+      const fireAt = new Date(fireAtMs).toISOString();
+      const local = new Date(fireAtMs).toString();
       const clamped = seconds !== params.delaySeconds ? ` (clamped from ${params.delaySeconds})` : "";
       return {
-        content: [{ type: "text", text: `Wakeup scheduled in ${seconds}s${clamped}, at ${fireAt}. It replaces any earlier pending wakeup.` }],
-        details: { delaySeconds: seconds, fireAt, noop: params.noop === true },
+        content: [{ type: "text", text: `Wakeup scheduled in ${seconds}s${clamped}.\nFires at ${fireAt} (UTC) — ${local} (your local time).\nThe delay is measured from now, not added to an earlier one. It replaces any earlier pending wakeup.` }],
+        details: { delaySeconds: seconds, fireAt, fireAtLocal: local, noop: params.noop === true },
       };
     },
   });
