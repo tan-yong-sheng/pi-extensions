@@ -101,8 +101,9 @@ describe("merge guard tool_call handler", () => {
         },
       },
     });
+    const rollup = JSON.stringify({ data: { repository: { pullRequest: { statusCheckRollup: { state: "SUCCESS" } } } } });
     const { result } = await runHandler("gh pr merge 132 -R o/r", (args) =>
-      ghOk(args.join(" ").includes("statusCheckRollup") ? foreign : HEAD),
+      ghOk(args.join(" ").includes("reviewThreads") ? foreign : args.join(" ").includes("statusCheckRollup") ? rollup : HEAD),
     );
     const r = result as { block?: boolean; reason?: string } | undefined;
     expect(r?.block).toBe(true);
