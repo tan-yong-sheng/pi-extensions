@@ -54,6 +54,19 @@ push, force-push, `--no-verify`, merge of a conflicting/draft PR. Everything
 else annotates or steers. A block the agent cannot route around teaches it to
 work around the harness.
 
+**Amendment (2026-11-30): the PR body is policy-bearing at creation.**
+A body that omits the `pr` skill's Summary / Evidence / Merge Danger sections
+is not fixable after the fact: review bots read the body at creation and judge
+on it, and an audit of PRs #1-#291 found only 8 of 185 (4.3%) met the template.
+So `pr-body-check.ts` blocks `gh pr create` in `tool_call` when the body it
+would submit is missing a section, and also when the body cannot be inspected
+(`--fill`, `--web`, `--editor`, `--template`, a command substitution, an
+unreadable `--body-file`) — "unknown" cannot be treated as compliant. The
+remedy is one edit before the create, which keeps the call routable. A
+non-empty `PI_PR_BODY_EXCEPTION="<reason>"` bypass mirrors
+`PI_PR_SIZE_EXCEPTION` in ADR-0002, and the `tool_result` note stays as the
+advisory backstop for bypassed or bot-rewritten bodies.
+
 ## Consequences
 
 - The detection matrix (pattern → hook → block/steer/annotate → evidence) is

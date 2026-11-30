@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   bashCommand,
+  createArgs,
+  evaluatePrBodyGate,
+  extractBody,
   hasDoorBlastRadiusPair,
   headingsOf,
   isPrCreate,
@@ -9,6 +15,7 @@ import {
   normalizeHeading,
   prBodyNote,
   prFromCreateOutput,
+  PR_BODY_EXCEPTION_ENV,
   PR_BODY_TEMPLATE,
   registerPrBodyCheck,
   SECTION_ORDER,
@@ -248,5 +255,183 @@ describe("pr-body-check tool_result handler", () => {
     expect((result as { structuredContent?: unknown })?.structuredContent).toEqual({
       exit_code: 0,
     });
+  });
+});
+
+describe("createArgs", () => {
+  it("returns the argv after gh pr create", () => {
+    expect(createArgs("gh pr create --fill")).toEqual(["--fill"]);
+    expect(createArgs("cd app && gh pr create -t x -b body")).toEqual(["-t", "x", "-b", "body"]);
+  });
+
+  it("skips leading VAR=value assignments", () => {
+    expect(createArgs("GH_HOST=x gh pr create --body b")).toEqual(["--body", "b"]);
+  });
+
+  it("returns undefined when no segment is gh pr create", () => {
+    expect(createArgs("gh pr view 12")).toBeUndefined();
+    expect(createArgs("echo hi")).toBeUndefined();
+  });
+
+  it("returns undefined for gh pr create inside bash -c", () => {
+    expect(createArgs(`bash -c "gh pr create --body x"`)).toBeUndefined();
+  });
+});
+
+const FULL_BODY = "## Summary\n\nx\n## Evidence\n\ny\n## Merge Danger\n\nz\n";
+
+describe("extractBody", () => {
+  it("reads --body and --body=X", async () => {
+    expect(await extractBody(["--body", "hello"], "/repo")).toEqual({ body: "hello" });
+    expect(await extractBody(["--body=hi"], "/repo")).toEqual({ body: "hi" });
+  });
+
+  it("reads -b value, -b=value and glued -bvalue", async () => {
+    expect(await extractBody(["-b", "one"], "/repo")).toEqual({ body: "one" });
+    expect(await extractBody(["-b=two"], "/repo")).toEqual({ body: "two" });
+    expect(await extractBody(["-bthree"], "/repo")).toEqual({ body: "three" });
+  });
+
+  it("reads --body-file relative to cwd", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    writeFileSync(join(dir, "body.md"), FULL_BODY);
+    expect(await extractBody(["--body-file", "body.md"], dir)).toEqual({ body: FULL_BODY });
+    expect(await extractBody(["--body-file", join(dir, "body.md")], "/other")).toEqual({
+      body: FULL_BODY,
+    });
+  });
+
+  it("reports uninspectable for generated or missing bodies", async () => {
+    for (const flag of ["--fill", "--fill-first", "--web", "--editor", "--template", "t.md"]) {
+      const args = flag === "t.md" ? ["--template", flag] : [flag];
+      const result = await extractBody(args, "/repo");
+      expect(result.body).toBeUndefined();
+      expect(result.uninspectable).toBeDefined();
+    }
+    expect((await extractBody([], "/repo")).uninspectable).toContain("no `--body`");
+  });
+
+  it("reports uninspectable for substitutions, stdin and unreadable files", async () => {
+    expect((await extractBody(["--body", "$(cat x)"], "/repo")).uninspectable).toContain(
+      "command substitution",
+    );
+    expect((await extractBody(["--body-file", "-"], "/repo")).uninspectable).toContain("stdin");
+    const missing = await extractBody(["--body-file", "nope.md"], "/repo");
+    expect(missing.uninspectable).toContain("could not be read");
+  });
+
+  it("does not let a value flag swallow the body flag", async () => {
+    const result = await extractBody(["--title", "My PR", "--body", FULL_BODY], "/repo");
+    expect(result).toEqual({ body: FULL_BODY });
+  });
+
+  it("does not read a value flag's value as a glued -b body", async () => {
+    expect(await extractBody(["--title", "-bogus", "--body", "real"], "/repo")).toEqual({
+      body: "real",
+    });
+    expect(await extractBody(["-a", "-bob"], "/repo").then((r) => r.uninspectable)).toContain(
+      "no `--body`",
+    );
+  });
+});
+
+describe("evaluatePrBodyGate", () => {
+  it("passes when the body is complete", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    writeFileSync(join(dir, "body.md"), FULL_BODY);
+    const gate = await evaluatePrBodyGate(
+      `gh pr create --body-file ${join(dir, "body.md")}`,
+      "/repo",
+    );
+    expect(gate.block).toBe(false);
+  });
+
+  it("blocks and names the missing sections", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    writeFileSync(join(dir, "body.md"), "## Summary\n\nx\n");
+    const gate = await evaluatePrBodyGate(
+      `gh pr create --body-file ${join(dir, "body.md")}`,
+      "/repo",
+    );
+    expect(gate.block).toBe(true);
+    expect(gate.reason).toContain("Evidence, Merge Danger");
+    expect(gate.reason).toContain(PR_BODY_TEMPLATE);
+    expect(gate.reason).toContain(PR_BODY_EXCEPTION_ENV);
+  });
+
+  it("blocks when the body cannot be inspected", async () => {
+    const gate = await evaluatePrBodyGate("gh pr create --fill", "/repo");
+    expect(gate.block).toBe(true);
+    expect(gate.reason).toContain("`--fill`");
+  });
+
+  it("blocks when gh pr create cannot be parsed", async () => {
+    const gate = await evaluatePrBodyGate(`bash -c "gh pr create --body x"`, "/repo");
+    expect(gate.block).toBe(true);
+    expect(gate.reason).toContain("could not parse");
+  });
+
+  it("honors the reason-bearing env bypass", async () => {
+    process.env[PR_BODY_EXCEPTION_ENV] = "docs-only typo fix";
+    try {
+      const gate = await evaluatePrBodyGate("gh pr create --fill", "/repo");
+      expect(gate.block).toBe(false);
+    } finally {
+      delete process.env[PR_BODY_EXCEPTION_ENV];
+    }
+  });
+
+  it("passes non-create commands untouched", async () => {
+    expect((await evaluatePrBodyGate("gh pr view 1", "/repo")).block).toBe(false);
+    expect((await evaluatePrBodyGate("git push", "/repo")).block).toBe(false);
+  });
+});
+
+describe("pr-body-check tool_call handler", () => {
+  function fireCall(command: string, cwd = "/repo") {
+    const { handlers, pi } = fakePi();
+    registerPrBodyCheck(pi, ghWithBody(FULL_BODY).runGh);
+    const handler = handlers.get("tool_call");
+    expect(handler).toBeDefined();
+    return handler!(
+      { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command } },
+      { cwd },
+    );
+  }
+
+  it("blocks a gh pr create with an incomplete body", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    writeFileSync(join(dir, "body.md"), "## Summary\n\nx\n");
+    const result = (await fireCall(`gh pr create --body-file ${join(dir, "body.md")}`, dir)) as {
+      block?: boolean;
+      reason?: string;
+    };
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("Evidence, Merge Danger");
+  });
+
+  it("lets a complete create through", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    writeFileSync(join(dir, "body.md"), FULL_BODY);
+    const result = await fireCall(`gh pr create --body-file ${join(dir, "body.md")}`, dir);
+    expect(result).toBeUndefined();
+  });
+
+  it("ignores non-bash tools and non-create commands", async () => {
+    const { handlers, pi } = fakePi();
+    registerPrBodyCheck(pi, ghWithBody(FULL_BODY).runGh);
+    const handler = handlers.get("tool_call")!;
+    expect(
+      await handler(
+        { type: "tool_call", toolCallId: "c1", toolName: "read", input: {} },
+        CTX,
+      ),
+    ).toBeUndefined();
+    expect(
+      await handler(
+        { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "ls" } },
+        CTX,
+      ),
+    ).toBeUndefined();
   });
 });
