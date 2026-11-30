@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	type BranchPrLookup,
+	fetchSnapshot,
 	type GhResult,
 	type GhRunner,
 	resolveOpenPrForBranch,
@@ -111,5 +112,186 @@ describe("resolveOpenPrForBranch", () => {
 		const { run } = runner({ [LIST_ARGS]: ok('[{"number":null}]') });
 		const res = await resolveOpenPrForBranch("main", "/repo", run);
 		expect(res.kind).toBe("error");
+	});
+});
+
+// fetchSnapshot: the CI rollup is fetched separately from the review-threads
+// query so a token that cannot read check runs cannot sink the whole snapshot.
+describe("fetchSnapshot rollup state", () => {
+	const THREADS_QUERY = JSON.stringify({
+		data: {
+			repository: {
+				pullRequest: {
+					number: 7,
+					state: "OPEN",
+					isDraft: false,
+					mergeable: "MERGEABLE",
+					mergeStateStatus: "CLEAN",
+					reviewDecision: null,
+					headRefOid: "deadbeef",
+					url: "https://github.com/o/r/pull/7",
+					reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false, endCursor: null } },
+				},
+			},
+		},
+	});
+	const ROLLUP_QUERY = (state: string | null) =>
+		JSON.stringify({ data: { repository: { pullRequest: { statusCheckRollup: state === null ? null : { state } } } } });
+	const REST_RUNS = JSON.stringify({ total_count: 1, check_runs: [{ status: "completed", conclusion: "success" }] });
+	const REST_STATUS = JSON.stringify({ state: "success", total_count: 1, statuses: [{}] });
+
+	/** Routes api graphql by query content and api REST by path. Unknown
+	 * requests fail loudly, so a misrouted call cannot pass as a default. */
+	function snapshotRunner(opts: {
+		rollupGraphql?: GhResult;
+		checkRuns?: GhResult;
+		commitStatus?: GhResult;
+	}) {
+		const calls: string[] = [];
+		const run = async (args: string[]): Promise<GhResult> => {
+			const cmd = args.join(" ");
+			calls.push(cmd);
+			if (cmd.startsWith("api graphql")) {
+				if (cmd.includes("statusCheckRollup")) return opts.rollupGraphql ?? ok(ROLLUP_QUERY("SUCCESS"));
+				return ok(THREADS_QUERY);
+			}
+			if (cmd.includes("/check-runs")) return opts.checkRuns ?? ok(REST_RUNS);
+			if (cmd.includes("/status")) return opts.commitStatus ?? ok(REST_STATUS);
+			return fail(`unexpected gh call: ${cmd}`, 1);
+		};
+		return { run, calls };
+	}
+
+	test("uses the minimal GraphQL rollup query when it succeeds", async () => {
+		const res = await fetchSnapshot("o", "r", 7, snapshotRunner({ rollupGraphql: ok(ROLLUP_QUERY("PENDING")) }).run);
+		expect(res.snapshot?.rollupState).toBe("PENDING");
+		expect(res.snapshot?.unresolvedThreads).toBe(1);
+	});
+
+	test("falls back to REST check status when the rollup query is denied", async () => {
+		const runner = snapshotRunner({ rollupGraphql: fail("Resource not accessible by personal access token", 1) });
+		const res = await fetchSnapshot("o", "r", 7, runner.run);
+		expect(runner.calls.some((c) => c.includes("/check-runs"))).toBe(true);
+		expect(runner.calls.some((c) => c.includes("/status"))).toBe(true);
+		// check-runs success + commit status success → SUCCESS
+		expect(res.snapshot?.rollupState).toBe("SUCCESS");
+	});
+
+	test("REST fallback reports pending when either source is pending", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({
+				rollupGraphql: fail("denied", 1),
+				checkRuns: ok(JSON.stringify({ total_count: 1, check_runs: [{ status: "in_progress", conclusion: null }] })),
+				commitStatus: ok(REST_STATUS),
+			}).run,
+		);
+		expect(res.snapshot?.rollupState).toBe("PENDING");
+	});
+
+	test("fails closed when every rollup source fails", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({
+				rollupGraphql: fail("denied", 1),
+				checkRuns: fail("denied", 1),
+				commitStatus: fail("denied", 1),
+			}).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("reports null rollup when GraphQL says the PR has no checks", async () => {
+		const res = await fetchSnapshot("o", "r", 7, snapshotRunner({ rollupGraphql: ok(ROLLUP_QUERY(null)) }).run);
+		expect(res.snapshot?.rollupState).toBeNull();
+	});
+
+	test("falls back to REST when the rollup field is missing from the response", async () => {
+		const noField = JSON.stringify({ data: { repository: { pullRequest: { number: 7 } } } });
+		const res = await fetchSnapshot("o", "r", 7, snapshotRunner({ rollupGraphql: ok(noField) }).run);
+		expect(res.snapshot?.rollupState).toBe("SUCCESS");
+	});
+
+	test("falls back to REST when the rollup response is malformed JSON", async () => {
+		const res = await fetchSnapshot("o", "r", 7, snapshotRunner({ rollupGraphql: ok("not json") }).run);
+		// Malformed GraphQL output falls through to REST, which answers SUCCESS.
+		expect(res.snapshot?.rollupState).toBe("SUCCESS");
+	});
+
+	test("fails closed when the REST check-runs response is malformed", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({ rollupGraphql: fail("denied", 1), checkRuns: ok("not json") }).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("fails closed when the check-runs page is truncated", async () => {
+		const truncated = JSON.stringify({
+			total_count: 250,
+			check_runs: [{ status: "completed", conclusion: "success" }],
+		});
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({ rollupGraphql: fail("denied", 1), checkRuns: ok(truncated) }).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("fails closed when the commit status response has no state", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({ rollupGraphql: fail("denied", 1), commitStatus: ok('{"total_count":1,"statuses":[{}]}') }).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("fails closed when the check-runs response omits the count", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({
+				rollupGraphql: fail("denied", 1),
+				checkRuns: ok('{"check_runs":[{"status":"completed","conclusion":"success"}]}'),
+			}).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("fails closed when the check-runs count contradicts the page", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({
+				rollupGraphql: fail("denied", 1),
+				checkRuns: ok('{"total_count":0,"check_runs":[{"status":"completed","conclusion":"failure"}]}'),
+			}).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("fails closed when the commit status response omits the count", async () => {
+		const res = await fetchSnapshot(
+			"o", "r", 7,
+			snapshotRunner({ rollupGraphql: fail("denied", 1), commitStatus: ok("{}") }).run,
+		);
+		expect(res.snapshot).toBeUndefined();
+		expect(res.error).toContain("check status");
+	});
+
+	test("falls back to REST when GraphQL reports an unknown rollup state", async () => {
+		const res = await fetchSnapshot("o", "r", 7, snapshotRunner({ rollupGraphql: ok(ROLLUP_QUERY("WEIRD")) }).run);
+		expect(res.snapshot?.rollupState).toBe("SUCCESS");
+	});
+
+	test("uses the REST fallback when the GraphQL rollup answer is malformed", async () => {
+		const runner = snapshotRunner({ rollupGraphql: ok("not json") });
+		const res = await fetchSnapshot("o", "r", 7, runner.run);
+		expect(runner.calls.some((c) => c.includes("/check-runs"))).toBe(true);
+		expect(res.snapshot?.rollupState).toBe("SUCCESS");
 	});
 });

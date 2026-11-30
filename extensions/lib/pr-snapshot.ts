@@ -147,14 +147,13 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
 	let cursor: string | null = null;
 	let unresolved = 0;
 	let truncated = false;
-	let baseFields: Omit<PrSnapshot, "unresolvedThreads" | "threadsTruncated"> | null = null;
+	let baseFields: Omit<PrSnapshot, "unresolvedThreads" | "threadsTruncated" | "rollupState"> | null = null;
 
 	for (let page = 0; page < THREADS_MAX_PAGES; page++) {
 		const query =
 			"query($owner:String!,$repo:String!,$number:Int!,$cursor:String){" +
 			"repository(owner:$owner,name:$repo){pullRequest(number:$number){" +
 			"number state isDraft mergeable mergeStateStatus reviewDecision headRefOid url " +
-			"statusCheckRollup{state} " +
 			`reviewThreads(first:${THREADS_PAGE},after:$cursor){nodes{isResolved} pageInfo{hasNextPage endCursor}}` +
 			"}}}";
 		const args = [
@@ -176,7 +175,6 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
 						number?: number; state?: string; isDraft?: boolean;
 						mergeable?: string | null; mergeStateStatus?: string | null;
 						reviewDecision?: string | null; headRefOid?: string | null; url?: string;
-						statusCheckRollup?: { state?: string | null } | null;
 						reviewThreads?: {
 							nodes?: { isResolved?: boolean }[];
 							pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
@@ -206,7 +204,6 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
 				reviewDecision: pr.reviewDecision ?? null,
 				headRefOid: pr.headRefOid ?? null,
 				url: String(pr.url ?? ""),
-				rollupState: pr.statusCheckRollup?.state ?? null,
 			};
 		}
 		const threads = pr.reviewThreads;
@@ -214,7 +211,7 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
 		for (const n of nodes) if (n.isResolved === false) unresolved++;
 		const pageInfo = threads?.pageInfo;
 		if (!pageInfo?.hasNextPage) {
-			return { snapshot: { ...baseFields, unresolvedThreads: unresolved, threadsTruncated: false } };
+			return finishSnapshot(owner, repo, number, baseFields, unresolved, false, runGh);
 		}
 		cursor = pageInfo.endCursor ?? null;
 		if (cursor === null) {
@@ -224,7 +221,174 @@ export async function fetchSnapshot(owner: string, repo: string, number: number,
 	}
 	// Exhausted max pages with more threads remaining.
 	truncated = true;
-	return { snapshot: { ...(baseFields as Omit<PrSnapshot, "unresolvedThreads" | "threadsTruncated">), unresolvedThreads: unresolved, threadsTruncated: true } };
+	if (!baseFields) return { error: "PR snapshot has no base fields" };
+	return finishSnapshot(owner, repo, number, baseFields, unresolved, true, runGh);
+}
+
+type BaseFields = Omit<PrSnapshot, "unresolvedThreads" | "threadsTruncated" | "rollupState">;
+
+/** Attach the CI rollup to the collected fields; a rollup read failure fails
+ * the whole snapshot so the merge guard stays fail-closed. */
+async function finishSnapshot(
+	owner: string,
+	repo: string,
+	number: number,
+	baseFields: BaseFields,
+	unresolvedThreads: number,
+	threadsTruncated: boolean,
+	runGh: GhRunner,
+): Promise<SnapshotResult> {
+	const rollup = await fetchRollupState(owner, repo, number, baseFields.headRefOid, runGh);
+	if ("error" in rollup) return { error: rollup.error };
+	return { snapshot: { ...baseFields, rollupState: rollup.state, unresolvedThreads, threadsTruncated } };
+}
+
+// ---------------------------------------------------------------------------
+// Check rollup state — kept separate from the threads query so a PAT without
+// checks:read cannot fail the whole PR snapshot.
+// ---------------------------------------------------------------------------
+
+/**
+ * Read the PR's CI rollup state. Prefers GraphQL `statusCheckRollup{state}`
+ * (a minimal query — the contexts-expanded rollup 403s on fine-grained PATs).
+ * When GraphQL fails or answers incompletely, falls back to REST check-runs +
+ * commit status on the head SHA and merges them the way the rollup does.
+ * `{state:null}` means the PR verifiably has no checks; `{error}` means the
+ * state could not be read and the caller must fail closed.
+ */
+async function fetchRollupState(
+	owner: string,
+	repo: string,
+	number: number,
+	headSha: string | null,
+	runGh: GhRunner,
+): Promise<{ state: string | null } | { error: string }> {
+	const gql =
+		"query($owner:String!,$repo:String!,$number:Int!){" +
+		"repository(owner:$owner,name:$repo){pullRequest(number:$number){statusCheckRollup{state}}}}";
+	const res = await runGh(
+		["api", "graphql", "-f", `query=${gql}`, "-F", `owner=${owner}`, "-F", `repo=${repo}`, "-F", `number=${number}`],
+		undefined,
+	);
+	if (res.ok) {
+		try {
+			const data = JSON.parse(res.stdout) as {
+				data?: {
+					repository?: {
+						pullRequest?: ({ statusCheckRollup?: { state?: string | null } | null } & { statusCheckRollup?: unknown }) | null;
+					} | null;
+				};
+				errors?: { message?: string }[];
+			};
+			if (!data.errors?.length) {
+				const pullRequest = data.data?.repository?.pullRequest;
+				// Only an explicit `statusCheckRollup: null` on an existing PR
+				// proves the PR has no checks. A missing field, a missing PR or
+				// an unexpected shape is an incomplete answer, not an absence:
+				// fall through to REST rather than report "no checks".
+				if (pullRequest && "statusCheckRollup" in pullRequest) {
+					const rollup = pullRequest.statusCheckRollup as { state?: string | null } | null;
+					if (rollup === null) return { state: null };
+					const state = rollup.state;
+					// Only a state the evaluator understands may pass through:
+					// an unknown state would add no CI-blocking reason and let
+					// the merge through. Anything else goes to the REST path.
+					if (typeof state === "string" && KNOWN_ROLLUP_STATES.has(state)) return { state };
+				}
+			}
+		} catch {
+			// Non-JSON — fall through to REST.
+		}
+	}
+
+	if (!headSha) return { error: "PR head SHA unknown; cannot read check status" };
+	const [runsRes, statusRes] = await Promise.all([
+		runGh(["api", `repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`], undefined),
+		runGh(["api", `repos/${owner}/${repo}/commits/${headSha}/status`], undefined),
+	]);
+	if (!runsRes.ok || !statusRes.ok) {
+		const detail = [runsRes, statusRes].filter((r) => !r.ok).map((r) => r.stderr || r.stdout || `exit ${r.code}`).join("; ");
+		return { error: `could not read check status: ${detail.trim().slice(0, 300)}` };
+	}
+	const fromRuns = checkRunsState(runsRes.stdout);
+	const fromStatus = commitStatusState(statusRes.stdout);
+	// A parse failure is not an absence of checks: fail closed instead.
+	if (fromRuns === "invalid" || fromStatus === "invalid") {
+		return { error: "could not read check status: unreadable response from GitHub" };
+	}
+	if (fromRuns === null && fromStatus === null) return { state: null }; // both endpoints answered: verifiably no checks
+	return { state: mergeRollupStates(fromRuns, fromStatus) };
+}
+
+/**
+ * The rollup states the merge evaluator understands. SUCCESS carries no CI
+ * reason; PENDING/EXPECTED block as ci-pending; FAILURE/ERROR block as
+ * ci-failing. Any other state is treated as unreadable.
+ */
+const KNOWN_ROLLUP_STATES = new Set(["SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"]);
+
+/**
+ * Derive SUCCESS/PENDING/FAILURE from `commits/{sha}/check-runs`.
+ * `null` = the commit has no check runs; `"invalid"` = the response could not
+ * be read (bad JSON, unexpected shape, missing or inconsistent count, or a
+ * truncated first page) and must not be mistaken for "no checks".
+ */
+function checkRunsState(stdout: string): string | null | "invalid" {
+	let body: { total_count?: number; check_runs?: { status?: string; conclusion?: string | null }[] };
+	try {
+		body = JSON.parse(stdout) as typeof body;
+	} catch {
+		return "invalid";
+	}
+	if (!body || typeof body !== "object") return "invalid";
+	if (!Array.isArray(body.check_runs)) return "invalid";
+	if (typeof body.total_count !== "number") return "invalid";
+	const runs = body.check_runs;
+	const total = body.total_count;
+	// The count must match the page exactly: a smaller page hides runs, a
+	// larger count means the page was truncated.
+	if (total !== runs.length) return "invalid";
+	if (total === 0) return null;
+	let pending = false;
+	let failed = false;
+	for (const run of runs) {
+		if (run.status !== "completed") { pending = true; continue; }
+		const c = run.conclusion;
+		if (c === "success" || c === "neutral" || c === "skipped") continue;
+		failed = true;
+	}
+	if (pending) return "PENDING";
+	return failed ? "FAILURE" : "SUCCESS";
+}
+
+/**
+ * Derive state from `commits/{sha}/status` (combined commit status).
+ * `null` = the commit has no statuses; `"invalid"` = unreadable response.
+ */
+function commitStatusState(stdout: string): string | null | "invalid" {
+	let body: { state?: string; total_count?: number; statuses?: unknown[] };
+	try {
+		body = JSON.parse(stdout) as typeof body;
+	} catch {
+		return "invalid";
+	}
+	if (!body || typeof body !== "object") return "invalid";
+	if (!Array.isArray(body.statuses)) return "invalid";
+	if (typeof body.total_count !== "number") return "invalid";
+	if (body.total_count !== body.statuses.length) return "invalid";
+	if (body.total_count === 0) return null;
+	const s = (body.state ?? "").toUpperCase();
+	return s === "SUCCESS" || s === "PENDING" || s === "FAILURE" || s === "ERROR" ? s : "invalid";
+}
+
+/** Merge check-runs and commit-status states the way statusCheckRollup does:
+ * pending wins, then failure, then success. Anything unrecognized is
+ * treated as failure, so an unknown state cannot read as green. */
+function mergeRollupStates(a: string | null, b: string | null): string {
+	if (a === "PENDING" || b === "PENDING") return "PENDING";
+	if (a === "FAILURE" || a === "ERROR" || b === "FAILURE" || b === "ERROR") return "FAILURE";
+	if (a === "SUCCESS" || a === null || b === "SUCCESS" || b === null) return "SUCCESS";
+	return "FAILURE";
 }
 
 // ---------------------------------------------------------------------------
