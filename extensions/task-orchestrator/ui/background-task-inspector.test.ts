@@ -60,6 +60,32 @@ describe("task overlay layout", () => {
 		}
 	});
 
+	test("summary line counts live peers, refreshed on the poll tick", async () => {
+		// Peers are ambient context, not a group: the count rides the
+		// summary line and is read once per refresh() so render() never
+		// scans the peer registry.
+		const { TaskInspector } = await import("./background-task-inspector.ts");
+		const { FakeTaskBackend } = await import("../backend/task-backend.ts");
+		const theme: any = new Proxy({}, { get: (_t, p) => (p === "bold" ? (s: string) => s : (_a: string, b?: string) => b ?? "") });
+		const running = {
+			id: 1, group: "g", status: { Running: {} },
+			label: "pi-session:s;completion:follow-up",
+			command: "echo hi", path: "/tmp", created_at: new Date().toISOString(),
+		};
+		let peerCount = 0;
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([running]), () => {}, undefined, undefined, { peers: () => peerCount });
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		await inspector.refresh();
+		expect((inspector.render(100) as string[]).join("\n")).not.toContain("peers");
+		peerCount = 3;
+		await inspector.refresh();
+		const out = (inspector.render(100) as string[]).join("\n");
+		expect(out).toContain("Background 1 active");
+		expect(out).toContain("peers 3");
+		clearInterval(inspector.timer);
+	});
+
 	test("preserves after wording when truncating long task commands", () => {
 		const row = fitTaskSummary("a-very-long-command-that-does-not-fit", [99], 24, metrics);
 
