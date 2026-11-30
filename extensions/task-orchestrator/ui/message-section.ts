@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { cleanName } from "../peer/protocol.ts";
+import { cleanName, messageKeyFor } from "../peer/protocol.ts";
 import type { PeerInbox } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
 
@@ -38,11 +38,6 @@ export type MessageRow = {
 	/** Delivery state, e.g. accepted, pending, dropped. */
 	state: string;
 };
-
-/** How many pane rows one direction contributes before the pane stops
- * growing. The pane has a fixed height; a long history must not push the
- * message being read off the screen. */
-export const MESSAGE_PANE_ROW_CAP = 20;
 
 function flat(text: string, max = 80): string {
 	const one = text.replace(/\s+/g, " ").trim();
@@ -91,7 +86,10 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 	for (const record of inbox?.history ?? []) {
 		rows.push({
 			direction: "in",
-			id: `in:${record.messageId}`,
+			// messageIds are only unique per sender, so the row id carries the
+			// sender's instance id too - otherwise two peers reusing an id
+			// would select each other's message.
+			id: `in:${messageKeyFor(record.instanceId, record.messageId)}`,
 			at: record.receivedAt,
 			peer: peerLabel(record.from.name, record.from.ref),
 			summary: flat(bodyText(record.summary || record.text), 80),
@@ -117,7 +115,10 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 	// Newest first, across both directions. Sort is stable, so messages that
 	// share a millisecond keep the order they arrived in instead of wobbling
 	// between renders.
-	return rows.sort((a, b) => b.at - a.at).slice(0, MESSAGE_PANE_ROW_CAP);
+	// Every row, newest first. The pane windows the body by capacity and the
+	// reader scrolls, so nothing is capped away: counts stay true and a
+	// pending outbox row can never fall out of reach.
+	return rows.sort((a, b) => b.at - a.at);
 }
 
 /** The single list row: how much traffic, and when the newest arrived. */

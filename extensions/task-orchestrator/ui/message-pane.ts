@@ -13,6 +13,9 @@ export class MessagePane {
 	focused = false;
 	/** Which message the pane has selected, by `MessageRow.id`. */
 	selectedId: string | undefined;
+	/** The row the pane opened on. Until the reader moves, this - not the
+	 * newest arrival - is what the body shows. */
+	private pinnedId: string | undefined;
 	/** Scroll offset into the message pane, in rows. */
 	scroll = 0;
 	/** Body rows the detail window showed on the last render; the pane reads
@@ -34,14 +37,26 @@ export class MessagePane {
 	/** The selected message, or the newest one when nothing is selected yet. */
 	selected(): MessageRow | null {
 		const rows = this.rows();
-		return rows.find((row) => row.id === this.selectedId) ?? rows[0] ?? null;
+		const chosen = this.selectedId === undefined
+			? undefined
+			: rows.find((row) => row.id === this.selectedId);
+		if (chosen) return chosen;
+		// Nothing chosen yet: keep showing the row the pane opened on, so a
+		// new arrival does not swap the body under the reader.
+		if (this.pinnedId !== undefined) {
+			const pinned = rows.find((row) => row.id === this.pinnedId);
+			if (pinned) return pinned;
+		}
+		const first = rows[0] ?? null;
+		if (first) this.pinnedId = first.id;
+		return first;
 	}
 
 	/** Move the selection through the list, keeping it inside the window. */
 	move(delta: number): boolean {
 		const rows = this.rows();
 		if (rows.length === 0) return false;
-		const at = rows.findIndex((row) => row.id === this.selectedId);
+		const at = rows.findIndex((row) => row.id === (this.selectedId ?? this.pinnedId));
 		const next = Math.min(Math.max(0, (at < 0 ? 0 : at) + delta), rows.length - 1);
 		this.selectedId = rows[next]!.id;
 		// Keep the selected row inside the pane window instead of jumping back
@@ -78,6 +93,7 @@ export class MessagePane {
 	/** Forget the selection too: the pane is closing. */
 	clearSelection(): void {
 		this.selectedId = undefined;
+		this.pinnedId = undefined;
 	}
 
 	/**
@@ -115,6 +131,8 @@ export class MessagePane {
 			this.toBottom();
 			return { handled: true, changed: true };
 		}
-		return { handled: true, changed };
+		// Enter is not the pane's: it falls through so the inspector can close
+		// the pane (its Messages toggle listens for return/enter).
+		return { handled: !matchesKey(data, "return"), changed };
 	}
 }

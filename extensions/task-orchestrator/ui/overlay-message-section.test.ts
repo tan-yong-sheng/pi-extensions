@@ -5,6 +5,7 @@ import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
 import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, messageStamp, type PeerMessages } from "./message-section.ts";
+import { MessagePane } from "./message-pane.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
 const theme: any = new Proxy({}, { get: (_target, prop) => (prop === "bold" ? (text: string) => text : (_color: string, text?: string) => text ?? "") });
@@ -47,6 +48,7 @@ function inboundRecord(overrides: Partial<PeerInboundRecord> = {}): PeerInboundR
 	return {
 		messageId: "msg-1",
 		from: { name: "beta", ref: "a1b2" },
+		instanceId: "inst-alpha",
 		summary: "please rerun the suite",
 		text: "please rerun the suite\n\nfull body here",
 		receivedAt: 1_700_000_000_000,
@@ -91,7 +93,7 @@ describe("message-section rows", () => {
 			[inboundRecord({ messageId: "old-in", receivedAt: 1_700_000_000_000 })],
 			[outboxRow({ id: "new-out", createdAt: 1_700_000_100_000, updatedAt: 1_700_000_100_000 })],
 		));
-		expect(rows.map((row) => row.id)).toEqual(["out:new-out", "in:old-in"]);
+		expect(rows.map((row) => row.id)).toEqual(["out:new-out", "in:inst-alpha:old-in"]);
 		expect(rows[0]!.direction).toBe("out");
 		expect(rows[1]!.direction).toBe("in");
 		expect(rows[1]!.peer).toBe("beta [a1b2]");
@@ -106,7 +108,7 @@ describe("message-section rows", () => {
 			],
 			[outboxRow({ id: "tomorrow", createdAt: 1_700_000_000_000 + 2 * day })],
 		));
-		expect(rows.map((row) => row.id)).toEqual(["out:tomorrow", "in:today", "in:yesterday"]);
+		expect(rows.map((row) => row.id)).toEqual(["out:tomorrow", "in:inst-alpha:today", "in:inst-alpha:yesterday"]);
 		// The stamp carries the date too, so a row from another day is not
 		// mistaken for one that happened earlier today.
 		const stamp = messageStamp(1_700_000_000_000);
@@ -118,13 +120,33 @@ describe("message-section rows", () => {
 		expect(rows[0]).toContain(messageStamp(1_700_000_000_000));
 	});
 
-	test("messageRows caps the pane at MESSAGE_PANE_ROW_CAP", () => {
+	test("messageRows returns every message so counts stay true and the pane can scroll to the oldest", () => {
 		const inbound = Array.from({ length: 30 }, (_, index) => inboundRecord({ messageId: `m${index}`, receivedAt: index }));
-		expect(messageRows(messages(inbound))).toHaveLength(20);
+		// Nothing is capped away: the pane windows the body and the reader
+		// scrolls, so all 30 rows - and the true count - survive.
+		expect(messageRows(messages(inbound))).toHaveLength(30);
+		expect(messageSectionRow(messages(inbound), 80, theme)).toContain("Messages (30)");
+	});
+
+	test("messageRows keeps senders apart when messageIds collide", () => {
+		const rows = messageRows(messages([
+			inboundRecord({ messageId: "same", instanceId: "inst-a", from: { name: "alpha", ref: "c3d4" }, receivedAt: 1_700_000_000_001 }),
+			inboundRecord({ messageId: "same", instanceId: "inst-b", from: { name: "beta", ref: "a1b2" }, receivedAt: 1_700_000_000_002 }),
+		]));
+		expect(rows).toHaveLength(2);
+		expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+	});
+
+	test("a pending outbound row stays reachable behind newer inbound traffic", () => {
+		const inbound = Array.from({ length: 25 }, (_, index) => inboundRecord({ messageId: `m${index}`, receivedAt: 1_700_000_100_000 + index }));
+		const outbound = [outboxRow({ id: "row-old", createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000 })];
+		const rows = messageRows(messages(inbound, outbound));
+		expect(rows.some((row) => row.id === "out:row-old")).toBe(true);
+		expect(messageSectionRow(messages(inbound, outbound), 80, theme)).toContain("Messages (26)");
 	});
 
 	test("messagePaneRows marks the selected row and shows peer + summary", () => {
-		const rows = messagePaneRows(messages([inboundRecord()]), "in:msg-1", 80, theme);
+		const rows = messagePaneRows(messages([inboundRecord()]), "in:inst-alpha:msg-1", 80, theme);
 		expect(rows[0]).toContain("❯");
 		expect(rows[0]).toContain("beta [a1b2]");
 		expect(rows[0]).toContain("please rerun the suite");
@@ -165,10 +187,48 @@ describe("message-section rows", () => {
 				? (text: string) => `\x1b[1m${text}\x1b[0m`
 				: (_color: string, text?: string) => `\x1b[31m${text ?? ""}\x1b[0m`),
 		});
-		const pane = messagePaneRows(messages([inboundRecord()]), "in:msg-1", 40, ansiTheme);
+		const pane = messagePaneRows(messages([inboundRecord()]), "in:inst-alpha:msg-1", 40, ansiTheme);
 		for (const row of pane) expect(visibleWidth(row)).toBeLessThanOrEqual(40);
 		const section = messageSectionRow(messages([inboundRecord()]), 40, ansiTheme);
 		expect(visibleWidth(section)).toBeLessThanOrEqual(40);
+	});
+});
+
+describe("message pane selection", () => {
+	test("Enter falls through so the inspector can close the pane", () => {
+		const pane = new MessagePane(() => messages([inboundRecord()]));
+		// The inspector's Messages toggle listens for return/enter; the pane
+		// must not swallow the key.
+		expect(pane.handleKey("\r")).toEqual({ handled: false, changed: false });
+	});
+
+	test("a new arrival does not replace the body the pane opened on", () => {
+		let current = messages([inboundRecord({ messageId: "first", receivedAt: 1_700_000_000_001 })]);
+		const pane = new MessagePane(() => current);
+		const first = pane.selected();
+		expect(first?.id).toBe("in:inst-alpha:first");
+		// A newer message lands while the pane is open.
+		current = messages([
+			inboundRecord({ messageId: "newer", receivedAt: 1_700_000_000_002 }),
+			inboundRecord({ messageId: "first", receivedAt: 1_700_000_000_001 }),
+		]);
+		expect(pane.selected()?.id).toBe(first?.id);
+	});
+
+	test("move() steps from the pinned row, not from the top", () => {
+		let current = messages([inboundRecord({ messageId: "first", receivedAt: 1_700_000_000_001 })]);
+		const pane = new MessagePane(() => current);
+		expect(pane.selected()?.id).toBe("in:inst-alpha:first");
+		// Two newer arrivals push the pinned row to the bottom.
+		current = messages([
+			inboundRecord({ messageId: "third", receivedAt: 1_700_000_000_003 }),
+			inboundRecord({ messageId: "second", receivedAt: 1_700_000_000_002 }),
+			inboundRecord({ messageId: "first", receivedAt: 1_700_000_000_001 }),
+		]);
+		// One step up from the pinned row lands on "second" - not a jump to
+		// the newest row, which is what an undefined selection would do.
+		expect(pane.move(-1)).toBe(true);
+		expect(pane.selected()?.id).toBe("in:inst-alpha:second");
 	});
 });
 
