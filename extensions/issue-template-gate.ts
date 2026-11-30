@@ -294,9 +294,9 @@ export function registerIssueTemplateGate(
 export default function issueTemplateGate(pi: ExtensionAPI): void {
 	registerIssueTemplateGate(pi, {
 		runGh: defaultRunGh,
-		warn: (key, message) => {
-			// The steer channel keeps the warning visible without a turn; fall
-			// back to a UI notification where steer is unavailable.
+		warn: (_key, message) => {
+			// The steer channel keeps the warning visible without a turn; if
+			// steer is unavailable the warning simply does not appear.
 			try {
 				pi.sendMessage(
 					{ customType: "issue-template-gate", content: message, display: true },
