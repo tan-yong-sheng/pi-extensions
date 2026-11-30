@@ -2,15 +2,6 @@ import type { PrSnapshot } from "../index.ts";
 
 export const cwd = "/sess";
 
-// The resolve/reply paths ask which PR a thread belongs to before touching it.
-export const THREAD_PR_JSON = JSON.stringify({
-  data: { node: { pullRequest: { number: 7, repository: { nameWithOwner: "o/r" } } } },
-});
-
-export function isThreadLookup(args: string[]): boolean {
-  return args.some((a) => a.includes("PullRequestReviewThread"));
-}
-
 export function baseSnapshot(overrides: Partial<PrSnapshot> = {}): PrSnapshot {
   return {
     number: 132,

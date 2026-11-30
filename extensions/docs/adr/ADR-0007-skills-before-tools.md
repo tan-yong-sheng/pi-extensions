@@ -1,0 +1,100 @@
+# ADR-0007: Universe workflows become skills; only Pi-shaped features become tools
+
+Status: accepted (2026-11-30)
+Scope: `extensions/*/`, `extensions/*.ts`, `extensions/CODING_STANDARDS.md`, `extensions/docs/adr/`
+
+## Context
+
+ADR-0005 asked "hook, command, or tool?" and answered: a tool needs state across
+calls. That test is necessary but not sufficient. It still lets a capability in
+as a tool when the real question is *who is supposed to own it*.
+
+`pr_review_thread` is the worked example. Listing, answering and resolving
+review threads is a `gh api graphql` workflow. Nothing about it is Pi-specific:
+an agent in Claude Code, Codex, Grok or OpenCode does exactly the same three
+GraphQL calls against the same API. Shipping it as a Pi tool made it
+1. **unavailable to every other harness** the same workflows run in;
+2. **context cost on every turn** for the parameters of an action most turns
+   never take;
+3. **a second implementation** of a procedure that already exists as a
+   documented script the agent can read, run, and fix;
+4. **harder to inspect** — a tool call is opaque, while `scripts/pr-threads
+   list 232` is a command the agent (and the reviewer) can read line by line.
+
+It was removed and repackaged as the `pr-review-threads` agent skill
+(`~/tan-yong-sheng/skills/pr-review-threads`), which the merge guard now points
+at by path, exactly as it already points at the `babysit-pr` watcher
+(`lib/pr-wait.ts`).
+
+The opposite case is real and must not be swept away by this rule. A feature
+that is **shaped by Pi's own runtime** cannot be a skill, because a skill is
+model-facing prose plus scripts and has no access to the harness:
+
+- `subagent` — spawns a Pi agent with a Pi system prompt and Pi tool set;
+- `bg_task` — Pueue-backed task state that survives `/reload`;
+- `todo` — a session-scoped tree the model must read back;
+- scheduler — timed wakeups into this session.
+
+None of these mean anything outside Pi. Their whole value *is* the
+integration.
+
+## Decisions
+
+**1. The boundary test is "would this work, unchanged, in another coding
+agent?"** If yes — a general skill (prose + scripts) that any harness can
+install. If no, because it depends on Pi's runtime (session state, hooks,
+subagent spawning, TUI, lifecycle events) — a Pi extension/tool.
+
+**2. A tool needs a Pi-shaped reason, not just a network call.** "It needs
+GraphQL", "it needs an API key", "it has several subcommands" are not reasons.
+State that only Pi holds, or an effect only Pi can apply, is.
+
+**3. Skills are portable by construction.** A skill ships a `SKILL.md` and
+scripts; it runs under any agent that can read files and run shell commands.
+Prefer it whenever the workflow is the *same procedure* for every agent.
+
+**4. An extension may name a skill, and must not re-implement it.** When a
+guard needs the agent to perform a workflow, it quotes the skill's command (see
+`lib/pr-wait.ts`, `lib/pr-threads.ts`): one implementation, one place to fix.
+
+**5. Moving a capability out of a tool is a normal, expected refactor.** The
+tool's protocol facts stay in the extension only where the extension itself
+needs them. After removing `pr_review_thread`, the merge guard kept
+`pr-lookup.ts` (`fetchHeadOid`, `fetchPullRequestById`) because the guard
+validates a head commit; the thread listing went to the skill.
+
+## Consequences
+
+- A new capability proposal must name its harness: general workflow → skill,
+  Pi-runtime feature → tool. "Tool" without a Pi-shaped justification is a
+  review finding.
+- `CODING_STANDARDS.md` §2 carries the short form of the test; this ADR carries
+  the reason.
+- ADR-0005's tool list no longer includes `pr_review_thread`; its "state across
+  calls" test is now applied only after this ADR's harness test passes.
+- The extensions repo can lose a tool without losing the ability: the skill is
+  installed per-agent, and `~/.pi/agent/skills/<name>` symlinked to the shared
+  library keeps this harness working.
+- **Enforcement moves with the capability.** The tool enforced ownership of a
+  thread and required a disposition on resolve. Those guards now live in the
+  skill script (`scripts/pr-threads`): it verifies the thread belongs to the PR
+  before replying or resolving, refuses a resolve without `--disposition`,
+  requires `--reason` for `non-actionable`, refuses bulk resolve on a truncated
+  listing, and answers `gh` calls with a timeout. The cost of the move is that
+  those rules are now enforced by a script outside this repo, so the script
+  needs its own tests rather than the extension's suite.
+- A script that ships with a skill is the unit of review for that workflow: it
+  is the only place the procedure is written down, so it carries the guards the
+  tool used to carry.
+
+## Alternatives considered
+
+- **Keep `pr_review_thread` and also publish a skill.** Rejected: two
+  implementations of one procedure, which drift, and the tool remains the one
+  the model picks by habit (it is registered) while the skill rots.
+- **Make every tool a skill.** Rejected: `subagent`, `bg_task`, `todo` and the
+  scheduler cannot be expressed as prose plus scripts; they need Pi's session
+  runtime.
+- **Leave it as a CODING_STANDARDS line only.** Rejected: the same reason
+  ADR-0005 gives — a guideline is re-litigated every time someone wants a tool,
+  while a dated ADR is the fixed point to point at.

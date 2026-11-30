@@ -4,6 +4,7 @@ import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { checkMergeTarget } from "./check-merge-target.ts";
 import type { MergeBlockCode } from "./types.ts";
 import { prWaitCommand } from "../lib/pr-wait.ts";
+import { prThreadsListCommand } from "../lib/pr-threads.ts";
 
 // ---------------------------------------------------------------------------
 // The one check, shared by every surface a merge command can arrive through
@@ -26,15 +27,14 @@ export function remediesFor(
   // target that repository too, or it silently acts on the current checkout's
   // PR of the same number — `gh pr ready 7` would touch the wrong draft.
   const repo = pr?.slug ? ` --repo ${pr.slug}` : "";
-  const repoArg = pr?.slug ? ` repoOverride=${pr.slug}` : "";
   const out: string[] = [];
   const add = (code: MergeBlockCode, text: string) => {
     if (codes.includes(code) && !out.includes(text)) out.push(text);
   };
   add(
     "unresolved-threads",
-    `Review threads: \`pr_review_thread action=list pr=${n}${repoArg}\` (activate the tool with tool_search if it is not loaded), ` +
-      "then action=resolve with the thread ids once the fix is in the branch.",
+    `Review threads: \`${prThreadsListCommand(n, pr?.slug)}\` lists them; close each one with the pr-review-threads skill ` +
+      "(resolve --id <ID> --disposition addressed|non-actionable) once the fix is in the branch.",
   );
   add(
     "ci-pending",
@@ -53,7 +53,7 @@ export function remediesFor(
 
 /** The generic sentence, kept for refusals that are not a merge criterion. */
 const FALLBACK_ADVICE =
-  "Use the pr_review_thread tool (activate it with tool_search if it is not already loaded) to inspect and resolve review threads; fix CI/conflicts separately.";
+  "Use the pr-review-threads skill (scripts/pr-threads) to inspect and resolve review threads; fix CI/conflicts separately.";
 
 /** What the guard decided about one command. */
 export interface GuardOutcome {

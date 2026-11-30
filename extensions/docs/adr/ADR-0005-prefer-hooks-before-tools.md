@@ -27,8 +27,9 @@ Two facts make the ordering load-bearing rather than stylistic:
 The repo already demonstrates both shapes. Guards are hook-only
 (`git-trunk-commit-guard.ts`, `git-repo-gates.ts`, `protected-paths.ts`,
 `dcg-guard.ts`, `sleep-guard.ts`). Single-purpose tools exist where state
-crosses calls: `todo` (session tree state), `pr_review_thread` (network action
-with GraphQL), ai-memory (session observations), scheduler (timed wakeups).
+crosses calls: `todo` (session tree state), ai-memory (session observations),
+scheduler (timed wakeups). `pr_review_thread` was the counter-example and has
+since moved out — see ADR-0007, which applies a harness test before this one.
 
 ## Decisions
 

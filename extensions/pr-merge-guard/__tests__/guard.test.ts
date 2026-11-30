@@ -1,14 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import prMergeGuard, {
-  resolveReviewThread,
-} from "../index.ts";
+import prMergeGuard from "../index.ts";
 import { remediesFor } from "../guard-command.ts";
 import type {
   GhResult,
 } from "../index.ts";
 import {
   cwd,
-  isThreadLookup,
   fakePi,
 } from "./helpers.ts";
 
@@ -157,44 +154,6 @@ describe("merge guard tool_call handler", () => {
     expect(r?.block).toBe(true);
     expect(r?.reason).toContain("cannot be pinned");
   });
-
-  it("accepts an owner whose case differs from the API", async () => {
-    const { tools, pi } = fakePi();
-    prMergeGuard(pi, async (args) => {
-      const out = isThreadLookup(args)
-        ? JSON.stringify({ data: { node: { pullRequest: { number: 7, repository: { nameWithOwner: "OctoCat/Repo" } } } } })
-        : JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } });
-      return ghOk(out);
-    });
-    const res = await tools[0].execute(
-      "tc1",
-      { action: "resolve", owner: "octocat", repo: "repo", number: 7, threadIds: ["PRRT_1"], disposition: "addressed" },
-      undefined,
-      undefined,
-      { cwd: "/x" },
-    );
-    expect(res.isError).toBe(false);
-    expect(res.content[0].text).toContain("Resolved 1 review thread(s)");
-  });
-
-  it("refuses a thread from another pull request", async () => {
-    const { tools, pi } = fakePi();
-    prMergeGuard(pi, async (args) => {
-      const out = isThreadLookup(args)
-        ? JSON.stringify({ data: { node: { pullRequest: { number: 9, repository: { nameWithOwner: "o/other" } } } } })
-        : JSON.stringify({ data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } });
-      return ghOk(out);
-    });
-    const res = await tools[0].execute(
-      "tc1",
-      { action: "resolve", owner: "o", repo: "r", number: 7, threadIds: ["PRRT_1"], disposition: "addressed" },
-      undefined,
-      undefined,
-      { cwd: "/x" },
-    );
-    expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain("belongs to o/other#9");
-  });
 });
 
 describe("merge guard covers every surface a merge command can arrive through", () => {
@@ -334,10 +293,11 @@ describe("merge guard covers every surface a merge command can arrive through", 
 });
 
 describe("per-reason remedies", () => {
-  it("names the thread tool with the PR number for unresolved threads", () => {
+  it("names the thread command with the PR number for unresolved threads", () => {
     const [line] = remediesFor(["unresolved-threads"], { number: 232, slug: "o/r" });
-    expect(line).toContain("pr_review_thread action=list pr=232");
-    expect(line).toContain("action=resolve");
+    expect(line).toContain("pr-threads list 232");
+    expect(line).toContain("--repo o/r");
+    expect(line).toContain("pr-review-threads skill");
   });
 
   it("names the exact wait command for pending CI", () => {
@@ -369,7 +329,7 @@ describe("per-reason remedies", () => {
       number: 7,
       slug: "other/repo",
     }).join(" ");
-    expect(lines).toContain("repoOverride=other/repo");
+    expect(lines).toContain("pr-threads list 7 --repo other/repo");
     expect(lines).toContain("gh pr checks 7 --repo other/repo");
     expect(lines).toContain("gh pr ready 7 --repo other/repo");
     expect(lines).not.toMatch(/gh pr (checks|ready) 7(?! --repo)/);
