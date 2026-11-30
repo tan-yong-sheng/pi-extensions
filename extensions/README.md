@@ -134,6 +134,7 @@ binary either degrades or blocks.
 | `chain-exit-code.ts` | Annotates a failed `;`-sequenced command whose non-zero exit code came from the last segment, not from the git/gh command before it (`&&`/`||` chains are skipped: a short-circuit can leave the last segment unrun) | a note appended to the tool result | nothing | — |
 | `scheduler.ts` | `schedule_wakeup` tool + `/loop` command for self-paced intervals; a pending wakeup survives `/reload` and `/resume` | a tool and a slash command | the `lib/scheduler-*.ts` helpers | — |
 | `pi-perf.ts` | Footer perf monitor: wall time, TTFT, live/average tok/s | a status footer | nothing | — |
+| `issue-template-gate.ts` | Observe mode: warns once per repo when `gh issue create` targets a repo with Issues enabled but no `.github/ISSUE_TEMPLATE/` files | a one-time steer warning | `gh` | silently inert without `gh` |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` (vendored from dcg's Pi recipe; dcg has no Pi installer) | a refusal on the command | `dcg` | warns, runs without (fails open) |
 | `task-orchestrator/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload` | `pueue` + `pueued` | startup warning, extension inert |
 | `web-browser/` | Browser automation (`open`, `snapshot`, `click`, `fill`, …), agent-browser or Orca backend | tools reachable through the `web_browser` loader | `agent-browser` + Chrome, or Orca IDE | startup warning, tools unavailable |
