@@ -17,6 +17,7 @@
     "orca-titlebar-spinner.ts",
     "pi-perf.ts",
     "pr-ci-notice.ts",
+    "pr-body-check.ts",
     "pr-merge-guard/index.ts",
     "protected-paths.ts",
     "queue-steer/index.ts",

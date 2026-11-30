@@ -1,0 +1,236 @@
+// pr-body-check.ts — nudge for the pr skill's Summary/Evidence/Merge Danger
+// template after `gh pr create`.
+//
+// Why this exists: PR review bots (coderabbit, cubic, devin, gemini) decide
+// whether to approve, request changes, or defer to a human. Without a stated
+// door (one-way vs two-way) and blast radius, they guess — and guess
+// conservatively, which costs human attention on every low-risk PR. The `pr`
+// skill's template is the project's convention for stating both, but an audit
+// of pi-extensions PRs #1-#291 found only 8 of 185 merged PRs (4.3%) met the
+// full template; 177 did not. Nothing prompted the agent to write the sections
+// at the moment the body was created.
+//
+// This hook is passive (ADR-0006): it never blocks, never edits the body, and
+// never sets isError. It appends one bounded note naming the missing sections
+// plus the template to follow, and lets the agent decide.
+//
+// Evidence basis: /tmp/soft-hook-research.md (2026-11-30). Headings are
+// matched on a normalized form with a small alias set, and the
+// `**Door:**` / `**Blast Radius:**` field pair counts as Merge Danger evidence
+// even without a heading — formbricks found prose inference unreliable and
+// moved to an explicit section, so this hook asks for the section rather than
+// inferring it.
+
+import { execFile } from "node:child_process";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isBashToolResult } from "@earendil-works/pi-coding-agent";
+import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
+import { boundedText } from "./lib/output-limits.ts";
+
+/** Ceiling on the appended note. The note is a section list plus the template. */
+const MAX_NOTE_CHARS = 1600;
+
+/** `gh pr view` runs on a short leash: a slow network must not delay the create result. */
+const GH_TIMEOUT_MS = 5000;
+
+/** The three template sections, in the order the note lists them. */
+export type PrBodySection = "summary" | "evidence" | "mergeDanger";
+
+export const SECTION_ORDER: readonly PrBodySection[] = ["summary", "evidence", "mergeDanger"];
+
+const SECTION_LABELS: Record<PrBodySection, string> = {
+  summary: "Summary",
+  evidence: "Evidence",
+  mergeDanger: "Merge Danger",
+};
+
+/** Headings that count as each section, normalized (lowercase, single-spaced,
+ * trailing punctuation stripped). */
+const SECTION_ALIASES: Record<PrBodySection, readonly string[]> = {
+  summary: ["summary", "overview"],
+  evidence: ["evidence", "verification", "test results", "testing"],
+  mergeDanger: ["merge danger", "merge risk", "blast radius", "risk assessment", "risk"],
+};
+
+export interface GhResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+export type RunGh = (args: string[], cwd: string) => Promise<GhResult>;
+
+/** PATH `gh`, for the same reason pr-ci-notice.ts uses it: a pinned system
+ * path can be denied by the sandbox while the PATH shim works. */
+export function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
+  return new Promise((resolve) => {
+    execFile(
+      process.env.PI_PR_BODY_GH ?? "gh",
+      args,
+      { cwd, timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: "utf8" },
+      (error, stdout, stderr) => {
+        resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" });
+      },
+    );
+  });
+}
+
+const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+
+/** `gh pr create` prints the new PR's URL on stdout. */
+export function prFromCreateOutput(output: string): { number: number; slug?: string } | undefined {
+  const url = PR_URL.exec(output)?.[0];
+  if (!url) return undefined;
+  const match = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
+  if (!match) return undefined;
+  return { slug: match[1], number: Number(match[2]) };
+}
+
+/** The shell command a bash tool call ran, when the event carries one. */
+export function bashCommand(event: {
+  input?: unknown;
+  toolCall?: { arguments?: unknown };
+}): string | undefined {
+  const input = event.input;
+  if (input && typeof input === "object" && "command" in input) {
+    const command = (input as { command?: unknown }).command;
+    if (typeof command === "string" && command.trim()) return command;
+  }
+  const args = event.toolCall?.arguments;
+  if (args && typeof args === "object" && "command" in args) {
+    const command = (args as { command?: unknown }).command;
+    if (typeof command === "string" && command.trim()) return command;
+  }
+  return undefined;
+}
+
+/** `gh pr create` — the only command this hook cares about. */
+export function isPrCreate(command: string): boolean {
+  return /\bgh\s+pr\s+create\b/.test(command);
+}
+
+/** Lowercase, collapse whitespace, drop trailing `#`/`:` — the formbricks
+ * normalization, so `## Merge Danger:` and `## merge danger` agree. */
+export function normalizeHeading(text: string): string {
+  return text.trim().replace(/^#{1,6}\s+/, "").replace(/\s+/g, " ").toLowerCase().replace(/[#:\s]+$/, "");
+}
+
+/** Markdown headings in a PR body, normalized. */
+export function headingsOf(body: string): string[] {
+  const headings: string[] = [];
+  for (const line of body.split("\n")) {
+    const match = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match) headings.push(normalizeHeading(match[1]));
+  }
+  return headings;
+}
+
+/** True when the body carries the Door/Blast Radius field pair even without a
+ * heading. Both markers are required: one alone is too weak a signal. */
+export function hasDoorBlastRadiusPair(body: string): boolean {
+  return /\*\*\s*door\s*:\*\*/i.test(body) && /\*\*\s*blast radius\s*:\*\*/i.test(body);
+}
+
+function hasSection(body: string, section: PrBodySection, headings: string[]): boolean {
+  if (section === "mergeDanger" && hasDoorBlastRadiusPair(body)) return true;
+  return SECTION_ALIASES[section].some((alias) => headings.includes(alias));
+}
+
+/** The template sections this body is missing, in template order. */
+export function missingSections(body: string): PrBodySection[] {
+  const headings = headingsOf(body);
+  return SECTION_ORDER.filter((section) => !hasSection(body, section, headings));
+}
+
+/** The template the note asks the agent to follow. Kept in sync with
+ * ~/.pi/agent/skills/pr/SKILL.md; ASCII only because pi output is read in
+ * terminals where ambiguous-width glyphs misalign. */
+export const PR_BODY_TEMPLATE = [
+  "## Summary",
+  "",
+  "<diagram, diff-sketch, or tree>",
+  "",
+  "## Evidence",
+  "",
+  "- **Before:** <screenshot/output/failing test run>",
+  "  **After:** <screenshot/output/passing test run>",
+  "",
+  "## Merge Danger",
+  "",
+  "**Door:** <one-way or two-way>",
+  "",
+  "<optional: description>",
+  "",
+  "**Blast Radius:** <one-word description>",
+  "",
+  "<optional: potential ramifications of merge>",
+].join("\n");
+
+/** The advisory note appended to the `gh pr create` result. */
+export function prBodyNote(prNumber: number, missing: readonly PrBodySection[]): string {
+  const names = missing.map((section) => SECTION_LABELS[section]).join(", ");
+  return [
+    `[pr-body-check] PR #${prNumber} is missing ${missing.length} template section${missing.length === 1 ? "" : "s"}: ${names}.`,
+    "Add them per the pr skill template:",
+    "",
+    PR_BODY_TEMPLATE,
+    "",
+    `Before editing, re-read the current body (\`gh pr view ${prNumber} --json body\`) -`,
+    "review bots may have changed it. Non-application repos may omit sections that",
+    "do not apply; add the ones this PR warrants reviewer attention for.",
+  ].join("\n");
+}
+
+/** Fetch the PR body. Returns undefined on any failure: a missing body must
+ * never turn into a false "sections missing" note. */
+async function fetchPrBody(
+  prNumber: number,
+  cwd: string,
+  runGh: RunGh,
+): Promise<string | undefined> {
+  const result = await runGh(
+    ["pr", "view", String(prNumber), "--json", "body"],
+    cwd,
+  );
+  if (!result.ok) return undefined;
+  try {
+    const parsed = JSON.parse(result.stdout) as { body?: unknown };
+    return typeof parsed.body === "string" ? parsed.body : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Register the hook. `runGh` is injectable so tests need no `gh` binary. */
+export function registerPrBodyCheck(pi: ExtensionAPI, runGh: RunGh = defaultRunGh) {
+  pi.on("tool_result", async (event, ctx) => {
+    if (!isBashToolResult(event)) return;
+    const command = bashCommand(event);
+    if (!command) return;
+    const code = bashExitCode(event);
+    if (event.isError || (code !== undefined && code !== 0)) return;
+    if (!isPrCreate(command)) return;
+
+    const created = prFromCreateOutput(bashOutputText(event));
+    if (!created) return;
+
+    const body = await fetchPrBody(created.number, ctx.cwd, runGh);
+    if (body === undefined) return;
+
+    const missing = missingSections(body);
+    if (missing.length === 0) return;
+
+    return {
+      content: [
+        ...event.content,
+        { type: "text", text: boundedText(prBodyNote(created.number, missing), MAX_NOTE_CHARS, "pr-body-check") },
+      ],
+      // Appending to content without returning structuredContent would drop it.
+      structuredContent: event.structuredContent,
+    };
+  });
+}
+
+export default function (pi: ExtensionAPI) {
+  registerPrBodyCheck(pi);
+}
