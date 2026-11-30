@@ -23,6 +23,7 @@ import {
   type GhResult,
   type RunGh,
 } from "../pr-body-check.ts";
+import type { ShellWord } from "../lib/shell-tokenize.ts";
 
 function bashResult(command: string, output: string, exitCode = 0) {
   return {
@@ -46,6 +47,17 @@ function fakePi() {
 }
 
 const CTX = { cwd: "/repo" };
+
+/** The tokenizer words a direct extractBody test passes in. */
+const plain = (...texts: string[]): ShellWord[] =>
+  texts.map((text) => ({ text, expands: false }));
+
+/** One word the shell expands at run time, e.g. `$(cat body.md)`. */
+const expanding = (text: string): ShellWord => ({ text, expands: true });
+
+/** The word text of a parsed create, for compact assertions. */
+const createTexts = (command: string, cwd = "/repo"): string[] | undefined =>
+  createArgs(command, cwd)?.args.map((word) => word.text);
 const CREATE_OUTPUT = "https://github.com/acme/widgets/pull/42\n";
 
 /** A `gh` stub returning a fixed PR body. */
@@ -261,21 +273,45 @@ describe("pr-body-check tool_result handler", () => {
 
 describe("createArgs", () => {
   it("returns the argv after gh pr create", () => {
-    expect(createArgs("gh pr create --fill")).toEqual(["--fill"]);
-    expect(createArgs("cd app && gh pr create -t x -b body")).toEqual(["-t", "x", "-b", "body"]);
+    expect(createTexts("gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("cd app && gh pr create -t x -b body")).toEqual(["-t", "x", "-b", "body"]);
   });
 
   it("skips leading VAR=value assignments", () => {
-    expect(createArgs("GH_HOST=x gh pr create --body b")).toEqual(["--body", "b"]);
+    expect(createTexts("GH_HOST=x gh pr create --body b")).toEqual(["--body", "b"]);
   });
 
   it("returns undefined when no segment is gh pr create", () => {
-    expect(createArgs("gh pr view 12")).toBeUndefined();
-    expect(createArgs("echo hi")).toBeUndefined();
+    expect(createArgs("gh pr view 12", "/repo")).toBeUndefined();
+    expect(createArgs("echo hi", "/repo")).toBeUndefined();
   });
 
   it("finds gh pr create inside bash -c", () => {
-    expect(createArgs(`bash -c "gh pr create --body x"`)).toEqual(["--body", "x"]);
+    expect(createTexts(`bash -c "gh pr create --body x"`)).toEqual(["--body", "x"]);
+  });
+
+  it("sees through prefix commands and absolute paths", () => {
+    // Regression: these returned undefined, and undefined means allow, so a
+    // wrapped create skipped the gate entirely (kody PRRT_kwDOU0tErc69kxCV).
+    expect(createTexts("sudo gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("/usr/bin/gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env GH_HOST=x gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("command gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("nice -n 5 gh pr create --fill")).toEqual(["--fill"]);
+  });
+
+  it("parses any shell -c flag, not only -c", () => {
+    expect(createTexts(`bash -lc "gh pr create --body x"`)).toEqual(["--body", "x"]);
+    expect(createTexts(`sh -ec "gh pr create --body x"`)).toEqual(["--body", "x"]);
+  });
+
+  it("follows cd inside a nested shell so --body-file resolves there", () => {
+    // Regression: only the inner argv came back, so the body file was
+    // resolved against the outer cwd (kody PRRT_kwDOU0tErc69kxPZ).
+    expect(createArgs(`bash -c "cd sub && gh pr create -F body.md"`, "/repo")?.cwd).toBe(
+      "/repo/sub",
+    );
+    expect(createArgs(`bash -c "cd /abs && gh pr create -F body.md"`, "/repo")?.cwd).toBe("/abs");
   });
 });
 
@@ -283,21 +319,21 @@ const FULL_BODY = "## Summary\n\nx\n## Evidence\n\ny\n## Merge Danger\n\nz\n";
 
 describe("extractBody", () => {
   it("reads --body and --body=X", async () => {
-    expect(await extractBody(["--body", "hello"], "/repo")).toEqual({ body: "hello" });
-    expect(await extractBody(["--body=hi"], "/repo")).toEqual({ body: "hi" });
+    expect(await extractBody(plain("--body", "hello"), "/repo")).toEqual({ body: "hello" });
+    expect(await extractBody(plain("--body=hi"), "/repo")).toEqual({ body: "hi" });
   });
 
   it("reads -b value, -b=value and glued -bvalue", async () => {
-    expect(await extractBody(["-b", "one"], "/repo")).toEqual({ body: "one" });
-    expect(await extractBody(["-b=two"], "/repo")).toEqual({ body: "two" });
-    expect(await extractBody(["-bthree"], "/repo")).toEqual({ body: "three" });
+    expect(await extractBody(plain("-b", "one"), "/repo")).toEqual({ body: "one" });
+    expect(await extractBody(plain("-b=two"), "/repo")).toEqual({ body: "two" });
+    expect(await extractBody(plain("-bthree"), "/repo")).toEqual({ body: "three" });
   });
 
   it("reads --body-file relative to cwd", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
     writeFileSync(join(dir, "body.md"), FULL_BODY);
-    expect(await extractBody(["--body-file", "body.md"], dir)).toEqual({ body: FULL_BODY });
-    expect(await extractBody(["--body-file", join(dir, "body.md")], "/other")).toEqual({
+    expect(await extractBody(plain("--body-file", "body.md"), dir)).toEqual({ body: FULL_BODY });
+    expect(await extractBody(plain("--body-file", join(dir, "body.md")), "/other")).toEqual({
       body: FULL_BODY,
     });
   });
@@ -305,7 +341,7 @@ describe("extractBody", () => {
   it("reports uninspectable for generated or missing bodies", async () => {
     for (const flag of ["--fill", "--fill-first", "--web", "--editor", "--template", "t.md"]) {
       const args = flag === "t.md" ? ["--template", flag] : [flag];
-      const result = await extractBody(args, "/repo");
+      const result = await extractBody(plain(...args), "/repo");
       expect(result.body).toBeUndefined();
       expect(result.uninspectable).toBeDefined();
     }
@@ -313,44 +349,55 @@ describe("extractBody", () => {
   });
 
   it("reports uninspectable for substitutions, stdin and unreadable files", async () => {
-    expect((await extractBody(["--body", "$(cat x)"], "/repo")).uninspectable).toContain(
-      "command substitution",
+    expect(
+      (await extractBody([expanding("--body"), expanding("$(cat x)")], "/repo")).uninspectable,
+    ).toContain("command substitution");
+    expect((await extractBody(plain("--body-file", "-"), "/repo")).uninspectable).toContain(
+      "stdin",
     );
-    expect((await extractBody(["--body-file", "-"], "/repo")).uninspectable).toContain("stdin");
-    const missing = await extractBody(["--body-file", "nope.md"], "/repo");
+    const missing = await extractBody(plain("--body-file", "nope.md"), "/repo");
     expect(missing.uninspectable).toContain("could not be read");
   });
 
   it("does not let a value flag swallow the body flag", async () => {
-    const result = await extractBody(["--title", "My PR", "--body", FULL_BODY], "/repo");
+    const result = await extractBody(plain("--title", "My PR", "--body", FULL_BODY), "/repo");
     expect(result).toEqual({ body: FULL_BODY });
   });
 
   it("does not read a value flag's value as a glued -b body", async () => {
-    expect(await extractBody(["--title", "-bogus", "--body", "real"], "/repo")).toEqual({
+    expect(await extractBody(plain("--title", "-bogus", "--body", "real"), "/repo")).toEqual({
       body: "real",
     });
-    expect(await extractBody(["-a", "-bob"], "/repo").then((r) => r.uninspectable)).toContain(
-      "no `--body`",
-    );
+    expect(
+      await extractBody(plain("-a", "-bob"), "/repo").then((r) => r.uninspectable),
+    ).toContain("no `--body`");
   });
 
   it("accepts -F as the body-file shorthand", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
     writeFileSync(join(dir, "body.md"), FULL_BODY);
-    expect(await extractBody(["-F", "body.md"], dir)).toEqual({ body: FULL_BODY });
-    expect(await extractBody(["-Fbody.md"], dir)).toEqual({ body: FULL_BODY });
+    expect(await extractBody(plain("-F", "body.md"), dir)).toEqual({ body: FULL_BODY });
+    expect(await extractBody(plain("-Fbody.md"), dir)).toEqual({ body: FULL_BODY });
   });
 
-  it("treats a $VAR body value as a shell substitution", async () => {
-    for (const value of ["$PR_BODY", "${PR_BODY}", "$PR_BODY and more"]) {
-      const result = await extractBody(["--body", value], "/repo");
-      expect(result.uninspectable).toContain("command substitution");
-    }
+  it("blocks a variable the shell would expand", async () => {
+    // Regression: single-quoted text was reported as a substitution because
+    // the tokenizer had already stripped the quotes (kody PRRT_kwDOU0tErc69kxIj).
+    const quoted = createArgs(`gh pr create --body "$PR_BODY"`, "/repo");
+    const result = await extractBody(quoted?.args ?? [], quoted?.cwd ?? "/repo");
+    expect(result.uninspectable).toContain("command substitution");
+    expect(
+      (await extractBody([{ text: "--body-file", expands: false }, expanding("$(cat body.md)")], "/repo"))
+        .uninspectable,
+    ).toContain("substitution");
   });
 
-  it("does not mistake a literal dollar amount for a variable", async () => {
-    expect(await extractBody(["--body", "costs $100"], "/repo")).toEqual({
+  it("keeps quoted dollar text as literal body text", async () => {
+    const parsed = createArgs("gh pr create --body 'Fixes $schema handling'", "/repo");
+    expect(await extractBody(parsed?.args ?? [], parsed?.cwd ?? "/repo")).toEqual({
+      body: "Fixes $schema handling",
+    });
+    expect(await extractBody(plain("--body", "costs $100"), "/repo")).toEqual({
       body: "costs $100",
     });
   });
@@ -359,21 +406,20 @@ describe("extractBody", () => {
     const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
     const file = join(dir, "big.md");
     writeFileSync(file, "x".repeat(1024 * 1024 + 1));
-    const result = await extractBody(["--body-file", file], dir);
+    const result = await extractBody(plain("--body-file", file), dir);
     expect(result.uninspectable).toContain("exceeds");
   });
 
   it("rejects a body file that is not a regular file", async () => {
-    const result = await extractBody(["--body-file", "/dev/null"], "/repo");
+    const result = await extractBody(plain("--body-file", "/dev/null"), "/repo");
     expect(result.uninspectable).toContain("stdin");
     const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
     const fifo = join(dir, "pipe");
     execFileSync("mkfifo", [fifo]);
-    const result2 = await extractBody(["--body-file", fifo], dir);
+    const result2 = await extractBody(plain("--body-file", fifo), dir);
     expect(result2.uninspectable).toContain("not a regular file");
   });
 });
-
 describe("evaluatePrBodyGate", () => {
   it("passes when the body is complete", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pr-body-"));

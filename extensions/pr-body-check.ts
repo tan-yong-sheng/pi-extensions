@@ -33,7 +33,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
 import { boundedText } from "./lib/output-limits.ts";
-import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
+import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
 
 /** Ceiling on the appended note. The note is a section list plus the template. */
 const MAX_NOTE_CHARS = 1600;
@@ -152,30 +152,133 @@ const VALUE_FLAGS = new Set([
   "--milestone",
 ]);
 
-/**
- * The tokens of the first `gh pr create` invocation in a shell command, with
- * leading `VAR=value` assignments skipped. A `bash -c '...'` segment is parsed
- * as the command it carries, so a create hidden in a quoted string is still
- * found. Returns undefined when the command contains no create invocation.
- */
-export function createArgs(command: string): string[] | undefined {
-  for (const seg of splitSegments(command)) {
-    const toks = splitTokens(seg);
-    let i = 0;
-    while (i < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i] ?? "")) i++;
-    if (toks[i] === "gh" && toks[i + 1] === "pr" && toks[i + 2] === "create") {
-      return toks.slice(i + 3);
-    }
-    // `bash -c "gh pr create ..."`: the quoted string is the real command.
-    if ((toks[i] === "bash" || toks[i] === "sh") && toks[i + 1] === "-c") {
-      const inner = toks[i + 2];
-      if (inner !== undefined) {
-        const nested = createArgs(inner);
-        if (nested !== undefined) return nested;
+/** Commands that run the real command after their own flags. */
+const PREFIX_COMMANDS = new Set([
+  "sudo",
+  "env",
+  "command",
+  "nice",
+  "time",
+  "nohup",
+  "exec",
+]);
+
+/** The flags of those commands that consume the next word as a value, so
+ * `sudo -u root gh pr create` still finds the create. */
+const PREFIX_VALUE_FLAGS: Record<string, string[]> = {
+  sudo: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "-h", "-r", "-t", "-U"],
+  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+  nice: ["-n", "--adjustment"],
+  time: ["-f", "--format", "-o", "--output"],
+  exec: ["-a"],
+};
+
+/** The last path segment: `/usr/bin/gh` is still `gh`. */
+function baseName(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
+
+function isAssignment(word: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
+}
+
+/** A shell that takes its command from a `-c` flag. */
+function isShell(word: string): boolean {
+  return /^(?:ba|da|z|k|fi)?sh$/.test(baseName(word));
+}
+
+/** Skip `VAR=value` assignments and prefix commands with their own flags. */
+function skipPrefixes(words: ShellWord[]): number {
+  let i = 0;
+  for (;;) {
+    while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
+    const command = baseName(words[i]?.text ?? "");
+    if (!PREFIX_COMMANDS.has(command)) return i;
+    const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    i++;
+    while (i < words.length) {
+      const word = words[i]?.text ?? "";
+      if (isAssignment(word)) {
+        i++;
+        continue;
       }
+      if (!word.startsWith("-")) break;
+      const eq = word.indexOf("=");
+      const flag = eq > 0 ? word.slice(0, eq) : word;
+      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
     }
   }
+}
+
+/** The command a shell's `-c` flag carries, if this segment is one. */
+function shellScript(words: ShellWord[], start: number): string | undefined {
+  for (let i = start + 1; i < words.length; i++) {
+    const word = words[i]?.text ?? "";
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) return words[i + 1]?.text;
+    if (!word.startsWith("-")) return undefined;
+  }
   return undefined;
+}
+
+function createInSegment(
+  words: ShellWord[],
+  cwd: string,
+): ParsedCreate | undefined {
+  const i = skipPrefixes(words);
+  if (
+    baseName(words[i]?.text ?? "") === "gh" &&
+    words[i + 1]?.text === "pr" &&
+    words[i + 2]?.text === "create"
+  ) {
+    return { args: words.slice(i + 3), cwd };
+  }
+  if (isShell(words[i]?.text ?? "")) {
+    const script = shellScript(words, i);
+    if (script !== undefined) return createInScript(script, cwd);
+  }
+  return undefined;
+}
+
+/**
+ * Walk a command string, following `cd` so a `--body-file` inside a nested
+ * shell resolves against the directory the create really runs in.
+ */
+function createInScript(script: string, cwd: string): ParsedCreate | undefined {
+  let dir = cwd;
+  for (const seg of splitSegments(script)) {
+    const words = splitWords(seg);
+    const i = skipPrefixes(words);
+    if (words[i]?.text === "cd") {
+      const target = words[i + 1]?.text;
+      if (target !== undefined && target !== "" && target !== "-") {
+        dir = isAbsolute(target) ? target : resolve(dir, target);
+      }
+      continue;
+    }
+    const found = createInSegment(words, dir);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** A parsed `gh pr create`: its arguments and the directory it runs in. */
+export interface ParsedCreate {
+  args: ShellWord[];
+  cwd: string;
+}
+
+/**
+ * The first `gh pr create` invocation in a shell command, with `VAR=value`
+ * assignments and prefix commands (`sudo`, `env`, `/usr/bin/`) skipped. A
+ * `bash -c '...'`-style segment is parsed as the command it carries, so a
+ * create hidden in a quoted string is still found. Returns undefined when the
+ * command contains no create invocation.
+ */
+export function createArgs(
+  command: string,
+  cwd: string,
+): ParsedCreate | undefined {
+  return createInScript(command, cwd);
 }
 
 export interface PrBodySource {
@@ -185,15 +288,11 @@ export interface PrBodySource {
   uninspectable?: string;
 }
 
-/** A `$(...)`, backtick, or `$VAR` in the value means the shell expands it at
- * run time; the literal text is not the body. `$VAR` and `${VAR}` are matched
- * by name so a literal dollar amount ("$100") is not mistaken for one. */
-function hasSubstitution(text: string): boolean {
-  return (
-    text.includes("$(") ||
-    text.includes("`") ||
-    /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(text)
-  );
+/** A word the shell expands at run time is not the text it will submit.
+ * `splitWords` already decided this per quote context, so a literal
+ * `$schema` inside single quotes stays a body instead of blocking. */
+function expands(word: ShellWord | undefined): boolean {
+  return word?.expands === true;
 }
 
 /**
@@ -202,13 +301,15 @@ function hasSubstitution(text: string): boolean {
  * it cannot be checked rather than guessing.
  */
 export async function extractBody(
-  args: string[],
+  args: ShellWord[],
   cwd: string,
 ): Promise<PrBodySource> {
   let body: string | undefined;
   let bodyFile: string | undefined;
+  let bodyFileExpands = false;
   for (let i = 0; i < args.length; i++) {
-    const tok = args[i] ?? "";
+    const word = args[i];
+    const tok = word?.text ?? "";
     if (tok === "--") break;
     const eq = tok.indexOf("=");
     const flag = eq > 0 ? tok.slice(0, eq) : tok;
@@ -224,24 +325,35 @@ export async function extractBody(
     // Glued shorthand: -b"text" or -b=text (pflag accepts both).
     const gluedShort = tok.startsWith("-b") && !tok.startsWith("--") && tok.length > 2;
     if (flag === "--body" || flag === "-b" || gluedShort) {
-      const value = inline ?? (gluedShort ? tok.slice(2).replace(/^=/, "") : args[++i]);
-      if (value === undefined || value === "") {
+      const value =
+        inline !== undefined
+          ? { text: inline, expands: expands(word) }
+          : gluedShort
+            ? { text: tok.slice(2).replace(/^=/, ""), expands: expands(word) }
+            : args[++i];
+      if (value === undefined || value.text === "") {
         return { uninspectable: "`--body` has no value" };
       }
-      if (hasSubstitution(value)) {
+      if (value.expands) {
         return { uninspectable: "the `--body` value contains a command substitution" };
       }
-      body = value;
+      body = value.text;
       continue;
     }
     // `-F` is gh's shorthand for --body-file.
     const gluedFile = tok.startsWith("-F") && !tok.startsWith("--") && tok.length > 2;
     if (flag === "--body-file" || flag === "-F" || gluedFile) {
-      const value = inline ?? (gluedFile ? tok.slice(2).replace(/^=/, "") : args[++i]);
-      if (value === undefined || value === "") {
+      const value =
+        inline !== undefined
+          ? { text: inline, expands: expands(word) }
+          : gluedFile
+            ? { text: tok.slice(2).replace(/^=/, ""), expands: expands(word) }
+            : args[++i];
+      if (value === undefined || value.text === "") {
         return { uninspectable: "\`--body-file\` has no value" };
       }
-      bodyFile = value;
+      bodyFile = value.text;
+      bodyFileExpands = value.expands;
       continue;
     }
   }
@@ -249,7 +361,7 @@ export async function extractBody(
     return { uninspectable: "both \`--body\` and \`--body-file\` were given" };
   }
   if (bodyFile !== undefined) {
-    if (bodyFile === "-" || bodyFile.startsWith("/dev/") || hasSubstitution(bodyFile)) {
+    if (bodyFile === "-" || bodyFile.startsWith("/dev/") || bodyFileExpands) {
       return { uninspectable: "\`--body-file\` reads stdin or a substitution" };
     }
     const abs = isAbsolute(bodyFile) ? bodyFile : resolve(cwd, bodyFile);
@@ -318,15 +430,16 @@ export async function evaluatePrBodyGate(
 ): Promise<PrBodyGate> {
   const exception = process.env[PR_BODY_EXCEPTION_ENV]?.trim();
   if (exception) return { block: false };
-  const args = createArgs(command);
-  if (args === undefined) {
+  const parsed = createArgs(command, cwd);
+  if (parsed === undefined) {
     // No `gh pr create` invocation the tokenizer can see: nothing to gate.
     // Blocking on the command text alone would also block prose that merely
     // mentions the command (a commit message, a doc). A create hidden inside
-    // `bash -c '...'` is caught by the advisory note after the fact.
+    // `bash -c '...'` is caught by `createArgs`, which parses the nested
+    // command and its `cd`.
     return { block: false };
   }
-  const source = await extractBody(args, cwd);
+  const source = await extractBody(parsed.args, parsed.cwd);
   if (source.uninspectable !== undefined) {
     return { block: true, reason: blockReason(source.uninspectable) };
   }
