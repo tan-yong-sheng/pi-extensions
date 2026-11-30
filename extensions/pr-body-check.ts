@@ -27,7 +27,7 @@
 // inferring it.
 
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
@@ -154,9 +154,9 @@ const VALUE_FLAGS = new Set([
 
 /**
  * The tokens of the first `gh pr create` invocation in a shell command, with
- * leading `VAR=value` assignments skipped. Returns undefined when no segment
- * starts with gh pr create — including the `bash -c "gh pr create ..."` case,
- * where the real argv sits inside a quoted string the tokenizer cannot see.
+ * leading `VAR=value` assignments skipped. A `bash -c '...'` segment is parsed
+ * as the command it carries, so a create hidden in a quoted string is still
+ * found. Returns undefined when the command contains no create invocation.
  */
 export function createArgs(command: string): string[] | undefined {
   for (const seg of splitSegments(command)) {
@@ -165,6 +165,14 @@ export function createArgs(command: string): string[] | undefined {
     while (i < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i] ?? "")) i++;
     if (toks[i] === "gh" && toks[i + 1] === "pr" && toks[i + 2] === "create") {
       return toks.slice(i + 3);
+    }
+    // `bash -c "gh pr create ..."`: the quoted string is the real command.
+    if ((toks[i] === "bash" || toks[i] === "sh") && toks[i + 1] === "-c") {
+      const inner = toks[i + 2];
+      if (inner !== undefined) {
+        const nested = createArgs(inner);
+        if (nested !== undefined) return nested;
+      }
     }
   }
   return undefined;
@@ -177,10 +185,15 @@ export interface PrBodySource {
   uninspectable?: string;
 }
 
-/** A `$(...)` or backtick in the value means the shell expands it at run
- * time; the literal text is not the body. */
+/** A `$(...)`, backtick, or `$VAR` in the value means the shell expands it at
+ * run time; the literal text is not the body. `$VAR` and `${VAR}` are matched
+ * by name so a literal dollar amount ("$100") is not mistaken for one. */
 function hasSubstitution(text: string): boolean {
-  return text.includes("$(") || text.includes("`");
+  return (
+    text.includes("$(") ||
+    text.includes("`") ||
+    /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(text)
+  );
 }
 
 /**
@@ -221,9 +234,13 @@ export async function extractBody(
       body = value;
       continue;
     }
-    if (flag === "--body-file") {
-      const value = inline ?? args[++i];
-      if (value === undefined) return { uninspectable: "\`--body-file\` has no value" };
+    // `-F` is gh's shorthand for --body-file.
+    const gluedFile = tok.startsWith("-F") && !tok.startsWith("--") && tok.length > 2;
+    if (flag === "--body-file" || flag === "-F" || gluedFile) {
+      const value = inline ?? (gluedFile ? tok.slice(2).replace(/^=/, "") : args[++i]);
+      if (value === undefined || value === "") {
+        return { uninspectable: "\`--body-file\` has no value" };
+      }
       bodyFile = value;
       continue;
     }
@@ -238,6 +255,11 @@ export async function extractBody(
     const abs = isAbsolute(bodyFile) ? bodyFile : resolve(cwd, bodyFile);
     let text: string;
     try {
+      // Size first: an oversized body file must never be buffered whole.
+      const info = await stat(abs);
+      if (info.size > MAX_BODY_FILE_BYTES) {
+        return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
+      }
       const buf = await readFile(abs);
       if (buf.byteLength > MAX_BODY_FILE_BYTES) {
         return { uninspectable: `\`--body-file\` ${bodyFile} exceeds ${MAX_BODY_FILE_BYTES} bytes` };
@@ -282,15 +304,16 @@ export async function evaluatePrBodyGate(
   command: string,
   cwd: string,
 ): Promise<PrBodyGate> {
-  const args = createArgs(command);
-  if (args === undefined) {
-    // Not a create at all: nothing to gate. A create the tokenizer cannot see
-    // (e.g. inside `bash -c '...'`) still matched the command shape, so block.
-    if (!isPrCreate(command)) return { block: false };
-    return { block: true, reason: blockReason("could not parse the `gh pr create` arguments") };
-  }
   const exception = process.env[PR_BODY_EXCEPTION_ENV]?.trim();
   if (exception) return { block: false };
+  const args = createArgs(command);
+  if (args === undefined) {
+    // No `gh pr create` invocation the tokenizer can see: nothing to gate.
+    // Blocking on the command text alone would also block prose that merely
+    // mentions the command (a commit message, a doc). A create hidden inside
+    // `bash -c '...'` is caught by the advisory note after the fact.
+    return { block: false };
+  }
   const source = await extractBody(args, cwd);
   if (source.uninspectable !== undefined) {
     return { block: true, reason: blockReason(source.uninspectable) };
@@ -400,7 +423,7 @@ async function fetchPrBody(
 export function registerPrBodyCheck(pi: ExtensionAPI, runGh: RunGh = defaultRunGh) {
   pi.on("tool_call", async (event, ctx) => {
     const command = bashCommand(event);
-    if (!command || !isPrCreate(command)) return;
+    if (!command) return;
     const gate = await evaluatePrBodyGate(command, ctx.cwd);
     if (gate.block) {
       return { block: true, reason: boundedText(gate.reason ?? "", MAX_NOTE_CHARS, "pr-body-check") };

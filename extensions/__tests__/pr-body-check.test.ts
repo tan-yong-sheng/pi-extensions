@@ -273,8 +273,8 @@ describe("createArgs", () => {
     expect(createArgs("echo hi")).toBeUndefined();
   });
 
-  it("returns undefined for gh pr create inside bash -c", () => {
-    expect(createArgs(`bash -c "gh pr create --body x"`)).toBeUndefined();
+  it("finds gh pr create inside bash -c", () => {
+    expect(createArgs(`bash -c "gh pr create --body x"`)).toEqual(["--body", "x"]);
   });
 });
 
@@ -333,6 +333,34 @@ describe("extractBody", () => {
       "no `--body`",
     );
   });
+
+  it("accepts -F as the body-file shorthand", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    writeFileSync(join(dir, "body.md"), FULL_BODY);
+    expect(await extractBody(["-F", "body.md"], dir)).toEqual({ body: FULL_BODY });
+    expect(await extractBody(["-Fbody.md"], dir)).toEqual({ body: FULL_BODY });
+  });
+
+  it("treats a $VAR body value as a shell substitution", async () => {
+    for (const value of ["$PR_BODY", "${PR_BODY}", "$PR_BODY and more"]) {
+      const result = await extractBody(["--body", value], "/repo");
+      expect(result.uninspectable).toContain("command substitution");
+    }
+  });
+
+  it("does not mistake a literal dollar amount for a variable", async () => {
+    expect(await extractBody(["--body", "costs $100"], "/repo")).toEqual({
+      body: "costs $100",
+    });
+  });
+
+  it("rejects an oversized body file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-body-"));
+    const file = join(dir, "big.md");
+    writeFileSync(file, "x".repeat(1024 * 1024 + 1));
+    const result = await extractBody(["--body-file", file], dir);
+    expect(result.uninspectable).toContain("exceeds");
+  });
 });
 
 describe("evaluatePrBodyGate", () => {
@@ -365,10 +393,10 @@ describe("evaluatePrBodyGate", () => {
     expect(gate.reason).toContain("`--fill`");
   });
 
-  it("blocks when gh pr create cannot be parsed", async () => {
+  it("blocks a create hidden inside bash -c", async () => {
     const gate = await evaluatePrBodyGate(`bash -c "gh pr create --body x"`, "/repo");
     expect(gate.block).toBe(true);
-    expect(gate.reason).toContain("could not parse");
+    expect(gate.reason).toContain("Summary");
   });
 
   it("honors the reason-bearing env bypass", async () => {
@@ -384,6 +412,32 @@ describe("evaluatePrBodyGate", () => {
   it("passes non-create commands untouched", async () => {
     expect((await evaluatePrBodyGate("gh pr view 1", "/repo")).block).toBe(false);
     expect((await evaluatePrBodyGate("git push", "/repo")).block).toBe(false);
+  });
+
+  it("does not block prose that only mentions the command", async () => {
+    expect(
+      (
+        await evaluatePrBodyGate(
+          "git commit -m 'feat: block gh pr create when the body is thin'",
+          "/repo",
+        )
+      ).block,
+    ).toBe(false);
+  });
+
+  it("gates a create hidden inside bash -c", async () => {
+    const result = await evaluatePrBodyGate("bash -c 'gh pr create --body x'", "/repo");
+    expect(result.block).toBe(true);
+  });
+
+  it("bypasses with the exception env var even when the body is incomplete", async () => {
+    process.env[PR_BODY_EXCEPTION_ENV] = "docs only, no template sections";
+    try {
+      const gate = await evaluatePrBodyGate("gh pr create --body 'nothing here'", "/repo");
+      expect(gate.block).toBe(false);
+    } finally {
+      delete process.env[PR_BODY_EXCEPTION_ENV];
+    }
   });
 });
 

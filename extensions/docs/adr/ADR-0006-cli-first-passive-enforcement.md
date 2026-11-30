@@ -67,6 +67,13 @@ non-empty `PI_PR_BODY_EXCEPTION="<reason>"` bypass mirrors
 `PI_PR_SIZE_EXCEPTION` in ADR-0002, and the `tool_result` note stays as the
 advisory backstop for bypassed or bot-rewritten bodies.
 
+The gate triggers on a parsed `gh pr create` invocation, not on the command
+text: a commit message that merely mentions `gh pr create` is not a create and
+is not blocked. A create wrapped in `bash -c "..."` is parsed through the
+quoted string and gated the same way. A body value that the shell expands
+(`$(...)`, backticks, `$VAR`) is treated as uninspectable, because the literal
+text the gate reads is not the body the reviewer sees.
+
 ## Consequences
 
 - The detection matrix (pattern → hook → block/steer/annotate → evidence) is
