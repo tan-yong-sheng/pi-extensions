@@ -33,13 +33,12 @@ export function remediesFor(
   };
   add(
     "unresolved-threads",
-    `Review threads: \`${prThreadsListCommand(n, pr?.slug)}\` lists them; close each one with the pr-review-threads skill ` +
-      `(\`${prThreadsResolveCommand(n, pr?.slug)} <ID> --disposition addressed|non-actionable [--reason "<why>"]\`) ` +
-      "once the fix is in the branch.",
+    `Review threads: \`${prThreadsListCommand(n, pr?.slug)}\` lists them; close each one with ` +
+      `\`${prThreadsResolveCommand()}\` (replace <THREAD_ID> with the id, and say why it is handled) once the fix is in the branch.`,
   );
   add(
     "ci-pending",
-    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the PR is green or ready; do not poll \`gh pr checks\`.`,
+    `CI still running: \`${prWaitCommand(n, pr?.slug)}\` returns when the checks finish, not when the PR is green (exit 0 = all passed, 8 = still pending, other nonzero = a check failed or no checks exist yet, so read its output); do not poll \`gh pr checks\`.`,
   );
   add("ci-failing", `CI failed: \`gh pr checks ${n}${repo}\` names the failing job; fix it and push again.`);
   add("conflict", "Conflicts: fetch the base branch, rebase this branch onto it, and push.");
@@ -54,7 +53,7 @@ export function remediesFor(
 
 /** The generic sentence, kept for refusals that are not a merge criterion. */
 const FALLBACK_ADVICE =
-  "Use the pr-review-threads skill (scripts/pr-threads) to inspect and resolve review threads; fix CI/conflicts separately.";
+  "Inspect and resolve the review threads on the PR with `gh api graphql`; fix CI/conflicts separately.";
 
 /** What the guard decided about one command. */
 export interface GuardOutcome {

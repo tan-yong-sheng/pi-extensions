@@ -74,10 +74,9 @@ describe("ciNotice", () => {
   it("names the exact wait command, with repo and PR number", () => {
     const note = ciNotice({ number: 232, slug: "o/r" }, "push");
     expect(note).toContain("PR #232 (o/r)");
-    // Env-independent: the prefix is the absolute script path when it
-    // exists (this machine) and bare `pr-wait` otherwise (CI, fresh
-    // machines); both end with "pr-wait".
-    expect(note).toContain("pr-wait 232 --repo o/r --until ready");
+    // Env-independent: the command is plain `gh pr checks --watch`.
+    expect(note).toContain("gh pr checks 232 --repo o/r --watch");
+    expect(note).toContain("--repo o/r");
     expect(note).toContain("do not poll");
   });
 });
@@ -114,7 +113,7 @@ describe("pr-ci-notice tool_result hook", () => {
     };
     expect(out.content).toHaveLength(2);
     expect(out.content[1].text).toContain("PR #232");
-    expect(out.content[1].text).toContain("--until ready");
+    expect(out.content[1].text).toContain("gh pr checks 232 --repo tan-yong-sheng/pi-extensions --watch");
     expect(out.structuredContent).toEqual({ exit_code: 0 });
   });
 
@@ -161,10 +160,10 @@ describe("pr-ci-notice tool_result hook", () => {
     expect(ghCalls).toBe(0);
   });
 
-  it("does not double up when the command already runs pr-wait", async () => {
+  it("does not double up when the command already waits for the checks", async () => {
     const { pi, handlers } = fakePi();
     prCiNotice(pi as never, async () => ({ ok: true, stdout: OPEN_PR, stderr: "" }));
-    const event = bashResult("git push && /x/pr-wait 232 --until ready", "ok");
+    const event = bashResult("git push && gh pr checks 232 --watch", "ok");
     expect(await handlers.tool_result(event, { cwd: "/repo" })).toBeUndefined();
   });
 
