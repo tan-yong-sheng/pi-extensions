@@ -126,6 +126,7 @@ import {
 	type TransportFilter,
 } from "./peer/unified-inbox.ts";
 import type { IncomingDetails } from "./peer/protocol.ts";
+import { loadPeerRows } from "./peer/peer-rows.ts";
 import { firstLineSummary } from "./ui/overlay-layout.ts";
 import {
 	planWait,
@@ -2207,6 +2208,9 @@ export default function (pi: ExtensionAPI) {
 									return 0;
 								}
 							},
+							// Live peer rows for the Peers section: counts-only
+							// activity from one snapshot, resolved once per poll.
+							peerRows: () => loadPeerRows(peerService?.list() ?? [], () => allStatusSnapshot()),
 						},
 					),
 					// Fluid width: pi-tui resolves the percentage against the
