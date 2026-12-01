@@ -1,0 +1,71 @@
+import type { PueueState } from "../model/task-state.ts";
+import { peerActivityAnnotations, managedPeerTasks } from "./activity.ts";
+import { cleanLine, type PublicPeer } from "./protocol.ts";
+
+/**
+ * Peer rows for the /tasks overlay, assembled from the peer registry and
+ * the Pueue snapshot.
+ *
+ * This module is the seam between the two: `peer/service.ts` owns who is
+ * live, `peer/activity.ts` owns the counts-only activity labels, and the UI
+ * only ever sees the flat `PeerRow` shape below. Nothing here polls — the
+ * caller supplies the snapshot on its own poll tick.
+ */
+export interface PeerRow {
+	/** Session name, already cleaned by the peer registry. */
+	name: string;
+	/** Short peer reference, e.g. `01a22c43`. */
+	ref: string;
+	/** Last phase the peer reported: idle or busy. */
+	status: "idle" | "busy";
+	/** Working directory, cleaned for single-line display. */
+	cwd: string;
+	/** Counts-only activity suffix, e.g. `running:2,paused:1`; absent when the
+	 * peer runs no managed tasks. Never labels, commands or previews. */
+	activity?: string;
+}
+
+/**
+ * Load rows for the overlay: resolve the Pueue snapshot, then map. A
+ * failed snapshot still yields rows without activity rather than an
+ * empty section.
+ */
+export async function loadPeerRows(
+	peers: readonly PublicPeer[],
+	snapshot: () => Promise<PueueState>,
+): Promise<PeerRow[]> {
+	if (peers.length === 0) return [];
+	let state: PueueState | undefined;
+	try {
+		state = await snapshot();
+	} catch {
+		/* daemon hiccup: render names/status/cwd, skip activity */
+	}
+	return buildPeerRows(peers, state);
+}
+
+/**
+ * Map live peers plus the latest Pueue snapshot to overlay rows.
+ *
+ * `snapshot` may be `undefined` when the Pueue probe failed — the section
+ * still renders names, refs, status and cwd, just without activity. This
+ * keeps a daemon hiccup from hiding the whole section.
+ */
+export function buildPeerRows(
+	peers: readonly PublicPeer[],
+	snapshot: PueueState | undefined,
+): PeerRow[] {
+	if (peers.length === 0) return [];
+	const tasks = snapshot ? managedPeerTasks(Object.values(snapshot.tasks ?? {})) : undefined;
+	const activity = tasks ? peerActivityAnnotations(peers, tasks) : new Map<string, string>();
+	return peers.map((peer) => {
+		const annotation = activity.get(peer.instanceId)?.trim();
+		return {
+			name: peer.name,
+			ref: peer.ref,
+			status: peer.status,
+			cwd: cleanLine(peer.cwd),
+			...(annotation ? { activity: annotation } : {}),
+		};
+	});
+}
