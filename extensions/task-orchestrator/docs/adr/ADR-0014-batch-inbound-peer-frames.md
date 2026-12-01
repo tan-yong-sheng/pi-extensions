@@ -55,7 +55,11 @@ previous path.**
    transcript entry confirms every frame of the batch.
 7. A failed send fails every frame of the batch separately: each frame's
    submit promise rejects with the send error and each frame's record is
-   dropped only under the rules that already applied to a single frame
+   dropped only under the rules that already applied to a single frame.
+   `peer/service.ts` applies the shared-failure rule on top: a flush where
+   every submission rejects counts as one failed round and does not
+   increment each row's retry attempts, while a flush where at least one
+   submission succeeds counts the rejected rows as individual failures.
    (a record this submission created, and no other send for the same id
    succeeded or is running). The peer outbox then retries each frame on
    its own.

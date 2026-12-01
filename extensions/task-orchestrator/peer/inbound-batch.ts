@@ -108,7 +108,7 @@ function frameBody(text: string): string {
 	return text
 		.replaceAll("</peer-message-batch>", "<\\/peer-message-batch>")
 		.replaceAll("<peer-message-batch", "<\\/peer-message-batch")
-		.split("\n")
+		.split(/\r\n|\r|\n/)
 		.map((line) => (line === "" ? line : `  ${line}`))
 		.join("\n");
 }

@@ -177,7 +177,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 	// only removed when its send failed AND no other send for the same id
 	// succeeded or is still running: a concurrent duplicate submission must
 	// not lose the record of a message the queue accepted.
-	const sends = new Map<string, { ok: number; pending: number }>();
+	const sends = new Map<string, { ok: number; pending: number; created: number }>();
 
 	// Frames waiting for the window to close. A peer that answers several
 	// questions at once, or several peers answering together, delivers
@@ -217,8 +217,9 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 		} catch {
 			return Promise.reject(new Error("Could not durably queue peer message"));
 		}
-		const counter = sends.get(details.messageId) ?? { ok: 0, pending: 0 };
+		const counter = sends.get(details.messageId) ?? { ok: 0, pending: 0, created: 0 };
 		counter.pending += 1;
+		if (created) counter.created += 1;
 		sends.set(details.messageId, counter);
 		return new Promise<void>((resolve, reject) => {
 			buffered.push({ details, created, wasDropped, resolve, reject });
@@ -287,7 +288,13 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 		const counter = sends.get(frame.details.messageId);
 		if (counter) counter.pending -= 1;
 		const inUse = (counter?.ok ?? 0) > 0 || (counter?.pending ?? 0) > 0;
-		if ((frame.created || frame.wasDropped) && !inUse) {
+		// The record belongs to this group when any of its frames created
+		// it: with duplicate ids the creating frame can fail while another
+		// send is still pending, and the last failing frame must still
+		// drop the record, or it leaks and reconcile re-injects a message
+		// the sender was told failed.
+		const owned = frame.created || frame.wasDropped || (counter?.created ?? 0) > 0;
+		if (owned && !inUse) {
 			try {
 				ledger?.remove(frame.details.messageId);
 			} catch {
