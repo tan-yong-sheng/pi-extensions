@@ -73,7 +73,7 @@ export function messageStamp(at: number): string {
 	return `${day} ${time}`;
 }
 
-function peerLabel(name: string, ref: string): string {
+export function peerLabel(name: string, ref: string): string {
 	return ref ? `${cleanName(name)} [${ref}]` : cleanName(name);
 }
 
@@ -154,29 +154,122 @@ export function messageCounts(messages: PeerMessages): { total: number; inbound:
 	return { total: inbound + outbound, inbound, outbound };
 }
 
-/** The single list row: how much traffic, and when the newest arrived. */
-export function messageSectionRow(messages: PeerMessages, width: number, theme: Theme): string {
-	const rows = messageRows(messages);
-	if (rows.length === 0) return "";
+/** Rows of unsettled traffic the list shows: the inbound pending queue
+ * plus outbound sends still in flight. Settled traffic is counted in the
+ * section title, not listed — the pane (Enter) stays the read-everything
+ * view, so the list never has to spend rows on history. */
+export const MESSAGES_PENDING_MAX_ROWS = 5;
 
-	// The counts are the true traffic, not the number of rendered rows: the
-	// pane renders a window, the list entry reports everything.
-	const counts = messageCounts(messages);
-	const inCount = counts.inbound;
-	const outCount = counts.outbound;
-	const newest = rows[0]!;
-	const when = messageStamp(newest.at);
-	const parts = [
-		theme.fg("accent", "Messages"),
-		theme.fg("muted", `(${counts.total})`),
-		inCount ? theme.fg("success", `${inCount} in`) : "",
-		outCount ? theme.fg("warning", `${outCount} out`) : "",
-		theme.fg("muted", when),
-		newest.direction === "in" ? "←" : "→",
-		cleanName(newest.peer),
-	].filter(Boolean).join(" ");
+/** Inbound messages waiting on admission (latch/busy). The queue's true
+ * length, not the capped slice the inbox hands out for display: a queue of
+ * 30 must read as 30 pending, even though only the first rows are shown. */
+export function pendingInboundCount(messages: PeerMessages): number {
+	return messages.inbox?.pending.count ?? 0;
+}
 
-	return truncateToWidth(theme.fg("muted", parts), Math.max(0, width));
+/** Outbound sends that have not settled yet. */
+export function pendingOutboundCount(messages: PeerMessages): number {
+	return (messages.outbox ?? []).filter((row) => row.state === "pending" || row.state === "sent").length;
+}
+
+/** All unsettled traffic: the inbound admission queue plus outbound sends
+ * in flight. */
+export function unsettledCount(messages: PeerMessages): number {
+	return pendingInboundCount(messages) + pendingOutboundCount(messages);
+}
+
+/** Inbound rows waiting on admission (latch/busy) plus outbound sends that
+ * have not settled, newest first. These are the rows the section can show;
+ * the counts above are what it reports. */
+export function pendingMessageRows(messages: PeerMessages): MessageRow[] {
+	const rows: MessageRow[] = [];
+	for (const row of messages.inbox?.pending.rows ?? []) {
+		rows.push({
+			direction: "in",
+			id: `pending:${row.from.ref}:${row.messageId}`,
+			at: row.createdAt,
+			peer: peerLabel(row.from.name, row.from.ref),
+			summary: flat(bodyText(row.summary || row.text), 80),
+			text: bodyText(row.text),
+			state: row.held ? "held" : "queued",
+		});
+	}
+	for (const row of messages.outbox ?? []) {
+		if (row.state !== "pending" && row.state !== "sent") continue;
+		rows.push({
+			direction: "out",
+			id: `out:${row.id}`,
+			at: row.createdAt,
+			peer: row.target,
+			summary: flat(bodyText(row.summary || row.message), 80),
+			text: bodyText(row.message),
+			state: row.state,
+		});
+	}
+	return rows.sort((a, b) => b.at - a.at);
+}
+
+/** Traffic that has finished: every history/outbox row minus the outbound
+ * sends still in flight. The inbound queue is deliberately NOT subtracted —
+ * those rows were never in `messageCounts.total` (it counts history plus
+ * outbox only), so subtracting them would report settled traffic that never
+ * existed. Clamped because a pending row can outlive its history record (the
+ * history ring evicts), which would otherwise go negative. */
+export function settledMessageCount(messages: PeerMessages): number {
+	return Math.max(0, messageCounts(messages).total - pendingOutboundCount(messages));
+}
+
+/** True when the section has anything to show: unsettled rows, or settled
+ * traffic worth counting. The section hides only when both are empty, so the
+ * pane stays reachable whenever any traffic ever arrived. */
+export function hasMessageTraffic(messages: PeerMessages): boolean {
+	return messageRows(messages).length > 0 || unsettledCount(messages) > 0;
+}
+
+/** The Messages section: a title carrying pending/settled counts, up to
+ * MESSAGES_PENDING_MAX_ROWS unsettled rows, then trailer rows for hidden
+ * pending and settled traffic. Returns [] when there is no traffic or
+ * `maxRows` cannot hold the title plus one body row. */
+export function messageSectionLines(
+	messages: PeerMessages,
+	maxRows: number,
+	width: number,
+	theme: Theme,
+	focused = false,
+): string[] {
+	const pending = pendingMessageRows(messages);
+	const pendingCount = unsettledCount(messages);
+	const settled = settledMessageCount(messages);
+	if (maxRows < 2 || (pendingCount === 0 && settled === 0)) return [];
+
+	const counts = [
+		pendingCount > 0 ? `${pendingCount} pending` : "",
+		settled > 0 ? `${settled} settled` : "",
+	].filter(Boolean).join(" · ");
+	const marker = focused ? theme.fg("accent", "❯ ") : "  ";
+	const title = truncateToWidth(
+		` ${marker}${theme.fg("accent", theme.bold("Messages"))} ${theme.fg("muted", `(${counts})`)}`,
+		Math.max(0, width),
+	);
+
+	const bodyLine = (row: MessageRow): string => {
+		const arrow = theme.fg("muted", row.direction === "in" ? "←" : "→");
+		const state = theme.fg("muted", row.state);
+		const when = theme.fg("muted", messageStamp(row.at));
+		const text = theme.fg("toolOutput", row.summary);
+		return truncateToWidth(`   ${arrow} ${theme.fg("accent", row.peer)} ${state} "${text}" ${when}`, Math.max(0, width));
+	};
+
+	const shown = pending.slice(0, MESSAGES_PENDING_MAX_ROWS);
+	const candidates = shown.map(bodyLine);
+	const hidden = Math.max(0, pendingCount - shown.length);
+	if (hidden > 0) {
+		candidates.push(`   ${theme.fg("muted", `… ${hidden} more pending`)}`);
+	}
+	if (settled > 0) {
+		candidates.push(`   ${theme.fg("muted", `… ${settled} settled`)}`);
+	}
+	return [title, ...candidates.slice(0, maxRows - 1)];
 }
 
 /** Pane rows: one line per message, newest first, with the selected one
