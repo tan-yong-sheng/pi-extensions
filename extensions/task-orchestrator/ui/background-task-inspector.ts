@@ -18,6 +18,7 @@ import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import type { InboxState } from "./inbox-state.ts";
 import { messageBodyRows, messageCounts, messagePaneRows, messageSectionRow, type PeerMessages } from "./message-section.ts";
+import { PeerRows, type PeerRowsFn } from "./peer-section.ts";
 import { MessagePane } from "./message-pane.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { downstreamOffer, modalBanner, preStartReason } from "./inspector-prompts.ts";
@@ -137,6 +138,7 @@ export class TaskInspector implements Component {
 	private readonly nowIso?: string;
 	private readonly peerMessages: () => PeerMessages;
 	private readonly peers: () => number;
+	private readonly peerRows: PeerRows;
 	// Peer count cached per poll tick: the registry probe scans and stats
 	// every registration file, which is too much for render()'s redraw rate.
 	private peerTotal = 0;
@@ -152,11 +154,12 @@ export class TaskInspector implements Component {
 		// overlay is open. Default keeps direct construction in tests working
 		// at a realistic 40-row terminal.
 		private readonly terminalRows: () => number = () => 40,
-		options?: { nowIso?: string; peerMessages?: () => PeerMessages; peers?: () => number },
+		options?: { nowIso?: string; peerMessages?: () => PeerMessages; peers?: () => number; peerRows?: PeerRowsFn },
 	) {
 		this.nowIso = options?.nowIso;
 		this.peerMessages = options?.peerMessages ?? (() => ({}));
 		this.peers = options?.peers ?? (() => 0);
+		this.peerRows = new PeerRows(options?.peerRows);
 		this.messages = new MessagePane(this.peerMessages);
 		this.timer = setInterval(() => void this.refresh(), POLL_MS);
 		void this.refresh();
@@ -551,6 +554,7 @@ export class TaskInspector implements Component {
 				// A peer-registry failure must not blank the overlay; keep the
 				// last known count.
 			}
+			if (this.peerRows.enabled) await this.peerRows.refresh();
 			const ordered = this.orderedTasks();
 			if (selectedId !== undefined) {
 				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
@@ -1023,6 +1027,7 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
+				this.peerRows.appendPeers(out, rows - out.length - (messagesLine ? 1 : 0), listWidth, theme);
 				if (messagesLine && rows >= 2) out.push(messagesLine);
 				return out.slice(0, rows);
 			}
@@ -1099,6 +1104,7 @@ export class TaskInspector implements Component {
 			});
 			// A dropped trailing group leaves a blank nobody needs.
 			while (out.length > 0 && out[out.length - 1] === "") out.pop();
+			if (this.peerRows.appendPeers(out, rows - out.length - (messagesLine ? (messageSeparatorRows ? 2 : 1) : 0) - 1, listWidth, theme)) out.push("");
 			// Tiny-budget floor: on a very short terminal the group chrome (title,
 			// blank) can consume every row the allocator sees, leaving no task at
 			// all. Showing the selected row with no chrome is strictly more useful
