@@ -885,12 +885,13 @@ export class TaskInspector implements Component {
 		// actually restartable (any done state, incl. stopped — the daemon
 		// accepts `restart -i` on all of them) — otherwise the static
 		// label lies on running tasks while `armRestartConfirm` no-ops.
-		const hintSel = this.messages.focused ? undefined : this.orderedTasks()[this.selected];
+		// A focused peer row swallows the task keys, so the hints go with it.
+		const hintSel = this.messages.focused || this.peerIndex >= 0 ? undefined : this.orderedTasks()[this.selected];
 		const hintState = hintSel ? taskState(hintSel) : undefined;
 		const hintCanStop = !!hintSel && isActiveTask(hintSel);
 		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done";
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
-		const hintClearable = this.finishedCount(false) > 0;
+		const hintClearable = this.peerIndex < 0 && this.finishedCount(false) > 0;
 		const hintHasEdge = !!hintSel && (((taskMetadata(hintSel).chainAfter ?? []).length > 0) || this.tasks.some((t) => (taskMetadata(t).chainAfter ?? []).includes(hintSel.id)));
 
 		// ── Geometry ────────────────────────────────────────────────────
@@ -902,6 +903,8 @@ export class TaskInspector implements Component {
 		// divide the rows instead.
 		const budget = overlayRowBudget(this.terminalRows());
 		const ordered = this.orderedTasks();
+		// A peer row that stopped rendering cannot stay focused.
+		if (this.peerIndex >= this.peerRows.renderedCount) this.peerIndex = -1;
 		const selectedTask = this.messages.focused || this.peerIndex >= 0 ? undefined : ordered[this.selected];
 		const hasDetails = this.expanded && !!selectedTask;
 		const hasMessages = this.expanded && this.messages.focused;
@@ -913,7 +916,9 @@ export class TaskInspector implements Component {
 		const pane = detailOpen ? twoPaneSplit(contentWidth) : null;
 		const listWidth = pane ? pane.list : contentWidth;
 		const detailWidth = pane ? pane.details : contentWidth;
-		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const listHint = this.peerIndex >= 0
+			? "w/s move · Enter details · Esc close"
+			: `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · ${outputHint(this.deep)} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
@@ -1038,9 +1043,11 @@ export class TaskInspector implements Component {
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
 				this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
+				// The separator costs a row: budget the section before pushing it.
 				if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
+					const messageBudget = rows - out.length - 1;
 					out.push("");
-					out.push(...messageSectionLines(peerMessages, rows - out.length - 1, listWidth, theme, this.messages.focused));
+					out.push(...messageSectionLines(peerMessages, messageBudget, listWidth, theme, this.messages.focused));
 				}
 				return out.slice(0, rows);
 			}
@@ -1137,8 +1144,9 @@ export class TaskInspector implements Component {
 			// (it is emitted before any group allocation runs), and the frame must
 			// never be taller than the host will composite.
 			if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
+				const messageBudget = rows - out.length - 1;
 				out.push("");
-				out.push(...messageSectionLines(peerMessages, rows - out.length - 1, listWidth, theme, this.messages.focused));
+				out.push(...messageSectionLines(peerMessages, messageBudget, listWidth, theme, this.messages.focused));
 			}
 			return out.slice(0, rows);
 		};

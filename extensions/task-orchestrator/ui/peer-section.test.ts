@@ -245,6 +245,39 @@ describe("PeerRows cache and pane", () => {
 		expect(lines.join("\n")).toContain("queued work");
 	});
 
+	test("the pane lists outbound traffic addressed by ref or id", async () => {
+		const cache = new PeerRows(async () => peerState([peer({ id: "peer-1", instanceId: "inst-1", name: "worker", ref: "a1b2" })]));
+		await cache.refresh();
+		cache.togglePane("a1b2");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "by-ref", target: "a1b2", summary: "sent by ref" }),
+					outboxRow({ id: "by-instance", target: "inst-1", summary: "sent by instance" }),
+					outboxRow({ id: "by-session", target: "peer-1", summary: "sent by session" }),
+					outboxRow({ id: "by-name", target: "worker", summary: "sent by name" }),
+					outboxRow({ id: "other", target: "someone-else", summary: "sent to another peer" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).toContain("sent by ref");
+		expect(text).toContain("sent by instance");
+		expect(text).toContain("sent by session");
+		expect(text).toContain("sent by name");
+		expect(text).not.toContain("sent to another peer");
+	});
+
 	test("a peer that vanishes closes its pane on the next render", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();

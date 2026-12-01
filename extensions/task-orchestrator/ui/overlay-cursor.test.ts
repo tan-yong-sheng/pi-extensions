@@ -65,4 +65,14 @@ describe("stepCursor", () => {
 		const moved = stepCursor(start, 1, 0, 1, false);
 		expect(moved).toEqual({ selected: 0, peerIndex: 0, messagesFocused: false });
 	});
+
+	test("drops focus on a peer row that stopped rendering", () => {
+		// The peer section was capped or the peer left: the focused row is
+		// gone, so the cursor must fall back to the task rows.
+		expect(stepCursor({ selected: 1, peerIndex: 1, messagesFocused: false }, -1, 2, 1, true)).toEqual({
+			selected: 0,
+			peerIndex: -1,
+			messagesFocused: false,
+		});
+	});
 });

@@ -29,10 +29,18 @@ export function stepCursor(
 	let { selected, peerIndex, messagesFocused } = state;
 	// A focused row that stopped rendering would swallow the cursor.
 	if (messagesFocused && !hasMessages) messagesFocused = false;
+	// A peer row that is no longer drawn (the section was capped, the
+	// terminal shrank, the peer left) cannot stay focused: the cursor would
+	// point at nothing and no task row would draw its marker.
+	if (peerIndex >= peerCount) peerIndex = -1;
 	const messagesIndex = taskCount + peerCount;
 	const rows = messagesIndex + (hasMessages ? 1 : 0);
 	if (rows === 0) return null;
-	const at = messagesFocused ? messagesIndex : peerIndex >= 0 ? taskCount + peerIndex : selected;
+	// With no task rows there is no task index to start from: `selected`
+	// would map to row 0, which is the first PEER row, so the first `s`
+	// would step past the topmost peer. Start from -1 so the first step
+	// lands on the first peer.
+	const at = messagesFocused ? messagesIndex : peerIndex >= 0 ? taskCount + peerIndex : taskCount > 0 ? selected : -1;
 	const next = Math.min(Math.max(0, at + delta), rows - 1);
 	peerIndex = next >= taskCount && next < messagesIndex ? next - taskCount : -1;
 	return {

@@ -322,6 +322,15 @@ describe("inspector integration", () => {
 		expect(output).not.toContain("pending");
 	});
 
+	test("the Messages section survives a budget that leaves exactly the reserve", () => {
+		// The separator above the section costs a row. Counting it inside the
+		// section budget left the section one row short, and a section with
+		// fewer than two rows renders nothing at all.
+		const output = renderList(() => messages([inboundRecord()], [outboxRow()]), 13);
+		expect(output).toContain("Messages");
+		expect(output).toContain("1 pending");
+	});
+
 	test("Enter on the Messages row opens the pane with the message body", () => {
 		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 40, {
 			peerMessages: () => messages([inboundRecord()], [outboxRow()]),

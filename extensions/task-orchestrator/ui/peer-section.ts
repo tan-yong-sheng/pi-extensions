@@ -99,7 +99,7 @@ export class PeerRows {
 		const withPeer = messageRows(messages).filter((m) =>
 			m.direction === "in"
 				? m.id.startsWith(`in:${peer.instanceId}:`)
-				: m.peer === label || m.peer === peer.name,
+				: targetsPeer(m.peer, peer, label),
 		);
 		// Messages still waiting on admission are traffic with this peer too:
 		// a queued inbound never reaches the history ring, so without this
@@ -188,6 +188,22 @@ export class PeerRows {
 /** Most peer rows the section renders. A fleet of peers must not crowd out
  * the task list, so the rest collapse into the pager line. */
 export const PEERS_MAX_ROWS = 5;
+
+/** Whether an outbound message target names this peer.
+ *
+ * The outbox stores the target as the user typed it (name, session uuid,
+ * instance id, instance-id prefix, or `name [ref]`), so the pane must accept
+ * every form the resolver accepts - otherwise a send addressed by ref or id
+ * never appears in that peer's messages. */
+function targetsPeer(target: string, peer: PeerRow, label: string): boolean {
+	const wanted = target.trim().replace(/^@/, "");
+	if (!wanted) return false;
+	if (wanted === label || wanted === peer.name || wanted === peer.ref) return true;
+	// A full instance id or its prefix names the peer too.
+	if (peer.instanceId && (wanted === peer.instanceId || peer.instanceId.startsWith(wanted))) return true;
+	// The session uuid is the id the peer registers under.
+	return !!peer.id && wanted === peer.id;
+}
 
 function peerLine(row: PeerRow, width: number, theme: Theme, focused: boolean): string {
 	const status = theme.fg(row.status === "busy" ? "warning" : "muted", row.status);
