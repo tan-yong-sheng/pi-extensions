@@ -559,6 +559,12 @@ export function createPeerService(opts: {
 	async function flushPendingOnce() {
 		if (stopped || shuttingDown || !host.canSubmit()) return;
 		const now = Date.now();
+		// Submit every row before awaiting any of them: the delivery layer
+		// holds each frame for its batch window, so serial awaits would pay
+		// the window once per row and the frames could never share one
+		// delivery. A rejected submit stays a rejected promise here and is
+		// handled in the bookkeeping pass below.
+		const submissions: { row: PendingRow; promise: Promise<unknown> }[] = [];
 		for (let index = pending.length - 1; index >= 0; index -= 1) {
 			const row = pending[index];
 			// Expiry is measured from receipt, matching upstream's
@@ -572,19 +578,30 @@ export function createPeerService(opts: {
 				settleInbound(row.sender, row.frame, "expired");
 				continue;
 			}
+			let promise: Promise<unknown>;
 			try {
-				await host.submit(row.details);
-				pending.splice(index, 1);
+				promise = Promise.resolve(host.submit(row.details));
+			} catch (error) {
+				promise = Promise.reject(error);
+			}
+			submissions.push({ row, promise });
+		}
+		const results = await Promise.allSettled(submissions.map((s) => s.promise));
+		for (let i = 0; i < submissions.length; i += 1) {
+			const { row } = submissions[i]!;
+			const result = results[i]!;
+			const at = pending.indexOf(row);
+			if (result.status === "fulfilled") {
+				if (at >= 0) pending.splice(at, 1);
 				ledger.set(row.key, "accepted", now);
 				settleInbound(row.sender, row.frame, "accepted");
-			} catch {
-				row.attempts += 1;
-				if (row.attempts >= 3) {
-					pending.splice(index, 1);
-					ledger.set(row.key, "injection_failed", now);
-					settleInbound(row.sender, row.frame, "injection_failed");
-				}
-				break;
+				continue;
+			}
+			row.attempts += 1;
+			if (row.attempts >= 3) {
+				if (at >= 0) pending.splice(at, 1);
+				ledger.set(row.key, "injection_failed", now);
+				settleInbound(row.sender, row.frame, "injection_failed");
 			}
 		}
 		persistPending();

@@ -89,6 +89,23 @@ export type PeerBatch<T extends PeerBatchItem = PeerBatchItem> = {
 	message: InboundCustomMessage;
 };
 
+/** Framing markers a peer could forge inside its own text to
+ * impersonate another frame or close the batch early. Escaped, not
+ * removed, so the text stays readable; the batch wrapper is ours, so
+ * anything matching it inside a frame is a forgery attempt. */
+function neutralizeFraming(text: string): string {
+	return text
+		.replaceAll("</peer-message-batch>", "<\\/peer-message-batch>")
+		.replaceAll("<peer-message-batch", "<\\/peer-message-batch")
+		.replaceAll("--- message ", "\\--- message ");
+}
+
+/** One-line-safe form of an untrusted header field: no newlines, no
+ * framing markers. */
+function headerField(text: string): string {
+	return neutralizeFraming(text).replace(/[\r\n]+/g, " ");
+}
+
 /** Wrap a group of frames into one message. The wrapper marks the group
  * and keeps each frame's text intact and in order. A single frame is
  * delivered verbatim. */
@@ -100,7 +117,12 @@ export function composePeerBatch(
 	const body = items
 		.map((item, index) => {
 			const from = item.from;
-			return `--- message ${index + 1} from "${from.name}" (${from.id}, runtime ${from.ref}), id ${item.messageId} ---\n${item.text}`;
+			const name = headerField(from.name);
+			const id = headerField(from.id);
+			const ref = headerField(from.ref);
+			const messageId = headerField(item.messageId);
+			const text = neutralizeFraming(item.text);
+			return `--- message ${index + 1} from "${name}" (${id}, runtime ${ref}), id ${messageId} ---\n${text}`;
 		})
 		.join("\n");
 	return {
