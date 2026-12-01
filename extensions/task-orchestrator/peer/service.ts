@@ -559,32 +559,61 @@ export function createPeerService(opts: {
 	async function flushPendingOnce() {
 		if (stopped || shuttingDown || !host.canSubmit()) return;
 		const now = Date.now();
-		for (let index = pending.length - 1; index >= 0; index -= 1) {
-			const row = pending[index];
+		// Submit every row before awaiting any of them: the delivery layer
+		// holds each frame for its batch window, so serial awaits would pay
+		// the window once per row and the frames could never share one
+		// delivery. A rejected submit stays a rejected promise here and is
+		// handled in the bookkeeping pass below.
+		const submissions: { row: PendingRow; promise: Promise<unknown> }[] = [];
+		// Walk pending in arrival order: a batch numbers its frames, so the
+		// delivery order must match the order the frames arrived.
+		for (const row of pending.slice()) {
 			// Expiry is measured from receipt, matching upstream's
 			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
 			// A held row gets the long TTL: it was waiting on the latch,
 			// not on a busy agent.
 			const ttl = row.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 			if (now - row.createdAt > ttl) {
-				pending.splice(index, 1);
+				const at = pending.indexOf(row);
+				if (at >= 0) pending.splice(at, 1);
 				ledger.set(row.key, "expired", now);
 				settleInbound(row.sender, row.frame, "expired");
 				continue;
 			}
+			let promise: Promise<unknown>;
 			try {
-				await host.submit(row.details);
-				pending.splice(index, 1);
+				promise = Promise.resolve(host.submit(row.details));
+			} catch (error) {
+				promise = Promise.reject(error);
+			}
+			submissions.push({ row, promise });
+		}
+		const results = await Promise.allSettled(submissions.map((s) => s.promise));
+		// One failed submission can reject every row in the flush (the
+		// session is aborting, the ledger write failed). That is one failed
+		// round, not a failure per row: flushPending runs on every settle,
+		// so per-row counting would drop the whole queue as
+		// `injection_failed` after three failing rounds. Only count attempts
+		// when some submission succeeded, which marks the failure as
+		// specific to the rows that rejected; a shared failure leaves them
+		// to the TTL instead.
+		const sharedFailure = !results.some((result) => result.status === "fulfilled");
+		for (let i = 0; i < submissions.length; i += 1) {
+			const { row } = submissions[i]!;
+			const result = results[i]!;
+			const at = pending.indexOf(row);
+			if (result.status === "fulfilled") {
+				if (at >= 0) pending.splice(at, 1);
 				ledger.set(row.key, "accepted", now);
 				settleInbound(row.sender, row.frame, "accepted");
-			} catch {
-				row.attempts += 1;
-				if (row.attempts >= 3) {
-					pending.splice(index, 1);
-					ledger.set(row.key, "injection_failed", now);
-					settleInbound(row.sender, row.frame, "injection_failed");
-				}
-				break;
+				continue;
+			}
+			if (sharedFailure) continue;
+			row.attempts += 1;
+			if (row.attempts >= 3) {
+				if (at >= 0) pending.splice(at, 1);
+				ledger.set(row.key, "injection_failed", now);
+				settleInbound(row.sender, row.frame, "injection_failed");
 			}
 		}
 		persistPending();

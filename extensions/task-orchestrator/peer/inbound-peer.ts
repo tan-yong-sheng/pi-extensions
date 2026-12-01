@@ -42,6 +42,14 @@ import {
 	sweepExpiredLedgers,
 	type InboundLedger,
 } from "./inbound-ledger.ts";
+import {
+	peerMessageCustom,
+	planPeerBatches,
+	PEER_BATCH_WINDOW_MS,
+	type InboundCustomMessage,
+} from "./inbound-batch.ts";
+
+export { peerMessageCustom, type InboundCustomMessage } from "./inbound-batch.ts";
 
 /** Structural subset of peer/protocol.ts IncomingDetails this module reads. */
 export interface PeerMessageDetails {
@@ -50,13 +58,6 @@ export interface PeerMessageDetails {
 	summary: string;
 	messageId: string;
 	sentAt: number;
-}
-
-export interface InboundCustomMessage {
-	customType: string;
-	content: string;
-	display: boolean;
-	details: unknown;
 }
 
 export type PeerMessageSend = (
@@ -92,27 +93,11 @@ export interface InboundPeerOptions {
 	now?: () => number;
 	/** Overrides the ledger path; tests use it to force write failures. */
 	ledgerPath?: string;
-}
-
-/** The custom message a peer frame becomes, shared by first delivery and
- * re-injection so a retry is indistinguishable from the original. */
-export function peerMessageCustom(
-	details: PeerMessageDetails,
-	authority: string,
-): InboundCustomMessage {
-	const from = details.from;
-	return {
-		customType: "peer-message",
-		content: `Message from another Pi session "${from.name}" (${from.id}, runtime ${from.ref}):\n${details.text}\n\n${authority}`,
-		display: true,
-		details: {
-			from,
-			text: details.text,
-			summary: details.summary,
-			messageId: details.messageId,
-			sentAt: details.sentAt,
-		},
-	};
+	/** How long a frame waits for more frames before it is delivered.
+	 * 0 disables batching (every frame is delivered on its own, as soon as
+	 * it arrives). The default batches frames that arrive within a few
+	 * milliseconds of each other into one delivery. */
+	batchWindowMs?: number;
 }
 
 interface SessionEntryLike {
@@ -132,8 +117,24 @@ function peerMessageIdsInTranscript(entries: readonly unknown[]): Set<string> {
 		if (typeof details !== "object" || details === null) continue;
 		const messageId = (details as { messageId?: unknown }).messageId;
 		if (typeof messageId === "string") ids.add(messageId);
+		// A batched delivery carries the ids of every frame it covers, so
+		// one transcript entry confirms all of them.
+		const batchIds = (details as { messageIds?: unknown }).messageIds;
+		if (Array.isArray(batchIds)) {
+			for (const id of batchIds) if (typeof id === "string") ids.add(id);
+		}
 	}
 	return ids;
+}
+
+/** A frame waiting for the batch window to close, with the outcome the
+ * caller awaits. */
+interface BufferedFrame {
+	details: PeerMessageDetails;
+	created: boolean;
+	wasDropped: boolean;
+	resolve: () => void;
+	reject: (error: unknown) => void;
 }
 
 export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeerDelivery {
@@ -176,64 +177,135 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 	// only removed when its send failed AND no other send for the same id
 	// succeeded or is still running: a concurrent duplicate submission must
 	// not lose the record of a message the queue accepted.
-	const sends = new Map<string, { ok: number; pending: number }>();
+	const sends = new Map<string, { ok: number; pending: number; created: number }>();
 
-	return {
-		async submit(details) {
-			const message = peerMessageCustom(details, opts.authority);
-			// The record is written before the send: if the process exits after
-			// the steering queue accepted the message but before the record
-			// existed, the sender held a "queued" receipt and a later
-			// clearQueue() would lose the message with nothing to reconcile.
-			// A failed write is fatal here: sending without a durable record
-			// would make the sender believe the message was accepted.
-			// A duplicate submission (sender retry) keeps the record that is
-			// already stored, so a later send failure must not delete it —
-			// unless the record was dropped and note() just reopened it: that
-			// record belongs to this submission, and the outbox retry
-			// re-creates it.
-			const wasDropped = ledger?.dropped().some((r) => r.messageId === details.messageId) ?? false;
-			const created = ledger?.note({
-				messageId: details.messageId,
-				customType: message.customType,
-				content: message.content,
-				display: message.display,
-				details: message.details,
-				sentAt: details.sentAt,
-			});
-			const counter = sends.get(details.messageId) ?? { ok: 0, pending: 0 };
-			counter.pending += 1;
-			sends.set(details.messageId, counter);
-			try {
-				await opts.send(message, { triggerTurn: true, deliverAs: "steer" });
+	// Frames waiting for the window to close. A peer that answers several
+	// questions at once, or several peers answering together, delivers
+	// one composed message instead of one message per frame: one
+	// transcript entry, one model round trip, one authority block.
+	const buffered: BufferedFrame[] = [];
+	let flushTimer: ReturnType<typeof setTimeout> | null = null;
+	const batchWindowMs = opts.batchWindowMs ?? PEER_BATCH_WINDOW_MS;
+
+	/** Deliver a frame. The frame is recorded durably, then held for the
+	 * batch window so frames arriving together share one delivery. */
+	function submit(details: PeerMessageDetails): Promise<void> {
+		const message = peerMessageCustom(details, opts.authority);
+		// The record is written before the send: if the process exits after
+		// the steering queue accepted the message but before the record
+		// existed, the sender held a "queued" receipt and a later
+		// clearQueue() would lose the message with nothing to reconcile.
+		// A failed write is fatal here: sending without a durable record
+		// would make the sender believe the message was accepted.
+		// A duplicate submission (sender retry) keeps the record that is
+		// already stored, so a later send failure must not delete it —
+		// unless the record was dropped and note() just reopened it: that
+		// record belongs to this submission, and the outbox retry
+		// re-creates it.
+		const wasDropped = ledger?.dropped().some((r) => r.messageId === details.messageId) ?? false;
+		let created = false;
+		try {
+			created =
+				ledger?.note({
+					messageId: details.messageId,
+					customType: message.customType,
+					content: message.content,
+					display: message.display,
+					details: message.details,
+					sentAt: details.sentAt,
+				}) ?? false;
+		} catch {
+			return Promise.reject(new Error("Could not durably queue peer message"));
+		}
+		const counter = sends.get(details.messageId) ?? { ok: 0, pending: 0, created: 0 };
+		counter.pending += 1;
+		if (created) counter.created += 1;
+		sends.set(details.messageId, counter);
+		return new Promise<void>((resolve, reject) => {
+			buffered.push({ details, created, wasDropped, resolve, reject });
+			if (batchWindowMs <= 0) {
+				flushBuffered();
+				return;
+			}
+			if (flushTimer === null) {
+				flushTimer = setTimeout(() => {
+					flushTimer = null;
+					flushBuffered();
+				}, batchWindowMs);
+				flushTimer.unref?.();
+			}
+		});
+	}
+
+	/** Deliver every buffered frame, grouped into batches. */
+	function flushBuffered(): void {
+		if (buffered.length === 0) return;
+		const frames = buffered.splice(0, buffered.length);
+		const items = frames.map((frame) => frame.details);
+		let cursor = 0;
+		for (const batch of planPeerBatches(items, opts.authority)) {
+			// The batches partition the items in order, so the frames that
+			// belong to a batch are the next ones in the same order.
+			const group = frames.slice(cursor, cursor + batch.items.length);
+			cursor += batch.items.length;
+			void deliverBatch(group, batch.message);
+		}
+	}
+
+	/** Send one composed delivery. Every frame it covers gets its own
+	 * outcome: a failed send fails each frame, so the sender retries
+	 * each one on its own. */
+	async function deliverBatch(
+		frames: readonly BufferedFrame[],
+		message: InboundCustomMessage,
+	): Promise<void> {
+		try {
+			await opts.send(message, { triggerTurn: true, deliverAs: "steer" });
+		} catch (error) {
+			// This catch only fires for a synchronous throw: pi's
+			// sendMessage swallows async failures (see the header
+			// note), so a send that fails after this point leaves the
+			// record queuedHere-marked and it expires via reconcile.
+			for (const frame of frames) failFrame(frame, error);
+			return;
+		}
+		for (const frame of frames) {
+			const counter = sends.get(frame.details.messageId);
+			if (counter) {
 				counter.pending -= 1;
 				counter.ok += 1;
-				queuedHere.add(details.messageId);
-			} catch (error) {
-				counter.pending -= 1;
-				// This catch only fires for a synchronous throw: pi's
-				// sendMessage swallows async failures (see the header
-				// note), so a send that fails after this point leaves the
-				// record queuedHere-marked and it expires via reconcile.
-				// A rejected submit is retried by the peer outbox as
-				// injection_failed, so a record this call created must not
-				// stay behind. A record that already existed (a duplicate
-				// submission, or one reopened from a dropped state) stays:
-				// it was durable before this send, so the failed retry does
-				// not make it undeliverable. And the record stays when
-				// another send for the same id succeeded or is running:
-				// that send queued the message.
-				const inUse = counter.ok > 0 || counter.pending > 0;
-				if ((created || wasDropped) && !inUse) {
-					try {
-						ledger?.remove(details.messageId);
-					} catch {
-						// The record stays: it will be re-injected, not lost.
-					}
-				}
-				throw error;
 			}
-		},
+			queuedHere.add(frame.details.messageId);
+			frame.resolve();
+		}
+	}
+
+	/** One frame's send failed: drop the record this submission created,
+	 * unless another send for the same id succeeded or is still running
+	 * (that send queued the message), and reject the submit so the peer
+	 * outbox retries it as injection_failed. */
+	function failFrame(frame: BufferedFrame, error: unknown): void {
+		const counter = sends.get(frame.details.messageId);
+		if (counter) counter.pending -= 1;
+		const inUse = (counter?.ok ?? 0) > 0 || (counter?.pending ?? 0) > 0;
+		// The record belongs to this group when any of its frames created
+		// it: with duplicate ids the creating frame can fail while another
+		// send is still pending, and the last failing frame must still
+		// drop the record, or it leaks and reconcile re-injects a message
+		// the sender was told failed.
+		const owned = frame.created || frame.wasDropped || (counter?.created ?? 0) > 0;
+		if (owned && !inUse) {
+			try {
+				ledger?.remove(frame.details.messageId);
+			} catch {
+				// The record stays: it will be re-injected, not lost.
+			}
+		}
+		frame.reject(error);
+	}
+
+	return {
+		submit,
 
 		hasWork() {
 			if (!ledger) return false;
@@ -248,6 +320,11 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 					`Peer delivery ${what} failed${messageId ? ` for ${messageId}` : ""}: ${error instanceof Error ? error.message : String(error)}`,
 				);
 			};
+			// Deliver the frames still waiting for the batch window before
+			// the transcript is read: a frame that has not been sent yet
+			// cannot be in the transcript, and its record must not be
+			// judged as undelivered.
+			flushBuffered();
 			if (!ledger) return;
 			// Drop memory for records that reached a terminal state (confirmed,
 			// expired, dropped, reclaimed) so a long-lived session does not
