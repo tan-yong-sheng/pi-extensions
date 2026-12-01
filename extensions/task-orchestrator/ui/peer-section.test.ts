@@ -2,19 +2,24 @@ import { describe, expect, test } from "bun:test";
 import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import { PEERS_MAX_ROWS, peerSectionLines, type PeerRow } from "./peer-section.ts";
+import { PEERS_MAX_ROWS, PeerRows, peerSectionLines, type PeerRow } from "./peer-section.ts";
+import type { PeerState } from "../peer/peer-rows.ts";
 import type { PeerMessages } from "./message-section.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
 const theme: any = new Proxy({}, { get: (_target, prop) => (prop === "bold" ? (text: string) => text : (_color: string, text?: string) => text ?? "") });
 
 const peer = (overrides: Partial<PeerRow> = {}): PeerRow => ({
+	id: "peer-1",
+	instanceId: "inst-1",
 	name: "worker",
 	ref: "a1b2",
 	status: "busy",
 	cwd: "/tmp/worker",
 	...overrides,
 });
+
+const peerState = (rows: readonly PeerRow[]): PeerState => ({ rows: [...rows] });
 
 describe("peerSectionLines", () => {
 	test("returns nothing for an empty peer list", () => {
@@ -89,7 +94,7 @@ function outboxRow(overrides: Partial<PeerOutboundRow> = {}): PeerOutboundRow {
 }
 
 async function renderInspector(options: {
-	peerRows?: () => Promise<readonly PeerRow[]>;
+	peerRows?: () => Promise<PeerState>;
 	peerMessages?: () => PeerMessages;
 	height?: number;
 	tasks?: ReturnType<typeof task>[];
@@ -116,7 +121,7 @@ async function renderInspector(options: {
 describe("TaskInspector peers section", () => {
 	test("renders a Peers section after task groups and before Messages", async () => {
 		const out = await renderInspector({
-			peerRows: async () => [peer(), peer({ name: "idle-peer", ref: "c3d4", status: "idle" })],
+			peerRows: async () => peerState([peer(), peer({ name: "idle-peer", ref: "c3d4", status: "idle" })]),
 			peerMessages: () => ({ outbox: [outboxRow()] }),
 		});
 		const peersAt = out.indexOf("Peers (2)");
@@ -128,13 +133,13 @@ describe("TaskInspector peers section", () => {
 	});
 
 	test("hides the section when there are no live peers", async () => {
-		const out = await renderInspector({ peerRows: async () => [] });
+		const out = await renderInspector({ peerRows: async () => peerState([]) });
 		expect(out).not.toContain("Peers (");
 	});
 
 	test("task rows survive a narrow terminal instead of being pushed out", async () => {
 		const out = await renderInspector({
-			peerRows: async () => Array.from({ length: 6 }, (_, i) => peer({ name: `p${i}`, ref: `r${i}` })),
+			peerRows: async () => peerState(Array.from({ length: 6 }, (_, i) => peer({ name: `p${i}`, ref: `r${i}` }))),
 			height: 14,
 		});
 		expect(out).toContain("echo hi");
@@ -148,5 +153,90 @@ describe("TaskInspector peers section", () => {
 		});
 		expect(out).not.toContain("Peers (");
 		expect(out).toContain("echo hi");
+	});
+});
+
+describe("PeerRows cache and pane", () => {
+	test("refresh keeps the last rows when the source throws", async () => {
+		let fail = false;
+		const cache = new PeerRows(async () => {
+			if (fail) throw new Error("down");
+			return peerState([peer()]);
+		});
+		await cache.refresh();
+		expect(cache.selectable).toHaveLength(1);
+		fail = true;
+		await cache.refresh();
+		expect(cache.selectable).toHaveLength(1);
+	});
+
+	test("selectable is capped at PEERS_MAX_ROWS and renderedCount tracks the budget", async () => {
+		const cache = new PeerRows(async () => peerState(Array.from({ length: 8 }, (_, i) => peer({ id: `p${i}`, ref: `r${i}` }))));
+		await cache.refresh();
+		expect(cache.selectable).toHaveLength(PEERS_MAX_ROWS);
+		const out: string[] = [];
+		expect(cache.appendPeers(out, 5, 100, theme, true)).toBe(true);
+		// title + pad + 2 rows + pager => 2 rendered peer rows
+		expect(cache.renderedCount).toBe(2);
+		expect(cache.paneOpen).toBe(false);
+	});
+
+	test("togglePane opens and closes on the same ref; panePeer drives detailLines", async () => {
+		const cache = new PeerRows(async () => peerState([peer()]));
+		await cache.refresh();
+		cache.togglePane("a1b2");
+		expect(cache.paneOpen).toBe(true);
+		const lines = cache.detailLines({}, 100, theme);
+		expect(lines[0]).toContain("Peer worker");
+		expect(lines[0]).toContain("[a1b2]");
+		expect(lines.join("\n")).toContain("Active tasks");
+		cache.togglePane("a1b2");
+		expect(cache.paneOpen).toBe(false);
+		expect(cache.detailLines({}, 100, theme)).toEqual([]);
+	});
+
+	test("a peer that vanishes closes its pane on the next render", async () => {
+		const cache = new PeerRows(async () => peerState([peer()]));
+		await cache.refresh();
+		cache.togglePane("a1b2");
+		const out: string[] = [];
+		cache.appendPeers(out, 4, 100, theme);
+		expect(cache.paneOpen).toBe(true);
+		// Simulate the peer leaving: refresh with empty rows, then render.
+		const empty = new PeerRows(async () => peerState([]));
+		await empty.refresh();
+		empty.appendPeers(out, 4, 100, theme);
+		expect(empty.paneOpen).toBe(false);
+	});
+});
+
+describe("TaskInspector peer selection", () => {
+	test("w/s reaches peer rows and Enter opens the detail pane", async () => {
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{ peerRows: async () => peerState([peer(), peer({ name: "second", ref: "zz99", status: "idle", id: "p2", instanceId: "i2" })]) },
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		// The cursor space comes from the last render, so paint one frame first.
+		inspector.render(100);
+		// one task + two peers: cursor starts on the task; one step lands on peer 1.
+		inspector.moveSelection(1);
+		expect(inspector.peerIndex).toBe(0);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		const rendered = (inspector.render(100) as string[]).join("\n");
+		expect(rendered).toContain("Peer worker");
+		// Escape closes the pane before anything else.
+		inspector.handleInput("\x1b");
+		expect(inspector.peerRows.paneOpen).toBe(false);
 	});
 });

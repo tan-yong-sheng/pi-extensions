@@ -4,7 +4,7 @@ import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import { messageBodyRows, messagePaneRows, messageRows, messageSectionRow, messageStamp, MESSAGE_OUTBOX_ROW_CAP, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messagePaneRows, messageRows, messageSectionLines, messageStamp, MESSAGE_OUTBOX_ROW_CAP, type PeerMessages } from "./message-section.ts";
 import { MessagePane } from "./message-pane.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
@@ -74,18 +74,21 @@ const messages = (inbound: PeerInboundRecord[] = [], outbound: PeerOutboundRow[]
 });
 
 describe("message-section rows", () => {
-	test("messageSectionRow is empty when there are no messages", () => {
-		expect(messageSectionRow(messages(), 80, theme)).toBe("");
+	test("messageSectionLines is empty when there are no messages", () => {
+		expect(messageSectionLines(messages(), 6, 80, theme)).toEqual([]);
 	});
 
-	test("messageSectionRow shows counts and the newest event", () => {
-		const row = messageSectionRow(messages(
+	test("messageSectionLines lists the pending row and counts the settled one", () => {
+		const lines = messageSectionLines(messages(
 			[inboundRecord()],
 			[outboxRow()],
-		), 80, theme);
-		expect(row).toContain("Messages (2)");
-		expect(row).toContain("1 in");
-		expect(row).toContain("1 out");
+		), 6, 80, theme);
+		const text = lines.join("\n");
+		expect(text).toContain("Messages");
+		expect(text).toContain("1 pending");
+		expect(text).toContain("1 settled");
+		// The pending outbound row is the one body line.
+		expect(text).toContain("please rerun the suite");
 	});
 
 	test("messageRows merges inbound history and outbox newest-first", () => {
@@ -125,7 +128,7 @@ describe("message-section rows", () => {
 		// Nothing is capped away: the pane windows the body and the reader
 		// scrolls, so all 30 rows - and the true count - survive.
 		expect(messageRows(messages(inbound))).toHaveLength(30);
-		expect(messageSectionRow(messages(inbound), 80, theme)).toContain("Messages (30)");
+		expect(messageSectionLines(messages(inbound), 6, 80, theme).join("\n")).toContain("30 settled");
 	});
 
 	test("the durable outbox renders a bounded window, newest first, and the count still reports every row", () => {
@@ -139,7 +142,11 @@ describe("message-section rows", () => {
 		expect(rows[0]!.id).toBe("out:row-79");
 		expect(rows.at(-1)!.id).toBe("out:row-30");
 		// The count still reports the true traffic.
-		expect(messageSectionRow(messages([], outbound), 80, theme)).toContain("Messages (80)");
+		// Unsettled sends count on the pending side; only 5 render, the rest are
+		// trailed.
+		const lines = messageSectionLines(messages([], outbound), 8, 80, theme).join("\n");
+		expect(lines).toContain("80 pending");
+		expect(lines).toContain("75 more pending");
 	});
 
 	test("a pending outbound row survives the outbox window", () => {
@@ -165,7 +172,7 @@ describe("message-section rows", () => {
 		const outbound = [outboxRow({ id: "row-old", createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000 })];
 		const rows = messageRows(messages(inbound, outbound));
 		expect(rows.some((row) => row.id === "out:row-old")).toBe(true);
-		expect(messageSectionRow(messages(inbound, outbound), 80, theme)).toContain("Messages (26)");
+		expect(messageSectionLines(messages(inbound, outbound), 8, 80, theme).join("\n")).toContain("1 pending · 25 settled");
 	});
 
 	test("messagePaneRows marks the selected row and shows peer + summary", () => {
@@ -212,8 +219,8 @@ describe("message-section rows", () => {
 		});
 		const pane = messagePaneRows(messages([inboundRecord()]), "in:inst-alpha:msg-1", 40, ansiTheme);
 		for (const row of pane) expect(visibleWidth(row)).toBeLessThanOrEqual(40);
-		const section = messageSectionRow(messages([inboundRecord()]), 40, ansiTheme);
-		expect(visibleWidth(section)).toBeLessThanOrEqual(40);
+		const section = messageSectionLines(messages([inboundRecord()]), 6, 40, ansiTheme);
+		for (const line of section) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
 	});
 });
 
@@ -258,21 +265,22 @@ describe("message pane selection", () => {
 describe("inspector integration", () => {
 	test("the list shows a single Messages row, not per-message rows", () => {
 		const output = renderList(() => messages([inboundRecord()], [outboxRow()]));
-		expect(output).toContain("Messages (2)");
+		expect(output).toContain("1 pending");
+		expect(output).toContain("1 settled");
 		// The old design rendered "waiting (n)" / "outbox (n)" buckets.
 		expect(output).not.toContain("waiting (");
 		expect(output).not.toContain("outbox (");
 		// The Messages row renders below the task list, so it comes last.
-		expect(output.indexOf("Messages (2)")).toBeGreaterThan(output.indexOf("#2"));
+		expect(output.indexOf("1 pending")).toBeGreaterThan(output.indexOf("#2"));
 		const contentLines = output.split("\n").map((line) => line.replace(/^[╭╮│╰╯]/, "").replace(/[╭╮│╰╯]$/, ""));
-		const messagesIndex = contentLines.findIndex((line) => line.includes("Messages (2)"));
+		const messagesIndex = contentLines.findIndex((line) => line.includes("1 pending"));
 		expect(contentLines[messagesIndex - 1]?.trim()).toBe("");
 	});
 
 	test("the empty list keeps Messages visible without a separator on a short budget", () => {
 		const output = renderList(() => messages([inboundRecord()], [outboxRow()]), 6, true);
 		expect(output).toContain("No tasks in the current session.");
-		expect(output).not.toContain("Messages (2)");
+		expect(output).not.toContain("pending");
 	});
 
 	test("Enter on the Messages row opens the pane with the message body", () => {
@@ -289,7 +297,7 @@ describe("inspector integration", () => {
 		inspector.handleInput("s");
 		inspector.handleInput("\r");
 		const output = (inspector.render(100) as string[]).join("\n");
-		expect(output).toContain("Messages (2)");
+		expect(output).toContain("1 pending");
 		expect(output).toContain("beta [a1b2]");
 		expect(output).toContain("full body here");
 	});

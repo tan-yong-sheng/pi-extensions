@@ -1,4 +1,5 @@
-import type { PueueState } from "../model/task-state.ts";
+import type { PueueState, PueueTask } from "../model/task-state.ts";
+import { taskSessionIdOf } from "../model/task-state.ts";
 import { peerActivityAnnotations, managedPeerTasks } from "./activity.ts";
 import { cleanLine, type PublicPeer } from "./protocol.ts";
 
@@ -12,6 +13,11 @@ import { cleanLine, type PublicPeer } from "./protocol.ts";
  * caller supplies the snapshot on its own poll tick.
  */
 export interface PeerRow {
+	/** Registry id — matches `taskSessionIdOf(task)` for this peer's tasks. */
+	id: string;
+	/** Daemon instance id — matches `messageKeyFor` inbound records and
+	 * notify rows for this peer. */
+	instanceId: string;
 	/** Session name, already cleaned by the peer registry. */
 	name: string;
 	/** Short peer reference, e.g. `01a22c43`. */
@@ -33,15 +39,28 @@ export interface PeerRow {
 export async function loadPeerRows(
 	peers: readonly PublicPeer[],
 	snapshot: () => Promise<PueueState>,
-): Promise<PeerRow[]> {
-	if (peers.length === 0) return [];
+): Promise<PeerState> {
+	if (peers.length === 0) return { rows: [] };
 	let state: PueueState | undefined;
 	try {
 		state = await snapshot();
 	} catch {
 		/* daemon hiccup: render names/status/cwd, skip activity */
 	}
-	return buildPeerRows(peers, state);
+	return { rows: buildPeerRows(peers, state), snapshot: state };
+}
+
+/** Rows plus the snapshot they were built from, so the overlay can answer
+ * per-peer questions (active tasks) without a second daemon probe. */
+export interface PeerState {
+	rows: PeerRow[];
+	snapshot?: PueueState;
+}
+
+/** Managed tasks this peer's session owns, from the cached snapshot. */
+export function peerTasks(peer: PeerRow, snapshot: PueueState | undefined): PueueTask[] {
+	const tasks = snapshot?.tasks ? Object.values(snapshot.tasks) : [];
+	return managedPeerTasks(tasks).filter((task) => taskSessionIdOf(task) === peer.id);
 }
 
 /**
@@ -61,6 +80,8 @@ export function buildPeerRows(
 	return peers.map((peer) => {
 		const annotation = activity.get(peer.instanceId)?.trim();
 		return {
+			id: peer.id,
+			instanceId: peer.instanceId,
 			name: peer.name,
 			ref: peer.ref,
 			status: peer.status,
