@@ -57,10 +57,10 @@ function inboundRecord(overrides: Partial<PeerInboundRecord> = {}): PeerInboundR
 	};
 }
 
-function inboxWith(history: PeerInboundRecord[]): PeerInbox {
+function inboxWith(history: PeerInboundRecord[], pending: { count: number; rows: PeerInbox["pending"]["rows"] } = { count: 0, rows: [] }): PeerInbox {
 	return {
 		self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
-		pending: { count: 0, rows: [] },
+		pending,
 		admission: { senders: 0, seen: 0, outboundBudget: 0 },
 		recent: [],
 		notifies: [],
@@ -73,9 +73,48 @@ const messages = (inbound: PeerInboundRecord[] = [], outbound: PeerOutboundRow[]
 	outbox: outbound,
 });
 
+/** A queue the service capped for display: the count is the truth, the rows
+ * are only what fits. */
+const queued = (count: number, rows = 2): PeerMessages => ({
+	inbox: inboxWith([], {
+		count,
+		rows: Array.from({ length: rows }, (_, index) => ({
+			messageId: `q-${index}`,
+			from: { name: "beta", ref: "a1b2" },
+			summary: `queued ${index}`,
+			text: `queued ${index}`,
+			createdAt: 1_700_000_000_000 + index,
+			held: false,
+		})),
+	}),
+	outbox: [],
+});
+
 describe("message-section rows", () => {
 	test("messageSectionLines is empty when there are no messages", () => {
 		expect(messageSectionLines(messages(), 6, 80, theme)).toEqual([]);
+	});
+
+	test("the pending count is the queue's true length, not the capped rows", () => {
+		// The service hands out at most a few pending rows for display while
+		// `pending.count` can reach 50. Counting rows would report 2 of 30.
+		const text = messageSectionLines(queued(30, 2), 6, 80, theme).join("\n");
+		expect(text).toContain("30 pending");
+		expect(text).toContain("28 more pending");
+	});
+
+	test("queued traffic is pending, not settled", () => {
+		// History is settled; the admission queue is not. Mixing them up would
+		// make a backed-up peer look like it had been answered.
+		const text = messageSectionLines({
+			inbox: inboxWith([inboundRecord()], {
+				count: 4,
+				rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2" }, summary: "queued", text: "queued", createdAt: 1_700_000_000_500, held: false }],
+			}),
+			outbox: [],
+		}, 6, 80, theme).join("\n");
+		expect(text).toContain("4 pending");
+		expect(text).toContain("1 settled");
 	});
 
 	test("messageSectionLines lists the pending row and counts the settled one", () => {

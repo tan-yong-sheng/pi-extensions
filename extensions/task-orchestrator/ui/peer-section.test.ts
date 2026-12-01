@@ -66,6 +66,15 @@ describe("peerSectionLines", () => {
 		expect(lines[0]).toContain(`Peers (${peers.length})`);
 		expect(lines.at(-1)).toContain("hidden");
 	});
+
+	test("marks the focused peer row so the cursor is visible", () => {
+		const peers = [peer({ name: "first", ref: "f111" }), peer({ name: "second", ref: "s222" })];
+		const lines = peerSectionLines(peers, 10, 100, theme, 1);
+		// The identity theme renders ❯ as itself; the un-focused row must not.
+		expect(lines[2]).toContain("❯");
+		expect(lines[1]).not.toContain("❯");
+		expect(peerSectionLines(peers, 10, 100, theme)).toHaveLength(3);
+	});
 });
 
 const task = (id: number) => ({
@@ -195,6 +204,47 @@ describe("PeerRows cache and pane", () => {
 		expect(cache.detailLines({}, 100, theme)).toEqual([]);
 	});
 
+	test("followPane moves an open pane but never opens a closed one", async () => {
+		const cache = new PeerRows(async () => peerState([peer({ name: "first", ref: "f111" }), peer({ name: "second", ref: "s222" })]));
+		await cache.refresh();
+		// Cursor movement alone must not open a pane: Enter is the opener.
+		cache.followPane("f111");
+		expect(cache.paneOpen).toBe(false);
+		cache.togglePane("f111");
+		expect(cache.paneOpen).toBe(true);
+		cache.followPane("s222");
+		expect(cache.paneOpen).toBe(true);
+		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
+		// Leaving the peer rows closes the pane.
+		cache.followPane(undefined);
+		expect(cache.paneOpen).toBe(false);
+	});
+
+	test("the pane lists inbound traffic still waiting on admission", async () => {
+		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2" })]));
+		await cache.refresh();
+		cache.togglePane("a1b2");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: {
+						count: 1,
+						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
+					},
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [],
+			},
+			100,
+			theme,
+		);
+		expect(lines.join("\n")).toContain("queued work");
+	});
+
 	test("a peer that vanishes closes its pane on the next render", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
@@ -237,6 +287,62 @@ describe("TaskInspector peer selection", () => {
 		expect(rendered).toContain("Peer worker");
 		// Escape closes the pane before anything else.
 		inspector.handleInput("\x1b");
+		expect(inspector.peerRows.paneOpen).toBe(false);
+	});
+
+	test("an open peer pane follows the cursor and closes when it leaves", async () => {
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{ peerRows: async () => peerState([peer(), peer({ name: "second", ref: "zz99", status: "idle", id: "p2", instanceId: "i2" })]) },
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		inspector.moveSelection(1);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		// Moving to the next peer moves the pane with it.
+		inspector.moveSelection(1);
+		expect(inspector.peerIndex).toBe(1);
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		expect((inspector.render(100) as string[]).join("\n")).toContain("Peer second");
+		// Leaving the peer rows closes the pane.
+		inspector.moveSelection(-1);
+		inspector.moveSelection(-1);
+		expect(inspector.peerIndex).toBe(-1);
+		expect(inspector.peerRows.paneOpen).toBe(false);
+	});
+
+	test("jumping to a group clears the peer selection and its pane", async () => {
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{ peerRows: async () => peerState([peer()]) },
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		inspector.moveSelection(1);
+		expect(inspector.peerIndex).toBe(0);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		inspector.jumpToGroup(1);
+		expect(inspector.peerIndex).toBe(-1);
 		expect(inspector.peerRows.paneOpen).toBe(false);
 	});
 });

@@ -468,7 +468,10 @@ export class TaskInspector implements Component {
 		this.selected = moved.selected;
 		this.peerIndex = moved.peerIndex;
 		this.messages.focused = moved.messagesFocused;
+		// The peer pane follows an open pane's peer; leaving the peer rows
+		// closes it. A closed pane stays closed on cursor movement alone.
 		if (moved.peerIndex < 0) this.peerRows.closePane();
+		else this.peerRows.followPane(this.peerRows.selectable[moved.peerIndex]?.ref);
 		this.resetSelection(true);
 		this.requestRender();
 	}
@@ -523,6 +526,8 @@ export class TaskInspector implements Component {
 		if (idx < 0) return;
 		this.selected = idx;
 		this.messages.focused = false;
+		this.peerIndex = -1;
+		this.peerRows.closePane();
 		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;
@@ -1032,7 +1037,7 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true);
+				this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
 				if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
 					out.push("");
 					out.push(...messageSectionLines(peerMessages, rows - out.length - 1, listWidth, theme, this.messages.focused));
@@ -1111,7 +1116,7 @@ export class TaskInspector implements Component {
 			});
 			// A dropped trailing group leaves a blank nobody needs.
 			while (out.length > 0 && out[out.length - 1] === "") out.pop();
-			this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true);
+			this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
 			// Tiny-budget floor: on a very short terminal the group chrome (title,
 			// blank) can consume every row the allocator sees, leaving no task at
 			// all. Showing the selected row with no chrome is strictly more useful
