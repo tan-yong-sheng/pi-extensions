@@ -56,6 +56,9 @@ function delivery(agentDirPath: string, sessionId: string | null, send: ReturnTy
 		sessionId,
 		authority: "AUTHORITY",
 		send,
+		// Batching off by default, so the per-frame tests keep asserting the
+		// per-frame behaviour. The batch tests ask for it explicitly.
+		batchWindowMs: 0,
 		...extra,
 	});
 }
