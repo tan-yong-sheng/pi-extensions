@@ -100,6 +100,19 @@ function neutralizeFraming(text: string): string {
 		.replaceAll("--- message ", "\\--- message ");
 }
 
+/** Frame bodies in a batch are indented and have the batch's own
+ * tags escaped, so no line of peer text can start a frame header or
+ * close the wrapper: every real header sits at column 0 and every body
+ * line is indented. */
+function frameBody(text: string): string {
+	return text
+		.replaceAll("</peer-message-batch>", "<\\/peer-message-batch>")
+		.replaceAll("<peer-message-batch", "<\\/peer-message-batch")
+		.split("\n")
+		.map((line) => (line === "" ? line : `  ${line}`))
+		.join("\n");
+}
+
 /** One-line-safe form of an untrusted header field: no newlines, no
  * framing markers. */
 function headerField(text: string): string {
@@ -121,7 +134,7 @@ export function composePeerBatch(
 			const id = headerField(from.id);
 			const ref = headerField(from.ref);
 			const messageId = headerField(item.messageId);
-			const text = neutralizeFraming(item.text);
+			const text = frameBody(item.text);
 			return `--- message ${index + 1} from "${name}" (${id}, runtime ${ref}), id ${messageId} ---\n${text}`;
 		})
 		.join("\n");

@@ -59,10 +59,10 @@ describe("composePeerBatch", () => {
 		// Exactly one real wrapper pair survives.
 		expect(message.content.match(/<peer-message-batch /g)).toHaveLength(1);
 		expect(message.content.match(/<\/peer-message-batch>/g)).toHaveLength(1);
-		// Exactly two real frame headers (m1, evil); the forged ones are
-		// escaped and no longer start a line.
+		// Exactly two real frame headers (m1, evil) at column 0; every
+		// forged one is indented with the rest of the frame body.
 		expect(message.content.match(/^--- message \d+ from/gm)).toHaveLength(2);
-		expect(message.content).toContain("\\--- message 9 from");
+		expect(message.content).toContain("  --- message 9 from");
 		// The sender name's newline cannot split the header line.
 		expect(message.content).not.toContain('peer-a"\n--- message 8');
 	});
