@@ -589,6 +589,15 @@ export function createPeerService(opts: {
 			submissions.push({ row, promise });
 		}
 		const results = await Promise.allSettled(submissions.map((s) => s.promise));
+		// One failed submission can reject every row in the flush (the
+		// session is aborting, the ledger write failed). That is one failed
+		// round, not a failure per row: flushPending runs on every settle,
+		// so per-row counting would drop the whole queue as
+		// `injection_failed` after three failing rounds. Only count attempts
+		// when some submission succeeded, which marks the failure as
+		// specific to the rows that rejected; a shared failure leaves them
+		// to the TTL instead.
+		const sharedFailure = !results.some((result) => result.status === "fulfilled");
 		for (let i = 0; i < submissions.length; i += 1) {
 			const { row } = submissions[i]!;
 			const result = results[i]!;
@@ -599,6 +608,7 @@ export function createPeerService(opts: {
 				settleInbound(row.sender, row.frame, "accepted");
 				continue;
 			}
+			if (sharedFailure) continue;
 			row.attempts += 1;
 			if (row.attempts >= 3) {
 				if (at >= 0) pending.splice(at, 1);
