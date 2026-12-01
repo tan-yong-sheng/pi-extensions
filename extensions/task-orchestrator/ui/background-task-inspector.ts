@@ -17,8 +17,9 @@ import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import type { InboxState } from "./inbox-state.ts";
-import { messageBodyRows, messageCounts, messagePaneRows, messageSectionRow, type PeerMessages } from "./message-section.ts";
+import { hasMessageTraffic, messageBodyRows, messageCounts, messagePaneRows, messageSectionLines, type PeerMessages } from "./message-section.ts";
 import { PeerRows, type PeerRowsFn } from "./peer-section.ts";
+import { stepCursor } from "./overlay-cursor.ts";
 import { MessagePane } from "./message-pane.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { downstreamOffer, modalBanner, preStartReason } from "./inspector-prompts.ts";
@@ -84,6 +85,7 @@ export class TaskInspector implements Component {
 	 * away from it. */
 	private readonly messages: MessagePane;
 	private expanded = false;
+	private peerIndex = -1;
 	private output = "";
 	// Control-inbox state for the SELECTED task, for the Details pane's
 	// `Inbox` row. Refreshed on the same poll tick as the log, so a steer
@@ -238,6 +240,11 @@ export class TaskInspector implements Component {
 			}
 		}
 		if (matchesKey(data, "escape")) {
+			if (this.peerRows.paneOpen) {
+				this.peerRows.closePane();
+				this.requestRender();
+				return;
+			}
 			if (this.expanded) {
 				this.stopFollow();
 				this.expanded = false;
@@ -330,13 +337,18 @@ export class TaskInspector implements Component {
 				this.requestRender();
 				return;
 			}
+			if (this.peerIndex >= 0) {
+				const peer = this.peerRows.selectable[this.peerIndex];
+				if (peer) this.peerRows.togglePane(peer.ref);
+				this.requestRender();
+				return;
+			}
 			void this.toggleDetails();
 			return;
 		}
-		// While the Messages row is focused, task actions (stop/restart/clear/
-		// deep output) have no task to act on; swallow them rather than letting
-		// a modal arm against an undefined selection.
-		if (this.messages.focused) return;
+		// Task actions have no task to act on while a peer or the Messages row
+		// is focused; swallow them rather than arming a modal on nothing.
+		if (this.messages.focused || this.peerIndex >= 0) return;
 		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
 		if (data === "k" || data === "K") {
 			this.armStopConfirm();
@@ -445,26 +457,21 @@ export class TaskInspector implements Component {
 
 	private moveSelection(delta: number): void {
 		const ordered = this.orderedTasks();
-		// The Messages row only exists while there are messages to show; a
-		// focused row that stopped rendering would swallow the cursor.
-		const hasMessages = this.messages.hasMessages();
-		if (this.messages.focused && !hasMessages) {
-			this.messages.focused = false;
-			this.expanded = false;
-		}
-		const rows = ordered.length + (hasMessages ? 1 : 0); // +1: the Messages row below them
-		if (rows === 0) return;
-		// Messages renders below the task list (see buildList), so it is the
-		// LAST row, not the first: navigation follows the visible order.
-		const messagesIndex = ordered.length;
-		const at = this.messages.focused ? messagesIndex : this.selected;
-		const next = Math.min(Math.max(0, at + delta), rows - 1);
-		// Leaving the Messages row collapses its pane: `expanded` now belongs
-		// to the task the cursor lands on, and a stale message pane would
-		// render under that task's header.
-		if (this.messages.focused && next !== messagesIndex) this.expanded = false;
-		this.messages.focused = hasMessages && next === messagesIndex;
-		this.selected = Math.max(0, Math.min(next, ordered.length - 1));
+		const moved = stepCursor(
+			{ selected: this.selected, peerIndex: this.peerIndex, messagesFocused: this.messages.focused },
+			delta,
+			ordered.length,
+			this.peerRows.renderedCount,
+			this.messages.hasMessages(),
+		);
+		if (!moved) return;
+		this.selected = moved.selected;
+		this.peerIndex = moved.peerIndex;
+		this.messages.focused = moved.messagesFocused;
+		// The peer pane follows an open pane's peer; leaving the peer rows
+		// closes it. A closed pane stays closed on cursor movement alone.
+		if (moved.peerIndex < 0) this.peerRows.closePane();
+		else this.peerRows.followPane(this.peerRows.selectable[moved.peerIndex]?.ref);
 		this.resetSelection(true);
 		this.requestRender();
 	}
@@ -519,6 +526,8 @@ export class TaskInspector implements Component {
 		if (idx < 0) return;
 		this.selected = idx;
 		this.messages.focused = false;
+		this.peerIndex = -1;
+		this.peerRows.closePane();
 		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;
@@ -876,12 +885,13 @@ export class TaskInspector implements Component {
 		// actually restartable (any done state, incl. stopped — the daemon
 		// accepts `restart -i` on all of them) — otherwise the static
 		// label lies on running tasks while `armRestartConfirm` no-ops.
-		const hintSel = this.messages.focused ? undefined : this.orderedTasks()[this.selected];
+		// A focused peer row swallows the task keys, so the hints go with it.
+		const hintSel = this.messages.focused || this.peerIndex >= 0 ? undefined : this.orderedTasks()[this.selected];
 		const hintState = hintSel ? taskState(hintSel) : undefined;
 		const hintCanStop = !!hintSel && isActiveTask(hintSel);
 		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done";
 		const hintCanWatch = !!hintSel && !!hintState && hintState.state === "running";
-		const hintClearable = this.finishedCount(false) > 0;
+		const hintClearable = this.peerIndex < 0 && this.finishedCount(false) > 0;
 		const hintHasEdge = !!hintSel && (((taskMetadata(hintSel).chainAfter ?? []).length > 0) || this.tasks.some((t) => (taskMetadata(t).chainAfter ?? []).includes(hintSel.id)));
 
 		// ── Geometry ────────────────────────────────────────────────────
@@ -893,17 +903,22 @@ export class TaskInspector implements Component {
 		// divide the rows instead.
 		const budget = overlayRowBudget(this.terminalRows());
 		const ordered = this.orderedTasks();
-		const selectedTask = this.messages.focused ? undefined : ordered[this.selected];
+		// A peer row that stopped rendering cannot stay focused.
+		if (this.peerIndex >= this.peerRows.renderedCount) this.peerIndex = -1;
+		const selectedTask = this.messages.focused || this.peerIndex >= 0 ? undefined : ordered[this.selected];
 		const hasDetails = this.expanded && !!selectedTask;
 		const hasMessages = this.expanded && this.messages.focused;
-		const detailOpen = hasDetails || hasMessages;
+		const hasPeerPane = this.peerRows.paneOpen;
+		const detailOpen = hasDetails || hasMessages || hasPeerPane;
 		// The pane split is a function of BOTH width and whether Details is open.
 		// Keying it on width alone drew the divider on a collapsed list, leaving
 		// an empty right half and stealing most of the list's columns.
 		const pane = detailOpen ? twoPaneSplit(contentWidth) : null;
 		const listWidth = pane ? pane.list : contentWidth;
 		const detailWidth = pane ? pane.details : contentWidth;
-		const listHint = `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const listHint = this.peerIndex >= 0
+			? "w/s move · Enter details · Esc close"
+			: `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
 			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · ${outputHint(this.deep)} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
@@ -991,13 +1006,13 @@ export class TaskInspector implements Component {
 			{ title: "Shell commands", tasks: shellTasks },
 		].filter((g) => g.tasks.length > 0);
 		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
-		// Peer messages are session state.
-		const messagesRow = messageSectionRow(this.peerMessages(), listWidth, this.theme);
-		// The focused Messages row gets the same `❯` marker task rows use, so
-		// the cursor is never on a row that gives no sign of it.
-		const messagesLine = messagesRow
-			? ` ${this.messages.focused ? theme.fg("accent", "❯ ") : ""}${messagesRow}`
-			: "";
+		// Peer messages are session state. The section lists unsettled traffic
+		// only; settled rows are counted in its title.
+		const peerMessages = this.peerMessages();
+		const hasTraffic = hasMessageTraffic(peerMessages);
+		// Smallest useful section is gap + title + one body row; reserve it so
+		// groups cannot spend the rows that keep the pane reachable.
+		const messagesReserve = hasTraffic ? MESSAGES_SECTION_ROWS + 1 : 0;
 		const renderRow = (task: PueueTask): string => {
 			const presentation = statusPresentation(task);
 			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
@@ -1027,8 +1042,13 @@ export class TaskInspector implements Component {
 				// frame and the tail the whole budget).
 				if (rows < 1) return out;
 				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				this.peerRows.appendPeers(out, rows - out.length - (messagesLine ? 1 : 0), listWidth, theme);
-				if (messagesLine && rows >= 2) out.push(messagesLine);
+				this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
+				// The separator costs a row: budget the section before pushing it.
+				if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
+					const messageBudget = rows - out.length - 1;
+					out.push("");
+					out.push(...messageSectionLines(peerMessages, messageBudget, listWidth, theme, this.messages.focused));
+				}
 				return out.slice(0, rows);
 			}
 			// A budget too small for the summary fence AND a task row must not
@@ -1037,10 +1057,9 @@ export class TaskInspector implements Component {
 			// task row to — leaving the overlay with neither the summary nor a
 			// task. The fence only shows when what is left can still render a
 			// group title plus a task.
-			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - (messagesRow ? MESSAGES_SECTION_ROWS : 0);
+			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - messagesReserve;
 			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
 			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
-			const messageSeparatorRows = messagesRow && rows - summaryCost - groups.length * GROUP_CHROME_ROWS >= MESSAGES_SECTION_ROWS ? 1 : 0;
 			if (showSummary) {
 				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}${this.peerTotal > 0 ? theme.fg("dim", ` · peers ${this.peerTotal}`) : ""}`);
 				out.push("");
@@ -1057,7 +1076,7 @@ export class TaskInspector implements Component {
 					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
 						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
 				})),
-				Math.max(0, rows - summaryCost - messageSeparatorRows - (messagesRow ? 1 : 0)),
+				Math.max(0, rows - summaryCost - messagesReserve),
 				// The group holding the cursor is never released.
 				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
 			);
@@ -1104,7 +1123,7 @@ export class TaskInspector implements Component {
 			});
 			// A dropped trailing group leaves a blank nobody needs.
 			while (out.length > 0 && out[out.length - 1] === "") out.pop();
-			if (this.peerRows.appendPeers(out, rows - out.length - (messagesLine ? (messageSeparatorRows ? 2 : 1) : 0) - 1, listWidth, theme)) out.push("");
+			this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
 			// Tiny-budget floor: on a very short terminal the group chrome (title,
 			// blank) can consume every row the allocator sees, leaving no task at
 			// all. Showing the selected row with no chrome is strictly more useful
@@ -1118,14 +1137,16 @@ export class TaskInspector implements Component {
 					// `slice(0, rows)` drop the task instead of the heading.
 					out.length = 0;
 					out.push(renderRow(focus));
+					this.peerRows.resetRender();
 				}
 			}
 			// Hard guarantee: the summary block alone can exceed a tiny budget
 			// (it is emitted before any group allocation runs), and the frame must
 			// never be taller than the host will composite.
-			if (messagesLine) {
-				if (messageSeparatorRows) out.push("");
-				out.push(messagesLine);
+			if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
+				const messageBudget = rows - out.length - 1;
+				out.push("");
+				out.push(...messageSectionLines(peerMessages, messageBudget, listWidth, theme, this.messages.focused));
 			}
 			return out.slice(0, rows);
 		};
@@ -1138,7 +1159,9 @@ export class TaskInspector implements Component {
 		const messageSelected = this.messages.selected();
 		// The header counts every message, not just the rows the pane renders.
 		const messageTotals = messageCounts(this.peerMessages());
-		const detailCell: string[] = hasMessages
+		const detailCell: string[] = hasPeerPane
+			? this.peerRows.detailLines(this.peerMessages(), detailWidth, theme)
+			: hasMessages
 			? [
 				` ${theme.fg("accent", theme.bold(`Messages (${messageTotals.total})`))}`,
 				...messagePaneRows(this.peerMessages(), this.messages.selectedId ?? null, detailWidth, theme),
@@ -1242,13 +1265,16 @@ export class TaskInspector implements Component {
 			}
 		}
 
+		// The pane's own identity, muted: correlates this terminal with peer
+		// rows in other terminals' overlays without counting itself as a peer.
+		const selfRef = this.peerMessages().inbox?.self.ref;
 		return composeFrame({
 			theme,
 			metrics,
 			innerWidth,
 			rightPadding,
 			pane,
-			title: `Tasks · Current session (${count})`,
+			title: `Tasks · Current session (${count})${selfRef ? ` · you: ${selfRef}` : ""}`,
 			frame: plan.frame,
 			hint: showHint ? headerHint : null,
 			topSpacer: showSpacers,

@@ -1,6 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import type { PeerRow } from "../peer/peer-rows.ts";
+import { listRowLine, type PueueState } from "../model/task-state.ts";
+import { peerTasks, type PeerRow, type PeerState } from "../peer/peer-rows.ts";
+import { messageRows, pendingMessageRows, peerLabel, type PeerMessages } from "./message-section.ts";
 
 export type { PeerRow } from "../peer/peer-rows.ts";
 
@@ -8,7 +10,7 @@ export type { PeerRow } from "../peer/peer-rows.ts";
  * Source the inspector polls once per tick for the peer rows. Kept as a
  * function so the overlay stays free of the peer registry and Pueue.
  */
-export type PeerRowsFn = () => Promise<readonly PeerRow[]>;
+export type PeerRowsFn = () => Promise<PeerState>;
 
 /**
  * Cached peer rows, refreshed on the inspector's poll tick. `refresh()`
@@ -17,6 +19,9 @@ export type PeerRowsFn = () => Promise<readonly PeerRow[]>;
  */
 export class PeerRows {
 	private rows: readonly PeerRow[] = [];
+	private snapshot: PueueState | undefined;
+	private rendered = 0;
+	private paneRef: string | null = null;
 	private readonly source: PeerRowsFn | undefined;
 
 	constructor(source?: PeerRowsFn) {
@@ -30,17 +35,138 @@ export class PeerRows {
 
 	async refresh(): Promise<void> {
 		try {
-			this.rows = this.source ? await this.source() : [];
+			const state = this.source ? await this.source() : { rows: [] };
+			this.rows = state.rows;
+			this.snapshot = state.snapshot;
 		} catch {
 			/* keep last known rows */
 		}
 	}
 
+	/** Peers the section can show (capped); the selection space uses the
+	 * same order and cap as peerSectionLines. */
+	get selectable(): readonly PeerRow[] {
+		return this.rows.slice(0, PEERS_MAX_ROWS);
+	}
+
+	/** Peer rows the last appendPeers actually rendered; the cursor must not
+	 * land on a peer the budget hid. */
+	get renderedCount(): number {
+		return this.rendered;
+	}
+
+	get paneOpen(): boolean {
+		return this.paneRef !== null;
+	}
+
+	/** Enter on a peer row: open its pane, or close it when already open. */
+	togglePane(ref: string): void {
+		this.paneRef = this.paneRef === ref ? null : ref;
+	}
+
+	closePane(): void {
+		this.paneRef = null;
+	}
+
+	/** Move an open pane onto another peer. A closed pane stays closed:
+	 * hovering the cursor over a peer must not open detail the user did
+	 * not ask for. */
+	followPane(ref: string | undefined): void {
+		if (this.paneRef === null) return;
+		this.paneRef = ref ?? null;
+	}
+
+	/** Drop the render count when the caller discarded the section rows
+	 * after appendPeers (the tiny-budget floor), so the cursor cannot land
+	 * on peers that were never shown. */
+	resetRender(): void {
+		this.rendered = 0;
+	}
+
+	private panePeer(): PeerRow | undefined {
+		return this.paneRef === null ? undefined : this.rows.find((p) => p.ref === this.paneRef);
+	}
+
+	/** Detail pane content for the open peer: identity, its managed tasks
+	 * from the cached snapshot, messages with it, and its idle/busy
+	 * notifications. All data is local to this machine (ADR-0013 governs
+	 * what crosses the peer protocol, not what the human's overlay shows). */
+	detailLines(messages: PeerMessages, width: number, theme: Theme): string[] {
+		const peer = this.panePeer();
+		if (!peer) return [];
+		const tasks = peerTasks(peer, this.snapshot);
+		const label = peerLabel(peer.name, peer.ref);
+		const withPeer = messageRows(messages).filter((m) =>
+			m.direction === "in"
+				? m.id.startsWith(`in:${peer.instanceId}:`)
+				: targetsPeer(m.peer, peer, label),
+		);
+		// Messages still waiting on admission are traffic with this peer too:
+		// a queued inbound never reaches the history ring, so without this
+		// the pane would look silent while the queue holds work.
+		for (const row of pendingMessageRows(messages)) {
+			if (row.direction === "in" && row.peer.endsWith(`[${peer.ref}]`)) withPeer.push(row);
+		}
+		withPeer.sort((a, b) => b.at - a.at);
+		const notifies = (messages.inbox?.notifies ?? [])
+			.filter((n) => n.instanceId === peer.instanceId)
+			.slice(-5);
+		// Local time, like the message rows: a peer pane that shows UTC next
+		// to local stamps reads as two different clocks.
+		const stamp = (at: number): string => {
+			const date = new Date(at);
+			if (Number.isNaN(date.getTime())) return "?";
+			return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+		};
+		const out: string[] = [];
+		out.push(` Peer ${peer.name} [${peer.ref}] ${theme.fg(peer.status === "busy" ? "warning" : "muted", peer.status)}`);
+		out.push(` ${theme.fg("dim", `cwd: ${peer.cwd}`)}`);
+		if (peer.activity) out.push(` ${theme.fg("dim", `activity: ${peer.activity}`)}`);
+		out.push("");
+		out.push(` Active tasks (${tasks.length})`);
+		if (tasks.length === 0) out.push("  none");
+		for (const task of tasks.slice(0, 8)) out.push(` ${truncateToWidth(listRowLine(task), width - 1)}`);
+		if (tasks.length > 8) out.push(`  … ${tasks.length - 8} more`);
+		out.push("");
+		out.push(` Messages (${withPeer.length})`);
+		if (withPeer.length === 0) out.push("  none");
+		for (const m of withPeer.slice(0, 5)) {
+			out.push(`  ${m.direction === "in" ? "←" : "→"} ${m.peer} ${m.state} ${stamp(m.at)} "${m.summary}"`);
+		}
+		if (withPeer.length > 5) out.push(`  … ${withPeer.length - 5} more`);
+		if (notifies.length > 0) {
+			out.push("");
+			out.push(" Notifications");
+			for (const n of notifies) {
+				const date = new Date(n.at);
+				const when = Number.isNaN(date.getTime())
+					? "?"
+					: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${stamp(n.at)}`;
+				out.push(`  ${n.kind} ${when}${n.status ? ` "${n.status}"` : ""}`);
+			}
+		}
+		return out;
+	}
+
 	/** Append the section to `out` within `maxRows`; returns whether any row
 	 * was added so the caller can add its own separator. */
-	appendPeers(out: string[], maxRows: number, width: number, theme: Theme): boolean {
-		const lines = peerSectionLines(this.rows, maxRows, width, theme);
-		if (lines.length === 0) return false;
+	/** Append the section, optionally preceded by the blank row every section
+	 * title needs. `maxRows` covers the pad too, so callers budget one number. */
+	appendPeers(
+		out: string[],
+		maxRows: number,
+		width: number,
+		theme: Theme,
+		padTop = false,
+		focusedIndex = -1,
+	): boolean {
+		const lines = peerSectionLines(this.rows, maxRows - (padTop ? 1 : 0), width, theme, focusedIndex);
+		this.rendered = peerSectionVisible(this.rows, maxRows - (padTop ? 1 : 0));
+		if (lines.length === 0) {
+			this.paneRef = null;
+			return false;
+		}
+		if (padTop) out.push("");
 		out.push(...lines);
 		return true;
 	}
@@ -63,11 +189,30 @@ export class PeerRows {
  * the task list, so the rest collapse into the pager line. */
 export const PEERS_MAX_ROWS = 5;
 
-function peerLine(row: PeerRow, width: number, theme: Theme): string {
+/** Whether an outbound message target names this peer.
+ *
+ * The outbox stores the target as the user typed it (name, session uuid,
+ * instance id, instance-id prefix, or `name [ref]`), so the pane must accept
+ * every form the resolver accepts - otherwise a send addressed by ref or id
+ * never appears in that peer's messages. */
+function targetsPeer(target: string, peer: PeerRow, label: string): boolean {
+	const wanted = target.trim().replace(/^@/, "");
+	if (!wanted) return false;
+	if (wanted === label || wanted === peer.name || wanted === peer.ref) return true;
+	// A full instance id or its prefix names the peer too.
+	if (peer.instanceId && (wanted === peer.instanceId || peer.instanceId.startsWith(wanted))) return true;
+	// The session uuid is the id the peer registers under.
+	return !!peer.id && wanted === peer.id;
+}
+
+function peerLine(row: PeerRow, width: number, theme: Theme, focused: boolean): string {
 	const status = theme.fg(row.status === "busy" ? "warning" : "muted", row.status);
 	const activity = row.activity ? theme.fg("dim", ` ${row.activity}`) : "";
+	// The marker matches the task rows' pointer column, so the cursor is
+	// visible wherever it lands.
+	const marker = focused ? theme.fg("accent", "❯") : " ";
 	return truncateToWidth(
-		`   ${row.name} [${row.ref}] ${status} ${theme.fg("dim", row.cwd)}${activity}`,
+		` ${marker}  ${row.name} [${row.ref}] ${status} ${theme.fg("dim", row.cwd)}${activity}`,
 		Math.max(0, width),
 	);
 }
@@ -84,20 +229,32 @@ export function peerSectionLines(
 	maxRows: number,
 	width: number,
 	theme: Theme,
+	focusedIndex = -1,
 ): string[] {
-	if (rows.length === 0 || maxRows < 2) return [];
+	const visible = peerSectionVisible(rows, maxRows);
+	if (visible < 1) return [];
 	// A fleet larger than the cap still shows its true count in the title and
 	// pager; only the first PEERS_MAX_ROWS peers are candidates for rows.
 	const pool = rows.slice(0, PEERS_MAX_ROWS);
 	const budget = maxRows - 1; // the title spends one row
 	const truncated = rows.length > budget || pool.length < rows.length;
-	const visible = Math.min(pool.length, truncated ? budget - 1 : budget);
-	if (visible < 1) return [];
 	const out = [` ${theme.fg("accent", theme.bold(`Peers (${rows.length})`))}`];
-	for (const row of pool.slice(0, visible)) out.push(peerLine(row, width, theme));
+	pool.slice(0, visible).forEach((row, index) => {
+		out.push(peerLine(row, width, theme, index === focusedIndex));
+	});
 	if (truncated) {
 		const hidden = rows.length - visible;
 		out.push(`   ${theme.fg("dim", `${visible} of ${rows.length} shown · ${hidden} hidden`)}`);
 	}
 	return out;
+}
+
+/** How many peer rows peerSectionLines renders for this budget; the
+ * inspector's selection space must not exceed it. */
+export function peerSectionVisible(rows: readonly PeerRow[], maxRows: number): number {
+	if (rows.length === 0 || maxRows < 2) return 0;
+	const pool = Math.min(rows.length, PEERS_MAX_ROWS);
+	const budget = maxRows - 1; // the title spends one row
+	const truncated = rows.length > budget || pool < rows.length;
+	return Math.min(pool, truncated ? budget - 1 : budget);
 }
