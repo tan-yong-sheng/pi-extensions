@@ -1,41 +1,62 @@
-// pr-threads.ts — the review-thread command, named the same way everywhere it
-// is offered.
+// pr-threads.ts — the review-thread commands, named the same way everywhere
+// they are offered.
 //
-// The `pr_review_thread` tool used to live in this repo as a Pi tool. It is
-// now the `pr-review-threads` agent skill: the same GraphQL, but as a script
-// the agent runs, so the capability costs no tool schema and the skill stays
-// portable outside this extension. The merge guard still needs to name the
-// command that clears an unresolved-thread block, so the path is spelled once
-// here, exactly as `lib/pr-wait.ts` does for the babysit-pr watcher.
+// These used to name a script installed by an agent skill, which made a
+// user-installed skill a hard dependency of an extension: when the skill was
+// renamed, every unresolved-thread remedy became a command that does not
+// exist, and the guard had to warn about it at session start. An extension
+// must work with nothing but the binaries it already needs (`gh` here), so the
+// commands below are plain `gh api graphql` — ADR-0008.
 
-import { homedir } from "node:os";
 import { shellQuote } from "./shell-quote.ts";
 
-/** Where the pr-review-threads skill installs its script. */
-export const PR_THREADS_SCRIPT = `${homedir()}/.pi/agent/skills/pr-review-threads/scripts/pr-threads`;
-
 /**
- * The command that lists the unresolved review threads of one pull request.
- * `repo` is the `owner/name` slug when the merge targets another repository.
- *
- * Always the installed skill path, never a bare `pr-threads`: a PATH lookup
- * could resolve to another user's script. When the skill is not installed the
- * command fails loudly with the exact path to install, which is the warning.
+ * Unresolved threads of one pull request, one page of 100.
+ * `isResolved`/`isOutdated` let the reader skip threads GitHub still lists but
+ * a reviewer already handled.
  */
-export function prThreadsListCommand(pr: number | string, repo?: string): string {
-	const args = [PR_THREADS_SCRIPT, "list", shellQuote(String(pr))];
-	if (repo) args.push("--repo", shellQuote(repo));
-	return args.join(" ");
+const LIST_QUERY =
+	"query($owner:String!,$repo:String!,$number:Int!){" +
+	"repository(owner:$owner,name:$repo){pullRequest(number:$number){" +
+	"reviewThreads(first:100){nodes{id isResolved isOutdated path line}}" +
+	"}}}";
+
+/** Close one review thread by the node id the listing printed. */
+const RESOLVE_MUTATION =
+	"mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}";
+
+/** The `owner` and `name` of an `owner/name` slug, or null when it is malformed. */
+function splitSlug(slug: string): { owner: string; name: string } | null {
+	const [owner, name] = slug.split("/");
+	return owner && name ? { owner, name } : null;
 }
 
 /**
- * The command that resolves one review thread of a pull request.
- *
- * The thread id is left as a placeholder: the caller appends the id the
- * listing printed, then the disposition the skill requires.
+ * The command that lists the unresolved review threads of one pull request.
+ * `repo` is the `owner/name` slug when the merge targets another repository;
+ * without it the owner and name come from the current checkout's `origin`.
  */
-export function prThreadsResolveCommand(pr: number | string, repo?: string): string {
-	const args = [PR_THREADS_SCRIPT, "resolve", shellQuote(String(pr))];
-	if (repo) args.push("--repo", shellQuote(repo));
-	return args.join(" ");
+export function prThreadsListCommand(pr: number | string, repo?: string): string {
+	const parts = repo ? splitSlug(repo) : null;
+	const owner = parts
+		? `owner=${shellQuote(parts.owner)}`
+		: `owner="$(gh repo view --json owner -q .owner.login)"`;
+	const name = parts
+		? `repo=${shellQuote(parts.name)}`
+		: `repo="$(gh repo view --json name -q .name)"`;
+	return [
+		"gh api graphql",
+		`-f ${shellQuote(`query=${LIST_QUERY}`)}`,
+		`-F ${owner}`,
+		`-F ${name}`,
+		`-F number=${shellQuote(String(pr))}`,
+	].join(" ");
+}
+
+/**
+ * The command that resolves one review thread. The thread id is left as a
+ * placeholder: the caller appends the id the listing printed.
+ */
+export function prThreadsResolveCommand(): string {
+	return `gh api graphql -f ${shellQuote(`query=${RESOLVE_MUTATION}`)} -F 'id=<THREAD_ID>'`;
 }

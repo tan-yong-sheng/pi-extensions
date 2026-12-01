@@ -21,10 +21,11 @@ GraphQL calls against the same API. Shipping it as a Pi tool made it
 4. **harder to inspect** — a tool call is opaque, while `scripts/pr-threads
    list 232` is a command the agent (and the reviewer) can read line by line.
 
-It was removed and repackaged as the `pr-review-threads` agent skill
-(`~/tan-yong-sheng/skills/pr-review-threads`), which the merge guard now points
-at by path, exactly as it already points at the `babysit-pr` watcher
-(`lib/pr-wait.ts`).
+It was removed and repackaged as an agent skill, and — at the time this ADR
+was written — the merge guard pointed at that skill by path, exactly as it
+already pointed at the CI watcher. ADR-0008 later reversed that specific
+step: the guard now names plain `gh` commands, because a skill is not
+something an extension may depend on.
 
 The opposite case is real and must not be swept away by this rule. A feature
 that is **shaped by Pi's own runtime** cannot be a skill, because a skill is
@@ -53,15 +54,19 @@ State that only Pi holds, or an effect only Pi can apply, is.
 scripts; it runs under any agent that can read files and run shell commands.
 Prefer it whenever the workflow is the *same procedure* for every agent.
 
-**4. An extension may name a skill, and must not re-implement it.** When a
-guard needs the agent to perform a workflow, it quotes the skill's command (see
-`lib/pr-wait.ts`, `lib/pr-threads.ts`): one implementation, one place to fix.
+**4. An extension may not name a skill at all.** (Superseded by ADR-0008: a
+hook's output may not point the agent at a skill or a skill script, because
+the skill lives outside the repo and may be absent.) When a guard needs the
+agent to perform a workflow, it quotes a command that exists on the machine:
+one implementation, one place to fix.
 
 **5. Moving a capability out of a tool is a normal, expected refactor.** The
 tool's protocol facts stay in the extension only where the extension itself
 needs them. After removing `pr_review_thread`, the merge guard kept
 `pr-lookup.ts` (`fetchHeadOid`, `fetchPullRequestById`) because the guard
-validates a head commit; the thread listing went to the skill.
+validates a head commit; the thread commands moved to `lib/pr-threads.ts`, and
+the procedure that surrounds them went to a skill (see ADR-0008 for the limit:
+the guard's remedy is plain `gh`).
 
 ## Consequences
 
@@ -75,14 +80,15 @@ validates a head commit; the thread listing went to the skill.
 - The extensions repo can lose a tool without losing the ability: the skill is
   installed per-agent, and `~/.pi/agent/skills/<name>` symlinked to the shared
   library keeps this harness working.
-- **Enforcement moves with the capability.** The tool enforced ownership of a
-  thread and required a disposition on resolve. Those guards now live in the
-  skill script (`scripts/pr-threads`): it verifies the thread belongs to the PR
-  before replying or resolving, refuses a resolve without `--disposition`,
-  requires `--reason` for `non-actionable`, refuses bulk resolve on a truncated
-  listing, and answers `gh` calls with a timeout. The cost of the move is that
-  those rules are now enforced by a script outside this repo, so the script
-  needs its own tests rather than the extension's suite.
+- **Enforcement moves with the capability, but a guard still names only
+  commands it can run.** The tool enforced ownership of a thread and required
+  a disposition on resolve. Those rules now live in the skill's script, where
+  the procedure is written down once. What the merge guard owes the agent is a
+  remedy that exists: since ADR-0008, it names `gh api graphql` instead of the
+  skill script, and its behaviour no longer changes when a skill is removed.
+  The cost of the move is that the disposition rules are enforced by a script
+  outside this repo, so the script needs its own tests rather than the
+  extension's suite.
 - A script that ships with a skill is the unit of review for that workflow: it
   is the only place the procedure is written down, so it carries the guards the
   tool used to carry.
