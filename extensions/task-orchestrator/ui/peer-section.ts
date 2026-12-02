@@ -1,6 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
+
+import type { DocRowInput } from "./overlay-document.ts";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { listRowLine, type PueueState } from "../model/task-state.ts";
+import { listRowLine, normalizeTask, type PueueState } from "../model/task-state.ts";
 import { peerTasks, type PeerRow, type PeerState } from "../peer/peer-rows.ts";
 import { messageRows, pendingMessageRows, peerLabel, type PeerMessages } from "./message-section.ts";
 
@@ -47,6 +49,13 @@ export class PeerRows {
 	 * same order and cap as peerSectionLines. */
 	get selectable(): readonly PeerRow[] {
 		return this.rows.slice(0, PEERS_MAX_ROWS);
+	}
+
+	/** Every live peer, uncapped. The overlay document has no per-section
+	 * row cap, so the document's peer rows are all of them; `selectable`
+	 * stays for the callers that still want the capped pool. */
+	get all(): readonly PeerRow[] {
+		return this.rows;
 	}
 
 	/** Peer rows the last appendPeers actually rendered; the cursor must not
@@ -121,11 +130,14 @@ export class PeerRows {
 		const out: string[] = [];
 		out.push(` Peer ${peer.name} [${peer.ref}] ${theme.fg(peer.status === "busy" ? "warning" : "muted", peer.status)}`);
 		out.push(` ${theme.fg("dim", `cwd: ${peer.cwd}`)}`);
-		if (peer.activity) out.push(` ${theme.fg("dim", `activity: ${peer.activity}`)}`);
+		if (peer.activity) out.push(` ${theme.fg("dim", peer.activity)}`);
 		out.push("");
 		out.push(` Active tasks (${tasks.length})`);
 		if (tasks.length === 0) out.push("  none");
-		for (const task of tasks.slice(0, 8)) out.push(` ${truncateToWidth(listRowLine(task), width - 1)}`);
+		// peerTasks() returns raw PueueTask rows; listRowLine reads the
+		// normalized shape (state/result/age/exitCode), so normalize first or
+		// the state column renders as [undefined].
+		for (const task of tasks.slice(0, 8)) out.push(` ${truncateToWidth(listRowLine(normalizeTask(task, peer.id)), width - 1)}`);
 		if (tasks.length > 8) out.push(`  … ${tasks.length - 8} more`);
 		out.push("");
 		out.push(` Messages (${withPeer.length})`);
@@ -218,12 +230,38 @@ function peerLine(row: PeerRow, width: number, theme: Theme, focused: boolean): 
 }
 
 /**
+ * One document row per peer, every peer, no budget and no pager.
+ *
+ * The overlay document scrolls over all of them, so the cap that the
+ * viewport-based section had no longer applies. The line is the same one
+ * `peerSectionLines` draws, so a peer reads the same in both; the id is
+ * what lets the document cursor name the row across polls.
+ */
+export function peerDocRows(
+	rows: readonly PeerRow[],
+	width: number,
+	theme: Theme,
+	focusedRef?: string,
+): DocRowInput[] {
+	return rows.map((row) => ({
+		kind: "peer" as const,
+		id: `peer:${row.ref}`,
+		peerRef: row.ref,
+		text: peerLine(row, width, theme, row.ref === focusedRef),
+	}));
+}
+
+/**
  * The section's content rows: title, one row per visible peer, and a pager
  * when peers are hidden. `maxRows` is the row budget for the whole section
  * (title included, trailing separator excluded). Returns `[]` when there are
  * no peers or when fewer than two rows fit — the caller then renders nothing,
  * which is the designed release order on a narrow terminal.
  */
+export function peerSectionTitle(count: number, theme: Theme): string {
+	return ` ${theme.fg("accent", theme.bold(`Peers (${count})`))}`;
+}
+
 export function peerSectionLines(
 	rows: readonly PeerRow[],
 	maxRows: number,
@@ -238,7 +276,7 @@ export function peerSectionLines(
 	const pool = rows.slice(0, PEERS_MAX_ROWS);
 	const budget = maxRows - 1; // the title spends one row
 	const truncated = rows.length > budget || pool.length < rows.length;
-	const out = [` ${theme.fg("accent", theme.bold(`Peers (${rows.length})`))}`];
+	const out = [peerSectionTitle(rows.length, theme)];
 	pool.slice(0, visible).forEach((row, index) => {
 		out.push(peerLine(row, width, theme, index === focusedIndex));
 	});

@@ -15,6 +15,7 @@ const peer = (overrides: Partial<PeerRow> = {}): PeerRow => ({
 	name: "worker",
 	ref: "a1b2",
 	status: "busy",
+	startedAt: 1_700_000_000_000,
 	cwd: "/tmp/worker",
 	...overrides,
 });

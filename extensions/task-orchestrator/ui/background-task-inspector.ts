@@ -12,27 +12,23 @@ import {
 import { taskMetadata } from "../model/task-label.ts";
 
 import { POLL_MS } from "../backend/pueue-process.ts";
-import { fitBody, fitTaskSummary } from "./overlay-layout.ts";
+import { fitBody, type OverlayTextMetrics } from "./overlay-layout.ts";
 import { composeFrame, frameTailRows } from "./overlay-frame.ts";
 import { findWorktreeRecord } from "./worktree-record.ts";
 import { buildDetailsRows, DEEP_OUTPUT_MAX_CHARS } from "./overlay-details.ts";
 import type { InboxState } from "./inbox-state.ts";
-import { hasMessageTraffic, messageBodyRows, messageCounts, messagePaneRows, messageSectionLines, type PeerMessages } from "./message-section.ts";
+import { hasMessageTraffic, messageBodyRows, messageCounts, messageStamp, type PeerMessages } from "./message-section.ts";
 import { PeerRows, type PeerRowsFn } from "./peer-section.ts";
-import { stepCursor } from "./overlay-cursor.ts";
+import { cursorRow, jumpSection as jumpDocSectionRow, moveCursor, reconcileDocumentCursor, sectionRanges, selectionAnchorId, selectionFromRow, snapToDataRow, viewport, type DocRow, type DocumentSelection } from "./overlay-document.ts";
+import { buildListDocument, sortTasks } from "./overlay-list-view.ts";
 import { MessagePane } from "./message-pane.ts";
 import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { downstreamOffer, modalBanner, preStartReason } from "./inspector-prompts.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
 	detailWindow,
-	allocateGroupRows,
-	GROUP_CHROME_ROWS,
-	MESSAGES_SECTION_ROWS,
 	overlayPlan,
 	overlayRowBudget,
-	priorityRows,
-	SUMMARY_ROWS,
 	twoPaneSplit,
 } from "./overlay-budget.ts";
 // chains++ (Step 1): chain row/grouping helpers no longer imported — the
@@ -58,23 +54,15 @@ function outputHint(deep: boolean): string {
 	return deep ? "o less" : "o more";
 }
 
-function sortTasks(tasks: PueueTask[]): PueueTask[] {
-	return [...tasks].sort((left, right) => {
-		const leftActive = isActiveTask(left);
-		const rightActive = isActiveTask(right);
-		if (leftActive !== rightActive) return leftActive ? -1 : 1;
-		const leftStatus = taskState(left);
-		const rightStatus = taskState(right);
-		const leftFailed = isFailedTask(left);
-		const rightFailed = isFailedTask(right);
-		if (leftFailed !== rightFailed) return leftFailed ? -1 : 1;
-		const leftCreated = typeof left.created_at === "string" ? Date.parse(left.created_at) : 0;
-		const rightCreated = typeof right.created_at === "string" ? Date.parse(right.created_at) : 0;
-		if (leftCreated !== rightCreated) return rightCreated - leftCreated;
-		return right.id - left.id;
-	});
-}
 
+/** Metrics for the pre-render document build in `ensureDocRows`: the row
+ * text is never shown, only the ids and order matter, so the fitters can
+ * be identity functions. */
+const STRUCTURE_METRICS: OverlayTextMetrics = {
+	visibleWidth: (value) => value.length,
+	truncate: (value) => value,
+	wrap: (value) => [value],
+};
 
 export class TaskInspector implements Component {
 	private tasks: PueueTask[] = [];
@@ -86,6 +74,10 @@ export class TaskInspector implements Component {
 	private readonly messages: MessagePane;
 	private expanded = false;
 	private peerIndex = -1;
+	/** The peer the cursor is on, by ref. `peerIndex` is its position in the
+	 * current row order, which a poll can reshuffle; the ref is what survives,
+	 * so refresh() re-derives the index from it. */
+	private selectedPeerRef: string | undefined;
 	private output = "";
 	// Control-inbox state for the SELECTED task, for the Details pane's
 	// `Inbox` row. Refreshed on the same poll tick as the log, so a steer
@@ -144,6 +136,18 @@ export class TaskInspector implements Component {
 	// Peer count cached per poll tick: the registry probe scans and stats
 	// every registration file, which is too much for render()'s redraw rate.
 	private peerTotal = 0;
+	// The list pane is one flat scrollable document (Subagents, Shell, Peers,
+	// Messages). `docCursor` indexes `docRows`; the semantic selection fields
+	// (`selected`, `peerIndex`, `messages.focused`) are derived from the row
+	// under it, so a poll that drops a row clamps the cursor instead of
+	// leaving the selection on a row that no longer exists.
+	private docRows: DocRow[] = [];
+	private docCursor = 0;
+	private docScroll = 0;
+	private docCursorId: string | undefined;
+	private docAnchor: string | undefined;
+	private docListWidth = 80;
+	private docViewRows = 0;
 
 	constructor(
 		private readonly theme: Theme,
@@ -250,22 +254,12 @@ export class TaskInspector implements Component {
 				this.expanded = false;
 				this.output = "";
 				this.detailsScroll = 0;
-				this.messages.resetScroll();
 				this.deep = false;
 				this.requestRender();
 				return;
 			}
 			this.done();
 			return;
-		}
-		if (this.messages.focused && this.expanded) {
-			// The message pane owns the keyboard while it is open: w/s move
-			// the selection through the merged in/out list, and the body pane
-			// shows the selected message. Task keys (k/r/o/f, tab groups)
-			// stay out of the way until the pane closes.
-			const { handled, changed } = this.messages.handleKey(data);
-			if (changed) this.requestRender();
-			if (handled) return;
 		}
 		if (this.expanded) {
 			if (matchesKey(data, "up") || data === "w" || data === "W") {
@@ -317,9 +311,29 @@ export class TaskInspector implements Component {
 				this.moveSelection(1);
 				return;
 			}
+			if (matchesKey(data, "home")) {
+				this.moveCursorTo(0);
+				return;
+			}
+			if (matchesKey(data, "end")) {
+				this.moveCursorTo(this.ensureDocRows().length - 1);
+				return;
+			}
+			if (matchesKey(data, "pageUp")) {
+				this.moveSelection(-this.docPageRows());
+				return;
+			}
+			if (matchesKey(data, "pageDown")) {
+				this.moveSelection(this.docPageRows());
+				return;
+			}
 		}
 		if (matchesKey(data, "tab")) {
-			this.cycleGroup(1);
+			this.jumpDocSection(1);
+			return;
+		}
+		if (matchesKey(data, "shift+tab")) {
+			this.jumpDocSection(-1);
 			return;
 		}
 		if (data === "[" || data === "]") {
@@ -327,18 +341,21 @@ export class TaskInspector implements Component {
 			return;
 		}
 		if (matchesKey(data, "return")) {
+			// A section header is a navigation stop, not a selection: Enter
+			// opens nothing on one.
+			if (cursorRow(this.ensureDocRows(), this.docCursor)?.kind === "section") return;
 			if (this.messages.focused) {
 				// Enter on the Messages row opens/closes its pane. The task
 				// Details path (toggleDetails) early-returns on a null
 				// selectedTask, so the messages row needs its own toggle.
 				this.expanded = !this.expanded;
-				this.messages.resetScroll();
+				this.detailsScroll = 0;
 				if (!this.expanded) this.messages.clearSelection();
 				this.requestRender();
 				return;
 			}
 			if (this.peerIndex >= 0) {
-				const peer = this.peerRows.selectable[this.peerIndex];
+				const peer = this.peerRows.all[this.peerIndex];
 				if (peer) this.peerRows.togglePane(peer.ref);
 				this.requestRender();
 				return;
@@ -346,9 +363,10 @@ export class TaskInspector implements Component {
 			void this.toggleDetails();
 			return;
 		}
-		// Task actions have no task to act on while a peer or the Messages row
-		// is focused; swallow them rather than arming a modal on nothing.
-		if (this.messages.focused || this.peerIndex >= 0) return;
+		// Task actions have no task to act on while a peer or a message row is
+		// focused, or while the cursor sits on a section header; swallow them
+		// rather than arming a modal on nothing.
+		if (this.messages.focused || this.peerIndex >= 0 || !this.cursorOnTaskRow()) return;
 		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
 		if (data === "k" || data === "K") {
 			this.armStopConfirm();
@@ -456,24 +474,151 @@ export class TaskInspector implements Component {
 	}
 
 	private moveSelection(delta: number): void {
-		const ordered = this.orderedTasks();
-		const moved = stepCursor(
-			{ selected: this.selected, peerIndex: this.peerIndex, messagesFocused: this.messages.focused },
-			delta,
-			ordered.length,
-			this.peerRows.renderedCount,
-			this.messages.hasMessages(),
-		);
-		if (!moved) return;
-		this.selected = moved.selected;
-		this.peerIndex = moved.peerIndex;
-		this.messages.focused = moved.messagesFocused;
+		const rows = this.ensureDocRows();
+		if (rows.length === 0) return;
+		this.moveCursorTo(moveCursor(rows, this.docCursor, delta));
+	}
+
+	/** One viewport of document rows for PageUp/PageDown. */
+	private docPageRows(): number {
+		return Math.max(1, this.docViewRows);
+	}
+
+	private moveCursorTo(index: number): void {
+		const rows = this.ensureDocRows();
+		if (rows.length === 0) return;
+		// 3A: a section header is structure, never a cursor stop, so every
+		// position funnels through here and lands on a data row.
+		const at = snapToDataRow(rows, index);
+		this.docCursor = at;
+		const row = rows[at];
+		this.docCursorId = row?.id;
+		if (row) this.applyCursorRow(row);
+		this.requestRender();
+	}
+
+	private jumpDocSection(dir: 1 | -1): void {
+		this.moveCursorTo(jumpDocSectionRow(this.ensureDocRows(), this.docCursor, dir));
+	}
+
+	/** The document's lead rows (summary fence, empty/loading line), shared
+	 * by the rendered document and the pre-render structure build so both
+	 * carry the same row ids. */
+	private docLeadInput(): { summary?: string; emptyText?: string } {
+		if (this.tasks.length === 0) {
+			return { emptyText: ` ${this.theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}` };
+		}
+		const activeCount = this.tasks.filter(isActiveTask).length;
+		if (activeCount === 0) return {};
+		const activeAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent && isActiveTask(t)).length;
+		const activeShell = activeCount - activeAgents;
+		const theme = this.theme;
+		return { summary: ` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}${this.peerTotal > 0 ? theme.fg("dim", ` · peers ${this.peerTotal}`) : ""}` };
+	}
+
+	/** The document for key handling before the first render: built at the
+	 * last rendered width (or a sane default) so movement works even when no
+	 * frame has been drawn yet. Row ids and order match the rendered
+	 * document; only the text is unformatted. */
+	private ensureDocRows(): DocRow[] {
+		if (this.docRows.length === 0) {
+			const agents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+			const shells = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+			this.docRows = buildListDocument({
+				theme: this.theme,
+				metrics: STRUCTURE_METRICS,
+				width: this.docListWidth,
+				agents,
+				shells,
+				peers: this.peerRows.all,
+				messages: this.peerMessages(),
+				nowIso: this.nowIso,
+				cursorId: this.docCursorId,
+				...this.docLeadInput(),
+			});
+			// Land on the row the selection points at, exactly as the first
+			// render does, so a key pressed before any frame moves from the
+			// selected task rather than from the document's first header.
+			this.reconcileDocCursor();
+		}
+		return this.docRows;
+	}
+
+	private selectionSnapshot(): DocumentSelection {
+		return {
+			selected: this.selected,
+			peerIndex: this.peerIndex,
+			selectedPeerRef: this.selectedPeerRef,
+			messagesFocused: this.messages.focused,
+			messagesSelectedId: this.messages.selectedId,
+		};
+	}
+
+	private applySelection(next: DocumentSelection): void {
+		this.selected = next.selected;
+		this.peerIndex = next.peerIndex;
+		this.selectedPeerRef = next.selectedPeerRef;
+		this.messages.focused = next.messagesFocused;
+		this.messages.selectedId = next.messagesSelectedId;
+	}
+
+	/** The document row id the semantic selection fields point at. Comparing
+	 * it across renders tells an external selection change (a poll clamp, a
+	 * chain step, a test poking `selected`) apart from the cursor sitting on
+	 * a section header, which leaves the selection alone. */
+	private anchorRowId(): string | undefined {
+		return selectionAnchorId(this.selectionSnapshot(), this.orderedTasks());
+	}
+
+	/** Keep the document cursor on a row that exists, following the semantic
+	 * selection when something other than a cursor move changed it. Never
+	 * called from key handling: movement goes through moveCursorTo. */
+	private reconcileDocCursor(): number {
+		const rows = this.docRows;
+		if (rows.length === 0) {
+			this.docCursor = 0;
+			this.docCursorId = undefined;
+			return 0;
+		}
+		const state = reconcileDocumentCursor(rows, this.anchorRowId(), {
+			index: this.docCursor,
+			id: this.docCursorId,
+			anchor: this.docAnchor,
+		});
+		this.docAnchor = state.anchor;
+		this.docCursor = state.index;
+		this.docCursorId = state.id;
+		// The cursor can land on a row without a key press (first render, a poll
+		// that moved it, an empty task list). Map that row onto the selection so
+		// Enter acts on what is under the cursor.
+		this.syncCursorSelection(rows[state.index]);
+		return state.index;
+	}
+
+	/** True when the document cursor sits on a task row: the only row kind
+	 * the task actions (k/r/c/o/f) and their hints apply to. */
+	private cursorOnTaskRow(): boolean {
+		return cursorRow(this.ensureDocRows(), this.docCursor)?.kind === "task";
+	}
+
+	/** Map a document row onto the semantic selection fields, without the side
+	 * effects a cursor move has (collapsing panes). Used by both the key path
+	 * and the render-time reconcile. */
+	private syncCursorSelection(row: DocRow | undefined): void {
+		const next = selectionFromRow(row, this.orderedTasks(), this.peerRows.all, this.selectionSnapshot());
+		if (next) this.applySelection(next);
+	}
+
+	/** Map the row under the cursor onto the semantic selection fields. A
+	 * section header is a navigation stop: it changes nothing. */
+	private applyCursorRow(row: DocRow): void {
+		this.syncCursorSelection(row);
 		// The peer pane follows an open pane's peer; leaving the peer rows
 		// closes it. A closed pane stays closed on cursor movement alone.
-		if (moved.peerIndex < 0) this.peerRows.closePane();
-		else this.peerRows.followPane(this.peerRows.selectable[moved.peerIndex]?.ref);
+		if (this.peerIndex < 0) this.peerRows.closePane();
+		else this.peerRows.followPane(this.peerRows.all[this.peerIndex]?.ref);
+		this.docAnchor = this.anchorRowId();
 		this.resetSelection(true);
-		this.requestRender();
 	}
 
 	/** Dependency walk for expanded Details (`←→`/`a`/`d` on a row with
@@ -527,6 +672,7 @@ export class TaskInspector implements Component {
 		this.selected = idx;
 		this.messages.focused = false;
 		this.peerIndex = -1;
+		this.selectedPeerRef = undefined;
 		this.peerRows.closePane();
 		this.modal = null;
 		this.stopFollow();
@@ -564,6 +710,14 @@ export class TaskInspector implements Component {
 				// last known count.
 			}
 			if (this.peerRows.enabled) await this.peerRows.refresh();
+			// Peer rows re-sort on every poll; re-derive the index from the ref
+			// so the cursor stays on the same peer instead of sliding to
+			// whatever now occupies the old position.
+			if (this.selectedPeerRef !== undefined) {
+				const peerIndex = this.peerRows.all.findIndex((peer) => peer.ref === this.selectedPeerRef);
+				this.peerIndex = peerIndex;
+				if (peerIndex < 0) this.selectedPeerRef = undefined;
+			}
 			const ordered = this.orderedTasks();
 			if (selectedId !== undefined) {
 				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
@@ -878,15 +1032,13 @@ export class TaskInspector implements Component {
 			wrap: (value: string, width: number) => wrapTextWithAnsi(value, width),
 		};
 		const count = this.tasks.length;
-		const hasAgents = this.tasks.some((t) => !!taskMetadata(t).subagentAgent);
-		const hasShell = this.tasks.some((t) => !taskMetadata(t).subagentAgent);
-		const groupHint = hasAgents && hasShell ? " · tab switch group" : "";
+		const groupHint = " · tab sections";
 		// Contextual hints: `r` only names restart when the selection is
 		// actually restartable (any done state, incl. stopped — the daemon
 		// accepts `restart -i` on all of them) — otherwise the static
 		// label lies on running tasks while `armRestartConfirm` no-ops.
 		// A focused peer row swallows the task keys, so the hints go with it.
-		const hintSel = this.messages.focused || this.peerIndex >= 0 ? undefined : this.orderedTasks()[this.selected];
+		const hintSel = this.messages.focused || this.peerIndex >= 0 || !this.cursorOnTaskRow() ? undefined : this.orderedTasks()[this.selected];
 		const hintState = hintSel ? taskState(hintSel) : undefined;
 		const hintCanStop = !!hintSel && isActiveTask(hintSel);
 		const hintCanRestart = !!hintSel && !!hintState && hintState.state === "done";
@@ -904,7 +1056,10 @@ export class TaskInspector implements Component {
 		const budget = overlayRowBudget(this.terminalRows());
 		const ordered = this.orderedTasks();
 		// A peer row that stopped rendering cannot stay focused.
-		if (this.peerIndex >= this.peerRows.renderedCount) this.peerIndex = -1;
+		if (this.peerIndex >= this.peerRows.all.length) {
+			this.peerIndex = -1;
+			this.selectedPeerRef = undefined;
+		}
 		const selectedTask = this.messages.focused || this.peerIndex >= 0 ? undefined : ordered[this.selected];
 		const hasDetails = this.expanded && !!selectedTask;
 		const hasMessages = this.expanded && this.messages.focused;
@@ -916,8 +1071,8 @@ export class TaskInspector implements Component {
 		const pane = detailOpen ? twoPaneSplit(contentWidth) : null;
 		const listWidth = pane ? pane.list : contentWidth;
 		const detailWidth = pane ? pane.details : contentWidth;
-		const listHint = this.peerIndex >= 0
-			? "w/s move · Enter details · Esc close"
+		const listHint = this.messages.focused || this.peerIndex >= 0
+			? `w/s move · Enter details${groupHint} · Esc close`
 			: `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
 		const detailsHint = this.following
 			? "LIVE watch · Esc stops watch · k stop · f stop watching"
@@ -996,166 +1151,58 @@ export class TaskInspector implements Component {
 		const showSpacers = plan.spacers > 0;
 
 		// ── List ────────────────────────────────────────────────────────
+		// One flat document: every section and row the data has, scrolled by
+		// a single cursor. The semantic selection fields are derived from the
+		// row under the cursor, so a poll that drops a row clamps the cursor
+		// instead of leaving the selection on a row that no longer exists.
 		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
 		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
-		const activeCount = this.tasks.filter(isActiveTask).length;
-		const activeAgents = localAgents.filter(isActiveTask).length;
-		const activeShell = shellTasks.filter(isActiveTask).length;
-		const groups = [
-			{ title: "Subagents", tasks: localAgents },
-			{ title: "Shell commands", tasks: shellTasks },
-		].filter((g) => g.tasks.length > 0);
-		const summaryRows = activeCount > 0 ? SUMMARY_ROWS : 0;
-		// Peer messages are session state. The section lists unsettled traffic
-		// only; settled rows are counted in its title.
 		const peerMessages = this.peerMessages();
-		const hasTraffic = hasMessageTraffic(peerMessages);
-		// Smallest useful section is gap + title + one body row; reserve it so
-		// groups cannot spend the rows that keep the pane reachable.
-		const messagesReserve = hasTraffic ? MESSAGES_SECTION_ROWS + 1 : 0;
-		const renderRow = (task: PueueTask): string => {
-			const presentation = statusPresentation(task);
-			const pointer = selectedTask?.id === task.id ? theme.fg("accent", "❯") : " ";
-			const id = `#${task.id}`.padEnd(5);
-			const state = theme.fg(presentation.color, statusText(task).padEnd(13));
-			const time = timeText(task, this.nowIso).padEnd(9);
-			// 9 = the time-column bound `scheduleCountdown(…, coarse)` keeps;
-			// a wider value would silently shift the command column right.
-			const prefixVisible = 1 + 1 + 5 + 1 + 13 + 1 + 9 + 1;
-			const avail = Math.max(0, listWidth - prefixVisible - 1);
-			const deps = taskMetadata(task).chainAfter ?? [];
-			// chains++ flat row: no chain glyphs; the fitTaskSummary `after`
-			// suffix carries deps.
-			const cmd = fitTaskSummary(commandFor(task), deps.length > 0 ? deps : undefined, avail, metrics);
-			return ` ${pointer} ${id} ${state} ${time} ${cmd}`;
+		// A peer or message row that stopped existing cannot stay focused.
+		if (this.messages.focused && !hasMessageTraffic(peerMessages)) this.messages.focused = false;
+		const { summary, emptyText } = this.docLeadInput();
+		this.docListWidth = listWidth;
+		const docInput = {
+			theme,
+			metrics,
+			width: listWidth,
+			agents: localAgents,
+			shells: shellTasks,
+			peers: this.peerRows.all,
+			messages: peerMessages,
+			nowIso: this.nowIso,
+			emptyText,
+			summary,
 		};
-
-		/** Compose the list into at most `rows` rows. Titles and blanks are
-		 * fixed; the remainder is split between groups, and a truncated group
-		 * spends one of its rows on a pager so hiding is never silent. */
-		const buildList = (rows: number): string[] => {
-			const out: string[] = [];
-			if (groups.length === 0) {
-				// No tasks at all: the list still has to say whether it is still
-				// loading or genuinely empty, or the overlay looks broken. Nothing
-				// renders without a row to spend (a short terminal may give the
-				// frame and the tail the whole budget).
-				if (rows < 1) return out;
-				out.push(` ${theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}`);
-				this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
-				// The separator costs a row: budget the section before pushing it.
-				if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
-					const messageBudget = rows - out.length - 1;
-					out.push("");
-					out.push(...messageSectionLines(peerMessages, messageBudget, listWidth, theme, this.messages.focused));
-				}
-				return out.slice(0, rows);
+		// The pointer is drawn from the cursor id, which the reconcile below
+		// may move (first frame, a poll that dropped the selected row): build
+		// once to learn where the cursor lands, then rebuild so the pointer is
+		// on the right row in the SAME frame.
+		const builtWith = this.docCursorId;
+		this.docRows = buildListDocument({ ...docInput, cursorId: builtWith });
+		const docCursor = this.reconcileDocCursor();
+		if (this.docCursorId !== builtWith) {
+			this.docRows = buildListDocument({ ...docInput, cursorId: this.docCursorId });
+		}
+		const view = viewport(this.docRows, docCursor, contentRowCount, this.docScroll);
+		this.docScroll = view.start;
+		this.docViewRows = contentRowCount;
+		const listRowLines = view.lines;
+		// 1A: each section header says which of its rows the window is showing,
+		// so a scrollable document never hides rows silently (the job the pager
+		// used to do). The hint is appended after the viewport slice, so it is
+		// only ever drawn for a header that is on screen.
+		for (const range of sectionRanges(this.docRows, view.start, listRowLines.length)) {
+			const line = listRowLines[range.index - view.start];
+			if (line !== undefined) {
+				listRowLines[range.index - view.start] = `${line}${theme.fg("dim", ` [${range.from}-${range.to} of ${range.total}]`)}`;
 			}
-			// A budget too small for the summary fence AND a task row must not
-			// spend itself on the fence: two rows of "Background / blank" carry no
-			// task at all, and the allocator releases a group it cannot give a
-			// task row to — leaving the overlay with neither the summary nor a
-			// task. The fence only shows when what is left can still render a
-			// group title plus a task.
-			const fenceRoom = rows - groups.length * GROUP_CHROME_ROWS - messagesReserve;
-			const showSummary = activeCount > 0 && fenceRoom - SUMMARY_ROWS >= 2;
-			const summaryCost = showSummary ? SUMMARY_ROWS : 0;
-			if (showSummary) {
-				out.push(` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}${this.peerTotal > 0 ? theme.fg("dim", ` · peers ${this.peerTotal}`) : ""}`);
-				out.push("");
-			}
-			// Live work is funded before finished history: with 16 running
-			// agents and 25 completed shell rows, an even split would hide 6
-			// running tasks behind rows nobody is reading.
-			const shares = allocateGroupRows(
-				groups.map((g) => ({
-					total: g.tasks.length,
-					// Live work first, then the group holding the cursor: without the
-					// selection the highlight can vanish on a short list while some
-					// other group renders, so the user cannot see what `k`/`r` target.
-					priority: g.tasks.filter((t) => isActiveTask(t) || isFailedTask(t)).length
-						+ (selectedTask && g.tasks.some((t) => t.id === selectedTask.id) ? 1 : 0),
-				})),
-				Math.max(0, rows - summaryCost - messagesReserve),
-				// The group holding the cursor is never released.
-				groups.findIndex((g) => selectedTask && g.tasks.some((t) => t.id === selectedTask.id)),
-			);
-			let renderedTasks = 0;
-			groups.forEach((group, index) => {
-				const share = shares[index] ?? 0;
-				if (share <= 0) return;
-				out.push(` ${theme.fg("accent", theme.bold(`${group.title} (${group.tasks.length})`))}`);
-				const truncated = group.tasks.length > share;
-				// A share of 1 on a truncated group would render its title and its
-				// pager and no task — which is exactly what happens to the SELECTED
-				// group, since the allocator never releases it. Column order matters
-				// more than the pager: spend the row on the task and let the missing
-				// pager be the lesser silence.
-				const windowRows = truncated ? Math.max(1, share - 1) : share;
-				if (windowRows <= 0) return;
-				// The selected task is found by ID, not by its position in the
-				// session list: the groups are filtered views, so the global
-				// index only lines up with the group's order by accident.
-				const rel = selectedTask
-					? group.tasks.findIndex((task) => task.id === selectedTask.id)
-					: -1;
-				// The allocator funds this group for its live and failed tasks,
-				// so those are the rows it may draw: the group's finished
-				// history must not spend the rows that were reserved for the
-				// running work.
-				const priorityIndexes = group.tasks.flatMap((task, i) =>
-					isActiveTask(task) || isFailedTask(task) ? [i] : []);
-				const visible = priorityRows(group.tasks.length, windowRows, rel, priorityIndexes);
-				for (const i of visible.indexes) {
-					const task = group.tasks[i];
-					if (!task) continue;
-					out.push(renderRow(task));
-					renderedTasks++;
-				}
-				if (visible.hidden > 0 && share - windowRows >= 1) {
-					// The pager only claims a row the share paid for: a group
-					// whose single row went to the task has no room left to
-					// say what it is hiding.
-					const pos = `${visible.indexes.length} of ${group.tasks.length} shown`;
-					out.push(`   ${theme.fg("dim", `${pos} · ${visible.hidden} hidden`)}`);
-				}
-				out.push("");
-			});
-			// A dropped trailing group leaves a blank nobody needs.
-			while (out.length > 0 && out[out.length - 1] === "") out.pop();
-			this.peerRows.appendPeers(out, rows - out.length - messagesReserve, listWidth, theme, true, this.peerIndex);
-			// Tiny-budget floor: on a very short terminal the group chrome (title,
-			// blank) can consume every row the allocator sees, leaving no task at
-			// all. Showing the selected row with no chrome is strictly more useful
-			// than an empty box, and it is never silent: the header still reports
-			// the total session count.
-			if (renderedTasks === 0 && rows >= 1) {
-				const focus = selectedTask ?? groups[0]!.tasks[0];
-				if (focus) {
-					// Drop whatever chrome was emitted (fence and/or a group title): the
-					// task outranks all of it, and keeping a title would let the final
-					// `slice(0, rows)` drop the task instead of the heading.
-					out.length = 0;
-					out.push(renderRow(focus));
-					this.peerRows.resetRender();
-				}
-			}
-			// Hard guarantee: the summary block alone can exceed a tiny budget
-			// (it is emitted before any group allocation runs), and the frame must
-			// never be taller than the host will composite.
-			if (hasTraffic && rows - out.length >= MESSAGES_SECTION_ROWS + 1) {
-				const messageBudget = rows - out.length - 1;
-				out.push("");
-				out.push(...messageSectionLines(peerMessages, messageBudget, listWidth, theme, this.messages.focused));
-			}
-			return out.slice(0, rows);
-		};
+		}
 
 		// ── Details ─────────────────────────────────────────────────────
 		// The field block and log body live in `buildDetailsRows`; the pager and
 		// the scroll window stay here, because they depend on the row budget the
 		// frame composer owns.
-		const messageList = this.messages.rows();
 		const messageSelected = this.messages.selected();
 		// The header counts every message, not just the rows the pane renders.
 		const messageTotals = messageCounts(this.peerMessages());
@@ -1164,7 +1211,9 @@ export class TaskInspector implements Component {
 			: hasMessages
 			? [
 				` ${theme.fg("accent", theme.bold(`Messages (${messageTotals.total})`))}`,
-				...messagePaneRows(this.peerMessages(), this.messages.selectedId ?? null, detailWidth, theme),
+				...(messageSelected
+					? [` ${theme.fg("dim", `${messageStamp(messageSelected.at)} ${messageSelected.direction === "in" ? "←" : "→"} ${messageSelected.peer}`)}`]
+					: []),
 				...messageBodyRows(messageSelected, detailWidth, theme),
 			]
 			: hasDetails
@@ -1196,7 +1245,7 @@ export class TaskInspector implements Component {
 			if (!detailOpen || rows <= 0) return [];
 			const headerLine = detailCell[0] ?? "";
 			const body = detailCell.slice(1);
-			const scroll = hasMessages ? this.messages.scroll : this.detailsScroll;
+			const scroll = this.detailsScroll;
 			// One row is the task's state, not its heading: a lone title tells
 			// the user nothing, while the Status row says what the task is
 			// doing. A single row cannot hold the state and the pager
@@ -1221,10 +1270,8 @@ export class TaskInspector implements Component {
 			const wantsPager = body.length > rows - 1;
 			const needsPager = wantsPager && rows - 2 >= 1;
 			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
-			this.messages.capacity = capacity;
 			const windowed = detailWindow(body.length, capacity, scroll);
-			if (hasMessages) this.messages.scroll = windowed.start;
-			else this.detailsScroll = windowed.start;
+			this.detailsScroll = windowed.start;
 			const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
 			if (needsPager) {
 				const pos = `${windowed.start + 1}-${windowed.start + windowed.count} of ${body.length}`;
@@ -1244,10 +1291,10 @@ export class TaskInspector implements Component {
 			// Side by side: each pane owns the full content height, so a long
 			// list can never squeeze Details into unreadability. Both are
 			// windowed to the same count, keeping the panes aligned row for row.
-			listRows = buildList(contentRowCount);
+			listRows = listRowLines;
 			detailRowList = detailWindowRows(contentRowCount);
 		} else if (!detailOpen) {
-			listRows = buildList(contentRowCount);
+			listRows = listRowLines;
 			detailRowList = [];
 		} else {
 			// Details is open and the split failed, so Details gets a full-height
@@ -1260,7 +1307,7 @@ export class TaskInspector implements Component {
 			} else {
 				// No room even for a heading plus one line. Showing the list's
 				// selected row beats showing nothing at all.
-				listRows = buildList(contentRowCount);
+				listRows = listRowLines;
 				detailRowList = [];
 			}
 		}
