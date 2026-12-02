@@ -86,11 +86,22 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 				return candidate.isShowingAutocomplete?.() ?? false;
 			};
 
-			// The row-action keys are not claimed while a completion popup is
-			// open, so the hint must not advertise them either. Track it and
-			// re-render the queue when it changes.
-			let lastAutocompleteVisible = isShowingAutocomplete();
-			state.autocompleteVisible = lastAutocompleteVisible;
+			// The completion popup can open or close between inputs. Track it so
+			// the hint can follow it, but never re-render from inside the render
+			// pass: renderQueue mutates the widget tree, and doing that mid-frame
+			// can rebuild the widget while the TUI is drawing it.
+			state.autocompleteVisible = isShowingAutocomplete();
+			let autocompleteSyncTimer: ReturnType<typeof setTimeout> | undefined;
+			const syncAutocomplete = (): void => {
+				const autocompleteVisible = isShowingAutocomplete();
+				if (autocompleteVisible === state.autocompleteVisible) return;
+				state.autocompleteVisible = autocompleteVisible;
+				if (autocompleteSyncTimer) clearTimeout(autocompleteSyncTimer);
+				autocompleteSyncTimer = setTimeout(() => {
+					autocompleteSyncTimer = undefined;
+					renderQueue(ctx);
+				}, 0);
+			};
 
 			state.renderInlineEditor = (width: number): string[] => {
 				state.renderingInline = true;
@@ -108,13 +119,9 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			// `readonly string[]`, 1.5.2 used `string[]`. Tying it to the component
 			// type keeps this override valid across both SDK versions.
 			editor.render = (width: number): ReturnType<Component["render"]> => {
-				// The completion popup can open or close between inputs, so the
-				// hint tracks it here rather than only on keypress.
-				const autocompleteVisible = isShowingAutocomplete();
-				if (autocompleteVisible !== state.autocompleteVisible) {
-					state.autocompleteVisible = autocompleteVisible;
-					renderQueue(ctx);
-				}
+				// Detect the popup change here, where it is observable, but defer
+				// the re-render so the widget tree is not mutated mid-frame.
+				syncAutocomplete();
 				if (state.editSession && !state.renderingInline) {
 					return embedsWorkingStatus ? extractEmbeddedStatusBorder(renderEditor(width)) : [];
 				}
@@ -122,12 +129,7 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			};
 
 			editor.handleInput = (data: string): void => {
-				const autocompleteVisible = isShowingAutocomplete();
-				if (autocompleteVisible !== lastAutocompleteVisible) {
-					lastAutocompleteVisible = autocompleteVisible;
-					state.autocompleteVisible = autocompleteVisible;
-					renderQueue(ctx);
-				}
+				syncAutocomplete();
 				if (state.editSession) {
 					if (keybindings.matches(data, "app.message.dequeue")) {
 						selectQueueItem(ctx, "previous");

@@ -99,6 +99,7 @@ export function createHarness(options: {
 	let currentFactory: MockEditorFactory = () => createDefaultEditor();
 	let editorInstallCount = 0;
 	let widget: unknown;
+	let setWidgetCalls = 0;
 
 	const keybindings = {
 		matches(data: string, action: string): boolean {
@@ -131,6 +132,7 @@ export function createHarness(options: {
 		setEditorText: (text: string) => activeEditor.setText(text),
 		setWidget(_id: string, value: unknown) {
 			widget = value;
+			setWidgetCalls += 1;
 		},
 		notify(message: string, level: string) {
 			notifications.push({ message, level });
@@ -192,6 +194,9 @@ export function createHarness(options: {
 		},
 		get widget() {
 			return widget;
+		},
+		get setWidgetCalls() {
+			return setWidgetCalls;
 		},
 		get editorInstallCount() {
 			return editorInstallCount;
