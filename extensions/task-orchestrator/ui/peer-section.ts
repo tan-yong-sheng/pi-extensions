@@ -224,7 +224,7 @@ function peerLine(row: PeerRow, width: number, theme: Theme, focused: boolean): 
 	// visible wherever it lands.
 	const marker = focused ? theme.fg("accent", "❯") : " ";
 	return truncateToWidth(
-		` ${marker}  ${row.name} [${row.ref}] ${status} ${theme.fg("dim", row.cwd)}${activity}`,
+		` ${marker} ${row.name} [${row.ref}] ${status} ${theme.fg("dim", row.cwd)}${activity}`,
 		Math.max(0, width),
 	);
 }
