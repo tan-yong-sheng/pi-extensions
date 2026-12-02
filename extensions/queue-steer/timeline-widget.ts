@@ -26,6 +26,11 @@ export class QueueTimelineWidget implements Component {
 	private readonly items: TimelineItem[];
 	private readonly editingId: string | undefined;
 	private readonly rowActionTargetId: string | undefined;
+	/**
+	 * Whether the editor's completion popup is open. The row-action keys are
+	 * not claimed while it is, so the hint is suppressed with it.
+	 */
+	private readonly autocompleteVisible: boolean;
 	private readonly renderInlineEditor: InlineEditorRenderer | undefined;
 	private readonly paused: boolean;
 	private readonly modes: QueueModes;
@@ -35,6 +40,7 @@ export class QueueTimelineWidget implements Component {
 		items: TimelineItem[];
 		editingId: string | undefined;
 		rowActionTargetId: string | undefined;
+		autocompleteVisible: boolean;
 		renderInlineEditor: InlineEditorRenderer | undefined;
 		paused: boolean;
 		modes: QueueModes;
@@ -42,7 +48,8 @@ export class QueueTimelineWidget implements Component {
 	}) {
 		this.items = options.items;
 		this.editingId = options.editingId;
-		this.rowActionTargetId = options.editingId ? undefined : options.rowActionTargetId;
+		this.rowActionTargetId = this.editingId ? undefined : options.rowActionTargetId;
+		this.autocompleteVisible = options.autocompleteVisible;
 		this.renderInlineEditor = options.renderInlineEditor;
 		this.paused = options.paused;
 		this.modes = options.modes;
@@ -139,7 +146,7 @@ export class QueueTimelineWidget implements Component {
 			const commandNote = item.command && !item.movedLane ? this.theme.fg("dim", " · runs when idle") : "";
 			const body = this.theme.fg("muted", compactText(item));
 			lines.push(`${border("│")} ${fitCell(`${prefix}${body}${commandNote}${moved}`, cellWidth)} ${border("│")}`);
-			if (item.id === this.rowActionTargetId) {
+			if (item.id === this.rowActionTargetId && !this.autocompleteVisible) {
 				const hint = this.theme.fg("dim", `  ↳ ${rowActionKeyText()}`);
 				lines.push(`${border("│")} ${fitCell(hint, cellWidth)} ${border("│")}`);
 			}

@@ -19,6 +19,12 @@ export interface QueueSteerState {
 	baseEditorFactoryCaptured: boolean;
 	reloadSubmitTimer: ReturnType<typeof setTimeout> | undefined;
 	renderingInline: boolean;
+	/**
+	 * Whether the editor's completion popup is currently open. The row-action
+	 * keys are not claimed while it is, so the on-screen hint must not
+	 * advertise them either.
+	 */
+	autocompleteVisible: boolean;
 	paused: boolean;
 	settingsManager: SettingsManager | undefined;
 	blockingActivity: "compact" | "auto-compact" | "reload" | undefined;
@@ -38,6 +44,7 @@ export function createQueueSteerState(): QueueSteerState {
 		baseEditorFactoryCaptured: false,
 		reloadSubmitTimer: undefined,
 		renderingInline: false,
+		autocompleteVisible: false,
 		paused: false,
 		settingsManager: undefined,
 		blockingActivity: undefined,

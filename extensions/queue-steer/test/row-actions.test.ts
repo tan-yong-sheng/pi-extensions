@@ -190,3 +190,16 @@ test("a user remap of followUp onto alt+l wins over the lane move", async () => 
 	assert.ok(!harness.notifications.some((note) => note.message.startsWith("Moved queued")));
 	assert.match(renderWidget(harness), /keep me/);
 });
+
+test("the row-action hint is hidden while the completion popup is open", async () => {
+	// The keys are not claimed while a completion is open, so the hint must
+	// not advertise them either.
+	const harness = createHarness({ autocompleteVisible: true });
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "newest prompt");
+
+	const rendered = renderWidget(harness);
+	assert.doesNotMatch(rendered, /alt\+x remove/);
+	assert.doesNotMatch(rendered, /alt\+l lane/);
+	assert.match(rendered, /newest prompt/);
+});

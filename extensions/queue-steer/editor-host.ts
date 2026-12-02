@@ -86,6 +86,12 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 				return candidate.isShowingAutocomplete?.() ?? false;
 			};
 
+			// The row-action keys are not claimed while a completion popup is
+			// open, so the hint must not advertise them either. Track it and
+			// re-render the queue when it changes.
+			let lastAutocompleteVisible = isShowingAutocomplete();
+			state.autocompleteVisible = lastAutocompleteVisible;
+
 			state.renderInlineEditor = (width: number): string[] => {
 				state.renderingInline = true;
 				try {
@@ -102,6 +108,13 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			// `readonly string[]`, 1.5.2 used `string[]`. Tying it to the component
 			// type keeps this override valid across both SDK versions.
 			editor.render = (width: number): ReturnType<Component["render"]> => {
+				// The completion popup can open or close between inputs, so the
+				// hint tracks it here rather than only on keypress.
+				const autocompleteVisible = isShowingAutocomplete();
+				if (autocompleteVisible !== state.autocompleteVisible) {
+					state.autocompleteVisible = autocompleteVisible;
+					renderQueue(ctx);
+				}
 				if (state.editSession && !state.renderingInline) {
 					return embedsWorkingStatus ? extractEmbeddedStatusBorder(renderEditor(width)) : [];
 				}
@@ -109,6 +122,12 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			};
 
 			editor.handleInput = (data: string): void => {
+				const autocompleteVisible = isShowingAutocomplete();
+				if (autocompleteVisible !== lastAutocompleteVisible) {
+					lastAutocompleteVisible = autocompleteVisible;
+					state.autocompleteVisible = autocompleteVisible;
+					renderQueue(ctx);
+				}
 				if (state.editSession) {
 					if (keybindings.matches(data, "app.message.dequeue")) {
 						selectQueueItem(ctx, "previous");

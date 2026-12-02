@@ -147,6 +147,7 @@ export function createQueueSteerRuntime(pi: ExtensionAPI): QueueSteerRuntime {
 				items,
 				editingId: state.editSession?.selectedId,
 				rowActionTargetId: state.queue.mostRecentId(),
+				autocompleteVisible: state.autocompleteVisible,
 				renderInlineEditor: state.renderInlineEditor,
 				paused: state.paused,
 				modes: queueModes(),
