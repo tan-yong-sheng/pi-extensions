@@ -86,6 +86,24 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 				return candidate.isShowingAutocomplete?.() ?? false;
 			};
 
+			// The completion popup can open or close between inputs. Track it so
+			// the hint can follow it, but never re-render from inside the render
+			// pass: renderQueue mutates the widget tree, and doing that mid-frame
+			// can rebuild the widget while the TUI is drawing it.
+			state.autocompleteVisible = isShowingAutocomplete();
+			const syncAutocomplete = (): void => {
+				const autocompleteVisible = isShowingAutocomplete();
+				if (autocompleteVisible === state.autocompleteVisible) return;
+				state.autocompleteVisible = autocompleteVisible;
+				if (state.autocompleteSyncTimer) clearTimeout(state.autocompleteSyncTimer);
+				state.autocompleteSyncTimer = setTimeout(() => {
+					state.autocompleteSyncTimer = undefined;
+					// The session may have shut down between scheduling and
+					// firing; a dead ctx must not be re-rendered.
+					if (state.activeContext === ctx) renderQueue(ctx);
+				}, 0);
+			};
+
 			state.renderInlineEditor = (width: number): string[] => {
 				state.renderingInline = true;
 				try {
@@ -102,6 +120,9 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			// `readonly string[]`, 1.5.2 used `string[]`. Tying it to the component
 			// type keeps this override valid across both SDK versions.
 			editor.render = (width: number): ReturnType<Component["render"]> => {
+				// Detect the popup change here, where it is observable, but defer
+				// the re-render so the widget tree is not mutated mid-frame.
+				syncAutocomplete();
 				if (state.editSession && !state.renderingInline) {
 					return embedsWorkingStatus ? extractEmbeddedStatusBorder(renderEditor(width)) : [];
 				}
@@ -109,6 +130,7 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			};
 
 			editor.handleInput = (data: string): void => {
+				syncAutocomplete();
 				if (state.editSession) {
 					if (keybindings.matches(data, "app.message.dequeue")) {
 						selectQueueItem(ctx, "previous");

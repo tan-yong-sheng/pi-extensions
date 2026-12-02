@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHarness, enqueue, renderWidget } from "./queue-state-harness.ts";
+import { createHarness, enqueue, renderWidget, waitFor } from "./queue-state-harness.ts";
 
 /** alt+x as the terminal sends it without the Kitty keyboard protocol. */
 const ALT_X = "\x1bx";
@@ -189,4 +189,78 @@ test("a user remap of followUp onto alt+l wins over the lane move", async () => 
 
 	assert.ok(!harness.notifications.some((note) => note.message.startsWith("Moved queued")));
 	assert.match(renderWidget(harness), /keep me/);
+});
+
+test("the row-action hint is hidden while the completion popup is open", async () => {
+	// The keys are not claimed while a completion is open, so the hint must
+	// not advertise them either.
+	const harness = createHarness({ autocompleteVisible: true });
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "newest prompt");
+
+	const rendered = renderWidget(harness);
+	assert.doesNotMatch(rendered, /alt\+x remove/);
+	assert.doesNotMatch(rendered, /alt\+l lane/);
+	assert.match(rendered, /newest prompt/);
+});
+
+test("the hint appears and disappears as the completion popup opens and closes", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "newest prompt");
+
+	// No popup yet: the hint is offered.
+	assert.match(renderWidget(harness), /alt\+x remove/);
+
+	// The popup opens after install. The re-render is deferred out of the
+	// render pass, so wait for it to land.
+	harness.editor.setAutocompleteVisible(true);
+	harness.editor.handleInput("x");
+	await waitFor(() => !renderWidget(harness).includes("alt+x remove"));
+	assert.doesNotMatch(renderWidget(harness), /alt\+x remove/);
+
+	// And it comes back when the popup closes.
+	harness.editor.setAutocompleteVisible(false);
+	harness.editor.handleInput("y");
+	await waitFor(() => renderWidget(harness).includes("alt+x remove"));
+	assert.match(renderWidget(harness), /alt\+x remove/);
+});
+
+test("the queue widget is not mutated during an editor render pass", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "newest prompt");
+
+	// The popup opens, so the next render would see a changed state.
+	harness.editor.setAutocompleteVisible(true);
+
+	const before = harness.setWidgetCalls;
+	harness.editor.render(76);
+	assert.equal(
+		harness.setWidgetCalls,
+		before,
+		"rendering the editor must not mutate the widget tree mid-frame",
+	);
+});
+
+test("a deferred hint re-render does not fire after the session shuts down", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "newest prompt");
+
+	// Schedule the deferred re-render, then tear the session down before the
+	// timer fires.
+	harness.editor.setAutocompleteVisible(true);
+	harness.editor.handleInput("x");
+	await harness.emit("session_shutdown", { reason: "quit" });
+
+	// The shutdown clears the widget and the active context. If the timer
+	// were still live it would call setWidget on a torn-down UI.
+	const callsAfterShutdown = harness.setWidgetCalls;
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(
+		harness.setWidgetCalls,
+		callsAfterShutdown,
+		"the deferred re-render must not run after shutdown",
+	);
 });
