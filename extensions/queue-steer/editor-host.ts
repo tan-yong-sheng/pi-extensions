@@ -32,6 +32,10 @@ export interface EditorHostDeps {
 	deferCommand(ctx: ExtensionContext, text: string): void;
 	dispatchFromIdle(ctx: ExtensionContext): boolean;
 	sendFollowUpNow(ctx: ExtensionContext): void;
+	/** Remove the most recently queued row outright, without an edit session. */
+	removeQueuedRow(ctx: ExtensionContext): void;
+	/** Move the most recently queued row to the other lane, without an edit session. */
+	toggleQueuedLane(ctx: ExtensionContext): void;
 	startCompaction(ctx: ExtensionContext, instructions: string | undefined): void;
 }
 
@@ -54,6 +58,8 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 		deferCommand,
 		dispatchFromIdle,
 		sendFollowUpNow,
+		removeQueuedRow,
+		toggleQueuedLane,
 		startCompaction,
 	} = deps;
 	// Per-runtime token: distinguishes this runtime's submit wrapper from a stale
@@ -133,6 +139,17 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 						finishEditing(ctx, true);
 						return;
 					}
+				}
+
+				// Row actions also work without an edit session. They act on the
+				// same row alt+up would open: the most recently queued one.
+				if (matchesKey(data, REMOVE_ROW_KEY)) {
+					removeQueuedRow(ctx);
+					return;
+				}
+				if (matchesKey(data, TOGGLE_LANE_KEY)) {
+					toggleQueuedLane(ctx);
+					return;
 				}
 
 				if (keybindings.matches(data, "app.message.followUp")) {

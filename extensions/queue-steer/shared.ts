@@ -30,7 +30,12 @@ declare global {
 	var __tmustierPiQueueSteerReloadStash: ReloadStash | undefined;
 }
 export const REMOVE_ROW_KEY = "alt+x";
-export const TOGGLE_LANE_KEY = "alt+t";
+export const TOGGLE_LANE_KEY = "alt+l";
+
+/** Hint for the row actions that also work without an edit session. */
+export function rowActionKeyText(): string {
+	return `${REMOVE_ROW_KEY} remove · ${TOGGLE_LANE_KEY} lane`;
+}
 
 export type QueueMode = "all" | "one-at-a-time";
 export type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;

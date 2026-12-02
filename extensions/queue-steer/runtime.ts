@@ -9,6 +9,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { expandQueuedInput, queuesDuringCompaction } from "./queued-input.ts";
 import {
+	compactText,
 	itemCommand,
 	laneLabel,
 	userContent,
@@ -34,6 +35,10 @@ export interface QueueSteerRuntime {
 	deferCommand(ctx: ExtensionContext, text: string): void;
 	sendFollowUpNow(ctx: ExtensionContext): void;
 	finishEditing(ctx: ExtensionContext, submit: boolean, text?: string, images?: ImageContent[]): void;
+	/** Remove the most recently queued row outright, without an edit session (alt+x). */
+	removeQueuedRow(ctx: ExtensionContext): void;
+	/** Move the most recently queued row to the other lane, without an edit session (alt+l). */
+	toggleQueuedLane(ctx: ExtensionContext): void;
 	selectQueueItem(ctx: ExtensionContext, direction: "next" | "previous"): void;
 	isCompacting(): boolean;
 	trackNativeCompactionSubmission(text: string, behavior?: "submit" | "followUp"): void;
@@ -141,6 +146,7 @@ export function createQueueSteerRuntime(pi: ExtensionAPI): QueueSteerRuntime {
 			(_tui, theme) => new QueueTimelineWidget({
 				items,
 				editingId: state.editSession?.selectedId,
+				rowActionTargetId: state.queue.mostRecentId(),
 				renderInlineEditor: state.renderInlineEditor,
 				paused: state.paused,
 				modes: queueModes(),
@@ -390,6 +396,44 @@ export function createQueueSteerRuntime(pi: ExtensionAPI): QueueSteerRuntime {
 			}
 		}, 0);
 	}
+	/**
+	 * Remove the most recently queued row without opening an edit session.
+	 *
+	 * alt+x and alt+l only ever acted on a row while an edit session was open,
+	 * so outside one the editor swallowed them. They now act on the same row
+	 * alt+up opens: the most recently queued one.
+	 */
+	const removeQueuedRow = (ctx: ExtensionContext): void => {
+		state.activeContext = ctx;
+		const id = state.queue.mostRecentId();
+		const row = id ? state.queue.get(id) : undefined;
+		if (!row || !state.queue.remove(row.id)) {
+			ctx.ui.notify("No queued messages to remove", "info");
+			return;
+		}
+		renderQueue(ctx);
+		ctx.ui.notify(`Removed queued ${laneLabel(row.lane)} message: ${compactText(row)}`, "info");
+		if (ctx.isIdle() && !state.paused && !state.blockingActivity) dispatchFromIdle(ctx);
+	};
+
+	/** Move the most recently queued row to the other lane without an edit session. */
+	const toggleQueuedLane = (ctx: ExtensionContext): void => {
+		state.activeContext = ctx;
+		const id = state.queue.mostRecentId();
+		const row = id ? state.queue.get(id) : undefined;
+		if (!row) {
+			ctx.ui.notify("No queued messages to move", "info");
+			return;
+		}
+		const lane: QueueLane = row.lane === "steer" ? "followUp" : "steer";
+		if (!state.queue.moveToLaneTail(row.id, lane)) {
+			ctx.ui.notify("No queued messages to move", "info");
+			return;
+		}
+		renderQueue(ctx);
+		ctx.ui.notify(`Moved queued message to the ${laneLabel(lane)} lane: ${compactText(row)}`, "info");
+	};
+
 	const editorHost = createEditorHost({
 		state,
 		renderQueue,
@@ -400,6 +444,8 @@ export function createQueueSteerRuntime(pi: ExtensionAPI): QueueSteerRuntime {
 		deferCommand,
 		dispatchFromIdle,
 		sendFollowUpNow,
+		removeQueuedRow,
+		toggleQueuedLane,
 		startCompaction,
 	});
 
@@ -411,6 +457,8 @@ export function createQueueSteerRuntime(pi: ExtensionAPI): QueueSteerRuntime {
 		deferCommand,
 		sendFollowUpNow,
 		finishEditing,
+		removeQueuedRow,
+		toggleQueuedLane,
 		selectQueueItem,
 		isCompacting,
 		trackNativeCompactionSubmission,
