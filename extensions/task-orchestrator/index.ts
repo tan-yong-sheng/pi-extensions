@@ -2056,7 +2056,12 @@ export default function (pi: ExtensionAPI) {
 		});
 	});
 
-	pi.on("input", () => peerService?.setAwaitingFirstPrompt(false));
+	// Only a user-typed prompt ends the awaiting-first-prompt state.
+	// Extension- and RPC-sourced prompts are not evidence that the user has
+	// given this session a task.
+	pi.on("input", (event) => {
+		if (event.source === "interactive") peerService?.setAwaitingFirstPrompt(false);
+	});
 
 	pi.on("agent_start", () => {
 		peerLastStatus = null;
