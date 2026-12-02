@@ -432,4 +432,44 @@ describe("TaskInspector peer selection", () => {
 		expect(inspector.peerRows.paneOpen).toBe(false);
 		expect(inspector.expanded).toBe(true);
 	});
+
+	test("collapsing the Messages pane does not wipe an open peer pane", async () => {
+		// Regression: the Messages Enter handler used to closePane() before
+		// toggling `expanded`, so collapsing (expanded true -> false) destroyed
+		// the peer pane and cleared paneRef, leaving the right slot empty with
+		// no way for followPane to restore it.
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{
+				peerRows: async () => peerState([peer()]),
+				peerMessages: () => ({
+					history: [],
+					pending: { count: 0, oldestAt: undefined, rows: [] },
+					outbox: [],
+				}),
+			},
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		// Open the peer pane on the peer row.
+		inspector.moveSelection(1);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		// Collapse path: expanded true -> false must not touch the peer pane.
+		// Drive it directly since the Messages row needs traffic to focus.
+		inspector.expanded = true;
+		inspector.messages.focused = true;
+		inspector.handleInput("\r");
+		expect(inspector.expanded).toBe(false);
+		expect(inspector.peerRows.paneOpen).toBe(true);
+	});
 });

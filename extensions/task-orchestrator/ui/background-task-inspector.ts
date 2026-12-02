@@ -352,11 +352,17 @@ export class TaskInspector implements Component {
 				// Enter on the Messages row opens/closes its pane. The task
 				// Details path (toggleDetails) early-returns on a null
 				// selectedTask, so the messages row needs its own toggle.
-				// The peer pane yields the right slot: one pane shows one thing.
-				this.peerRows.closePane();
 				this.expanded = !this.expanded;
 				this.detailsScroll = 0;
-				if (!this.expanded) this.messages.clearSelection();
+				if (this.expanded) {
+					// Opening the Messages pane takes the right slot, so a
+					// pinned peer pane yields. Collapsing does NOT close it:
+					// nothing else wants the slot, and closePane clears paneRef
+					// so followPane could not restore it.
+					this.peerRows.closePane();
+				} else {
+					this.messages.clearSelection();
+				}
 				this.requestRender();
 				return;
 			}
@@ -367,8 +373,11 @@ export class TaskInspector implements Component {
 				return;
 			}
 			// Enter on a task row opens task Details. A pinned peer pane gives
-			// up the right slot, so the pane shows what was just asked for.
-			this.peerRows.closePane();
+			// up the right slot only when Details OPENS; collapsing Details (or
+			// a no-op while busy) must not wipe it, because closePane clears
+			// paneRef so followPane could not restore it.
+			const openingDetails = !this.expanded && !!this.selectedTask() && !this.busy;
+			if (openingDetails) this.peerRows.closePane();
 			void this.toggleDetails();
 			return;
 		}
