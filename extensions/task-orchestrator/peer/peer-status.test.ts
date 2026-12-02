@@ -235,4 +235,31 @@ describe("peer service listing annotations", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a peer awaiting its first prompt is marked in the listing", async () => {
+		const dir = tempDir("peer-annot-");
+		const a = createPeerService({
+			agentDir: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha", []),
+		});
+		const b = createPeerService({
+			agentDir: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp" },
+			host: host("beta", []),
+		});
+		try {
+			await a.start();
+			await b.start();
+			b.setAwaitingFirstPrompt(true);
+			expect(a.status()).toMatch(/beta \[[^\]]+\] idle awaiting-prompt inbound=/);
+			// The marker clears once the first prompt lands.
+			b.setAwaitingFirstPrompt(false);
+			expect(a.status()).not.toContain("awaiting-prompt");
+		} finally {
+			await a.stop();
+			await b.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

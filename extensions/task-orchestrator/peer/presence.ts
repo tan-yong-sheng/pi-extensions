@@ -27,6 +27,8 @@ export type PresencePeer = {
 	id: string;
 	name: string;
 	cwd: string;
+	/** Live but no user prompt yet; peers are told not to ping it. */
+	awaitingFirstPrompt?: boolean;
 };
 
 export type PeerPresenceHost = {
@@ -92,7 +94,8 @@ function clean(text: string): string {
 /** One peer, the way a human would say it: `alice (/home/me/repo)`. */
 function describePeer(peer: PresencePeer): string {
 	const name = clean(peer.name) || peer.id.slice(0, 8);
-	return `${name} (${clean(peer.cwd)})`;
+	const awaiting = peer.awaitingFirstPrompt ? ", awaiting prompt" : "";
+	return `${name} (${clean(peer.cwd)}${awaiting})`;
 }
 
 /** How long a presence line may be before it is cut. */

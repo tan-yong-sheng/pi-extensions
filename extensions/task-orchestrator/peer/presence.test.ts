@@ -36,6 +36,11 @@ describe("formatSnapshot", () => {
 		expect(line).not.toContain("f (");
 		expect(line).toContain("+2 more");
 	});
+
+	test("marks a peer that has no user prompt yet", () => {
+		const line = formatSnapshot([{ ...peer("alice", "/a"), awaitingFirstPrompt: true }]);
+		expect(line).toContain("alice (/a, awaiting prompt)");
+	});
 });
 
 describe("formatEvents", () => {

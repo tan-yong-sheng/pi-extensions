@@ -159,6 +159,8 @@ export type PeerService = {
 	stop(): Promise<void>;
 	setPhase(phase: "idle" | "busy", status?: string): void;
 	setInbound(mode: "accept" | "refuse"): void;
+	/** Publish whether the session has taken its first user prompt yet. */
+	setAwaitingFirstPrompt(awaiting: boolean): void;
 	/** Clear the latched refusal after an observed cancellation. */
 	resume(): void;
 	/** Latch the refusal after an observed cancellation; inbound messages
@@ -735,7 +737,7 @@ export function createPeerService(opts: {
 		const lines: string[] = [];
 		if (current) {
 			lines.push(
-				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
+				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status}${current.awaitingFirstPrompt ? " awaiting-prompt" : ""} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
 			);
 		}
 		const rows = peers ?? list();
@@ -748,7 +750,7 @@ export function createPeerService(opts: {
 			// A directory name may hold a newline or a control character, and
 			// this listing is one row per line, so the path is cleaned before
 			// it is shown.
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}`);
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status}${peer.awaitingFirstPrompt ? " awaiting-prompt" : ""} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}`);
 		}
 		return lines.join("\n");
 	}
@@ -817,6 +819,11 @@ export function createPeerService(opts: {
 		setInbound(mode) {
 			inbound = mode;
 			publish({ inbound: mode });
+		},
+		setAwaitingFirstPrompt(awaiting) {
+			if (!current) return;
+			if ((current.awaitingFirstPrompt ?? false) === awaiting) return;
+			publish({ awaitingFirstPrompt: awaiting });
 		},
 		resume() {
 			stopped = false;

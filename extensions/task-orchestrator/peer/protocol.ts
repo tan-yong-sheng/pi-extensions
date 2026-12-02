@@ -89,6 +89,10 @@ export type Peer = {
 	 * written by the previous release still reads as valid: the field's
 	 * absence means "do not notify me", not "corrupt registration". */
 	notify?: boolean;
+	/** True until the session's first user prompt: live, but no task yet.
+	 * Optional so a registration written by the previous release still reads
+	 * as valid; absence means "not awaiting", not "corrupt registration". */
+	awaitingFirstPrompt?: boolean;
 	socketPath: string;
 	token: string;
 };
