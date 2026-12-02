@@ -242,3 +242,25 @@ test("the queue widget is not mutated during an editor render pass", async () =>
 		"rendering the editor must not mutate the widget tree mid-frame",
 	);
 });
+
+test("a deferred hint re-render does not fire after the session shuts down", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "newest prompt");
+
+	// Schedule the deferred re-render, then tear the session down before the
+	// timer fires.
+	harness.editor.setAutocompleteVisible(true);
+	harness.editor.handleInput("x");
+	await harness.emit("session_shutdown", { reason: "quit" });
+
+	// The shutdown clears the widget and the active context. If the timer
+	// were still live it would call setWidget on a torn-down UI.
+	const callsAfterShutdown = harness.setWidgetCalls;
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(
+		harness.setWidgetCalls,
+		callsAfterShutdown,
+		"the deferred re-render must not run after shutdown",
+	);
+});

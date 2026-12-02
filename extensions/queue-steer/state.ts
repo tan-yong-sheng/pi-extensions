@@ -25,6 +25,12 @@ export interface QueueSteerState {
 	 * advertise them either.
 	 */
 	autocompleteVisible: boolean;
+	/**
+	 * Handle for the deferred queue re-render that follows a change in the
+	 * completion popup's visibility. Cleared on session shutdown so the
+	 * callback cannot outlive the runtime.
+	 */
+	autocompleteSyncTimer: ReturnType<typeof setTimeout> | undefined;
 	paused: boolean;
 	settingsManager: SettingsManager | undefined;
 	blockingActivity: "compact" | "auto-compact" | "reload" | undefined;
@@ -45,6 +51,7 @@ export function createQueueSteerState(): QueueSteerState {
 		reloadSubmitTimer: undefined,
 		renderingInline: false,
 		autocompleteVisible: false,
+		autocompleteSyncTimer: undefined,
 		paused: false,
 		settingsManager: undefined,
 		blockingActivity: undefined,

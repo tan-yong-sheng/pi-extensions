@@ -134,6 +134,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		if (state.editorInstallTimer) clearTimeout(state.editorInstallTimer);
 		if (state.reloadSubmitTimer) clearTimeout(state.reloadSubmitTimer);
 		if (state.compactionFinishTimer) clearTimeout(state.compactionFinishTimer);
+		if (state.autocompleteSyncTimer) clearTimeout(state.autocompleteSyncTimer);
 		if (state.activeContext?.hasUI) {
 			const currentFactory = state.activeContext.ui.getEditorComponent();
 			if (
@@ -152,6 +153,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		state.baseEditorFactoryCaptured = false;
 		state.reloadSubmitTimer = undefined;
 		state.compactionFinishTimer = undefined;
+		state.autocompleteSyncTimer = undefined;
 		state.editSession = undefined;
 		state.settingsManager = undefined;
 		state.paused = false;

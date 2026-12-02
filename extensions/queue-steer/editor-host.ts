@@ -91,15 +91,16 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 			// pass: renderQueue mutates the widget tree, and doing that mid-frame
 			// can rebuild the widget while the TUI is drawing it.
 			state.autocompleteVisible = isShowingAutocomplete();
-			let autocompleteSyncTimer: ReturnType<typeof setTimeout> | undefined;
 			const syncAutocomplete = (): void => {
 				const autocompleteVisible = isShowingAutocomplete();
 				if (autocompleteVisible === state.autocompleteVisible) return;
 				state.autocompleteVisible = autocompleteVisible;
-				if (autocompleteSyncTimer) clearTimeout(autocompleteSyncTimer);
-				autocompleteSyncTimer = setTimeout(() => {
-					autocompleteSyncTimer = undefined;
-					renderQueue(ctx);
+				if (state.autocompleteSyncTimer) clearTimeout(state.autocompleteSyncTimer);
+				state.autocompleteSyncTimer = setTimeout(() => {
+					state.autocompleteSyncTimer = undefined;
+					// The session may have shut down between scheduling and
+					// firing; a dead ctx must not be re-rendered.
+					if (state.activeContext === ctx) renderQueue(ctx);
 				}, 0);
 			};
 
