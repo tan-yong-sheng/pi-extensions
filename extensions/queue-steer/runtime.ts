@@ -432,6 +432,9 @@ export function createQueueSteerRuntime(pi: ExtensionAPI): QueueSteerRuntime {
 		}
 		renderQueue(ctx);
 		ctx.ui.notify(`Moved queued message to the ${laneLabel(lane)} lane: ${compactText(row)}`, "info");
+		// The edit-session path dispatches after a lane move, so this one must
+		// too, or the moved row waits for a turn that never comes.
+		if (ctx.isIdle() && !state.paused && !state.blockingActivity) dispatchFromIdle(ctx);
 	};
 
 	const editorHost = createEditorHost({

@@ -90,6 +90,23 @@ test("the newest row shows the row-action hint", async () => {
 	assert.ok(!lines[olderIndex + 1]!.includes("alt+x remove"));
 });
 
+test("alt+l moves the lane and dispatches when the agent is idle", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	harness.setIdle(true);
+	await enqueue(harness, "followUp", "follow one");
+
+	// The newest row is the follow-up; alt+l moves it to the steer lane.
+	harness.editor.handleInput(ALT_L);
+
+	// The edit-session path dispatches after a lane move, so the no-session
+	// path must too, or the moved row waits for a turn that never comes.
+	// An idle dispatch is a plain new turn, so no deliverAs.
+	assert.deepEqual(harness.sent.map((item) => [item.content, item.options]), [
+		["follow one", undefined],
+	]);
+});
+
 test("alt+x inside an edit session still stages the removal until save", async () => {
 	const harness = createHarness();
 	await harness.emit("session_start");
