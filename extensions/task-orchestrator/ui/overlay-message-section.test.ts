@@ -4,7 +4,7 @@ import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import { messageBodyRows, messageDocRows, messagePaneRows, messageRows, messageSectionTitle, messageStamp, MESSAGE_OUTBOX_ROW_CAP, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messageCounts, messageDocRows, messagePaneRows, messageRows, messageSectionTitle, messageStamp, MESSAGE_OUTBOX_ROW_CAP, type PeerMessages } from "./message-section.ts";
 import { MessagePane } from "./message-pane.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
@@ -325,6 +325,39 @@ describe("inspector integration", () => {
 		const output = (inspector.render(100) as string[]).join("\n");
 		expect(output).toContain("please rerun the suite");
 		expect(output).toContain("full body here");
+	});
+
+	test("the section header and the Details pane header count the same messages", () => {
+		// Both read `messageRows`, so a queued inbound message counts in the
+		// list and in the pane header alike (Kody: they used to disagree).
+		const msgs = messages([inboundRecord()], [outboxRow()]);
+		expect(messageCounts(msgs).total).toBe(messageRows(msgs).length);
+		expect(messageCounts(msgs).inbound).toBe(1);
+		expect(messageCounts(msgs).outbound).toBe(1);
+	});
+
+	test("left/right do not swap the open message pane for task details", () => {
+		const inspector: any = new TaskInspector(theme, () => {}, new FakeTaskBackend([]), () => {}, undefined, () => 40, {
+			peerMessages: () => messages([inboundRecord()], [outboxRow()]),
+		});
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		inspector.tasks = [task(1), task(2)];
+		inspector.selected = 0;
+		inspector.render(100);
+		// Two tasks, so two downs land on the first message row; Enter opens
+		// the pane, then a/d must not walk the dependency chain.
+		inspector.handleInput("s");
+		inspector.handleInput("s");
+		inspector.handleInput("\r");
+		expect(inspector.messages.focused).toBe(true);
+		expect(inspector.expanded).toBe(true);
+		inspector.handleInput("a");
+		expect(inspector.messages.focused).toBe(true);
+		expect(inspector.expanded).toBe(true);
+		inspector.handleInput("d");
+		expect(inspector.messages.focused).toBe(true);
+		expect(inspector.expanded).toBe(true);
 	});
 
 	test("page keys scroll the message body", () => {

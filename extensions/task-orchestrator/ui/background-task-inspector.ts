@@ -293,11 +293,15 @@ export class TaskInspector implements Component {
 				return;
 			}
 			if (matchesKey(data, "left") || data === "a" || data === "A") {
+				// A message body has no dependency chain to walk; swallow the
+				// key so the pane does not swap to a task's details.
+				if (this.messages.focused) return;
 				if (this.stepChain(-1)) return;
 				this.stepExpanded(-1);
 				return;
 			}
 			if (matchesKey(data, "right") || data === "d" || data === "D") {
+				if (this.messages.focused) return;
 				if (this.stepChain(1)) return;
 				this.stepExpanded(1);
 				return;

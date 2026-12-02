@@ -151,12 +151,17 @@ describe("viewport", () => {
 });
 
 describe("row lookups", () => {
-	const rows = [...section("shell", " Shell commands (1)", [task(7)]), ...section("peers", " Peers (1)", [peer("a1b2c3d4")])];
+	const rows = [
+		...section("shell", " Shell commands (1)", [task(7)]),
+		...section("peers", " Peers (1)", [peer("a1b2c3d4")]),
+		...section("messages", " Messages (1)", [message("m1")]),
+	];
 
 	test("finds rows by identity, not position", () => {
 		expect(rowIndexOfTask(rows, 7)).toBe(1);
 		expect(rowIndexOfPeer(rows, "a1b2c3d4")).toBe(3);
-		expect(rows[rowIndexOfMessage(rows, "nope")]!).toBeUndefined();
+		expect(rowIndexOfMessage(rows, "m1")).toBe(5);
+		expect(rowIndexOfMessage(rows, "nope")).toBe(-1);
 		expect(rowIndexOfTask(rows, 999)).toBe(-1);
 	});
 

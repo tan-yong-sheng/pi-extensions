@@ -122,7 +122,8 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 	//
 	// The outbox accumulates for days, so only the newest rows are rendered
 	// (plus every pending row: a pending send is what the reader looks for).
-	// `messageCounts` still reports the true totals.
+	// `messageCounts` counts these same rows, so the section header and the
+	// Details pane header always agree.
 	const outbox = messages.outbox ?? [];
 	const pending = outbox.filter((row) => row.state === "pending");
 	const settled = newestBy(outbox.filter((row) => row.state !== "pending"), MESSAGE_OUTBOX_ROW_CAP, (row) => row.createdAt);
@@ -160,12 +161,17 @@ function newestBy<T>(items: readonly T[], cap: number, at: (item: T) => number):
 	return kept;
 }
 
-/** True traffic counts: what the list entry shows, independent of how many
- * rows the pane renders. */
+/** Counts derived from the same rows the document renders, so the section
+ * header and the Details pane header can never disagree. */
 export function messageCounts(messages: PeerMessages): { total: number; inbound: number; outbound: number } {
-	const inbound = messages.inbox?.history?.length ?? 0;
-	const outbound = messages.outbox?.length ?? 0;
-	return { total: inbound + outbound, inbound, outbound };
+	const rows = messageRows(messages);
+	let inbound = 0;
+	let outbound = 0;
+	for (const row of rows) {
+		if (row.direction === "in") inbound++;
+		else outbound++;
+	}
+	return { total: rows.length, inbound, outbound };
 }
 
 /** Inbound messages waiting on admission (latch/busy). The queue's true
