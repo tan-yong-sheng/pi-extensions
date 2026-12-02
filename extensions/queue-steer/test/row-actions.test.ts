@@ -162,3 +162,31 @@ test("a paused queue stays paused across alt+l and alt+x", async () => {
 	assert.match(rendered, /first prompt/);
 	assert.doesNotMatch(rendered, /second prompt/);
 });
+
+test("a user remap of dequeue onto alt+x wins over the row action", async () => {
+	// The user put app.message.dequeue on alt+x. Their binding must run
+	// instead of the extension deleting a row with no undo.
+	const harness = createHarness({ remappedKeys: { "app.message.dequeue": ["alt+x"] } });
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "keep me");
+
+	harness.editor.handleInput(ALT_X);
+
+	// The remap opened an edit session on the row instead of removing it:
+	// the editor now holds the row text.
+	assert.equal(harness.sent.length, 0);
+	assert.ok(!harness.notifications.some((note) => note.message.startsWith("Removed queued")));
+	assert.equal(harness.editor.getText(), "keep me");
+	assert.match(renderWidget(harness), /keep me/);
+});
+
+test("a user remap of followUp onto alt+l wins over the lane move", async () => {
+	const harness = createHarness({ remappedKeys: { "app.message.followUp": ["alt+l"] } });
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "keep me");
+
+	harness.editor.handleInput(ALT_L);
+
+	assert.ok(!harness.notifications.some((note) => note.message.startsWith("Moved queued")));
+	assert.match(renderWidget(harness), /keep me/);
+});

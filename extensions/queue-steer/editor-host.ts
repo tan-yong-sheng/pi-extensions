@@ -15,6 +15,7 @@ import {
 	nextRowKeyId,
 	QUEUE_STEER_FEATURE,
 	REMOVE_ROW_KEY,
+	rowActionKeyIsRemapped,
 	SUBMIT_GUARD,
 	TOGGLE_LANE_KEY,
 	type ComposedEditorFactory,
@@ -145,12 +146,14 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 				// same row alt+up would open: the most recently queued one. Like
 				// dequeue below, they claim the keys only while a row exists and
 				// no completion is open, so an empty queue leaves them to Pi.
+				// A user remap of dequeue or followUp onto one of these keys
+				// wins, so a rebind never turns into an irreversible deletion.
 				if (state.queue.length > 0 && !isShowingAutocomplete()) {
-					if (matchesKey(data, REMOVE_ROW_KEY)) {
+					if (matchesKey(data, REMOVE_ROW_KEY) && !rowActionKeyIsRemapped(REMOVE_ROW_KEY, keybindings)) {
 						removeQueuedRow(ctx);
 						return;
 					}
-					if (matchesKey(data, TOGGLE_LANE_KEY)) {
+					if (matchesKey(data, TOGGLE_LANE_KEY) && !rowActionKeyIsRemapped(TOGGLE_LANE_KEY, keybindings)) {
 						toggleQueuedLane(ctx);
 						return;
 					}

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { CompactOptions, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { matchesKey, visibleWidth, type KeyId } from "@earendil-works/pi-tui";
 import queueSteerExtension from "../index.ts";
 import { DeliveryQueue, QueueEditSession, type QueueLane } from "../queue-state.ts";
 
@@ -72,6 +72,12 @@ export function createHarness(options: {
 	mode?: "tui" | "rpc" | "json" | "print";
 	sendFailureAt?: number;
 	autocompleteVisible?: boolean;
+	/**
+	 * User key remaps, as action id to the keys bound to it. Lets a test
+	 * simulate a user putting one of Pi's message actions on a key the
+	 * extension also wants.
+	 */
+	remappedKeys?: Record<string, KeyId[]>;
 } = {}) {
 	type Handler = (event: any, context: any) => any;
 	const handlers = new Map<string, Handler[]>();
@@ -96,12 +102,21 @@ export function createHarness(options: {
 
 	const keybindings = {
 		matches(data: string, action: string): boolean {
+			const remapped = options.remappedKeys?.[action];
+			if (remapped && remapped.some((key) => matchesKey(data, key))) return true;
 			return (
 				(data === "enter" && action === "tui.input.submit") ||
 				(data === "alt-enter" && action === "app.message.followUp") ||
 				(data === "alt-up" && action === "app.message.dequeue") ||
 				(data === "escape" && action === "app.interrupt")
 			);
+		},
+		getKeys(action: string): KeyId[] {
+			const remapped = options.remappedKeys?.[action];
+			if (remapped) return remapped;
+			if (action === "app.message.dequeue") return ["alt+q", "alt+up"];
+			if (action === "app.message.followUp") return ["alt+enter", "ctrl+q"];
+			return [];
 		},
 	};
 
