@@ -39,9 +39,14 @@ test("alt+x keeps working on the next newest row after a removal", async () => {
 		2,
 	);
 
-	// Nothing left to remove: the key explains itself instead of doing nothing.
+	// Nothing left to remove: the key falls through to Pi instead of
+	// claiming it, so an empty queue never shadows a user remap.
 	harness.editor.handleInput(ALT_X);
-	assert.ok(harness.notifications.some((note) => note.message === "No queued messages to remove"));
+	assert.equal(
+		harness.notifications.filter((note) => note.message.startsWith("Removed queued")).length,
+		2,
+	);
+	assert.ok(!harness.notifications.some((note) => note.message === "No queued messages to remove"));
 });
 
 test("alt+l moves the most recently queued row to the other lane", async () => {
@@ -63,13 +68,13 @@ test("alt+l moves the most recently queued row to the other lane", async () => {
 	);
 });
 
-test("alt+l on an empty queue explains itself instead of doing nothing", async () => {
+test("alt+l on an empty queue falls through to Pi instead of notifying", async () => {
 	const harness = createHarness();
 	await harness.emit("session_start");
 
 	harness.editor.handleInput(ALT_L);
 
-	assert.ok(harness.notifications.some((note) => note.message === "No queued messages to move"));
+	assert.ok(!harness.notifications.some((note) => note.message === "No queued messages to move"));
 });
 
 test("the newest row shows the row-action hint", async () => {
@@ -120,4 +125,40 @@ test("alt+x inside an edit session still stages the removal until save", async (
 
 	harness.editor.handleInput("enter");
 	assert.ok(harness.notifications.some((note) => note.message === "Removed 1 queued message"));
+});
+
+test("alt+x removes the row and dispatches the next one when the agent is idle", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	harness.setIdle(true);
+	await enqueue(harness, "steer", "first prompt");
+	await enqueue(harness, "followUp", "second prompt");
+
+	// The newest row is the follow-up; removing it leaves the steer row,
+	// which an idle agent can send as a plain new turn.
+	harness.editor.handleInput(ALT_X);
+
+	assert.deepEqual(harness.sent.map((item) => [item.content, item.options]), [
+		["first prompt", undefined],
+	]);
+});
+
+test("a paused queue stays paused across alt+l and alt+x", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "first prompt");
+	await enqueue(harness, "followUp", "second prompt");
+
+	// Pause while busy, then go idle: row actions may reshape the queue but
+	// must not dispatch behind the user's back.
+	harness.editor.handleInput("escape");
+	harness.setIdle(true);
+	harness.editor.handleInput(ALT_L);
+	harness.editor.handleInput(ALT_X);
+
+	assert.equal(harness.sent.length, 0);
+	const rendered = renderWidget(harness);
+	assert.match(rendered, /paused/);
+	assert.match(rendered, /first prompt/);
+	assert.doesNotMatch(rendered, /second prompt/);
 });

@@ -142,14 +142,18 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 				}
 
 				// Row actions also work without an edit session. They act on the
-				// same row alt+up would open: the most recently queued one.
-				if (matchesKey(data, REMOVE_ROW_KEY)) {
-					removeQueuedRow(ctx);
-					return;
-				}
-				if (matchesKey(data, TOGGLE_LANE_KEY)) {
-					toggleQueuedLane(ctx);
-					return;
+				// same row alt+up would open: the most recently queued one. Like
+				// dequeue below, they claim the keys only while a row exists and
+				// no completion is open, so an empty queue leaves them to Pi.
+				if (state.queue.length > 0 && !isShowingAutocomplete()) {
+					if (matchesKey(data, REMOVE_ROW_KEY)) {
+						removeQueuedRow(ctx);
+						return;
+					}
+					if (matchesKey(data, TOGGLE_LANE_KEY)) {
+						toggleQueuedLane(ctx);
+						return;
+					}
 				}
 
 				if (keybindings.matches(data, "app.message.followUp")) {
