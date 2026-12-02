@@ -472,4 +472,47 @@ describe("TaskInspector peer selection", () => {
 		expect(inspector.expanded).toBe(false);
 		expect(inspector.peerRows.paneOpen).toBe(true);
 	});
+
+	test("an open peer pane captures Up/Down as pane scroll, not cursor movement", async () => {
+		// Consistency with Subagents/Shell commands: once Enter opens the peer
+		// pane, Up/Down scroll the pane instead of moving to the next/previous
+		// peer row. Esc or Enter leaves it, then Up/Down moves the cursor again.
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{
+				peerRows: async () => peerState([peer(), peer({ name: "second", ref: "zz99", status: "idle", id: "p2", instanceId: "i2" })]),
+				peerMessages: () => ({ history: [], pending: { count: 0, oldestAt: undefined, rows: [] }, outbox: [] }),
+			},
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		// One task then two peers: cursor starts on the task; one step lands on peer 0.
+		inspector.moveSelection(1);
+		expect(inspector.peerIndex).toBe(0);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		const cursorAtOpen = inspector.docCursor;
+		// Down scrolls the pane; the cursor and the pane's peer stay put.
+		inspector.handleInput("s");
+		expect(inspector.detailsScroll).toBeGreaterThan(0);
+		expect(inspector.peerIndex).toBe(0);
+		expect(inspector.docCursor).toBe(cursorAtOpen);
+		// Up scrolls back.
+		inspector.handleInput("w");
+		expect(inspector.detailsScroll).toBe(0);
+		// Esc closes the pane; Up/Down move the cursor again.
+		inspector.handleInput("\x1b");
+		expect(inspector.peerRows.paneOpen).toBe(false);
+		inspector.handleInput("s");
+		expect(inspector.peerIndex).toBe(1);
+	});
 });

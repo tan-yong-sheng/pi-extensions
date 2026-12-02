@@ -261,7 +261,12 @@ export class TaskInspector implements Component {
 			this.done();
 			return;
 		}
-		if (this.expanded) {
+		// An open peer pane on a peer row owns the scroll keys like an expanded
+		// Details/Messages pane: Up/Down scroll the pane, not the cursor. Once
+		// the cursor leaves the Peers section (Option A) the pane stays but the
+		// scroll keys move the cursor again.
+		const peerPaneScroll = this.peerRows.paneOpen && this.peerIndex >= 0;
+		if (this.expanded || peerPaneScroll) {
 			if (matchesKey(data, "up") || data === "w" || data === "W") {
 				this.detailsScroll = Math.max(0, this.detailsScroll - 1);
 				this.requestRender();
@@ -293,15 +298,15 @@ export class TaskInspector implements Component {
 				return;
 			}
 			if (matchesKey(data, "left") || data === "a" || data === "A") {
-				// A message body has no dependency chain to walk; swallow the
-				// key so the pane does not swap to a task's details.
-				if (this.messages.focused) return;
+				// A message body or a peer pane has no dependency chain to walk;
+				// swallow the key so the pane does not swap to a task's details.
+				if (this.messages.focused || this.peerRows.paneOpen) return;
 				if (this.stepChain(-1)) return;
 				this.stepExpanded(-1);
 				return;
 			}
 			if (matchesKey(data, "right") || data === "d" || data === "D") {
-				if (this.messages.focused) return;
+				if (this.messages.focused || this.peerRows.paneOpen) return;
 				if (this.stepChain(1)) return;
 				this.stepExpanded(1);
 				return;
