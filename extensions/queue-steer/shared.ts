@@ -30,7 +30,30 @@ declare global {
 	var __tmustierPiQueueSteerReloadStash: ReloadStash | undefined;
 }
 export const REMOVE_ROW_KEY = "alt+x";
-export const TOGGLE_LANE_KEY = "alt+t";
+export const TOGGLE_LANE_KEY = "alt+l";
+
+/** Hint for the row actions that also work without an edit session. */
+export function rowActionKeyText(): string {
+	return `${REMOVE_ROW_KEY} remove · ${TOGGLE_LANE_KEY} lane`;
+}
+
+/**
+ * True when the user has bound one of Pi's own message actions to the given key.
+ *
+ * The row-action keys are fixed, but app.message.dequeue and
+ * app.message.followUp are remappable. If the user puts either on our key,
+ * their binding wins: a remap that turned "open the queue" into an
+ * irreversible row deletion would be data loss the user never asked for.
+ */
+export function rowActionKeyIsRemapped(
+	keyId: KeyId,
+	keybindings: { getKeys(action: string): KeyId[] },
+): boolean {
+	return (
+		keybindings.getKeys("app.message.dequeue").some((key) => key === keyId) ||
+		keybindings.getKeys("app.message.followUp").some((key) => key === keyId)
+	);
+}
 
 export type QueueMode = "all" | "one-at-a-time";
 export type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
