@@ -83,8 +83,23 @@ export function peerLabel(name: string, ref: string): string {
  * of every message this session received. Outbound rows come from the durable
  * outbox. The two are different stores on purpose (see unified-inbox.ts), so
  * the merge happens here, in the view, once.
+ *
+ * A frame asks for the rows several times (section visibility, title,
+ * document rows, pane rows, counts) and the snapshot is immutable for its
+ * lifetime, so the result is memoized on the PeerMessages object: one snapshot
+ * pays one build and sort.
  */
+const messageRowsCache = new WeakMap<PeerMessages, MessageRow[]>();
+
 export function messageRows(messages: PeerMessages): MessageRow[] {
+	const cached = messageRowsCache.get(messages);
+	if (cached) return cached;
+	const rows = buildMessageRows(messages);
+	messageRowsCache.set(messages, rows);
+	return rows;
+}
+
+function buildMessageRows(messages: PeerMessages): MessageRow[] {
 	const rows: MessageRow[] = [];
 	const inbox = messages.inbox;
 
@@ -122,8 +137,9 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 	//
 	// The outbox accumulates for days, so only the newest rows are rendered
 	// (plus every pending row: a pending send is what the reader looks for).
-	// `messageCounts` counts these same rows, so the section header and the
-	// Details pane header always agree.
+	// Only the newest settled rows render; pending sends always do. The true
+	// traffic totals live in `messageCounts`, which reads the store sizes
+	// rather than these capped rows.
 	const outbox = messages.outbox ?? [];
 	const pending = outbox.filter((row) => row.state === "pending");
 	const settled = newestBy(outbox.filter((row) => row.state !== "pending"), MESSAGE_OUTBOX_ROW_CAP, (row) => row.createdAt);
@@ -161,17 +177,14 @@ function newestBy<T>(items: readonly T[], cap: number, at: (item: T) => number):
 	return kept;
 }
 
-/** Counts derived from the same rows the document renders, so the section
- * header and the Details pane header can never disagree. */
+/** Traffic totals for the pane header: every message that arrived or left,
+ * not just the rows the document renders (the settled outbox is capped for
+ * display). Read from the store sizes, so it costs nothing per frame even
+ * for a long outbox. */
 export function messageCounts(messages: PeerMessages): { total: number; inbound: number; outbound: number } {
-	const rows = messageRows(messages);
-	let inbound = 0;
-	let outbound = 0;
-	for (const row of rows) {
-		if (row.direction === "in") inbound++;
-		else outbound++;
-	}
-	return { total: rows.length, inbound, outbound };
+	const inbound = (messages.inbox?.history?.length ?? 0) + (messages.inbox?.pending?.count ?? 0);
+	const outbound = messages.outbox?.length ?? 0;
+	return { total: inbound + outbound, inbound, outbound };
 }
 
 /** Inbound messages waiting on admission (latch/busy). The queue's true

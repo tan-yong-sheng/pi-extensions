@@ -327,13 +327,18 @@ describe("inspector integration", () => {
 		expect(output).toContain("full body here");
 	});
 
-	test("the section header and the Details pane header count the same messages", () => {
-		// Both read `messageRows`, so a queued inbound message counts in the
-		// list and in the pane header alike (Kody: they used to disagree).
-		const msgs = messages([inboundRecord()], [outboxRow()]);
-		expect(messageCounts(msgs).total).toBe(messageRows(msgs).length);
-		expect(messageCounts(msgs).inbound).toBe(1);
-		expect(messageCounts(msgs).outbound).toBe(1);
+	test("messageCounts reports uncapped traffic while the section shows rendered rows", () => {
+		// Settled outbox rows past the cap still count as traffic, even though
+		// the document renders only the newest MESSAGE_OUTBOX_ROW_CAP of them.
+		const outbound = Array.from({ length: MESSAGE_OUTBOX_ROW_CAP + 5 }, (_, index) =>
+			outboxRow({ id: `row-${index}`, state: "sent", createdAt: 1_700_000_000_000 + index, updatedAt: 1_700_000_000_000 + index }),
+		);
+		const msgs = messages([inboundRecord()], outbound);
+		expect(messageCounts(msgs).outbound).toBe(MESSAGE_OUTBOX_ROW_CAP + 5);
+		expect(messageCounts(msgs).total).toBe(1 + MESSAGE_OUTBOX_ROW_CAP + 5);
+		// The section header counts the rows on screen, not the traffic total.
+		expect(messageRows(msgs).length).toBeLessThan(messageCounts(msgs).total);
+		expect(messageSectionTitle(msgs, 80, theme)).toContain(`Messages (${messageRows(msgs).length})`);
 	});
 
 	test("left/right do not swap the open message pane for task details", () => {
