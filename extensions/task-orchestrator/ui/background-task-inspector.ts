@@ -352,6 +352,8 @@ export class TaskInspector implements Component {
 				// Enter on the Messages row opens/closes its pane. The task
 				// Details path (toggleDetails) early-returns on a null
 				// selectedTask, so the messages row needs its own toggle.
+				// The peer pane yields the right slot: one pane shows one thing.
+				this.peerRows.closePane();
 				this.expanded = !this.expanded;
 				this.detailsScroll = 0;
 				if (!this.expanded) this.messages.clearSelection();
@@ -364,6 +366,9 @@ export class TaskInspector implements Component {
 				this.requestRender();
 				return;
 			}
+			// Enter on a task row opens task Details. A pinned peer pane gives
+			// up the right slot, so the pane shows what was just asked for.
+			this.peerRows.closePane();
 			void this.toggleDetails();
 			return;
 		}
@@ -617,10 +622,11 @@ export class TaskInspector implements Component {
 	 * section header is a navigation stop: it changes nothing. */
 	private applyCursorRow(row: DocRow): void {
 		this.syncCursorSelection(row);
-		// The peer pane follows an open pane's peer; leaving the peer rows
-		// closes it. A closed pane stays closed on cursor movement alone.
-		if (this.peerIndex < 0) this.peerRows.closePane();
-		else this.peerRows.followPane(this.peerRows.all[this.peerIndex]?.ref);
+		// The peer pane follows an open pane's peer while the cursor is in the
+		// Peers section. Leaving the section keeps the pane on its peer: the
+		// right pane survives navigation to other sections until the user
+		// presses Esc or opens another pane (Option A).
+		this.peerRows.followPane(this.peerIndex < 0 ? undefined : this.peerRows.all[this.peerIndex]?.ref);
 		this.docAnchor = this.anchorRowId();
 		this.resetSelection(true);
 	}
@@ -677,7 +683,6 @@ export class TaskInspector implements Component {
 		this.messages.focused = false;
 		this.peerIndex = -1;
 		this.selectedPeerRef = undefined;
-		this.peerRows.closePane();
 		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;

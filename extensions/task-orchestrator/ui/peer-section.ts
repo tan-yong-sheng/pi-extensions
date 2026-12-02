@@ -40,6 +40,11 @@ export class PeerRows {
 			const state = this.source ? await this.source() : { rows: [] };
 			this.rows = state.rows;
 			this.snapshot = state.snapshot;
+			// A pane whose peer is gone would render an empty right slot, so
+			// it closes with the peer.
+			if (this.paneRef !== null && !this.rows.some((row) => row.ref === this.paneRef)) {
+				this.paneRef = null;
+			}
 		} catch {
 			/* keep last known rows */
 		}
@@ -79,10 +84,17 @@ export class PeerRows {
 
 	/** Move an open pane onto another peer. A closed pane stays closed:
 	 * hovering the cursor over a peer must not open detail the user did
-	 * not ask for. */
+	 * not ask for.
+	 *
+	 * A pane whose peer the cursor left is KEPT, not closed: the right pane
+	 * survives navigation to other sections until the user presses Esc or
+	 * opens another pane (Option A). `ref === undefined` means the cursor
+	 * left the Peers section, which is not a reason to drop the pane.
+	 */
 	followPane(ref: string | undefined): void {
 		if (this.paneRef === null) return;
-		this.paneRef = ref ?? null;
+		if (ref === undefined) return;
+		this.paneRef = ref;
 	}
 
 	/** Drop the render count when the caller discarded the section rows
