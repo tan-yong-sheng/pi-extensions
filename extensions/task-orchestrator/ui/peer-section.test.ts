@@ -15,6 +15,7 @@ const peer = (overrides: Partial<PeerRow> = {}): PeerRow => ({
 	name: "worker",
 	ref: "a1b2",
 	status: "busy",
+	startedAt: 1_700_000_000_000,
 	cwd: "/tmp/worker",
 	...overrides,
 });
@@ -215,8 +216,23 @@ describe("PeerRows cache and pane", () => {
 		cache.followPane("s222");
 		expect(cache.paneOpen).toBe(true);
 		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
-		// Leaving the peer rows closes the pane.
+		// Leaving the peer rows KEEPS the pane: the right pane survives
+		// navigation to other sections until Esc or another pane opens.
 		cache.followPane(undefined);
+		expect(cache.paneOpen).toBe(true);
+		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
+	});
+
+	test("a pane whose peer vanishes closes with the peer", async () => {
+		let rows = [peer()];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2");
+		expect(cache.paneOpen).toBe(true);
+		// The peer leaves on the next poll: the pane must not keep an empty
+		// right slot open.
+		rows = [];
+		await cache.refresh();
 		expect(cache.paneOpen).toBe(false);
 	});
 
@@ -323,7 +339,7 @@ describe("TaskInspector peer selection", () => {
 		expect(inspector.peerRows.paneOpen).toBe(false);
 	});
 
-	test("an open peer pane follows the cursor and closes when it leaves", async () => {
+	test("an open peer pane follows the cursor and survives leaving the peer rows", async () => {
 		const inspector: any = new TaskInspector(
 			theme,
 			() => {},
@@ -347,14 +363,21 @@ describe("TaskInspector peer selection", () => {
 		expect(inspector.peerIndex).toBe(1);
 		expect(inspector.peerRows.paneOpen).toBe(true);
 		expect((inspector.render(100) as string[]).join("\n")).toContain("Peer second");
-		// Leaving the peer rows closes the pane.
+		// Leaving the peer rows KEEPS the pane on the last peer (Option A):
+		// the right pane survives navigation to other sections. The pane last
+		// followed the cursor onto peer 0, so it stays on that peer.
 		inspector.moveSelection(-1);
+		expect(inspector.peerIndex).toBe(0);
 		inspector.moveSelection(-1);
 		expect(inspector.peerIndex).toBe(-1);
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		expect((inspector.render(100) as string[]).join("\n")).toContain("Peer worker");
+		// Escape still closes it.
+		inspector.handleInput("\x1b");
 		expect(inspector.peerRows.paneOpen).toBe(false);
 	});
 
-	test("jumping to a group clears the peer selection and its pane", async () => {
+	test("jumping to a group clears the peer selection but keeps the pane", async () => {
 		const inspector: any = new TaskInspector(
 			theme,
 			() => {},
@@ -376,6 +399,120 @@ describe("TaskInspector peer selection", () => {
 		expect(inspector.peerRows.paneOpen).toBe(true);
 		inspector.jumpToGroup(1);
 		expect(inspector.peerIndex).toBe(-1);
+		// A group jump is navigation, not a request for another pane: the peer
+		// pane stays open on its peer (Option A).
+		expect(inspector.peerRows.paneOpen).toBe(true);
+	});
+
+	test("Enter on a task row gives the right slot to task details", async () => {
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{ peerRows: async () => peerState([peer()]) },
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		// Open the peer pane, then go back to the task row.
+		inspector.moveSelection(1);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		inspector.moveSelection(-1);
+		expect(inspector.cursorOnTaskRow()).toBe(true);
+		// Enter asks for task details: the peer pane gives up the right slot
+		// so the pane shows what was asked for.
+		inspector.handleInput("\r");
 		expect(inspector.peerRows.paneOpen).toBe(false);
+		expect(inspector.expanded).toBe(true);
+	});
+
+	test("collapsing the Messages pane does not wipe an open peer pane", async () => {
+		// Regression: the Messages Enter handler used to closePane() before
+		// toggling `expanded`, so collapsing (expanded true -> false) destroyed
+		// the peer pane and cleared paneRef, leaving the right slot empty with
+		// no way for followPane to restore it.
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{
+				peerRows: async () => peerState([peer()]),
+				peerMessages: () => ({
+					history: [],
+					pending: { count: 0, oldestAt: undefined, rows: [] },
+					outbox: [],
+				}),
+			},
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		// Open the peer pane on the peer row.
+		inspector.moveSelection(1);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		// Collapse path: expanded true -> false must not touch the peer pane.
+		// Drive it directly since the Messages row needs traffic to focus.
+		inspector.expanded = true;
+		inspector.messages.focused = true;
+		inspector.handleInput("\r");
+		expect(inspector.expanded).toBe(false);
+		expect(inspector.peerRows.paneOpen).toBe(true);
+	});
+
+	test("an open peer pane captures Up/Down as pane scroll, not cursor movement", async () => {
+		// Consistency with Subagents/Shell commands: once Enter opens the peer
+		// pane, Up/Down scroll the pane instead of moving to the next/previous
+		// peer row. Esc or Enter leaves it, then Up/Down moves the cursor again.
+		const inspector: any = new TaskInspector(
+			theme,
+			() => {},
+			new FakeTaskBackend([task(1)]),
+			() => {},
+			undefined,
+			() => 40,
+			{
+				peerRows: async () => peerState([peer(), peer({ name: "second", ref: "zz99", status: "idle", id: "p2", instanceId: "i2" })]),
+				peerMessages: () => ({ history: [], pending: { count: 0, oldestAt: undefined, rows: [] }, outbox: [] }),
+			},
+		);
+		clearInterval(inspector.timer);
+		inspector.loading = false;
+		for (let i = 0; i < 100 && inspector.refreshing; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		inspector.render(100);
+		// One task then two peers: cursor starts on the task; one step lands on peer 0.
+		inspector.moveSelection(1);
+		expect(inspector.peerIndex).toBe(0);
+		inspector.handleInput("\r");
+		expect(inspector.peerRows.paneOpen).toBe(true);
+		const cursorAtOpen = inspector.docCursor;
+		// Down scrolls the pane; the cursor and the pane's peer stay put.
+		inspector.handleInput("s");
+		expect(inspector.detailsScroll).toBeGreaterThan(0);
+		expect(inspector.peerIndex).toBe(0);
+		expect(inspector.docCursor).toBe(cursorAtOpen);
+		// Up scrolls back.
+		inspector.handleInput("w");
+		expect(inspector.detailsScroll).toBe(0);
+		// Esc closes the pane; Up/Down move the cursor again.
+		inspector.handleInput("\x1b");
+		expect(inspector.peerRows.paneOpen).toBe(false);
+		inspector.handleInput("s");
+		expect(inspector.peerIndex).toBe(1);
 	});
 });

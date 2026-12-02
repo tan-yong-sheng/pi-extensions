@@ -3,15 +3,15 @@ import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@eare
 import { cleanName, messageKeyFor } from "../peer/protocol.ts";
 import type { PeerInbox } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
+import type { DocRowInput } from "./overlay-document.ts";
 
 /**
- * Messages, as a compact list entry plus a pane of rows.
+ * Messages, as document rows plus a pane of bodies.
  *
- * The overlay's job is to answer "is anything stuck" without making the reader
- * read what was said. So the list gets ONE row that says how much traffic
- * there is and when the newest arrived, and the pane gets the rows themselves.
- * Bodies live in the pane, not the list: a message can be a paragraph, and a
- * paragraph cannot be a list row.
+ * The list shows one row per message under a `Messages` header, exactly like
+ * the task and peer sections: the row carries the time, direction, peer and a
+ * one-line summary, and Enter opens the pane for the body. The pane keeps the
+ * merged in/out list and the selected message's full text.
  *
  * This module never holds state. The caller decides which message is selected;
  * here we only turn the current snapshot into rows.
@@ -83,8 +83,23 @@ export function peerLabel(name: string, ref: string): string {
  * of every message this session received. Outbound rows come from the durable
  * outbox. The two are different stores on purpose (see unified-inbox.ts), so
  * the merge happens here, in the view, once.
+ *
+ * A frame asks for the rows several times (section visibility, title,
+ * document rows, pane rows, counts) and the snapshot is immutable for its
+ * lifetime, so the result is memoized on the PeerMessages object: one snapshot
+ * pays one build and sort.
  */
+const messageRowsCache = new WeakMap<PeerMessages, MessageRow[]>();
+
 export function messageRows(messages: PeerMessages): MessageRow[] {
+	const cached = messageRowsCache.get(messages);
+	if (cached) return cached;
+	const rows = buildMessageRows(messages);
+	messageRowsCache.set(messages, rows);
+	return rows;
+}
+
+function buildMessageRows(messages: PeerMessages): MessageRow[] {
 	const rows: MessageRow[] = [];
 	const inbox = messages.inbox;
 
@@ -103,12 +118,28 @@ export function messageRows(messages: PeerMessages): MessageRow[] {
 		});
 	}
 
+	// Messages still waiting on admission (latch/busy) are messages too: show
+	// them as rows rather than hiding them behind the pending count.
+	for (const row of inbox?.pending.rows ?? []) {
+		rows.push({
+			direction: "in",
+			id: `pending:${row.from.ref}:${row.messageId}`,
+			at: row.createdAt,
+			peer: peerLabel(row.from.name, row.from.ref),
+			summary: flat(bodyText(row.summary || row.text), 80),
+			text: bodyText(row.text),
+			state: row.held ? "held" : "queued",
+		});
+	}
+
 	// The durable outbox row, not the unified view row: the view row drops the
 	// body, and the pane exists to show the body.
 	//
 	// The outbox accumulates for days, so only the newest rows are rendered
 	// (plus every pending row: a pending send is what the reader looks for).
-	// `messageCounts` still reports the true totals.
+	// Only the newest settled rows render; pending sends always do. The true
+	// traffic totals live in `messageCounts`, which reads the store sizes
+	// rather than these capped rows.
 	const outbox = messages.outbox ?? [];
 	const pending = outbox.filter((row) => row.state === "pending");
 	const settled = newestBy(outbox.filter((row) => row.state !== "pending"), MESSAGE_OUTBOX_ROW_CAP, (row) => row.createdAt);
@@ -146,19 +177,15 @@ function newestBy<T>(items: readonly T[], cap: number, at: (item: T) => number):
 	return kept;
 }
 
-/** True traffic counts: what the list entry shows, independent of how many
- * rows the pane renders. */
+/** Traffic totals for the pane header: every message that arrived or left,
+ * not just the rows the document renders (the settled outbox is capped for
+ * display). Read from the store sizes, so it costs nothing per frame even
+ * for a long outbox. */
 export function messageCounts(messages: PeerMessages): { total: number; inbound: number; outbound: number } {
-	const inbound = messages.inbox?.history?.length ?? 0;
+	const inbound = (messages.inbox?.history?.length ?? 0) + (messages.inbox?.pending?.count ?? 0);
 	const outbound = messages.outbox?.length ?? 0;
 	return { total: inbound + outbound, inbound, outbound };
 }
-
-/** Rows of unsettled traffic the list shows: the inbound pending queue
- * plus outbound sends still in flight. Settled traffic is counted in the
- * section title, not listed — the pane (Enter) stays the read-everything
- * view, so the list never has to spend rows on history. */
-export const MESSAGES_PENDING_MAX_ROWS = 5;
 
 /** Inbound messages waiting on admission (latch/busy). The queue's true
  * length, not the capped slice the inbox hands out for display: a queue of
@@ -209,16 +236,6 @@ export function pendingMessageRows(messages: PeerMessages): MessageRow[] {
 	return rows.sort((a, b) => b.at - a.at);
 }
 
-/** Traffic that has finished: every history/outbox row minus the outbound
- * sends still in flight. The inbound queue is deliberately NOT subtracted —
- * those rows were never in `messageCounts.total` (it counts history plus
- * outbox only), so subtracting them would report settled traffic that never
- * existed. Clamped because a pending row can outlive its history record (the
- * history ring evicts), which would otherwise go negative. */
-export function settledMessageCount(messages: PeerMessages): number {
-	return Math.max(0, messageCounts(messages).total - pendingOutboundCount(messages));
-}
-
 /** True when the section has anything to show: unsettled rows, or settled
  * traffic worth counting. The section hides only when both are empty, so the
  * pane stays reachable whenever any traffic ever arrived. */
@@ -226,50 +243,34 @@ export function hasMessageTraffic(messages: PeerMessages): boolean {
 	return messageRows(messages).length > 0 || unsettledCount(messages) > 0;
 }
 
-/** The Messages section: a title carrying pending/settled counts, up to
- * MESSAGES_PENDING_MAX_ROWS unsettled rows, then trailer rows for hidden
- * pending and settled traffic. Returns [] when there is no traffic or
- * `maxRows` cannot hold the title plus one body row. */
-export function messageSectionLines(
-	messages: PeerMessages,
-	maxRows: number,
+/** The Messages section header: how many message rows the document carries,
+ * plus how many of them are still in flight. Counts ride on the header like
+ * every other section; the range hint the frame appends reports the rows. */
+export function messageSectionTitle(messages: PeerMessages, width: number, theme: Theme): string {
+	const rows = messageRows(messages).length;
+	const pending = unsettledCount(messages);
+	const suffix = pending > 0 ? theme.fg("warning", ` · ${pending} pending`) : "";
+	return truncateToWidth(` ${theme.fg("accent", theme.bold(`Messages (${rows})`))}${suffix}`, Math.max(0, width));
+}
+
+/** One document row per message, newest first, with the cursor's pointer on
+ * the row it names. The line shape matches the pane's rows, so a message reads
+ * the same in the list and in the pane. */
+export function messageDocRows(
+	rows: readonly MessageRow[],
 	width: number,
 	theme: Theme,
-	focused = false,
-): string[] {
-	const pending = pendingMessageRows(messages);
-	const pendingCount = unsettledCount(messages);
-	const settled = settledMessageCount(messages);
-	if (maxRows < 2 || (pendingCount === 0 && settled === 0)) return [];
-
-	const counts = [
-		pendingCount > 0 ? `${pendingCount} pending` : "",
-		settled > 0 ? `${settled} settled` : "",
-	].filter(Boolean).join(" · ");
-	const marker = focused ? theme.fg("accent", "❯ ") : "  ";
-	const title = truncateToWidth(
-		` ${marker}${theme.fg("accent", theme.bold("Messages"))} ${theme.fg("muted", `(${counts})`)}`,
-		Math.max(0, width),
-	);
-
-	const bodyLine = (row: MessageRow): string => {
-		const arrow = theme.fg("muted", row.direction === "in" ? "←" : "→");
+	cursorId?: string,
+): DocRowInput[] {
+	return rows.map((row) => {
+		const marker = cursorId === `msg:${row.id}` ? theme.fg("accent", "❯") : " ";
+		const arrow = row.direction === "in" ? "←" : "→";
 		const state = theme.fg("muted", row.state);
+		const text = theme.fg("toolOutput", flat(row.summary, Math.max(10, width - 52)));
 		const when = theme.fg("muted", messageStamp(row.at));
-		const text = theme.fg("toolOutput", row.summary);
-		return truncateToWidth(`   ${arrow} ${theme.fg("accent", row.peer)} ${state} "${text}" ${when}`, Math.max(0, width));
-	};
-
-	const shown = pending.slice(0, MESSAGES_PENDING_MAX_ROWS);
-	const candidates = shown.map(bodyLine);
-	const hidden = Math.max(0, pendingCount - shown.length);
-	if (hidden > 0) {
-		candidates.push(`   ${theme.fg("muted", `… ${hidden} more pending`)}`);
-	}
-	if (settled > 0) {
-		candidates.push(`   ${theme.fg("muted", `… ${settled} settled`)}`);
-	}
-	return [title, ...candidates.slice(0, maxRows - 1)];
+		const line = truncateToWidth(` ${marker} ${when} ${arrow} ${theme.fg("accent", row.peer)} ${text} ${state}`, Math.max(0, width));
+		return { kind: "message" as const, id: `msg:${row.id}`, messageId: row.id, text: line };
+	});
 }
 
 /** Pane rows: one line per message, newest first, with the selected one

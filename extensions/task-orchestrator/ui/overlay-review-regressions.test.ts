@@ -101,15 +101,15 @@ describe("overlay review regressions", () => {
 		expect(rendered).not.toContain("Esc close");
 	});
 
-	test("the selected group keeps a visible task row", async () => {
-		// 13 rows → budget 10 → 4 content rows: exactly one row is left for
-		// two one-task groups, so the allocator has to choose. The group
-		// holding the cursor wins that row.
+	test("the selected task stays visible in a short frame", async () => {
+		// The list is one scrollable document, so a short frame shows a window
+		// of it and the window follows the cursor. Both tasks are in the
+		// document; the selected one is the row on screen.
 		const state = await inspector([task(1, true), task(2, false)], 13);
 		state.selected = 1;
 		const rendered = state.render(120).join("\n");
 
-		expect(rendered).toContain("#2");
-		expect(rendered).not.toContain("#1");
+		expect(rendered).toContain("#1");
+		expect(rendered).toContain("❯ #2");
 	});
 });
