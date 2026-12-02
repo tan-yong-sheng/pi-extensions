@@ -15,6 +15,7 @@ import {
 	nextRowKeyId,
 	QUEUE_STEER_FEATURE,
 	REMOVE_ROW_KEY,
+	rowActionKeyIsRemapped,
 	SUBMIT_GUARD,
 	TOGGLE_LANE_KEY,
 	type ComposedEditorFactory,
@@ -32,6 +33,10 @@ export interface EditorHostDeps {
 	deferCommand(ctx: ExtensionContext, text: string): void;
 	dispatchFromIdle(ctx: ExtensionContext): boolean;
 	sendFollowUpNow(ctx: ExtensionContext): void;
+	/** Remove the most recently queued row outright, without an edit session. */
+	removeQueuedRow(ctx: ExtensionContext): void;
+	/** Move the most recently queued row to the other lane, without an edit session. */
+	toggleQueuedLane(ctx: ExtensionContext): void;
 	startCompaction(ctx: ExtensionContext, instructions: string | undefined): void;
 }
 
@@ -54,6 +59,8 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 		deferCommand,
 		dispatchFromIdle,
 		sendFollowUpNow,
+		removeQueuedRow,
+		toggleQueuedLane,
 		startCompaction,
 	} = deps;
 	// Per-runtime token: distinguishes this runtime's submit wrapper from a stale
@@ -131,6 +138,23 @@ export function createEditorHost(deps: EditorHostDeps): EditorHost {
 					}
 					if (keybindings.matches(data, "tui.input.submit") && !isShowingAutocomplete()) {
 						finishEditing(ctx, true);
+						return;
+					}
+				}
+
+				// Row actions also work without an edit session. They act on the
+				// same row alt+up would open: the most recently queued one. Like
+				// dequeue below, they claim the keys only while a row exists and
+				// no completion is open, so an empty queue leaves them to Pi.
+				// A user remap of dequeue or followUp onto one of these keys
+				// wins, so a rebind never turns into an irreversible deletion.
+				if (state.queue.length > 0 && !isShowingAutocomplete()) {
+					if (matchesKey(data, REMOVE_ROW_KEY) && !rowActionKeyIsRemapped(REMOVE_ROW_KEY, keybindings)) {
+						removeQueuedRow(ctx);
+						return;
+					}
+					if (matchesKey(data, TOGGLE_LANE_KEY) && !rowActionKeyIsRemapped(TOGGLE_LANE_KEY, keybindings)) {
+						toggleQueuedLane(ctx);
 						return;
 					}
 				}

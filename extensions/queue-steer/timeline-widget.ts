@@ -14,15 +14,18 @@ import {
 	laneColor,
 	nextRowKeyText,
 	REMOVE_ROW_KEY,
+	rowActionKeyText,
 	TOGGLE_LANE_KEY,
 	type InlineEditorRenderer,
 	type QueueModes,
 	type TimelineItem,
 } from "./shared.ts";
 
+/** The row the no-session alt+x / alt+l actions target: the most recently queued one. */
 export class QueueTimelineWidget implements Component {
 	private readonly items: TimelineItem[];
 	private readonly editingId: string | undefined;
+	private readonly rowActionTargetId: string | undefined;
 	private readonly renderInlineEditor: InlineEditorRenderer | undefined;
 	private readonly paused: boolean;
 	private readonly modes: QueueModes;
@@ -31,6 +34,7 @@ export class QueueTimelineWidget implements Component {
 	constructor(options: {
 		items: TimelineItem[];
 		editingId: string | undefined;
+		rowActionTargetId: string | undefined;
 		renderInlineEditor: InlineEditorRenderer | undefined;
 		paused: boolean;
 		modes: QueueModes;
@@ -38,6 +42,7 @@ export class QueueTimelineWidget implements Component {
 	}) {
 		this.items = options.items;
 		this.editingId = options.editingId;
+		this.rowActionTargetId = options.editingId ? undefined : options.rowActionTargetId;
 		this.renderInlineEditor = options.renderInlineEditor;
 		this.paused = options.paused;
 		this.modes = options.modes;
@@ -134,6 +139,10 @@ export class QueueTimelineWidget implements Component {
 			const commandNote = item.command && !item.movedLane ? this.theme.fg("dim", " · runs when idle") : "";
 			const body = this.theme.fg("muted", compactText(item));
 			lines.push(`${border("│")} ${fitCell(`${prefix}${body}${commandNote}${moved}`, cellWidth)} ${border("│")}`);
+			if (item.id === this.rowActionTargetId) {
+				const hint = this.theme.fg("dim", `  ↳ ${rowActionKeyText()}`);
+				lines.push(`${border("│")} ${fitCell(hint, cellWidth)} ${border("│")}`);
+			}
 			return;
 		}
 

@@ -78,6 +78,8 @@ test("installSubmitGuard adopts the original submit across a reload", () => {
 		deferCommand: () => {},
 		dispatchFromIdle: () => false,
 		sendFollowUpNow: () => {},
+		removeQueuedRow: () => {},
+		toggleQueuedLane: () => {},
 		startCompaction: () => {},
 	});
 
@@ -117,6 +119,8 @@ test("installSubmitGuard adopts the original submit across a reload", () => {
 		deferCommand: () => {},
 		dispatchFromIdle: () => false,
 		sendFollowUpNow: () => {},
+		removeQueuedRow: () => {},
+		toggleQueuedLane: () => {},
 		startCompaction: () => {},
 	});
 	secondHost.installSubmitGuard(editor, ctx);

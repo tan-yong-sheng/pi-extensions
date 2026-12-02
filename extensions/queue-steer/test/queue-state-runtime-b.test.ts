@@ -150,14 +150,14 @@ test("a removal-marked head stays pinned at delivery boundaries", async () => {
 	assert.match(renderWidget(harness), /held while editing/);
 });
 
-test("Alt+T previews a follow-up in the steering box and re-lanes on save", async () => {
+test("Alt+L previews a follow-up in the steering box and re-lanes on save", async () => {
 	const harness = createHarness();
 	await harness.emit("session_start");
 	await enqueue(harness, "steer", "steer one");
 	await enqueue(harness, "followUp", "promote me");
 
 	harness.editor.handleInput("alt-up");
-	harness.editor.handleInput("\x1bt");
+	harness.editor.handleInput("\x1bl");
 	const preview = renderWidget(harness);
 	assert.match(preview, /steering queue \(2\)/);
 	assert.match(preview, /moves here on save/);
@@ -179,7 +179,7 @@ test("Escape rolls back a lane toggle with the rest of the session", async () =>
 	await enqueue(harness, "followUp", "stay a follow-up");
 
 	harness.editor.handleInput("alt-up");
-	harness.editor.handleInput("\x1bt");
+	harness.editor.handleInput("\x1bl");
 	harness.editor.handleInput("escape");
 	await harness.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
 	assert.equal(harness.sent.length, 0);
@@ -196,7 +196,7 @@ test("navigation follows the visual timeline while a lane draft is active", asyn
 
 	harness.editor.handleInput("alt-up");
 	assert.equal(harness.editor.getText(), "later two");
-	harness.editor.handleInput("\x1bt");
+	harness.editor.handleInput("\x1bl");
 	// Now previewed at the steering tail: previous is the native steer row.
 	harness.editor.handleInput("alt-up");
 	assert.equal(harness.editor.getText(), "steer one");
