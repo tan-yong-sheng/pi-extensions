@@ -108,11 +108,30 @@ describe("jumpSection", () => {
 		expect(rows[to]!.text).toBe("task 2");
 	});
 
-	test("stays put when there is no header in that direction", () => {
-		const first = rows.findIndex((row) => row.kind === "section");
-		expect(jumpSection(rows, first, -1)).toBe(first);
+	test("wraps around at the edges instead of stopping", () => {
+		const firstData = rows.findIndex((row) => row.kind !== "section");
 		const last = rows.length - 1;
-		expect(jumpSection(rows, last, 1)).toBe(last);
+		// Forward from the last row lands on the first section's first data row.
+		expect(jumpSection(rows, last, 1)).toBe(firstData);
+		// Backward from the first data row lands on the last section's first data row.
+		expect(jumpSection(rows, firstData, -1)).toBe(rows.findIndex((row) => row.kind === "peer"));
+		// Backward from a section header itself wraps the same way.
+		const firstHeader = rows.findIndex((row) => row.kind === "section");
+		expect(jumpSection(rows, firstHeader, -1)).toBe(rows.findIndex((row) => row.kind === "peer"));
+	});
+
+	test("wrap skips lead rows, which carry no data", () => {
+		// The real document prepends summary/empty lead rows (kind "section"
+		// with no rows under them). Wrap must land on data, never on a lead.
+		const withLead: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Tasks (1)", text: " Tasks (1)" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...rows,
+		];
+		const firstData = withLead.findIndex((row) => row.kind !== "section");
+		const last = withLead.length - 1;
+		expect(jumpSection(withLead, last, 1)).toBe(firstData);
+		expect(jumpSection(withLead, firstData, -1)).toBe(withLead.findIndex((row) => row.kind === "peer"));
 	});
 });
 

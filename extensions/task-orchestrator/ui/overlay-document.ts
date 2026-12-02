@@ -127,6 +127,28 @@ function firstDataAfter(rows: readonly DocRow[], headerIndex: number): number {
 	return -1;
 }
 
+/** First data row of the first section that has one, scanning from the top.
+ * Lead rows and gap rows are headers with no data, so they are skipped. */
+function firstSectionData(rows: readonly DocRow[]): number {
+	for (let i = 0; i < rows.length; i++) {
+		if (rows[i]!.kind !== "section") continue;
+		const first = firstDataAfter(rows, i);
+		if (first >= 0) return first;
+	}
+	return 0;
+}
+
+/** First data row of the last section that has one, scanning from the
+ * bottom. Same skip-empty rule as `firstSectionData`. */
+function lastSectionData(rows: readonly DocRow[]): number {
+	for (let i = rows.length - 1; i >= 0; i--) {
+		if (rows[i]!.kind !== "section") continue;
+		const first = firstDataAfter(rows, i);
+		if (first >= 0) return first;
+	}
+	return 0;
+}
+
 /** Index of the section header at or before `index`, or -1. */
 function headerAtOrBefore(rows: readonly DocRow[], index: number): number {
 	for (let i = Math.min(index, rows.length - 1); i >= 0; i--) {
@@ -147,7 +169,9 @@ function headerAtOrBefore(rows: readonly DocRow[], index: number): number {
  *
  * A lead row (summary, empty line) is a header with no rows under it; it is
  * skipped for navigation. When no section has a data row in that direction
- * the cursor stays where it is.
+ * the jump wraps around: forward lands on the first section's first data row,
+ * backward on the last section's first data row, so Tab/Shift+Tab cycle the
+ * whole document instead of stopping at the edges.
  */
 export function jumpSection(rows: readonly DocRow[], cursor: number, dir: 1 | -1): number {
 	if (rows.length === 0) return 0;
@@ -162,7 +186,7 @@ export function jumpSection(rows: readonly DocRow[], cursor: number, dir: 1 | -1
 					break;
 				}
 			}
-			if (header < 0) return from;
+			if (header < 0) return firstSectionData(rows);
 			const first = firstDataAfter(rows, header);
 			if (first >= 0) return first;
 			at = header;
@@ -177,12 +201,12 @@ export function jumpSection(rows: readonly DocRow[], cursor: number, dir: 1 | -1
 				break;
 			}
 		}
-		if (previous < 0) return from;
+		if (previous < 0) return lastSectionData(rows);
 		const first = firstDataAfter(rows, previous);
 		if (first >= 0) return first;
 		header = previous;
 	}
-	return from;
+	return lastSectionData(rows);
 }
 
 /** The nearest data row to `index`, searching in `dir` first and then the
