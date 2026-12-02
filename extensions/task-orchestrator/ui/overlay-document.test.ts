@@ -133,6 +133,19 @@ describe("jumpSection", () => {
 		expect(jumpSection(withLead, last, 1)).toBe(firstData);
 		expect(jumpSection(withLead, firstData, -1)).toBe(withLead.findIndex((row) => row.kind === "peer"));
 	});
+
+	test("a document with no data row keeps the cursor instead of landing on a header", () => {
+		// Lead-only document: every row is a header (summary/empty/gap), so
+		// there is nothing to jump to. Wrapping must not park the cursor on a
+		// header.
+		const leadOnly: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Tasks (0)", text: " Tasks (0)" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			{ kind: "section", id: "section:empty", title: " Nothing running.", text: " Nothing running." },
+		];
+		expect(jumpSection(leadOnly, 0, 1)).toBe(0);
+		expect(jumpSection(leadOnly, leadOnly.length - 1, -1)).toBe(leadOnly.length - 1);
+	});
 });
 
 describe("viewport", () => {

@@ -128,25 +128,28 @@ function firstDataAfter(rows: readonly DocRow[], headerIndex: number): number {
 }
 
 /** First data row of the first section that has one, scanning from the top.
- * Lead rows and gap rows are headers with no data, so they are skipped. */
+ * Lead rows and gap rows are headers with no data, so they are skipped.
+ * -1 when the document has no data row at all, so the caller can stay put
+ * rather than land on a header. */
 function firstSectionData(rows: readonly DocRow[]): number {
 	for (let i = 0; i < rows.length; i++) {
 		if (rows[i]!.kind !== "section") continue;
 		const first = firstDataAfter(rows, i);
 		if (first >= 0) return first;
 	}
-	return 0;
+	return -1;
 }
 
 /** First data row of the last section that has one, scanning from the
- * bottom. Same skip-empty rule as `firstSectionData`. */
+ * bottom. Same skip-empty rule as `firstSectionData`: -1 when there is no
+ * data row, never a header. */
 function lastSectionData(rows: readonly DocRow[]): number {
 	for (let i = rows.length - 1; i >= 0; i--) {
 		if (rows[i]!.kind !== "section") continue;
 		const first = firstDataAfter(rows, i);
 		if (first >= 0) return first;
 	}
-	return 0;
+	return -1;
 }
 
 /** Index of the section header at or before `index`, or -1. */
@@ -186,7 +189,10 @@ export function jumpSection(rows: readonly DocRow[], cursor: number, dir: 1 | -1
 					break;
 				}
 			}
-			if (header < 0) return firstSectionData(rows);
+			if (header < 0) {
+				const wrap = firstSectionData(rows);
+				return wrap >= 0 ? wrap : from;
+			}
 			const first = firstDataAfter(rows, header);
 			if (first >= 0) return first;
 			at = header;
@@ -201,12 +207,16 @@ export function jumpSection(rows: readonly DocRow[], cursor: number, dir: 1 | -1
 				break;
 			}
 		}
-		if (previous < 0) return lastSectionData(rows);
+		if (previous < 0) {
+			const wrap = lastSectionData(rows);
+			return wrap >= 0 ? wrap : from;
+		}
 		const first = firstDataAfter(rows, previous);
 		if (first >= 0) return first;
 		header = previous;
 	}
-	return lastSectionData(rows);
+	const wrap = lastSectionData(rows);
+	return wrap >= 0 ? wrap : from;
 }
 
 /** The nearest data row to `index`, searching in `dir` first and then the
