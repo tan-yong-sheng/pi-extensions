@@ -442,12 +442,10 @@ describe("review findings on the composed frame", () => {
 	});
 
 	test("the rows a group was funded for show the live tasks", async () => {
-		// The allocator funds a group for its live and failed tasks. The
-		// window used to slice the group's order anchored to the selection,
-		// so the reserved rows showed finished history while the running
-		// tasks stayed hidden below them. The running tasks sit past the
-		// cursor's own window, and the group is long enough to be truncated,
-		// so the pager has something to report.
+		// The list is one scrollable document: a short frame shows a window of
+		// it, and the window follows the cursor. The section header reports
+		// the window instead of a pager, so the rows below are never hidden
+		// silently, and End reaches the running tasks.
 		const tasks = [
 			mkTask(10, false),
 			mkTask(11, false),
@@ -461,24 +459,26 @@ describe("review findings on the composed frame", () => {
 		const inspector = await inspectorWith(tasks, () => 14);
 		const out = inspector.render(120).join("\n");
 
-		expect(out).toContain("#13");
 		expect(out).toContain("❯ #10");
-		expect(out).toMatch(/\d+ of 8 shown/);
+		expect(out).toMatch(/\[\d+-\d+ of 8\]/);
+
+		inspector.handleInput("\x1b[F");
+		expect(inspector.render(120).join("\n")).toContain("#17");
 	});
 
-	test("the summary fence only shows when a task can still follow it", async () => {
-		// Two rows of "Background / blank" carry no task at all, and the
-		// allocator releases a group it cannot give a task row to — leaving
-		// the overlay with neither the fence nor a task.
+	test("the summary fence is part of the document and tasks stay reachable", async () => {
+		// The fence is a lead row of the scroll document, not a budgeted chrome
+		// row: it is always there while work is active, and the rows it shares
+		// the frame with are reached by scrolling.
 		const tasks = [mkTask(10, false), mkTask(11, false), mkTask(12, false, { running: true }), mkTask(13, false, { running: true })];
 		const tight = await inspectorWith(tasks, () => 14);
 		const tightOut = tight.render(120).join("\n");
 
-		expect(tightOut).not.toContain("Background 2 active");
-		expect(tightOut).toContain("#12");
+		expect(tightOut).toContain("Background 2 active");
+		expect(tightOut).toContain("#10");
 
-		const roomy = await inspectorWith(tasks, () => 20);
-		expect(roomy.render(120).join("\n")).toContain("Background 2 active");
+		tight.handleInput("\x1b[F");
+		expect(tight.render(120).join("\n")).toContain("#13");
 	});
 
 	test("a frame-sized budget does not add a placeholder row", async () => {

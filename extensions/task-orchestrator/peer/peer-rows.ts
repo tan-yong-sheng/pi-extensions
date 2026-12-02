@@ -24,6 +24,10 @@ export interface PeerRow {
 	ref: string;
 	/** Last phase the peer reported: idle or busy. */
 	status: "idle" | "busy";
+	/** When the peer's session started (ms). Rows sort by this, newest first,
+	 * so an existing peer never moves when another peer sends a message — only
+	 * a new peer changes the order, and it lands at the top. */
+	startedAt: number;
 	/** Working directory, cleaned for single-line display. */
 	cwd: string;
 	/** Counts-only activity suffix, e.g. `running:2,paused:1`; absent when the
@@ -77,7 +81,11 @@ export function buildPeerRows(
 	if (peers.length === 0) return [];
 	const tasks = snapshot ? managedPeerTasks(Object.values(snapshot.tasks ?? {})) : undefined;
 	const activity = tasks ? peerActivityAnnotations(peers, tasks) : new Map<string, string>();
-	return peers.map((peer) => {
+	// Newest session first, ties by ref. `startedAt` never changes for a live
+	// peer, so the order is stable across polls; `updatedAt` (used by the
+	// registry listing) would reshuffle rows every time a peer sends.
+	const ordered = [...peers].sort((a, b) => b.startedAt - a.startedAt || a.ref.localeCompare(b.ref));
+	return ordered.map((peer) => {
 		const annotation = activity.get(peer.instanceId)?.trim();
 		return {
 			id: peer.id,
@@ -85,6 +93,7 @@ export function buildPeerRows(
 			name: peer.name,
 			ref: peer.ref,
 			status: peer.status,
+			startedAt: peer.startedAt,
 			cwd: cleanLine(peer.cwd),
 			...(annotation ? { activity: annotation } : {}),
 		};

@@ -3,9 +3,9 @@
 exports[`render golden frames list only, one task: list-only-one 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
-│ w/s move · Enter details · r restart · c clear · Esc close                                                           │
+│ w/s move · Enter details · r restart · c clear · tab sections · Esc close                                            │
 │                                                                                                                      │
-│ Subagents (1)                                                                                                        │
+│ Subagents (1) [1-1 of 1]                                                                                             │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -14,17 +14,17 @@ exports[`render golden frames list only, one task: list-only-one 1`] = `
 exports[`render golden frames list only, mixed states across both groups: list-only-mixed 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
 │ Background 2 active · 1 agents · 1 shell                                                                             │
 │                                                                                                                      │
-│ Subagents (4)                                                                                                        │
+│ Subagents (4) [1-4 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
 │   #4    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
-│ Shell commands (2)                                                                                                   │
+│ Shell commands (2) [1-2 of 2]                                                                                        │
 │   #5    ● Running     0s        sh /tmp/gate.sh                                                                      │
 │   #6    ✓ Completed   0s        sh /tmp/gate.sh                                                                      │
 │                                                                                                                      │
@@ -34,17 +34,17 @@ exports[`render golden frames list only, mixed states across both groups: list-o
 exports[`render golden frames list only, narrow terminal: list-only-narrow 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                  │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close   │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close       │
 │                                                                              │
 │ Background 2 active · 1 agents · 1 shell                                     │
 │                                                                              │
-│ Subagents (4)                                                                │
+│ Subagents (4) [1-4 of 4]                                                     │
 │ ❯ #1    ● Running     0s        subagent reviewer                            │
 │   #2    ✗ Failed      0s        subagent reviewer                            │
 │   #3    ■ Stopped     0s        subagent reviewer                            │
 │   #4    ✓ Completed   0s        subagent reviewer                            │
 │                                                                              │
-│ Shell commands (2)                                                           │
+│ Shell commands (2) [1-2 of 2]                                                │
 │   #5    ● Running     0s        sh /tmp/gate.sh                              │
 │   #6    ✓ Completed   0s        sh /tmp/gate.sh                              │
 │                                                                              │
@@ -54,17 +54,17 @@ exports[`render golden frames list only, narrow terminal: list-only-narrow 1`] =
 exports[`render golden frames list only, wide terminal stays one column: list-only-wide 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                                              │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                                               │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                                                   │
 │                                                                                                                                          │
 │ Background 2 active · 1 agents · 1 shell                                                                                                 │
 │                                                                                                                                          │
-│ Subagents (4)                                                                                                                            │
+│ Subagents (4) [1-4 of 4]                                                                                                                 │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                                        │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                                        │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                                        │
 │   #4    ✓ Completed   0s        subagent reviewer                                                                                        │
 │                                                                                                                                          │
-│ Shell commands (2)                                                                                                                       │
+│ Shell commands (2) [1-2 of 2]                                                                                                            │
 │   #5    ● Running     0s        sh /tmp/gate.sh                                                                                          │
 │   #6    ✓ Completed   0s        sh /tmp/gate.sh                                                                                          │
 │                                                                                                                                          │
@@ -74,11 +74,11 @@ exports[`render golden frames list only, wide terminal stays one column: list-on
 exports[`render golden frames list only, many tasks with a pager: list-only-many 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (30)                                                                                         │
-│ w/s move · Enter details · k stop · c clear · Esc close                                                              │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
 │ Background 16 active · 16 agents                                                                                     │
 │                                                                                                                      │
-│ Subagents (30)                                                                                                       │
+│ Subagents (30) [1-23 of 30]                                                                                          │
 │ ❯ #100  ● Running     0s        subagent reviewer                                                                    │
 │   #101  ● Running     0s        subagent reviewer                                                                    │
 │   #102  ● Running     0s        subagent reviewer                                                                    │
@@ -101,7 +101,7 @@ exports[`render golden frames list only, many tasks with a pager: list-only-many
 │   #119  ✓ Completed   0s        subagent reviewer                                                                    │
 │   #120  ✓ Completed   0s        subagent reviewer                                                                    │
 │   #121  ✓ Completed   0s        subagent reviewer                                                                    │
-│   22 of 30 shown · 8 hidden                                                                                          │
+│   #122  ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -109,7 +109,7 @@ exports[`render golden frames list only, many tasks with a pager: list-only-many
 exports[`render golden frames list only, empty session: list-only-empty 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (0)                                                                                          │
-│ w/s move · Enter details · Esc close                                                                                 │
+│ w/s move · Enter details · tab sections · Esc close                                                                  │
 │                                                                                                                      │
 │ No tasks in the current session.                                                                                     │
 │                                                                                                                      │
@@ -123,13 +123,13 @@ exports[`render golden frames details open, narrow (stacked): details-stacked 1`
 │                                          │                                                       │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                          │
 │                                          │ Status       ● Running · 0s                           │
-│ Subagents (4)                            │ Agent        reviewer                                 │
+│ Subagents (4) [1-4 of 4]                 │ Agent        reviewer                                 │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                   │
 │   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                   │
 │   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                       │
 │   #4    ✓ Completed   0s        subagent…│ Completion   Continue automatically                   │
 │                                          │ Wake         ● wake — follow-up turn on completion    │
-│ Shell commands (2)                       │                                                       │
+│ Shell commands (2) [1-2 of 2]            │                                                       │
 │   #5    ● Running     0s        sh /tmp/…│ Recent Logs                                           │
 │   #6    ✓ Completed   0s        sh /tmp/…│ line a                                                │
 │                                          │ line b                                                │
@@ -158,13 +158,13 @@ exports[`render golden frames details open, wide (two pane): details-two-pane 1`
 │                                          │                                                                                               │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                                                  │
 │                                          │ Status       ● Running · 0s                                                                   │
-│ Subagents (4)                            │ Agent        reviewer                                                                         │
+│ Subagents (4) [1-4 of 4]                 │ Agent        reviewer                                                                         │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                                           │
 │   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                                                           │
 │   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                                                               │
 │   #4    ✓ Completed   0s        subagent…│ Completion   Continue automatically                                                           │
 │                                          │ Wake         ● wake — follow-up turn on completion                                            │
-│ Shell commands (2)                       │                                                                                               │
+│ Shell commands (2) [1-2 of 2]            │                                                                                               │
 │   #5    ● Running     0s        sh /tmp/…│ Recent Logs                                                                                   │
 │   #6    ✓ Completed   0s        sh /tmp/…│ line a                                                                                        │
 │                                          │ line b                                                                                        │
@@ -193,7 +193,7 @@ exports[`render golden frames details open, long log with a pager: details-pager
 │                                          │                                                                           │
 │ Background 1 active · 1 agents           │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
-│ Subagents (1)                            │ Agent        reviewer                                                     │
+│ Subagents (1) [1-1 of 1]                 │ Agent        reviewer                                                     │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
 │                                          │ Directory    ~/.pi/agent/extensions                                       │
 │                                          │ Group        pi-bg-tasks-s-test                                           │
@@ -226,7 +226,7 @@ exports[`render golden frames stopped task shows a stopped status: details-stopp
 │ Tasks · Current session (1)              │                                                                           │
 │ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
-│ Subagents (1)                            │ Details · #9                                                              │
+│ Subagents (1) [1-1 of 1]                 │ Details · #9                                                              │
 │ ❯ #9    ■ Stopped     0s        subagent…│ Status       ■ Stopped · 0s                                               │
 │                                          │ Ended        00:00                                                        │
 │                                          │ Agent        reviewer                                                     │
@@ -279,8 +279,8 @@ exports[`render golden frames short terminal 6 rows (list only): short-6-list 1`
 exports[`render golden frames short terminal 8 rows (list only): short-8-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
-│ Subagents (4)                                                                                                        │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
+│ Subagents (4) [1-1 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -288,9 +288,9 @@ exports[`render golden frames short terminal 8 rows (list only): short-8-list 1`
 exports[`render golden frames short terminal 10 rows (list only): short-10-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
-│ Subagents (4)                                                                                                        │
+│ Subagents (4) [1-1 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -299,11 +299,11 @@ exports[`render golden frames short terminal 10 rows (list only): short-10-list 
 exports[`render golden frames short terminal 12 rows (list only): short-12-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
-│ Subagents (4)                                                                                                        │
+│                                                                                                                      │
+│ Subagents (4) [1-1 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
-│   1 of 4 shown · 3 hidden                                                                                            │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -311,13 +311,13 @@ exports[`render golden frames short terminal 12 rows (list only): short-12-list 
 exports[`render golden frames short terminal 14 rows (list only): short-14-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
-│ Subagents (4)                                                                                                        │
+│ Background 2 active · 1 agents · 1 shell                                                                             │
+│                                                                                                                      │
+│ Subagents (4) [1-2 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
-│   #3    ■ Stopped     0s        subagent reviewer                                                                    │
-│   #4    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -325,13 +325,14 @@ exports[`render golden frames short terminal 14 rows (list only): short-14-list 
 exports[`render golden frames short terminal 16 rows (list only): short-16-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
-│ Subagents (4)                                                                                                        │
+│ Background 2 active · 1 agents · 1 shell                                                                             │
+│                                                                                                                      │
+│ Subagents (4) [1-3 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
 │   #3    ■ Stopped     0s        subagent reviewer                                                                    │
-│   #4    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -339,18 +340,18 @@ exports[`render golden frames short terminal 16 rows (list only): short-16-list 
 exports[`render golden frames short terminal 20 rows (list only): short-20-list 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (6)                                                                                          │
-│ w/s move · Enter details · k stop · c clear · tab switch group · Esc close                                           │
+│ w/s move · Enter details · k stop · c clear · tab sections · Esc close                                               │
 │                                                                                                                      │
 │ Background 2 active · 1 agents · 1 shell                                                                             │
 │                                                                                                                      │
-│ Subagents (4)                                                                                                        │
+│ Subagents (4) [1-4 of 4]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │   #2    ✗ Failed      0s        subagent reviewer                                                                    │
-│   2 of 4 shown · 2 hidden                                                                                            │
+│   #3    ■ Stopped     0s        subagent reviewer                                                                    │
+│   #4    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
-│ Shell commands (2)                                                                                                   │
+│ Shell commands (2) [1-1 of 2]                                                                                        │
 │   #5    ● Running     0s        sh /tmp/gate.sh                                                                      │
-│   #6    ✓ Completed   0s        sh /tmp/gate.sh                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -367,7 +368,7 @@ exports[`render golden frames short terminal 10 rows (details open): short-10-de
 │ Tasks · Current session (6)              │                                                                           │
 │ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
-│ Subagents (4)                            │ Details · #1                                                              │
+│ Subagents (4) [1-1 of 4]                 │ Details · #1                                                              │
 │ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
 │                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -378,11 +379,11 @@ exports[`render golden frames short terminal 14 rows (details open): short-14-de
 │ Tasks · Current session (6)              │                                                                           │
 │ Esc collapse · w/s scroll · o more · a/d │                                                                           │
 │                                          │                                                                           │
-│ Subagents (4)                            │ Details · #1                                                              │
-│ ❯ #1    ● Running     0s        subagent…│ Status       ● Running · 0s                                               │
-│   #2    ✗ Failed      0s        subagent…│ Agent        reviewer                                                     │
-│   #3    ■ Stopped     0s        subagent…│ Command      pi --subagent reviewer                                       │
-│   #4    ✓ Completed   0s        subagent…│ ↕ 1-3 of 11 · 8 more below                                                │
+│ Background 2 active · 1 agents · 1 shell │ Details · #1                                                              │
+│                                          │ Status       ● Running · 0s                                               │
+│ Subagents (4) [1-2 of 4]                 │ Agent        reviewer                                                     │
+│ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
+│   #2    ✗ Failed      0s        subagent…│ ↕ 1-3 of 11 · 8 more below                                                │
 │                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -394,14 +395,14 @@ exports[`render golden frames short terminal 20 rows (details open): short-20-de
 │                                          │                                                                           │
 │ Background 2 active · 1 agents · 1 shell │ Details · #1                                                              │
 │                                          │ Status       ● Running · 0s                                               │
-│ Subagents (4)                            │ Agent        reviewer                                                     │
+│ Subagents (4) [1-4 of 4]                 │ Agent        reviewer                                                     │
 │ ❯ #1    ● Running     0s        subagent…│ Command      pi --subagent reviewer                                       │
 │   #2    ✗ Failed      0s        subagent…│ Directory    ~/.pi/agent/extensions                                       │
-│   2 of 4 shown · 2 hidden                │ Group        pi-bg-tasks-s-test                                           │
-│                                          │ Completion   Continue automatically                                       │
-│ Shell commands (2)                       │ Wake         ● wake — follow-up turn on completion                        │
-│   #5    ● Running     0s        sh /tmp/…│                                                                           │
-│   #6    ✓ Completed   0s        sh /tmp/…│ ↕ 1-8 of 11 · 3 more below                                                │
+│   #3    ■ Stopped     0s        subagent…│ Group        pi-bg-tasks-s-test                                           │
+│   #4    ✓ Completed   0s        subagent…│ Completion   Continue automatically                                       │
+│                                          │ Wake         ● wake — follow-up turn on completion                        │
+│ Shell commands (2) [1-1 of 2]            │                                                                           │
+│   #5    ● Running     0s        sh /tmp/…│ ↕ 1-8 of 11 · 3 more below                                                │
 │                                          │                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -409,11 +410,11 @@ exports[`render golden frames short terminal 20 rows (details open): short-20-de
 exports[`render golden frames confirm modal: stop armed: modal-stop 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
-│ w/s move · Enter details · k stop · Esc close                                                                        │
+│ w/s move · Enter details · k stop · tab sections · Esc close                                                         │
 │                                                                                                                      │
 │ Background 1 active · 1 agents                                                                                       │
 │                                                                                                                      │
-│ Subagents (1)                                                                                                        │
+│ Subagents (1) [1-1 of 1]                                                                                             │
 │ ❯ #1    ● Running     0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 │ Stop #1? k/y = stop · x = silent kill · esc = cancel                                                                 │
@@ -424,9 +425,9 @@ exports[`render golden frames confirm modal: stop armed: modal-stop 1`] = `
 exports[`render golden frames confirm modal: clear armed: modal-clear 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
-│ w/s move · Enter details · r restart · c clear · Esc close                                                           │
+│ w/s move · Enter details · r restart · c clear · tab sections · Esc close                                            │
 │                                                                                                                      │
-│ Subagents (1)                                                                                                        │
+│ Subagents (1) [1-1 of 1]                                                                                             │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │                                                                                                                      │
 │ Clear finished? c = all 1 · f = successful only 1 · esc = cancel                                                     │
@@ -437,9 +438,9 @@ exports[`render golden frames confirm modal: clear armed: modal-clear 1`] = `
 exports[`render golden frames error banner is capped and marked: error-capped 1`] = `
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Tasks · Current session (1)                                                                                          │
-│ w/s move · Enter details · r restart · c clear · Esc close                                                           │
+│ w/s move · Enter details · r restart · c clear · tab sections · Esc close                                            │
 │                                                                                                                      │
-│ Subagents (1)                                                                                                        │
+│ Subagents (1) [1-1 of 1]                                                                                             │
 │ ❯ #1    ✓ Completed   0s        subagent reviewer                                                                    │
 │ daemon said 0                                                                                                        │
 │ daemon said 1                                                                                                        │
