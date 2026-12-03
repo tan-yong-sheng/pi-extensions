@@ -92,7 +92,12 @@ jobs:
                 | tar -xz -C /usr/local/bin gitleaks
               ln -s /usr/local/bin/gitleaks /usr/local/bin/betterleaks
             fi
-            betterleaks dir --no-banner --redact=100 --exit-code 1 .
+            # The config allowlists node_modules and lockfiles: the previous
+            # `bun install` step leaves ~200 MB of vendored packages in the
+            # tree, and gitleaks does not honour .gitignore, so without it the
+            # scan reports the dependencies' own test fixtures as leaks and
+            # fails on content this repository does not own.
+            betterleaks dir --no-banner --redact=100 --exit-code 1 -c .gitleaks.toml .
 
 workflows:
   version: 2

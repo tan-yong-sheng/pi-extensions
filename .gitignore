@@ -12,8 +12,10 @@
 /*
 !/.gitignore
 !/.agents/
+!/.gitleaks.toml
 !/README.md
 !/package.json
+!/CONTRIBUTING.md
 !/LICENSE
 !/SECURITY.md
 !/settings.json
