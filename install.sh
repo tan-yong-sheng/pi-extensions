@@ -53,10 +53,11 @@ else
 	fi
 	# The installer puts pi on PATH for future shells, not this one. Probe
 	# the agent dir the script already uses (PI_CODING_AGENT_DIR or default)
-	# plus the common install locations, so a custom agent dir or a non-
-	# default prefix does not abort after a successful install.
+	# plus the common install locations. Prepend in reverse order so the
+	# configured agent dir ends up FIRST in PATH, not shadowed by a stale
+	# pi in ~/.local/bin or ~/.bun/bin.
 	AGENT_DIR_PROBE="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-	for d in "$AGENT_DIR_PROBE/bin" "$HOME/.pi/agent/bin" "$HOME/.bun/bin" "$HOME/.local/bin"; do
+	for d in "$HOME/.local/bin" "$HOME/.bun/bin" "$HOME/.pi/agent/bin" "$AGENT_DIR_PROBE/bin"; do
 		[ -d "$d" ] && PATH="$d:$PATH"
 	done
 	have_pi || die "pi install finished but 'pi' is still not on PATH"
