@@ -24,18 +24,6 @@
 !/path-gate.sh
 !/.circleci/
 
-# dotfiles/ mirrors $HOME: dotfiles/.config/... -> $HOME/.config/...
-# (see dotfiles/README.md). Opted in like extensions/ above.
-!/dotfiles/
-
-# remote-agent-bootstrap/ is the minimal fleet deployment kit (deploy.sh,
-# status.sh). It uses Magpie's native provider/library/backup commands
-# instead of re-implementing them. See remote-agent-bootstrap/README.md.
-!/remote-agent-bootstrap/
-
-# CircleCI runs the remote-agent-bootstrap validation gate.
-!/.circleci/
-
 # Inside the opt-in trees, ignore local build and tool state. The old nested
 # extensions/.gitignore documented each of these; its rules were root-relative
 # to extensions/ and remain correct one level down.
@@ -78,6 +66,6 @@ lib/.probes/
 .DS_Store
 *.swp
 
-# Python bytecode from the kit helper scripts (check-links.py etc.)
+# Python bytecode from helper scripts
 __pycache__/
 *.pyc
