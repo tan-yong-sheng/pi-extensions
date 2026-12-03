@@ -216,63 +216,6 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 			"A background subagent is refused at dispatch: install Node.js (>=22.19) or Bun and ensure one is on PATH. A foreground subagent is unaffected.",
 	},
 	{
-		name: "rtk",
-		label: "rtk",
-		purpose: "Command-compression runtime; its rules live in the rtk Rust registry.",
-		consumers: ["rtk.ts"],
-		severity: "managed",
-		envVar: "",
-		install: "none",
-		source: "https://github.com/rtk-ai/rtk",
-		degradeMode: "The rtk extension is inactive. Regenerate it with `rtk init --agent pi`.",
-	},
-	{
-		name: "herdr",
-		label: "herdr",
-		purpose: "Agent multiplexer; the extension reads the live pane state over its socket.",
-		consumers: ["herdr-agent-state.ts"],
-		severity: "managed",
-		envVar: "",
-		install: "github-release",
-		source: "https://github.com/herdrdev/herdr",
-		version: "v0.9.5",
-		assets: {
-			"linux-x86_64": "herdr-linux-x86_64",
-			"linux-aarch64": "herdr-linux-aarch64",
-		},
-		sha256: {
-			"herdr-linux-x86_64":
-				"14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d",
-			"herdr-linux-aarch64":
-				"17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c",
-		},
-		degradeMode:
-			"The extension is inert without HERDR_ENV=1 and HERDR_SOCKET_PATH, which only a herdr-hosted session sets.",
-	},
-	{
-		name: "nono",
-		label: "nono",
-		purpose: "Security sandbox; the extension surfaces sandbox denials to the agent.",
-		consumers: ["nono-sandbox.ts"],
-		severity: "managed",
-		envVar: "",
-		install: "github-release-deb",
-		source: "https://github.com/nolabs-ai/nono",
-		version: "v0.81.0",
-		assets: {
-			"linux-x86_64": "nono-cli_0.81.0_amd64.deb",
-			"linux-aarch64": "nono-cli_0.81.0_arm64.deb",
-		},
-		sha256: {
-			"nono-cli_0.81.0_amd64.deb":
-				"db6b825aab7bcdf9b9465307a70d0a5c124250d5266e6805c85dcdf486f77050",
-			"nono-cli_0.81.0_arm64.deb":
-				"f2456caec342c136761e72fe8db3d62f169023154dd84849f0e9324225b541f1",
-		},
-		degradeMode:
-			"The extension only activates under NONO_CAP_FILE, which the sandbox itself sets. Installing the binary does not sandbox a session by itself.",
-	},
-	{
 		name: "gh",
 		label: "gh (GitHub CLI)",
 		purpose: "Reads pull request state and resolves review threads; required by the PR merge guard.",
@@ -294,7 +237,6 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 			"git-trunk-commit-guard.ts",
 			"git-branch-move-guard.ts",
 			"git-repo-gates.ts",
-			"ai-memory-pi.ts",
 		],
 		severity: "required",
 		envVar: "GIT_BIN",

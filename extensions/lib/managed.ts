@@ -27,16 +27,7 @@ export interface ManagedExtension {
   upstream: string;
 }
 
-export const MANAGED_BY_THIRD_PARTY: readonly ManagedExtension[] = [
-  { path: "orca-agent-status.ts", owner: "Orca IDE", upstream: "@orca-managed-pi-extension" },
-  { path: "orca-prefill.ts", owner: "Orca IDE", upstream: "@orca-managed-pi-extension" },
-  { path: "orca-titlebar-spinner.ts", owner: "Orca IDE", upstream: "@orca-managed-pi-extension" },
-  { path: "herdr-agent-state.ts", owner: "herdr", upstream: "reinstall the herdr integration" },
-  { path: "nono-sandbox.ts", owner: "nono", upstream: "https://registry.nono.sh/packages/nolabs-ai/pi" },
-  { path: "rtk.ts", owner: "rtk", upstream: "rtk init --agent pi" },
-  { path: "ai-memory-pi.ts", owner: "ai-memory", upstream: "ai-memory install-hooks --agent pi --apply" },
-  { path: "magpie.ts", owner: "magpie", upstream: "magpie installs this file; see header comment in magpie.ts" },
-] as const;
+export const MANAGED_BY_THIRD_PARTY: readonly ManagedExtension[] = [] as const;
 
 /** Bare filenames, for fast membership tests while scanning. */
 export const MANAGED_PATHS: ReadonlySet<string> = new Set(

@@ -202,8 +202,7 @@ describe("DEPENDENCIES.md matches lib/binary-deps.ts", () => {
 	test("severity assignments match the agreed policy", () => {
 		// The policy: pueue/pueued/dcg/git are required (a missing one means
 		// a protection or capability is silently gone), node is optional (the
-		// host's own runtime covers every normal install), and
-		// herdr/nono/rtk are managed (a third-party tool owns them).
+		// host's own runtime covers every normal install).
 		const severityOf = (name: string) =>
 			BINARY_DEPENDENCIES.find((d) => d.name === name)?.severity;
 		expect(severityOf("pueue")).toBe("required");
@@ -211,9 +210,6 @@ describe("DEPENDENCIES.md matches lib/binary-deps.ts", () => {
 		expect(severityOf("dcg")).toBe("required");
 		expect(severityOf("git")).toBe("required");
 		expect(severityOf("node")).toBe("optional");
-		expect(severityOf("herdr")).toBe("managed");
-		expect(severityOf("nono")).toBe("managed");
-		expect(severityOf("rtk")).toBe("managed");
 	});
 
 	test("required dependencies are exactly the ones the installer installs", () => {
