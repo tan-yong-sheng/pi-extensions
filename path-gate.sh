@@ -11,9 +11,9 @@
 # fail-open. lefthook.yml always exists at the repo root, so it survives
 # the filter and forces the run; CI still sees the sentinel line.
 #
-# Gate:
+# Gates:
 #   extensions extensions/**, lefthook.yml (extensions/lib/git-env.test.ts
-#              pins the env-scrub line in it), .opencodereview/** changed
+#              pins the env-scrub line in it), or .opencodereview/** changed
 #              (extensions/lib/managed-coverage.test.ts reads rule.json and
 #              asserts its exclude paths exist at the repo root).
 #
@@ -63,41 +63,53 @@ cd "$ROOT" || {
 
 gate="${1:-}"
 mode="${2:-}"
-changed=""
+
+# Pre-push ref lines ("<local_ref> <local_sha> <remote_ref> <remote_sha>",
+# one per pushed ref) only reach a lefthook job with use_stdin: true. Capture
+# them before dispatch; with none — manual `lefthook run pre-push`, where
+# stdin is a TTY until EOF, or a closed stdin — fall back to the HEAD-based
+# `push` diff.
+refs_input=""
+if [ "$mode" = "push-refs" ]; then
+  refs_input="$(cat)"
+  [ -n "$refs_input" ] || mode="push"
+fi
 
 case "$mode" in
   staged)
-    changed="$(git diff --cached --name-only 2>/dev/null)" || {
+    # --no-renames: with rename detection a move prints only the
+    # destination, so `extensions/foo → elsewhere/foo` would look like an
+    # unrelated change and skip the gate that used to cover it.
+    changed="$(git diff --cached --no-renames --name-only 2>/dev/null)" || {
       force_run
       exit 0
     }
     ;;
   push)
+    # Upstream refs first; on a branch's first push none exist yet, so fall
+    # back to the remote default branch — three-dot diff finds the merge
+    # base either way. FORCE only when nothing resolves.
     base=""
-    for ref in '@{push}' '@{upstream}' '@{u}'; do
+    for ref in '@{push}' '@{upstream}' '@{u}' 'origin/HEAD' 'origin/main'; do
       if git rev-parse -q --verify "${ref}^{commit}" >/dev/null 2>&1; then
         base="$ref"
         break
       fi
     done
-    if [ -z "$base" ]; then
-      for def in 'origin/HEAD' 'origin/main'; do
-        git rev-parse -q --verify "${def}^{commit}" >/dev/null 2>&1 || continue
-        mb="$(git merge-base "$def" HEAD 2>/dev/null)" || continue
-        [ -n "$mb" ] && { base="$mb"; break; }
-      done
-    fi
-    if [ -z "$base" ]; then
+    [ -n "$base" ] || {
       force_run
       exit 0
-    fi
+    }
     changed="$(git diff --no-renames --name-only "${base}...HEAD" 2>/dev/null)" || {
       force_run
       exit 0
     }
     ;;
   push-refs)
-    refs_input="$(cat)"
+    # One diff per pushed ref, unioned. Base preference per ref: the remote's
+    # advertised SHA (when we still have the object locally), then the
+    # remote-tracking ref for that branch, then the merge-base with the
+    # remote default branch — every failure falls through to FORCE.
     changed=""
     while read -r local_ref local_sha remote_ref remote_sha \
           || [ -n "$local_ref$local_sha$remote_ref$remote_sha" ]; do
@@ -138,15 +150,15 @@ case "$mode" in
           [ -n "$mb" ] && { base="$mb"; break; }
         done
       fi
-      if [ -z "$base" ]; then
-        force_run
-        exit 0
-      fi
-      part="$(git diff --no-renames --name-only "${base}...${local_sha}" 2>/dev/null)" || {
+      [ -n "$base" ] || {
         force_run
         exit 0
       }
-      [ -n "$part" ] && changed="${changed}${part}"$'\n'
+      files="$(git diff --no-renames --name-only "${base}...${local_sha}" 2>/dev/null)" || {
+        force_run
+        exit 0
+      }
+      changed="${changed}${files}"$'\n'
     done <<REFS
 $refs_input
 REFS
@@ -200,6 +212,7 @@ case "$gate" in
     ;;
   *)
     force_run
-    exit 0
     ;;
 esac
+
+exit 0
