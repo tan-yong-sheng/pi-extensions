@@ -294,9 +294,10 @@ export function createPeerService(opts: {
 				rmSync(pendingFile, { force: true });
 				return;
 			}
-			mkdirSync(pendingDir, { recursive: true });
+			mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
 			const tmp = `${pendingFile}.tmp`;
-			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }));
+			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
+			chmodSync(tmp, 0o600);
 			renameSync(tmp, pendingFile);
 		} catch {
 			// Best-effort: the in-memory queue still works without it.
