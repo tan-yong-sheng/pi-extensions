@@ -260,8 +260,6 @@ For code and extension conventions, see
 - `AGENTS.md` — contributor/plugin-development guide.
 - `DEPENDENCIES.md` — which file needs which binary, and how binaries resolve.
 - `web-browser/README.md`, `task-orchestrator/plan.md` — per-extension depth.
-- `plan.md` — history of repo-level decisions (e.g. why this stays personal,
-  not a package).
 
 ## Security notes
 

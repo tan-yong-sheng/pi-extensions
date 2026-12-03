@@ -9,12 +9,14 @@ requirements, and the ownership of generated third-party integrations.
 
 ## What is tracked
 
-Eleven top-level entries:
+Thirteen top-level entries:
 
 ```
 .gitignore        ignores local state and build artifacts
 README.md         this file
 LICENSE           MIT license
+CONTRIBUTING.md   how to contribute
+SECURITY.md       how to report a vulnerability
 settings.json     shared Pi settings defaults
 extensions/       extension source, tests, documentation, and development tools
 LESSONS.md        repository maintenance lessons
@@ -132,6 +134,11 @@ map is **[extensions/DEPENDENCIES.md](extensions/DEPENDENCIES.md)**.
 - **Worktrees** go in the existing `.worktrees/` directory at the root of this
   repo. Placement is a fixed-precedence ladder, not a judgement call — see
   `extensions/AGENTS.md`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and conventions, and
+[SECURITY.md](SECURITY.md) for how to report a vulnerability.
 
 ## License
 
