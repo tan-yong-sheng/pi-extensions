@@ -160,8 +160,9 @@ Not extensions at all:
 
 ## External dependencies
 
-If you installed the whole collection with `pi install`, `postinstall` already
-fetched `pueue`, `pueued`, and `dcg` (SHA-256-verified, into `~/.local/bin`). For
+If you installed the whole collection with `pi install`, `postinstall` attempted
+to fetch `pueue`, `pueued`, and `dcg` (SHA-256-verified, into `~/.local/bin`).
+Run `bun run doctor` from the package root to confirm they are present. For
 individual files, install only what your chosen extensions need. Full map:
 `DEPENDENCIES.md`.
 
