@@ -51,8 +51,14 @@ else
 	else
 		die "need curl or wget to install pi"
 	fi
-	# The installer puts pi on PATH for future shells, not this one.
-	[ -d "$HOME/.pi/agent/bin" ] && PATH="$HOME/.pi/agent/bin:$PATH"
+	# The installer puts pi on PATH for future shells, not this one. Probe
+	# the agent dir the script already uses (PI_CODING_AGENT_DIR or default)
+	# plus the common install locations, so a custom agent dir or a non-
+	# default prefix does not abort after a successful install.
+	AGENT_DIR_PROBE="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+	for d in "$AGENT_DIR_PROBE/bin" "$HOME/.pi/agent/bin" "$HOME/.bun/bin" "$HOME/.local/bin"; do
+		[ -d "$d" ] && PATH="$d:$PATH"
+	done
 	have_pi || die "pi install finished but 'pi' is still not on PATH"
 fi
 
