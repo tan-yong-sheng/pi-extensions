@@ -45,12 +45,14 @@ type Harness = {
 
 const roots: string[] = [];
 
+const REPO = "github.com/example/pi-extensions";
+
 function makeHarness(): Harness {
 	const root = mkdtempSync(join(tmpdir(), "install-sh-"));
 	roots.push(root);
 	const bin = join(root, "bin");
 	const home = join(root, "home");
-	const pkgDir = join(home, ".pi", "agent", "git", "github.com", "tan-yong-sheng", "pi-extensions");
+	const pkgDir = join(home, ".pi", "agent", "git", "github.com", "example", "pi-extensions");
 	const pkgDirExtra = `${pkgDir}-extra`;
 	mkdirSync(join(pkgDir, "extensions"), { recursive: true });
 	mkdirSync(join(pkgDirExtra, "extensions"), { recursive: true });
@@ -80,6 +82,7 @@ function runInstall(h: Harness) {
 		PATH: `${h.bin}:/usr/bin:/bin`,
 		PI_LIST_FILE: h.listFile,
 		BUN_LOG: h.bunLog,
+		PI_EXTENSIONS_REPO: REPO,
 	};
 	return spawnSync("sh", [INSTALL_SH], { env, encoding: "utf8" });
 }
@@ -106,9 +109,9 @@ describe("install.sh package directory lookup", () => {
 			h,
 			[
 				"User packages:",
-				"  git:github.com/tan-yong-sheng/pi-extensions-extra",
+				"  git:github.com/example/pi-extensions-extra",
 				`    ${h.pkgDirExtra}`,
-				"  git:git@github.com:tan-yong-sheng/pi-extensions@feat/other-ref",
+				"  git:git@github.com:example/pi-extensions@feat/other-ref",
 				`    ${h.pkgDir}`,
 				"",
 			].join("\n"),
@@ -119,7 +122,7 @@ describe("install.sh package directory lookup", () => {
 		expect(res.status).toBe(0);
 		// The credential-bearing source line must never reach the output.
 		expect(stdout).not.toContain("git@github.com");
-		expect(stdout).not.toContain("git:git@github.com:tan-yong-sheng/pi-extensions@feat/other-ref");
+		expect(stdout).not.toContain("git:git@github.com:example/pi-extensions@feat/other-ref");
 		expect(stdout).not.toContain("feat/other-ref");
 		// The lookalike package must not be selected.
 		expect(stdout).not.toContain("pi-extensions-extra");
@@ -132,7 +135,7 @@ describe("install.sh package directory lookup", () => {
 		const h = makeHarness();
 		writePiList(
 			h,
-			["User packages:", "  git:github.com/tan-yong-sheng/pi-extensions@main", `    ${h.pkgDir}`, ""].join("\n"),
+			["User packages:", "  git:github.com/example/pi-extensions@main", `    ${h.pkgDir}`, ""].join("\n"),
 		);
 		const res = runInstall(h);
 		expect(res.status).toBe(0);
