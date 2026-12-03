@@ -77,8 +77,8 @@ Then read [Verify it worked](#verify-it-worked).
 pi install git:https://github.com/tan-yong-sheng/pi-extensions@main
 ```
 
-Restart Pi (or run `/reload`). The package's `postinstall` downloads `pueue`,
-`pueued`, and `dcg` for you; see [External dependencies](#external-dependencies).
+Restart Pi (or run `/reload`). The package's `postinstall` attempts to download
+`pueue`, `pueued`, and `dcg` for you; see [External dependencies](#external-dependencies).
 
 ### Install individual files
 
@@ -172,12 +172,21 @@ npm i -g agent-browser && agent-browser install       # web-browser/ (agent-brow
 brew install lefthook                                 # dev only: git hooks
 ```
 
-Or run the repo's installer, which works without Homebrew:
+Or run the repo's installer, which works without Homebrew. These commands
+require [Bun](https://bun.sh), which is also needed for the repository's
+development checks. Set `PI_EXTENSIONS_SKIP_DEPS=1` to opt out.
 
 ```sh
 cd extensions
 bun run install-deps
 bun run doctor    # confirm everything is present
+```
+
+If you only copied individual files into your agent directory (no `package.json`
+in that directory), run the installer directly from your checkout instead:
+
+```sh
+bun /path/to/pi-extensions/extensions/lib/install-deps.ts
 ```
 
 Binaries resolve lazily: an env-var override wins, then known bin dirs and

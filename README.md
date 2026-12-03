@@ -14,9 +14,11 @@ pi install git:https://github.com/tan-yong-sheng/pi-extensions@main
 ```
 
 Restart Pi (or run `/reload`) to load the extensions. The package's `postinstall`
-downloads the external binaries the extensions need (`pueue`, `pueued`, `dcg`)
-from their GitHub releases, SHA-256-verified, into `~/.local/bin`. Set
-`PI_EXTENSIONS_SKIP_DEPS=1` to skip that step.
+attempts to download the external binaries the extensions need (`pueue`,
+`pueued`, `dcg`) from their GitHub releases, SHA-256-verified, into
+`~/.local/bin`. Set `PI_EXTENSIONS_SKIP_DEPS=1` to skip that step. The hook is
+best-effort; run `bun run doctor` inside the installed package to confirm the
+binaries are present.
 
 If you do not have Pi yet, `install.sh` bootstraps it:
 
@@ -104,13 +106,13 @@ Two notes that belong at this level:
 
 [`extensions/lib/managed.ts`](extensions/lib/managed.ts) is the single source of
 truth for third-party-managed extension files; the list is currently empty, so
-every tracked extension here is hand-written.
+no tracked extension files are currently managed by third-party generators.
 
 ## Dependencies
 
-Some extensions need CLI binaries that Pi does not ship. `postinstall` installs
-the required ones automatically from their GitHub releases, SHA-256-verified,
-into `~/.local/bin`:
+Some extensions need CLI binaries that Pi does not ship. `postinstall` attempts
+to install the required ones from their GitHub releases, SHA-256-verified, into
+`~/.local/bin`:
 
 | Binary | Source | Needed by |
 |---|---|---|
