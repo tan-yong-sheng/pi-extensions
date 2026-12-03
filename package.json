@@ -34,7 +34,7 @@
   "//scripts": "postinstall is best-effort only: Pi lifecycle scripts are package-manager behavior, not a documented Pi hook, so install.sh remains the reliable path. PI_EXTENSIONS_SKIP_DEPS=1 disables it.",
   "scripts": {
     "postinstall": "bun extensions/lib/install-deps.ts --postinstall || true",
-    "doctor": "bun extensions/lib/install-deps.ts --doctor"
+    "doctor": "bun extensions/lib/doctor.ts"
   },
   "//peerDependencies": "The five host packages below are SUPPLIED BY PI to extensions at runtime. They are peerDependencies with a '*' range and must never appear in dependencies: a physical copy can bypass Pi's extension module mapping and create duplicate registries.",
   "peerDependencies": {
