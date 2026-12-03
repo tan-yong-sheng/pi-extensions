@@ -38,6 +38,7 @@ type Harness = {
 	bin: string;
 	home: string;
 	pkgDir: string;
+	pkgDirExtra: string;
 	listFile: string;
 	bunLog: string;
 };
@@ -50,7 +51,9 @@ function makeHarness(): Harness {
 	const bin = join(root, "bin");
 	const home = join(root, "home");
 	const pkgDir = join(home, ".pi", "agent", "git", "github.com", "tan-yong-sheng", "pi-extensions");
+	const pkgDirExtra = `${pkgDir}-extra`;
 	mkdirSync(join(pkgDir, "extensions"), { recursive: true });
+	mkdirSync(join(pkgDirExtra, "extensions"), { recursive: true });
 	mkdirSync(bin, { recursive: true });
 	mkdirSync(home, { recursive: true });
 
@@ -64,7 +67,7 @@ function makeHarness(): Harness {
 		chmodSync(path, 0o755);
 	}
 
-	return { root, bin, home, pkgDir, listFile, bunLog };
+	return { root, bin, home, pkgDir, pkgDirExtra, listFile, bunLog };
 }
 
 function writePiList(h: Harness, content: string) {
@@ -95,14 +98,18 @@ afterEach(() => {
 describe("install.sh package directory lookup", () => {
 	it("resolves the checkout by path when the source line carries credentials and another ref", () => {
 		const h = makeHarness();
+		// The lookalike is listed FIRST on purpose: a matcher that accepts a
+		// substring instead of the full path suffix would grab it and the
+		// assertions below would fail. With the real entry first, awk exits
+		// before ever reaching the lookalike and the test proves nothing.
 		writePiList(
 			h,
 			[
 				"User packages:",
+				"  git:github.com/tan-yong-sheng/pi-extensions-extra",
+				`    ${h.pkgDirExtra}`,
 				"  git:git@github.com:tan-yong-sheng/pi-extensions@feat/other-ref",
 				`    ${h.pkgDir}`,
-				"  git:github.com/tan-yong-sheng/pi-extensions-extra",
-				`    ${h.pkgDir}-extra`,
 				"",
 			].join("\n"),
 		);
@@ -118,6 +125,7 @@ describe("install.sh package directory lookup", () => {
 		expect(stdout).not.toContain("pi-extensions-extra");
 		// The dependency install runs in the real checkout's extensions dir.
 		expect(bunLog(h)).toContain(`${h.pkgDir}/extensions\trun install-deps`);
+		expect(bunLog(h)).not.toContain(`${h.pkgDirExtra}/extensions`);
 	});
 
 	it("resolves the checkout for a clean source line", () => {
