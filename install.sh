@@ -27,6 +27,9 @@ set -eu
 REPO="${PI_EXTENSIONS_REPO:-github.com/tan-yong-sheng/pi-extensions}"
 REF="${PI_EXTENSIONS_REF:-main}"
 PACKAGE="git:${REPO}@${REF}"
+# The repo string can carry credentials (git@host:path, https://token@host/...).
+# Never print it raw: the install output lands in terminal logs and CI output.
+REPO_DISPLAY="$(printf '%s' "$REPO" | sed -e 's#^[a-zA-Z0-9._-]*@##' -e 's#^https\?://[^/@]*@##')"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -71,7 +74,7 @@ else
 fi
 
 # --- 3. the extension package ----------------------------------------------
-say "installing $PACKAGE"
+say "installing git:${REPO_DISPLAY}@${REF}"
 # `pi install` writes the package declaration to the agent settings and prints
 # a credential error with the fix when the clone cannot authenticate.
 pi install "$PACKAGE" || die "pi install failed. For a private repo, set up git credentials first (gh auth setup-git)."
@@ -82,9 +85,23 @@ pi install "$PACKAGE" || die "pi install failed. For a private repo, set up git 
 # Failure here is not fatal: an extension whose binary is missing degrades,
 # and `doctor` reports exactly what is missing.
 say "installing extension dependencies (best effort)"
-AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-PKG_DIR="$AGENT_DIR/git/${REPO}"
-if [ -d "$PKG_DIR" ]; then
+# Resolve the checkout path from pi itself instead of guessing it. `pi install`
+# clones into <agent dir>/git/<host>/<owner>/<repo>, but that layout is Pi's,
+# not this script's, and a wrong guess silently skipped the dependency install
+# on exactly the fresh machines this script exists for. `pi list` prints the
+# resolved path for every installed package, so read it from there.
+PKG_DIR=""
+if have_pi; then
+	PKG_DIR="$(pi list 2>/dev/null | awk -v want="git:${REPO_DISPLAY}" '
+		{
+			line = $0
+			sub(/^[[:space:]]+/, "", line)
+			if (line == want || index(line, want "@") == 1) { hit = 1; next }
+		}
+		hit && /^[[:space:]]+\// { sub(/^[[:space:]]+/, ""); print; exit }
+	')"
+fi
+if [ -n "$PKG_DIR" ] && [ -d "$PKG_DIR" ]; then
 	if need_cmd bun; then
 		(cd "$PKG_DIR/extensions" && bun run install-deps) || \
 			say "install-deps reported a problem; run 'bun run doctor' in $PKG_DIR/extensions for details"
@@ -92,10 +109,14 @@ if [ -d "$PKG_DIR" ]; then
 		say "bun not found; skipping dependency install. Install bun, then run 'bun run doctor' in $PKG_DIR/extensions"
 	fi
 else
-	say "package directory not found at $PKG_DIR; skipping dependency install"
+	say "could not locate the installed package directory; skipping dependency install"
 fi
 
 say ""
 say "done. Restart pi (or run /reload) to load the extensions."
-say "Check what is missing on this machine:  cd $PKG_DIR/extensions && bun run doctor"
-say "Remove everything:                        pi remove $PACKAGE"
+if [ -n "$PKG_DIR" ]; then
+	say "Check what is missing on this machine:  cd $PKG_DIR/extensions && bun run doctor"
+else
+	say "Check what is missing on this machine:  cd <package dir>/extensions && bun run doctor"
+fi
+say "Remove everything:                        pi remove git:${REPO_DISPLAY}@${REF}"
