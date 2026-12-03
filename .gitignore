@@ -11,8 +11,10 @@
 
 /*
 !/.gitignore
+!/.agents/
 !/README.md
 !/package.json
+!/LICENSE
 !/settings.json
 !/.opencodereview/
 !/extensions/
