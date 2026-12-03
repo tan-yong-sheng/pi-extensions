@@ -12,20 +12,13 @@
 # the filter and forces the run; CI still sees the sentinel line.
 #
 # Gates:
-#   kit        remote-agent-bootstrap/** changed, OR the archive: payloads
-#              extensions/ and dotfiles/ (remote-agent-bootstrap/lib/
-#              components.tsv) lost tracked files — check-components.sh
-#              verifies them with `git ls-files --error-unmatch` at the repo
-#              root, so renaming or deleting either top-level dir must run
-#              it. Content edits inside them cannot break that check, so
-#              they skip.
 #   extensions extensions/**, lefthook.yml (extensions/lib/git-env.test.ts
 #              pins the env-scrub line in it), or .opencodereview/** changed
 #              (extensions/lib/managed-coverage.test.ts reads rule.json and
 #              asserts its exclude paths exist at the repo root).
 #
-# path-gate.sh itself and .circleci/** are in BOTH allowlists: changing the
-# gate machinery must exercise every suite, and CI runs the BASE branch's
+# path-gate.sh itself and .circleci/** are in the allowlist: changing the
+# gate machinery must exercise the suite, and CI runs the BASE branch's
 # copy of this script so a tampered copy can never decide its own skip.
 #
 # Modes:
@@ -40,8 +33,8 @@
 #                               (`git push origin other-branch`).
 #   range <base> <head>         CI:         `git diff <base>...<head>`
 #
-# Everything else (settings.json, README.md, .gitignore, dotfiles/**
-# content edits) skips both gates.
+# Everything else (settings.json, README.md, .gitignore, LESSONS.md)
+# skips the gate.
 
 set -uo pipefail
 
@@ -68,24 +61,8 @@ cd "$ROOT" || {
   exit 0
 }
 
-# True when both archive: payloads have tracked files at $1 (empty = index).
-# Defined before the dispatch: push-refs calls it per pushed ref.
-payloads_at_rev() {
-  local rev="$1" path entries
-  for path in extensions dotfiles; do
-    if [ -n "$rev" ]; then
-      entries="$(git ls-tree --name-only "$rev" -- "$path" 2>/dev/null)"
-    else
-      entries="$(git ls-files -- "$path" 2>/dev/null)"
-    fi
-    [ -n "$entries" ] || return 1
-  done
-  return 0
-}
-
 gate="${1:-}"
 mode="${2:-}"
-payloads_missing=0 # push-refs sets it when any pushed tip lacks a payload
 
 # Pre-push ref lines ("<local_ref> <local_sha> <remote_ref> <remote_sha>",
 # one per pushed ref) only reach a lefthook job with use_stdin: true. Capture
@@ -107,7 +84,6 @@ case "$mode" in
       force_run
       exit 0
     }
-    tracked_rev="" # index-based check below
     ;;
   push)
     # Upstream refs first; on a branch's first push none exist yet, so fall
@@ -128,7 +104,6 @@ case "$mode" in
       force_run
       exit 0
     }
-    tracked_rev="HEAD"
     ;;
   push-refs)
     # One diff per pushed ref, unioned. Base preference per ref: the remote's
@@ -136,8 +111,6 @@ case "$mode" in
     # remote-tracking ref for that branch, then the merge-base with the
     # remote default branch — every failure falls through to FORCE.
     changed=""
-    tracked_rev=""
-    payloads_missing=0
     while read -r local_ref local_sha remote_ref remote_sha \
           || [ -n "$local_ref$local_sha$remote_ref$remote_sha" ]; do
       # stdin is the trust boundary: each line must be
@@ -186,13 +159,6 @@ case "$mode" in
         exit 0
       }
       changed="${changed}${files}"$'\n'
-      tracked_rev="$local_sha"
-      # payloads_tracked below only sees the LAST pushed tip's tree; a ref
-      # whose tip deleted extensions/ or dotfiles/ must force the gate even
-      # when a later ref in the same push still has them.
-      if ! payloads_at_rev "$local_sha"; then
-        payloads_missing=1
-      fi
     done <<REFS
 $refs_input
 REFS
@@ -212,21 +178,12 @@ REFS
       force_run
       exit 0
     }
-    tracked_rev="$head"
     ;;
   *)
     force_run
     exit 0
     ;;
 esac
-
-# True when both archive: payloads still have tracked files. In staged mode
-# the index is the source of truth; in push/range modes the compared tree is.
-# payloads_at_rev itself is defined above the dispatch (push-refs calls it).
-payloads_tracked() {
-  [ "$payloads_missing" = "1" ] && return 1
-  payloads_at_rev "$tracked_rev"
-}
 
 # Git C-quotes paths containing non-ASCII or control characters, so
 # `extensions/é.ts` arrives as `"extensions/\303\251.ts"` and would slip past
@@ -252,17 +209,6 @@ match_gate() {
 case "$gate" in
   extensions)
     match_gate '^(extensions/|lefthook\.yml$|\.opencodereview/|path-gate\.sh$|\.circleci/)'
-    ;;
-  kit)
-    if payloads_tracked; then
-      match_gate '^(remote-agent-bootstrap/|path-gate\.sh$|\.circleci/)'
-    else
-      # A payload dir lost its tracked files: check-components.sh will fail,
-      # so force the gate even when nothing under remote-agent-bootstrap/
-      # itself changed.
-      match_gate '^(remote-agent-bootstrap/|extensions/|dotfiles/|path-gate\.sh$|\.circleci/)'
-      force_run
-    fi
     ;;
   *)
     force_run

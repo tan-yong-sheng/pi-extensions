@@ -11,7 +11,7 @@ else stays on the machine.
 
 ## What is tracked
 
-Nine entries, and nothing else:
+Eight entries, and nothing else:
 
 ```
 .gitignore        ignores local state (bun.lock, caches) this repo does not track
@@ -22,12 +22,10 @@ LESSONS.md        what recent merged work got wrong, and the rule that catches i
 .agents/skills/   project-level agent skills (weekly review)
 lefthook.yml      the git-hook wiring (see "The gates" below)
 .opencodereview/  review rules for the open-code-review tool
-dotfiles/         a mirror of selected $HOME dotfiles, configuration for other tools
 ```
 
-`.opencodereview/` and `dotfiles/` are tracked too — review rules and a mirror
-of selected `$HOME` dotfiles — but they are configuration for other tools rather
-than part of the agent runtime.
+`.opencodereview/` is tracked too — review rules — but it is
+configuration for another tool rather than part of the agent runtime.
 
 The count is deliberate. `.gitignore` is an **allowlist** — its first rule is
 `/*`, so a new top-level path is untracked until someone opts it in. The
