@@ -13,7 +13,7 @@
 #   $ lefthook dump
 #   Error: couldn't load config: No config files with names
 #   ["lefthook" ".lefthook" ".config/lefthook"] have been found in
-#   "/home/tys203831/.pi/agent"
+#   "/home/agent/.pi/agent"
 #
 # The hook stayed installed, so every push ran it — and it found no config and
 # exited 0. The pre-push validation chain below therefore did not run. A hook
