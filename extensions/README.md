@@ -95,7 +95,7 @@ Rules (per [Pi docs](https://pi.dev)):
 
 > **Several copyable extensions need `lib/` too.** They import a helper
 > from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
-> `git-branch-move-guard.ts`, `dirty-repo-guard.ts`, `protected-paths.ts`,
+> `git-branch-move-guard.ts`, `protected-paths.ts`,
 > `task-orchestrator/`, `web-browser/`, `scheduler.ts`. Copy the
 > whole `lib/` directory alongside them. Without it you get
 > `Cannot find module '../lib/…'` at load and the extension silently does
@@ -126,7 +126,6 @@ binary either degrades or blocks.
 | `git-trunk-commit-guard.ts` | Blocks `git commit` directly on `main`, `master`, `release`, `production` | a refusal instead of the commit | `git` | — |
 | `git-repo-gates.ts` | Applies the repo gates to the agent's own `git commit`/`git push`: 5,000-token file limit, PR size, divergence from the base, plus an advisory push-time warning when the pushed branch's open PR has failing/pending CI or unresolved review threads (`PI_PR_HEALTH_WARN=0` disables; merge-time blocking stays with `pr-merge-guard.ts`) | a refusal, or a steer message naming the fix | `git` ≥ 2.38, `lib/repo-gates.ts`, `git-trunk-commit-guard.ts` | — |
 | `git-branch-move-guard.ts` | Blocks `git switch`/`git checkout` moving a checkout off `main`, `master`, `release`, `production`; steers to a worktree | a refusal naming the worktree alternative | `git` | — |
-| `dirty-repo-guard.ts` | Asks before switching or forking a session with uncommitted changes | a choice prompt, or a warning if you defer | `git` | — |
 | `protected-paths.ts` | Denies LLM tools access to personal paths (auth files, keys, …); repeated denials are counted in a sliding window and stop the session only when the rate is exceeded | a denial when a tool touches one | nothing | — |
 | `bash-timeout.ts` | Gives every `bash` tool call a default 120s timeout | a timeout notice on long calls | nothing | — |
 | `sleep-guard.ts` | Blocks `bash` commands that wait on a foreground `sleep` of 2s+; a CI-poll sleep gets a steer naming `gh pr checks --watch` and `bg_task` | a refusal explaining the alternatives | nothing | — |

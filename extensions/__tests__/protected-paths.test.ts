@@ -17,7 +17,7 @@ function setup(): Handler {
   return handlers[0];
 }
 
-const CTX = { cwd: "/home/tys203831", hasUI: false };
+const CTX = { cwd: "/home/agent", hasUI: false };
 
 const RATE_ENV_KEYS = [
   "PI_PROTECTED_PATHS_WINDOW_MS",

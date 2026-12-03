@@ -20,7 +20,7 @@
    "type": "session",
    "id": "01a1c737-88a2-75cf-8048-cad0d5e82b3b",
    "version": 3,
-   "cwd": "/home/tys203831/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102"
+   "cwd": "/home/agent/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102"
   },
   {
    "type": "agent_start"

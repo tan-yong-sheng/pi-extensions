@@ -61,17 +61,17 @@ control-cwd comparison was dropped.
 **ON** (`run`, settings `controlChannel:true`), from `flagon-extracted.json`:
 
 ```
-script -q -c '/home/tys203831/.nvm/versions/node/v24.18.1/bin/node '\''/home/tys203831/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102/extensions/task-orchestrator/subagents/runner.ts'\'' --mode json -p --no-session --model magpie/group/router-coding --thinking off --append-system-prompt /tmp/pi-bg-tasks/prompts-bg-w32WnP/prompt-test-engineer-1794343183780.md '\''Task: Reply with exactly the word FLAG_ON_DONE and nothing else. Do not use any tools.'\''' /dev/null
+script -q -c '/home/agent/.nvm/versions/node/v24.18.1/bin/node '\''/home/agent/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102/extensions/task-orchestrator/subagents/runner.ts'\'' --mode json -p --no-session --model magpie/group/router-coding --thinking off --append-system-prompt /tmp/pi-bg-tasks/prompts-bg-w32WnP/prompt-test-engineer-1794343183780.md '\''Task: Reply with exactly the word FLAG_ON_DONE and nothing else. Do not use any tools.'\''' /dev/null
 ```
 
 **OFF** (`run-off`, no settings.json), from `flagoff-extracted.json`:
 
 ```
-script -q -c '/home/tys203831/.nvm/versions/node/v24.18.1/bin/node /home/tys203831/.bun/bin/pi --mode json -p --no-session --model magpie/group/router-coding --thinking off --append-system-prompt /tmp/pi-bg-tasks/prompts-bg-7qmOqs/prompt-test-engineer-1794343234874.md '\''Task: Reply with exactly the word FLAG_ON_DONE and nothing else. Do not use any tools.'\''' /dev/null
+script -q -c '/home/agent/.nvm/versions/node/v24.18.1/bin/node /home/agent/.bun/bin/pi --mode json -p --no-session --model magpie/group/router-coding --thinking off --append-system-prompt /tmp/pi-bg-tasks/prompts-bg-7qmOqs/prompt-test-engineer-1794343234874.md '\''Task: Reply with exactly the word FLAG_ON_DONE and nothing else. Do not use any tools.'\''' /dev/null
 ```
 
 Differences: ON runs `node …/subagents/runner.ts` (the runner, which requires
-and receives `PI_AGENT_INBOX`); OFF runs `node /home/tys203831/.bun/bin/pi`
+and receives `PI_AGENT_INBOX`); OFF runs `node /home/agent/.bun/bin/pi`
 (plain pi CLI, no runner, no inbox minted). Both produced the same final answer
 `FLAG_ON_DONE`. The behaviour change came from the *harness* — a settings file
 that only the test scaffolding honoured — not from the product, which is why the

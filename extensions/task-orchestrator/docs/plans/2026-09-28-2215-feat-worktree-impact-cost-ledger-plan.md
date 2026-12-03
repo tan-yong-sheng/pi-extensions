@@ -187,7 +187,7 @@ Phase 1 (R1) first and shippable alone. Phase 2 in grill order: 2a named getOrCr
 
 ### U7. GC sweep + sandbox pre-gate — GATE PASSED 2026-09-28
 
-`nono why --self` live results: repo root ALLOWED readwrite (granted_path, profile); `/tmp` ALLOWED readwrite (granted_path, profile); `/home/tys203831` bare DENIED (path_not_granted). Verdict: **PASS with a placement constraint** — worktrees MUST live under an allowlisted root (the repo itself, e.g. `<root>/.pi/worktrees/`, or `/tmp`), never bare `$HOME` or other ungranted paths. This confirms the canonical-root anchoring (U2) as a sandbox requirement, not just hygiene: anchoring to the main repo dir keeps every write inside the granted profile. Re-probe if the worktree root changes.
+`nono why --self` live results: repo root ALLOWED readwrite (granted_path, profile); `/tmp` ALLOWED readwrite (granted_path, profile); `/home/agent` bare DENIED (path_not_granted). Verdict: **PASS with a placement constraint** — worktrees MUST live under an allowlisted root (the repo itself, e.g. `<root>/.pi/worktrees/`, or `/tmp`), never bare `$HOME` or other ungranted paths. This confirms the canonical-root anchoring (U2) as a sandbox requirement, not just hygiene: anchoring to the main repo dir keeps every write inside the granted profile. Re-probe if the worktree root changes.
 
 ### U7. GC sweep + sandbox pre-gate
 

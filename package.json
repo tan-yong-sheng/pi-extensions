@@ -1,0 +1,46 @@
+{
+  "name": "pi-extensions",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal Pi extensions, installable as a Pi package from git.",
+  "keywords": ["pi-package", "pi", "pi-coding-agent", "extension"],
+  "//": "This repository's root IS the live ~/.pi/agent directory, so a package.json here is also read by Pi when it scans the agent dir. The 'pi' key below lists the extension entry points explicitly. Without it Pi falls back to directory discovery, which sweeps in every .ts file under extensions/ - including lib/ helpers and __tests__/ - and loads them as if they were extensions.",
+  "//pi": "Only extensions this repo owns are listed. The eight third-party-managed files (lib/managed.ts MANAGED_BY_THIRD_PARTY) are excluded on purpose: Orca, herdr, nono, rtk, ai-memory and magpie each generate their own copy and overwrite this one on reinstall. Shipping ours would fight the owning tool.",
+  "pi": {
+    "extensions": [
+      "./extensions/bash-timeout.ts",
+      "./extensions/chain-exit-code.ts",
+      "./extensions/dcg-guard.ts",
+      "./extensions/git-branch-move-guard.ts",
+      "./extensions/git-push-annotations.ts",
+      "./extensions/git-repo-gates.ts",
+      "./extensions/git-trunk-commit-guard.ts",
+      "./extensions/issue-template-gate.ts",
+      "./extensions/pi-perf.ts",
+      "./extensions/pr-body-check.ts",
+      "./extensions/pr-ci-notice.ts",
+      "./extensions/protected-paths.ts",
+      "./extensions/scheduler.ts",
+      "./extensions/sdk-presence.ts",
+      "./extensions/skill-inline-autocomplete.ts",
+      "./extensions/sleep-guard.ts",
+      "./extensions/pr-merge-guard/index.ts",
+      "./extensions/queue-steer/index.ts",
+      "./extensions/task-orchestrator/index.ts",
+      "./extensions/todo/index.ts"
+    ]
+  },
+  "//scripts": "postinstall is best-effort only: Pi lifecycle scripts are package-manager behavior, not a documented Pi hook, so install.sh remains the reliable path. PI_EXTENSIONS_SKIP_DEPS=1 disables it.",
+  "scripts": {
+    "postinstall": "bun extensions/lib/install-deps.ts --postinstall || true"
+  },
+  "//peerDependencies": "The five host packages below are SUPPLIED BY PI to extensions at runtime. They are peerDependencies with a '*' range and must never appear in dependencies: a physical copy can bypass Pi's extension module mapping and create duplicate registries.",
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}
