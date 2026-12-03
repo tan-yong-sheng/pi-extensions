@@ -5,13 +5,7 @@
     "**/__tests__/**"
   ],
   "exclude": [
-    "extensions/ai-memory-pi.ts",
-    "extensions/herdr-agent-state.ts",
-    "extensions/magpie.ts",
-    "extensions/nono-sandbox.ts",
-    "extensions/orca-*.ts",
-    "extensions/package-lock.json",
-    "extensions/rtk.ts"
+    "extensions/package-lock.json"
   ],
   "rules": [
     {
