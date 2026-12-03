@@ -12,7 +12,6 @@
       "./extensions/bash-timeout.ts",
       "./extensions/chain-exit-code.ts",
       "./extensions/dcg-guard.ts",
-      "./extensions/dirty-repo-guard.ts",
       "./extensions/git-branch-move-guard.ts",
       "./extensions/git-push-annotations.ts",
       "./extensions/git-repo-gates.ts",

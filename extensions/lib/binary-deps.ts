@@ -294,7 +294,6 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 			"git-trunk-commit-guard.ts",
 			"git-branch-move-guard.ts",
 			"git-repo-gates.ts",
-			"dirty-repo-guard.ts",
 			"ai-memory-pi.ts",
 		],
 		severity: "required",
