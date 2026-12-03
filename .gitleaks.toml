@@ -1,0 +1,27 @@
+# Gitleaks / betterleaks configuration for the secret scan.
+#
+# The scan runs against the working tree, which after `bun install` contains
+# ~200 MB of vendored dependencies under `extensions/node_modules/`. Those
+# packages ship their own test fixtures with credential-shaped strings, and
+# gitleaks does not honour `.gitignore` - so without this allowlist the scan
+# reports leaks in files this repository does not own and the CI job fails on
+# content that is not repository source.
+#
+# The allowlist covers generated and vendored paths only. Repository source is
+# still scanned in full, including the `secret-guard` test fixtures, which
+# carry deliberate credential-shaped strings annotated inline with
+# `# gitleaks:allow`.
+#
+# Lockfiles are NOT allowlisted: a token embedded in a dependency URL in
+# `bun.lock` or `package-lock.json` is a real leak, and excluding the file
+# would hide it.
+
+title = "pi-extensions"
+
+[extend]
+useDefault = true
+
+[allowlist]
+paths = [
+  '''node_modules/''',
+]

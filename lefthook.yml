@@ -89,7 +89,7 @@ pre-push:
       # the root sweep is not merely slow — it scans credentials that are
       # not supposed to be scanned and reports them as leaks.
       root: "extensions/"
-      run: betterleaks dir --no-banner
+      run: betterleaks dir --no-banner -c ../.gitleaks.toml
       fail_text: >-
         Secrets detected in the working tree — remove before pushing. If a
         finding is a known-good fixture, annotate it inline with

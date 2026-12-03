@@ -1,7 +1,7 @@
 # Extensions Dependency Map
 
 Which files need which external dependencies, where to get them (GitHub URL), and how to install them.
-All paths are relative to this directory (`~/.pi/agent/extensions`).
+All paths are relative to this directory (the installed Pi extensions package).
 
 > **The executable contract is `lib/binary-deps.ts`, not this file.**
 > `lib/binary-deps.ts` holds the machine-readable version of everything below:
