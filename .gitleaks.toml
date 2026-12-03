@@ -11,6 +11,10 @@
 # still scanned in full, including the `secret-guard` test fixtures, which
 # carry deliberate credential-shaped strings annotated inline with
 # `# gitleaks:allow`.
+#
+# Lockfiles are NOT allowlisted: a token embedded in a dependency URL in
+# `bun.lock` or `package-lock.json` is a real leak, and excluding the file
+# would hide it.
 
 title = "pi-extensions"
 
@@ -20,8 +24,4 @@ useDefault = true
 [allowlist]
 paths = [
   '''node_modules/''',
-  '''bun.lock''',
-  '''bun.lockb''',
-  '''package-lock.json''',
-  '''\.worktrees/''',
 ]
