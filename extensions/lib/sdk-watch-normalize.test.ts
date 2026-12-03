@@ -8,8 +8,8 @@ import { normalizeContractText } from "./sdk-watch.ts";
 
 describe("normalizeContractText", () => {
 	test("replaces the checkout root with <ROOT>", () => {
-		const main = 'typeof import("[REDACTED-HOME]/.pi/agent/extensions/node_modules/typebox/build/typebox")';
-		const worktree = 'typeof import("[REDACTED-HOME]/.pi/agent/extensions/.worktrees/feat-subagent-rising-stars/node_modules/typebox/build/typebox")';
+		const main = 'typeof import("/home/agent/.pi/agent/extensions/node_modules/typebox/build/typebox")';
+		const worktree = 'typeof import("/home/agent/.pi/agent/extensions/.worktrees/feat-subagent-rising-stars/node_modules/typebox/build/typebox")';
 		// Both checkouts normalize identically — the committed snapshot
 		// compares equal wherever it is read from.
 		expect(normalizeContractText(main)).toBe(normalizeContractText(worktree));

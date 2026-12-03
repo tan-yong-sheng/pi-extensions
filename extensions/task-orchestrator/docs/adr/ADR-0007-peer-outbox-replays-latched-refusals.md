@@ -147,11 +147,11 @@ fact.
 ## Evidence
 
 - Upstream latch and refusal:
-  `[REDACTED-HOME]/.pi/agent/npm/node_modules/pi-cross-session/extensions/cross-session.ts`
+  `/home/agent/.pi/agent/npm/node_modules/pi-cross-session/extensions/cross-session.ts`
   (`stopped` refusal with the "Observed cancellation" text; `busy`,
   `queue_full`, `rate_limited` refusals; `DeliveryError` code map).
 - Four-day measurement over
-  `[REDACTED-HOME]/.pi/agent/sessions/--home-[REDACTED-USER]-.pi-agent--/`
+  `/home/agent/.pi/agent/sessions/--home-agent-.pi-agent--/`
   (65 sessions, 19 sends, 8 refusals, all with the same text).
 - Replay fixtures in `peer/peer-outbox.test.ts` cover the eight observed
   upstream outcome shapes.

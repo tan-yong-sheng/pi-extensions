@@ -56,7 +56,7 @@ const mkTask = (
 			: "pi-session:s;completion:follow-up",
 		command: agent ? "subagent reviewer" : "sh /tmp/gate.sh",
 		original_command: agent ? "pi --subagent reviewer" : "sh /tmp/gate.sh",
-		path: "[REDACTED-HOME]/.pi/agent/extensions",
+		path: "/home/agent/.pi/agent/extensions",
 		created_at: now,
 	};
 };

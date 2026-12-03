@@ -254,14 +254,14 @@ Also: the loop detector for `bg_task` is essential and should stay.
 ## 5. Appendix: Methodology
 
 ### Data Extraction
-- Scanned 1125 session files in `[REDACTED-HOME]/.pi/agent/sessions/` (last 90 days)
+- Scanned 1125 session files in `/home/agent/.pi/agent/sessions/` (last 90 days)
 - Extracted 179,086 total tool calls
 - Filtered to 11,299 calls from our 4 extension tools
 - Extracted 149,249 tool results with error flags
 
 ### Scripts Used
 All scripts live in `extensions/reports/` and read the raw dumps from
-`[REDACTED-HOME]/.pi/agent/cache/audit/` (override with `AUDIT_RAW_DIR`).
+`/home/agent/.pi/agent/cache/audit/` (override with `AUDIT_RAW_DIR`).
 
 - `extract-tool-calls.py`: Extracted tool calls and results from JSONL sessions
 - `analyze-failures.py`: Per-tool error rate and category analysis

@@ -38,7 +38,7 @@ const NOW = "2026-10-22T00:00:00.000Z";
  * drift on any machine with a different home directory. Pin it to the home
  * the fixture was captured under and restore it afterwards. */
 const PREVIOUS_HOME = process.env.HOME;
-process.env.HOME = "[REDACTED-HOME]";
+process.env.HOME = "/home/agent";
 afterAll(() => {
 	if (PREVIOUS_HOME === undefined) delete process.env.HOME;
 	else process.env.HOME = PREVIOUS_HOME;
@@ -99,7 +99,7 @@ const task = (
 			: "pi-session:s;completion:follow-up",
 		command: agent ? "subagent reviewer" : "sh /tmp/gate.sh",
 		original_command: agent ? "pi --subagent reviewer" : "sh /tmp/gate.sh",
-		path: "[REDACTED-HOME]/.pi/agent/extensions",
+		path: "/home/agent/.pi/agent/extensions",
 		created_at: NOW,
 	};
 };

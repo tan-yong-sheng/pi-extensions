@@ -8,6 +8,7 @@
  *   bun run lib/install-deps.ts            # install required binaries
  *   bun run lib/install-deps.ts --dry-run  # print what would happen
  *   bun run lib/install-deps.ts --include-managed
+ *   bun run lib/install-deps.ts --postinstall  # package lifecycle: report, never fail
  *
  * Every download is verified against the SHA-256 pinned in the contract before
  * it is placed on disk. A mismatch aborts that binary and leaves the existing
@@ -40,11 +41,12 @@ const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
 	console.log(
 		[
-			"Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>]",
+			"Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>] [--postinstall]",
 			"",
 			"  --dry-run          report what would be installed, change nothing",
 			"  --include-managed  also install third-party-managed binaries (herdr, nono)",
 			"  --only <name>      install just one binary, whatever its severity",
+			"  --postinstall      package lifecycle mode: exit 0 even when a binary fails",
 			"",
 			"Downloads are sha256-verified against the pins in lib/binary-deps.ts.",
 		].join("\n"),
@@ -56,22 +58,28 @@ if (args.includes("--help") || args.includes("-h")) {
 // such as --dry-rnu used to be ignored, which turned a requested preview into
 // a real install — including the sudo dpkg path. A malformed invocation must
 // stop here, not halfway through.
-const KNOWN_FLAGS = new Set(["--dry-run", "--include-managed", "--only", "--help", "-h"]);
+const KNOWN_FLAGS = new Set(["--dry-run", "--include-managed", "--only", "--postinstall", "--help", "-h"]);
 const unknown = args.filter((a) => a.startsWith("-") && !KNOWN_FLAGS.has(a));
 if (unknown.length > 0) {
 	console.error(`Unknown option: ${unknown.join(", ")}`);
-	console.error("Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>]");
+	console.error("Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>] [--postinstall]");
 	process.exit(2);
 }
 
 const dryRun = args.includes("--dry-run");
 const includeManaged = args.includes("--include-managed");
+const postinstall = args.includes("--postinstall");
 const onlyIndex = args.indexOf("--only");
 if (onlyIndex >= 0 && (!args[onlyIndex + 1] || args[onlyIndex + 1]!.startsWith("--"))) {
 	console.error("--only requires a dependency name");
 	process.exit(2);
 }
 const only = onlyIndex >= 0 ? args[onlyIndex + 1] : undefined;
+
+if (process.env.PI_EXTENSIONS_SKIP_DEPS === "1") {
+	console.log("[install-deps] PI_EXTENSIONS_SKIP_DEPS=1; skipping dependency setup");
+	process.exit(0);
+}
 
 const PLATFORM = `${process.platform}-${normalizeArch(process.arch)}`;
 const BIN_DIR = join(homedir(), ".local", "bin");
@@ -336,6 +344,10 @@ console.log(`  installed: ${installed.length}, failed: ${failed.length}`);
 if (failed.length > 0) {
 	console.error("");
 	console.error(`Failed to install: ${failed.map((f) => f.name).join(", ")}`);
+	if (postinstall) {
+		console.warn("[install-deps] postinstall continues; run `bun run doctor` for the remaining gaps");
+		process.exit(0);
+	}
 	process.exit(1);
 }
 process.exit(0);

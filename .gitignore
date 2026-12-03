@@ -15,6 +15,7 @@
 /*
 !/.gitignore
 !/README.md
+!/package.json
 !/settings.json
 !/.opencodereview/
 !/extensions/
@@ -22,6 +23,7 @@
 !/.agents/
 !/lefthook.yml
 !/path-gate.sh
+!/install.sh
 !/.circleci/
 
 # Inside the opt-in trees, ignore local build and tool state. The old nested
