@@ -5,8 +5,9 @@ adds behavior to Pi: safety guards, background tasks, browser automation,
 secret scanning, perf display, and dev-time SDK checks.
 
 This repository is a collection of extensions you can choose to install
-individually. Pick the extensions you want and copy them (see
-[Install](#install)).
+individually. Install the whole collection with `pi install git:...` (see
+[Install](#install-the-whole-collection)), or pick the extensions you want and
+copy them (see [Install individual files](#install-individual-files)).
 
 ## Licensing
 
@@ -20,9 +21,11 @@ MIT-licensed projects. Attribution is retained in each file's header.
 
 ## Start here
 
-Don't read the whole table. Three bundles cover most people; copy the listed
-files into `~/.pi/agent/extensions/` (plus `lib/` — see
-[Install](#install)) and run `/reload`.
+For the whole collection, `pi install git:https://github.com/tan-yong-sheng/pi-extensions@main`
+is simpler (see [Install the whole collection](#install-the-whole-collection)).
+For individual files, don't read the whole table: three bundles cover most
+people. Copy the listed files into `~/.pi/agent/extensions/` (plus `lib/`) and
+run `/reload`.
 
 **Safe defaults — nothing to install**
 
@@ -67,6 +70,17 @@ Then read [Verify it worked](#verify-it-worked).
   decides what you can install before the rest.
 
 ## Install
+
+### Install the whole collection
+
+```sh
+pi install git:https://github.com/tan-yong-sheng/pi-extensions@main
+```
+
+Restart Pi (or run `/reload`). The package's `postinstall` attempts to download
+`pueue`, `pueued`, and `dcg` for you; see [External dependencies](#external-dependencies).
+
+### Install individual files
 
 Pi loads extensions from your agent directory:
 
@@ -146,14 +160,34 @@ Not extensions at all:
 
 ## External dependencies
 
-Install only what your chosen extensions need. Full map: `DEPENDENCIES.md`.
+If you installed the whole collection with `pi install`, `postinstall` attempted
+to fetch `pueue`, `pueued`, and `dcg` (SHA-256-verified, into `~/.local/bin`).
+Run `bun run doctor` from the package root to confirm they are present. For
+individual files, install only what your chosen extensions need. Full map:
+`DEPENDENCIES.md`.
 
 ```sh
 brew install pueue                                    # task-orchestrator/
 brew install dicklesworthstone/tap/dcg                # dcg-guard.ts
-brew install pueue                              # task-orchestrator/
 npm i -g agent-browser && agent-browser install       # web-browser/ (agent-browser backend)
 brew install lefthook                                 # dev only: git hooks
+```
+
+Or run the repo's installer, which works without Homebrew. These commands
+require [Bun](https://bun.sh), which is also needed for the repository's
+development checks. Set `PI_EXTENSIONS_SKIP_DEPS=1` to opt out.
+
+```sh
+cd extensions
+bun run install-deps
+bun run doctor    # confirm everything is present
+```
+
+If you only copied individual files into your agent directory (no `package.json`
+in that directory), run the installer directly from your checkout instead:
+
+```sh
+bun /path/to/pi-extensions/extensions/lib/install-deps.ts
 ```
 
 Binaries resolve lazily: an env-var override wins, then known bin dirs and
