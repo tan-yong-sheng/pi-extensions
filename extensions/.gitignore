@@ -53,8 +53,7 @@ tsconfig.generated.json
 !/task-orchestrator/docs/plans/
 !/task-orchestrator/docs/plans/**
 
-# No third-party managed file belongs here. All nine (rtk.ts included) are
-# TRACKED, because a fresh clone must contain the extensions this repo's docs
-# describe, and a .gitignore rule is a no-op on a tracked path. They are quietened
-# with `git update-index --skip-worktree` instead. See
+# No third-party managed file belongs here. They are not tracked at all: each
+# owning tool writes its own copy into the live agent dir (~/.pi/agent/extensions/)
+# on install, so the repository carries no copy of them. See
 # .agents/skills/manage-third-party-extensions/SKILL.md.

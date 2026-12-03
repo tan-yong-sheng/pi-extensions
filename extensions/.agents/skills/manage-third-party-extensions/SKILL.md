@@ -1,14 +1,13 @@
 ---
 name: manage-third-party-extensions
-description: Maintain the third-party-managed Pi extension list (MANAGED_BY_THIRD_PARTY in lib/managed.ts) and keep every derived exclusion in sync. Use when adding or removing a repo-root .ts owned by an external tool (Orca, herdr, vp, nono, dcg, ...) that is overwritten on reinstall, or when lib/managed-coverage.test.ts reports an uncovered or stale path.
+description: Maintain the third-party-managed Pi extension list (MANAGED_BY_THIRD_PARTY in lib/managed.ts) and keep every derived exclusion in sync. Use when a repo-root .ts is owned by an external tool (Orca, herdr, vp, nono, dcg, ...) that is overwritten on reinstall, or when lib/managed-coverage.test.ts reports an uncovered or stale path.
 ---
 
 # Managed extensions
 
-Third-party tools (Orca IDE, herdr, vision-proxy, nono, dcg, rtk, ai-memory)
-generate or own extension files at the repo root and overwrite them on
-reinstall. Those files must stay out of typecheck, the SDK gate, `ocr` review,
-and fallow.
+Third-party tools (Orca IDE, herdr, vision-proxy, nono, dcg, rtk, ai-memory,
+magpie) generate or own extension files and overwrite them on reinstall. Those
+files must stay out of typecheck, the SDK gate, `ocr` review, and fallow.
 `lib/managed.ts` `MANAGED_BY_THIRD_PARTY` is the single source of truth; every
 other list is derived from it. A second hand-maintained copy is how a managed
 file silently drifts out of an exclusion set.
@@ -16,6 +15,19 @@ file silently drifts out of an exclusion set.
 Do not hand-edit a managed file to fix a bug — a fix goes to the owning project
 (the `upstream` field). This skill is about the *list* and its exclusions, not
 the managed code.
+
+## The list is currently empty
+
+The repository used to track these files, because the repo root was the live
+agent directory (`~/.pi/agent`). After the repo moved to
+`~/Documents/Coding/pi-extensions`, the owning tools write their copies into
+`~/.pi/agent/extensions/` on install and nothing loaded them from here, so the
+repo copies were removed (`1387e44`) and `MANAGED_BY_THIRD_PARTY` is now empty.
+
+The machinery below still works and is still test-pinned — it is what you
+would use to re-add a path. With an empty list every exclusion is a no-op and
+`isManaged()` returns false for everything, which is the correct behaviour
+when no managed file is tracked.
 
 ## The sync surface (all derived from `lib/managed.ts`)
 
@@ -27,20 +39,18 @@ the managed code.
 | `tsconfig.generated.json` | `exclude` (typecheck) | **generated** — `bun run gate`; never hand-edit, not committed |
 | `DEPENDENCIES.md` | one row: dependency / source / install + "managed by X, do not hand-edit" | keep consistent |
 
-Managed files stay **tracked** in git, so no `.gitignore` edit is needed for
-them — and they must stay tracked, because a fresh clone has to contain the
-extensions `README.md` and `DEPENDENCIES.md` describe. Only `rule.json`
-`exclude` uses a glob (`orca-*.ts`) that auto-covers a new Orca file;
-`lib/managed.ts`, `.fallowrc.json` (both `entry` and `ignorePatterns`), and the
-generated tsconfig are exact lists, so a new `orca-*` file still needs explicit
-entries in each of those three.
+A managed file is **not tracked** in git: the owning tool writes its own copy
+into the live agent dir, so the repo keeps only the exclusion that protects
+repo tooling from mis-handling the file. Do not add a managed path to
+`.gitignore` either — there is no tracked path for the rule to silence.
 
 ## Local edits are hidden: `skip-worktree`
 
-The managed files carry `git update-index --skip-worktree`, so a local edit to
-one produces **no `git status` entry and no diff**. That is deliberate —
-the tools rewrite these files, so their contents are not ours to review — but it
-means an edit can be silently lost from a commit.
+When a managed file *is* tracked (the old arrangement), it carries
+`git update-index --skip-worktree`, so a local edit to one produces **no
+`git status` entry and no diff**. That is deliberate — the tools rewrite these
+files, so their contents are not ours to review — but it means an edit can be
+silently lost from a commit.
 
     git ls-files -v | grep '^S '      # which paths are marked
     git update-index --no-skip-worktree orca-prefill.ts   # to see it again
@@ -56,12 +66,6 @@ Two consequences worth knowing:
   re-apply. Prefer `skip-worktree` over `assume-unchanged`: the latter is a
   performance hint git is free to ignore, and does not survive an index refresh
   reliably.
-
-`rtk.ts` was a different case once: it was removed (`1cdba96`) and kept on
-disk without re-entering the repo, which is why it was untracked and ignored.
-It came back as a managed extension (`55d9f3c`), so it is tracked like the
-rest — do not add the tracked managed files to `.gitignore`, which has no
-effect on a tracked path and would be a misleading no-op.
 
 ## Add a managed path
 
