@@ -110,7 +110,9 @@ For every run, keep:
 - `evidence/<label>-extracted.json` — subagent calls/results, bg_task results
   (child log tails included), command lines, and turn texts, produced by
   `scripts/extract.py`.
-- `evidence/distilled/` — small committed JSON digests projected from raw
+- `evidence/distilled/` — small local JSON digests projected from raw streams.
+  They contain session transcripts and are gitignored; regenerate them locally
+  with `scripts/distill.py` when a scenario needs them.
   streams by `scripts/distill.py`; this is what citations in `references/`
   point at. Raw `*-session.out`/`*.jsonl` stay gitignored (~24 MB per round).
   `distill.py`'s `SOURCES` map lists the #102 filenames — extend it for new
@@ -168,7 +170,7 @@ scripts/cleanup.sh --groups   # kill unfinished tasks in pi-bg-tasks-s-* groups 
 | `scripts/doctor.sh` | `scripts/doctor.sh` | read-only pre-flight; exit 0 = worth driving |
 | `scripts/session.py` | `python3 scripts/session.py <label> <scenario.json> [timeout] [run dir]` | run one headless multi-step pi session, write `evidence/<label>-session.{out,err}` |
 | `scripts/extract.py` | `python3 scripts/extract.py <label>` | fold session.out into `evidence/<label>-extracted.json` |
-| `scripts/distill.py` | `python3 scripts/distill.py [evidence_dir] [out_dir]` | project raw streams into committed digests under `evidence/distilled/` |
+| `scripts/distill.py` | `python3 scripts/distill.py [evidence_dir] [out_dir]` | project raw streams into local digests under `evidence/distilled/` |
 | `scripts/cleanup.sh` | `scripts/cleanup.sh [--scratch] [--groups]` | teardown; never touches evidence |
 
 ## When to run tier B
