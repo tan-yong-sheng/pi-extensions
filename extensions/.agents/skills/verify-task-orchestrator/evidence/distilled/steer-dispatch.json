@@ -24,7 +24,7 @@
    "type": "session",
    "id": "01a1c718-da51-7577-a43f-1ef74ce86f11",
    "version": 3,
-   "cwd": "/home/tys203831/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102/verify-102/run"
+   "cwd": "/home/agent/.pi/agent/.worktrees/verify%2Ftask-orchestrator-cc-102/verify-102/run"
   },
   {
    "type": "agent_start"
