@@ -4,8 +4,6 @@
     "-extensions/orca-prefill.ts",
     "-extensions/orca-titlebar-spinner.ts"
   ],
-  "defaultModel": "group/router-coding",
-  "defaultProvider": "magpie",
   "compaction": {
     "enabled": true,
     "keepRecentTokens": 8000,
@@ -62,7 +60,6 @@
     "high": 16384
   },
   "transport": "auto",
-  "deviceId": "2ff9966e-9175-4dc8-926d-e49191170d32",
   "fullscreenScrollbar": "auto",
   "steeringMode": "one-at-a-time",
   "extensionChangelogVersions": {
