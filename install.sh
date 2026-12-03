@@ -27,9 +27,17 @@ set -eu
 REPO="${PI_EXTENSIONS_REPO:-github.com/tan-yong-sheng/pi-extensions}"
 REF="${PI_EXTENSIONS_REF:-main}"
 PACKAGE="git:${REPO}@${REF}"
-# The repo string can carry credentials (git@host:path, https://token@host/...).
-# Never print it raw: the install output lands in terminal logs and CI output.
-REPO_DISPLAY="$(printf '%s' "$REPO" | sed -e 's#^[a-zA-Z0-9._-]*@##' -e 's#^https\?://[^/@]*@##')"
+# The repo string can carry credentials (git@host:path, https://token@host/...)
+# and come in several spellings. Reduce it once, to the credential-free
+# host/owner/repo form that `pi list` and the git checkout path both use:
+#   git@host:owner/repo  -> host/owner/repo
+#   https://token@host/owner/repo -> host/owner/repo
+# Never print the raw string: install output lands in terminal logs and CI.
+REPO_DISPLAY="$(printf '%s' "$REPO" \
+	| sed -e 's#^[a-zA-Z0-9+.-]*://##' \
+	      -e 's#^[^/@]*@##' \
+	      -e 's#^\([^/]*\):#\1/#' \
+	      -e 's#\.git$##')"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -92,13 +100,18 @@ say "installing extension dependencies (best effort)"
 # resolved path for every installed package, so read it from there.
 PKG_DIR=""
 if have_pi; then
-	PKG_DIR="$(pi list 2>/dev/null | awk -v want="git:${REPO_DISPLAY}" '
+	# `pi list` prints the source line, then an indented absolute path for the
+	# checkout. Match the PATH, not the source line: the source line can carry
+	# credentials and a different ref spelling than what we installed, while
+	# the checkout path is always <agent dir>/git/<host>/<owner>/<repo> with
+	# credentials and refs stripped. Matching the path suffix cannot pick
+	# another package's checkout and cannot leak a credential.
+	PKG_DIR="$(pi list 2>/dev/null | awk -v suffix="/git/${REPO_DISPLAY}" '
 		{
 			line = $0
 			sub(/^[[:space:]]+/, "", line)
-			if (line == want || index(line, want "@") == 1) { hit = 1; next }
+			if (substr(line, length(line) - length(suffix) + 1) == suffix) { print line; exit }
 		}
-		hit && /^[[:space:]]+\// { sub(/^[[:space:]]+/, ""); print; exit }
 	')"
 fi
 if [ -n "$PKG_DIR" ] && [ -d "$PKG_DIR" ]; then
