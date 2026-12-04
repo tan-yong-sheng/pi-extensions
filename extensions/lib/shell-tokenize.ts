@@ -456,6 +456,7 @@ type SegmentEnd = "none" | "push" | "push2" | "paren";
  */
 function segmentEndAt(command: string, i: number): SegmentEnd {
   const ch = command[i];
+  if (command.startsWith("|&", i) && command[i - 1] !== ">") return "push2";
   if (command.startsWith("&&", i) || command.startsWith("||", i)) return "push2";
   if (ch === "(" || ch === ")") return "paren";
   if (SEGMENT_SEPARATORS.has(ch)) return "push";
@@ -502,6 +503,7 @@ const STDIN_INTERPRETERS = new Set([
  * the here-document is never found.
  */
 function separatorLengthAt(s: string, i: number): number {
+  if (s.startsWith("|&", i) && s[i - 1] !== ">") return 2;
   if (s.startsWith("&&", i) || s.startsWith("||", i)) return 2;
   const ch = s[i];
   if (ch === ";" || ch === "\n") return 1;
@@ -1033,7 +1035,7 @@ export function splitSegments(command: string, seps?: string[]): string[] {
       const after = i + 1 >= command.length ? " " : command[i + 1];
       if (isTokenDelimiter(before) && isTokenDelimiter(after)) {
         push();
-        pendingSep = "";
+        if (ch === "}") pendingSep = "";
         continue;
       }
     }

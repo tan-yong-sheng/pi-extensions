@@ -254,6 +254,12 @@ function splitWithSeps(command: string): SegmentWithSep[] {
  * makes bash reject the line (`echo < ( cmd )`) or changes what runs.
  * The matching `)` must hug back for the same reason. */
 function joinSegments(segments: SegmentWithSep[]): string {
+  const explicitSep = (sep: string): string | undefined => {
+    if (["|", "|&", "&&", "||", "&"].includes(sep)) return ` ${sep} `;
+    if (sep === ";") return " ; ";
+    if (sep === "\n") return " ; ";
+    return undefined;
+  };
   let out = "";
   let prev = "";
   // One entry per open paren: true when it opened a process substitution.
@@ -268,20 +274,13 @@ function joinSegments(segments: SegmentWithSep[]): string {
     if (text === "(") {
       const hug = /[<>]$/.test(prev);
       hugClose.push(hug);
-      out += (hug ? "" : " ") + text;
+      out += (explicitSep(seg.sep) ?? (hug ? "" : " ")) + text;
     } else if (text === ")") {
       out += (hugClose.pop() === true ? "" : " ") + text;
     } else {
       // Keep a real pipe/and/or separator: flattening it to `;` turns
       // `git status | sh` into `git status ; sh`, which dcg allows.
-      let sep: string;
-      if (seg.sep === "|" || seg.sep === "&&" || seg.sep === "||" || seg.sep === "&") {
-        sep = ` ${seg.sep} `;
-      } else if (prev === "(" || /[<>]$/.test(prev)) {
-        sep = " ";
-      } else {
-        sep = " ; ";
-      }
+      const sep = explicitSep(seg.sep) ?? (prev === "(" || /[<>]$/.test(prev) ? " " : " ; ");
       out += sep + text;
     }
     prev = text;

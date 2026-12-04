@@ -144,6 +144,8 @@ git push --force'`)).toBe(
     // A pipe/and/or must survive the rewrite: flattening `|` to `;` turns
     // `git status | sh` into `git status ; sh`, which dcg allows.
     expect(dcgInput("rtk git status | sh")).toBe("git status | sh");
+    expect(dcgInput("rtk echo a\\ 2>out")).toBe("echo 'a 2' >out");
+    expect(dcgInput("rtk git status | (sh)")).toBe("git status | ( sh )");
     expect(dcgInput("rtk git push -f && echo done")).toBe("git push -f && echo done");
     expect(dcgInput("rtk git push -f || echo done")).toBe("git push -f || echo done");
     // `rtk --help` expands to nothing and passes through; dcg matches no rule on it.
@@ -268,6 +270,13 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
     });
     return;
   }
+
+  it("keeps rewritten pipelines visible to dcg", async () => {
+    for (const command of ["rtk git status | { sh; }", "rtk git status |& sh"]) {
+      expect((await spawnDecision(dcgInput(command))).blocked).toBe(true);
+      expect((await decide(command)).blocked).toBe(true);
+    }
+  });
 
   it("reaches the same verdict as `dcg --robot test` for every command", async () => {
     for (const { command, blocked } of COMMANDS) {
