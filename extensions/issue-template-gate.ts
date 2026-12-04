@@ -11,9 +11,9 @@
  * (via `onBashCommand`). It resolves the target repo from `--repo`/`-R` or
  * `GH_REPO`, falling back to `gh repo view` in the session cwd.
  */
-import { execFile } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onBashCommand } from "./lib/bash-tool-call.ts";
+import { runGh } from "./lib/gh-runner.ts";
 import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 
 export interface GhResult {
@@ -44,28 +44,19 @@ const CREATE_VALUE_FLAGS = new Set([
 	"-p", "--project", "-T", "--template", "-t", "--title", "--type",
 ]);
 
-function defaultRunGh(
+async function defaultRunGh(
 	args: string[],
 	cwd: string,
 	env?: Record<string, string>,
 ): Promise<GhResult> {
-	return new Promise((resolve) => {
-		// Bare `gh` on PATH, same reason pr-body-check.ts uses it: a pinned
-		// system path can be denied by the sandbox while the PATH shim works.
-		execFile(
-			process.env.PI_ISSUE_GATE_GH ?? "gh",
-			args,
-			{
-				cwd,
-				env: env ? { ...process.env, ...env } : process.env,
-				timeout: 5000,
-				maxBuffer: 1024 * 1024,
-				encoding: "utf8",
-			},
-			(error, stdout, stderr) =>
-				resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" }),
-		);
+	// Shared runner keeps PATH-first binary resolution and the
+	// PI_PR_GUARD_GH override in one place (lib/gh-runner.ts).
+	const result = await runGh(args, cwd, {
+		timeoutMs: 5000,
+		maxBuffer: 1024 * 1024,
+		env,
 	});
+	return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
 }
 
 function isPrefixCommand(token: string): boolean {

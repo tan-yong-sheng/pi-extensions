@@ -26,12 +26,12 @@
 // moved to an explicit section, so this hook asks for the section rather than
 // inferring it.
 
-import { execFile } from "node:child_process";
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
+import { runGh } from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
@@ -96,19 +96,15 @@ export interface GhResult {
 
 export type RunGh = (args: string[], cwd: string) => Promise<GhResult>;
 
-/** PATH `gh`, for the same reason pr-ci-notice.ts uses it: a pinned system
- * path can be denied by the sandbox while the PATH shim works. */
-export function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
-  return new Promise((resolve) => {
-    execFile(
-      process.env.PI_PR_BODY_GH ?? "gh",
-      args,
-      { cwd, timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: "utf8" },
-      (error, stdout, stderr) => {
-        resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" });
-      },
-    );
+/** Advisory `gh` runner on a short leash: a slow network must not delay the
+ * create result. Binary resolution and PI_PR_GUARD_GH live in
+ * lib/gh-runner.ts. */
+export async function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
+  const result = await runGh(args, cwd, {
+    timeoutMs: GH_TIMEOUT_MS,
+    maxBuffer: 1024 * 1024,
   });
+  return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
 }
 
 /** `gh pr create` prints the new PR's URL on stdout. */
