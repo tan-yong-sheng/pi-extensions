@@ -120,20 +120,48 @@ function liveQuote(text: string): string {
  * emits bare `(` and `)` as marker segments for subshells and process
  * substitutions; a `;` next to a marker (`( ; cmd ; )`, `cat < ; ( …`)
  * is invalid shell, so markers hug their neighbour — and a `(` right
- * after a `<`/`>` redirect operator — with a space instead. */
+ * after a `<`/`>` redirect operator — with a space instead.
+ *
+ * A `(` directly after `<`/`>` is process substitution, not a redirect
+ * whose target is a subshell: `<(`/`>(` is one token, and a space there
+ * makes bash reject the line (`echo < ( cmd )`) or changes what runs.
+ * The matching `)` must hug back for the same reason. */
 function joinSegments(segments: string[]): string {
-  return segments.reduce((acc, seg, idx) => {
-    if (idx === 0) return seg;
-    const prev = segments[idx - 1];
-    const sep = prev === "(" || seg === ")" || /[<>]$/.test(prev) ? " " : " ; ";
-    return acc + sep + seg;
-  }, "");
+  let out = "";
+  let prev = "";
+  // One entry per open paren: true when it opened a process substitution.
+  const hugClose: boolean[] = [];
+  segments.forEach((seg, idx) => {
+    if (idx === 0) {
+      out = seg;
+      prev = seg;
+      return;
+    }
+    if (seg === "(") {
+      const hug = /[<>]$/.test(prev);
+      hugClose.push(hug);
+      out += (hug ? "" : " ") + seg;
+    } else if (seg === ")") {
+      out += (hugClose.pop() === true ? "" : " ") + seg;
+    } else {
+      const sep = prev === "(" || /[<>]$/.test(prev) ? " " : " ; ";
+      out += sep + seg;
+    }
+    prev = seg;
+  });
+  return out;
 }
 
 export function dcgInput(command: string): string {
-  const segments = splitSegments(command);
   let changed = false;
-  const out = segments.map((seg) => {
+  const out: string[] = [];
+
+  /** Rewrite one segment. A `-c`/`--shell` payload is a script, so it is
+   * split into its own commands and each one rewritten: re-tokenizing the
+   * whole payload as a single word list turns its `;` into an argument
+   * (`echo one ; git push` became `echo one ';' git push`), which hides
+   * every command after the first from dcg. */
+  const rewrite = (seg: string): void => {
     let current = seg;
     let segChanged = false;
     for (;;) {
@@ -142,8 +170,18 @@ export function dcgInput(command: string): string {
       if (!unwrapped.rtk) break;
       changed = true;
       segChanged = true;
-      if (unwrapped.scans.length > 0) {
-        current = unwrapped.scans.join(" ; ");
+      const scan = unwrapped.scans[0];
+      if (scan !== undefined) {
+        const parts = splitSegments(scan);
+        if (parts.length > 1) {
+          for (const part of parts) rewrite(part);
+          // The outer segment's redirections still apply to the script.
+          const tail = redirectTail(seg);
+          if (tail !== "" && out.length > 0) out[out.length - 1] = `${out[out.length - 1]} ${tail}`;
+          return;
+        }
+        if (scan === current) break; // no progress: stop instead of looping
+        current = scan;
         continue;
       }
       if (unwrapped.rest.length === 0) {
@@ -162,11 +200,16 @@ export function dcgInput(command: string): string {
         )
         .join(" ");
     }
-    if (!segChanged) return seg;
+    if (!segChanged) {
+      out.push(seg);
+      return;
+    }
     // Token rebuilds drop redirections; put the segment's own tail back.
     const tail = redirectTail(seg);
-    return tail === "" ? current : `${current} ${tail}`;
-  });
+    out.push(tail === "" ? current : `${current} ${tail}`);
+  };
+
+  for (const seg of splitSegments(command)) rewrite(seg);
   // A substitution runs its command even when the outer word is quoted, so
   // an rtk inside `$(…)`/backticks still executes: rewrite those inner
   // commands too and append them as extra segments for dcg to judge.
