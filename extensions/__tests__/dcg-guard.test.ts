@@ -206,6 +206,32 @@ describe("dcg denial reason bounds", () => {
       fixture.cleanup();
     }
   }, 15_000);
+
+  it("strips control bytes from the dcg reason", async () => {
+    const response = JSON.stringify({ reason: "bad \u001b[31m red\u0007" });
+    const fixture = fakeDcg(`printf '%s\\n' '${response}'\nexit 1`);
+    try {
+      const result = (await fixture.call()) as { block?: boolean; reason?: string } | undefined;
+      expect(result?.block).toBe(true);
+      expect(result?.reason).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+      expect(result?.reason).toContain("[31m red");
+    } finally {
+      fixture.cleanup();
+    }
+  }, 15_000);
+
+  it("decodes a multi-byte character split across stdout chunks", async () => {
+    const fixture = fakeDcg(
+      `exec '${process.execPath}' -e 'const b=Buffer.from(JSON.stringify({reason:"caf"+String.fromCharCode(0xe9)}),"utf8");const i=b.indexOf(0xc3);process.stdout.write(b.subarray(0,i+1));setTimeout(()=>{process.stdout.write(b.subarray(i+1));process.exit(1)},50)'`,
+    );
+    try {
+      const result = (await fixture.call()) as { block?: boolean; reason?: string } | undefined;
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toBe(`caf${String.fromCharCode(0xe9)}`);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 15_000);
 });
 
 describe("dcg spawn fallback limits", () => {

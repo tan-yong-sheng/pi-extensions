@@ -79,7 +79,9 @@ function denialReason(reason: string, ruleId?: string | null): string {
   const suffix = id ? ` [${id}]` : "";
   // Reserve room for the id so the complete model-visible denial stays within
   // the reason limit, even when both inputs are long or hostile.
-  const bounded = boundedText(reason, MAX_REASON_CHARS - suffix.length, "dcg reason");
+  // The reason is dcg's own text and can carry escape bytes; the id already
+  // goes through plainText, and the reason must too before it is bounded.
+  const bounded = boundedText(plainText(reason), MAX_REASON_CHARS - suffix.length, "dcg reason");
   return `${bounded}${suffix}`;
 }
 
@@ -215,12 +217,15 @@ function dcgDecision(command: string): Promise<Decision> {
       killChild();
     }, DCG_SPAWN_TIMEOUT_MS);
 
+    // Decode across chunk boundaries: Buffer#toString() on each chunk turns a
+    // multi-byte character split by the pipe into replacement characters, and
+    // the denial reason is parsed out of this text.
+    child.stdout?.setEncoding("utf8");
+
     child.stdout?.on("data", (chunk) => {
       if (settled) return;
-      // The raw byte count on the wire. Measuring the decoded text instead
-      // would inflate it: a multi-byte character split across two chunks
-      // decodes to replacement characters, three bytes each, so the cap could
-      // trip below the real limit.
+      // Count UTF-8 bytes, not characters: one character can be several bytes,
+      // and counting characters would let the cap trip late.
       const bytes = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk, "utf8");
       if (stdoutBytes + bytes > MAX_DCG_STDOUT_BYTES) {
         settle(UNAVAILABLE);
